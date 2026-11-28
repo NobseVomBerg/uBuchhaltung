@@ -47,12 +47,31 @@ def test_every_page_has_its_light_and_its_dark_picture_and_nothing_else_lies_the
     assert [suffix for _scheme, suffix, _value in tool.SCHEMES] == ['', '-dark']
 
 
-def test_both_tools_use_the_same_window_and_the_same_resolution():
-    tool = load_tool()
-    width, height, ratio = re.search(
-        r'viewport:\s*\{\s*width:\s*(\d+),\s*height:\s*(\d+)\s*\},\s*deviceScaleFactor:\s*(\d+)', node_source()).groups()
+def node_window(name):
+    """Breite, Höhe und Maßstab der Konstante ``name`` aus dem Node-Werkzeug."""
+    width, height, scale = re.search(
+        rf'const {name} = \{{ width: (\d+), height: (\d+), scale: ([\d.]+) \}};', node_source()).groups()
+    return int(width), int(height), float(scale)
 
-    assert (tool.WIDTH, tool.HEIGHT, tool.RATIO) == (int(width), int(height), int(ratio))
+
+def test_both_tools_use_the_same_windows_and_the_same_resolution():
+    tool = load_tool()
+
+    assert (tool.WIDTH, tool.HEIGHT, tool.RATIO) == node_window('WINDOW')
+    assert (tool.WIDE_WIDTH, tool.WIDE_HEIGHT, tool.WIDE_RATIO) == node_window('WIDE_WINDOW')
+    assert list(tool.WIDE) == re.search(r"const WIDE = \[([^\]]*)\];", node_source()).group(1).replace("'", '').split(', ')
+    assert 'viewport: { width: win.width, height: win.height }, deviceScaleFactor: win.scale' in node_source()
+
+
+def test_every_picture_has_the_same_size_whatever_its_window():
+    """Das breite Fenster der Rechnungsseite (das Formular steht erst über 1440 Pixel neben der Liste, alle Spalten gibt es erst
+    über 1700) ergibt mit seinem kleineren Maßstab dasselbe Bild wie das normale: 2880×1800 Bildpunkte."""
+    tool = load_tool()
+
+    assert tool.OUT_SIZE == (2880, 1800)
+    assert (tool.WIDE_WIDTH * tool.WIDE_RATIO, tool.WIDE_HEIGHT * tool.WIDE_RATIO) == tool.OUT_SIZE
+    assert tool.WIDTH <= 1440 < 1700 < tool.WIDE_WIDTH and set(tool.WIDE) <= {name for name, _path in tool.SHOTS}
+    assert (60 / tool.WIDE_RATIO).is_integer() and (60 / tool.RATIO).is_integer()      # nur solche Maßstäbe trifft Firefox genau
 
 
 def test_the_tool_without_node_never_zooms_the_page():

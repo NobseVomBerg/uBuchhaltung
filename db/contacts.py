@@ -380,6 +380,19 @@ class ContactsMixin:
             raise
         finally:
             conn.close()
+
+    def set_contact_logo(self, contact_id, logo) -> bool:
+        """Nur das Logo eines Kontakts setzen – der logische Pfad ``data/logos/<Datei>``, wie ihn der Logo-Upload liefert, oder
+        leer. Alle anderen Angaben des Kontakts bleiben. EINE Transaktion, das Replay-Log folgt nach dem Commit. ``True``, wenn es
+        den Kontakt gibt. Ob es die Datei gibt, prüft erst die Stelle, die das Logo zeigt (``export.pdf_core.resolve_logo_path``)."""
+        sql, params = 'UPDATE Contacts SET Logo = ? WHERE ID = ?', (str(logo or ''), contact_id)
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            changed = tx.conn.execute(sql, params).rowcount
+            if changed:
+                tx.log.append((sql, params, 'Set contact logo'))
+        return bool(changed)
+
     def delete_contact(self, contact_id):
         """Kontakt löschen – nur, wenn keine anderen Daten auf ihn verweisen (``DeleteRefused`` mit Klartext, nichts
         gelöscht). Jeder Verweis sperrt, auch einer, den das Schema per CASCADE oder SET NULL mitnähme: Eine Person
