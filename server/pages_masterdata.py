@@ -40,8 +40,33 @@ def Footer():
     return BaseFooter()
 
 
-def PageMasterData(db: Database):
-    """Master Data overview page with navigation to subpages"""
+def _dashboard_card(db: Database, query) -> str:
+    """Der Kasten „Dashboard“ der Stammdaten: Auswahl der Ansicht (``pages_dashboard.VIEWS``) und Speichern
+    (``POST /masterdata/dashboard-view``). Die Meldung darunter ist ein fester Satz zum Schlüssel ``msg`` der Adresse; ein
+    unbekannter Schlüssel zeigt nichts."""
+    from .pages_dashboard import VIEW_MESSAGES, VIEWS, stored_view
+    current = stored_view(db)
+    options = ''.join(
+        f'<option value="{number}" title="{_html.escape(hint, quote=True)}"{" selected" if number == current else ""}>'
+        f'{_html.escape(name, quote=True)}</option>' for number, (name, hint) in VIEWS.items())
+    text, css = VIEW_MESSAGES.get(((query or {}).get('msg') or [''])[0], ('', ''))
+    message = f'<p class="{css}">{_html.escape(text, quote=True)}</p>' if text else ''
+    return f'''
+            <div class="rectRounded">
+                <h3>📈 Dashboard</h3>
+                <p>Welche Ansicht das Dashboard zeigt</p>
+                <form method="post" action="/masterdata/dashboard-view" class="rowWithObjects">
+                    <select name="view" id="dashboardView" aria-label="Ansicht des Dashboards">{options}</select>
+                    <input type="submit" value="Speichern" class="coloredButton btn-sm bg-green">
+                </form>
+                {message}
+            </div>
+    '''
+
+
+def PageMasterData(db: Database, query=None):
+    """Master Data overview page with navigation to subpages. ``query``: die Query der Adresse (``parse_qs``); sie trägt nur
+    den Schlüssel der Meldung des Kastens „Dashboard“."""
     # Benutzerverwaltung nur für Administratoren
     import userctx as _userctx
     import auth as _auth
@@ -109,6 +134,7 @@ def PageMasterData(db: Database):
                 <p>Steuersätze und Befreiungsgründe für Rechnungen und Angebote</p>
                 <p><a href="/masterdata/taxrates"><strong>→ Zu den Steuersätzen</strong></a></p>
             </div>
+            {_dashboard_card(db, query)}
             {users_card}
         </div>
     '''

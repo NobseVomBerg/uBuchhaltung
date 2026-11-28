@@ -400,10 +400,11 @@ class ReportingMixin:
             return None
         return acct_ids, cash_coa_ids, cash_acct_ids
 
-    def _dashboard_movements(self, cursor, date_from, date_to, scope):
+    def _dashboard_movements(self, cursor, date_from, date_to, scope, cover=None):
         """Die Bewegungen, die das Dashboard zählt – je Bewegung eine Zeile ``(Jahr-Monat, Einnahme, privat, Ausgabe,
         Übertrag)`` in Minor Units (Jahr-Monat ``None``, wenn SQLite das Datum nicht liest). ``scope``:
-        ``_dashboard_scope``.
+        ``_dashboard_scope``. ``cover``: liefert die gedeckten Bewegungen der Übertragsrechnung (``get_dashboard_many``
+        gibt allen Zeiträumen dieselbe mit, damit der Bestand nur einmal gelesen wird); ohne Angabe ``_settle_stock``.
 
         Gezählt werden (A) die Bankbewegungen der gewählten Konten – auch die der Kasse (Buchungsmaske, Konto = Kasse) –
         und (C) eigenständige Sätze auf Kassenkonten; die Sätze unter einer Bankbewegung (B) zerlegt
@@ -436,7 +437,10 @@ class ReportingMixin:
 
         needs_cover = any(bank_id not in children and isinstance(amount, int) and not isinstance(amount, bool)
                           and amount != 0 for bank_id, _month, amount, _account in banks)
-        covered = self._settle_stock(cursor).covered if needs_cover else frozenset()
+        if not needs_cover:
+            covered = frozenset()
+        else:
+            covered = cover() if cover is not None else self._settle_stock(cursor).covered
         rows = []
         for bank_id, month, amount, account_id in banks:
             rows.append((month, *split_bank_movement(
@@ -500,27 +504,51 @@ class ReportingMixin:
             ``monthly``: eine Liste, geordnet nach Monat, je Kalendermonat des Zeitraums ``{'year_month': 'YYYY-MM',
             'label': str, 'income': float, 'private': float, 'expense': float, 'transfers': float}``; eine Bewegung
             mit unlesbarem Datum steht nur in ``totals``. Ohne Konto ``([…alle 0…], [])``."""
+        return self.get_dashboard_many([(date_from, date_to)], account_ids)[0]
+
+    def get_dashboard_many(self, periods, account_ids: list | None = None):
+        """``get_dashboard`` für mehrere Zeiträume ``[(date_from, date_to), …]`` in EINEM Lauf über eine Verbindung: eine
+        Liste ``(totals, monthly)`` in derselben Reihenfolge, jedes Paar genau das, was ``get_dashboard`` für den Zeitraum
+        liefert. Die Übertragsrechnung liest den ganzen Bestand – sie läuft für alle Zeiträume zusammen höchstens einmal
+        (und wie bisher nur, wenn eine Bewegung ohne Satz zu zählen ist). Das Dashboard liest so den gewählten Zeitraum,
+        das Vorjahr und den Verlauf über alle Jahre."""
+        periods = [(date_from, date_to) for date_from, date_to in periods]
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
             scope = self._dashboard_scope(cursor, account_ids)
             if scope is None:
-                return ({'income': 0, 'private': 0, 'expense': 0, 'transfers': 0, 'balance': 0,
-                         'bank_count': 0, 'unlinked_count': 0}, [])
-            rows = self._dashboard_movements(cursor, date_from, date_to, scope)
+                return [({'income': 0, 'private': 0, 'expense': 0, 'transfers': 0, 'balance': 0,
+                          'bank_count': 0, 'unlinked_count': 0}, []) for _ in periods]
+            stock = []
+
+            def cover():
+                if not stock:
+                    stock.append(self._settle_stock(cursor).covered)
+                return stock[0]
+
             acct_ids = scope[0]
-            # Offen = Bankbewegungen ohne Buchungssatz; eine Bewegung über 0,00 € zählt nicht (nichts zu verbuchen)
-            unlinked = cursor.execute(f'''
-                SELECT COUNT(*) FROM Bookings b
-                WHERE b.BookingType = 'bank' AND b.Amount IS NOT 0
-                  AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({','.join('?' * len(acct_ids))})
-                  AND NOT EXISTS (
-                      SELECT 1 FROM Bookings e
-                      WHERE e.ParentBooking_ID = b.ID)
-            ''', [date_from, date_to, *acct_ids]).fetchone()[0]
+            runs = []
+            for date_from, date_to in periods:
+                rows = self._dashboard_movements(cursor, date_from, date_to, scope, cover)
+                # Offen = Bankbewegungen ohne Buchungssatz; eine Bewegung über 0,00 € zählt nicht (nichts zu verbuchen)
+                unlinked = cursor.execute(f'''
+                    SELECT COUNT(*) FROM Bookings b
+                    WHERE b.BookingType = 'bank' AND b.Amount IS NOT 0
+                      AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({','.join('?' * len(acct_ids))})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM Bookings e
+                          WHERE e.ParentBooking_ID = b.ID)
+                ''', [date_from, date_to, *acct_ids]).fetchone()[0]
+                runs.append((rows, unlinked))
         finally:
             conn.close()
+        return [self._dashboard_result(rows, unlinked, date_from, date_to)
+                for (rows, unlinked), (date_from, date_to) in zip(runs, periods)]
 
+    @staticmethod
+    def _dashboard_result(rows, unlinked, date_from, date_to):
+        """Summen und Monate eines Zeitraums aus den Zeilen von ``_dashboard_movements`` (Rückgabe von ``get_dashboard``)."""
         income, private, expense, transfers = (sum(row[column] for row in rows) for column in range(1, 5))
         by_month = {}
         for month, *parts in rows:

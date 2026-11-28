@@ -195,6 +195,84 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 .selTable td			{ overflow-wrap: anywhere; vertical-align: top; }
 .selHidden				{ display: none; }
 
+/* Dashboard (server/pages_dashboard.py, vier Ansichten): Farben der drei Töpfe als Variablen – grün Eingänge, rot Ausgaben,
+   orange Privat, das Vorjahr in derselben Farbe dunkler; je Farbschema eigene Töne (unten im dunklen Schema überschrieben), so gewählt,
+   dass die drei auch bei Rot-Grün-Schwäche auseinanderzuhalten sind (auf #DDD bzw. #222 geprüft) – nicht nach Gefühl ändern.
+   Eine Farbklasse (.dashIn …) setzt nur --c; Linie, Fläche und Legende lesen sie. Diagramme: .dashChart = Achse (eigenes SVG, feste
+   Breite) neben der Zeichenfläche (.dashPlot, in der Breite gestreckt – vector-effect hält die Linienstärke), Spaltentitel darunter */
+:root					{ --dashIn: #2f8a5a; --dashOut: #a31028; --dashPriv: #b06200; --dashInPrev: #226341; --dashOutPrev: #720b1c; --dashPrivPrev: #7d4600;
+						  --dashNeutral: #6b6b6b; --dashAccent: #1565c0; }
+.dashIn					{ --c: var(--dashIn); }
+.dashOut				{ --c: var(--dashOut); }
+.dashPriv				{ --c: var(--dashPriv); }
+.dashInPrev				{ --c: var(--dashInPrev); }
+.dashOutPrev			{ --c: var(--dashOutPrev); }
+.dashPrivPrev			{ --c: var(--dashPrivPrev); }
+.dashNeutral			{ --c: var(--dashNeutral); }
+.dashAccent				{ --c: var(--dashAccent); }
+.dashInk				{ --c: currentColor; }
+.dashSpan3				{ grid-column: span 3; }
+.dashChart				{ display: flex; align-items: flex-start; }
+.dashAxis				{ flex: none; }
+.dashAxis text			{ text-anchor: end; font-size: 11px; fill: currentColor; fill-opacity: .75; }
+.dashPlotWrap			{ flex: 1 1 0; min-width: 0; }
+.dashPlot				{ display: block; width: 100%; }
+.dashPlot line, .dashPlot polyline, .dashPlot rect, .dashPlot polygon	{ vector-effect: non-scaling-stroke; }
+.dashGrid				{ stroke: currentColor; stroke-opacity: .14; stroke-width: 1; }
+.dashZero				{ stroke: currentColor; stroke-opacity: .5; stroke-width: 1; }
+.dashLine				{ fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.dashLinePrev			{ stroke-width: 1.25; }
+.dashDot				{ stroke: var(--c); stroke-width: 6; stroke-linecap: round; }
+.dashMark				{ stroke: var(--c); stroke-width: 2; stroke-opacity: .6; }
+.dashFill				{ fill: var(--c); }
+.dashArea				{ fill: var(--c); fill-opacity: .13; stroke: none; }
+.dashHit				{ fill: currentColor; fill-opacity: 0; }
+.dashCol:hover .dashHit	{ fill-opacity: .08; }
+.dashXLabels			{ display: flex; }
+.dashXLabels span		{ flex: 1 1 0; min-width: 0; display: flex; justify-content: center; font-size: 11px; opacity: .75; white-space: nowrap; }	/* ein Titel, der breiter ist als seine Spalte, ragt nach beiden Seiten gleich weit hinaus */
+.dashLegend				{ display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 0.85em; margin: 0 0 6px 0; }
+.dashKey				{ display: inline-block; background: var(--c); vertical-align: middle; margin-right: 5px; }
+.dashKey-box			{ width: 9px; height: 9px; border-radius: 2px; }
+.dashKey-line			{ width: 16px; height: 3px; }
+.dashKey-thin			{ width: 16px; height: 1px; }
+.dashKeyArea			{ opacity: .3; }
+.dashBar				{ display: block; width: 100%; height: 5px; margin: 1px 0 2px 0; }
+.dashBarCell			{ width: 26%; vertical-align: middle; }
+.dashTop .dashBarCell	{ width: 20%; }	/* drei Tabellen nebeneinander: mehr Platz für die Bezeichnung */
+.dashMatrix td, .dashMatrix th	{ padding-left: 5px; padding-right: 5px; white-space: nowrap; }
+.dashMatrix .dashSumCell, .dashActiveRow td	{ font-weight: 700; }
+.dashSubtotal td		{ font-weight: 700; border-top: 1px solid #888; }	/* Zwischensumme „Übrig vor Entnahmen“: steht immer vor den Privatentnahmen */
+.dashStairs .dashStep td	{ padding-bottom: 5px; }
+.dashStairs .dashBar	{ height: 8px; }
+.dashTop				{ align-items: start; margin-bottom: 8px; }
+.dashSub				{ margin: 12px 0 4px 0; }
+.dashDetails			{ margin-top: 8px; }
+.dashDetails summary	{ cursor: pointer; }
+/* Kennzahlen: Zeile (Ansicht „Säulen“), Karten mit farbiger Kante („Aufgelaufen“), dezente Boxen mit leichtem Verlauf („Linien“) */
+.dashKpiLabel, .dashTileLabel	{ font-size: 0.85em; opacity: .85; }
+.dashKpiValue			{ font-size: 1.35em; font-weight: 700; }
+.dashKpiSub, .dashTileSub	{ font-size: 0.8em; opacity: .75; }
+.dashTileSub span		{ white-space: nowrap; }	/* Saldo-Box: „vor Entnahmen …“ und die Zahl der Buchungen brechen nur zwischen den beiden Teilen um */
+.dashStrip				{ display: grid; grid-template-columns: repeat(4, 1fr); }
+.dashStrip > div		{ padding: 0 14px; border-left: 1px solid rgba(128, 128, 128, .45); }
+.dashStrip > div:first-child	{ padding-left: 2px; border-left: none; }
+.dashCard				{ border-left: 4px solid var(--c); }
+.dashTile				{ padding: 8px 12px; border-radius: 5px; color: #1c1c1c; background: linear-gradient(160deg, var(--t1), var(--t2)); }
+.dashTileValue			{ font-size: 1.5em; font-weight: 700; margin: 1px 0; }
+.dashTile.dashIn		{ --t1: #d9ecda; --t2: #b9dbbb; }
+.dashTile.dashOut		{ --t1: #f6d9d7; --t2: #e9b9b6; }
+.dashTile.dashPriv		{ --t1: #fbe5c9; --t2: #f3cc9b; }
+.dashTile.dashNeutral	{ --t1: #e9e9e9; --t2: #cfcfcf; }
+@media (prefers-color-scheme: dark) {
+	:root				{ --dashIn: #58a977; --dashOut: #c13b42; --dashPriv: #d37e01; --dashInPrev: #3f7b56; --dashOutPrev: #8c2b30; --dashPrivPrev: #9a5c01;
+						  --dashNeutral: #9a9a9a; --dashAccent: #4facfe; }
+	.dashTile			{ color: #f2f2f2; }
+	.dashTile.dashIn	{ --t1: #29522f; --t2: #1b3a20; }
+	.dashTile.dashOut	{ --t1: #612826; --t2: #451c1a; }
+	.dashTile.dashPriv	{ --t1: #634214; --t2: #48300e; }
+	.dashTile.dashNeutral	{ --t1: #3d3d3d; --t2: #2a2a2a; }
+}
+
 
 /* dark mode */
 @media (prefers-color-scheme: dark) {
