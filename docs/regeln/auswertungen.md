@@ -83,6 +83,32 @@
   den Summen – nie ein Fehler.
 - Seite: Zeile „Überträge zwischen eigenen Konten“ (`.dashTransfers`) nur bei Wert ≠ 0 (auf den Cent), im Monats-Tooltip nur bei ≠ 0, ohne
   Balken; Werte maskiert. Test: `tests/test_dashboard_split.py`; `entry_form_golden_2_0_8.json` gilt nur über Saldo, Anzahl, Monatssummen.
+- **Vier Ansichten** (`pages_dashboard.VIEWS`: 1 Säulen, 2 Monatstabelle, 3 Aufgelaufen, 4 Linien mit Vorjahr = `DEFAULT_VIEW`): Jede zeigt
+  dieselben Zahlen, keine rechnet selbst. Der Benutzer wählt in den Stammdaten (Kasten „Dashboard“, `POST /masterdata/dashboard-view`,
+  `Settings.dashboard_view`); gelesen wird streng (`valid_view`/`stored_view`: jeder ungültige Wert ist die Standardansicht, nie ein Fehler).
+  Die Meldung nach dem Speichern ist ein fester Satz zu einem Schlüssel der Adresse (`VIEW_MESSAGES`).
+  - **Der Saldo steht nie allein (Entscheidung des Owners):** Vor den Privatentnahmen steht „Übrig vor Entnahmen“ (`OPERATING`,
+    `Pots.operating` = Einnahme + Ausgabe), danach der Saldo – in Kennzahlen, Übersicht, Monatstabelle, „Alle Jahre“ und Treppe. Es ist
+    eine Zahl aus den Kontobewegungen, nicht das Ergebnis der EÜR, und trägt keinen Hinweis auf Steuern. Keine Zahl des Dashboards
+    heißt „Überschuss“ (klänge nach der EÜR); was nach Ausgaben und Entnahmen bleibt, heißt „Nach Entnahmen übrig“ (`AFTER_PRIVATE`).
+  - **Zeilen gehen auf:** Die Monatstabelle zeigt die Zeile der Überträge, sobald EIN Monat einen trägt (auch wenn sie sich über den
+    Zeitraum aufheben); „Alle Jahre“ der Monatstabelle bekommt eine gedämpfte Spalte „Überträge“, sobald ein Jahr einen trägt. So
+    ergeben übrig vor Entnahmen, Privat und Überträge immer den Saldo der Spalte bzw. Zeile.
+  - **Veränderung in Prozent** (`pct_change`): kaufmännisch auf eine Stelle gerundet. Ein Topf wird an seiner Größe gemessen (Ausgaben
+    von −100 auf −120: +20 %), eine Summenzeile (übrig vor Entnahmen, Saldo) am Wert wie in der BWA (von −100 auf −150: −50 %).
+  - **Ein Lauf** (`Database.get_dashboard_many`): der Zeitraum, derselbe Zeitraum ein Jahr früher (`previous_period`: nur bis zwölf
+    Kalendermonate, sonst kein Vorjahr und ein Hinweis) und „Alle Jahre“ (`HISTORY_FIRST_YEAR` bis zum nächsten Jahr; Ansicht 1 liest ihn
+    nicht). Jedes Paar ist genau das Ergebnis von `get_dashboard`; der Bestand wird für alle zusammen höchstens einmal gelesen.
+  - **Laufender Zeitraum** (Bis-Datum nicht vor heute): nie eine Veränderung in Prozent gegen das ganze Vorjahr (nur der Vorjahreswert,
+    überall schlicht „Vorjahr“ genannt);
+    Linien enden beim laufenden Monat bzw. beim letzten Monat mit Bewegung; das laufende Jahr ist in „Alle Jahre“ gekennzeichnet.
+    Die Veränderung ist leer bei Vorjahreswert 0 und bei Vorzeichenwechsel (`pct_change`).
+  - **Diagramme:** servererzeugtes SVG ohne Bibliothek, je Spalte ein Hinweistext (`<title>`). Farben der drei Töpfe nur als Variablen
+    in `buch.css` (`--dashIn`/`--dashOut`/`--dashPriv`, je Farbschema; für Rot-Grün-Schwäche geprüft – nicht nach Gefühl ändern); die
+    neuen Kästen tragen kein `style`-Attribut.
+  - **EÜR-Kasten der Standardansicht:** Zeichen für Zeichen der bisherige und der letzte Kasten vor dem Skript (`_euer_box_classic`,
+    Schnappschuss in `tests/test_euer_view.py`); die anderen Ansichten zeigen dieselbe Aufbereitung (`euer_statement`) in eigener Form.
+  - Tests: `tests/test_dashboard_views.py`, `tests/test_dashboard_setting.py`.
 
 ## Gemeinsames der Auswertungen (BWA, EÜR, SuSa, Liquidität, Umsatzsteuer-Voranmeldung)
 

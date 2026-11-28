@@ -2966,6 +2966,24 @@ def handle_article_quick_add(db, post_body: bytes):
         return 500, json.dumps({'success': False, 'error': ARTICLE_SAVE_FAILED})
 
 
+def handle_set_dashboard_view(db: Database, post_data):
+    """Die Ansicht des Dashboards speichern (``POST /masterdata/dashboard-view``, Feld ``view``): nur die Nummer einer vorhandenen
+    Ansicht (``pages_dashboard.VIEWS``). Alles andere schreibt nichts. Zurück geht es immer auf die Stammdaten, mit einem festen
+    Schlüssel für die Meldung (``pages_dashboard.VIEW_MESSAGES``) – nie mit einem Text aus der Anfrage."""
+    from db.settings import SETTING_DASHBOARD_VIEW
+    from .pages_dashboard import VIEW_FAILED, VIEW_INVALID, VIEW_SAVED, VIEWS
+    view = _form_int(post_data.get('view', [''])[0], min(VIEWS), max(VIEWS))
+    if view not in VIEWS:
+        return 303, f'/masterdata?msg={VIEW_INVALID}'
+    try:
+        db.set_setting(SETTING_DASHBOARD_VIEW, str(view))
+    except sqlite3.Error:
+        import traceback
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return 303, f'/masterdata?msg={VIEW_FAILED}'
+    return 303, f'/masterdata?msg={VIEW_SAVED}'
+
+
 def handle_add_number_range(db: Database, post_data):
     """Handle adding a new number range. Eine ungültige Zahl (Jahr, Zählerstand) lehnt die Seite der Nummernkreise mit ihrer
     Meldung ab (``?err=``), nichts wird geschrieben."""

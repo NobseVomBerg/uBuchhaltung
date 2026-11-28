@@ -28,3 +28,7 @@
   - Erstes Jahr = Kleinunternehmerjahr; drei Bankbewegungen im laufenden Monat bleiben absichtlich offen. Für abgeschlossene Jahre bleiben Prüfliste, Splits, Übertragsprüfung und DATEV-Export ohne Befund – ändert sich der Erzeuger, die DATEN anpassen, nie die Prüfregeln. `tests/test_demo_history.py`
   - `load_test_seed_data(include_dated=False)` lässt fest datierte Buchungen, Anlagen, Angebote, Arbeitszeiten weg (Demo-Start); `convert_quote_to_invoice(quote_id, today=…)` nimmt den Tag der Demodaten.
 - README-Bilder: `node tools/screenshots.mjs` → `docs/screenshots/` (hell + `*-dark.png`, README bindet beide per `<picture>`).
+  Ohne Node: `python tools/screenshots_firefox.py` (Firefox ohne Fenster, Wegwerf-Profil, dieselben Seiten und Dateinamen –
+  `tests/test_screenshot_tools.py` hält die beiden Listen gleich). Beide nehmen ein echtes 1440×900 großes Fenster bei doppelter
+  Auflösung auf, nie eine vergrößerte Seite: Die Rechnungsseite hängt von der Fensterbreite ab. Alle Bilder mit EINEM der beiden
+  Werkzeuge erzeugen (Datumsfelder und Knöpfe sehen je Browser anders aus).

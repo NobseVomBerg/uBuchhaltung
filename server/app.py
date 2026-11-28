@@ -48,7 +48,7 @@ from .pages_tax_rates import PageTaxRates
 from .pages_contacts import PageContacts, PageContactNew, PageContactEdit
 from .pages_miscellaneous import PageMiscellaneous
 from .pages_transactions import PageTransactions
-from .pages_dashboard import PageDashboard
+from .pages_dashboard import PageDashboard, stored_view
 from .pages_bwa import BWA_CSV_FAILED_TEXT, PDF_FAILED_TEXT, BwaQuery, PageBwa, read_pdf_query, read_variant
 from .pages_euer import EUER_PDF_FAILED_TEXT, EuerQuery, PageEuer, read_euer_pdf_query
 from .pages_susa import SUSA_CSV_FAILED_TEXT, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
@@ -1451,7 +1451,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
                 account_ids = _int_params(qs, 'acct') or None
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
-                self.respond(200, PageDashboard(db, date_from, date_to, account_ids), headers=hdrs)
+                self.respond(200, PageDashboard(db, date_from, date_to, account_ids, view=stored_view(db)), headers=hdrs)
             elif route == "/bwa":
                 # Betriebswirtschaftliche Auswertung: schreibt nichts in den Bestand. Der Zeitraum ist der gemeinsame der Seiten (Adresse >
                 # Cookie > laufendes Jahr, das Cookie wie überall), der Monat folgt daraus; nur die Darstellung kommt aus der Adresse
@@ -1652,10 +1652,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                                             disposition=disposition, doc_type='quote')
                 return
             elif self.path == "/dashboard":
-                self.respond(200, PageDashboard(db))
+                self.respond(200, PageDashboard(db, view=stored_view(db)))
             # ── Master Data (Stammdaten) ──────────────────────────────────
-            elif self.path == "/masterdata":
-                self.respond(200, PageMasterData(db))
+            elif route == "/masterdata":
+                # Die Query trägt nur das Ergebnis des Kastens „Dashboard“ (ein fester Schlüssel, nie ein Text aus der Adresse)
+                self.respond(200, PageMasterData(db, self._query()))
             # Articles
             elif self.path == "/masterdata/articles" or self.path.startswith("/masterdata/articles?"):
                 qs = parse_qs(self.path.split('?', 1)[1]) if '?' in self.path else {}
@@ -2147,6 +2148,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._respond_form_result(handlers.handle_add_tax_rate(db, post_data))
             elif self.path == "/masterdata/taxrates/update":
                 self._respond_form_result(handlers.handle_update_tax_rate(db, post_data))
+            elif self.path == "/masterdata/dashboard-view":
+                self._respond_form_result(handlers.handle_set_dashboard_view(db, post_data))
             # ── Master Data POST Routes ───────────────────────────────────
             # SKR
             elif self.path == "/masterdata/skr/add":
