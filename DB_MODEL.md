@@ -1,6 +1,6 @@
 # Datenbankmodell uBuchhaltung
 
-**Stand:** Schema 2010 (`version.SCHEMA_VERSION`)
+**Stand:** Schema 2011 (`version.SCHEMA_VERSION`)
 **DBMS:** SQLite 3
 **Datei:** `data/users/<Name>/buch.db`
 
@@ -26,6 +26,7 @@ uBuchhaltung verwaltet die Buchführung kleiner Unternehmen (SKR03/SKR04, ausgel
 | Rechnungswesen | `NumberRanges`, `Invoices` (Rechnungen **und** Angebote, `DocumentType`), `InvoiceItems`, `InvoicePayments`, `InvoiceCorrections`, `InvoiceDocumentVersions` |
 | Zeiterfassung | `WorkTimes`, `Trips` |
 | Anlagen | `Assets`, `AssetDepreciations` |
+| Einstellungen | `Settings` |
 
 ---
 
@@ -545,6 +546,19 @@ Standard-Anlagekonto), `Notes`. Seed: 30 BMF-Kategorien.
 UNIQUE(Asset_ID, Year). „Gebucht“ heißt: die Buchung gibt es (oder `booked`). Plan (`Database.depreciation_plan`, `db/assets.py`: Formel oder
 Fortschreibung), Buchen, Abgang, Erweiterungen, Löschen und der Abgleich mit dem WISO-Datenbank-Import: `docs/regeln/buchungen.md` (Abschnitt AfA) und
 `docs/regeln/import.md`.
+
+### 18. Settings (Einstellungen eines Benutzers)
+
+Eine Zeile je Einstellung. Jeder Benutzer hat seine eigene Datenbank, die Tabelle gehört also ihm. Keine Zeile heißt: Es gilt der Standard der Einstellung (der ganze Bestand). Die Tabelle verweist auf keine andere.
+
+| Spalte | Typ | Constraints | Beschreibung |
+|--------|-----|-------------|--------------|
+| Name | TEXT | PRIMARY KEY | Name der Einstellung, nur aus der Positivliste `db.settings.SETTING_NAMES`: `dashboard_view` = die gewählte Ansicht des Dashboards (ihre Nummer als Text) |
+| Value | TEXT | NOT NULL | der Wert: ein Text von 1 bis 200 Zeichen (`SETTING_VALUE_MAX`), ohne Steuerzeichen |
+
+Gelesen und geschrieben wird allein über `Database.get_setting` und `Database.set_setting` (`db/settings.py`). `set_setting` lehnt einen unbekannten Namen und einen Wert ab, der kein Text von 1 bis 200 Zeichen ohne Steuerzeichen ist
+(`ValueError`, nichts geschrieben); ein neuer Wert ersetzt den alten (eine Zeile je Name), `None` löscht den Eintrag; geschrieben wird in einer `BEGIN IMMEDIATE`-Transaktion, das Replay-Log folgt nach dem Commit.
+`get_setting` liest streng: Was kein Text von 1 bis 200 Zeichen ist (anderer Typ, leer, zu lang, kein UTF-8), gilt als nicht gesetzt (`None`) und ist nie ein Fehler. Schema: `docs/regeln/versionierung.md`.
 
 ---
 
