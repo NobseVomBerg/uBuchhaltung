@@ -723,7 +723,7 @@ def test_the_values_of_the_transfers_row_are_escaped(w, monkeypatch):
     html = PageDashboard(w.db, D1, D2, [w.giro])
 
     assert hostile not in html
-    assert html.count('&lt;img src=x onerror=alert(1)&gt;') == 2    # in der Zeile und im Tooltip des Monats
+    assert html.count('&lt;img src=x onerror=alert(1)&gt;') == 3    # in der Zeile, im Tooltip des Monats und in dem des Jahres
 
 
 def test_the_transfer_note_of_the_export_is_the_same_before_and_after_a_page_view(w):

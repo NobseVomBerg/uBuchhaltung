@@ -296,11 +296,21 @@ def add_roundtrip_rows(db):
                 conn.commit()
 
 
+def to_state_2010(db_path):
+    """Die Datenbank in den Stand zurückversetzen, den 2.10.x geschrieben hat: die Tabelle ``Settings`` entfernt, ``PRAGMA user_version`` = 2010. Wiederholbar: Was schon fehlt, wird
+    übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2010``: Er trägt die Tabelle nie – sonst wäre er kein Stand von damals.)"""
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute('DROP TABLE IF EXISTS Settings')
+        conn.execute('PRAGMA user_version = 2010')
+        conn.commit()
+
+
 def to_state_2009(db_path):
-    """Die Datenbank in den Stand zurückversetzen, den 2.9.x geschrieben hat: der Index ``idx_bookings_sourcegroup``, die Tabellen
+    """Die Datenbank in den Stand zurückversetzen, den 2.9.x geschrieben hat: zusätzlich zu 2.10.x (``to_state_2010``) der Index ``idx_bookings_sourcegroup``, die Tabellen
     ``BookingExports`` und ``BankTransactionDetails`` und die Spalten ``QuoteStatusBefore``, ``PaymentMeans`` und ``ServiceDateEnd`` an
     ``Invoices`` entfernt, ``PRAGMA user_version`` = 2009. Wiederholbar: Was schon fehlt, wird übersprungen. (Die Spalten von ``Invoices`` gehen in
     umgekehrter Reihenfolge, wie sie angefügt wurden.)"""
+    to_state_2010(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         conn.execute('DROP INDEX IF EXISTS idx_bookings_sourcegroup')
         conn.execute('DROP TABLE IF EXISTS BookingExports')

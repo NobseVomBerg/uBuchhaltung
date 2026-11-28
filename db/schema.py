@@ -120,6 +120,11 @@ SKONTO_SCHEMA = 2009
 #: ``_ensure_details_schema`` (in der Transaktion der Umstellung).
 DETAILS_SCHEMA = 2010
 
+#: Ab dieser Schema-Zahl (Version 2.11.0) gibt es die Einstellungen eines Benutzers (``Settings``: je Name ein Eintrag mit einem Wert als Text). Jeder Benutzer hat seine eigene Datenbank, die
+#: Tabelle gehört also ihm; der erste Eintrag ist die gewählte Ansicht des Dashboards (``db/settings.py``). Keine vorhandene Tabelle ändert sich, der Bestand bekommt keine Zeile – ohne Eintrag
+#: gilt der Standard. Die Tabelle entsteht in ``_ensure_settings_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``: es ändert sich keine vorhandene Tabelle).
+SETTINGS_SCHEMA = 2011
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -957,6 +962,7 @@ class SchemaMixin:
             self._ensure_document_readings_schema(cursor)
             self._ensure_tax_rates_schema(cursor)
             self._ensure_details_schema(cursor)
+            self._ensure_settings_schema(cursor)
 
             # Schema-Version in der DB hinterlegen (MAJOR × 1000 + SCHEMA_STEP, siehe
             # version.py). Bei jeder Schema-Änderung SCHEMA_STEP dort erhöhen.
@@ -1128,6 +1134,19 @@ class SchemaMixin:
             )
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_bookings_sourcegroup ON Bookings(SourceGroup)")
+
+    def _ensure_settings_schema(self, cursor):
+        """Die Einstellungen eines Benutzers (2.11.0, Schema 2011): ``Settings`` mit einer Zeile je Name. Läuft bei der Umstellung in deren Transaktion (nach den Schritten davor), bei einer
+        frischen Datenbank gleich beim Anlegen.
+
+        Der Bestand bekommt keine Zeile: Ohne Eintrag gilt der Standard der Einstellung. Es gibt keine CHECK-Regeln (wie sonst im Repo): Welche Namen und Werte es gibt, prüft die Anwendung
+        (``db/settings.py``), und gelesen wird streng – ein Wert, der an ihr vorbei in die Tabelle kam, gilt als nicht gesetzt."""
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS Settings (
+                Name  TEXT PRIMARY KEY,
+                Value TEXT NOT NULL
+            )
+        """)
 
     def ensure_kasse_exists(self):
         """Ensure the default 'Kasse' account exists and cannot be deleted.

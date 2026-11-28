@@ -262,6 +262,8 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 ### Dashboard und Auswertungen (`/`, `/bwa`, `/euer`, `/susa`, `/liquiditaet`, `/ustva`)
 - **Dashboard** (`/`): Monatsverlauf für Einnahmen, Betriebsausgaben und Privatentnahmen, Jahresübersicht mit Saldo (nach Konto filterbar) und
   EÜR-Kasten (Betriebseinnahmen, Betriebsausgaben, „Sonstige Ausgaben“ separat). Überträge zwischen eigenen Konten zählen weder als Einnahme noch als Ausgabe.
+  Vier Ansichten derselben Zahlen (Linien mit Vorjahr, Säulen, Monatstabelle, aufgelaufen), wählbar in den Stammdaten; vor den Privatentnahmen
+  steht jeweils, was vor Entnahmen übrig war.
 - Unter *Auswertungen* fünf Seiten, jede auch als PDF; der Zeitraum kommt aus der Zeitraum-Menüzeile:
   - **Betriebswirtschaftliche Auswertung** (`/bwa`): Monat und aufgelaufenes Jahr, im Vergleich mit dem Vorjahr oder mit Anteilen; Konten aufklappbar; auch als CSV.
   - **Einnahmenüberschussrechnung** (`/euer`): frei gewählter Zeitraum, dieselben Zahlen wie das Dashboard ohne Kontofilter. Kein amtliches Formular.
