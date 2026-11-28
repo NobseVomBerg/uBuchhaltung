@@ -41,6 +41,7 @@ Ausprobieren gedacht, nicht für Instanzen, die aus dem Internet erreichbar sind
 """
 import os
 import secrets
+import shutil
 
 import auth
 import userctx
@@ -48,6 +49,9 @@ import userctx
 ENV_VAR = "UBUCHHALTUNG_DEMO"
 MARKER_FILE = ".demo"
 USERNAME = "demo"
+# Das Logo der erfundenen Demo-Firma (gezeichnet von tools/make_demo_logo.py) und sein Name im ``logos``-Ordner des Benutzers
+DEMO_LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_data", "test", "demo_logo.png")
+DEMO_LOGO_NAME = "demo_logo.png"
 
 BANNER_TEXT = "Demo-Modus – Beispieldaten, nicht für die echte Buchhaltung"
 
@@ -120,6 +124,20 @@ def prepare(log=print):
     return SEEDED
 
 
+def _install_logo(db):
+    """Der eigenen Firma der Demodaten ihr Logo geben: Die App legt die mitgelieferte Datei selbst im ``logos``-Ordner des
+    Benutzers ``demo`` ab und trägt sie ein – kein Upload eines Besuchers (der bleibt im Demo-Modus gesperrt). Fehlt die Datei
+    im Paket oder gibt es keine eigene Firma, bleibt die Demo ohne Logo; das Laden der Demodaten scheitert daran nie."""
+    own = db.fetch_contacts("own")
+    if not own or not os.path.isfile(DEMO_LOGO):
+        return
+    try:
+        shutil.copyfile(DEMO_LOGO, os.path.join(userctx.user_subdir("logos"), DEMO_LOGO_NAME))
+    except OSError:
+        return
+    db.set_contact_logo(own[0][0], f"data/logos/{DEMO_LOGO_NAME}")
+
+
 def _seed():
     from db import Database
     os.makedirs(userctx.DATA_ROOT, exist_ok=True)
@@ -134,6 +152,7 @@ def _seed():
         db.load_test_seed_data(include_invoices=False, include_dated=False)
         from demo_seed import load_demo_scenario
         load_demo_scenario(db)
+        _install_logo(db)
         # Marker zuletzt: bricht das Laden ab, bleibt das Verzeichnis „belegt“ und
         # wird beim nächsten Start nicht blind erneut befüllt.
         with open(_marker_path(), "w", encoding="utf-8") as f:
