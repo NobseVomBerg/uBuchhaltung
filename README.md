@@ -23,67 +23,7 @@ documentation are in German.
   <img alt="Dashboard mit Monatsverlauf und Einnahmen-Überschuss-Rechnung" src="docs/screenshots/dashboard.png">
 </picture>
 
-<details>
-<summary><b>Weitere Screenshots</b> (Auswertungen, Buchungen, Rechnungen, Anlagen, Fahrtenbuch, Arbeitszeiten)</summary>
-
-**Betriebswirtschaftliche Auswertung** – ein Monat und das laufende Jahr im Vergleich mit dem Vorjahr, auch als PDF und CSV
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/bwa-dark.png">
-  <img alt="Betriebswirtschaftliche Auswertung" src="docs/screenshots/bwa.png">
-</picture>
-
-**Summen- und Saldenliste** – je Konto Anfangssaldo, Soll, Haben und Endsaldo, auch als PDF und CSV
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/susa-dark.png">
-  <img alt="Summen- und Saldenliste" src="docs/screenshots/susa.png">
-</picture>
-
-**Liquiditätsrechnung** – vom Ergebnis zur Veränderung der flüssigen Mittel, auch als PDF
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/liquiditaet-dark.png">
-  <img alt="Liquiditätsrechnung" src="docs/screenshots/liquiditaet.png">
-</picture>
-
-**Buchungen** – Bankbewegungen mit Kontierung, Split-Buchungen und Rechnungszahlungen
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/transactions-dark.png">
-  <img alt="Buchungsliste" src="docs/screenshots/transactions.png">
-</picture>
-
-**Rechnungen** – Status von Entwurf bis bezahlt, offene Posten und Teilzahlungen
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/invoice-list-dark.png">
-  <img alt="Rechnungsliste" src="docs/screenshots/invoice-list.png">
-</picture>
-
-**Anlagenverzeichnis** – Restbuchwerte und geplante AfA
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/assets-dark.png">
-  <img alt="Anlagenverzeichnis" src="docs/screenshots/assets.png">
-</picture>
-
-**Fahrtenbuch**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/trips-dark.png">
-  <img alt="Fahrtenbuch" src="docs/screenshots/trips.png">
-</picture>
-
-**Arbeitszeiten**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/worktime-dark.png">
-  <img alt="Arbeitszeiten" src="docs/screenshots/worktime.png">
-</picture>
-
-Alle Screenshots zeigen erfundene Beispieldaten aus dem [Demo-Modus](#schnellstart).
-</details>
+Weitere Bilder: [Blick in die Oberfläche](#blick-in-die-oberfläche).
 
 ## Schnellstart
 
@@ -130,6 +70,85 @@ Ohne Docker: `pip install -r requirements.txt` und `python main.py`
 | **Außerdem** | Arbeitszeiten mit Stundenzettel, Fahrtenbuch, ein Benutzer ohne Anmeldung oder mehrere mit Login, Datensicherung, Dark Mode |
 
 Alle Funktionen ausführlich: [Funktionen im Detail](#funktionen-im-detail).
+
+### Blick in die Oberfläche
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Betriebswirtschaftliche Auswertung</b><br>
+      Ein Monat und das laufende Jahr im Vergleich mit dem Vorjahr, auch als PDF und CSV<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/bwa-dark.png">
+        <img alt="Betriebswirtschaftliche Auswertung" src="docs/screenshots/bwa.png">
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <b>Summen- und Saldenliste</b><br>
+      Je Konto Anfangssaldo, Soll, Haben und Endsaldo, auch als PDF und CSV<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/susa-dark.png">
+        <img alt="Summen- und Saldenliste" src="docs/screenshots/susa.png">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Liquiditätsrechnung</b><br>
+      Vom Ergebnis zur Veränderung der flüssigen Mittel, auch als PDF<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/liquiditaet-dark.png">
+        <img alt="Liquiditätsrechnung" src="docs/screenshots/liquiditaet.png">
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <b>Buchungen</b><br>
+      Bankbewegungen mit Kontierung, Split-Buchungen und Rechnungszahlungen<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/transactions-dark.png">
+        <img alt="Buchungsliste" src="docs/screenshots/transactions.png">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Rechnungen</b><br>
+      Status von Entwurf bis bezahlt, offene Posten und Teilzahlungen<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/invoice-list-dark.png">
+        <img alt="Rechnungsliste" src="docs/screenshots/invoice-list.png">
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <b>Anlagenverzeichnis</b><br>
+      Restbuchwerte und geplante AfA<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/assets-dark.png">
+        <img alt="Anlagenverzeichnis" src="docs/screenshots/assets.png">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Fahrtenbuch</b><br>
+      Fahrten mit Tachoständen und Belegbezug<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/trips-dark.png">
+        <img alt="Fahrtenbuch" src="docs/screenshots/trips.png">
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <b>Arbeitszeiten</b><br>
+      Zeiten je Person, mit Stundenzettel als PDF<br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/worktime-dark.png">
+        <img alt="Arbeitszeiten" src="docs/screenshots/worktime.png">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+Alle Screenshots zeigen erfundene Beispieldaten aus dem [Demo-Modus](#schnellstart).
 
 ## Gut zu wissen
 
