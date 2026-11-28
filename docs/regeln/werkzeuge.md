@@ -18,6 +18,11 @@
   - WISO-Datenbank (`wiso_upload.DEMO_REFUSED`), Belege `POST /receipts/upload` (`upload_handler.RECEIPTS_DEMO_REFUSED`), Kontoauszüge `POST /upload_receipts` (`upload_handler.STATEMENTS_DEMO_REFUSED`; `POST /confirm_transactions` ebenfalls 403, gelöscht wird nichts;
     `tests/test_statement_upload_demo.py`), Logo `POST /masterdata/contacts/upload-logo` (`handlers.LOGO_DEMO_REFUSED`), WISO-Textexport `POST /wiso/import` (`handlers.WISO_TEXT_DEMO_REFUSED`).
   - **Ein neuer Upload-Weg braucht dieselbe Sperre** (`tests/test_demo_uploads_closed.py` zählt die Wege auf).
+  - **Logo der Demo-Firma:** Die App legt es beim Anlegen der Demodaten selbst ab (`demo._install_logo`: `seed_data/test/demo_logo.png`
+    in den `logos`-Ordner des Benutzers `demo`, der logische Pfad über `Database.set_contact_logo` bei der eigenen Firma) – kein
+    Upload eines Besuchers, der bleibt gesperrt. Gezeichnet von `tools/make_demo_logo.py` (frei erfunden, PNG, durchsichtiger
+    Hintergrund). Fehlt die Datei, entstehen die Demodaten ohne Logo. Die Testdaten selbst (`load_test_seed_data`) tragen keines.
+    `tests/test_demo_logo.py`
 - **Großer Bestand:** Neben dem handgepflegten Szenario (`demo_scenario.json`, unverändert) erzeugt `demo_history.build_history(today, profile)` mehrere Jahre – rein, ohne Datenbank, Zufall und Uhr (Auswahl je Monat über `zlib.crc32`,
   Tabellen `seed_data/test/demo_history.json`). Profil `full` = drei volle Vorjahre + laufendes Jahr (≈ 300 Rechnungen; `demo._seed` → `load_demo_scenario(db)`), `test` = ein Vorjahr.
   - `DemoScenario(db, today, extra=…, documents_days=…)` hängt Vorgaben an die Listen des Szenarios (ohne `extra` genau das Szenario) und lädt alle Rechnungsereignisse über EINE Warteschlange nach Datum; Nummern je Jahr in Datumsfolge,
@@ -29,6 +34,8 @@
   - `load_test_seed_data(include_dated=False)` lässt fest datierte Buchungen, Anlagen, Angebote, Arbeitszeiten weg (Demo-Start); `convert_quote_to_invoice(quote_id, today=…)` nimmt den Tag der Demodaten.
 - README-Bilder: `node tools/screenshots.mjs` → `docs/screenshots/` (hell + `*-dark.png`, README bindet beide per `<picture>`).
   Ohne Node: `python tools/screenshots_firefox.py` (Firefox ohne Fenster, Wegwerf-Profil, dieselben Seiten und Dateinamen –
-  `tests/test_screenshot_tools.py` hält die beiden Listen gleich). Beide nehmen ein echtes 1440×900 großes Fenster bei doppelter
-  Auflösung auf, nie eine vergrößerte Seite: Die Rechnungsseite hängt von der Fensterbreite ab. Alle Bilder mit EINEM der beiden
-  Werkzeuge erzeugen (Datumsfelder und Knöpfe sehen je Browser anders aus).
+  `tests/test_screenshot_tools.py` hält Listen und Fenstergrößen gleich). Beide nehmen ein echtes 1440×900 großes Fenster bei
+  doppelter Auflösung auf, nie eine vergrößerte Seite: Die Rechnungsseite hängt von der Fensterbreite ab. Sie (`WIDE`) bekommt
+  ein 1920×1200 großes Fenster bei Maßstab 1,5, damit das Formular neben der Liste steht; jedes Bild ist 2880×1800 Bildpunkte groß.
+  Alle Bilder mit EINEM der beiden Werkzeuge erzeugen (Datumsfelder und Knöpfe sehen je Browser anders aus);
+  `python tools/screenshots_firefox.py <Name>` erneuert einzelne.

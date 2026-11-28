@@ -48,6 +48,14 @@ const SHOTS = [
   { file: 'worktime',     path: '/worktime' },
 ];
 
+// Fenster je Seite: Breite und Höhe in CSS-Pixeln, Maßstab (deviceScaleFactor) – das Bild ist immer 2880×1800 Bildpunkte groß.
+// Die Rechnungsseite stellt das Formular erst über 1440 Pixel Fensterbreite neben die Liste und zeigt erst über 1700 Pixel
+// alle Spalten der Liste (docs/regeln/oberflaeche.md): Die Seiten in WIDE bekommen deshalb das breitere Fenster.
+// tools/screenshots_firefox.py führt dieselben Werte (tests/test_screenshot_tools.py hält sie gleich).
+const WINDOW = { width: 1440, height: 900, scale: 2 };
+const WIDE_WINDOW = { width: 1920, height: 1200, scale: 1.5 };
+const WIDE = ['invoice-list'];
+
 async function waitForServer(url, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try { if ((await fetch(url)).ok) return; } catch { /* noch nicht bereit */ }
@@ -75,18 +83,22 @@ try {
       env: { ...process.env, LANG: 'de_DE.UTF-8', LANGUAGE: 'de_DE:de', LC_ALL: 'de_DE.UTF-8' },
       ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {}) });
   for (const [scheme, suffix] of [['light', ''], ['dark', '-dark']]) {
-    const ctx = await browser.newContext({
-      viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: scheme, locale: 'de-DE', timezoneId: 'Europe/Berlin',
-      extraHTTPHeaders: { 'Accept-Language': 'de-DE,de' },
-    });
-    const page = await ctx.newPage();
-    for (const s of SHOTS) {
-      await page.goto(BASE + s.path, { waitUntil: 'networkidle' });
-      const target = join(OUT, `${s.file}${suffix}.png`);
-      await page.screenshot({ path: target });
-      console.log('✓', target);
+    // Der Maßstab gehört zum Kontext: je Fenstergröße ein eigener
+    for (const [win, shots] of [[WINDOW, SHOTS.filter(s => !WIDE.includes(s.file))],
+                                [WIDE_WINDOW, SHOTS.filter(s => WIDE.includes(s.file))]]) {
+      const ctx = await browser.newContext({
+        viewport: { width: win.width, height: win.height }, deviceScaleFactor: win.scale, colorScheme: scheme,
+        locale: 'de-DE', timezoneId: 'Europe/Berlin', extraHTTPHeaders: { 'Accept-Language': 'de-DE,de' },
+      });
+      const page = await ctx.newPage();
+      for (const s of shots) {
+        await page.goto(BASE + s.path, { waitUntil: 'networkidle' });
+        const target = join(OUT, `${s.file}${suffix}.png`);
+        await page.screenshot({ path: target });
+        console.log('✓', target);
+      }
+      await ctx.close();
     }
-    await ctx.close();
   }
   // Auf 256 Farben verkleinern (Pillow kommt mit pdfplumber aus requirements.txt)
   const shrink = spawn(process.env.PYTHON || 'python3', ['-c',
