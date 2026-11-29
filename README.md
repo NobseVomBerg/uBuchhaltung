@@ -51,8 +51,15 @@ docker run -d --name ubuchhaltung --restart unless-stopped \
 Unter Unraid geht es ohne Kommandozeile: im Tab **Apps** (Community Applications)
 nach „uBuchhaltung“ suchen. Danach unter `http://<host>:2824` öffnen; die
 Ersteinrichtung läuft im Browser.
-Ohne Docker: `pip install -r requirements.txt` und `python main.py`
-(Python 3.13 oder neuer, dann unter `http://localhost:8080`). Mehr dazu unter
+
+Ohne Docker direkt mit Python (3.13 oder neuer):
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+Danach unter `http://localhost:8080` öffnen. Mehr dazu unter
 [Installation und Start](#installation-und-start) und in
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
