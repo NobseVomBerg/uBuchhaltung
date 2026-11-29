@@ -51,7 +51,8 @@ from db.invoice_versions import CorrectionInvalid
 from db.invoice_payments import (PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
                                  has_mixed_rates)
 from db.invoice_repair import REBUILD_WARNING
-from db.numbering import NumberRangeError, number_format_error
+from db.numbering import (KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, NEW_RANGE, NumberRangeError, new_range_year,
+                          number_format_error)
 from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
 from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
@@ -84,15 +85,51 @@ def handle_add_receipt(db, post_data):
                             _form_text(post_data, "info"))
     return 303, "/receipts"
 
+# Meldungen zu „Beleg ändern“ (feste Sätze, eingesetzt wird nur eine Nummer): Wechselt das Datum eines Belegs mit unveränderter Nummer in ein
+# anderes Jahr, bekommt er die nächste Nummer des Kreises dieses Jahres – oder behält seine, und die Seite sagt, warum (``Database.update_receipt``)
+RECEIPT_RENUMBERED = 'Der Beleg hat die neue Nummer {new} bekommen: Sein Datum liegt jetzt in einem anderen Jahr.'
+RECEIPT_FILE_STAYS = ' Die Datei liegt weiter unter ihrem bisherigen Namen.'
+RECEIPT_KEPT_NOT_LAST = 'Die Nummer {old} bleibt: Sie ist nicht die zuletzt vergebene ihres Nummernkreises.'
+RECEIPT_KEPT_IN_USE = 'Die Nummer {old} bleibt: Eine Buchung oder ein anderer Beleg trägt sie.'
+RECEIPT_KEPT_NO_COUNTER = 'Die Nummer {old} bleibt: Der Nummernkreis des neuen Jahres liefert keine Nummer.'
+RECEIPT_NUMBER_SHOWN = 60             # so viele Zeichen einer Nummer stehen höchstens in der Meldung (die Adresse der Weiterleitung bleibt kurz)
+
+
+def _shown_number(number):
+    """Eine Nummer für die Meldung: höchstens ``RECEIPT_NUMBER_SHOWN`` Zeichen, ein längerer Rest wird zu „…“."""
+    text = str(number or '')
+    return text if len(text) <= RECEIPT_NUMBER_SHOWN else text[:RECEIPT_NUMBER_SHOWN - 1] + '…'
+
+
+def receipt_update_message(result):
+    """Die Meldung zu dem, was ``Database.update_receipt`` getan hat (``ReceiptUpdate``) – ``None``, wenn es nichts zu melden gibt: eine neue Nummer
+    wegen des Jahreswechsels (mit dem Zusatz, dass die Datei ihren Namen behielt, wenn der Beleg eine hat und sie nicht mit umzog) oder der Grund,
+    warum die Nummer trotz Jahreswechsel bleibt. Jeder Satz ist fest; eingesetzt wird nur die Nummer."""
+    if result.renumbered:
+        text = RECEIPT_RENUMBERED.format(new=_shown_number(result.number))
+        return text + RECEIPT_FILE_STAYS if result.has_file and not result.moved else text
+    if result.kept == KEPT_NOT_LAST:
+        return RECEIPT_KEPT_NOT_LAST.format(old=_shown_number(result.old_number))
+    if result.kept == KEPT_IN_USE:
+        return RECEIPT_KEPT_IN_USE.format(old=_shown_number(result.old_number))
+    if result.kept == KEPT_NO_COUNTER:
+        return RECEIPT_KEPT_NO_COUNTER.format(old=_shown_number(result.old_number))
+    return None
+
+
 def handle_update_receipt(db, post_data):
     """Handle updating receipt. Ohne gültige ID: 400, nichts geschrieben. Den gespeicherten Pfad ändert das Formular nie – ein
-    mitgeschicktes ``path`` wird überhört."""
+    mitgeschicktes ``path`` wird überhört; ihn ändert nur ``Database.update_receipt``, wenn die Datei mit einer neuen Nummer umzieht.
+
+    Weiter auf die Belegliste (``/receipts``); gibt es etwas zu melden (``receipt_update_message``), steht es als ``?msg=`` in der Adresse –
+    die Seite zeigt es nur über ``script_json`` und ``appMsg``."""
     receipt_id = _form_id(post_data.get("id", [""])[0])
     if receipt_id is None:
         return 400, INVALID_REQUEST
-    db.update_receipt(receipt_id, _form_text(post_data, "number"), _form_text(post_data, "date"),
-                      _form_text(post_data, "filename"), _form_text(post_data, "info"))
-    return 303, "/receipts"
+    result = db.update_receipt(receipt_id, _form_text(post_data, "number"), _form_text(post_data, "date"),
+                               _form_text(post_data, "filename"), _form_text(post_data, "info"))
+    message = receipt_update_message(result) if result.found else None
+    return 303, "/receipts" if message is None else f"/receipts?msg={quote(message, safe='')}"
 
 
 def delete_receipt_with_file(db, receipt_id):
@@ -473,7 +510,9 @@ def handle_transaction_suggest(db: Database, qs: dict):
     Liefert SKR-Konto und Steuersatz der zuletzt gleich kontierten Buchung
     desselben Empfängers sowie die nächste freie Beleg-Nr. – als JSON, damit
     die Maske die Felder füllt, ohne zu speichern. Verbraucht wird die Nummer
-    erst beim Speichern (siehe consume_number).
+    erst beim Speichern (siehe consume_number; gibt es den Kreis des Jahres
+    noch nicht, ist ``range_id`` ``new:<JJJJ>`` – NEW_RANGE mit dem Jahr – und
+    das Speichern legt ihn für dieses Jahr an: consume_receipt_number).
 
     War die Vorlage ein Split, kommen alle Teilbuchungen mit; die Maske fragt
     dann nach, ob sie übernommen werden sollen.
@@ -1270,11 +1309,20 @@ def handle_add_transaction(db: Database, post_data):
         # Vorgeschlagene Beleg-Nr. jetzt verbrauchen (todo #1): der Vorschlag
         # selbst zählt den Kreis nicht weiter, sonst verbrennte jeder Klick
         # eine Nummer. consume_number prüft, ob die Nummer noch die nächste
-        # ist – hat der Nutzer sie überschrieben, passiert nichts.
+        # ist – hat der Nutzer sie überschrieben, passiert nichts. Kam der
+        # Vorschlag aus einem Kreis, den es für sein Jahr noch nicht gab
+        # (``new:<JJJJ>``, NEW_RANGE), legt consume_receipt_number ihn jetzt an –
+        # für das Jahr der Kennung, nicht das Datum der Buchung. Eine andere
+        # Kennung mit diesem Anfang gilt als ungültig und verbraucht nichts.
         suggest_range_id = post_data.get('suggest_range_id', [''])[0].strip()
         if suggest_range_id and document_nr:
             try:
-                db.consume_number(int(suggest_range_id), document_nr)
+                if suggest_range_id.startswith(NEW_RANGE):
+                    new_year = new_range_year(suggest_range_id)
+                    if new_year is not None:
+                        db.consume_receipt_number(new_year, document_nr)
+                else:
+                    db.consume_number(int(suggest_range_id), document_nr)
             except Exception as e:
                 print(f"Error consuming number range {suggest_range_id}: {e}")
 

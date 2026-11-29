@@ -13,8 +13,13 @@
   Name der Ordner des Kontoauszug-Imports); eine vorhandene Datei wird nie überschrieben (``_2``, ``_3`` …).
 * Die Datei wird VOR der Transaktion als Teildatei geschrieben (das Schreiben hält keine Schreibsperre der Datenbank); danach belegt die
   Transaktion nur den Namen. Ein Jahresordner, der ein Link ist, nimmt nichts an.
-* Ohne jeden Kreis „Belegnummern Firma“ entsteht einer für das LAUFENDE Jahr – sonst nie von selbst. Eine eigene Nummer hebt einen
-  Zähler nur bis ``MAX_RECEIPT_RUNNING`` und löst nie einen Fehler aus.
+* Jedes Belegjahr hat seinen Kreis „Belegnummern Firma“: Hat der Beleg ein Datum in einem Jahr ohne Kreis, entsteht einer (Buchstabe, Zusatz
+  und Vorlage des jüngsten Kreises mit Jahreszahl in der Vorlage, Zähler 0; ohne jeden Kreis Buchstabe ``B`` und die Standardvorlage) – nie für ein
+  Jahr, das noch nicht begonnen hat. Eine eigene Nummer hebt einen Zähler nur bis ``MAX_RECEIPT_RUNNING`` und löst nie einen Fehler aus.
+* Nur ein gültiges ISO-Datum der Jahre 1900–2200 bestimmt das Belegjahr des Kreises (höchstens das laufende); jedes andere – leer, „0202-05-01“, ein
+  Text – gilt als das laufende Jahr und legt nie einen Kreis für ein Jahr an, das es nie gab.
+* Die Antwort nennt je Beleg, ob das Datum aus der Datei stammt (``dateRead``; sonst ist der Tag des Uploads eingesetzt), und die Seite des Belegs
+  sagt es nach dem Upload einer einzelnen Datei (``/receipts/edit?id=<n>&uploaded=1&date_read=0|1``).
 * Vor dem ersten gelesenen Byte stehen das CSRF-Token, die Herkunft, der Demo-Modus (abgeschaltet) und die Größe.
 * Das Formular „Beleg hinzufügen“ (Papierbeleg) verbraucht die Nummer jetzt auch; ein Pfad wird dort nie angenommen.
 
@@ -26,6 +31,7 @@ import json
 import os
 import re
 import sqlite3
+from urllib.parse import quote
 
 import pytest
 
@@ -33,12 +39,16 @@ import auth
 import demo
 import userctx
 from db import Database, numbering
+from db.receipts import ReceiptUpdate
 from server import receipt_files
 from server.app import MAX_UPLOAD_BODY
+from server.handlers import (RECEIPT_FILE_STAYS, RECEIPT_KEPT_IN_USE, RECEIPT_KEPT_NO_COUNTER, RECEIPT_KEPT_NOT_LAST,
+                             RECEIPT_RENUMBERED, receipt_update_message)
+from server.pages import script_json
 from server.upload_handler import (MAX_RECEIPT_FILES, RECEIPT_EMPTY_FILE, RECEIPT_NO_NUMBER_HINT, RECEIPT_STATEMENT_HINT,
                                    RECEIPT_TOO_MANY_FILES, RECEIPT_UPLOAD_FAILED, RECEIPTS_DEMO_REFUSED)
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, app_msg_arguments
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post, send
 from tests.test_backup_download import make_symlink
 from tests.test_body_limits import assert_closed, exchange
@@ -145,7 +155,7 @@ def test_an_uploaded_file_becomes_a_receipt_with_number_date_name_and_file(serve
     content = plain_pdf()
     entries = created(upload(server_port, circle, ('rechnung.pdf', content)))
     (row,) = circle.db.fetch_receipts()
-    assert entries == [{'filename': 'rechnung.pdf', 'status': 'created', 'id': row[0], 'number': '26B001', 'date': DAY}]
+    assert entries == [{'filename': 'rechnung.pdf', 'status': 'created', 'id': row[0], 'number': '26B001', 'date': DAY, 'dateRead': False}]
     assert row[1:] == ('26B001', DAY, 'rechnung.pdf', 'Belege/2026/26B001_rechnung.pdf', '')     # relativ, mit /, vom Server
     assert read(belege('2026', '26B001_rechnung.pdf')) == content
     assert counter(circle.db) == 1
@@ -175,27 +185,28 @@ def test_a_circle_without_a_usable_template_gives_the_receipt_no_number_a_hint_a
     assert [r[2:4] for r in auto_login.db.fetch_number_ranges('receipt_company')] == [(2026, 'B')]       # kein zweiter Kreis
 
 
-def test_without_any_circle_the_first_upload_creates_one_for_the_current_year_and_numbers_from_it(server_port, auto_login, monkeypatch):
-    """Ein Bestand ohne Kreis „Belegnummern Firma“: Der erste Upload legt einen an – für das LAUFENDE Jahr, nicht für das Jahr des
-    Belegdatums (es stammt aus der hochgeladenen Datei) – und nummeriert aus ihm; der zweite zählt weiter, ohne einen zweiten Kreis."""
+def test_without_any_circle_the_first_upload_creates_one_for_the_year_of_the_receipt_and_numbers_from_it(server_port, auto_login, monkeypatch):
+    """Ein Bestand ohne Kreis „Belegnummern Firma“: Der erste Upload legt einen an – für das Jahr des Belegdatums, nicht für das laufende
+    (hier 2031) – und nummeriert aus ihm; der zweite zählt weiter, ohne einen zweiten Kreis."""
     monkeypatch.setattr(numbering, '_current_year', lambda: 2031)
     first, second = created(upload(server_port, auto_login, ('a.pdf', plain_pdf()), ('b.pdf', plain_pdf())))
-    assert (first['number'], second['number']) == ('31B001', '31B002') and first['date'] == second['date'] == DAY
+    assert (first['number'], second['number']) == ('26B001', '26B002') and first['date'] == second['date'] == DAY
     assert 'hint' not in first and 'hint' not in second
     assert [row[1:] for row in auto_login.db.fetch_number_ranges('receipt_company')] == [
-        ('receipt_company', 2031, 'B', '', 2, 'Belegnummern Firma', '{yy}{l}{nnn}{s}')]
-    assert files_in(belege()) == ['2026/31B001_a.pdf', '2026/31B002_b.pdf']                    # der Ordner folgt dem Belegdatum
-    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['31B001', '31B002']
+        ('receipt_company', 2026, 'B', '', 2, 'Belegnummern Firma', '{yy}{l}{nnn}{s}')]
+    assert files_in(belege()) == ['2026/26B001_a.pdf', '2026/26B002_b.pdf']
+    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['26B001', '26B002']
 
 
-def test_a_new_year_never_creates_a_circle_by_itself(server_port, auto_login, monkeypatch):
-    """Es entsteht nur ein Kreis, wenn es noch keinen gibt – auch zum Jahreswechsel nie ein weiterer: Der Kreis des Vorjahres zählt weiter,
-    wie es der Vorschlag der Seite zeigt."""
+def test_a_receipt_of_a_new_year_gets_a_circle_of_its_own_that_starts_at_one(server_port, auto_login, monkeypatch):
+    """Ein Beleg des neuen Jahres bekommt den Kreis dieses Jahres, und der beginnt wieder bei 1 – der Kreis des Vorjahres bleibt, wie er ist."""
     auto_login.db.insert_number_range('receipt_company', 2026, 'B', current_number=3)
     monkeypatch.setattr(numbering, '_current_year', lambda: 2027)
+    monkeypatch.setattr(receipt_files, '_today', lambda: '2027-01-05')
     (entry,) = created(upload(server_port, auto_login, ('rechnung.pdf', plain_pdf())))
-    assert entry['number'] == '26B004'
-    assert [(r[2], r[5]) for r in auto_login.db.fetch_number_ranges('receipt_company')] == [(2026, 4)]
+    assert entry['number'] == '27B001' and entry['date'] == '2027-01-05'
+    assert [(r[2], r[5]) for r in auto_login.db.fetch_number_ranges('receipt_company')] == [(2027, 1), (2026, 3)]
+    assert files_in(belege()) == ['2027/27B001_rechnung.pdf']
 
 
 def test_a_template_without_a_counter_gives_no_number_either(server_port, auto_login):
@@ -205,14 +216,18 @@ def test_a_template_without_a_counter_gives_no_number_either(server_port, auto_l
     assert auto_login.db.fetch_number_ranges('receipt_company')[0][5] == 0
 
 
-def test_a_year_without_a_circle_takes_the_youngest_circle_like_the_proposal_does(server_port, auto_login):
-    """Wie ``peek_next_number`` und ``consume_number``: Gibt es für das Jahr des Belegs keinen Kreis, zählt der jüngste weiter."""
-    auto_login.db.insert_number_range('receipt_company', 2025, 'B', current_number=11)
+def test_a_year_without_a_circle_gets_one_with_letter_suffix_and_template_of_the_youngest_and_starts_at_one(server_port, auto_login):
+    """Gibt es für das Jahr des Belegs keinen Kreis, entsteht einer mit Buchstabe, Zusatz und Vorlage des jüngsten Kreises (seine Vorlage
+    trägt eine Jahreszahl) – der Zähler beginnt bei 0, der Kreis des Vorjahres bleibt, wie er ist. ``peek_next_number`` schlägt dieselbe Nummer vor."""
+    auto_login.db.insert_number_range('receipt_company', 2025, 'F', prefix='_X', current_number=11)
+    assert auto_login.db.peek_next_number('receipt_company', 2026) == ('26F001_X', 'new:2026')      # der Vorschlag legt nichts an
+    assert [r[2:4] for r in auto_login.db.fetch_number_ranges('receipt_company')] == [(2025, 'F')]
     (entry,) = created(upload(server_port, auto_login, ('rechnung.pdf', plain_pdf())))           # der Tag des Uploads liegt in 2026
-    assert entry['number'] == '25B012' and entry['date'] == DAY
-    assert files_in(belege()) == ['2026/25B012_rechnung.pdf']                                  # der Ordner folgt dem Belegdatum
-    assert [r[2:4] for r in auto_login.db.fetch_number_ranges('receipt_company')] == [(2025, 'B')]
-    assert counter(auto_login.db) == 12
+    assert entry['number'] == '26F001_X' and entry['date'] == DAY
+    assert files_in(belege()) == ['2026/26F001_X_rechnung.pdf']
+    assert [row[1:] for row in auto_login.db.fetch_number_ranges('receipt_company')] == [
+        ('receipt_company', 2026, 'F', '_X', 1, 'Belegnummern Firma', '{yy}{l}{nnn}{s}'),
+        ('receipt_company', 2025, 'F', '_X', 11, '', '{yy}{l}{nnn}{s}')]
 
 
 # ── Kontoauszüge sind Belege wie jede andere Datei ───────────────────────────
@@ -222,7 +237,7 @@ def test_a_bank_statement_is_a_receipt_with_the_date_of_the_statement_and_a_hint
     (entry,) = created(upload(server_port, circle, ('auszug-januar.pdf', content)))
     (row,) = circle.db.fetch_receipts()
     assert entry == {'filename': 'auszug-januar.pdf', 'status': 'created', 'id': row[0], 'number': '25B005',
-                     'date': '2025-01-03', 'hint': RECEIPT_STATEMENT_HINT}
+                     'date': '2025-01-03', 'dateRead': True, 'hint': RECEIPT_STATEMENT_HINT}
     assert RECEIPT_STATEMENT_HINT == ('Kontoauszug erkannt und als Beleg abgelegt – '
                                       'Umsätze werden auf der Seite „Buchungen“ importiert.')
     assert row[2] == '2025-01-03' and row[4] == 'Belege/2025/25B005_auszug-januar.pdf'
@@ -242,12 +257,41 @@ def test_camt_and_csv_statements_are_receipts_too(server_port, circle):
     camt = read(os.path.join(FIXTURES, 'camt', 'camt053_v02.xml'))
     csv = new_format(*NEW_ROWS).encode('utf-8-sig')
     entries = created(upload(server_port, circle, ('camt.xml', camt), ('umsaetze.csv', csv)))
-    assert [(e['filename'], e['date'], e['hint']) for e in entries] == [
-        ('camt.xml', '2026-03-31', RECEIPT_STATEMENT_HINT),                      # das Belegdatum nennt der Auszug
-        ('umsaetze.csv', DAY, RECEIPT_STATEMENT_HINT)]                           # eine Umsatzliste nennt keines: der Tag des Uploads
+    assert [(e['filename'], e['date'], e['dateRead'], e['hint']) for e in entries] == [
+        ('camt.xml', '2026-03-31', True, RECEIPT_STATEMENT_HINT),                # das Belegdatum nennt der Auszug
+        ('umsaetze.csv', DAY, False, RECEIPT_STATEMENT_HINT)]                    # eine Umsatzliste nennt keines: der Tag des Uploads
     assert files_in(belege()) == ['2026/26B001_camt.xml', '2026/26B002_umsaetze.csv']
     assert read(belege('2026', '26B001_camt.xml')) == camt and read(belege('2026', '26B002_umsaetze.csv')) == csv
     assert not os.path.exists(os.path.join(admin_dir(), 'pending_imports'))
+
+
+# ── Woher das Datum stammt ───────────────────────────────────────────────────
+def test_receipt_date_says_whether_the_date_comes_from_the_file(circle):
+    """Das Dritte von ``receipt_date``: ``True``, wenn die Datei ein gültiges Datum genannt hat (ein Auszug, ein PDF mit „erstellt am …“), sonst
+    ``False`` – dann steht der Tag des Uploads da."""
+    camt = read(os.path.join(FIXTURES, 'camt', 'camt053_v02.xml'))
+    csv = new_format(*NEW_ROWS).encode('utf-8-sig')
+    files = [('camt.xml', camt), ('umsaetze.csv', csv), ('auszug.pdf', statement_pdf()),
+             ('rechnung.pdf', make_pdf([['Eine Rechnung', 'erstellt am 15.02.2026']])), ('ohne-datum.pdf', plain_pdf()),
+             ('foto.png', b'\x89PNG\r\n\x1a\nbild'), ('kaputt.xml', b'<keine-camt-datei/>')]
+    userctx.set_user(installation.ADMIN)
+    try:
+        found = [receipt_files.receipt_date(name, content) for name, content in files]
+    finally:
+        userctx.clear()
+    assert found == [('2026-03-31', True, True),            # der Auszug nennt sein Belegdatum
+                     (DAY, True, False),                    # eine Umsatzliste nennt keines
+                     ('2025-01-03', True, True),
+                     ('2026-02-15', False, True),           # kein Auszug, aber das PDF nennt ein Datum
+                     (DAY, False, False), (DAY, False, False), (DAY, False, False)]
+
+
+def test_the_answer_of_the_upload_says_per_file_whether_its_date_comes_from_the_file(server_port, circle):
+    named = make_pdf([['Eine Rechnung', 'erstellt am 15.02.2026']])
+    first, second = created(upload(server_port, circle, ('mit-datum.pdf', named), ('ohne-datum.pdf', plain_pdf())))
+    assert (first['date'], first['dateRead']) == ('2026-02-15', True)
+    assert (second['date'], second['dateRead']) == (DAY, False)                               # der Tag des Uploads
+    assert [row[2] for row in circle.db.fetch_receipts()] == ['2026-02-15', DAY]               # gespeichert ist das angezeigte Datum
 
 
 @pytest.mark.parametrize('name, content', [
@@ -259,7 +303,8 @@ def test_camt_and_csv_statements_are_receipts_too(server_port, circle):
 ])
 def test_a_file_that_cannot_be_read_as_a_statement_is_a_receipt_all_the_same(server_port, circle, capsys, name, content):
     (entry,) = created(upload(server_port, circle, (name, content)))
-    assert entry == {'filename': name, 'status': 'created', 'id': entry['id'], 'number': '26B001', 'date': DAY}   # kein Hinweis
+    assert entry == {'filename': name, 'status': 'created', 'id': entry['id'], 'number': '26B001', 'date': DAY,
+                     'dateRead': False}                                                     # kein Hinweis, das Datum ist der Tag des Uploads
     assert read(belege('2026', f'26B001_{name}')) == content
     assert 'Traceback' not in capsys.readouterr().err and staging_is_empty()
 
@@ -272,7 +317,7 @@ def test_reading_a_pdf_leaves_nothing_behind_and_logs_no_content_even_when_the_r
     monkeypatch.setattr(document_parser.DocumentParser, 'parse_document', broken)
     userctx.set_user(installation.ADMIN)
     try:
-        assert receipt_files.receipt_date('x.pdf', plain_pdf()) == (DAY, False)
+        assert receipt_files.receipt_date('x.pdf', plain_pdf()) == (DAY, False, False)
         folder = os.path.join(userctx.user_data_dir(), 'upload_tmp', 'receipts')
     finally:
         userctx.clear()
@@ -884,13 +929,22 @@ def test_an_own_number_stays_and_raises_the_counter_but_never_lowers_it(server_p
 
 def test_the_form_without_a_circle_stores_a_typed_number_as_typed_and_creates_no_circle(server_port, auto_login):
     add_receipt(server_port, auto_login, number='A-1')
-    add_receipt(server_port, auto_login, number='26B001')                                              # auch eine, die zu einer Vorlage passen würde
-    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['A-1', '26B001']
+    add_receipt(server_port, auto_login, number='26B007')                                              # auch eine, die zu einer Vorlage passen würde (nicht der Vorschlag 26B001)
+    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['A-1', '26B007']
     assert auto_login.db.fetch_number_ranges('receipt_company') == []                                   # eine eigene Nummer legt keinen Kreis an
 
 
-def test_the_form_without_a_number_and_without_any_circle_creates_the_circle_of_the_current_year(server_port, auto_login):
-    """Wie beim Upload: Die Nummer, die der Vorschlag nicht kannte (es gibt keinen Kreis), kommt aus einem neuen Kreis des laufenden Jahres."""
+def test_a_circle_that_the_form_creates_later_starts_behind_the_numbers_typed_before(server_port, auto_login):
+    """Eine eigene Nummer, die zur Vorlage passt, legt keinen Kreis an – der Kreis, der danach für das Jahr entsteht, beginnt aber hinter ihr:
+    Bei 0 vergäbe er „26B007“ ein zweites Mal."""
+    add_receipt(server_port, auto_login, number='A-1')
+    add_receipt(server_port, auto_login, number='26B007')
+    add_receipt(server_port, auto_login, number='')
+    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['A-1', '26B007', '26B008'] and counter(auto_login.db) == 8
+
+
+def test_the_form_without_a_number_and_without_any_circle_creates_the_circle_of_the_receipt_year(server_port, auto_login):
+    """Wie beim Upload: Die Nummer, die der Vorschlag nicht kannte (es gibt keinen Kreis), kommt aus einem neuen Kreis des Jahres des Belegs."""
     response = add_receipt(server_port, auto_login, number='')
     assert response.status == 303
     assert [row[1] for row in auto_login.db.fetch_receipts()] == ['26B001']
@@ -898,6 +952,18 @@ def test_the_form_without_a_number_and_without_any_circle_creates_the_circle_of_
         ('receipt_company', 2026, 'B', '', 1, 'Belegnummern Firma', '{yy}{l}{nnn}{s}')]
     add_receipt(server_port, auto_login, number='')
     assert [row[1] for row in auto_login.db.fetch_receipts()] == ['26B001', '26B002'] and len(auto_login.db.fetch_number_ranges('receipt_company')) == 1
+
+
+@pytest.mark.parametrize('bad_date', [
+    pytest.param('0202-05-01', id='Jahr-202'), pytest.param('1899-12-31', id='vor-1900'), pytest.param('kein Datum', id='Text'),
+    pytest.param('2026-13-45', id='kein-Kalendertag'), pytest.param('', id='leer'),
+])
+def test_a_date_that_is_no_valid_date_never_creates_a_circle_for_its_year(server_port, auto_login, bad_date):
+    """Das Formular „Beleg hinzufügen“ nimmt jedes Datum (der Browser lässt auch „0202-05-01“ zu): Nur ein gültiges ISO-Datum der Jahre 1900–2200
+    bestimmt das Belegjahr – sonst gilt das laufende (hier 2026), und es entsteht kein Kreis für ein Jahr, das es nie gab."""
+    assert add_receipt(server_port, auto_login, number='', date=bad_date).status == 303
+    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['26B001']
+    assert [row[2] for row in auto_login.db.fetch_number_ranges('receipt_company')] == [2026]
 
 
 @pytest.mark.parametrize('number', [
@@ -934,7 +1000,9 @@ def test_the_form_never_takes_a_path_and_a_missing_field_is_no_error(server_port
     assert circle.db.fetch_receipts()[1][1:] == ('26B777', '', '', '', '')
 
 
-def test_changing_a_receipt_never_changes_its_stored_path(server_port, circle):
+def test_changing_a_receipt_by_hand_never_changes_its_stored_path(server_port, circle):
+    """Das Formular schickt nie einen Pfad (ein mitgeschickter wird überhört), und eine von Hand geänderte Nummer lässt die Datei, wo sie liegt – auch
+    wenn das Datum das Jahr wechselt: Nur eine unveränderte Nummer bekommt wegen des Jahres eine neue und nimmt ihre Datei mit."""
     (entry,) = created(upload(server_port, circle, ('rechnung.pdf', plain_pdf())))
     response = post(server_port, '/update_receipt', headers={'Origin': own_origin(server_port)}, csrf=circle.csrf,
                     form={'id': entry['id'], 'number': 'NEU-1', 'date': '2025-12-31', 'filename': 'neu.pdf',
@@ -943,6 +1011,397 @@ def test_changing_a_receipt_never_changes_its_stored_path(server_port, circle):
     row = circle.db.fetch_receipts()[0]
     assert row[1:] == ('NEU-1', '2025-12-31', 'neu.pdf', 'Belege/2026/26B001_rechnung.pdf', 'Info')   # die Datei zieht nicht um
     assert files_in(belege()) == ['2026/26B001_rechnung.pdf']
+
+
+# ── Ändern: Ein Datum in einem anderen Jahr bringt dem Beleg eine neue Nummer, seine Datei zieht mit ────────────
+def counters(db):
+    """Die Zähler der Kreise „Belegnummern Firma“: ``{Jahr: Zähler}``."""
+    return {row[2]: row[5] for row in db.fetch_number_ranges('receipt_company')}
+
+
+def receipt_of_2025(db):
+    """Der Kreis 2025 (Zähler 0) und ein Beleg mit Datei darin: ``(ID, '25B001', 'Belege/2025/25B001_rechnung.pdf')``."""
+    db.insert_number_range('receipt_company', 2025, 'B', current_number=0)
+    return db.insert_receipt_with_file('2025-12-20', 'rechnung.pdf', 'Info', b'Inhalt')
+
+
+def test_a_new_date_in_another_year_gives_the_receipt_the_next_number_of_that_year_and_its_file_moves_along(tmp_db):
+    receipt_id, number, relative = receipt_of_2025(tmp_db)
+    assert (number, relative) == ('25B001', 'Belege/2025/25B001_rechnung.pdf')
+    result = tmp_db.update_receipt(receipt_id, '25B001', '2026-01-05', 'rechnung.pdf', 'Info')
+    assert result == ReceiptUpdate(found=True, number='26B001', renumbered=True, old_number='25B001', kept=None, moved=True, has_file=True)
+    assert tmp_db.fetch_receipts() == [(receipt_id, '26B001', '2026-01-05', 'rechnung.pdf', 'Belege/2026/26B001_rechnung.pdf', 'Info')]
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    assert os.listdir(os.path.join(folder, '2025')) == [] and read(os.path.join(folder, '2026', '26B001_rechnung.pdf')) == b'Inhalt'
+    assert counters(tmp_db) == {2025: 0, 2026: 1}                          # 2025 hat die Nummer zurückbekommen, der Kreis 2026 entstand
+    assert tmp_db.insert_receipt_with_file('2025-12-21', 'zweite.pdf', '', b'x')[1] == '25B001'        # die Nummer ist wieder frei
+    assert receipt_update_message(result) == RECEIPT_RENUMBERED.format(new='26B001')                    # die Datei zog mit: kein Zusatz
+
+
+def test_the_route_sends_the_note_about_the_new_number_and_the_page_shows_it_as_an_info(server_port, circle):
+    (entry,) = created(upload(server_port, circle, ('rechnung.pdf', plain_pdf())))                      # 26B001, Belegdatum 2026-03-04
+    response = post(server_port, '/update_receipt', headers={'Origin': own_origin(server_port)}, csrf=circle.csrf,
+                    form={'id': entry['id'], 'number': '26B001', 'date': '2025-12-31', 'filename': 'rechnung.pdf', 'info': ''})
+    note = RECEIPT_RENUMBERED.format(new='25B001')
+    assert response.status == 303 and response.headers['Location'] == '/receipts?msg=' + quote(note, safe='')
+    assert circle.db.fetch_receipts()[0][1:] == ('25B001', '2025-12-31', 'rechnung.pdf', 'Belege/2025/25B001_rechnung.pdf', '')
+    assert files_in(belege()) == ['2025/25B001_rechnung.pdf'] and counters(circle.db) == {2025: 1, 2026: 0}
+    assert f'appMsg({script_json(note)},"info",true)' in get(server_port, response.headers['Location']).text            # ohne Zeitgeber
+    assert note not in get(server_port, '/receipts').text                                                # ohne ``msg`` keine Meldung
+
+
+@pytest.mark.parametrize('why, kept, sentence', [
+    pytest.param('later-number', numbering.KEPT_NOT_LAST, RECEIPT_KEPT_NOT_LAST, id='nicht-die-zuletzt-vergebene'),
+    pytest.param('booking', numbering.KEPT_IN_USE, RECEIPT_KEPT_IN_USE, id='eine-Buchung-traegt-sie'),
+])
+def test_a_number_that_cannot_be_given_back_stays_with_the_new_date_and_the_message_says_why(tmp_db, why, kept, sentence):
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', current_number=0)
+    receipt_id, number, relative = tmp_db.insert_receipt_with_file('2026-02-01', 'a.pdf', '', b'a')
+    if why == 'later-number':
+        tmp_db.insert_receipt_with_file('2026-02-02', 'b.pdf', '', b'b')                  # 26B002: Der Zähler steht nicht mehr auf 26B001
+    else:
+        tmp_db.insert_booking('2026-02-03', 10, document_number=number)                  # eine Buchung trägt die Nummer
+    before = counters(tmp_db)
+    result = tmp_db.update_receipt(receipt_id, number, '2025-12-30', 'a.pdf', '')
+    assert result == ReceiptUpdate(True, number, False, number, kept, False, True)
+    assert receipt_update_message(result) == sentence.format(old=number)
+    assert tmp_db.get_receipt_by_id(receipt_id)[1:] == (number, '2025-12-30', 'a.pdf', relative, '')    # das Datum gilt – Nummer und Datei bleiben
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    assert read(os.path.join(folder, '2026', '26B001_a.pdf')) == b'a' and not os.path.exists(os.path.join(folder, '2025'))
+    assert counters(tmp_db) == before                                                     # kein Zähler bewegt, kein Kreis 2025
+
+
+def test_a_number_changed_by_hand_wins_over_a_new_year_and_the_counters_follow_it(tmp_db):
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', current_number=0)
+    tmp_db.insert_receipt_with_file('2026-02-01', 'a.pdf', '', b'a')                      # 26B001
+    receipt_id, _number, relative = tmp_db.insert_receipt_with_file('2026-02-02', 'b.pdf', '', b'b')    # 26B002, die zuletzt vergebene
+    result = tmp_db.update_receipt(receipt_id, '26B010', '2025-01-02', 'b.pdf', '')       # Nummer UND Jahr geändert: die Hand gewinnt
+    assert result == ReceiptUpdate(True, '26B010', False, '26B002', None, False, True)
+    assert tmp_db.get_receipt_by_id(receipt_id)[1:] == ('26B010', '2025-01-02', 'b.pdf', relative, '')  # weder umnummeriert noch umgezogen
+    assert counters(tmp_db) == {2026: 10}                                                 # 26B002 ging zurück, die neue Nummer hob den Zähler
+    assert not tmp_db.update_receipt(receipt_id, 'ER-5', '2025-01-02', 'b.pdf', '').renumbered
+    assert counters(tmp_db) == {2026: 9}                                                  # 26B010 war die zuletzt vergebene: ein Schritt zurück
+
+
+def test_a_failing_commit_puts_the_moved_file_back_and_changes_nothing(tmp_db, monkeypatch):
+    receipt_id, number, _relative = receipt_of_2025(tmp_db)
+    before = (tmp_db.fetch_receipts(), tmp_db.fetch_number_ranges('receipt_company'))
+
+    def connect(self):
+        conn = sqlite3.connect(self.db_name, factory=CommitFails)
+        conn.execute('PRAGMA foreign_keys = ON')
+        return conn
+    with monkeypatch.context() as patch:
+        patch.setattr(Database, '_get_connection', connect)
+        with pytest.raises(sqlite3.OperationalError, match='beim COMMIT'):
+            tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert (tmp_db.fetch_receipts(), tmp_db.fetch_number_ranges('receipt_company')) == before          # auch der neue Kreis ist weg
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    assert read(os.path.join(folder, '2025', '25B001_rechnung.pdf')) == b'Inhalt' and os.listdir(os.path.join(folder, '2026')) == []
+
+
+def test_a_file_that_another_receipt_points_to_stays_and_a_paper_receipt_has_none_to_leave_behind(tmp_db):
+    receipt_id, number, relative = receipt_of_2025(tmp_db)
+    tmp_db.insert_receipt('X-1', '2025-12-21', 'gleiche-datei.pdf', relative, '')                       # ein zweiter Beleg zeigt auf dieselbe Datei
+    result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert result == ReceiptUpdate(True, '26B001', True, '25B001', None, False, True)                    # umnummeriert, die Datei blieb
+    assert tmp_db.get_receipt_by_id(receipt_id)[4] == relative
+    assert read(os.path.join(userctx.DATA_ROOT, 'Belege', '2025', '25B001_rechnung.pdf')) == b'Inhalt'
+    assert receipt_update_message(result) == RECEIPT_RENUMBERED.format(new='26B001') + RECEIPT_FILE_STAYS
+    paper_id, paper_number = tmp_db.insert_receipt_entry(None, '2025-12-22', 'papier.pdf', '')
+    paper = tmp_db.update_receipt(paper_id, paper_number, '2026-01-06', 'papier.pdf', '')
+    assert paper == ReceiptUpdate(True, '26B002', True, '25B001', None, False, False)
+    assert receipt_update_message(paper) == RECEIPT_RENUMBERED.format(new='26B002')                      # keine Datei, nichts, was liegen bliebe
+
+
+def test_a_date_in_the_future_never_creates_a_circle_for_a_year_that_has_not_begun(tmp_db):
+    tmp_db.insert_receipt_entry(None, '2062-05-01', 'papier.pdf', '')                                    # das laufende Jahr ist 2026 (``fixed_day``)
+    assert counters(tmp_db) == {2026: 1} and tmp_db.fetch_receipts()[0][1] == '26B001'
+    assert tmp_db.peek_next_number('receipt_company', 2062)[0] == '26B002'
+
+
+def test_a_template_without_a_year_gets_no_second_circle_and_counts_on(tmp_db):
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=5, number_format='{l}{nnn}')
+    assert tmp_db.insert_receipt_entry(None, DAY, 'a.pdf', '')[1] == 'B006'                              # der Tag liegt in 2026
+    assert counters(tmp_db) == {2025: 6} and tmp_db.peek_next_number('receipt_company', 2026)[0] == 'B007'
+
+
+# ── Ein neuer Kreis beginnt hinter den Nummern, die schon zu seiner Vorlage passen ─────────────────────────
+def _circle_deleted(db):
+    """Der Kreis 2026 ist gelöscht, seine Belege tragen „26B001“ und „26B002“ weiter."""
+    db.insert_number_range('receipt_company', 2026, 'B', current_number=0)
+    db.insert_receipt_entry(None, DAY, 'a.pdf', '')
+    db.insert_receipt_entry(None, DAY, 'b.pdf', '')
+    db.delete_number_range(db.fetch_number_ranges('receipt_company')[0][0])
+    return 2
+
+
+def _circle_moved_to_another_year(db):
+    """Der Kreis 2026 wurde auf 2027 umgestellt; „26B001“ und „26B002“ stehen weiter an den Belegen."""
+    db.insert_number_range('receipt_company', 2026, 'B', current_number=0)
+    db.insert_receipt_entry(None, DAY, 'a.pdf', '')
+    db.insert_receipt_entry(None, DAY, 'b.pdf', '')
+    circle = db.fetch_number_ranges('receipt_company')[0][0]
+    db.update_number_range(circle, 2027, 'B', current_number=2)
+    return 2
+
+
+def _number_typed_by_hand_when_changing(db):
+    paper, _number = db.insert_receipt_entry('A-1', DAY, 'papier.pdf', '')
+    db.update_receipt(paper, '26B007', DAY, 'papier.pdf', '')                  # es gibt keinen Kreis 2026, den die Nummer heben könnte
+    return 7
+
+
+def _own_number_of_the_form(db):
+    db.insert_receipt_entry('26B005', DAY, 'papier.pdf', '')
+    return 5
+
+
+def _booking(db):
+    db.insert_booking(DAY, 10, document_number='26B009')
+    return 9
+
+
+def _booking_and_receipt_with_blanks_and_the_highest_of_them(db):
+    db.insert_booking(DAY, 10, document_number='  26B004\t')
+    db.insert_receipt(' 26B011 ', DAY, 'von-hand.pdf', '', '')
+    db.insert_booking(DAY, 10, document_number='26B003')
+    return 11
+
+
+def _numbers_that_do_not_fit(db):
+    """Nichts davon passt zur Vorlage des Kreises 2026 (Jahr, Buchstabe, Aufbau, Größe): Nur „26B002“ zählt."""
+    for number in ('26F020', '24B050', 'X26B030', '26B031X', '26b040', 'ER-9', '26B' + '9' * 25, ''):
+        db.insert_receipt(number, DAY, 'x.pdf', '', '')
+    db.insert_booking(DAY, 10, document_number='26B002')
+    return 2
+
+
+@pytest.mark.parametrize('setup', [
+    pytest.param(_circle_deleted, id='Kreis-gelöscht'),
+    pytest.param(_circle_moved_to_another_year, id='Kreis-auf-anderes-Jahr-umgestellt'),
+    pytest.param(_number_typed_by_hand_when_changing, id='Nummer-von-Hand-beim-Ändern'),
+    pytest.param(_own_number_of_the_form, id='eigene-Nummer-im-Formular'),
+    pytest.param(_booking, id='Beleg-Nr.-einer-Buchung'),
+    pytest.param(_booking_and_receipt_with_blanks_and_the_highest_of_them, id='Leerraum-und-die-höchste-zählt'),
+    pytest.param(_numbers_that_do_not_fit, id='was-nicht-passt-zählt-nicht'),
+])
+def test_a_new_circle_starts_behind_the_numbers_that_already_fit_its_template(tmp_db, setup):
+    """Ein Kreis, der für ein Jahr neu entsteht, beginnt bei der größten laufenden Nummer, die ein Beleg oder eine Buchung schon zu seiner Vorlage
+    trägt – bei 0 vergäbe er sie ein zweites Mal. Der Vorschlag (``peek_next_number``) rechnet vorher genauso; ein wirklich neues Jahr beginnt bei 1."""
+    last = setup(tmp_db)
+    expected = f'26B{last + 1:03d}'
+    assert 2026 not in counters(tmp_db)
+    assert tmp_db.peek_next_number('receipt_company', 2026) == (expected, 'new:2026')
+    assert 2026 not in counters(tmp_db)                                                                  # das Ansehen legt nichts an
+    assert tmp_db.insert_receipt_entry(None, DAY, 'neu.pdf', '')[1] == expected
+    assert counters(tmp_db)[2026] == last + 1
+    assert tmp_db.insert_receipt_entry(None, '2025-12-20', 'neu.pdf', '')[1] == '25B001'                  # ein Jahr, in dem noch nichts steht: bei 1
+
+
+def test_numbers_that_are_no_valid_text_do_not_break_the_start_of_a_new_circle(tmp_db):
+    """Eine Beleg-Nr. mit ungültigem UTF-8 oder als Zahl (nur per SQL-Konsole möglich) bricht weder Vorschlag noch Anlegen ab: Gelesen wird als
+    BLOB, ein ungültiges Byte wird ersetzt und passt dann nicht zur Vorlage; eine gültige Nummer daneben zählt weiter."""
+    conn = sqlite3.connect(tmp_db.db_name)
+    conn.execute("INSERT INTO Documents (Number, Date, Filename, Path, Info) VALUES (CAST(X'323642FF3033' AS TEXT), ?, 'a.pdf', '', '')",
+                 (DAY,))
+    conn.execute("INSERT INTO Documents (Number, Date, Filename, Path, Info) VALUES (26, ?, 'b.pdf', '', '')", (DAY,))
+    conn.commit()
+    conn.close()
+    tmp_db.insert_booking(DAY, 10, document_number='26B004')
+    assert tmp_db.peek_next_number('receipt_company', 2026) == ('26B005', 'new:2026')
+    assert tmp_db.insert_receipt_entry(None, DAY, 'neu.pdf', '')[1] == '26B005' and counters(tmp_db)[2026] == 5
+
+
+def test_a_template_with_the_counter_first_has_no_prefix_to_narrow_the_search_and_still_counts_what_fits(tmp_db):
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=3, number_format='{nnn}/{yyyy}')
+    tmp_db.insert_receipt('004/2026', DAY, 'von-hand.pdf', '', '')
+    tmp_db.insert_booking(DAY, 10, document_number='007/2026')
+    tmp_db.insert_receipt('009/2025', DAY, 'anderes-jahr.pdf', '', '')
+    assert tmp_db.peek_next_number('receipt_company', 2026) == ('008/2026', 'new:2026')
+    assert tmp_db.insert_receipt_entry(None, DAY, 'neu.pdf', '')[1] == '008/2026' and counters(tmp_db) == {2025: 3, 2026: 8}
+
+
+# ── Umnummerieren: in der Reihe des Belegs, mit dem Zähler des Zielkreises, die Datei mit ─────────────────────
+@pytest.mark.parametrize('letter, suffix', [
+    pytest.param('F', '', id='anderer-Buchstabe'), pytest.param('B', '_X', id='anderer-Zusatz')])
+def test_a_second_circle_of_the_new_year_with_another_letter_or_suffix_is_not_the_series_of_the_receipt(tmp_db, letter, suffix):
+    receipt_id, number, _relative = receipt_of_2025(tmp_db)
+    tmp_db.insert_number_range('receipt_company', 2026, letter, prefix=suffix, current_number=5)
+    result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert (result.number, result.renumbered) == ('26B001', True)                                         # Buchstabe B ohne Zusatz: die eigene Reihe
+    assert {(row[2], row[3], row[4]): row[5] for row in tmp_db.fetch_number_ranges('receipt_company')} == {
+        (2025, 'B', ''): 0, (2026, 'B', ''): 1, (2026, letter, suffix): 5}                                 # der andere Kreis bleibt, wie er ist
+
+
+def test_a_receipt_that_goes_to_the_next_year_and_back_leaves_the_counters_as_they_were(tmp_db):
+    receipt_id, number, _relative = receipt_of_2025(tmp_db)
+    forth = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert (forth.number, counters(tmp_db)) == ('26B001', {2025: 0, 2026: 1})
+    back = tmp_db.update_receipt(receipt_id, forth.number, '2025-12-21', 'rechnung.pdf', 'Info')
+    assert (back.renumbered, back.number, back.old_number) == (True, '25B001', '26B001')
+    assert counters(tmp_db) == {2025: 1, 2026: 0} and len(tmp_db.fetch_number_ranges('receipt_company')) == 2     # dieselbe Nummer, keine Lücke, kein zweiter Kreis
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    assert read(os.path.join(folder, '2025', '25B001_rechnung.pdf')) == b'Inhalt' and os.listdir(os.path.join(folder, '2026')) == []
+
+
+def test_a_circle_of_the_new_year_without_a_counter_leaves_everything_as_it_was_and_says_so(tmp_db):
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=0)
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', number_format='{yy}{l}')                    # eine Vorlage ohne Zähler
+    receipt_id, number, relative = tmp_db.insert_receipt_with_file('2025-12-20', 'rechnung.pdf', 'Info', b'Inhalt')
+    before = tmp_db.fetch_number_ranges('receipt_company')
+    result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert result == ReceiptUpdate(True, number, False, number, numbering.KEPT_NO_COUNTER, False, True)
+    assert receipt_update_message(result) == RECEIPT_KEPT_NO_COUNTER.format(old=number) == (
+        'Die Nummer 25B001 bleibt: Der Nummernkreis des neuen Jahres liefert keine Nummer.')
+    assert tmp_db.fetch_number_ranges('receipt_company') == before                                       # der Zähler des alten Kreises ist wieder da, kein Kreis entstand
+    assert tmp_db.get_receipt_by_id(receipt_id)[1:] == (number, '2026-01-05', 'rechnung.pdf', relative, 'Info')   # nur das Datum gilt
+    assert read(os.path.join(userctx.DATA_ROOT, 'Belege', '2025', '25B001_rechnung.pdf')) == b'Inhalt'
+
+
+@pytest.mark.parametrize('new_date', [
+    pytest.param('kein Datum', id='Text'), pytest.param('2026-13-45', id='kein-Kalendertag'), pytest.param('', id='leer'),
+    pytest.param('0202-05-01', id='Jahr-202'), pytest.param('2026-3-4', id='nicht-ISO')])
+def test_a_date_that_is_no_date_changes_nothing_but_the_date(tmp_db, new_date):
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', current_number=0)
+    receipt_id, number, relative = tmp_db.insert_receipt_with_file('2026-02-01', 'a.pdf', '', b'a')
+    result = tmp_db.update_receipt(receipt_id, number, new_date, 'a.pdf', '')
+    assert result == ReceiptUpdate(True, number, False, number, None, False, True)                       # weder umnummeriert noch ein Hinweis
+    assert tmp_db.get_receipt_by_id(receipt_id)[1:] == (number, new_date, 'a.pdf', relative, '') and counters(tmp_db) == {2026: 1}
+
+
+def test_a_date_in_the_future_moves_the_file_to_the_folder_of_the_date_but_numbers_in_the_current_year(tmp_db):
+    """Ein Datum in der Zukunft legt nie einen Kreis für ein Jahr an, das noch nicht begonnen hat: Die Nummer kommt aus dem Kreis des laufenden Jahres
+    (2026). Die Datei folgt dem neuen Datum – wie beim Upload –, nicht dem Jahr des Kreises: Ordner 2062. Liegt der Beleg schon im Kreis
+    des laufenden Jahres, bleibt alles, wie es ist."""
+    receipt_id, number, _relative = receipt_of_2025(tmp_db)
+    result = tmp_db.update_receipt(receipt_id, number, '2062-05-01', 'rechnung.pdf', 'Info')
+    assert (result.number, result.moved) == ('26B001', True) and counters(tmp_db) == {2025: 0, 2026: 1}
+    assert tmp_db.get_receipt_by_id(receipt_id)[4] == 'Belege/2062/26B001_rechnung.pdf'
+    again = tmp_db.update_receipt(receipt_id, '26B001', '2063-01-01', 'rechnung.pdf', 'Info')               # derselbe Kreis, wieder ein Datum in der Zukunft
+    assert again == ReceiptUpdate(True, '26B001', False, '26B001', None, False, True) and counters(tmp_db) == {2025: 0, 2026: 1}
+
+
+# ── Die Datei zieht nicht um: Der Beleg wird trotzdem umnummeriert, sie bleibt an ihrem Platz ─────────────────
+def refuse_replace(source, target):
+    raise PermissionError(13, 'Permission denied (Test)', str(target))
+
+
+def refuse_folder(year):
+    raise receipt_files.UnsafeFolder('Der Jahresordner der Belege ist ein Link.')
+
+
+@pytest.mark.parametrize('how', [
+    pytest.param('link', id='Zielordner-ist-ein-Link'),
+    pytest.param('unsafe-folder', id='year_folder-lehnt-ab'),
+    pytest.param('replace', id='os.replace-scheitert'),
+])
+def test_a_file_that_cannot_be_moved_stays_where_it_is_and_the_receipt_is_renumbered_all_the_same(tmp_db, tmp_path, monkeypatch, capsys, how):
+    receipt_id, number, relative = receipt_of_2025(tmp_db)
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    outside = tmp_path / 'fremd'
+    if how == 'link':
+        outside.mkdir()
+        make_symlink(outside, os.path.join(folder, '2026'))                         # ohne Recht für Links (Windows) entfällt dieser Fall
+    with monkeypatch.context() as patch:
+        if how == 'unsafe-folder':
+            patch.setattr(receipt_files, 'year_folder', refuse_folder)
+        elif how == 'replace':
+            patch.setattr(os, 'replace', refuse_replace)
+        result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert result == ReceiptUpdate(True, '26B001', True, '25B001', None, False, True)
+    assert receipt_update_message(result) == RECEIPT_RENUMBERED.format(new='26B001') + RECEIPT_FILE_STAYS
+    assert tmp_db.get_receipt_by_id(receipt_id)[1:] == ('26B001', '2026-01-05', 'rechnung.pdf', relative, 'Info')   # der Pfad bleibt
+    assert read(os.path.join(folder, '2025', '25B001_rechnung.pdf')) == b'Inhalt'
+    if how == 'link':
+        assert os.listdir(outside) == []                                            # hinter dem Link entstand nichts
+    elif how == 'replace':
+        assert os.listdir(os.path.join(folder, '2026')) == []                       # der Platzhalter von ``reserve_name`` ist weg
+    assert 'zieht nicht mit der neuen Nummer um' in capsys.readouterr().err         # der Grund steht nur im Server-Log
+
+
+@pytest.mark.parametrize('what', [pytest.param('file', id='die-Datei-ist-ein-Link'), pytest.param('folder', id='der-Jahresordner-ist-ein-Link')])
+def test_a_file_that_is_a_link_or_lies_in_a_folder_that_is_a_link_does_not_move(tmp_db, tmp_path, what):
+    receipt_id, number, relative = receipt_of_2025(tmp_db)
+    folder = os.path.join(userctx.DATA_ROOT, 'Belege')
+    real = tmp_path / 'echt'
+    stored = os.path.join(folder, '2025', '25B001_rechnung.pdf')
+    if what == 'file':
+        real.mkdir()
+        os.replace(stored, real / 'datei.pdf')
+        make_symlink(real / 'datei.pdf', stored)
+        content = real / 'datei.pdf'
+    else:
+        os.replace(os.path.join(folder, '2025'), real)
+        make_symlink(real, os.path.join(folder, '2025'))
+        content = real / '25B001_rechnung.pdf'
+    result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert result == ReceiptUpdate(True, '26B001', True, '25B001', None, False, True)
+    assert tmp_db.get_receipt_by_id(receipt_id)[4] == relative and not os.path.exists(os.path.join(folder, '2026'))
+    assert read(content) == b'Inhalt'
+
+
+def test_the_check_whether_the_file_may_move_runs_before_the_write_lock_and_counts_only_while_the_path_is_unchanged(tmp_db, monkeypatch):
+    """``movable_path`` liest alle Pfade der Belege: Es läuft VOR der Schreibsperre (ein anderer Schreiber kommt währenddessen durch) und gilt
+    in der Transaktion nur, solange der Pfad derselbe ist – hat ihn jemand dazwischen geändert, zieht nichts um."""
+    receipt_id, number, relative = receipt_of_2025(tmp_db)
+    other_path, probes, real = 'Belege/2025/anderer-Name.pdf', [], receipt_files.movable_path
+
+    def probing(db, path, own_id):
+        other = sqlite3.connect(tmp_db.db_name, timeout=0)                           # wartet nicht: gesperrt heißt sofort ein Fehler
+        try:
+            other.execute('BEGIN IMMEDIATE')
+            probes.append('frei')
+            other.execute('UPDATE Documents SET Path = ? WHERE ID = ?', (other_path, own_id))      # eine Änderung zwischen Prüfung und Transaktion
+            other.commit()
+        except sqlite3.OperationalError:
+            probes.append('gesperrt')
+        finally:
+            other.close()
+        return real(db, path, own_id)
+    monkeypatch.setattr(receipt_files, 'movable_path', probing)
+    result = tmp_db.update_receipt(receipt_id, number, '2026-01-05', 'rechnung.pdf', 'Info')
+    assert probes == ['frei']
+    assert result == ReceiptUpdate(True, '26B001', True, '25B001', None, False, True)               # umnummeriert, aber die Datei blieb
+    assert tmp_db.get_receipt_by_id(receipt_id)[4] == other_path
+    assert read(os.path.join(userctx.DATA_ROOT, 'Belege', '2025', '25B001_rechnung.pdf')) == b'Inhalt'
+    probes.clear()
+    tmp_db.update_receipt(receipt_id, '26B001', '2026-02-02', 'rechnung.pdf', 'Info')               # dasselbe Jahr: die Prüfung entfällt ganz
+    assert probes == []
+
+
+def test_the_message_of_the_list_page_is_escaped_cut_to_500_characters_and_stays_until_it_is_clicked_away(server_port, auto_login):
+    hostile = '</script><img src=x onerror=alert(1)>'
+    text = hostile + 'x' * 600
+    page = get(server_port, '/receipts?msg=' + quote(text, safe='')).text
+    assert hostile not in page and '<img src=x' not in page and Dom(page).all('img') == []
+    assert app_msg_arguments(Dom(page)) == [text[:500], 'info', True]                                    # maskiert, gekürzt, ohne Zeitgeber
+    assert not [s for s in Dom(get(server_port, '/receipts').text).scripts if 'function(){appMsg(' in s]       # ohne ``msg`` keine Meldung
+
+
+READ_SENTENCE = 'Beleg hochgeladen. Das Datum stammt aus der Datei – bitte Datum und Nummer prüfen.'
+UPLOAD_DAY_SENTENCE = ('Beleg hochgeladen. Das Datum ließ sich nicht aus der Datei lesen, eingesetzt ist der Tag des Uploads – '
+                       'bitte prüfen.')
+YEAR_SENTENCE = ('Liegt das Datum in einem anderen Jahr, vergibt die App beim Speichern die Nummer neu, '
+                 'sofern der Nummernkreis nach Jahren zählt.')
+
+
+def test_the_page_of_a_receipt_says_where_the_date_comes_from_after_a_single_upload(server_port, circle):
+    """Die Belege-Seite öffnet den Beleg einer einzelnen Datei mit ``uploaded=1&date_read=0|1``: Über dem Formular steht ein fester Satz (der zum
+    Tag des Uploads in Warnfarbe) mit dem Hinweis zum Jahr. Jeder andere Wert zeigt nichts."""
+    (entry,) = created(upload(server_port, circle, ('rechnung.pdf', plain_pdf())))
+    path = f"/receipts/edit?id={entry['id']}"
+    read_page = get(server_port, path + '&uploaded=1&date_read=1').text
+    day_page = get(server_port, path + '&uploaded=1&date_read=0').text
+    assert f'<p>{READ_SENTENCE} {YEAR_SENTENCE}</p>' in read_page and UPLOAD_DAY_SENTENCE not in read_page
+    assert f'<p class="warnColor">{UPLOAD_DAY_SENTENCE} {YEAR_SENTENCE}</p>' in day_page and READ_SENTENCE not in day_page
+    for page in (read_page, day_page):
+        assert page.index('<h1>Beleg bearbeiten</h1>') < page.index('Beleg hochgeladen.') < page.index('action="/update_receipt"')
+    for query in ('', '&uploaded=1', '&date_read=1', '&uploaded=0&date_read=1', '&uploaded=2&date_read=1', '&uploaded=true&date_read=1',
+                  '&uploaded=01&date_read=1', '&uploaded=1&date_read=2', '&uploaded=1&date_read=', '&uploaded=1&date_read=yes',
+                  '&uploaded=&date_read=0'):
+        page = get(server_port, path + query)
+        assert page.status == 200 and 'Beleg hochgeladen.' not in page.text and YEAR_SENTENCE not in page.text, query
 
 
 def test_the_receipt_form_has_no_path_field_and_names_the_file_as_text(server_port, circle):

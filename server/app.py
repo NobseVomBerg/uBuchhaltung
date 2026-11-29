@@ -54,7 +54,7 @@ from .pages_euer import EUER_PDF_FAILED_TEXT, EuerQuery, PageEuer, read_euer_pdf
 from .pages_susa import SUSA_CSV_FAILED_TEXT, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
 from .pages_liquidity import LIQUIDITY_PDF_FAILED_TEXT, PageLiquidity
 from .pages_ustva import USTVA_PDF_FAILED_TEXT, PageUstva, UstvaQuery, read_kind, read_ustva_pdf_query
-from .pages_receipts import PageReceipts, PageReceiptEdit
+from .pages_receipts import UPLOADED_READ, UPLOADED_UPLOAD_DAY, PageReceipts, PageReceiptEdit
 from .pages_setup import PageSetup, PageSetupStart
 from .pages_invoice import PageInvoice
 from .pages_quote import PageQuote
@@ -134,6 +134,16 @@ def _id_param(qs, name='id'):
     jede unbekannte ID (Meldung „nicht gefunden“ oder leere Maske), statt mit 500."""
     value = _int_param(qs, name)
     return -1 if value is None else value
+
+
+def _uploaded_param(qs):
+    """Was die Adresse der Seite eines Belegs über den Upload sagt (``/receipts/edit?id=<n>&uploaded=1&date_read=0|1``, so öffnet die
+    Belege-Seite den Beleg einer einzelnen hochgeladenen Datei): ``UPLOADED_READ`` (das Datum stammt aus der Datei),
+    ``UPLOADED_UPLOAD_DAY`` (es ließ sich nicht lesen, eingesetzt ist der Tag des Uploads) oder ``None``. Streng: ``uploaded`` ist genau
+    ``1`` und ``date_read`` genau ``0`` oder ``1`` – alles andere, auch ein fehlender Wert, gilt als nicht angegeben, ohne Fehler."""
+    if qs.get('uploaded', [''])[0] != '1':
+        return None
+    return {'1': UPLOADED_READ, '0': UPLOADED_UPLOAD_DAY}.get(qs.get('date_read', [''])[0])
 
 
 def _customer_param(qs):
@@ -1722,7 +1732,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 qs = self._query()
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
-                self.respond(200, PageReceipts(db, date_from, date_to, err=qs.get("err", [None])[0]), headers=hdrs)
+                self.respond(200, PageReceipts(db, date_from, date_to, err=qs.get("err", [None])[0],
+                                               msg=qs.get("msg", [None])[0]), headers=hdrs)
             elif self.path.split('?', 1)[0] == "/receipts/file":
                 self._send_receipt_file(db)
                 return
@@ -1749,7 +1760,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     status_code, body = search(db, self._query())
                 self.respond(status_code, body, content_type="application/json")
             elif self.path.startswith("/receipts/edit"):
-                self.respond(200, PageReceiptEdit(db, _id_param(self._query())))
+                qs = self._query()
+                self.respond(200, PageReceiptEdit(db, _id_param(qs), uploaded=_uploaded_param(qs)))
             elif self.path == "/transactions" or self.path.startswith("/transactions?"):
                 qs = self._query()
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
