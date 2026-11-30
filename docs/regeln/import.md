@@ -212,7 +212,8 @@
   ein Fehler der Seite. `WisoDatabase.check` bricht vor dem Schreiben ab, wenn Tabellen/Spalten abweichen.
 - **Gedacht für einen leeren Bestand:** Ist `Bookings` nicht leer (`Database.wiso_import_stock`), zeigt das Formular Hinweis und
   Pflicht-Kästchen (`confirm_existing`, genau `1`); `handlers.handle_wiso_fdb_import` prüft das vor jedem Zugriff auf die Datei
-  und importiert sonst nichts. `Database.import_wiso_fdb` selbst prüft nichts.
+  und importiert sonst nichts. `Database.import_wiso_fdb` selbst prüft nichts. Leer macht ihn *Daten* → „Bestand leeren“ (auch die
+  Bankbewegungen; `sicherung.md`) – danach keine Rückfrage. Reihenfolge danach: Kontoauszüge einlesen, dann die WISO-Datenbank.
 
 ### Anlagen
 

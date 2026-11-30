@@ -108,9 +108,11 @@ def test_the_not_found_messages_are_the_known_ones(server_port, books):
 
 # ── Löschaktionen (POST) ─────────────────────────────────────────────────────
 # Aktionen, die gar keine ID nennen (die ID-Prüfung gilt dort nicht; ``_post_action_routes``): wohin die Antwort führt, wenn die Adresse
-# keine ID trägt (``/backup/delete`` nennt die Sicherung im Formularfeld ``file``: ohne es steht die Meldung auf der Seite Daten)
+# keine ID trägt (``/backup/delete`` nennt die Sicherung im Formularfeld ``file``: ohne es steht die Meldung auf der Seite Daten;
+# ``/data/reset`` ohne Bestätigungswort ebenso, nichts geändert)
 WITHOUT_ID_LOCATION = {'/masterdata/skr/add_standard': '/masterdata/skr?added=',
-                       '/backup/delete': '/miscellaneous?backup_delete=error&msg='}
+                       '/backup/delete': '/miscellaneous?backup_delete=error&msg=',
+                       '/data/reset': '/miscellaneous?reset=error&msg='}
 ACTIONS_WITHOUT_ID = frozenset(WITHOUT_ID_LOCATION)
 
 

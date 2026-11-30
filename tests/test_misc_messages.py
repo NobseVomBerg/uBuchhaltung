@@ -276,11 +276,12 @@ def test_the_scripts_of_the_page_show_the_message_only_as_text(server_port, auto
     page = get(server_port, '/miscellaneous').text
     for use in ("'❌ DATEV-Export Fehler: ' + miscMsg", "'⚠️ DATEV-Export: ' + miscMsg",
                 "'\\u274c Fehler: ' + miscMsg", "'Backup fehlgeschlagen: ' + miscMsg", "'Wiederherstellung fehlgeschlagen: ' + miscMsg",
-                "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg", "+ miscMsg\n"):
+                "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg", "+ miscMsg\n",
+                "(ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg"):
         assert use in page, use
-    # die Definition und neun Stellen, die sie anzeigen (der DB-Export steht seit der Seite Daten auf der About-Seite; er meldet sein
+    # die Definition und elf Stellen, die sie anzeigen (der DB-Export steht seit der Seite Daten auf der About-Seite; er meldet sein
     # Ergebnis dort aus dem Server, ohne ``miscMsg`` – dazu tests/test_data_page_cleanup.py)
-    assert page.count('miscMsg') == 10
+    assert page.count('miscMsg') == 12
     assert 'miscMsg' not in get(server_port, '/about').text
     for forbidden in ("p.get('msg')", 'decodeURIComponent(p.get'):
         assert forbidden not in page
