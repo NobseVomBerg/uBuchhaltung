@@ -340,7 +340,7 @@ def request_is_same_origin(headers):
 
 # Aktionen mit Seiteneffekt – nur per POST, siehe `_post_action_routes`; die
 # Parameter bleiben in der Query. `/masterdata/skr/add_standard` hat keinen, `/backup/delete` nennt die
-# Sicherung im Formularfeld `file`.
+# Sicherung im Formularfeld `file`, `/data/reset` (Bestand leeren) trägt Bestätigungswort und Wahl-Gruppen im Formular.
 _ACTION_PATHS = frozenset({
     "/masterdata/articles/delete",
     "/masterdata/contacts/delete",
@@ -360,6 +360,7 @@ _ACTION_PATHS = frozenset({
     "/quote/delete",
     "/invoice/delete",
     "/backup/delete",
+    "/data/reset",
 })
 
 # Dokumente erzeugen und ablegen: ebenfalls nur per POST (GET → 405), aber mit JSON-Antwort
@@ -1140,8 +1141,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     def _post_action_routes(self, db, post_data=None):
         """Aktionen mit Seiteneffekt (Löschen, Umschalten, Lösen). Parameter stehen
         in der Query, der Body trägt nur den CSRF-Token – außer bei ``/backup/delete``: Dort nennt
-        das Formularfeld ``file`` (``post_data``) die Sicherung. Returns True, wenn die
-        Anfrage hier beantwortet wurde."""
+        das Formularfeld ``file`` (``post_data``) die Sicherung; ``/data/reset`` liest Bestätigungswort und
+        Wahl-Gruppen aus dem Formular. Returns True, wenn die Anfrage hier beantwortet wurde."""
         path = self.path.split('?', 1)[0]
         if path not in _ACTION_PATHS:
             return False
@@ -1149,7 +1150,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         # Pflichtparameter der Aktion: Fehlt einer oder ist er keine Ganzzahl,
         # kommt 400 – wie bei /invoice/delete, nicht KeyError/ValueError und damit 500.
         item_id = _int_param(qs, "id")
-        if path in ("/masterdata/skr/add_standard", "/backup/delete"):
+        if path in ("/masterdata/skr/add_standard", "/backup/delete", "/data/reset"):
             invalid = False                         # die Aktion nennt keine ID
         else:
             invalid = item_id is None
@@ -1219,6 +1220,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(status_code, "", headers={"Location": location})
         elif path == "/backup/delete":
             self._respond_form_result(handlers.handle_backup_delete(post_data or {}))
+        elif path == "/data/reset":
+            self._respond_form_result(handlers.handle_data_reset(db, post_data or {}))
         return True
 
     def _post_generate_document(self, db, route):

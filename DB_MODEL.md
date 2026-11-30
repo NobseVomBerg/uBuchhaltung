@@ -661,6 +661,14 @@ Das Anlagekonto kommt aus dem Formular, sonst aus der Anlage oder ihrer Kategori
 im Abgangsjahr plant die App noch nicht (`docs/aufgaben.md`). Ein Aufwand, der schon auf 6260 (Sofortabschreibung) gebucht ist, wird bei zusätzlicher AfA
 doppelt gezählt – das prüft das Programm nicht. Regeln: `docs/regeln/buchungen.md`.
 
+### Bestand leeren (`db/reset.py`, `server/stock_reset.py`, Seite *Daten*)
+
+Vor einem Neuaufbau (typisch: erneuter Import der WISO-Datenbank) leert `Database.reset_stock` in EINER Transaktion alles außer der
+Einrichtung: alle `Bookings` samt Zusatzzeilen, `InvoicePayments`, `Assets`/`AssetDepreciations`, Rechnungen und Angebote samt `InvoiceItems`,
+`InvoiceCorrections`, `InvoiceDocumentVersions`, `Documents`/`DocumentReadings`, `WorkTimes`, `Trips` und alle Kontakte außer `own`; die
+Zähler der Nummernkreise gehen auf 0. Eigene Firma, Konten, Kontenrahmen und Stammdaten bleiben; `db.reset.TABLES` ordnet jede Tabelle zu.
+Vorher eine Vollsicherung, Dateien (auch SQL-Protokoll und Importergebnisse) erst nach dem Commit. Regeln: `docs/regeln/sicherung.md`.
+
 ### DATEV-Export (`export/datev.py`, Regeln in `db/datev_keys.py`)
 
 Der Stapel (EXTF 700) bildet nach, was ein Buchhaltungsprogramm für Steuerbüros schreibt; ob die Kanzlei ihn so annimmt, klärt das Steuerbüro. Soll/Haben folgt

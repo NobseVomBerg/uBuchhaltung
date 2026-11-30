@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
-Seite „Daten“ (Adresse ``/miscellaneous``) – Datensicherung, vorhandene Sicherungen, Wiederherstellung, DATEV-Export, WISO-Importe und die
-Prüfung der Zahlungszuordnungen. Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
+Seite „Daten“ (Adresse ``/miscellaneous``) – Datensicherung, vorhandene Sicherungen, Wiederherstellung, Bestand leeren (nur Administratoren,
+nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen. Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
 """
 import html as _html
 import re
@@ -14,6 +14,7 @@ from db import Database
 from db.tax_rates import FIXED_TAX_BPS
 from db.wiso_fdb_import import MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
 from money import fmt_eur
+from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
 from .handlers import WISO_TEXT_DEMO_REFUSED
 from .period import parse_iso_date
@@ -1008,7 +1009,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         '''
     s += '\t</div>'
 
-    # ── Wiederherstellung ─────────────────────────────────────────────────────
+    # ── Wiederherstellung und Bestand leeren (gestapelt in der letzten Zelle des Rasters) ─────────────────────
+    s += '\t<div class="grid1Col gridMiddle">'
     s += '\t<div class="rectRounded">'
     s += '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
     if _backups:
@@ -1046,7 +1048,68 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         </script>
         '''
     s += '\t</div>'
+    s += _reset_box(db)
+    s += '\t</div>'
     s += '</div>'
 
     s += Footer()
     return s
+
+
+#: Was der Kasten „Bestand leeren“ als gelöscht nennt: Beschriftung und Schlüssel der Vorschau (``db.reset.COUNT_KEYS``)
+RESET_GOES = (
+    ('Buchungssätze', 'entries'), ('Bank- und Kassenbewegungen', 'bank'), ('Anlagen samt AfA-Plan', 'assets'),
+    ('Rechnungen', 'invoices'), ('Angebote', 'quotes'), ('Belege', 'receipts'), ('Kontakte außer der eigenen Firma', 'contacts'),
+    ('Arbeitszeiten', 'worktimes'), ('Fahrten', 'trips'),
+)
+RESET_INTRO = ('Für die Anfangszeit, wenn man mit Importen und Sicherungen probiert: leert den Bestand des angemeldeten Benutzers, um '
+               'ihn neu aufzubauen – etwa aus der WISO-Datenbank. Vorher entsteht automatisch eine Datensicherung (alle Daten); '
+               'scheitert sie, wird nichts gelöscht.')
+RESET_FILES = ('Dazu die Dateien der Rechnungen, Angebote und hochgeladenen Belege, das SQL-Protokoll und die Importergebnisse; die '
+               'Zähler der Nummernkreise gehen auf 0 – auch die Nummer einer schon versendeten Rechnung wird danach wieder vergeben.')
+RESET_KEEPS = ('Bleiben: eigene Firma mit Logo und DATEV-Nummern, Zahlungskonten, Kontenrahmen, Steuersätze, Artikel, Kategorien, '
+               'Anlagenkategorien, Einstellungen, das Format der Nummernkreise, Benutzer, Sicherungen und die Kontoauszüge unter '
+               'Belege/<Jahr>/Konten.')
+RESET_NEXT = ('Danach neu aufbauen: Kontoauszüge einlesen (Seite „Buchungen“), dann oben aus der WISO-Datenbank importieren '
+              '– ohne Rückfrage, der Bestand ist leer –, zuletzt die AfA des laufenden Jahres buchen.')
+RESET_QUESTION = 'Bestand wirklich leeren? Vorher entsteht eine Datensicherung, danach ist alles außer der Einrichtung gelöscht.'
+
+
+def _reset_box(db):
+    """Der Kasten „Bestand leeren“ (``POST /data/reset``, ``server/stock_reset.py``): nur für Administratoren
+    (``auth.sql_console_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
+    aus ``Database.reset_stock_preview``, maskiert) und was bleibt; Bestätigungswort Pflicht, Rückfrage vor dem Absenden. Die Meldung
+    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``."""
+    import auth
+    from server.pages import script_json
+    if _demo.is_active() or not auth.sql_console_allowed():
+        return ''
+    counts = db.reset_stock_preview()
+    goes = ', '.join(f'{_html.escape(label)} ({_html.escape(str(int(counts[key])))})' for label, key in RESET_GOES)
+    question = _html.escape(script_json(RESET_QUESTION), quote=True)
+    word = _html.escape(_stock_reset.CONFIRM_WORD)
+    return f'''
+    <div class="rectRounded">
+        <h2>&#x1F9F9; Bestand leeren</h2>
+        <p>{_html.escape(RESET_INTRO)}</p>
+        <p>Gelöscht werden: {goes}. {_html.escape(RESET_FILES)}</p>
+        <p class="hint">{_html.escape(RESET_KEEPS)}</p>
+        <form method="POST" action="/data/reset" onsubmit="return confirm({question})">
+            <div class="rowWithObjects"><label>Zur Bestätigung <strong>{word}</strong> eintippen:&nbsp;
+                <input type="text" name="confirm_word" required autocomplete="off" spellcheck="false"></label></div>
+            <br>
+            <button type="submit" class="coloredButton bg-red">&#x1F9F9; Bestand leeren</button>
+        </form>
+        <p class="hint">{_html.escape(RESET_NEXT)}</p>
+        <script>
+        (function() {{
+            // Die Meldung kommt vom Server nur als JSON im Skriptblock oben; der Vorspann steht fest im Skript
+            const status = new URLSearchParams(window.location.search).get('reset');
+            if (!status || !miscMsg) return;
+            const ok = status === 'ok';
+            const text = (ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg;
+            document.addEventListener('DOMContentLoaded', () => appMsg(text, ok ? 'success' : 'error'));
+        }})();
+        </script>
+    </div>
+    '''

@@ -144,14 +144,16 @@ def drop_stale_file(old_path, new_path, db=None, invoice_id=None):
     remove_document_file(old_path, db, invoice_id)
 
 
-def remove_document_file(path, db=None, invoice_id=None):
+def remove_document_file(path, db=None, invoice_id=None, invoice=None):
     """Eine abgelegte Rechnungsdatei löschen – nur im Dokumentordner des Nutzers
     (:func:`path_in_documents`) und, mit ``db``, nur wenn kein anderer Beleg auf sie verweist.
+    ``invoice`` (die Zeile, ``SELECT *``) bestimmt den Ordner wie bei :func:`path_in_documents`: Ohne
+    Angabe gilt ``invoices``, bei einem Angebot ``quotes``. Nie in „Fassungen“.
     Returns ``True``, wenn die Datei gelöscht wurde."""
     try:
         if not (isinstance(path, str) and os.path.isfile(path)):
             return False
-        if not path_in_documents(path):
+        if not path_in_documents(path, invoice):
             print(f"Rechnungsdatei liegt außerhalb des Dokumentordners, nicht entfernt: {path!r}")
             return False
         if _in_versions(path):
@@ -177,12 +179,14 @@ def versions_dir(invoice) -> str:
 
 
 def _in_versions(path) -> bool:
-    """Liegt ``path`` in einem Ordner „Fassungen“ unter dem Dokumentordner? Dort wird nie gelöscht."""
+    """Liegt ``path`` in einem Ordner „Fassungen“ unter dem Dokumentordner? Dort wird nie gelöscht. Ohne Rücksicht auf die
+    Schreibweise: Auf einem Dateisystem, das sie nicht unterscheidet (macOS, SMB), ist „fassungen“ derselbe Ordner, und
+    ``realpath`` gleicht die Schreibweise dort nicht an."""
     try:
         relative = os.path.relpath(os.path.realpath(path), os.path.realpath(documents_root()))
     except (OSError, ValueError):
         return False
-    return FASSUNGEN in relative.split(os.sep)[:-1]
+    return FASSUNGEN.casefold() in (part.casefold() for part in relative.split(os.sep)[:-1])
 
 
 def _folder_id(invoice_id):
