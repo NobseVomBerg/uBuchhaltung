@@ -1,6 +1,6 @@
 # Plan: mobile Seiten (`/m`)
 
-Stand: Entwurf, noch nichts umgesetzt. Ziel: am Handy im selben LAN einen Beleg fotografieren oder als Datei übergeben,
+Stand: entschieden, noch nichts umgesetzt. Ziel: am Handy im selben LAN einen Beleg fotografieren oder als Datei übergeben,
 Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten liefert uBuchhaltung selbst aus – kein eigener Server,
 keine Token-API.
 
@@ -31,17 +31,26 @@ keine Token-API.
   Kontenauswahl steht nur in der Adresse (`acct=`), ohne Angabe zählen alle Konten.
 - Im LAN ist der Aufruf per IP-Adresse ohne Zusatzkonfiguration erlaubt.
 
-## Entscheidungen des Owners (vor Stufe 1)
+## Entscheidungen des Owners (getroffen)
 
-1. **Angemeldet bleiben:** Dauer der gemerkten Anmeldung. Vorschlag: 90 Tage, gleitend (jede Nutzung verlängert), Haken auf
-   der mobilen Anmeldung vorbelegt, auf der Desktop-Anmeldung unverändert ohne.
+1. **Angemeldet bleiben:** 90 Tage, gleitend (jede Nutzung verlängert), Haken auf der mobilen Anmeldung vorbelegt, auf der
+   Desktop-Anmeldung unverändert ohne.
 2. **Arbeitszeit-Schreibweg vorab härten:** Überschneidungsprüfung und Schreiben laufen heute in getrennten Verbindungen,
-   das Ergebnis des Schreibens wird nicht ausgewertet. Vorschlag: vor Stufe 4 als eigener kleiner Release in EINE
-   Transaktion (`BEGIN IMMEDIATE`) bringen und einen Fehlschlag melden – am Handy sind Doppeltipper wahrscheinlicher.
+   das Ergebnis des Schreibens wird nicht ausgewertet. Vor Stufe 4 als eigener kleiner Release in EINE Transaktion
+   (`BEGIN IMMEDIATE`) bringen und einen Fehlschlag melden – am Handy sind Doppeltipper wahrscheinlicher.
 3. **Regeltexte:** `CLAUDE.md` („Styles nur in `buch.css`“) und `docs/regeln/oberflaeche.md` („Für den PC-Bildschirm“) bekommen
-   die Ausnahme für `/m`; neue Datei `docs/regeln/mobil.md` mit Zeile in der Tabelle der `CLAUDE.md`.
-4. **HEIC-Fotos:** Vorschlag: am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine
-   Datei abzulegen, die niemand öffnen kann. Ob iPhones überhaupt HEIC liefern, zeigt der Gerätetest.
+   die Ausnahme für `/m`; neue Datei `docs/regeln/mobil.md` mit Zeile in der Tabelle der `CLAUDE.md`. Geändert wird mit
+   Stufe 1, nicht vorher – Regeln beschreiben den Stand.
+4. **HEIC-Fotos:** am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine Datei
+   abzulegen, die niemand öffnen kann. Ob iPhones überhaupt HEIC liefern, zeigt der Gerätetest.
+
+## Fortsetzen
+
+- Reihenfolge: Stufe 1, 2, 3, dann der Arbeitszeit-Release aus Entscheidung 2, dann Stufe 4, 5, 6.
+- Vor jeder Stufe lesen: `CLAUDE.md` und `docs/regeln/sicherheit.md`; dazu für Stufe 3 `belege.md` und `werkzeuge.md`
+  (Demo-Sperre), für Stufe 4 und 5 `zeiten-fahrten.md`, für Stufe 1 `auswertungen.md` (Dashboard) und `oberflaeche.md`.
+- Ist eine Stufe umgesetzt, wird ihr Abschnitt hier gelöscht und die Regel wandert nach `docs/regeln/mobil.md`; nach
+  Stufe 6 entfällt diese Datei.
 
 ## Stufe 1 – Gerüst, Anmelden/Abmelden, Kennzahlen
 
