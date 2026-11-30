@@ -71,24 +71,69 @@ class WorkTimesMixin:
         finally:
             conn.close()
         return new_id
-    def update_worktime(self, worktime_id, date, kind='work', customer_id=None,
-                        start_time='', end_time='', pause_minutes=0,
-                        location_mode='customer', location_city='', note='', pause_text=''):
-        """Bestehenden Arbeitszeit-Eintrag aktualisieren (PersonID bleibt unverändert)."""
+    def save_worktime(self, fields, conflicts, person_id=None, worktime_id=None):
+        """Einen Arbeitszeit-Eintrag anlegen (``person_id``) oder ändern (``worktime_id``) – Prüfung und Schreiben in EINER
+        Transaktion (``BEGIN IMMEDIATE``): Zwei gleichzeitige Anfragen (Doppeltipp auf „Speichern“) legen nie zwei Einträge an,
+        die nach der Regel des Aufrufers kollidieren. Was diese Regel nicht prüft (Einträge ohne Uhrzeiten), hält auch die
+        Transaktion nicht auf.
+
+        ``fields`` sind die Spalten wie bei ``insert_worktime`` (``date``, ``kind``, ``customer_id``, ``start_time``, ``end_time``,
+        ``pause_minutes``, ``location_mode``, ``location_city``, ``note``, ``pause_text``) – fertig aufgelöst, hier wird nichts
+        nachgeschlagen. ``conflicts(rows)`` bekommt die ÜBRIGEN Einträge der Person am Tag ``fields['date']`` (ohne den, der
+        geändert wird), gelesen im selben Stand, und sagt, ob der neue Stand mit einem von ihnen kollidiert; die Regel dafür
+        kennt der Aufrufer. Beim Ändern zählt die Person des Eintrags selbst (``PersonID`` bleibt unverändert), nie eine aus
+        dem Formular.
+
+        Returns ``(Ergebnis, ID)``: ``'saved'`` mit der ID des Eintrags; sonst ist nichts geschrieben und die ID ``None``:
+        ``'overlap'`` (``conflicts`` sagt ja), ``'missing'`` (der Eintrag, der geändert werden soll, existiert nicht) oder
+        ``'failed'`` (die Datenbank lehnt den Satz ab, etwa weil es die Person nicht gibt). Ein Schlüssel in ``fields``, den
+        die Tabelle nicht kennt, ist ein Fehler des Aufrufers (``ValueError``) – er fiele sonst still auf den Standardwert."""
+        unknown = set(fields) - {'date', 'kind', 'customer_id', 'start_time', 'end_time', 'pause_minutes', 'location_mode',
+                                 'location_city', 'note', 'pause_text'}
+        if unknown:
+            raise ValueError('Unbekannte Felder: ' + ', '.join(sorted(unknown)))
+        values = (fields['date'], fields.get('kind', 'work'), fields.get('customer_id'), fields.get('start_time', ''),
+                  fields.get('end_time', ''), fields.get('pause_minutes', 0), fields.get('location_mode', 'customer'),
+                  fields.get('location_city', ''), fields.get('note', ''), fields.get('pause_text', ''))
         conn = self._get_connection()
-        cursor = conn.cursor()
         try:
-            cursor.execute('''
-                UPDATE WorkTimes
-                SET Date = ?, Kind = ?, CustomerID = ?, StartTime = ?, EndTime = ?,
-                    PauseMinutes = ?, LocationMode = ?, LocationCity = ?, Note = ?, PauseText = ?
-                WHERE ID = ?
-            ''', (date, kind, customer_id, start_time, end_time, pause_minutes,
-                  location_mode, location_city, note, pause_text, worktime_id))
+            conn.execute('BEGIN IMMEDIATE')
+            if worktime_id is not None:
+                row = conn.execute('SELECT PersonID FROM WorkTimes WHERE ID = ?', (worktime_id,)).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return 'missing', None
+                person_id = row[0]
+            others = conn.execute('SELECT * FROM WorkTimes WHERE PersonID = ? AND Date = ? AND ID IS NOT ? ORDER BY StartTime',
+                                  (person_id, fields['date'], worktime_id)).fetchall()
+            if conflicts(others):
+                conn.rollback()
+                return 'overlap', None
+            try:
+                if worktime_id is None:
+                    saved_id = conn.execute('''
+                        INSERT INTO WorkTimes
+                            (PersonID, Date, Kind, CustomerID, StartTime, EndTime,
+                             PauseMinutes, LocationMode, LocationCity, Note, PauseText)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''', (person_id,) + values).lastrowid
+                else:
+                    conn.execute('''
+                        UPDATE WorkTimes
+                        SET Date = ?, Kind = ?, CustomerID = ?, StartTime = ?, EndTime = ?,
+                            PauseMinutes = ?, LocationMode = ?, LocationCity = ?, Note = ?, PauseText = ?
+                        WHERE ID = ?
+                    ''', values + (worktime_id,))
+                    saved_id = worktime_id
+            except sqlite3.IntegrityError as e:
+                print("Error saving worktime:", e)                # der volle Fehler nur ins Server-Log
+                conn.rollback()
+                return 'failed', None
             conn.commit()
-        except sqlite3.IntegrityError as e:
-            print("Error updating worktime:", e)
+            return 'saved', saved_id
+        except BaseException:
             conn.rollback()
+            raise
         finally:
             conn.close()
     def delete_worktime(self, worktime_id):
