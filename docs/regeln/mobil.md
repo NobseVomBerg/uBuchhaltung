@@ -18,6 +18,8 @@ Entscheidungen: `docs/plan-mobil.md`.
 - **Rücksprungziele sind feste Adressen im Server** (`pages_mobile.HOME`, `LOGIN`), nie ein Wert aus dem Formular oder der Adresse.
 - Kein automatisches Umleiten nach Gerätetyp, kein Offline-Betrieb, kein Zwischenspeichern von Einträgen im Handy.
 - Die Knopfleiste (`pages_mobile.NAV`) nennt eine Seite erst, wenn es sie gibt.
+- Das Skript einer Seite ist ein fester Text ohne Werte vom Server (`shell(…, script=…)`), nur `var` und `function`; was auf der
+  Seite erscheint, geht nur über `textContent`/`createElement`.
 
 ## Anmelden und Abmelden
 
@@ -59,3 +61,19 @@ Entscheidungen: `docs/plan-mobil.md`.
   andere ist das laufende Jahr, nie ein Fehler.
 - Die Seite liest und setzt das Cookie `period` nicht und hat keine Zeitraum-Menüzeile.
 - Tests: `tests/test_mobile_pages.py`.
+
+## Beleg (`/m/receipt`)
+
+- Zwei Knöpfe mit je einem Dateifeld: „Foto aufnehmen“ (`accept='image/*'`, `capture`) und „Datei wählen“ (PDF, Bild, XML; mehrere).
+- **Kein eigener Schreibweg:** Das Skript lädt jede Datei einzeln über `POST /receipts/upload` hoch und lässt den angelegten Beleg
+  danach über `POST /receipts/read` lesen – dieselben Routen und Prüfungen wie die Belege-Seite (`belege.md`). Die Seite selbst
+  ist nur GET und schreibt nichts.
+- Je Datei steht das Ergebnis mit den festen Sätzen der Antwort da: Nummer, Datum mit Herkunft, Hinweis, Stand der Lesung. Ein
+  Datum, das nicht aus der Datei stammt, trägt den Zusatz, es am PC zu prüfen. Während des Laufs sind beide Dateifelder gesperrt;
+  der Fortschritt steht als Text und Balken da.
+- **HEIC wird im Handy abgelehnt**, bevor etwas hochgeladen wird (Endung `.heic`/`.heif` ODER Typ `image/heic`/`image/heif`): Die
+  Datei ließe sich weder anzeigen noch lesen. Das ist Komfort der Seite, keine Prüfung des Servers.
+- Grenzen, die die Seite nennt (`RECEIPT_LIMITS`): eine Datei = ein Beleg; Fotos werden abgelegt, aber nicht gelesen; die Datei
+  bleibt unverändert (kein Verkleinern im Handy); Anhang aus einer anderen App erst speichern, dann „Datei wählen“.
+- Demo-Modus: der feste Satz `upload_handler.RECEIPTS_DEMO_REFUSED` statt der Dateifelder, kein Skript; die Sperre der Routen gilt.
+- Tests: `tests/test_mobile_receipt.py`.
