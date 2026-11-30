@@ -49,7 +49,9 @@ Das Docker-Image setzt zusätzlich `PYTHONUNBUFFERED=1`. Die Variablen `UBUCHHAL
 **HTTPS:** Sind `UBUCHHALTUNG_CERT` **und** `UBUCHHALTUNG_KEY` gesetzt, läuft der Server über HTTPS und setzt das
 `Secure`-Flag der Session-Cookies. Dasselbe gilt hinter einem Reverse-Proxy, der HTTPS entgegennimmt und das mit
 `X-Forwarded-Proto: https` meldet (nginx Proxy Manager, Caddy und Traefik tun das von sich aus; bei einem selbst
-geschriebenen nginx: `proxy_set_header X-Forwarded-Proto $scheme;`).
+geschriebenen nginx: `proxy_set_header X-Forwarded-Proto $scheme;`). Ohne HTTPS gehen Passwort und Sitzungs-Cookie
+unverschlüsselt durchs Netz. Das zählt mehr, wenn ein Handy über die mobile Anmeldung (`/m`) angemeldet bleibt: Diese
+Sitzung gilt 90 Tage ab der letzten Nutzung. Ein verlorenes Gerät sperrt man, indem man das Passwort ändert.
 
 **E-Mail-Versand:** Die App verschlüsselt die Verbindung zum Mailserver immer und prüft dessen Zertifikat samt Hostnamen;
 das lässt sich nicht abschalten. Stammt das Zertifikat von einer eigenen Zertifizierungsstelle (z. B. ein Mailserver im LAN),
