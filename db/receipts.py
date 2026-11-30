@@ -6,9 +6,24 @@ import sqlite3
 import os
 import json
 import traceback
+from collections import namedtuple
 from decimal import Decimal
 from money import to_minor, from_minor
 from .core import DeleteRefused, add_fold_function, fold_text, reference_texts, search_limit
+from .invoice_versions import is_iso_date
+from .numbering import KEPT_NO_COUNTER
+
+#: Ergebnis von ``update_receipt``: ob es den Beleg gab (``found``), die Nummer, die danach gespeichert ist (``number``), ob er eine neue bekam
+#: (``renumbered``; ``old_number`` ist dann die bisherige), warum er seine behielt, obwohl sein Datum das Jahr wechselte (``kept``: ``None``,
+#: ``numbering.KEPT_NOT_LAST``, ``numbering.KEPT_IN_USE`` oder ``numbering.KEPT_NO_COUNTER``), ob seine Datei mit der Nummer umzog (``moved``)
+#: und ob er überhaupt eine gespeicherte Datei hat (``has_file``: sonst gibt es nichts, was bei der alten Nummer liegen bliebe)
+ReceiptUpdate = namedtuple('ReceiptUpdate', 'found number renumbered old_number kept moved has_file')
+
+
+def _year_changed(old_date, new_date):
+    """Liegen die beiden Daten in verschiedenen Jahren? Nur, wenn beide ein ISO-Datum sind (``is_iso_date``) – sonst ``False``: Ein Datum, das
+    sich nicht lesen lässt, löst nie eine neue Nummer aus."""
+    return is_iso_date(old_date) and is_iso_date(new_date) and old_date[:4] != new_date[:4]
 
 
 class ReceiptsMixin:
@@ -35,7 +50,7 @@ class ReceiptsMixin:
             conn.close()
     def insert_receipt_entry(self, requested_number, date, filename, info):
         """Einen Beleg ohne Datei anlegen (Papierbeleg, Formular der Belege-Seite). Die Nummer kommt aus dem Kreis
-        (``take_receipt_number``; gibt es noch keinen, entsteht einer für das laufende Jahr) und wird dabei verbraucht – beides
+        (``take_receipt_number``; gibt es für das Jahr des Belegs noch keinen, entsteht einer) und wird dabei verbraucht – beides
         in EINER Transaktion; ``requested_number`` ist eine eigene Nummer oder ``None``. Returns ``(ID, Nummer)``."""
         conn = self._get_connection()
         try:
@@ -97,20 +112,86 @@ class ReceiptsMixin:
             if conn is not None:
                 conn.close()
     def update_receipt(self, receipt_id, number, date, filename, info):
-        """Nummer, Datum, Dateiname und Info ändern. Der gespeicherte Pfad bleibt, wie er ist: Die Datei zieht nicht um,
-        auch wenn sich das Datum ändert."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
+        """Nummer, Datum, Dateiname und Info eines Belegs ändern – in EINER Transaktion (``BEGIN IMMEDIATE``). Returns ein ``ReceiptUpdate``;
+        gibt es den Beleg nicht, wird nichts geschrieben (``found`` ist ``False``).
+
+        * **Die Nummer ist von Hand geändert** (anders als gespeichert, ohne Leerraum am Rand verglichen): Sie wird so gespeichert, und die
+          Zähler ziehen nach – die bisherige Nummer geht zurück (``release_receipt_number``: nur die zuletzt vergebene ihres Kreises, die
+          sonst keiner trägt), die neue hebt den Zähler jedes Kreises, zu dessen Vorlage sie passt, nur nach oben. Es entsteht nie ein Kreis,
+          und es wird nie umnummeriert, auch wenn das Datum das Jahr wechselt: Die Hand gewinnt.
+        * **Die Nummer bleibt, das Datum wechselt in ein anderes Jahr** (beide ein ISO-Datum): Der Beleg bekommt die nächste Nummer des Kreises
+          des neuen Jahres in SEINER Reihe (``take_receipt_number(like=…)``: derselbe Buchstabe und Zusatz; den Kreis legt sie bei Bedarf an,
+          und er beginnt bei der größten schon vergebenen laufenden Nummer), und der Zähler seines bisherigen Kreises geht um eins zurück –
+          aber nur, wenn seine Nummer die zuletzt vergebene dieses Kreises ist und kein anderer Beleg und keine Buchung sie trägt
+          (``_receipt_renumbering``; sonst bleibt die Nummer, ``kept`` sagt, warum, und nichts anderes ändert sich). Liefert die Vorlage des
+          Kreises im neuen Jahr keinen Zähler, bleibt alles, wie es war (``KEPT_NO_COUNTER``). Eine Datei, die der Upload abgelegt hat, zieht mit
+          um (``receipt_files.move_for_number``): in den Ordner des Jahres des neuen Datums (wie beim Upload), unter dem Namen mit der neuen
+          Nummer, nur wenn kein anderer Beleg auf sie zeigt. Ob sie umziehen darf (``movable_path``: liest alle Pfade der Belege), wird VOR der
+          Schreibsperre geprüft; in der Transaktion zählt das nur, solange ihr Pfad unverändert ist. Lässt sie sich nicht verschieben, bleibt sie,
+          wo sie ist (``moved`` ist ``False``), und der Beleg wird trotzdem umnummeriert. Scheitert danach etwas, auch das ``COMMIT``, liegt die
+          Datei wieder am alten Platz, und nichts ist geändert.
+        * **Sonst** werden nur Nummer, Datum, Dateiname und Info geschrieben; der Pfad bleibt, wie er ist."""
+        from server import receipt_files                    # ``server`` importiert diese Schicht: erst zur Laufzeit
+        typed = (number or '').strip()
+        # Ob die Datei mit einer neuen Nummer umziehen darf, liest alle Pfade der Belege: vor der Schreibsperre, nur wenn eine neue Nummer in Frage
+        # kommt (unveränderte Nummer, anderes Jahr) – in der Transaktion zählt es nur, solange der Pfad derselbe ist
+        peek = self._get_connection()
         try:
-            cursor.execute('''
-                UPDATE Documents
-                SET Number = ?, Date = ?, Filename = ?, Info = ?
-                WHERE ID = ?
-            ''', (number, date, filename, info, receipt_id))
+            before = peek.execute('SELECT Number, Date, Path FROM Documents WHERE ID = ?', (receipt_id,)).fetchone()
+        finally:
+            peek.close()
+        source = source_path = None
+        if (before is not None and typed and typed == (before[0] or '').strip() and _year_changed(before[1], date)
+                and str(before[2] or '').strip()):
+            source_path, source = before[2], receipt_files.movable_path(self, before[2], receipt_id)
+        conn = self._get_connection()
+        moved = None
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT Number, Date, Path FROM Documents WHERE ID = ?', (receipt_id,)).fetchone()
+            if row is None:
+                conn.rollback()
+                return ReceiptUpdate(False, '', False, '', None, False, False)
+            stored, stored_date, path = (row[0] or '').strip(), row[1], row[2]
+            has_file = bool(str(path or '').strip())
+            plan = kept = new_number = None
+            if typed == stored and stored and _year_changed(stored_date, date):
+                plan, kept = self._receipt_renumbering(conn, receipt_id, stored, date)
+            if plan is not None:
+                old, running = plan
+                conn.execute('SAVEPOINT renumber_receipt')
+                conn.execute('UPDATE NumberRanges SET CurrentNumber = CurrentNumber - 1 WHERE ID = ? AND CurrentNumber = ?',
+                             (old.id, running))
+                new_number = self.take_receipt_number(conn, date, like=old)
+                if not new_number:                         # die Vorlage des Kreises im neuen Jahr liefert keinen Zähler: nichts davon gilt
+                    conn.execute('ROLLBACK TO renumber_receipt')
+                    kept = KEPT_NO_COUNTER
+                conn.execute('RELEASE renumber_receipt')
+            if new_number:
+                if source is not None and path == source_path:
+                    moved = receipt_files.move_for_number(source, stored, new_number, int(date[:4]))
+                conn.execute('UPDATE Documents SET Number = ?, Date = ?, Filename = ?, Info = ?, Path = ? WHERE ID = ?',
+                             (new_number, date, filename, info, moved.relative if moved is not None else path, receipt_id))
+            else:
+                conn.execute('UPDATE Documents SET Number = ?, Date = ?, Filename = ?, Info = ? WHERE ID = ?',
+                             (number, date, filename, info, receipt_id))
+                if typed != stored:                        # erst die bisherige Nummer zurückgeben (die Zeile trägt sie nicht mehr), dann die neue anrechnen
+                    if stored:
+                        self.release_receipt_number(conn, stored)
+                    if typed:
+                        self._lift_receipt_counters(conn, self._receipt_ranges(conn), typed)
             conn.commit()
-        except sqlite3.IntegrityError as e:
-            print("Error updating receipt:", e)
-            conn.rollback()
+            if new_number:
+                return ReceiptUpdate(True, new_number, True, stored, None, moved is not None, has_file)
+            return ReceiptUpdate(True, number, False, stored, kept, False, has_file)
+        except BaseException:
+            if moved is not None:
+                receipt_files.move_back(moved)              # erst die Datei zurücklegen, dann zurückrollen (wie beim Anlegen)
+            try:
+                conn.rollback()
+            except Exception:
+                traceback.print_exc()                       # die Datei liegt wieder da; die ursprüngliche Ausnahme geht weiter
+            raise
         finally:
             conn.close()
     def get_receipt_by_number(self, number):

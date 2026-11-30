@@ -273,7 +273,9 @@ function appPost(url, fields) {
 function appConfirmPost(url, text, fields) {
   appConfirm(text, function() { appPost(url, fields); });
 }
-function appMsg(text, type) {
+/* Meldung am Seitenrand. Sie verschwindet nach 5 Sekunden (Fehler nie) – mit ``stay`` auch nicht: Dann bleibt sie, bis man sie anklickt
+   oder die Seite verlässt (so bleibt eine Meldung nach einer Aktion lesbar, die zu einer anderen Seite führte). */
+function appMsg(text, type, stay) {
   type = type || 'info';
   var styles = {
     success: 'background:#d4edda;color:#155724;border:1px solid #c3e6cb',
@@ -287,7 +289,8 @@ function appMsg(text, type) {
     + 'padding:12px 18px;border-radius:5px;font-size:14px;'
     + 'box-shadow:0 2px 10px rgba(0,0,0,.2);z-index:10000;');
   bar.textContent = text;
-  if (type !== 'error') setTimeout(function() { bar.style.display = 'none'; }, 5000);
+  bar.onclick = function() { bar.style.display = 'none'; };
+  if (type !== 'error' && !stay) setTimeout(function() { bar.style.display = 'none'; }, 5000);
 }
 
 /* Echter Datei-Download (todo #1): Datei holen und über einen temporaeren

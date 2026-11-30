@@ -1221,10 +1221,11 @@ def test_the_recipient_of_the_suggestion_is_limited_to_2000_characters(server_po
     assert handlers.SUGGEST_RECIPIENT_TOO_LONG == 'Der Empfänger ist zu lang (höchstens 2000 Zeichen).'
     for length in (300, 301, 1000):
         resp = get(server_port, f'{SUGGEST}?id=0&recipient={"A" * length}')
-        assert resp.status == 200 and json.loads(resp.text)['ok'] is False and 'zu lang' not in resp.text            # eine Antwort der Suche, kein 400
+        # eine Antwort der Suche, kein 400: ohne Historie bleibt die Beleg-Nr. des Kreises, den das Speichern anlegt (es gibt keinen Kreis)
+        assert resp.status == 200 and json.loads(resp.text)['ok'] is True and 'zu lang' not in resp.text
     exact = 'A' * 2000
     resp = get(server_port, f'{SUGGEST}?id=0&recipient={exact}')
-    assert resp.status == 200 and json.loads(resp.text)['ok'] is False and 'zu lang' not in resp.text
+    assert resp.status == 200 and json.loads(resp.text)['ok'] is True and 'zu lang' not in resp.text
     long = get(server_port, f'{SUGGEST}?id=0&recipient={"A" * 2001}')
     assert (long.status, json.loads(long.text)) == (400, {'ok': False, 'message': handlers.SUGGEST_RECIPIENT_TOO_LONG})
     assert get(server_port, f'{SUGGEST}?id=0&recipient=%20{exact}%20').status == 200                    # ohne Leerraum am Rand gezählt
