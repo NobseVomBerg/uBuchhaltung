@@ -110,7 +110,7 @@ def test_the_Daten_page_keeps_its_boxes_and_has_none_of_the_three_moved_ones(tmp
     page = PageMiscellaneous(tmp_db)
     assert H2.findall(page) == ['DATEV Export', 'Zahlungszuordnungen', 'WISO Mein Büro Import',
                                 'WISO Mein Büro &ndash; Import aus der Datenbank', '&#x1F4BE; Datensicherung',
-                                '&#x267B;&#xFE0F; Wiederherstellung']
+                                '&#x267B;&#xFE0F; Wiederherstellung', '&#x1F9F9; Bestand leeren']   # ohne Anmeldung: wie ein Administrator
     assert_no_console_or_export(page)
     assert 'Datenbank-Übersicht' not in page and 'Anzahl Einträge' not in page
     assert 'grid-column' not in page                                          # kein Rest des Platzes im Raster, den die Konsole hielt
@@ -140,10 +140,10 @@ class GridReader(Dom):
 
 def test_the_grid_of_the_Daten_page_has_no_hole_where_the_boxes_were(tmp_db):
     """Drei Spalten, zwei volle Zeilen: oben der Stapel DATEV-Export und Zahlungszuordnungen und die beiden WISO-Importe, darunter die
-    Datensicherung über zwei Spalten (die Liste der Sicherungen braucht Platz) und die Wiederherstellung. Kein leerer Platz am Anfang,
-    keine leere Zelle am Ende."""
+    Datensicherung über zwei Spalten (die Liste der Sicherungen braucht Platz) und der Stapel Wiederherstellung und Bestand leeren.
+    Kein leerer Platz am Anfang, keine leere Zelle am Ende."""
     grid = GridReader(PageMiscellaneous(tmp_db))
-    assert grid.grid_children == ['grid1Col gridMiddle', 'rectRounded', 'rectRounded', 'rectRounded box2', 'rectRounded']
+    assert grid.grid_children == ['grid1Col gridMiddle', 'rectRounded', 'rectRounded', 'rectRounded box2', 'grid1Col gridMiddle']
     used = 0                                                                   # das Raster füllt seine Zeilen der Reihe nach (drei Spalten)
     for width in (2 if 'box2' in css else 1 for css in grid.grid_children):
         used = width if used + width > 3 else used + width

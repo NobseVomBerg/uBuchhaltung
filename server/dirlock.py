@@ -12,7 +12,8 @@ Wiederherstellen erst, wenn keine andere Anfrage dieses Benutzers mehr läuft.
   (``SimpleWebServer._run_locked``). Sie wartet nie: Läuft für das Verzeichnis eine Wiederherstellung – oder wartet sie auf
   laufende Anfragen –, gibt es sofort ``DirBusy(RESTORE_RUNNING)``, und der Server antwortet mit 503 und ``Retry-After``. So
   hungert eine Kette neuer Anfragen das Wiederherstellen nicht aus.
-* ``exclusive``: ``handlers.handle_backup_restore`` nimmt die ausschließliche Sperre. Ab sofort laufen keine neuen Anfragen mehr
+* ``exclusive``: ``handlers.handle_backup_restore`` nimmt die ausschließliche Sperre (ebenso das Leeren des Bestands,
+  ``server/stock_reset.py``, mit eigenen Ablehnungstexten). Ab sofort laufen keine neuen Anfragen mehr
   an; auf die laufenden wartet sie höchstens ``RESTORE_WAIT_SECONDS``. Läuft die Zeit ab, wird abgelehnt
   (``DirBusy(WAIT_REFUSED)``) und am Datenverzeichnis ist nichts geändert. Die Anfrage, die selbst wiederherstellt, hält ihre
   eigene Lesesperre und wartet nicht auf sich selbst.
@@ -41,7 +42,7 @@ RETRY_AFTER_SECONDS = 15         # Retry-After der 503 während einer Wiederhers
 DEMO_WAIT_SECONDS = 2
 DEMO_COOLDOWN_SECONDS = 60
 
-RESTORE_RUNNING = 'Die Daten werden gerade wiederhergestellt – bitte in einigen Sekunden erneut versuchen.'
+RESTORE_RUNNING = 'Die Daten werden gerade wiederhergestellt oder geleert – bitte in einigen Sekunden erneut versuchen.'
 WAIT_REFUSED = ('Die Wiederherstellung wurde nicht begonnen: Es laufen noch andere Anfragen für dieses '
                 'Datenverzeichnis (zum Beispiel ein Import, ein Upload oder eine Sicherung). '
                 'Bitte deren Ende abwarten und erneut versuchen. Am Datenverzeichnis wurde nichts geändert.')

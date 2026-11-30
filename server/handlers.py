@@ -1630,6 +1630,49 @@ def handle_backup_delete(post_data):
         return 303, f"/miscellaneous?backup_delete=error&msg={quote(backup_mod.DELETE_FAILED, safe='')}"
 
 
+#: Bestand leeren (``POST /data/reset``): Im Demo-Modus teilen alle Besucher ein Verzeichnis – 403, die Seite zeigt den Kasten nicht.
+RESET_DEMO_REFUSED = 'Im Demo-Modus lässt sich der Bestand nicht leeren.'
+#: Wie die SQL-Konsole nur für Administratoren (``auth.sql_console_allowed``) – sonst 403, nichts geändert.
+RESET_ADMIN_REFUSED = 'Den Bestand leeren können nur Administratoren.'
+RESET_WORD_MISSING = 'Zur Bestätigung bitte LEEREN eintippen – es wurde nichts geändert.'
+RESET_FAILED = 'Das Leeren ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
+
+
+def handle_data_reset(db: Database, post_data):
+    """Den Bestand des angemeldeten Benutzers leeren (``POST /data/reset``, ``server/stock_reset.py``, ``db/reset.py``).
+
+    Vor jedem Schreiben, in dieser Reihenfolge: Demo-Modus → ``(403, RESET_DEMO_REFUSED)``; kein Administrator →
+    ``(403, RESET_ADMIN_REFUSED)``; Feld ``confirm_word`` nicht genau ``LEEREN`` (Leerraum außen zählt nicht) → Weiterleitung mit
+    ``RESET_WORD_MISSING``. Dann sperrt, sichert und leert ``stock_reset.reset`` – alles außer der Einrichtung (``db/reset.py``).
+
+    Weiterleitung auf ``/miscellaneous?reset=ok|error&msg=…``: bei Erfolg die Zusammenfassung (``stock_reset.summary``: Zahlen und der
+    Name der Sicherung), sonst der Klartext einer eigenen Ablehnung (``ResetRefused``, Sperre) oder ``RESET_FAILED`` – nie der Text
+    einer Ausnahme, nie ein Pfad."""
+    import traceback
+    from db.reset import ResetRefused
+    from . import stock_reset
+
+    if demo.is_active():
+        return 403, RESET_DEMO_REFUSED
+    if not auth.sql_console_allowed():
+        return 403, RESET_ADMIN_REFUSED
+    words = post_data.get('confirm_word', [])
+    if len(words) != 1 or words[0].strip() != stock_reset.CONFIRM_WORD:
+        return 303, f"/miscellaneous?reset=error&msg={quote(RESET_WORD_MISSING, safe='')}"
+    try:
+        outcome = stock_reset.reset(db)
+    except dirlock.DirBusy as busy:
+        return 303, f"/miscellaneous?reset=error&msg={quote(stock_reset.lock_text(busy), safe='')}"
+    except ResetRefused as refused:
+        if refused.__cause__ is not None:
+            traceback.print_exc()                   # worauf die Meldung („Einzelheiten stehen im Server-Log“) verweist
+        return 303, f"/miscellaneous?reset=error&msg={quote(str(refused), safe='')}"
+    except Exception:
+        traceback.print_exc()
+        return 303, f"/miscellaneous?reset=error&msg={quote(RESET_FAILED, safe='')}"
+    return 303, f"/miscellaneous?reset=ok&msg={quote(stock_reset.summary(outcome), safe='')}"
+
+
 def handle_db_export(db: Database):
     """Alle Tabellen als INSERT-Statements nach <Datenordner des Benutzers>/db-export.sql schreiben – nur für die, die die SQL-Konsole
     benutzen dürfen (``auth.sql_console_allowed``): Sonst ``(403, DB_EXPORT_REFUSED)``, und es wird nichts geschrieben. Das Ergebnis steht

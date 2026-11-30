@@ -371,6 +371,55 @@ def _check_7z_listing(sevenzip, archive):
         raise BackupRefused('Die Datei ist kein lesbares 7-Zip-Archiv.')
 
 
+def archive_members(archive):
+    """Die Dateien eines eigenen Archivs (``create_backup``) als Menge relativer Pfade mit ``/`` – rein lesend. Damit prüft das Leeren
+    des Bestands (``server/stock_reset.py``), dass eine Datei wirklich gesichert ist, bevor es sie löscht: Ohne 7-Zip folgt die
+    Sicherung keinem Link auf einen Ordner, und eine Warnung von 7-Zip (nicht lesbare Datei) gilt dort als Erfolg.
+    ``BackupRefused``, wenn sich das Archiv nicht lesen lässt."""
+    if archive.endswith('.zip'):
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                return {name.rstrip('/') for name in zf.namelist() if not name.endswith('/')}
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise BackupRefused('Die Sicherung ließ sich nicht lesen.') from exc
+    sevenzip = _find_sevenzip()
+    if not sevenzip:
+        raise BackupRefused('Kein 7-Zip installiert – die Sicherung lässt sich nicht lesen.')
+    # -sccUTF-8: die Liste in UTF-8, nicht in der Codepage der Konsole – sonst fände sich „Müller.pdf“ nicht wieder
+    r = subprocess.run([sevenzip, 'l', '-slt', '-sccUTF-8', '-t7z', '--', archive],
+                       capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
+    members, entry, entries = set(), {}, False
+    # Nur an \n trennen (wie ``_check_7z_listing``): Dateinamen dürfen Zeichen wie U+2028 enthalten. Ein Eintrag endet an einer
+    # Leerzeile und trägt jeden Schlüssel genau einmal, darunter immer „Path“, „Size“ und „Attributes“; ein Ordner hat ein Attribut, das
+    # mit „D“ beginnt. Streng gelesen: Eine Zeile, die nicht „Name = Wert“ ist, ein doppelter Schlüssel oder ein Eintrag ohne diese drei
+    # Schlüssel wäre ein Dateiname mit Zeilenumbruch – dann gilt die Sicherung als nicht lesbar, statt dass ein Name sich als ein anderer
+    # Eintrag ausgibt.
+    for line in r.stdout.decode('utf-8', errors='replace').replace('\r\n', '\n').split('\n') + ['']:
+        if line.strip() == '----------':
+            entries = True                   # davor steht der Kopf; sein „Path“ ist das Archiv selbst
+            continue
+        if not entries:
+            continue
+        if line.strip():
+            if not re.fullmatch(r'[A-Za-z][A-Za-z ]* =( .*)?', line):
+                raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
+            key, _sep, value = line.partition(' =')
+            if key in entry:
+                raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
+            entry[key] = value[1:] if value.startswith(' ') else value
+            continue
+        if entry:
+            if not {'Path', 'Size', 'Attributes'} <= set(entry):
+                raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
+            if not entry['Attributes'].startswith('D'):
+                path = entry['Path']
+                members.add(path.replace('\\', '/') if os.sep == '\\' else path)
+        entry = {}
+    return members
+
+
 def _extract(archive, dest):
     """Archiv (.7zip/.7z mit 7-Zip, .zip per stdlib) nach ``dest`` entpacken."""
     sevenzip = _find_sevenzip()
