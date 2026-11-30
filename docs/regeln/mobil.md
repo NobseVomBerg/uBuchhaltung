@@ -15,7 +15,7 @@ der Gerätetest: `docs/aufgaben.md`.
 - **Kein Schreibweg an den Prüfungen vorbei:** Türsteher, Herkunftsprüfung und CSRF-Token gelten unverändert; geschrieben wird nur über
   die Prüfstellen der Seiten für den PC. Formulare tragen das Token als verstecktes Feld vom Server (`csrf_field`, ohne Skript), ein
   kleines Skript im Gerüst hängt es an schreibende `fetch`-Aufrufe.
-- **Rücksprungziele sind feste Adressen im Server** (`pages_mobile.HOME`, `LOGIN`), nie ein Wert aus dem Formular oder der Adresse.
+- **Rücksprungziele sind feste Adressen im Server** (`pages_mobile.HOME`, `LOGIN`, `WORKTIME`, `TRIP`), nie ein Wert aus dem Formular oder der Adresse.
 - Kein automatisches Umleiten nach Gerätetyp, kein Offline-Betrieb, kein Zwischenspeichern von Einträgen im Handy.
 - Die Knopfleiste (`pages_mobile.NAV`) nennt eine Seite erst, wenn es sie gibt.
 - Das Skript einer Seite ist ein fester Text ohne Werte vom Server (`shell(…, script=…)`), nur `var` und `function`; was auf der
@@ -56,7 +56,8 @@ der Gerätetest: `docs/aufgaben.md`.
 - Die Kacheln eines Kalenderjahres mit dem Vorjahr daneben, alle Konten (wie das Dashboard ohne Kontenauswahl). Die Seite rechnet
   nichts: Zahlen aus `pages_dashboard.load_dashboard_data` (ohne den Verlauf aller Jahre), Texte aus `pages_dashboard.kpi_lines`.
   Die Regeln des Dashboards gelten mit (`auswertungen.md`): Der Saldo steht nie allein, ein laufendes Jahr zeigt das Vorjahr ohne
-  Veränderung in Prozent.
+  Veränderung in Prozent. Überträge zwischen eigenen Konten stehen ab einem Cent als eigene Zeile in der Saldo-Kachel – sonst
+  ginge die Zeile aus „Übrig vor Entnahmen“ und Privatentnahmen nicht auf.
 - Jahr über `?year=`: streng vier ASCII-Ziffern, von `HISTORY_FIRST_YEAR` bis zum laufenden Jahr (`pages_mobile.read_year`); alles
   andere ist das laufende Jahr, nie ein Fehler.
 - Die Seite liest und setzt das Cookie `period` nicht und hat keine Zeitraum-Menüzeile.
