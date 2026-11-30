@@ -228,7 +228,12 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - Dateien hochladen (auch mehrere): Jede Datei wird sofort ein Beleg mit Nummer aus dem Kreis *Belegnummern Firma*, liegt unter
   `Belege/<Jahr>/` und lässt sich ansehen (PDF, Bilder) und herunterladen. Ein Kontoauszug ist dort ein Beleg wie jede andere Datei –
   importiert wird er auf der Seite *Buchungen*.
-- Bearbeiten und Löschen; gelöscht wird ein Beleg nur, solange keine Buchung, Anlage oder Fahrt auf ihn verweist.
+- Die Nummer richtet sich nach dem Jahr des Belegdatums: Zählt der Kreis nach Jahren (Vorlage mit Jahreszahl), beginnt im neuen Jahr
+  ein eigener Kreis wieder bei 1. Das Upload-Ergebnis nennt, ob das Datum aus der Datei stammt; eine einzelne Datei öffnet danach
+  gleich ihren Beleg.
+- Bearbeiten und Löschen; gelöscht wird ein Beleg nur, solange keine Buchung, Anlage oder Fahrt auf ihn verweist. Ändert sich das
+  Jahr des Datums, bekommt der Beleg die nächste Nummer dieses Jahres, sofern seine bisherige die zuletzt vergebene war und noch
+  nirgends steht.
 - Belege und Buchungen verknüpfen: am Beleg eine Buchung suchen, in der Buchungsmaske einen Beleg.
 - Belege lesen: E-Rechnungen (XRechnung, ZUGFeRD/Factur-X) aus ihren Feldern, PDFs mit Textebene über feste Regeln – Belegdatum,
   Rechnungsnummer, Absender, USt-IdNr., Brutto, Netto, Steuer, Steuersatz, Währung. Jeder Wert nennt seine Herkunft; ist er nicht eindeutig,

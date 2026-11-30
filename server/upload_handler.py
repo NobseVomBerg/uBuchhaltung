@@ -196,17 +196,18 @@ def handle_file_upload(request_handler, db):
 
 def _store_receipt(db, filename, content):
     """Eine hochgeladene Datei als Beleg ablegen; liefert den Eintrag der Antwort (``status`` ``created`` oder ``error``).
-    Jede unerwartete Ausnahme steht nur im Server-Log, die Antwort nennt den festen Satz ``RECEIPT_UPLOAD_FAILED``."""
+    Jede unerwartete Ausnahme steht nur im Server-Log, die Antwort nennt den festen Satz ``RECEIPT_UPLOAD_FAILED``. Ein angelegter Beleg
+    trägt ``dateRead``: ob das Datum aus der Datei stammt (``receipt_files.receipt_date``) oder der Tag des Uploads eingesetzt ist."""
     shown = receipt_files.display_name(filename)
     if not content:
         return {'filename': shown, 'status': 'error', 'error': RECEIPT_EMPTY_FILE}
     try:
-        day, statement = receipt_files.receipt_date(shown, content)
+        day, statement, date_read = receipt_files.receipt_date(shown, content)
         receipt_id, number, _path = db.insert_receipt_with_file(day, filename, '', content)
     except Exception:
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
         return {'filename': shown, 'status': 'error', 'error': RECEIPT_UPLOAD_FAILED}
-    entry = {'filename': shown, 'status': 'created', 'id': receipt_id, 'number': number, 'date': day}
+    entry = {'filename': shown, 'status': 'created', 'id': receipt_id, 'number': number, 'date': day, 'dateRead': date_read}
     hints = [hint for hint, applies in ((RECEIPT_STATEMENT_HINT, statement), (RECEIPT_NO_NUMBER_HINT, not number)) if applies]
     if hints:
         entry['hint'] = ' '.join(hints)
@@ -221,7 +222,8 @@ def handle_receipt_upload(db, content_type, body):
 
     ``body`` ist der schon gelesene Body (der Server prüft Token, Demo-Modus und Größe, bevor er liest). Returns
     ``(Status, Antwort als dict)``: ``{"success": true, "files": [{"filename", "status": "created"|"error", "id", "number", "date",
-    "hint", "error"}, …]}`` (je Datei nur die zutreffenden Schlüssel). Kein Multipart und keine Datei: 400; mehr als
+    "dateRead", "hint", "error"}, …]}`` (je Datei nur die zutreffenden Schlüssel; ``dateRead`` ist wahr, wenn ``date`` aus der Datei
+    gelesen ist, falsch, wenn der Tag des Uploads eingesetzt ist). Kein Multipart und keine Datei: 400; mehr als
     ``MAX_RECEIPT_FILES`` Dateien: 400, nichts angelegt. Eine Datei, die sich nicht ablegen lässt, ist ein Fehler ihrer Zeile –
     die übrigen werden trotzdem angelegt."""
     parts = [part for part in parse_multipart(content_type, body) if part.filename]
