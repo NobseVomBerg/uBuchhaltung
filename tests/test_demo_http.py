@@ -106,7 +106,7 @@ def test_a_write_needs_the_demo_token(server_port, demo_site):
 
 
 def test_the_visitor_only_ever_touches_users_demo(server_port, demo_site):
-    for path in ("/about", "/masterdata", "/miscellaneous", "/buch.css", "/login", "/setup"):
+    for path in ("/about", "/masterdata", "/miscellaneous", "/buch.css", "/mobil.css", "/m", "/login", "/setup"):
         get(server_port, path)
     post(server_port, "/masterdata/articles/delete?id=99999", csrf=demo_site.csrf)
     assert sorted(os.listdir(userctx.DATA_ROOT)) == ["auth.db", "config.json", "users"]

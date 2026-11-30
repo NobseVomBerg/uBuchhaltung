@@ -1,14 +1,12 @@
 # Plan: mobile Seiten (`/m`)
 
-Stand: entschieden, noch nichts umgesetzt. Ziel: am Handy im selben LAN einen Beleg fotografieren oder als Datei übergeben,
-Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten liefert uBuchhaltung selbst aus – kein eigener Server,
-keine Token-API.
+Stand: Stufe 1 ist umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
+LAN einen Beleg fotografieren oder als Datei übergeben, Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten
+liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API.
 
 ## Grundsätze
 
-- Eigene Seiten unter `/m` mit eigenem Gerüst (`server/pages_mobile.py`) und eigener Stylesheet-Datei `mobil.css`.
-  Die mobilen Seiten laden nur `mobil.css`, die Desktop-Seiten nur `buch.css`. Übernommen werden einzelne Dinge als Kopie
-  (Farben der Dashboard-Kacheln, helles/dunkles Schema), keine gemeinsame dritte Datei.
+- Gerüst, Stylesheet-Datei, mobile Adressen und Anmeldung: `docs/regeln/mobil.md`.
 - Kein neuer Schreibweg an den Prüfungen vorbei: Türsteher, CSRF-Token und die vorhandenen Prüfstellen
   (`_wt_parse`/`_wt_refusal`, `_trip_fields`, `POST /receipts/upload`) gelten unverändert.
 - Rücksprungziele sind feste Adressen im Server, nie ein Wert aus dem Formular.
@@ -20,15 +18,14 @@ keine Token-API.
 
 ## Stand heute (aus dem Code)
 
-- Kein Viewport-Meta, keine Handy-Breakpoints; `docs/regeln/oberflaeche.md` nennt die App ausdrücklich eine PC-Anwendung.
 - Anmeldung: Cookie ohne Ablaufdatum (endet mit der Browser-Sitzung), serverseitig 7 Tage fest (`auth.SESSION_TTL`), keine
-  Verlängerung; nach dem Anmelden geht es immer nach `/`. Abmelden gibt es als `POST /logout` mit CSRF-Token.
+  Verlängerung.
 - Beleg-Upload nimmt jede Datei an (Multipart-Feld `files`, bis 200 MB, höchstens 100 Dateien). Gelesen wird erst danach
   über `POST /receipts/read` je Beleg. E-Rechnungen im PDF werden dabei strukturiert gelesen; ein Bild (JPG, PNG, GIF, WEBP)
   ergibt „kein Text“, HEIC gilt als nicht unterstützt und lässt sich auch nicht anzeigen.
 - Arbeitszeit und Fahrt leiten nach dem Speichern auf die Desktop-Seiten weiter.
-- Das Dashboard rechnet in `pages_dashboard.load_dashboard_data` und zeichnet das Diagramm serverseitig als SVG. Die
-  Kontenauswahl steht nur in der Adresse (`acct=`), ohne Angabe zählen alle Konten.
+- Das Dashboard zeichnet das Monatsdiagramm serverseitig als SVG; seine Farben und Klassen stehen in `buch.css`. Auf `/m` fehlt
+  es noch (später, eigene Entscheidung).
 - Im LAN ist der Aufruf per IP-Adresse ohne Zusatzkonfiguration erlaubt.
 
 ## Entscheidungen des Owners (getroffen)
@@ -38,44 +35,16 @@ keine Token-API.
 2. **Arbeitszeit-Schreibweg vorab härten:** Überschneidungsprüfung und Schreiben laufen heute in getrennten Verbindungen,
    das Ergebnis des Schreibens wird nicht ausgewertet. Vor Stufe 4 als eigener kleiner Release in EINE Transaktion
    (`BEGIN IMMEDIATE`) bringen und einen Fehlschlag melden – am Handy sind Doppeltipper wahrscheinlicher.
-3. **Regeltexte:** `CLAUDE.md` („Styles nur in `buch.css`“) und `docs/regeln/oberflaeche.md` („Für den PC-Bildschirm“) bekommen
-   die Ausnahme für `/m`; neue Datei `docs/regeln/mobil.md` mit Zeile in der Tabelle der `CLAUDE.md`. Geändert wird mit
-   Stufe 1, nicht vorher – Regeln beschreiben den Stand.
-4. **HEIC-Fotos:** am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine Datei
+3. **HEIC-Fotos:** am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine Datei
    abzulegen, die niemand öffnen kann. Ob iPhones überhaupt HEIC liefern, zeigt der Gerätetest.
 
 ## Fortsetzen
 
-- Reihenfolge: Stufe 1, 2, 3, dann der Arbeitszeit-Release aus Entscheidung 2, dann Stufe 4, 5, 6.
-- Vor jeder Stufe lesen: `CLAUDE.md` und `docs/regeln/sicherheit.md`; dazu für Stufe 3 `belege.md` und `werkzeuge.md`
-  (Demo-Sperre), für Stufe 4 und 5 `zeiten-fahrten.md`, für Stufe 1 `auswertungen.md` (Dashboard) und `oberflaeche.md`.
+- Reihenfolge: Stufe 2, 3, dann der Arbeitszeit-Release aus Entscheidung 2, dann Stufe 4, 5, 6.
+- Vor jeder Stufe lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`; dazu für Stufe 3 `belege.md` und
+  `werkzeuge.md` (Demo-Sperre), für Stufe 4 und 5 `zeiten-fahrten.md`.
 - Ist eine Stufe umgesetzt, wird ihr Abschnitt hier gelöscht und die Regel wandert nach `docs/regeln/mobil.md`; nach
   Stufe 6 entfällt diese Datei.
-
-## Stufe 1 – Gerüst, Anmelden/Abmelden, Kennzahlen
-
-- **Stylesheet:** Route `/mobil.css` wie `/buch.css` (Ausnahme im Türsteher, `_LOCK_FREE_ROUTES`, ein Jahr `immutable`,
-  eingebunden mit `?v=<Version>`). CSS-Änderung = Versionssprung gilt auch hier.
-- **Gerüst:** Viewport, CSRF-Meta, nur `mobil.css`, kleine Kopfzeile (Name der App, angemeldeter Benutzer), unten drei große
-  Knöpfe Beleg / Arbeitszeit / Fahrt, Link „Große Ansicht“ nach `/`. Kein automatisches Umleiten nach Gerätetyp.
-  Ein kleines eigenes Skript hängt das CSRF-Token an schreibende `fetch`-Aufrufe (wie der Desktop-Fuß).
-- **Mobile Adressen** sind genau `/m` oder beginnen mit `/m/` – nie ein bloßer Präfixvergleich (`/masterdata/…`,
-  `/mobil.css`).
-- **Anmelden:** Ohne Sitzung leitet der Türsteher eine mobile Adresse nach `/login?m=1` (fester Wert, aus dem Pfad
-  abgeleitet). Die Anmeldeseite zeigt dann das mobile Gerüst – auch nach einem Fehlversuch; `POST /login` mit `m=1` führt
-  nach `/m`, sonst wie bisher nach `/`. Kein neuer Weg vor der Anmeldung, Drosselung und `attempt_login` unverändert.
-- **Abmelden und Benutzer wechseln:** Knopf „Abmelden“ auf `/m` (`POST /logout` mit Token, zurück nach `/login?m=1`);
-  Wechseln = abmelden und als anderer Benutzer anmelden.
-- **Automatische Anmeldung:** keine Anmeldeseite, kein Abmelden, kein Wechsel – wie am PC.
-- **Kennzahlen (`/m`):** Kacheln des laufenden Jahres mit Vorjahresvergleich aus `load_dashboard_data`, alle Konten (wie
-  das Desktop-Dashboard ohne Kontenauswahl); Umschalter aufs Vorjahr über `?year=` (streng vier Ziffern). Liest und setzt
-  das Cookie `period` nicht, keine Zeitraum-Menüzeile. Das Monatsdiagramm folgt später (seine Farben und Klassen stehen in
-  `buch.css`).
-- **Tests:** Köpfe und Sperre der neuen Statik-Route (`test_cache_headers`, `test_dirlock`, `test_auto_login_http`,
-  `test_demo_http`); Seiten tragen Viewport und nur `mobil.css`; `/masterdata` gilt nicht als mobil; Weiterleitungen der
-  Anmeldung (mit/ohne `m`, ungültiger Wert, Fehlversuch bleibt mobil); Abmelden; gleiche Summen wie das
-  Desktop-Dashboard für denselben Zeitraum; Maskierung.
-- **Prüfung:** `security-review` für die Anmeldung, `financial-security-reviewer` für die Kennzahlen.
 
 ## Stufe 2 – Angemeldet bleiben
 

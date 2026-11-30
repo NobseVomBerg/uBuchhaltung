@@ -324,7 +324,7 @@ def _meta_csrf(html):
 
 
 _BEFORE_SETUP = ["/", "/about", "/users", "/login", "/logout", "/masterdata", "/invoice",
-                 "/miscellaneous", "/setup-admin", "/setup/mode", "/data/logos/x.png"]
+                 "/miscellaneous", "/setup-admin", "/setup/mode", "/data/logos/x.png", "/m", "/m/", "/m?year=2024"]
 
 
 @pytest.mark.parametrize("path", _BEFORE_SETUP)
@@ -365,12 +365,13 @@ def test_before_setup_there_is_no_csrf_token(server_port):
     assert _meta_csrf(get(server_port, "/setup").text) == ""
 
 
-def test_before_setup_the_stylesheet_is_served(server_port):
-    assert get(server_port, "/buch.css").status == 200
+@pytest.mark.parametrize("path", ["/buch.css", "/mobil.css"])
+def test_before_setup_the_stylesheet_is_served(server_port, path):
+    assert get(server_port, path).status == 200
 
 
 def test_browsing_before_setup_creates_nothing(server_port):
-    for path in _BEFORE_SETUP + ["/setup", "/buch.css", "/favicon.ico"]:
+    for path in _BEFORE_SETUP + ["/setup", "/buch.css", "/mobil.css", "/favicon.ico"]:
         get(server_port, path)
     assert _nothing_created()                           # keine config.json, auth.db oder buch.db
 

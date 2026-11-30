@@ -32,6 +32,7 @@ from . import receipt_links
 from . import upload_handler
 from . import wiso_upload
 from .pages_login import PageLogin
+from . import pages_mobile
 from .pages_users import PageUsers
 from .period import period_cookie_header, period_month, resolve_period
 from .pages_assets import (
@@ -444,7 +445,7 @@ _UPLOAD_PATHS = frozenset({
 # ``_run_locked``); während einer Wiederherstellung antwortet der Server mit 503. Ausgenommen sind diese Adressen (nur GET): Der
 # Download einer Sicherung liest nur aus backup/ – das eine Wiederherstellung nie anfasst – und kann lange dauern, er darf sie nicht
 # aufhalten; die statischen Dateien gehören zu keinem Datenverzeichnis. Logos (``/data/logos/``) liegen im Datenordner: gesperrt.
-_LOCK_FREE_ROUTES = frozenset({"/backup/download", "/buch.css", "/favicon.ico"})
+_LOCK_FREE_ROUTES = frozenset({"/backup/download", "/buch.css", "/mobil.css", "/favicon.ico"})
 
 # Routen, deren Seiten JSON erwarten (fetch/XMLHttpRequest): Die 503 während einer Wiederherstellung kommt dort als JSON, mit den
 # Schlüsseln, die die Seiten lesen (``success``/``error``; ``ok``/``error`` beim Import der Auszüge; ``errors`` der SQL-Konsole).
@@ -826,7 +827,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                               "(siehe DEPLOYMENT.md).</p>")
             return False
         path = self.path.split('?', 1)[0]
-        if path in ('/buch.css', '/favicon.ico'):
+        # Feste Dateien ohne Daten: lesend ohne Anmeldung erreichbar. Nur lesend – ein POST an so eine Adresse läuft wie jede andere
+        # Anfrage durch die Prüfungen unten
+        if self.command in ('GET', 'HEAD') and path in ('/buch.css', '/mobil.css', '/favicon.ico'):
             return True
         if needs_setup:
             # Noch kein Administrator: ausschließlich die Ersteinrichtung zulassen –
@@ -858,7 +861,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if path in ('/login', '/logout'):
             return True                                  # Anmeldeseite / Logout
         self._drain_body()
-        self.respond(303, "", headers={"Location": "/login"})
+        # Eine mobile Adresse führt zur mobilen Anmeldung: ein fester Wert, aus dem Pfad abgeleitet – nie aus der Anfrage übernommen
+        self.respond(303, "", headers={"Location": pages_mobile.LOGIN if pages_mobile.is_mobile_path(path) else "/login"})
         return False
 
     def _run_locked(self, dispatch):
@@ -910,7 +914,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return False                                 # Login-UI erst nach der Ersteinrichtung
         path = self.path.split('?', 1)[0]
         if path == '/login':
-            self.respond(200, PageLogin())
+            # ``m=1`` wählt nur das Gerüst der Seite (mobil oder PC), sonst nichts
+            self.respond(200, pages_mobile.PageMobileLogin() if pages_mobile.wants_mobile(self._query()) else PageLogin())
             return True
         if path == '/setup-admin':
             self.respond(303, "", headers={"Location": "/setup"})
@@ -934,23 +939,26 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if post_body is None:
             return True
         post_data = parse_qs(post_body)
+        # Das Formular der mobilen Seiten trägt ``m=1``: Es wählt zwischen zwei festen Zielen (mobil oder PC) und ist nie selbst eines
+        mobile = pages_mobile.wants_mobile(post_data)
         if path == '/logout':
             # Mit gültiger Sitzung nur mit CSRF-Token. Ohne (abgelaufen, anderes Fenster) gibt
             # es nichts zu schützen und kein Token zu prüfen: nur zur Anmeldeseite.
             if userctx.get_user() and not self._check_csrf(post_data):
                 return True
             auth.delete_session(self._session_token())
-            self.respond(303, "", headers={"Location": "/login",
+            self.respond(303, "", headers={"Location": pages_mobile.LOGIN if mobile else "/login",
                                             "Set-Cookie": self._logout_cookie_header()})
             return True
         outcome = handlers.handle_login(post_data, client=self.client_address[0])
         if outcome.ok:
             token = auth.create_session(outcome.username)
-            self.respond(303, "", headers={"Location": "/",
+            self.respond(303, "", headers={"Location": pages_mobile.HOME if mobile else "/",
                          "Set-Cookie": self._session_cookie_header(token)})
         else:
             headers = {"Retry-After": str(outcome.retry_after)} if outcome.retry_after else None
-            self.respond(outcome.status, PageLogin(error_msg=outcome.error, username=outcome.username),
+            login_page = pages_mobile.PageMobileLogin if mobile else PageLogin
+            self.respond(outcome.status, login_page(error_msg=outcome.error, username=outcome.username),
                          headers=headers)
         return True
 
@@ -1465,6 +1473,15 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 account_ids = _int_params(qs, 'acct') or None
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageDashboard(db, date_from, date_to, account_ids, view=stored_view(db)), headers=hdrs)
+            elif route == pages_mobile.HOME:
+                # Mobile Startseite: die Kennzahlen eines Kalenderjahres, alle Konten. Liest und setzt das Cookie des Zeitraums nicht
+                if db.is_first_run():
+                    self.respond(303, "", headers={"Location": "/setup"})
+                    return
+                today = datetime.date.today()
+                self.respond(200, pages_mobile.PageMobileHome(db, pages_mobile.read_year(self._query(), today), today))
+            elif route == pages_mobile.HOME + "/":
+                self.respond(301, "", headers={"Location": pages_mobile.HOME})
             elif route == "/bwa":
                 # Betriebswirtschaftliche Auswertung: schreibt nichts in den Bestand. Der Zeitraum ist der gemeinsame der Seiten (Adresse >
                 # Cookie > laufendes Jahr, das Cookie wie überall), der Monat folgt daraus; nur die Darstellung kommt aus der Adresse
@@ -1920,6 +1937,10 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # daher lange gecacht werden – ohne Revalidierung pro Seitenwechsel
                 # (no-cache verursachte sichtbares Flackern/FOUC bei Navigation).
                 self.serve_static_file("buch.css", "text/css",
+                                       cache_control="public, max-age=31536000, immutable")
+            elif self.path.split('?', 1)[0] == "/mobil.css":
+                # Stylesheet der mobilen Seiten (/m): wie /buch.css mit ?v=<APP_VERSION> eingebunden und lange gecacht
+                self.serve_static_file("mobil.css", "text/css",
                                        cache_control="public, max-age=31536000, immutable")
             elif self.path.split('?', 1)[0] == "/favicon.ico":
                 self.serve_static_file("favicon.ico", "image/x-icon",
