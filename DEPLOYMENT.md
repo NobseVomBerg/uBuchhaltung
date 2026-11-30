@@ -82,6 +82,26 @@ Einzelheiten stehen im Server-Log.
   einem Proxy teilen sich alle dieselbe). Ein Neustart des Servers hebt die Sperre auf. Ein neues Passwort braucht
   mindestens 8 Zeichen.
 
+## Handy im LAN
+
+Die mobilen Seiten liegen unter `/m`, zum Beispiel `http://192.168.1.20:2824/m`. Per IP-Adresse braucht es keine weitere
+Einstellung; für eigene Namen gilt [Hostnamen und Reverse-Proxy](#hostnamen-und-reverse-proxy).
+
+- **Anmelden:** Die mobile Anmeldung bietet „Auf diesem Gerät angemeldet bleiben“ an. Mit Haken gilt die Sitzung 90 Tage ab
+  der letzten Nutzung, ohne Haken wie am PC 7 Tage und nur, bis der Browser geschlossen wird. Abmelden am Handy beendet die
+  Sitzung. **Verlorenes Gerät:** das Passwort ändern – das beendet alle Sitzungen des Benutzers.
+- **Automatische Anmeldung** (`auto_login`): Es gibt auch am Handy keine Anmeldeseite. Jedes Gerät im Netz, das die Adresse
+  öffnet, arbeitet als dieser Benutzer – wie am PC.
+- **Ohne HTTPS** gehen Passwort, Sitzung und Belege unverschlüsselt durchs Netz. Im eigenen LAN ist das dieselbe Lage wie am
+  PC; mit einer Sitzung, die wochenlang gilt, zählt es mehr. Empfohlen ist HTTPS (siehe [Umgebungsvariablen](#umgebungsvariablen)).
+- **Startbildschirm:** Im Menü des Browsers „Zum Startbildschirm hinzufügen“ wählen. Ob die Seite danach wie eine App ohne
+  Adressleiste öffnet, entscheidet der Browser; über reines HTTP ist das nicht zugesichert – dann ist es ein Lesezeichen
+  mit Symbol.
+- **Fotos:** Die Datei wird unverändert abgelegt (kein Verkleinern im Handy) und nicht gelesen. Fotos im Format HEIC nimmt
+  die Seite nicht an – die Kamera des Handys dafür auf JPG stellen. Für die Größe gilt dieselbe Grenze wie am PC (200 MB je
+  Upload, ein Reverse-Proxy hat oft eine kleinere).
+- Kein Offline-Betrieb: Ohne Verbindung zum Server lässt sich nichts eintragen.
+
 ## Erststart (ohne Docker)
 
 Voraussetzung: Python 3.13 oder neuer, `pip install -r requirements.txt`.
