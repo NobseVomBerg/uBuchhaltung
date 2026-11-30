@@ -23,7 +23,7 @@
   - Geöffnet mit `O_NOFOLLOW`/`O_NONBLOCK` und `fstat` (nur reguläre Dateien), gesendet in Stücken (`backup.copy_to`, Zeitgrenze je Stück) mit `no-store`.
   - Angezeigt nur mit `inline=1` UND wenn Endung und Kennbytes zur Positivliste passen (`inline_type`: PDF und Rasterbilder der Logos); alles andere (auch SVG, HTML, XML) ist `attachment` mit `application/octet-stream`.
   - Nicht in der Positivliste des Diagnose-MCP.
-- **Löschen** (`POST /receipts/delete`): Die Datei geht nur mit, wenn der Upload sie selbst abgelegt hat: gespeicherter Wert `Belege/<JJJJ>/<Name>` (relativ, vier Ziffern, weder Jahresordner noch Datei ein Link; `receipt_files._uploaded_shape` – dieselbe Stelle entscheidet, ob die Rückfrage „und seine Datei“ lautet).
+- **Löschen** (`POST /receipts/delete`): Die Datei geht nur mit, wenn der Upload sie selbst abgelegt hat: gespeicherter Wert `Belege/<JJJJ>/<Name>` (relativ, vier Ziffern, weder Jahresordner noch Datei ein Link; `receipt_files._uploaded_shape` – dieselbe Stelle entscheidet, ob die Rückfrage „und seine Datei“ lautet). *Bestand leeren* (`sicherung.md`) räumt die Dateien ebenso über `remove_receipt_file` weg und setzt die Zähler auf 0 (Entscheidung des Owners für dieses Werkzeug der Anfangszeit).
   - Nie: Bestand in `Documents/`, Ablage des Kontoauszug-Imports (`Belege/<Jahr>/Konten/`, `…/general/`), absoluter Pfad, `..`.
   - Dazu: nur reguläre Datei, nur wenn kein anderer Beleg auf dieselbe aufgelöste Datei zeigt, nie nach einer Ablehnung (`remove_receipt_file`). Das Formular ändert den gespeicherten Pfad nie.
 - Tests: `tests/test_receipt_upload.py`, `tests/test_receipt_file.py`, `tests/test_delete_refusals.py`, `tests/test_suggestion.py`

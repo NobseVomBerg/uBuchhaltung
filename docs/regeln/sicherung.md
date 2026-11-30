@@ -12,7 +12,7 @@
 - **Wiederherstellen läuft allein** (`server/dirlock.py`):
   - Jede Anfrage eines angemeldeten Benutzers läuft unter der Lesesperre seines Datenverzeichnisses (`SimpleWebServer._run_locked`; `do_GET`/`do_POST` bestehen nur aus `_gate()` und `_run_locked` – keinen Zweig daran vorbei bauen).
     Ausgenommen `_LOCK_FREE_ROUTES`: `/backup/download`, `/buch.css`, `/favicon.ico` (nur GET).
-  - `handle_backup_restore` nimmt die ausschließliche Sperre: neue Anfragen sofort 503 mit `Retry-After` (JSON auf `_JSON_ANSWER_ROUTES`); auf laufende wartet es `RESTORE_WAIT_SECONDS` = 30 s, sonst Ablehnung, nichts geändert.
+  - `handle_backup_restore` (ebenso das Leeren, `stock_reset.reset`) nimmt die ausschließliche Sperre: neue Anfragen sofort 503 mit `Retry-After` (JSON auf `_JSON_ANSWER_ROUTES`); auf laufende wartet es `RESTORE_WAIT_SECONDS` = 30 s, sonst Ablehnung, nichts geändert.
   - Archivprüfung VOR der ausschließlichen Sperre (`backup.has_archive`).
   - Demo-Modus: `DEMO_WAIT_SECONDS` = 2 s, danach `DEMO_COOLDOWN_SECONDS` = 60 s Ruhe – nicht verlängern bzw. streichen.
   - Sperrreihenfolge: `dirlock` außen, `_exclusive` innen – nie umdrehen. Grenze: gilt nur in einem Prozess (nicht: zweiter Serverprozess, Handzugriffe, Umzug beim Start). `tests/test_dirlock.py`
@@ -25,9 +25,44 @@
   Zeitgrenze je Stück `DOWNLOAD_SEND_TIMEOUT` = 120 s; `Cache-Control: no-store`. `Range` überhört, kein `HEAD`; Fehler nach den Köpfen schließt die Verbindung. Ein Dateiname, der sich nicht als UTF-8 schreiben lässt, wird weder gelistet noch geliefert.
 - Rein lesend, kein CSRF-Token, aber Herkunftsprüfung (`request_is_same_origin`, fremde `Sec-Fetch-Site` → 403); steht **vor `_open_db()`**. Jeder angemeldete Benutzer, nur eigener Ordner. Nicht aufweichen. `tests/test_backup_download.py`
 
+## Bestand leeren (`POST /data/reset`)
+
+- Zweck: Werkzeug der Anfangszeit, wenn man mit Importen und Sicherungen probiert – den Bestand des **angemeldeten Benutzers** vor einem
+  Neuaufbau leeren (typisch: erneuter Import der WISO-Datenbank). **Alles geht, nur die Einrichtung bleibt** (Entscheidung des Owners;
+  passt etwas nicht, hilft die Sicherung davor). `db/reset.py` (nur Datenbank), `server/stock_reset.py` (Sperre, Sicherung, Dateien),
+  `handlers.handle_data_reset`, Kasten auf *Daten* (keine Auswahl).
+- **Geleert:** alle Zeilen in `Bookings` (Buchungssätze, Bank- und Kassenbewegungen, auch von Hand erfasste) samt `BankTransactionDetails`,
+  `BookingExports`, `BookingDocuments`; alle `InvoicePayments`; Anlagen samt AfA-Plan; alle Rechnungen und Angebote samt Positionen,
+  `InvoiceCorrections`, `InvoiceDocumentVersions` – auch versendete/gesperrte; Belege samt Lesungen; Arbeitszeiten; Fahrten; alle Kontakte
+  außer `ContactType = 'own'` (eine eigene Person verliert nur die Zuordnung zu einer fremden Firma). Danach ist `Bookings` leer: Der
+  WISO-Datenbank-Import fragt nicht nach (`wiso_import_stock`).
+- **Zähler aller Nummernkreise auf 0** (Format, Buchstabe, Präfix bleiben) – ausdrücklich auch die Nummer einer gelöschten, schon
+  versendeten Rechnung (Entscheidung des Owners für dieses Werkzeug; abweichend von „Nummer nie frei“ in `rechnungen.md`/`belege.md`).
+- **Bleibt:** eigene Firma bzw. Person (samt Adressen, DATEV-Nummern, Logo), Zahlungskonten, Kontenrahmen (mit eigenen Anpassungen),
+  Kategorien, Artikel, Anlagenkategorien, Steuerschlüssel/-sätze, Einstellungen, die Nummernkreise selbst; `sqlite_sequence` bleibt (IDs
+  zählen weiter, `Fassungen/<ID>` gehört nie einer neuen Rechnung). `db.reset.TABLES` ordnet jede Tabelle zu (`empty`/`own`/`counters`/
+  `keep`) – eine neue Tabelle muss dort eingeordnet werden (`tests/test_stock_reset.py`).
+- **Ablauf, Reihenfolge nicht umdrehen:** Demo → 403; kein Administrator (`auth.sql_console_allowed`) → 403; Feld `confirm_word` nicht genau
+  `LEEREN` → Meldung, nichts geändert. Dann `dirlock.exclusive` (wie Wiederherstellen, eigene Ablehnungstexte `stock_reset.LOCK_TEXTS`), darin
+  **nacheinander** Vollsicherung (`create_backup(…, 'all')`; scheitert sie, ist das Archiv unlesbar oder fehlt darin `buch.db`:
+  `ResetRefused`, nichts gelöscht) → `reset_stock` in EINER
+  Transaktion (`BEGIN IMMEDIATE`, Fremdschlüssel an; ein Verweis, der danach neu ins Leere zeigt: `ResetRefused`, Rollback; ein schon
+  vorher kaputter hält nicht auf) → Replay-Log nach dem Commit → **erst dann Dateien**.
+- **Dateien** nur, wenn sie im Archiv stehen (`backup.archive_members`; ohne 7-Zip folgt die Sicherung keinem Link auf einen Ordner), und
+  nur über die Prüfstellen: Rechnungen/Angebote `stored_invoice_path` + `remove_document_file` (Dokumentordner, nie
+  „Fassungen“, nicht wenn ein anderer Beleg sie führt), Belege `receipt_files.remove_receipt_file` (nur `Belege/<Jahr>/<Name>`; nie die
+  Ordner des Kontoauszug-Imports, nie `Documents/`). Scheitert eine Datei, bleibt sie liegen (gezählt, Server-Log; eine Rechnungs- oder
+  Angebotsdatei nennt die Meldung eigens). Pfade mit „..“ gelten nie als gesichert. Zuletzt gehen die Ergebnisdateien der WISO-Importe
+  und die **Protokolle** (`stock_reset.LOG_FILES`: `sql_operations.log`/`.sql` samt rotierten, gepackten Vorgängern; Entscheidung des
+  Owners, abweichend von „rotierte Protokolle werden nie gelöscht“) – nur direkt im Datenordner, nur Dateien, nur was im Archiv steht.
+  Zurückspielen der Sicherung (beide Arten) bringt sie wieder. `logos/`, `backup/`, `pending_imports/`, `db-export.sql` bleiben.
+- **Meldung:** `?reset=ok&msg=` mit Zahlen und dem Namen der Sicherung (`stock_reset.summary`), sonst Klartext von `ResetRefused`/Sperre
+  oder `RESET_FAILED` – nie Ausnahmetext oder Pfad. Nicht aufweichen.
+
 ## Seite „Daten“ und About
 
-- `/miscellaneous` („Daten“): Import, Export, Sicherung, Wiederherstellung, Prüfung der Zahlungszuordnungen. *About*: Datenbank-Übersicht (`Database.get_table_statistics`, Tabellennamen als Bezeichner in Anführungszeichen);
+- `/miscellaneous` („Daten“): Import, Export, Sicherung, Wiederherstellung, Bestand leeren (nur Administratoren, nicht im Demo-Modus; unter
+  der Wiederherstellung), Prüfung der Zahlungszuordnungen. *About*: Datenbank-Übersicht (`Database.get_table_statistics`, Tabellennamen als Bezeichner in Anführungszeichen);
   SQL-Konsole und DB-Export nur für `auth.sql_console_allowed` (`PageAbout(db, query)`).
 - **DB-Export** `POST /db_export`: prüft das Recht selbst (403 `DB_EXPORT_REFUSED`, nichts geschrieben), leitet auf `/about?export=ok&tables=N&rows=M` bzw. `export=error`; Zahlen streng gelesen (`pages.export_message`, nur Ziffern).
   `Database.export_to_sql`: Namen als Bezeichner in Anführungszeichen, Werte als Literale (`_sql_identifier`, `_sql_literal`, Binär `X'…'`) – ein Tabellenname wird nie ein eigener Befehl.
