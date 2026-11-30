@@ -68,6 +68,20 @@ a.mBrand:link, a.mBrand:visited	{ color: var(--mFg); }
 .mList					{ margin: 0 0 14px 0; padding-left: 20px; }
 .mList li				{ margin-bottom: 4px; }
 
+/* Arbeitszeit und Fahrt: zwei Felder nebeneinander, Wechsel der Person, die Einträge des Tages als Zeilen, Summenzeile */
+.mPair					{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mSwitch				{ display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; margin-bottom: 14px; }
+.mSwitch .mField		{ margin-bottom: 0; }
+.mSwitch .mButton		{ width: auto; }
+.mField textarea		{ min-height: 72px; resize: vertical; }
+.mBox.mOk				{ font-weight: 600; }
+.mRows					{ list-style: none; margin: 0 0 14px 0; padding: 4px 14px; }
+.mRows li, .mSum		{ display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.mRows li				{ padding: 9px 0; border-bottom: 1px solid var(--mLine); overflow-wrap: anywhere; }
+.mRows li:last-child	{ border-bottom: 0; }
+.mRows li span:last-child, .mSum span:last-child	{ flex: none; }
+.mSum					{ font-weight: 600; padding: 0 14px; }
+
 /* Kennzahlen: Jahreswahl und Kacheln (Farben wie die Kacheln des Dashboards in buch.css) */
 .mYears					{ display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
 .mYears a, .mYears span	{ min-width: 76px; min-height: 44px; padding: 10px 6px; text-align: center; }
