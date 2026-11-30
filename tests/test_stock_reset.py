@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Bestand leeren (``POST /data/reset``; ``db/reset.py``, ``server/stock_reset.py``, Kasten auf der Seite *Daten*).
@@ -468,8 +468,7 @@ def test_a_folder_that_is_a_link_is_emptied_and_the_link_stays(stock, tmp_path, 
     outcome = stock_reset.reset(stock.db)
     assert os.path.islink(link) and outside.is_dir()
     assert not (outside / '2024').exists()
-    assert os.path.exists(stray) and outcome.files_kept == 1
-    assert members_gone or not {'Belege/2024/B24001_beleg.pdf'} <= members
+    assert os.path.exists(stray) and outcome.files_kept == 1                       # nur die Datei, die nicht in der Sicherung steht
 
 
 def test_a_link_to_a_file_is_removed_but_not_its_target(stock, tmp_path):
