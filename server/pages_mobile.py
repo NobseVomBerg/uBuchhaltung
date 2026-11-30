@@ -9,7 +9,7 @@ Datenbank oder der Anfrage wird beim Einsetzen maskiert.
 """
 import html as _html
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import demo
 import userctx
@@ -18,14 +18,18 @@ from version import APP_VERSION
 
 from . import upload_handler
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data
+from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
+from .pages_worktime import _persons as worktime_persons
 
 HOME = '/m'                         # Startseite der mobilen Seiten – das feste Ziel nach der mobilen Anmeldung
 LOGIN = '/login?m=1'                # mobile Anmeldeseite – das feste Ziel ohne Sitzung und nach dem Abmelden
 STYLESHEET = '/mobil.css'
 RECEIPT = HOME + '/receipt'         # Beleg fotografieren oder als Datei übergeben
+WORKTIME = HOME + '/worktime'       # Arbeitszeit eintragen
+WORKTIME_ADD = WORKTIME + '/add'    # die Aktion der Seite (nur POST)
 
 # Die Knöpfe der Knopfleiste: (Adresse, Beschriftung). Eine Seite steht erst hier, wenn es sie gibt.
-NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'))
+NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'), (WORKTIME, 'Arbeitszeit'))
 
 _YEAR = re.compile(r'[0-9]{4}')     # nur ASCII-Ziffern (``\d`` nähme auch andere Ziffernzeichen an)
 
@@ -367,3 +371,136 @@ def PageMobileReceipt() -> str:
              "   <div id='mUploadResults'></div>\n"
              f"   <ul class='mMuted mList'>{limits}</ul>\n")
     return shell("uBuchhaltung – Beleg", body, script=_RECEIPT_JS)
+
+
+# ── Arbeitszeit (/m/worktime) ─────────────────────────────────────────────────────────────
+MESSAGE_MAX = 300                    # so viele Zeichen einer Meldung aus der Adresse (``error=``) zeigt eine Seite höchstens
+WORKTIME_NO_PERSON = 'Bitte eine Person wählen.'
+_LOCATION_LABELS = {'own': 'eigener Ort', 'customer': 'Ort des Kunden'}
+
+# Ein zweiter Tipp auf „Speichern“ schickt das Formular nicht noch einmal ab (der Server prüft trotzdem selbst).
+_SUBMIT_ONCE_JS = '''<script>
+(function () {
+  var forms = document.querySelectorAll('form[data-once]');
+  Array.prototype.forEach.call(forms, function (form) {
+    form.addEventListener('submit', function () {
+      var button = form.querySelector('button[type="submit"]');
+      if (button) button.disabled = true;
+    });
+  });
+})();
+</script>'''
+
+
+# Wie am PC (``wtOnKindChange``): Beginn, Ende und Pause gehören nur zur Art „Arbeit“. Bei jeder anderen Art sind die drei Felder
+# gesperrt und werden nicht mitgeschickt – sonst stünden die vorbelegten Zeiten des letzten Arbeitstags in einem Urlaubstag.
+_WORKTIME_KIND_JS = '''<script>
+(function () {
+  var kind = document.querySelector('select[name="kind"]');
+  if (!kind) return;
+  function apply() {
+    var work = kind.value === 'work';
+    ['start_time', 'end_time', 'pause_minutes'].forEach(function (name) {
+      var field = document.querySelector('[name="' + name + '"]');
+      if (field) field.disabled = !work;
+    });
+  }
+  kind.addEventListener('change', apply);
+  apply();
+})();
+</script>'''
+
+
+def read_message(query):
+    """Die Meldung einer Seite aus der Adresse (``error=``, von der Aktion der Seite gesetzt): genau EIN Wert, höchstens
+    ``MESSAGE_MAX`` Zeichen – sonst keine. Sie erscheint nur als maskierter Text."""
+    values = query.get('error', [])
+    return values[0][:MESSAGE_MAX] if len(values) == 1 and values[0].strip() else None
+
+
+def _options(pairs, selected) -> str:
+    """``<option>``-Zeilen aus (Wert, Beschriftung); beide werden maskiert."""
+    return ''.join(f"<option value='{_esc(value)}'{' selected' if str(value) == str(selected) else ''}>{_esc(label)}</option>"
+                   for value, label in pairs)
+
+
+def _worktime_rows(entries, customer_names) -> str:
+    """Die Einträge eines Tages als Zeilen: Zeit, Art, Kunde und – bei Arbeit – die Stunden (aus Minuten)."""
+    rows = ''
+    for entry in entries:
+        kind = entry[3] or 'work'
+        start, end = entry[5] or '', entry[6] or ''
+        span = f"{start}–{end}" if start and end else 'ohne Uhrzeit'
+        parts = [span, KIND_LABELS.get(kind, str(kind))]
+        if entry[4] is not None and customer_names.get(entry[4]):
+            parts.append(customer_names[entry[4]])
+        hours = f"{format_hours(compute_minutes(start, end, entry[7]))} h" if kind == 'work' else ''
+        rows += f"<li><span>{_esc(' · '.join(parts))}</span><span>{_esc(hours)}</span></li>"
+    return rows
+
+
+def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False, error_msg=None) -> str:
+    """Die Seite ``/m/worktime``: einen Arbeitszeit-Eintrag anlegen (nur anlegen – ändern und löschen bleiben am PC), darunter
+    die Einträge von heute und die Summe der Woche (Montag bis Sonntag, aus Minuten).
+
+    ``person_id`` kommt aus der Adresse; ist sie keine der wählbaren Personen (``pages_worktime._persons``), gilt die erste.
+    Das Formular ist wie am PC mit dem letzten Arbeitseintrag der Person vorbelegt (Kunde, Beginn, Ende, Pause, Arbeitsort);
+    den Arbeitsort trägt es unsichtbar mit und nennt ihn. Gespeichert wird über ``POST /m/worktime/add`` – dieselbe Prüfstelle
+    wie am PC (``handlers._wt_store``)."""
+    persons = worktime_persons(db)
+    ids = [row[0] for row in persons]
+    if person_id not in ids:
+        person_id = ids[0] if ids else None
+    body = "   <h1>Arbeitszeit</h1>\n"
+    if saved:
+        body += "   <p class='mBox mOk' role='status'>Gespeichert.</p>\n"
+    if error_msg:
+        body += f"   <p class='mError' role='alert'>{_esc(error_msg)}</p>\n"
+    if person_id is None:
+        body += "   <p class='mBox'>Es gibt noch keine Person für die Arbeitszeit. Bitte am PC unter Stammdaten anlegen.</p>\n"
+        return shell("uBuchhaltung – Arbeitszeit", body)
+    if len(persons) > 1:
+        names = [(row[0], row[3] or f"ID {row[0]}") for row in persons]
+        body += (f"   <form method='GET' action='{WORKTIME}' class='mSwitch'>\n"
+                 f"    <label class='mField'><span>Person</span><select name='person'>{_options(names, person_id)}</select></label>\n"
+                 "    <button type='submit' class='mButton'>Wechseln</button>\n   </form>\n")
+
+    customers = list(db.fetch_contacts(contact_type='customer'))
+    customer_names = {row[0]: row[3] or f"ID {row[0]}" for row in customers}
+    last = db.get_last_worktime_for_person(person_id)
+    mode = (last[8] if last else None) or 'customer'
+    city = (last[9] if last else None) or ''
+    if mode not in _LOCATION_LABELS and mode != 'other':
+        mode = 'customer'                     # ein Wert aus älterem Bestand, den das Formular nicht kennt
+    place = _LOCATION_LABELS.get(mode) or (f"Sonstiger: {city}" if city else 'Sonstiger')
+    origin = ' (wie beim letzten Eintrag)' if last else ''
+    customer_pairs = [('', '– kein Kunde –')] + [(cid, name) for cid, name in customer_names.items()]
+    body += (f"   <form method='POST' action='{WORKTIME_ADD}' class='mBox' data-once>\n"
+             f"    {csrf_field()}\n"
+             f"    <input type='hidden' name='person_id' value='{_esc(person_id)}'>\n"
+             f"    <input type='hidden' name='location_mode' value='{_esc(mode)}'>\n"
+             f"    <input type='hidden' name='location_city' value='{_esc(city if mode == 'other' else '')}'>\n"
+             f"    <label class='mField'><span>Datum</span><input type='date' name='date' value='{_esc(today.isoformat())}' required></label>\n"
+             f"    <label class='mField'><span>Art</span><select name='kind'>{_options(KINDS, 'work')}</select></label>\n"
+             "    <div class='mPair'>\n"
+             f"     <label class='mField'><span>Beginn</span><input type='time' name='start_time' value='{_esc(last[5] if last else '')}'></label>\n"
+             f"     <label class='mField'><span>Ende</span><input type='time' name='end_time' value='{_esc(last[6] if last else '')}'></label>\n"
+             "    </div>\n"
+             "    <label class='mField'><span>Pause (Minuten)</span><input type='number' name='pause_minutes' min='0' max='1440'"
+             f" step='1' inputmode='numeric' value='{_esc((last[7] if last else 0) or 0)}'></label>\n"
+             f"    <label class='mField'><span>Kunde</span><select name='customer_id'>"
+             f"{_options(customer_pairs, (last[4] if last else '') or '')}</select></label>\n"
+             f"    <label class='mField'><span>Notiz</span><textarea name='note' rows='2' maxlength='{NOTE_MAX_LENGTH}'></textarea></label>\n"
+             f"    <p class='mMuted'>Arbeitsort: {_esc(place)}{origin}. &Auml;ndern am PC.</p>\n"
+             "    <button type='submit' class='mButton mPrimary'>Speichern</button>\n"
+             "   </form>\n")
+
+    monday = today - timedelta(days=today.weekday())
+    week = list(db.fetch_worktimes(person_id, monday.isoformat(), (monday + timedelta(days=6)).isoformat()))
+    todays = [entry for entry in week if str(entry[2]) == today.isoformat()]
+    minutes = sum(compute_minutes(entry[5], entry[6], entry[7]) for entry in week if (entry[3] or 'work') == 'work')
+    body += "   <h2>Heute</h2>\n"
+    body += (f"   <ul class='mBox mRows'>{_worktime_rows(todays, customer_names)}</ul>\n" if todays
+             else "   <p class='mMuted'>Noch kein Eintrag.</p>\n")
+    body += f"   <p class='mSum'><span>Diese Woche</span><span>{_esc(format_hours(minutes))} h</span></p>\n"
+    return shell("uBuchhaltung – Arbeitszeit", body, script=_SUBMIT_ONCE_JS + "\n" + _WORKTIME_KIND_JS)

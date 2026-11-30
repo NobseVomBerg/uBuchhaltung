@@ -77,3 +77,22 @@ Entscheidungen: `docs/plan-mobil.md`.
   bleibt unverändert (kein Verkleinern im Handy); Anhang aus einer anderen App erst speichern, dann „Datei wählen“.
 - Demo-Modus: der feste Satz `upload_handler.RECEIPTS_DEMO_REFUSED` statt der Dateifelder, kein Skript; die Sperre der Routen gilt.
 - Tests: `tests/test_mobile_receipt.py`.
+
+## Arbeitszeit (`/m/worktime`)
+
+- Formular zum **Anlegen** (Datum heute, Art, Beginn, Ende, Pause in Minuten, Kunde, Notiz); ändern und löschen bleiben am PC.
+  Vorbelegt wie am PC aus dem letzten Arbeitseintrag der Person (Kunde, Beginn, Ende, Pause, Arbeitsort). Den Arbeitsort trägt das
+  Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Darunter die Einträge von heute und die Summe der
+  Woche (Montag bis Sonntag, nur Arbeit, aus Minuten: `compute_minutes`, `format_hours`).
+- **Beginn, Ende und Pause gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das Skript der
+  Seite (`_WORKTIME_KIND_JS`) die drei Felder, sie werden nicht mitgeschickt. Sonst stünden die vorbelegten Zeiten in einem Urlaubstag.
+- Person: aus der Adresse (`?person=`); ist sie keine der wählbaren (`pages_worktime._persons`), gilt die erste. Gibt es
+  mehrere, wechselt ein GET-Formular ohne Skript.
+- **Speichern:** `POST /m/worktime/add` (`handlers.handle_mobile_add_worktime`), eine Formular-Route wie `/worktime/add` mit
+  Token. Dieselbe Prüfstelle wie am PC (`_wt_parse`, `_wt_store`, `zeiten-fahrten.md`) – die mobile Aktion bestimmt nur das Ziel:
+  die feste Adresse `/m/worktime?person=<ID>` mit `saved=1` oder der Meldung als `error=`.
+- Die Meldung aus der Adresse (`pages_mobile.read_message`: genau EIN Wert, höchstens 300 Zeichen) erscheint nur als maskierter
+  Text.
+- Doppeltipp: Der Knopf sperrt sich beim Abschicken (`data-once`, Komfort); maßgeblich ist die Transaktion des Servers. Einträge
+  ohne Uhrzeit (Urlaub, Krank, Feiertag) prüft die Überschneidungsregel nicht – zwei Anfragen legen sie zweimal an.
+- Tests: `tests/test_mobile_worktime.py`.

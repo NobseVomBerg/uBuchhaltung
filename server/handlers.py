@@ -5122,6 +5122,7 @@ def handle_quote_pdf_generate(quote_id: int):
 
 # ── Arbeitszeiten (WorkTimes) ─────────────────────────────────────────────────
 
+from . import pages_mobile
 from .pages_worktime import (CUSTOMER_ALL, DAY_MINUTES, KIND_LABELS, NOTE_MAX_LENGTH, clock_minutes, customer_filter,
                              customer_query)
 
@@ -5361,6 +5362,20 @@ def handle_update_worktime(db: Database, post_data):
         if refusal:
             return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
     return 303, _wt_redirect(person_id, date_from, date_to, customer)
+
+
+def handle_mobile_add_worktime(db: Database, post_data):
+    """Arbeitszeit-Eintrag von der mobilen Seite anlegen (``POST /m/worktime/add``): dieselbe Prüfstelle wie am PC
+    (``_wt_parse``, ``_wt_store``), nur das Ziel der Weiterleitung ist ein anderes – die feste Adresse ``/m/worktime`` mit der
+    Person, dazu ``saved=1`` oder die Meldung als ``error=``. Nur anlegen; ändern und löschen bleiben am PC."""
+    person_id = _wt_id(post_data.get('person_id', ['0'])[0])
+    if person_id is None:
+        return 400, INVALID_REQUEST
+    if not person_id:
+        return 303, f"{pages_mobile.WORKTIME}?error={quote(pages_mobile.WORKTIME_NO_PERSON)}"
+    refusal = _wt_store(db, _wt_parse(db, post_data), person_id=person_id)
+    target = f"{pages_mobile.WORKTIME}?person={quote(str(person_id), safe='')}"
+    return 303, target + (f"&error={quote(refusal)}" if refusal else "&saved=1")
 
 
 def handle_worktime_pdf(db: Database, person_id, date_from, date_to, with_notes=False, with_location=False,

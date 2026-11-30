@@ -1506,6 +1506,15 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, pages_mobile.PageMobileHome(db, pages_mobile.read_year(self._query(), today), today))
             elif route == pages_mobile.HOME + "/":
                 self.respond(301, "", headers={"Location": pages_mobile.HOME})
+            elif route == pages_mobile.WORKTIME:
+                # Arbeitszeit am Handy: Formular zum Anlegen, die Einträge von heute und die Wochensumme. Kein Zeitraum, kein Cookie
+                if db.is_first_run():
+                    self.respond(303, "", headers={"Location": "/setup"})
+                    return
+                qs = self._query()
+                self.respond(200, pages_mobile.PageMobileWorktime(
+                    db, _int_param(qs, 'person'), datetime.date.today(), saved=qs.get('saved') == ['1'],
+                    error_msg=pages_mobile.read_message(qs)))
             elif route == pages_mobile.RECEIPT:
                 # Beleg am Handy: nur die Seite. Hochgeladen und gelesen wird über /receipts/upload und /receipts/read der Belege-Seite
                 if db.is_first_run():
@@ -2234,6 +2243,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # Zeiten / Arbeitszeiten
             elif self.path == "/worktime/add":
                 self._respond_form_result(handlers.handle_add_worktime(db, post_data))
+            elif self.path == pages_mobile.WORKTIME_ADD:
+                self._respond_form_result(handlers.handle_mobile_add_worktime(db, post_data))
             elif self.path == "/worktime/update":
                 self._respond_form_result(handlers.handle_update_worktime(db, post_data))
             # Zeiten / Fahrten
