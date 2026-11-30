@@ -11,7 +11,7 @@
   `_next_archive_path` vergleicht ohne Groß-/Kleinschreibung. Scheitert beim Überschreiben die Datenbank: `OVERLAY_DB_FAILED`; bleibt eine Begleitdatei liegen: `OVERLAY_SIDECARS_LEFT`.
 - **Wiederherstellen läuft allein** (`server/dirlock.py`):
   - Jede Anfrage eines angemeldeten Benutzers läuft unter der Lesesperre seines Datenverzeichnisses (`SimpleWebServer._run_locked`; `do_GET`/`do_POST` bestehen nur aus `_gate()` und `_run_locked` – keinen Zweig daran vorbei bauen).
-    Ausgenommen `_LOCK_FREE_ROUTES`: `/backup/download`, `/buch.css`, `/favicon.ico` (nur GET).
+    Ausgenommen `_LOCK_FREE_ROUTES`: `/backup/download`, `/buch.css`, `/mobil.css`, `/favicon.ico` (nur GET).
   - `handle_backup_restore` (ebenso das Leeren, `stock_reset.reset`) nimmt die ausschließliche Sperre: neue Anfragen sofort 503 mit `Retry-After` (JSON auf `_JSON_ANSWER_ROUTES`); auf laufende wartet es `RESTORE_WAIT_SECONDS` = 30 s, sonst Ablehnung, nichts geändert.
   - Archivprüfung VOR der ausschließlichen Sperre (`backup.has_archive`).
   - Demo-Modus: `DEMO_WAIT_SECONDS` = 2 s, danach `DEMO_COOLDOWN_SECONDS` = 60 s Ruhe – nicht verlängern bzw. streichen.

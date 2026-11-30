@@ -26,6 +26,7 @@
   - Höchstens zwei scrypt-Läufe gleichzeitig (`_HASH_SLOTS`; nach 10 s Warten 503).
   - Server-Log nennt bei Sperre die Adresse, nie den Namen (dort landet gelegentlich ein Passwort).
   - Passwort mindestens 8 Zeichen. `set_password` beendet die Sitzungen des Benutzers (außer `keep_session`), Ein-/Ausschalten der automatischen Anmeldung alle (`delete_all_sessions`). `conftest` leert die Drosselung je Test (`reset_login_throttle`).
+- **Mobile Anmeldung** (`mobil.md`): Das Merkmal `m=1` wählt nur zwischen zwei festen Zielen und zwei Gerüsten (`pages_mobile.wants_mobile`); Drosselung und `attempt_login` sind dieselben.
 - **`Secure`-Cookie** bei eigenem TLS oder `X-Forwarded-Proto: https` (`forwarded_https`, erster Wert); der Kopf steuert nur dieses Flag.
 
 ## SQL-Konsole (`handle_execute_sql`) – Sperren nicht aufweichen

@@ -79,16 +79,17 @@ def test_requests_run_on_the_administrators_database(server_port, auto_login):
 
 
 def test_no_database_appears_in_the_data_root(server_port, auto_login):
-    for path in ("/about", "/masterdata", "/buch.css", "/login", "/logout", "/setup"):
+    for path in ("/about", "/masterdata", "/buch.css", "/mobil.css", "/m", "/login", "/logout", "/setup"):
         get(server_port, path)
     assert not os.path.exists(os.path.join(userctx.DATA_ROOT, "buch.db"))
     assert os.path.isfile(os.path.join(userctx.DATA_ROOT, "users", "admin", "buch.db"))
 
 
 def test_static_files_need_no_user(server_port, auto_login):
-    resp = get(server_port, "/buch.css")
-    assert resp.status == 200
-    assert resp.headers["Content-Type"] == "text/css"
+    for path in ("/buch.css", "/mobil.css"):
+        resp = get(server_port, path)
+        assert resp.status == 200, path
+        assert resp.headers["Content-Type"] == "text/css"
 
 
 # ── Anmeldeseite und Abmeldung sind abgeschaltet ────────────────────────────
