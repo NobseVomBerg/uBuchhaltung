@@ -320,7 +320,8 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - **Datensicherung und Wiederherstellung:** Archiv nach `<Datenordner>/backup/` (7-Zip, sonst `.zip`; nur Datenbank oder alle Daten); vorhandene Sicherungen
   lassen sich herunterladen und löschen (nicht im Demo-Modus). Regeln: [`docs/regeln/sicherung.md`](docs/regeln/sicherung.md)
 - **Bestand leeren** (nur Administratoren, für die Anfangszeit): löscht Buchungen, Bankbewegungen, Anlagen, Rechnungen, Angebote, Belege,
-  Kontakte, Arbeitszeiten, Fahrten und das SQL-Protokoll und setzt die Nummernkreise auf 0 – vor einem Neuaufbau, etwa einem erneuten
+  Kontakte, Arbeitszeiten, Fahrten und das SQL-Protokoll, setzt die Nummernkreise auf 0 und räumt den Datenordner leer – auch
+  Kontoauszüge und Fassungen; es bleiben nur Datenbank, Logos und Sicherungen. Gedacht vor einem Neuaufbau, etwa einem erneuten
   WISO-Import. Vorher entsteht automatisch eine Vollsicherung, die all das zurückbringt; eigene Firma mit Logo, Konten, Kontenrahmen und
   Stammdaten bleiben.
 
