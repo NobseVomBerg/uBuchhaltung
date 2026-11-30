@@ -489,6 +489,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     def handle_one_request(self):
         self._request_begun = False
         self._request_parsed = False
+        self._session_renewal = None                # gilt nur für EINE Anfrage, siehe ``_gate`` und ``end_headers``
         try:
             super().handle_one_request()
         except ConnectionError as exc:
@@ -564,11 +565,19 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # DENY statt SAMEORIGIN.
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Frame-Options', 'DENY')
+            # „Angemeldet bleiben“: Hat der Türsteher die Sitzung dieser Anfrage verlängert, bekommt das Cookie die neue Laufzeit –
+            # als eigener Header neben einem Zeitraum-Cookie der Seite. Setzt die Antwort das Sitzungs-Cookie selbst (Anmelden,
+            # Abmelden, Benutzerwechsel), bleibt es bei dem.
+            renewal = getattr(self, '_session_renewal', None)
+            if renewal and not getattr(self, '_session_cookie_sent', False):
+                self.send_header('Set-Cookie', renewal)
 
             super().end_headers()                                       # Call the Base
         finally:
-            # Eine Keep-Alive-Verbindung beantwortet viele Anfragen mit dieser Instanz: Das Merkmal gilt nur für die laufende Antwort
+            # Eine Keep-Alive-Verbindung beantwortet viele Anfragen mit dieser Instanz: Die Merkmale gelten nur für die laufende Antwort
             self._cache_control_sent = False
+            self._session_cookie_sent = False
+            self._session_renewal = None
 
     def send_error(self, code, message=None, explain=None):
         # Kaputte Anfragezeile: Bis dahin gilt die Anfrage als HTTP/0.9, und je nach Patch-Stand
@@ -585,6 +594,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         super().send_header(keyword, value)
         if keyword.lower() == 'cache-control':
             self._cache_control_sent = True                             # ``end_headers`` schreibt dann keinen zweiten dazu
+        elif keyword.lower() == 'set-cookie' and value.startswith('session='):
+            self._session_cookie_sent = True                            # ``end_headers`` verlängert dann kein Cookie daneben
 
     # ── Anfragekörper ────────────────────────────────────────────────────────
     def _declared_length(self):
@@ -726,8 +737,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         return f"auto-login:{auto}" if auto else self._session_token()
 
     @staticmethod
-    def _session_cookie_header(token):
+    def _session_cookie_header(token, max_age=None):
+        """Das Sitzungs-Cookie. Ohne ``max_age`` endet es mit dem Browser; mit („Angemeldet bleiben“) hält das Gerät es so viele
+        Sekunden – die Sitzung selbst endet auf dem Server (``auth.use_session``)."""
         parts = [f"session={token}", "HttpOnly", "SameSite=Strict", "Path=/"]
+        if max_age:
+            parts.append(f"Max-Age={int(max_age)}")
         if userctx.tls_enabled():
             parts.append("Secure")
         return "; ".join(parts)
@@ -793,6 +808,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self.respond(403, "<h1>403</h1><p>Anfrage von fremder Herkunft abgelehnt.</p>")
             return False
         self._auto_user = None           # Handler-Objekt lebt über Keep-Alive-Requests hinweg
+        self._session_renewal = None     # ebenso: nie das verlängerte Cookie einer früheren Anfrage dieser Verbindung
         mode = userctx.get_mode()
         # Demo-Anmeldung hat Vorrang vor der automatischen Anmeldung eines Administrators;
         # `demo` ist kein Administrator (keine Benutzerverwaltung, keine SQL-Konsole).
@@ -853,8 +869,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(303, "", headers={"Location": "/"})
                 return False
             return True
-        user = auth.get_session_user(self._session_token())
+        token = self._session_token()
+        user, renewed = auth.use_session(token)
         if user:
+            if renewed:
+                self._session_renewal = self._session_cookie_header(token, renewed)
             userctx.set_user(user)
             userctx.set_csrf_token(auth.csrf_for(self._csrf_key()))
             return True
@@ -951,15 +970,20 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                                             "Set-Cookie": self._logout_cookie_header()})
             return True
         outcome = handlers.handle_login(post_data, client=self.client_address[0])
+        # „Angemeldet bleiben“ gibt es nur auf der mobilen Anmeldung; die Anmeldung am PC bleibt ohne
+        remember = mobile and pages_mobile.wants_remember(post_data)
         if outcome.ok:
-            token = auth.create_session(outcome.username)
+            token = auth.create_session(outcome.username, remember=remember)
+            max_age = auth.REMEMBER_TTL if remember else None
             self.respond(303, "", headers={"Location": pages_mobile.HOME if mobile else "/",
-                         "Set-Cookie": self._session_cookie_header(token)})
+                         "Set-Cookie": self._session_cookie_header(token, max_age)})
         else:
             headers = {"Retry-After": str(outcome.retry_after)} if outcome.retry_after else None
-            login_page = pages_mobile.PageMobileLogin if mobile else PageLogin
-            self.respond(outcome.status, login_page(error_msg=outcome.error, username=outcome.username),
-                         headers=headers)
+            if mobile:
+                page = pages_mobile.PageMobileLogin(error_msg=outcome.error, username=outcome.username, remember=remember)
+            else:
+                page = PageLogin(error_msg=outcome.error, username=outcome.username)
+            self.respond(outcome.status, page, headers=headers)
         return True
 
     def _send_invoice_document(self, invoice_id, kind, content_type,
@@ -1998,7 +2022,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         cache_control: Default "no-cache" (cachen erlaubt, aber vor jeder
         Nutzung revalidieren). Versionierte Ressourcen (?v=…-Links) können
         stattdessen lange gecacht werden ("max-age=…, immutable").
+
+        Eine Datei trägt nie das Sitzungs-Cookie: Die Antwort darf in einem Zwischenspeicher liegen (304, ``Last-Modified``). Eine
+        fällige Verlängerung von „Angemeldet bleiben“ bekommt ihr Cookie mit der nächsten Seite.
         """
+        self._session_renewal = None
         try:
             file_mtime = os.path.getmtime(filename)
             file_mtime_string  = self.date_time_string(file_mtime)
