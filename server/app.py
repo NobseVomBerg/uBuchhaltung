@@ -445,7 +445,17 @@ _UPLOAD_PATHS = frozenset({
 # ``_run_locked``); während einer Wiederherstellung antwortet der Server mit 503. Ausgenommen sind diese Adressen (nur GET): Der
 # Download einer Sicherung liest nur aus backup/ – das eine Wiederherstellung nie anfasst – und kann lange dauern, er darf sie nicht
 # aufhalten; die statischen Dateien gehören zu keinem Datenverzeichnis. Logos (``/data/logos/``) liegen im Datenordner: gesperrt.
-_LOCK_FREE_ROUTES = frozenset({"/backup/download", "/buch.css", "/mobil.css", "/favicon.ico"})
+# Feste Dateien für den Startbildschirm des Handys (Manifest und Symbole der mobilen Seiten): Adresse → (Datei im Projektordner,
+# Typ). Ohne Daten und ohne Anmeldung lesbar – ein Browser holt das Manifest ohne Cookies. Erzeugt von tools/make_mobile_icons.py.
+_HOME_SCREEN_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+}
+# Feste Dateien ohne Daten: lesend ohne Anmeldung erreichbar (``_gate``)
+_OPEN_STATIC_ROUTES = frozenset({"/buch.css", "/mobil.css", "/favicon.ico"} | set(_HOME_SCREEN_FILES))
+_LOCK_FREE_ROUTES = frozenset({"/backup/download"} | _OPEN_STATIC_ROUTES)
 
 # Routen, deren Seiten JSON erwarten (fetch/XMLHttpRequest): Die 503 während einer Wiederherstellung kommt dort als JSON, mit den
 # Schlüsseln, die die Seiten lesen (``success``/``error``; ``ok``/``error`` beim Import der Auszüge; ``errors`` der SQL-Konsole).
@@ -845,7 +855,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         path = self.path.split('?', 1)[0]
         # Feste Dateien ohne Daten: lesend ohne Anmeldung erreichbar. Nur lesend – ein POST an so eine Adresse läuft wie jede andere
         # Anfrage durch die Prüfungen unten
-        if self.command in ('GET', 'HEAD') and path in ('/buch.css', '/mobil.css', '/favicon.ico'):
+        if self.command in ('GET', 'HEAD') and path in _OPEN_STATIC_ROUTES:
             return True
         if needs_setup:
             # Noch kein Administrator: ausschließlich die Ersteinrichtung zulassen –
@@ -1993,6 +2003,10 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.split('?', 1)[0] == "/favicon.ico":
                 self.serve_static_file("favicon.ico", "image/x-icon",
                                        cache_control="public, max-age=86400")
+            elif self.path.split('?', 1)[0] in _HOME_SCREEN_FILES:
+                # Manifest und Symbole für den Startbildschirm: nicht versioniert eingebunden, deshalb nur einen Tag gecacht
+                file_name, content_type = _HOME_SCREEN_FILES[self.path.split('?', 1)[0]]
+                self.serve_static_file(file_name, content_type, cache_control="public, max-age=86400")
             elif self.path.startswith("/data/logos/"):
                 # Logos liegen im logos-Verzeichnis des angemeldeten Nutzers
                 # (data/users/<Name>/logos). Es wird nur der Dateiname genutzt,

@@ -25,6 +25,9 @@ from .pages_trips import _own_address as trip_own_address
 HOME = '/m'                         # Startseite der mobilen Seiten – das feste Ziel nach der mobilen Anmeldung
 LOGIN = '/login?m=1'                # mobile Anmeldeseite – das feste Ziel ohne Sitzung und nach dem Abmelden
 STYLESHEET = '/mobil.css'
+MANIFEST = '/manifest.webmanifest'  # Startbildschirm: Name, Startadresse und Symbole der mobilen Seiten
+TOUCH_ICON = '/apple-touch-icon.png'
+THEME_COLOUR = '#1565C0'            # wie theme_color im Manifest und --mAccent (hell) in mobil.css
 RECEIPT = HOME + '/receipt'         # Beleg fotografieren oder als Datei übergeben
 WORKTIME = HOME + '/worktime'       # Arbeitszeit eintragen
 WORKTIME_ADD = WORKTIME + '/add'    # die Aktion der Seite (nur POST)
@@ -98,6 +101,9 @@ def shell(title: str, body: str, signed_in: bool = True, script: str = '') -> st
            f"  <meta name='csrf-token' content='{_esc(token)}'>\n"
            f"  <link rel='stylesheet' href='{STYLESHEET}?v={APP_VERSION}'>\n"
            "  <link rel='icon' sizes='32x32' href='/favicon.ico'>\n"
+           f"  <link rel='manifest' href='{MANIFEST}'>\n"
+           f"  <link rel='apple-touch-icon' href='{TOUCH_ICON}'>\n"
+           f"  <meta name='theme-color' content='{THEME_COLOUR}'>\n"
            " </head>\n <body>\n")
     if demo.is_active():
         out += f"  <div class='mBanner'>{_esc(demo.BANNER_TEXT)}</div>\n"

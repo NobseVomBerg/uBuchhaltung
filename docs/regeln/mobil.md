@@ -1,7 +1,7 @@
 # Mobile Seiten unter `/m`
 
-Für das Handy im selben Netz. Die Seiten liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API. Offene Stufen und
-Entscheidungen: `docs/plan-mobil.md`.
+Für das Handy im selben Netz. Die Seiten liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API. Offenes und
+der Gerätetest: `docs/aufgaben.md`.
 
 ## Grundsätze
 
@@ -109,3 +109,22 @@ Entscheidungen: `docs/plan-mobil.md`.
 - **„Bleibt locker“ gilt auch hier:** kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis. Deshalb hält auch nichts eine
   doppelt abgeschickte Fahrt auf; der Knopf sperrt sich beim Abschicken (`data-once`).
 - Tests: `tests/test_mobile_trip.py`.
+
+## Startbildschirm
+
+- `manifest.webmanifest` (`start_url` und `scope` `/m`, `display: standalone`), `icon-192.png`, `icon-512.png` und
+  `apple-touch-icon.png` liegen im Projektordner neben `favicon.ico`; jede mobile Seite – auch die Anmeldung – nennt Manifest,
+  Symbol und `theme-color` im Kopf (`pages_mobile.shell`).
+- **Feste Dateien ohne Daten, lesend ohne Anmeldung** (`_HOME_SCREEN_FILES`, Teil von `_OPEN_STATIC_ROUTES`): Ein Browser holt
+  das Manifest ohne Cookies. Dieselbe Ausnahme im Türsteher wie `/mobil.css` – nur lesend (GET; HEAD beantwortet der Server
+  nicht), genau diese Adressen ohne Query, außerhalb der Lesesperre der Wiederherstellung, einen Tag gecacht (nicht versioniert
+  eingebunden), nie mit Sitzungs-Cookie. **Eine Datei mit Daten gehört nie in diese Liste.**
+- Die Symbole erzeugt `tools/make_mobile_icons.py` aus `docs/icon.png` (256 px; das Symbol mit 512 px ist vergrößert). Neue
+  Vorlage: `docs/icon.png` ersetzen, Werkzeug laufen lassen.
+- Die mobile Anmeldung `/login?m=1` liegt außerhalb von `scope` – was eine installierte Seite dort zeigt, entscheidet der
+  Browser. Nicht zugesichert: dass ein Browser die Seite über reines HTTP als App installiert.
+- `scope` ist für den Browser ein bloßer Präfix: Auch `/masterdata` oder `/miscellaneous` gelten einer installierten Seite als
+  „im Bereich“ und erscheinen ohne Adressleiste. Das betrifft nur die Darstellung – es gibt keinen Service Worker, Anmeldung und
+  Prüfungen sind dieselben. Was eine mobile Seite ist, entscheidet im Server allein `is_mobile_path`.
+- Bilder für das README: `tools/screenshots_mobile.py` (`docs/mobil/`, Demo-Modus – deshalb ohne die Beleg-Seite).
+- Tests: `tests/test_mobile_home_screen.py`.
