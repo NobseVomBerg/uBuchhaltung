@@ -418,7 +418,7 @@ def test_the_lock_is_free_again_after_a_failed_restore(handler_world, monkeypatc
 # ── Über den echten Server ───────────────────────────────────────────────────
 PAGES = ['/about', '/', '/dashboard', '/miscellaneous', '/invoice', '/transactions', '/masterdata/contacts', '/assets',
          '/worktime', '/trips', '/data/logos/logo.png', '/invoice/pdf_download?id=1',
-         '/masterdata/contacts/check-abbreviation?value=ab']
+         '/masterdata/contacts/check-abbreviation?value=ab', '/m']
 
 
 @pytest.mark.parametrize('path', PAGES)
@@ -500,9 +500,11 @@ def test_the_static_files_and_the_download_of_a_backup_are_served_during_a_resto
     put_backup(NAME, content)
     with exclusive_held(admin_dir()):
         css = get(server_port, '/buch.css')
+        mobile_css = get(server_port, '/mobil.css')
         icon = get(server_port, '/favicon.ico')
         download = get(server_port, '/backup/download?file=' + urllib.parse.quote(NAME, safe=''))
     assert css.status == 200 and css.headers['Content-Type'] == 'text/css' and css.body
+    assert mobile_css.status == 200 and mobile_css.headers['Content-Type'] == 'text/css' and mobile_css.body
     assert icon.status == 200 and icon.body
     assert download.status == 200 and download.body == content
 

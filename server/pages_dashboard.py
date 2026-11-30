@@ -542,6 +542,27 @@ def _before_private(data: DashboardData) -> str:
     return f'{_esc(OPERATING)} {_eur(data.total.operating)}'
 
 
+def kpi_lines(data: DashboardData) -> tuple:
+    """Die vier Kennzahlen als fertige, maskierte Texte für eine Darstellung außerhalb dieser Seite (die mobile Seite ``/m``,
+    ``pages_mobile``): ``(Schlüssel, Bezeichnung, Farbklasse, Betrag, Unterzeilen, negativ)``. Hier wird nichts neu gerechnet –
+    Werte und Vergleich sind die von ``_kpis`` und ``_compare_text``. Der Saldo steht auch hier nie allein: Unter ihm steht
+    immer „Übrig vor Entnahmen“ – nach seinem Vorjahreswert, damit der nicht wie das Vorjahr dieser Zeile aussieht.
+    Die Zeile geht auf: Überträge zwischen eigenen Konten stehen ab einem Cent als eigene Unterzeile da (übrig vor Entnahmen,
+    Privatentnahmen und Überträge ergeben den Saldo). Gezählt sind „Buchungen“ wie in den Kacheln – auch Sätze der Kasse.
+    ``negativ`` gilt wie in den Kacheln nur für einen Saldo unter null (Ausgaben sind immer negativ)."""
+    lines = []
+    for key, name, css, value, sub in _kpis(data):
+        compare = _compare_text(data, key, value)
+        if key == 'balance':
+            transfers = data.total.transfers
+            moved = (f'&Uuml;bertr&auml;ge zwischen eigenen Konten {_eur(transfers)}',) if round_minor(transfers, 2) else ()
+            subs = ((compare,) if compare else ()) + (_before_private(data),) + moved + (_count(data, 'Buchungen'),)
+        else:
+            subs = (compare or sub,)
+        lines.append((key, name, css, _eur(value), subs, key == 'balance' and value < 0))
+    return tuple(lines)
+
+
 def _magnitudes(pots: Pots) -> tuple[float, float, float]:
     """Eingänge, Ausgaben und Privatentnahmen als Größen nach oben (eine Einlage liegt unter null)."""
     return _euros(pots.income), _euros(-pots.expense), _euros(-pots.private)

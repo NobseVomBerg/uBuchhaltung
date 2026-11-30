@@ -85,7 +85,7 @@ def books(auto_login):
 
 
 # ── Seiten ───────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize('path', ['/dashboard', '/about', '/bwa', '/transactions', '/invoice'])
+@pytest.mark.parametrize('path', ['/dashboard', '/about', '/bwa', '/transactions', '/invoice', '/m'])
 def test_a_page_carries_exactly_one_no_cache_header(server_port, books, path):
     resp = get(server_port, path)
     assert resp.status == 200
@@ -118,7 +118,8 @@ def test_a_document_route_with_an_extension_in_the_address_is_never_public_eithe
 
 
 # ── Statische Dateien ────────────────────────────────────────────────────────
-@pytest.mark.parametrize('path', ['/buch.css', f'/buch.css?v={version.APP_VERSION}', '/buch.css?v=1'])
+@pytest.mark.parametrize('path', ['/buch.css', f'/buch.css?v={version.APP_VERSION}', '/buch.css?v=1',
+                                  '/mobil.css', f'/mobil.css?v={version.APP_VERSION}', '/mobil.css?v=1'])
 def test_the_stylesheet_carries_exactly_its_one_year_header(server_port, auto_login, path):
     """``serve_static_file`` schreibt ``public, max-age=31536000, immutable``; ``end_headers`` schrieb bei ``/buch.css?v=…`` ein zweites
     ``no-cache`` dazu – der Browser las beide."""
@@ -128,7 +129,8 @@ def test_the_stylesheet_carries_exactly_its_one_year_header(server_port, auto_lo
 
 
 @pytest.mark.parametrize('path, expected', [
-    ('/buch.css', STYLESHEET), (f'/buch.css?v={version.APP_VERSION}', STYLESHEET), ('/favicon.ico', ICON)])
+    ('/buch.css', STYLESHEET), (f'/buch.css?v={version.APP_VERSION}', STYLESHEET),
+    ('/mobil.css', STYLESHEET), (f'/mobil.css?v={version.APP_VERSION}', STYLESHEET), ('/favicon.ico', ICON)])
 def test_a_not_modified_answer_carries_the_same_one_header(server_port, auto_login, path, expected):
     first = get(server_port, path)
     stamp = first.headers['Last-Modified']
