@@ -14,13 +14,15 @@ Ablauf, in dieser Reihenfolge und nur für das Datenverzeichnis des angemeldeten
 3. ``Database.reset_stock`` in EINER Transaktion (``db/reset.py``).
 4. erst nach dem Commit die Dateien: Dokumente der gelöschten Rechnungen und Angebote nur über ``stored_invoice_path`` und
    ``remove_document_file`` (Dokumentordner, nie „Fassungen“, nicht, wenn ein anderer Beleg sie führt), Belegdateien nur über
-   ``receipt_files.remove_receipt_file`` (nur die Form des Uploads ``Belege/<Jahr>/<Name>`` – nie die Ordner des
-   Kontoauszug-Imports, nie den Altbestand ``Documents/``). Scheitert eine Datei, bleibt sie liegen (Server-Log) – nie bleibt eine
-   Zeile ohne ihre Datei zurück. Zuletzt die Ergebnisdateien der WISO-Importe und die Protokolle (:data:`LOG_FILES`: SQL-Protokoll
-   samt rotierten Vorgängern) – sie beschrieben den alten Bestand; die Sicherung davor enthält sie.
+   ``receipt_files.remove_receipt_file`` (die Form des Uploads ``Belege/<Jahr>/<Name>``). Scheitert eine Datei, bleibt sie liegen
+   (Server-Log) – nie bleibt eine Zeile ohne ihre Datei zurück. Dann die Ergebnisdateien der WISO-Importe und die Protokolle
+   (:data:`LOG_FILES`: SQL-Protokoll samt rotierten Vorgängern) – sie beschrieben den alten Bestand; die Sicherung davor enthält sie.
+5. zuletzt (seit 2.11.4) **alles Übrige** im Datenordner (:func:`_sweep`): Kontoauszüge unter ``Belege/<Jahr>/Konten``, Fassungen,
+   der Altbestand ``Documents/``, ``pending_imports/``, ``db-export.sql`` und jede andere Datei – auch hier nur, was im Archiv steht.
 
-``logos/``, ``backup/``, ``pending_imports/``, ``db-export.sql`` und alles andere im Datenordner bleiben. Grenze wie bei
-``dirlock``: Ein zweiter Serverprozess oder Zugriffe von Hand auf denselben Datenordner sind nicht gesperrt.
+Es bleiben allein die Datenbank samt Begleitdateien, ``logos/`` und was die Sicherung nie anfasst (``backup/`` mit den Sicherungen,
+``users/``, ``tests/``, ``upload_tmp/``): Entscheidung des Owners, der Neuaufbau soll keine Reste im Dateisystem vorfinden. Grenze wie
+bei ``dirlock``: Ein zweiter Serverprozess oder Zugriffe von Hand auf denselben Datenordner sind nicht gesperrt.
 """
 import collections
 import os
@@ -40,6 +42,15 @@ CONFIRM_WORD = 'LEEREN'
 
 #: Ergebnisdateien der WISO-Importe im Datenordner: Sie nennen Zeilen des alten Bestands (verwaiste Sätze, Duplikate …)
 RESULT_FILES = ('wiso_fdb_result.json', 'wiso_import_result.json')
+
+#: Was im Datenordner nach dem Leeren bleibt (seit 2.11.4, Entscheidung des Owners: „keinerlei Reste im Dateisystem“): die Datenbank
+#: samt Begleitdateien (Name aus ``db.db_name``), die Logos der eigenen Firma – und was die Datensicherung nie anfasst
+#: (``backup._EXCLUDED_DIRS``: ``backup/`` mit den Sicherungen, ``users/``, ``tests/``, ``upload_tmp/``). Alles andere geht, wenn es im
+#: Archiv der Sicherung davor steht: Belege samt Kontoauszügen (``Belege/<Jahr>/Konten``, ``…/general``), der Altbestand
+#: ``Documents/``, Rechnungs- und Angebotsdokumente samt Fassungen, die Zwischenablage der Importe (``pending_imports/``),
+#: ``db-export.sql``, Protokolle, Importergebnisse, Kopien der Datenbank.
+KEEP_DIRS = ('logos',)
+DB_COMPANIONS = ('', '-wal', '-shm', '-journal')
 
 #: Die Protokolle im Datenordner (``document_parser``): das SQL-Protokoll ``sql_operations.log``/``.sql`` und seine rotierten, oft
 #: gepackten Vorgänger (``<JJJJMMTT-hhmmss>[-n]_sql_operations.log[.7z|.gz]``). Sie beschreiben den alten Bestand und gehen mit
@@ -64,8 +75,8 @@ LOCK_TEXTS = {
 
 Outcome = collections.namedtuple('Outcome', 'counts archive files_removed files_kept documents_kept')
 Outcome.__doc__ = """``counts``: die Zähler aus ``ResetResult``; ``archive``: Dateiname der Sicherung davor; ``files_removed``: entfernte
-Dateien; ``files_kept``: Dateien gelöschter Zeilen, die noch liegen (Kontoauszug-Ordner, Altbestand, außerhalb der Ablage, nicht in der
-Sicherung, nicht löschbar – Einzelheiten im Server-Log); ``documents_kept``: davon Rechnungs- und Angebotsdateien – sie könnte eine neue
+Dateien; ``files_kept``: Dateien, die noch liegen (nicht in der Sicherung, außerhalb der Ablage, nicht löschbar – Einzelheiten im
+Server-Log); ``documents_kept``: davon Rechnungs- und Angebotsdateien – sie könnte eine neue
 Rechnung mit derselben Nummer über das Namensschema finden, die Meldung sagt es deshalb eigens."""
 
 
@@ -96,16 +107,27 @@ def reset(db, timeout=None, cooldown=0):
         result = db.reset_stock()
         # Ab hier ist die Datenbank geleert und festgeschrieben: Ein Fehler beim Aufräumen der Dateien macht daraus kein
         # „fehlgeschlagen“ – die Dateien bleiben liegen, der volle Fehler steht im Server-Log
-        removed = kept = documents_kept = 0
+        removed = 0
+        remaining, documents = set(), set()
         try:
-            removed, kept, documents_kept = _remove_files(db, result, user_dir, members)
+            removed, remaining, documents = _remove_files(db, result, user_dir, members)
         except Exception:
             traceback.print_exc()
         try:
             _remove_result_files(user_dir, members)        # Protokolle zählen nicht als Dateien gelöschter Zeilen
         except Exception:
             traceback.print_exc()
-    return Outcome(result.counts, os.path.basename(archive), removed, kept, documents_kept)
+        try:
+            swept, left = _sweep(user_dir, members, db.db_name)
+            removed += swept
+            remaining |= left
+        except Exception:
+            traceback.print_exc()
+        # Gezählt wird, was danach wirklich noch liegt: Eine Datei, die der erste Durchgang liegen ließ (ein Kontoauszug, eine Fassung),
+        # entfernt das Aufräumen meist doch
+        remaining = {path for path in remaining if os.path.lexists(path)}
+        documents = {path for path in documents if os.path.lexists(path)}
+    return Outcome(result.counts, os.path.basename(archive), removed, len(remaining), len(documents))
 
 
 def _key(relative):
@@ -131,8 +153,10 @@ def _archived(path, user_dir, members):
 
 def _remove_files(db, result, user_dir, members):
     """Die Dateien der gelöschten Zeilen entfernen – nach dem Commit, nur über die Prüfstellen und nur, was die Sicherung davor
-    enthält (``members``). Returns ``(entfernt, liegen, davon Rechnungs- und Angebotsdateien)``."""
-    removed = kept = documents_kept = 0
+    enthält (``members``). Returns ``(entfernt, Pfade der liegengebliebenen Dateien, davon die der Rechnungen und Angebote)`` – die Pfade
+    in Vergleichsform (:func:`_path_key`), gezählt wird erst nach dem Aufräumen."""
+    removed = 0
+    remaining, documents = set(), set()
     for row in result.documents:
         invoice_id = row[0]
         for kind in ('pdf', 'xml'):
@@ -149,8 +173,8 @@ def _remove_files(db, result, user_dir, members):
                 removed += 1
                 continue
             if os.path.lexists(path):
-                kept += 1
-                documents_kept += 1
+                remaining.add(_path_key(path))
+                documents.add(_path_key(path))
     for path in result.receipt_paths:
         real = receipt_files.stored_receipt_path(path, log=False)
         if real is None:
@@ -161,9 +185,9 @@ def _remove_files(db, result, user_dir, members):
         elif receipt_files.remove_receipt_file(db, path):
             removed += 1
             continue
-        if os.path.lexists(real):
-            kept += 1
-    return removed, kept, documents_kept
+        if os.path.lexists(candidate):
+            remaining.add(_path_key(candidate))
+    return removed, remaining, documents
 
 
 def _remove_result_files(user_dir, members):
@@ -189,6 +213,85 @@ def _remove_result_files(user_dir, members):
     return removed
 
 
+def _sweep(user_dir, members, db_name):
+    """Alles im Datenordner entfernen, was nach dem Leeren nicht bleibt (:data:`KEEP_DIRS`, die Datenbank samt :data:`DB_COMPANIONS`,
+    ``backup._EXCLUDED_DIRS`` – ohne Rücksicht auf Groß-/Kleinschreibung, wo das System sie nicht unterscheidet). Läuft nach den Dateien der
+    gelöschten Zeilen und den Protokollen und erfasst, was dort nicht gemeint war: Kontoauszüge unter ``Belege/<Jahr>/Konten``, Fassungen,
+    den Altbestand, die Zwischenablage der Importe und alles Übrige.
+
+    Wie jede Datei des Leerens nur, was in der Sicherung steht (``members``, :func:`_archived`), und nie über einen Link hinaus: Ein Ordner
+    direkt im Datenordner, der ein Link ist, wird nur geleert, wenn er ``Belege/`` heißt (auf einem anderen Laufwerk, ``DEPLOYMENT.md``) –
+    der Link selbst bleibt; jeder andere Link dort bleibt samt Ziel unangetastet. Ein Link weiter unten wird als Datei behandelt (nur er
+    selbst wird entfernt, nie sein Ziel; eine Verzeichnisverbindung unter Windows betritt ``os.walk`` nicht, sie bleibt). Leer gewordene
+    Ordner gehen mit. Scheitert etwas, bleibt es liegen (Server-Log). Returns ``(entfernte Dateien, Pfade der liegengebliebenen)``."""
+    keep = {os.path.normcase(name) for name in (*KEEP_DIRS, *backup_mod._EXCLUDED_DIRS)}
+    base = os.path.basename(db_name or 'buch.db')
+    keep |= {os.path.normcase(base + suffix) for suffix in DB_COMPANIONS}
+    removed, left = 0, set()
+    for name in sorted(os.listdir(user_dir)):
+        if os.path.normcase(name) in keep:
+            continue
+        path = os.path.join(user_dir, name)
+        if _is_link(path) and os.path.normcase(name) != os.path.normcase(receipt_files.BELEGE_DIR):
+            # Nur ``Belege/`` darf ein Link sein (DEPLOYMENT.md); jeder andere Link bleibt, und hinter ihm wird nichts gelöscht – er
+            # könnte auf einen fremden Ordner zeigen, den die Sicherung mit 7-Zip mit aufgenommen hat
+            print(f'Bestand leeren: Link im Datenordner, nicht angefasst: {path!r}')
+            left.add(_path_key(path))
+            continue
+        if os.path.isdir(path):                         # auch ``Belege/`` als Link auf einen Ordner: nur sein Inhalt geht
+            gone, stays = _sweep_tree(path, user_dir, members)
+        else:
+            gone, stays = _remove_one(path, user_dir, members)
+        removed += gone
+        left |= stays
+    return removed, left
+
+
+def _is_link(path):
+    """Ein symbolischer Link oder – unter Windows – eine Verzeichnisverbindung (Junction)."""
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _path_key(path):
+    """Vergleichsform eines Pfads auf der Platte (absolut, Schreibweise wie das System sie vergleicht) – um liegengebliebene Dateien aus beiden
+    Durchgängen nur einmal zu zählen."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _remove_one(path, user_dir, members):
+    """Eine Datei oder einen Link entfernen, wenn sie in der Sicherung steht. Returns ``(1, leer)`` entfernt, ``(0, {Pfad})``
+    liegengeblieben."""
+    if not _archived(path, user_dir, members):
+        print(f'Bestand leeren: Datei steht nicht in der Sicherung, nicht entfernt: {path!r}')
+        return 0, {_path_key(path)}
+    try:
+        os.remove(path)
+        return 1, set()
+    except FileNotFoundError:
+        return 0, set()
+    except OSError:
+        traceback.print_exc()
+        return 0, {_path_key(path)}
+
+
+def _sweep_tree(root, user_dir, members):
+    """Den Ordner ``root`` (direkt im Datenordner, vielleicht ein Link) von unten nach oben leeren: Dateien und Links über
+    :func:`_remove_one`, leer gewordene Ordner mit ``os.rmdir`` (nie ein voller); ``root`` selbst nur, wenn er kein Link ist."""
+    removed, left = 0, set()
+    for folder, dirs, files in os.walk(root, topdown=False, followlinks=False):
+        for name in files + [entry for entry in dirs if os.path.islink(os.path.join(folder, entry))]:   # ein Link: nur er selbst
+            gone, stays = _remove_one(os.path.join(folder, name), user_dir, members)
+            removed += gone
+            left |= stays
+        if folder == root and _is_link(root):
+            continue
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass                                        # nicht leer (etwas blieb liegen) oder schon weg
+    return removed, left
+
+
 def summary(outcome):
     """Die Erfolgsmeldung für die Seite *Daten* (nur Zahlen und der Name der Sicherung aus ``backup/``)."""
     counts = outcome.counts
@@ -209,8 +312,8 @@ def summary(outcome):
     if outcome.files_removed:
         text += f' {amount(outcome.files_removed, "Datei", "Dateien")} entfernt.'
     if outcome.files_kept:
-        text += (f' {amount(outcome.files_kept, "Datei bleibt", "Dateien bleiben")} liegen (z. B. Kontoauszüge unter '
-                 'Belege/<Jahr>/Konten oder eine gerade geöffnete Datei) – Einzelheiten im Server-Log.')
+        text += (f' {amount(outcome.files_kept, "Datei bleibt", "Dateien bleiben")} liegen (nicht in der Sicherung oder gerade '
+                 'geöffnet) – Einzelheiten im Server-Log.')
     if outcome.documents_kept:
         text += (f' Darunter {amount(outcome.documents_kept, "Rechnungs- oder Angebotsdatei", "Rechnungs- und Angebotsdateien")}: '
                  'bitte von Hand entfernen, sonst zeigt eine neue Rechnung mit derselben Nummer das alte Dokument.')

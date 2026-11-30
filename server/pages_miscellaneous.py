@@ -1065,13 +1065,14 @@ RESET_GOES = (
 RESET_INTRO = ('Für die Anfangszeit, wenn man mit Importen und Sicherungen probiert: leert den Bestand des angemeldeten Benutzers, um '
                'ihn neu aufzubauen – etwa aus der WISO-Datenbank. Vorher entsteht automatisch eine Datensicherung (alle Daten); '
                'scheitert sie, wird nichts gelöscht.')
-RESET_FILES = ('Dazu die Dateien der Rechnungen, Angebote und hochgeladenen Belege, das SQL-Protokoll und die Importergebnisse; die '
-               'Zähler der Nummernkreise gehen auf 0 – auch die Nummer einer schon versendeten Rechnung wird danach wieder vergeben.')
+RESET_FILES = ('Dazu alle Dateien im Datenordner: Belege samt Kontoauszügen, Rechnungs- und Angebotsdokumente samt Fassungen, die '
+               'Zwischenablage der Importe, das SQL-Protokoll und die Importergebnisse. Die Zähler der Nummernkreise gehen auf 0 – auch die '
+               'Nummer einer schon versendeten Rechnung wird danach wieder vergeben.')
 RESET_KEEPS = ('Bleiben: eigene Firma mit Logo und DATEV-Nummern, Zahlungskonten, Kontenrahmen, Steuersätze, Artikel, Kategorien, '
-               'Anlagenkategorien, Einstellungen, das Format der Nummernkreise, Benutzer, Sicherungen und die Kontoauszüge unter '
-               'Belege/<Jahr>/Konten.')
-RESET_NEXT = ('Danach neu aufbauen: Kontoauszüge einlesen (Seite „Buchungen“), dann oben aus der WISO-Datenbank importieren '
-              '– ohne Rückfrage, der Bestand ist leer –, zuletzt die AfA des laufenden Jahres buchen.')
+               'Anlagenkategorien, Einstellungen, das Format der Nummernkreise, Benutzer und die Sicherungen.')
+RESET_NEXT = ('Danach neu aufbauen: oben aus der WISO-Datenbank importieren – ohne Rückfrage, der Bestand ist leer. Kontoauszüge oder '
+              'CSV-Exporte (Seite „Buchungen“) nur für Zeiträume einlesen, die die WISO-Datenbank nicht enthält. Zuletzt die AfA des '
+              'laufenden Jahres buchen.')
 RESET_QUESTION = 'Bestand wirklich leeren? Vorher entsteht eine Datensicherung, danach ist alles außer der Einrichtung gelöscht.'
 
 
