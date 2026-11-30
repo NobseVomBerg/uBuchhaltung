@@ -10,6 +10,7 @@ import datetime
 from collections import namedtuple
 from decimal import Decimal
 from money import to_minor, from_minor
+from .invoice_versions import is_iso_date
 
 DEFAULT_NUMBER_FORMAT = '{yy}{l}{nnn}{s}'
 # Die Belegarten, deren Nummer das Speichern vergibt, und der Buchstabe des Kreises, der beim ersten Speichern ohne Kreis entsteht
@@ -23,6 +24,14 @@ _MAX_SKIPPED_NUMBERS = 10000
 
 NumberRange = namedtuple('NumberRange', 'id year letter suffix current fmt')
 _COUNTER_TOKENS = ('{nnn}', '{nn}', '{n}')
+# Die Kennung, unter der ``peek_next_number`` den Kreis eines Belegjahres nennt, den es noch nicht gibt (das Speichern legt ihn an):
+# ``new:<JJJJ>`` – sie trägt das Jahr, damit die Buchungsmaske beim Speichern denselben Kreis meint wie beim Vorschlag (``new_range_year``)
+NEW_RANGE = 'new:'
+# Warum ein Beleg bei einem Wechsel des Jahres seine Nummer behält (``_receipt_renumbering``, ``Database.update_receipt``): Sie ist nicht die
+# zuletzt vergebene ihres Kreises, ein anderer Beleg oder eine Buchung trägt sie, oder der Kreis des neuen Jahres liefert keine Nummer
+KEPT_NOT_LAST = 'not_last'
+KEPT_IN_USE = 'in_use'
+KEPT_NO_COUNTER = 'no_counter'
 # Größer wird die laufende Nummer einer Belegnummer nie gewertet: Eine eigene Nummer wie „26B“ + 25 Neunen hebt keinen Zähler, und
 # kein Zähler steht je so hoch, dass der nächste Schritt über die 64 Bit der Datenbank hinausginge
 MAX_RECEIPT_RUNNING = 999_999_999
@@ -47,6 +56,32 @@ def number_format_error(fmt):
         return ('Die Formatvorlage braucht genau einen Zähler: {n}, {nn} oder {nnn} '
                 '(zum Beispiel {yy}{l}{nnn}{s}).')
     return None
+
+
+def _has_year_token(fmt):
+    """Enthält die Formatvorlage eine Jahreszahl (``{yy}`` oder ``{yyyy}``)? Nur dann haben die Nummern eines neuen Jahres einen eigenen
+    Kreis, der wieder bei 1 beginnt – ohne Jahreszahl vergäbe ein zweiter Kreis dieselben Nummern noch einmal."""
+    return '{yy}' in fmt or '{yyyy}' in fmt
+
+
+def new_range_year(range_id):
+    """Das Jahr aus der Kennung ``new:<JJJJ>`` (``NEW_RANGE``) eines noch nicht angelegten Kreises, die ``peek_next_number`` nennt – streng:
+    genau vier ASCII-Ziffern hinter ``new:``, sonst ``None`` (dann gilt die Kennung als ungültig und verbraucht nichts)."""
+    if isinstance(range_id, str) and re.fullmatch(re.escape(NEW_RANGE) + '[0-9]{4}', range_id):
+        return int(range_id[len(NEW_RANGE):])
+    return None
+
+
+# Die Belegnummern und Beleg-Nr., die ein noch nicht angelegter Kreis kennen muss (``_used_running``): alle, und nur die, in denen der feste
+# Anfang einer Nummer des Kreises vorkommt (``INSTR``; der Vergleich selbst läuft in Python). Ein Wert, der kein Text ist, gilt als sein Text.
+# Gelesen als BLOB und in Python dekodiert: Ein Wert mit ungültigem UTF-8 (nur per SQL-Konsole möglich) bricht so weder Upload noch
+# Vorschlag ab – als Text gelesen, wirft SQLite beim Dekodieren
+_USED_NUMBERS = (
+    ('SELECT CAST(Number AS BLOB) FROM Documents',
+     'SELECT CAST(Number AS BLOB) FROM Documents WHERE INSTR(CAST(Number AS BLOB), CAST(? AS BLOB)) > 0'),
+    ('SELECT CAST(DocumentNumber AS BLOB) FROM Bookings',
+     'SELECT CAST(DocumentNumber AS BLOB) FROM Bookings WHERE INSTR(CAST(DocumentNumber AS BLOB), CAST(? AS BLOB)) > 0'),
+)
 
 
 
@@ -211,12 +246,16 @@ class NumberRangeMixin:
         Genommen wird der Kreis des angefragten Jahres, sonst der jüngste. Bei Rechnungen ist der
         Vorschlag die Nummer, die ``allocate_invoice_number`` vergäbe: eine schon belegte Nummer
         wird übersprungen. Bei Angeboten (``quote``) ist es die Nummer, die ``allocate_document_number``
-        vergäbe – auch ohne Kreis des Jahres (``_peek_quote_number``: dann ``(Nummer, None)``).
-        Returns: (formatierte Nummer, range_id); ohne Kreis (None, None), und liefert der Kreis keine
+        vergäbe – auch ohne Kreis des Jahres (``_peek_quote_number``: dann ``(Nummer, None)``). Bei den
+        Belegnummern (``receipt_company``) ist es die Nummer, die ``take_receipt_number`` vergäbe
+        (``_peek_receipt_number``): auch ohne Kreis des Jahres – dann ``(Nummer, NEW_RANGE)``.
+        Returns: (formatierte Nummer, range_id); ohne Kreis (None, None) – bei den Belegnummern nie –, und liefert der Kreis keine
         Nummer (Formatvorlage ohne Zähler) (None, range_id) – das Ansehen wirft nie einen Fehler.
         """
         if range_type == 'quote':
             return self._peek_quote_number(year)
+        if range_type == 'receipt_company':
+            return self._peek_receipt_number(year)
         ranges = self.fetch_number_ranges(range_type)
         if not ranges:
             return None, None
@@ -442,8 +481,10 @@ class NumberRangeMixin:
 
     # ── Belegnummern: der Kreis ``receipt_company`` ──────────────────────────
     # Derselbe Kreis nummeriert die Beleg-Nr. der Buchungen (``peek_next_number``/``consume_number``): Belegnummern sind nicht
-    # eindeutig. Hat ein Bestand noch keinen Kreis, legt ``take_receipt_number`` einen für das laufende Jahr an – danach nie wieder
-    # von selbst, auch nicht zum Jahreswechsel.
+    # eindeutig. Jedes Belegjahr hat seinen Kreis (``_receipt_target``): Hat ein Beleg ein Datum in einem Jahr ohne Kreis, legt
+    # ``take_receipt_number`` einen an – mit Buchstabe, Zusatz und Vorlage des jüngsten Kreises, dessen Vorlage eine Jahreszahl trägt. Er
+    # beginnt hinter den Nummern, die schon zu seiner Vorlage passen (``_used_running``: Belege und Buchungen), sonst bei 1. Nie für ein Jahr,
+    # das noch nicht begonnen hat oder das es nie gab (``_bounded_receipt_year``).
 
     @staticmethod
     def _receipt_ranges(conn):
@@ -453,6 +494,51 @@ class NumberRangeMixin:
             "WHERE Type = 'receipt_company' ORDER BY Year DESC, Letter, Prefix").fetchall()
         return [NumberRange(r[0], r[1], r[2] or '', r[3] or '', r[4] or 0,
                             r[5] or DEFAULT_NUMBER_FORMAT) for r in rows]
+
+    @staticmethod
+    def _bounded_receipt_year(year):
+        """Das Jahr, das für die Nummer eines Belegs zählt: ein ganzes Jahr ab 1900, höchstens das laufende; alles andere (kein Jahr, 0, ein Jahr
+        vor 1900) gilt als das laufende. Ein Jahr in der Zukunft (falsch gelesen, ein Tippfehler wie 2062) und eins vor 1900 legen nie einen
+        Kreis für ein Jahr an, das noch nicht begonnen hat oder das es nie gab."""
+        current = _current_year()
+        if isinstance(year, int) and not isinstance(year, bool) and year >= 1900:
+            return min(year, current)
+        return current
+
+    @staticmethod
+    def _receipt_year(receipt_date):
+        """Das Jahr, in dessen Kreis ein Beleg mit diesem Datum seine Nummer bekommt: das Jahr des Datums, wenn es ein gültiges ISO-Datum
+        ist (``is_iso_date``: ein Kalendertag der Jahre 1900–2200), sonst – leer, „0202-05-01“, ein Text – das laufende; höchstens das
+        laufende (``_bounded_receipt_year``)."""
+        return NumberRangeMixin._bounded_receipt_year(int(receipt_date[:4]) if is_iso_date(receipt_date) else None)
+
+    @staticmethod
+    def _receipt_target(ranges, year, like=None):
+        """Der Kreis, aus dem ein Beleg des Jahres ``year`` seine Nummer bekommt (``ranges``: ``_receipt_ranges``, jüngstes Jahr zuerst).
+
+        Der Kreis des Jahres, wenn es ihn gibt. Sonst ein NOCH NICHT gespeicherter (``id`` ist ``None``; ``take_receipt_number`` legt ihn an,
+        wenn die Nummer gebraucht wird): ohne jeden Kreis einer mit Buchstabe ``B``, ohne Zusatz und mit der Standardvorlage, sonst einer mit
+        Buchstabe, Zusatz und Vorlage des jüngsten Kreises, wenn dessen Vorlage eine Jahreszahl trägt. Trägt sie keine, zählt der jüngste
+        Kreis weiter: Ein zweiter Kreis vergäbe dieselben Nummern noch einmal. Der Zähler des neuen Kreises ist 0 – er beginnt erst bei der
+        größten laufenden Nummer, die schon zu seiner Vorlage passt, wenn man ihn mit ``_started_target`` nimmt.
+
+        ``like``: ein Beleg, der in seiner Reihe bleibt (``Database.update_receipt``, Umnummerieren) – der Kreis, aus dem er seine Nummer
+        hat. Dann zählt nur, was dieselbe Reihe ist: der Kreis des Jahres mit demselben Buchstaben UND Zusatz, sonst – bei einer Vorlage mit
+        Jahreszahl – ein noch nicht gespeicherter mit Buchstabe, Zusatz und Vorlage von ``like``, sonst bleibt ``like`` selbst der Kreis."""
+        if like is not None:
+            same = next((r for r in ranges if r.year == year and r.letter == like.letter and r.suffix == like.suffix), None)
+            if same is not None:
+                return same
+            return NumberRange(None, year, like.letter, like.suffix, 0, like.fmt) if _has_year_token(like.fmt) else like
+        same = next((r for r in ranges if r.year == year), None)
+        if same is not None:
+            return same
+        if not ranges:
+            return NumberRange(None, year, 'B', '', 0, DEFAULT_NUMBER_FORMAT)
+        base = ranges[0]
+        if _has_year_token(base.fmt):
+            return NumberRange(None, year, base.letter, base.suffix, 0, base.fmt)
+        return base
 
     def _receipt_running(self, rng, text):
         """Die laufende Nummer von ``text`` im Kreis ``rng``, wenn es die einer Belegnummer sein kann: ``text`` passt zur Vorlage
@@ -464,15 +550,71 @@ class NumberRangeMixin:
             return None
         return running if running is not None and 0 < running <= MAX_RECEIPT_RUNNING else None
 
-    def take_receipt_number(self, conn, receipt_date, requested=None):
+    def _used_running(self, conn, rng):
+        """Die größte laufende Nummer, die schon ein Beleg (``Documents.Number``) oder eine Buchung (``Bookings.DocumentNumber``) zur Vorlage des
+        Kreises ``rng`` trägt (``_receipt_running``: ohne Leerraum am Rand, höchstens ``MAX_RECEIPT_RUNNING``) – 0, wenn keine passt. So beginnt
+        ein neu angelegter Kreis nicht bei 0, wenn seine Nummern schon vergeben sind (sein Vorgänger wurde gelöscht oder auf ein anderes Jahr
+        umgestellt, eine Nummer wurde von Hand eingetragen): Er vergäbe sie sonst ein zweites Mal. Die Abfrage grenzt auf den festen Anfang der
+        Nummern ein (die Vorlage mit Jahr, Buchstabe und Zusatz eingesetzt, bis vor den Zähler; steht der Zähler am Anfang, gibt es keine
+        Eingrenzung) – sie liest die Tabellen einmal, also nur, wenn ein Kreis noch nicht gespeichert ist. Der Kreis braucht eine
+        brauchbare Vorlage (``number_format_error``)."""
+        head = rng.fmt[:min(rng.fmt.find(token) for token in _COUNTER_TOKENS if token in rng.fmt)]
+        # ``_apply_number_format`` setzt für eine leere Vorlage die Standardvorlage ein: Steht der Zähler vorn, ist der feste Anfang leer
+        fixed = self._apply_number_format(head, rng.year, rng.letter, 0, rng.suffix) if head else ''
+        best = 0
+        for everything, narrowed in _USED_NUMBERS:
+            for (value,) in (conn.execute(narrowed, (fixed,)) if fixed else conn.execute(everything)):
+                running = self._receipt_running(rng, bytes(value or b'').decode('utf-8', 'replace').strip())
+                if running is not None and running > best:
+                    best = running
+        return best
+
+    def _started_target(self, conn, ranges, year, like=None):
+        """``_receipt_target`` – ein noch nicht gespeicherter Kreis mit brauchbarer Vorlage beginnt aber bei der größten laufenden Nummer, die
+        schon zu seiner Vorlage passt (``_used_running``), nicht bei 0: Sein Vorschlag, seine erste Nummer und seine Anlage rechnen alle damit."""
+        target = self._receipt_target(ranges, year, like)
+        if target.id is None and not number_format_error(target.fmt):
+            target = target._replace(current=self._used_running(conn, target))
+        return target
+
+    def _lift_receipt_counters(self, conn, ranges, text):
+        """Eine eigene Belegnummer hebt den Zähler jedes Kreises aus ``ranges``, zu dessen Vorlage sie passt, auf ihre laufende Nummer – nie
+        nach unten und nur bis ``MAX_RECEIPT_RUNNING`` (eine größere Nummer gilt als Text, der Zähler bleibt). Es entsteht nie ein Kreis."""
+        for other in ranges:
+            number = self._receipt_running(other, text)
+            if number is not None:
+                conn.execute('UPDATE NumberRanges SET CurrentNumber = ? WHERE ID = ? '
+                             'AND COALESCE(CurrentNumber, 0) < ?', (number, other.id, number))
+
+    def _peek_receipt_number(self, year):
+        """Der Vorschlag für den nächsten Beleg des Jahres ``year`` (ohne Angabe oder ungültig – 0, vor 1900 – das laufende, höchstens das
+        laufende: ``_bounded_receipt_year``): genau die Nummer, die ``take_receipt_number`` vergäbe. Gibt es für das Jahr noch keinen Kreis,
+        rechnet der Vorschlag mit dem, der beim Speichern entstünde (``_started_target``: er beginnt bei der größten schon vergebenen laufenden
+        Nummer). Returns ``(Nummer, range_id)``: ``range_id`` ist ``new:<JJJJ>`` (``NEW_RANGE``), solange der Kreis des Jahres noch nicht
+        angelegt ist – das Jahr gehört dazu, die Buchungsmaske bringt es beim Speichern zurück (``consume_receipt_number``) –, und die Nummer dann
+        ``None``, wenn dessen Vorlage keinen Zähler liefert. Das Ansehen wirft nie einen Fehler und verbraucht nichts."""
+        conn = self._get_connection()
+        try:
+            target = self._started_target(conn, self._receipt_ranges(conn), self._bounded_receipt_year(year))
+        finally:
+            conn.close()
+        if target.id is not None:
+            return self._format_range_number(target, target.current + 1), target.id
+        number = None if number_format_error(target.fmt) else self._format_range_number(target, target.current + 1)
+        return number, f'{NEW_RANGE}{target.year}'
+
+    def take_receipt_number(self, conn, receipt_date, requested=None, like=None):
         """Die Nummer eines neuen Belegs vergeben – in der Transaktion von ``conn``.
 
-        Genommen wird der Kreis des Jahres von ``receipt_date``, sonst der jüngste (wie ``peek_next_number``).
+        Genommen wird der Kreis des Jahres von ``receipt_date`` (``_receipt_year``, ``_receipt_target``; wie ``peek_next_number``); ``like`` hält
+        einen Beleg in seiner Reihe (``_receipt_target``, Umnummerieren in ``Database.update_receipt``).
 
         * ``requested`` fehlt, oder es ist der Vorschlag (die nächste Nummer dieses Kreises): Der Zähler rückt um eins vor,
-          die Nummer wird nach der Formatvorlage des Kreises gebildet. Gibt es noch gar keinen Kreis „Belegnummern Firma“, entsteht
-          einer für das LAUFENDE Jahr (Buchstabe ``B``, Standardvorlage) und die Nummer kommt aus ihm – nicht für das Jahr des
-          Belegdatums, das aus einer hochgeladenen Datei stammt. Gibt es irgendeinen Kreis, entsteht nie von selbst ein weiterer.
+          die Nummer wird nach der Formatvorlage des Kreises gebildet. Gibt es für das Jahr des Belegs noch keinen Kreis „Belegnummern
+          Firma“, entsteht jetzt einer – in der Transaktion des Aufrufers: Scheitert sie, ist auch er weg –, und die Nummer ist seine erste:
+          Er beginnt bei der größten laufenden Nummer, die schon eine Belegnummer oder Beleg-Nr. zu seiner Vorlage trägt (``_used_running``),
+          sonst bei 1. Das Jahr ist das des Belegdatums, höchstens das laufende (``_receipt_year``: nur ein gültiges ISO-Datum zählt, sonst gilt
+          das laufende Jahr); liefert die Vorlage keinen Zähler, entsteht kein Kreis.
         * ``requested`` ist eine eigene Nummer: Sie wird so übernommen, ohne dass ein Kreis entsteht. Passt sie zur Vorlage eines
           Kreises, hebt sie dessen Zähler auf ihre laufende Nummer – nie nach unten und nur bis ``MAX_RECEIPT_RUNNING`` (eine
           größere Nummer gilt als Text, der Zähler bleibt).
@@ -482,36 +624,98 @@ class NumberRangeMixin:
             conn.execute('BEGIN IMMEDIATE')
         ranges = self._receipt_ranges(conn)
         requested = (requested or '').strip()
-        if not ranges and not requested:
-            year = _current_year()
-            cursor = conn.execute(
-                "INSERT INTO NumberRanges (Type, Year, Letter, Prefix, CurrentNumber, Description, NumberFormat) "
-                "VALUES ('receipt_company', ?, 'B', '', 0, 'Belegnummern Firma', ?)", (year, DEFAULT_NUMBER_FORMAT))
-            ranges = [NumberRange(cursor.lastrowid, year, 'B', '', 0, DEFAULT_NUMBER_FORMAT)]
-        rng = self._range_for_year(ranges, self._year_of(receipt_date))
-        usable = rng is not None and not number_format_error(rng.fmt)
+        rng = self._started_target(conn, ranges, self._receipt_year(receipt_date), like)
+        usable = not number_format_error(rng.fmt)
         if requested and not (usable and requested == self._format_range_number(rng, rng.current + 1)):
-            for other in ranges:
-                number = self._receipt_running(other, requested)
-                if number is not None:
-                    conn.execute('UPDATE NumberRanges SET CurrentNumber = ? WHERE ID = ? '
-                                 'AND COALESCE(CurrentNumber, 0) < ?', (number, other.id, number))
+            self._lift_receipt_counters(conn, ranges, requested)
             return requested
         if not usable:
             return ''
+        if rng.id is None:
+            cursor = conn.execute(
+                "INSERT INTO NumberRanges (Type, Year, Letter, Prefix, CurrentNumber, Description, NumberFormat) "
+                "VALUES ('receipt_company', ?, ?, ?, ?, 'Belegnummern Firma', ?)", (rng.year, rng.letter, rng.suffix, rng.current, rng.fmt))
+            rng = rng._replace(id=cursor.lastrowid)
         conn.execute('UPDATE NumberRanges SET CurrentNumber = COALESCE(CurrentNumber, 0) + 1 WHERE ID = ?', (rng.id,))
         number = conn.execute('SELECT CurrentNumber FROM NumberRanges WHERE ID = ?', (rng.id,)).fetchone()[0]
         return self._format_range_number(rng, number)
 
+    def consume_receipt_number(self, year, number):
+        """Die Nummer nachziehen, die die Buchungsmaske vorschlug, als es den Kreis des Jahres ``year`` noch nicht gab (``peek_next_number`` nannte
+        ``new:<JJJJ>``, ``new_range_year``): Gegenstück zu ``consume_number`` für diesen Fall, in einer eigenen Transaktion. Das Jahr kommt aus der
+        Kennung des Vorschlags, nicht aus dem Datum der Buchung – sie darf in einem anderen Jahr liegen –, und gilt wie ein Belegjahr
+        (``_bounded_receipt_year``: ab 1900, höchstens das laufende).
+
+        Der Kreis ist der, den ``take_receipt_number`` für dieses Jahr nähme (``_started_target``). Ein gespeicherter Kreis wird – wie bei
+        ``consume_number`` – nur nach oben auf die laufende Nummer von ``number`` gehoben, wenn sie zu seiner Vorlage passt. Ein noch nicht
+        gespeicherter wird NUR angelegt, wenn ``number`` genau sein Vorschlag ist (seine nächste Nummer): Der Zähler steht danach darauf. Eine
+        überschriebene Nummer legt keinen Kreis an – der spätere Kreis zählt sie trotzdem mit (``_used_running``).
+
+        Returns: True, wenn ein Zähler gehoben oder ein Kreis angelegt wurde."""
+        conn = self._get_connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            target = self._started_target(conn, self._receipt_ranges(conn), self._bounded_receipt_year(year))
+            text = (number or '').strip()
+            running = self._receipt_running(target, text)
+            changed = False
+            if running is not None and target.id is not None:
+                changed = conn.execute('UPDATE NumberRanges SET CurrentNumber = ? WHERE ID = ? AND COALESCE(CurrentNumber, 0) < ?',
+                                       (running, target.id, running)).rowcount > 0
+            elif running is not None and text == self._format_range_number(target, target.current + 1):
+                conn.execute(
+                    "INSERT INTO NumberRanges (Type, Year, Letter, Prefix, CurrentNumber, Description, NumberFormat) "
+                    "VALUES ('receipt_company', ?, ?, ?, ?, 'Belegnummern Firma', ?)",
+                    (target.year, target.letter, target.suffix, running, target.fmt))
+                changed = True
+            conn.commit()
+            return changed
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _receipt_renumbering(self, conn, receipt_id, number, new_date):
+        """Soll der Beleg ``receipt_id`` mit der unveränderten Nummer ``number`` eine neue bekommen, weil sein Datum ``new_date`` in einem
+        anderen Jahr liegt als bisher? In der Transaktion von ``conn``, rein lesend; dass das Jahr wechselt, ist Sache des Aufrufers.
+
+        Returns ``(plan, kept)``. ``plan`` ist ``(bisheriger Kreis, laufende Nummer)``, wenn umnummeriert wird, sonst ``None``; ``kept`` nennt
+        dann, warum die Nummer bleibt (``KEPT_NOT_LAST``, ``KEPT_IN_USE``), oder ist ``None``, wenn es nichts zu sagen gibt.
+
+        Umnummeriert wird nur die zuletzt vergebene Nummer ihres Kreises (der Zähler steht genau auf ihr, in der Schreibweise, die der Kreis
+        vergibt – ihr Zähler geht danach um eins zurück, es bleibt keine Lücke), und nur in ihrer Reihe: Das Ziel ist der Kreis des neuen Jahres
+        mit demselben Buchstaben und Zusatz (``_receipt_target(like=…)``), und es muss ein anderer sein als der bisherige. Dazu trägt kein
+        ANDERER Beleg und keine Buchung die Nummer (verglichen wie in ``release_receipt_number``). Passt die Nummer zu keinem Kreis oder wäre
+        der Kreis des neuen Jahres der, zu dessen Vorlage sie passt, gibt es nichts zu tun und nichts zu sagen."""
+        ranges = self._receipt_ranges(conn)
+        year = self._receipt_year(new_date)
+        fitting = [(rng, running) for rng in ranges if (running := self._receipt_running(rng, number)) is not None]
+        last = next(((rng, running) for rng, running in fitting
+                     if number == self._format_range_number(rng, running) and rng.current == running), None)
+        if last is None:
+            if not fitting or any(self._receipt_target(ranges, year, like=rng).id == rng.id for rng, _running in fitting):
+                return None, None
+            return None, KEPT_NOT_LAST
+        old, running = last
+        if self._receipt_target(ranges, year, like=old).id == old.id:
+            return None, None
+        if self._receipt_number_in_use(conn, number, exclude_document_id=receipt_id):
+            return None, KEPT_IN_USE
+        return (old, running), None
+
     @staticmethod
-    def _receipt_number_in_use(conn, number):
+    def _receipt_number_in_use(conn, number, exclude_document_id=None):
         """Trägt ein Beleg oder eine Buchung (``Bookings.DocumentNumber``) diese Nummer? Verglichen wird ohne Leerraum am Rand und
         ohne Rücksicht auf Groß-/Kleinschreibung („26b001“ ist „26B001“). Die Abfrage grenzt mit ``INSTR(LOWER(…), LOWER(?))`` vor,
-        der Vergleich selbst läuft in Python."""
+        der Vergleich selbst läuft in Python. ``exclude_document_id``: dieser Beleg zählt nicht mit (er ändert gerade seine Nummer)."""
         wanted = number.strip()
-        for sql in ('SELECT Number FROM Documents WHERE INSTR(LOWER(Number), LOWER(?)) > 0',
-                    'SELECT DocumentNumber FROM Bookings WHERE INSTR(LOWER(DocumentNumber), LOWER(?)) > 0'):
-            if any((value or '').strip().casefold() == wanted.casefold() for (value,) in conn.execute(sql, (wanted,))):
+        documents, document_args = 'SELECT Number FROM Documents WHERE INSTR(LOWER(Number), LOWER(?)) > 0', (wanted,)
+        if exclude_document_id is not None:
+            documents, document_args = documents + ' AND ID != ?', (wanted, exclude_document_id)
+        for sql, args in ((documents, document_args),
+                          ('SELECT DocumentNumber FROM Bookings WHERE INSTR(LOWER(DocumentNumber), LOWER(?)) > 0', (wanted,))):
+            if any((value or '').strip().casefold() == wanted.casefold() for (value,) in conn.execute(sql, args)):
                 return True
         return False
 
