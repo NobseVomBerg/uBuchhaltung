@@ -31,7 +31,8 @@ gib sie zurück, statt die fehlende Design-Arbeit selbst zu improvisieren.
     gerundet) — nie float-Arithmetik auf Beträgen
   - SQL immer parametrisiert, nie Werte per String-Formatierung einsetzen
   - Styles nur in `buch.css`, nicht inline; vorhandene Klassen
-    wiederverwenden
+    wiederverwenden (mobile Seiten unter `/m`: nur `mobil.css`,
+    `docs/regeln/mobil.md`)
   - Testdaten anonym (`tests/check_anonymized.py` läuft als Hook nach
     jedem Write/Edit)
 - Versions- und Doku-Pflichten aus `CLAUDE.md` gelten: PATCH-Sprung in

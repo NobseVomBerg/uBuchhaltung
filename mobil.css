@@ -1,0 +1,72 @@
+/* uBuchhaltung – Stylesheet der mobilen Seiten unter /m (docs/regeln/mobil.md).
+   Die mobilen Seiten laden nur diese Datei, die Seiten für den PC nur buch.css. Die Farben der Kennzahl-Kacheln und das
+   helle/dunkle Schema sind von dort kopiert – wer sie ändert, ändert sie in beiden Dateien. */
+
+:root					{ color-scheme: light dark;
+						  --mBg: #F2F2F2; --mFg: #111; --mBox: #FFF; --mLine: #C8C8C8; --mMuted: #666; --mLink: #2233CC;
+						  --mAccent: #1565C0; --mAccentFg: #FFF; --mErrBg: #FDD; --mErrFg: #B71C1C; --mBannerBg: #FFF3CD; --mBannerFg: #664D03; }
+@media (prefers-color-scheme: dark) {
+	:root				{ --mBg: #000; --mFg: #F2F2F2; --mBox: #1E1E1E; --mLine: #444; --mMuted: #999; --mLink: #8888FF;
+						  --mAccent: #4FACFE; --mAccentFg: #000; --mErrBg: #622; --mErrFg: #FCC; --mBannerBg: #4A3A10; --mBannerFg: #FFE69C; }
+}
+
+*						{ box-sizing: border-box; }
+html					{ -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body					{ margin: 0; font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--mBg); color: var(--mFg); }
+a:link, a:visited		{ color: var(--mLink); text-decoration: none; }
+h1						{ font-size: 1.25em; margin: 0 0 12px 0; }
+h2						{ font-size: 1.1em; margin: 0 0 8px 0; }
+p						{ margin: 0 0 10px 0; }
+
+/* Gerüst: Kopfzeile, Inhalt, Knopfleiste, Fuß */
+.mBanner				{ text-align: center; font-size: 0.85em; padding: 4px 8px; background: var(--mBannerBg); color: var(--mBannerFg); }
+.mTop					{ display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 14px;
+						  background: var(--mBox); border-bottom: 1px solid var(--mLine); }
+.mBrand					{ font-weight: 700; }
+a.mBrand:link, a.mBrand:visited	{ color: var(--mFg); }
+.mUser					{ color: var(--mMuted); font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mMain					{ padding: 14px; max-width: 640px; margin: 0 auto; }
+.mNav					{ display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 10px; padding: 0 14px 14px 14px; max-width: 640px; margin: 0 auto; }
+.mFoot					{ padding: 0 14px 20px 14px; max-width: 640px; margin: 0 auto; font-size: 0.9em; color: var(--mMuted); }
+.mBox					{ background: var(--mBox); border: 1px solid var(--mLine); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+.mMuted					{ color: var(--mMuted); font-size: 0.9em; }
+.mError					{ background: var(--mErrBg); color: var(--mErrFg); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+
+/* Knöpfe und Felder: groß genug für den Finger (mindestens 48px hoch), Schrift ab 16px – sonst zoomt iOS beim Antippen ins Feld */
+.mButton, a.mButton:link, a.mButton:visited
+						{ display: block; width: 100%; min-height: 52px; padding: 13px 14px; border: 1px solid var(--mLine); border-radius: 8px;
+						  background: var(--mBox); color: var(--mFg); font: inherit; font-weight: 600; text-align: center; cursor: pointer; }
+.mButton.mPrimary, a.mButton.mPrimary:link, a.mButton.mPrimary:visited
+						{ background: var(--mAccent); border-color: var(--mAccent); color: var(--mAccentFg); }
+.mButton:disabled		{ opacity: .5; cursor: default; }
+.mField					{ display: block; margin-bottom: 12px; }
+.mField span			{ display: block; font-size: 0.9em; color: var(--mMuted); margin-bottom: 3px; }
+.mField input, .mField select, .mField textarea
+						{ display: block; width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--mLine); border-radius: 8px;
+						  background: var(--mBg); color: var(--mFg); font: inherit; }
+
+/* Kennzahlen: Jahreswahl und Kacheln (Farben wie die Kacheln des Dashboards in buch.css) */
+.mYears					{ display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+.mYears a, .mYears span	{ min-width: 76px; min-height: 44px; padding: 10px 6px; text-align: center; }
+.mYears .mYearNow		{ flex: 1; font-weight: 700; font-size: 1.15em; }
+.mTiles					{ display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 14px; }
+.mTile					{ padding: 12px 14px; border-radius: 8px; color: #1C1C1C; background: linear-gradient(160deg, var(--t1), var(--t2)); }
+.mTileLabel				{ font-size: 0.9em; opacity: .85; }
+.mTileValue				{ font-size: 1.7em; font-weight: 700; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.mTileValue.mNegative	{ color: #A31028; }
+.mTileSub				{ font-size: 0.85em; opacity: .8; }
+.mTile.dashIn			{ --t1: #D9ECDA; --t2: #B9DBBB; }
+.mTile.dashOut			{ --t1: #F6D9D7; --t2: #E9B9B6; }
+.mTile.dashPriv			{ --t1: #FBE5C9; --t2: #F3CC9B; }
+.mTile.dashNeutral		{ --t1: #E9E9E9; --t2: #CFCFCF; }
+@media (prefers-color-scheme: dark) {
+	.mTile				{ color: #F2F2F2; }
+	.mTileValue.mNegative	{ color: #FF9AA2; }
+	.mTile.dashIn		{ --t1: #29522F; --t2: #1B3A20; }
+	.mTile.dashOut		{ --t1: #612826; --t2: #451C1A; }
+	.mTile.dashPriv		{ --t1: #634214; --t2: #48300E; }
+	.mTile.dashNeutral	{ --t1: #3D3D3D; --t2: #2A2A2A; }
+}
+@media (min-width: 520px) {
+	.mTiles				{ grid-template-columns: 1fr 1fr; }
+}

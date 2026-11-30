@@ -24,6 +24,7 @@ stehen in `docs/regeln/` – vor einer Änderung dort die passende Datei lesen u
 | `belege.md` | Belegdateien, Belege verknüpfen, Belegerkennung und Vorschläge |
 | `zeiten-fahrten.md` | Arbeitszeiten, Fahrtenbuch, Stundenzettel |
 | `oberflaeche.md` | Layout der Beleg-Seiten, Zeitraum-Menüzeile |
+| `mobil.md` | Mobile Seiten unter `/m`: Gerüst, `mobil.css`, mobile Anmeldung, Kennzahlen |
 | `werkzeuge.md` | Diagnose-MCP-Server, Demo-Modus und Demodaten |
 | `ci.md` | Workflows, Docker-Image, Release, CLA-Prüfung |
 | `versionierung.md` | Schema-Migrationen, `project_stats.json` |
@@ -88,7 +89,8 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
 - Im Demo-Modus nimmt die App keine Datei eines Besuchers an (jeder neue Upload-Weg braucht die Sperre).
 
 **Oberfläche**
-- Styles nur in `buch.css`, vorhandene Klassen wiederverwenden. `buch.css` wird lange gecacht: **CSS-Änderung = Versionssprung.**
+- Styles nur in `buch.css`, vorhandene Klassen wiederverwenden; die mobilen Seiten unter `/m` laden nur `mobil.css`. Beide Dateien
+  werden lange gecacht: **CSS-Änderung = Versionssprung.**
 - Texte kurz, keine Steuerberatung, keine GoBD-Zusicherung, keine Marken- oder Produktnamen in Seiten-, PDF- und Testtexten.
 
 **Öffentliches Repo**

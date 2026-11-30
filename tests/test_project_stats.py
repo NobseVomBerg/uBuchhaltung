@@ -203,6 +203,7 @@ SELECTION_FILES = {
     # zählen
     'main.py': 'x = 1\n',
     'buch.css': 'a { }\n',
+    'mobil.css': 'b { }\n',
     'server/app.py': 'y = 2\n',
     'tools/x.mjs': 'const a = 1;\n',
     'tools/z.py': 'z = 3\n',
@@ -236,7 +237,7 @@ SELECTION_FILES = {
     'nested/deeper/backup/q.py': 'x = 1\n',
 }
 SELECTED = {
-    ('code', 'buch.css'), ('code', 'main.py'), ('code', 'server/app.py'), ('code', 'tools/x.mjs'), ('code', 'tools/z.py'),
+    ('code', 'buch.css'), ('code', 'main.py'), ('code', 'mobil.css'), ('code', 'server/app.py'), ('code', 'tools/x.mjs'), ('code', 'tools/z.py'),
     ('tests', 'tests/conftest.py'), ('tests', 'tests/helpers.py'), ('tests', 'tests/test_a.py'),
     ('data', 'seed_data/a.json'), ('data', 'seed_data/test/b.json'),
 }
@@ -247,7 +248,7 @@ def _selected(root):
 
 
 def test_files_are_sorted_into_code_tests_and_data_and_excluded_folders_stay_out(tmp_path):
-    """Tests getrennt vom Programm; ``buch.css`` und ``tools/*.mjs`` zählen zum Programm, JSON nur unter ``seed_data/``; nicht gezählt
+    """Tests getrennt vom Programm; ``buch.css``, ``mobil.css`` und ``tools/*.mjs`` zählen zum Programm, JSON nur unter ``seed_data/``; nicht gezählt
     werden ``seed_data/private``, ``data``, ``.git``, ``__pycache__`` & Co. (an jeder Stelle des Baums) und alles andere."""
     _tree(tmp_path, SELECTION_FILES)
     assert _selected(tmp_path) == SELECTED
@@ -278,7 +279,7 @@ def test_counts_per_group_over_the_selected_files(tmp_path):
     (``tests/helpers.py`` und ``tests/conftest.py`` zählen bei Dateien und Zeilen mit, nicht bei den Funktionen)."""
     _tree(tmp_path, SELECTION_FILES)
     assert tool.count_project(tmp_path) == {
-        'code': {'files': 5, 'lines': 5, 'code_lines': 5},
+        'code': {'files': 6, 'lines': 6, 'code_lines': 6},
         'tests': {'files': 3, 'lines': 5, 'code_lines': 5, 'functions': 1},
         'data': {'files': 2, 'lines': 4, 'non_blank_lines': 4},
     }
