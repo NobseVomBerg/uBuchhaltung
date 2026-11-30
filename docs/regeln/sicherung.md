@@ -50,12 +50,25 @@
   vorher kaputter hält nicht auf) → Replay-Log nach dem Commit → **erst dann Dateien**.
 - **Dateien** nur, wenn sie im Archiv stehen (`backup.archive_members`; ohne 7-Zip folgt die Sicherung keinem Link auf einen Ordner), und
   nur über die Prüfstellen: Rechnungen/Angebote `stored_invoice_path` + `remove_document_file` (Dokumentordner, nie
-  „Fassungen“, nicht wenn ein anderer Beleg sie führt), Belege `receipt_files.remove_receipt_file` (nur `Belege/<Jahr>/<Name>`; nie die
-  Ordner des Kontoauszug-Imports, nie `Documents/`). Scheitert eine Datei, bleibt sie liegen (gezählt, Server-Log; eine Rechnungs- oder
-  Angebotsdatei nennt die Meldung eigens). Pfade mit „..“ gelten nie als gesichert. Zuletzt gehen die Ergebnisdateien der WISO-Importe
+  „Fassungen“, nicht wenn ein anderer Beleg sie führt), Belege `receipt_files.remove_receipt_file` (nur `Belege/<Jahr>/<Name>`; was
+  dieser erste Durchgang liegen lässt – Ordner des Kontoauszug-Imports, `Documents/`, „Fassungen“ –, räumt der letzte Schritt unten auf).
+  Scheitert eine Datei, bleibt sie liegen (gezählt, Server-Log; eine Rechnungs- oder Angebotsdatei, die danach noch liegt, nennt die
+  Meldung eigens). Pfade mit „..“ gelten nie als gesichert. Dann gehen die Ergebnisdateien der WISO-Importe
   und die **Protokolle** (`stock_reset.LOG_FILES`: `sql_operations.log`/`.sql` samt rotierten, gepackten Vorgängern; Entscheidung des
   Owners, abweichend von „rotierte Protokolle werden nie gelöscht“) – nur direkt im Datenordner, nur Dateien, nur was im Archiv steht.
-  Zurückspielen der Sicherung (beide Arten) bringt sie wieder. `logos/`, `backup/`, `pending_imports/`, `db-export.sql` bleiben.
+  Zurückspielen der Sicherung (beide Arten) bringt sie wieder.
+- **Zuletzt der ganze Datenordner** (seit 2.11.4, `stock_reset._sweep`; Entscheidung des Owners: „keinerlei Reste im Dateisystem“, der
+  Neuaufbau soll nicht von Hand nachräumen müssen): Es bleiben allein die Datenbank samt Begleitdateien (Name aus `db.db_name`,
+  `DB_COMPANIONS`), `logos/` (`KEEP_DIRS`) und was die Sicherung nie anfasst (`backup._EXCLUDED_DIRS`: `backup/` mit den Sicherungen,
+  `users/`, `tests/`, `upload_tmp/`). Alles andere geht – Belege samt Kontoauszügen (`Belege/<Jahr>/Konten`, `…/general`), `Documents/`,
+  Rechnungs- und Angebotsdokumente samt „Fassungen“, `pending_imports/`, `db-export.sql`, Kopien der Datenbank, jede andere Datei –, aber
+  nur, was im Archiv steht, und nie über einen Link hinaus: Von den Links direkt im Datenordner wird nur `Belege/` geleert (auf einem
+  anderen Laufwerk, `DEPLOYMENT.md`), der Link selbst bleibt; jeder andere Link (auch eine Windows-Verzeichnisverbindung) bleibt samt Ziel
+  unangetastet – die Sicherung mit 7-Zip kann einem Link folgen und sonst einen fremden Ordner zum Löschen freigeben. Ein Link weiter
+  unten wird nur selbst entfernt. Leer gewordene Ordner gehen mit.
+  `files_kept` zählt jede liegengebliebene Datei einmal (nach beiden Durchgängen, nach dem, was wirklich noch liegt).
+- **Neuaufbau danach** (Text `RESET_NEXT` auf *Daten*): zuerst der Import der WISO-Datenbank, Kontoauszüge oder CSV-Exporte nur für
+  Zeiträume, die die WISO-Datenbank nicht enthält.
 - **Meldung:** `?reset=ok&msg=` mit Zahlen und dem Namen der Sicherung (`stock_reset.summary`), sonst Klartext von `ResetRefused`/Sperre
   oder `RESET_FAILED` – nie Ausnahmetext oder Pfad. Nicht aufweichen.
 

@@ -11,8 +11,9 @@ Gedacht für die Anfangszeit: **Alles geht, nur die Einrichtung bleibt.**
 * Bleibt: eigene Firma samt DATEV-Nummern und Logo, Zahlungskonten, Kontenrahmen, Kategorien, Artikel, Anlagenkategorien,
   Steuerschlüssel, Steuersätze, Einstellungen, die Nummernkreise selbst; IDs zählen weiter.
 * Jede Tabelle der Datenbank ist zugeordnet (eine neue Tabelle lässt den Test scheitern, bis sie eingeordnet ist).
-* Dateien erst nach dem Commit, nur über die Prüfstellen und nur, was in der Sicherung steht: nie „Fassungen“, nie die Ordner des
-  Kontoauszug-Imports, nie ``logos/``.
+* Dateien erst nach dem Commit und nur, was in der Sicherung steht: erst die Dateien der gelöschten Zeilen über die Prüfstellen, dann
+  alles Übrige im Datenordner (Kontoauszüge, Fassungen, Altbestand, Zwischenablage …); es bleiben die Datenbank samt Begleitdateien,
+  ``logos/`` und was die Sicherung nie anfasst (``backup/``, ``users/``, ``tests/``, ``upload_tmp/``).
 * Ablauf: vorher eine Vollsicherung (scheitert sie, wird nichts gelöscht), Sperre wie beim Wiederherstellen, nur der angemeldete
   Benutzer, nur Administratoren, nie im Demo-Modus, Bestätigungswort, GET 405.
 * Danach läuft der Import aus der WISO-Datenbank ohne die Rückfrage für einen vorhandenen Bestand.
@@ -284,18 +285,19 @@ def test_the_preview_counts_what_would_go(stock):
 
 
 # ── Ablauf mit Sicherung und Dateien ─────────────────────────────────────────
-def test_reset_takes_a_full_backup_first_and_removes_only_the_files_of_deleted_rows(stock):
+def test_reset_takes_a_full_backup_first_and_removes_the_files_but_keeps_the_logo(stock):
     outcome = stock_reset.reset(stock.db)
     files = stock.files
     assert outcome.archive in backup_mod.list_backups(stock.root)
     assert not os.path.exists(files.receipt) and not os.path.exists(files.invoice_pdf) and not os.path.exists(files.quote_pdf)
-    assert os.path.exists(files.statement)                                         # Ordner des Kontoauszug-Imports: nie
-    assert os.path.exists(files.version)                                           # „Fassungen“: nie
+    assert not os.path.exists(files.statement)                                     # Kontoauszug: geht mit
+    assert not os.path.exists(files.version)                                       # Fassung: geht mit
     assert os.path.exists(files.logo)
     assert not os.path.exists(files.fdb_result) and not os.path.exists(files.csv_result)
-    assert outcome.files_removed == 3 and outcome.files_kept == 1
+    assert outcome.files_removed == 5 and outcome.files_kept == 0     # Importergebnisse zählen nicht mit
     text = stock_reset.summary(outcome)
-    assert outcome.archive in text and '2 Buchungssätze' in text and '3 Kontakte' in text and '1 Datei bleibt liegen' in text
+    assert outcome.archive in text and '2 Buchungssätze' in text and '3 Kontakte' in text and '5 Dateien entfernt' in text
+    assert 'bleibt liegen' not in text and 'bleiben liegen' not in text
     assert '3 Nummernkreise auf 0 gesetzt' in text and stock.root not in text
 
 
@@ -330,7 +332,7 @@ def test_a_file_missing_in_the_backup_is_not_deleted(stock, monkeypatch):
                         lambda archive: listed(archive) - {'Belege/2024/B24001_beleg.pdf'})
     outcome = stock_reset.reset(stock.db)
     assert os.path.exists(stock.files.receipt) and not os.path.exists(stock.files.invoice_pdf)
-    assert count(stock.db, 'Documents') == 0 and outcome.files_kept == 2               # die Belegdatei und der Kontoauszug
+    assert count(stock.db, 'Documents') == 0 and outcome.files_kept == 1               # nur die Belegdatei (Kontoauszug geht mit)
 
 
 def test_a_backup_without_the_database_deletes_nothing(stock, monkeypatch):
@@ -354,7 +356,7 @@ def test_a_failure_while_removing_files_after_the_commit_still_counts_as_done(st
         raise sqlite3.OperationalError('database is locked (Test)')
     monkeypatch.setattr(stock_reset, '_remove_files', broken)
     outcome = stock_reset.reset(stock.db)
-    assert count(stock.db, 'Bookings') == 0 and outcome.files_removed == 0
+    assert count(stock.db, 'Bookings') == 0 and outcome.files_removed == 5             # das Aufräumen am Ende erfasst sie trotzdem
     assert not os.path.exists(stock.files.fdb_result)                                  # das übrige Aufräumen läuft weiter
 
 
@@ -375,20 +377,116 @@ def test_a_file_name_with_umlauts_is_found_in_the_backup_and_deleted(stock, monk
     _receipt(stock.db, 'B24002', '2024-03-02', 'Müller Straße.pdf', 'Belege/2024/B24002_Müller Straße.pdf')
     path = _file(stock.root, 'Belege/2024/B24002_Müller Straße.pdf')
     outcome = stock_reset.reset(stock.db)
-    assert not os.path.exists(path) and outcome.files_removed == 4
+    assert not os.path.exists(path) and outcome.files_removed == 6
 
 
 def test_a_statement_can_be_read_in_again_after_the_reset(stock, tmp_path):
-    """Die Kontoauszüge bleiben unter ``Belege/<Jahr>/Konten`` liegen. Dieselbe Datei noch einmal eingelesen, nimmt die Ablage sie
-    wieder an (gleicher Inhalt) – das Liegenbleiben blockiert den Neuaufbau nicht."""
+    """Die Kontoauszüge unter ``Belege/<Jahr>/Konten`` gehen mit. Dieselbe Datei noch einmal eingelesen, legt die Ablage sie wieder
+    unter ``Belege/<Jahr>/Konten`` ab – das Leeren blockiert den Neuaufbau nicht."""
     import datetime
     from document_parser import DocumentParser
-    stock_reset.reset(stock.db)
     again = tmp_path / 'auszug.pdf'
     with open(stock.files.statement, 'rb') as source:
-        again.write_bytes(source.read())
+        again.write_bytes(source.read())                                             # Kopie vor dem Leeren
+    stock_reset.reset(stock.db)
+    assert not os.path.exists(stock.files.statement)
     stored = DocumentParser().organize_file(str(again), datetime.datetime(2024, 3, 31), 'bank_statement', 'Testbank')
-    assert os.path.samefile(stored, stock.files.statement)
+    assert os.path.exists(stored)
+    assert os.path.normcase(os.path.abspath(stored)) == os.path.normcase(os.path.abspath(stock.files.statement))
+
+
+def _make_symlink(target, link, target_is_directory=False):
+    try:
+        os.symlink(target, link, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'das Dateisystem kann keine symbolischen Links anlegen ({exc})')
+
+
+def test_everything_else_in_the_data_folder_goes_too(stock):
+    root = stock.root
+    gone = [_file(root, 'Belege/2024/Konten/Testbank/zweiter_auszug.pdf'),
+            _file(root, 'Belege/2024/general/allgemein.pdf'),
+            _file(root, 'Documents/x.pdf'),
+            _file(root, f'invoices/2024/Fassungen/{stock.invoice}/alt.pdf'),
+            _file(root, 'pending_imports/rest.json', b'{}'),
+            _file(root, 'db-export.sql', b'-- Export'),
+            _file(root, 'lose_datei.txt', b'lose'),
+            _file(root, os.path.basename(stock.db.db_name) + '.20261117-013515.bak', b'Kopie')]
+    stays = [stock.db.db_name, stock.files.logo, _file(root, 'upload_tmp/halb.part', b'x')]
+    outcome = stock_reset.reset(stock.db)
+    assert not any(os.path.lexists(path) for path in gone), [path for path in gone if os.path.lexists(path)]
+    assert all(os.path.exists(path) for path in stays)
+    assert backup_mod.list_backups(root) == [outcome.archive]
+    assert os.path.exists(os.path.join(root, 'backup', outcome.archive))
+    for folder in ('Belege', 'Documents', 'invoices', 'quotes', 'pending_imports'):
+        assert not os.path.exists(os.path.join(root, folder)), folder              # leer gewordene Ordner sind weg
+    expected = ['logos', 'backup', 'upload_tmp']
+    if os.path.dirname(os.path.abspath(stock.db.db_name)) == os.path.abspath(root):
+        expected.append(os.path.basename(stock.db.db_name))
+    assert sorted(os.listdir(root)) == sorted(expected)
+    assert outcome.files_kept == 0
+
+
+def test_a_file_missing_in_the_archive_stays_and_counts_once(stock, monkeypatch):
+    stray = _file(stock.root, 'Documents/nicht_gesichert.pdf')
+    other = _file(stock.root, 'Documents/gesichert.pdf')
+    listed = backup_mod.archive_members
+    monkeypatch.setattr(backup_mod, 'archive_members', lambda archive: listed(archive) - {'Documents/nicht_gesichert.pdf'})
+    outcome = stock_reset.reset(stock.db)
+    assert os.path.exists(stray) and not os.path.exists(other)
+    assert outcome.files_kept == 1
+    assert '1 Datei bleibt liegen (nicht in der Sicherung oder gerade geöffnet)' in stock_reset.summary(outcome)
+
+
+def test_any_other_link_in_the_data_folder_stays_with_everything_behind_it(stock, monkeypatch):
+    """Nur ``Belege/`` darf ein Link sein und wird geleert. Jeder andere Link direkt im Datenordner bleibt samt Inhalt – auch wenn die Sicherung
+    ihm gefolgt ist und seine Dateien im Archiv stehen. Der Link wird hier vorgetäuscht (``_is_link``), damit der Test ohne Link-Recht läuft."""
+    behind = _file(stock.root, 'Fremd/wichtig.txt', b'fremd')
+    real_is_link = stock_reset._is_link
+    monkeypatch.setattr(stock_reset, '_is_link',
+                        lambda path: os.path.basename(os.path.normpath(path)) == 'Fremd' or real_is_link(path))
+    listed = backup_mod.archive_members
+    monkeypatch.setattr(backup_mod, 'archive_members', lambda archive: listed(archive) | {'Fremd/wichtig.txt'})
+    outcome = stock_reset.reset(stock.db)
+    assert os.path.exists(behind) and not os.path.exists(stock.files.statement)
+    assert outcome.files_kept == 1                                                     # der Link zählt als liegengeblieben
+
+
+def test_a_folder_that_is_a_link_is_emptied_and_the_link_stays(stock, tmp_path, monkeypatch):
+    """``Belege/`` als Link auf einen Ordner außerhalb: Der Inhalt geht, soweit er im Archiv steht, der Link und sein Ziel bleiben."""
+    import shutil
+    outside = tmp_path / 'anderes_laufwerk'
+    shutil.move(os.path.join(stock.root, 'Belege'), str(outside))
+    link = os.path.join(stock.root, 'Belege')
+    _make_symlink(str(outside), link, target_is_directory=True)
+    stray = _file(str(outside), 'nicht_gesichert.pdf')
+    listed = backup_mod.archive_members
+    # Ohne 7-Zip folgt die Sicherung dem Link nicht: das Archiv wird fest vorgegeben (Belege/… steht darin, die eine Datei nicht)
+    monkeypatch.setattr(backup_mod, 'archive_members',
+                        lambda archive: (listed(archive) | {'Belege/2024/B24001_beleg.pdf', 'Belege/2024/Konten/Testbank/auszug.pdf'})
+                        - {'Belege/nicht_gesichert.pdf'})
+    outcome = stock_reset.reset(stock.db)
+    assert os.path.islink(link) and outside.is_dir()
+    assert not (outside / '2024').exists()
+    assert os.path.exists(stray) and outcome.files_kept == 1                       # nur die Datei, die nicht in der Sicherung steht
+
+
+def test_a_link_to_a_file_is_removed_but_not_its_target(stock, tmp_path):
+    target = tmp_path / 'draussen.pdf'
+    target.write_bytes(b'%PDF-1.4 draussen')
+    link = os.path.join(stock.root, 'Belege', '2024', 'verweis.pdf')
+    _make_symlink(str(target), link)
+    stock_reset.reset(stock.db)
+    assert not os.path.lexists(link)
+    assert target.read_bytes() == b'%PDF-1.4 draussen'
+
+
+def test_the_texts_match_the_new_rule():
+    from server.pages_miscellaneous import RESET_FILES, RESET_KEEPS, RESET_NEXT
+    assert 'Kontoauszug' not in RESET_KEEPS and 'Kontoauszüge' in RESET_FILES
+    assert 'Kontoauszüge' in RESET_NEXT and 'WISO-Datenbank' in RESET_NEXT
+    assert RESET_NEXT.index('WISO-Datenbank') < RESET_NEXT.index('Kontoauszüge')
+    assert 'fehlen' in RESET_NEXT or 'nicht enthält' in RESET_NEXT
 
 
 LOGS = ('sql_operations.log', 'sql_operations.sql', '20261101-120000_sql_operations.log.7z',
@@ -404,7 +502,7 @@ def test_the_way_back_is_the_backup_named_in_the_message(server_port, people, mo
     path, query_ = location_of(as_user(server_port, people.admin, FORM))
     archive = re.search(r'Sicherung (\S+) \(Wiederherstellung', query_['msg'][0]).group(1)
     assert count(people.admin.db, 'Bookings') == 0 and not os.path.exists(people.admin.stock.files.receipt)
-    assert not any(os.path.exists(path) for path in logs.values()) and os.path.exists(other)
+    assert not any(os.path.exists(path) for path in logs.values()) and not os.path.exists(other)      # alles Übrige geht mit
     path, query_ = location_of(as_user(server_port, people.admin, {'archive': archive, 'mode': mode}, path='/backup/restore'))
     assert query_['restore'] == ['ok'], query_
     restored = installation.open_db('admin')
@@ -424,13 +522,13 @@ def test_the_logs_go_only_when_they_are_in_the_backup(stock, monkeypatch):
     assert not any(os.path.exists(path) for name, path in logs.items() if name != 'sql_operations.sql')
 
 
-def test_a_folder_named_like_a_log_stays(stock):
+def test_a_folder_named_like_a_log_is_no_log_but_goes_with_its_archived_content(stock):
     folder = os.path.join(stock.root, 'sql_operations.log')
     if os.path.exists(folder):
         os.remove(folder)
     _file(stock.root, 'sql_operations.log/drin.txt', b'x')
     stock_reset.reset(stock.db)
-    assert os.path.isdir(folder)
+    assert not os.path.exists(folder)                                                # kein Protokoll, aber „alles Übrige“
 
 
 def test_a_path_with_parent_steps_never_counts_as_archived(stock):
@@ -450,6 +548,7 @@ def test_the_import_results_stay_when_they_are_not_in_the_backup(stock, monkeypa
 
 def test_an_invoice_file_that_stays_is_named_in_the_message(stock, monkeypatch):
     monkeypatch.setattr(stock_reset, 'remove_document_file', lambda *args: False)
+    monkeypatch.setattr(stock_reset, '_sweep', lambda *args: (0, set()))            # sonst räumt das Aufräumen sie doch noch ab
     outcome = stock_reset.reset(stock.db)
     assert outcome.documents_kept == 2 and os.path.exists(stock.files.invoice_pdf)
     assert 'Darunter 2 Rechnungs- und Angebotsdateien: bitte von Hand entfernen' in stock_reset.summary(outcome)

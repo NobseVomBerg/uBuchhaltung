@@ -523,5 +523,6 @@
   Datei), die Rückfrage beim Löschen sagt es.
 - Der Ordner liegt unter `invoices/` und ist Teil von Sicherung und Wiederherstellung (`tests/test_invoice_versions.py`).
 - *Bestand leeren* (`sicherung.md`) löscht alle Rechnungen und Angebote samt `InvoiceCorrections`/`InvoiceDocumentVersions` und ihre
-  Dateien über `remove_document_file` – die Dateien in „Fassungen“ bleiben liegen (IDs werden nie neu vergeben). Die Zähler gehen auf 0:
+  Dateien über `remove_document_file`; seit 2.11.4 räumt das Leeren danach den ganzen Datenordner auf, auch „Fassungen“ (IDs werden
+  trotzdem nie neu vergeben, die Sicherung davor enthält alles). Die Zähler gehen auf 0:
   Dort wird auch die Nummer einer versendeten Rechnung wieder frei (Entscheidung des Owners für dieses Werkzeug der Anfangszeit).
