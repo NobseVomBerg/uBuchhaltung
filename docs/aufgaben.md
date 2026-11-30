@@ -5,6 +5,7 @@ steht in `git log`. Eine Zeile je Punkt; Details gehören in Commit, Issue oder 
 Fragen zu Steuern, Kontierung und DATEV, die ein Steuerbüro beantworten kann, stehen in `docs/fachfragen.md`.
 
 ## Funktionen
+- Mobile Seiten unter `/m` (Beleg per Foto oder Datei, Arbeitszeit, Fahrt, Kennzahlen): entschieden, noch nicht begonnen – Stufen und Entscheidungen in `docs/plan-mobil.md`
 - Sammelimport: Exportdateien und Kontoauszüge als Sammlung hineingeben, ohne auf Importreihenfolgen zu achten – Spalten frei gewählter Exporte erkennen und in einer Vorschau zuordnen, ein gemeinsamer Abgleich mit sichtbaren Zweifelsfällen; braucht Schemaänderung und vorher einen Entwurf. Tabellenansichten kommen als XLS (BIFF8): eigener Leser oder neue Abhängigkeit
 - Kontoauszüge im MT940-Format (heute gelesen: CAMT.053, PDF von DKB und Volksbank Rottweil, CSV der DKB)
 - Kontoauszug als CSV anderer Banken (heute liest `importers/dkb_csv.py` nur die Umsatzliste der DKB)
