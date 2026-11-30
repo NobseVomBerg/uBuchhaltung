@@ -20,6 +20,7 @@ from . import upload_handler
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data
 from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
 from .pages_worktime import _persons as worktime_persons
+from .pages_trips import _own_address as trip_own_address
 
 HOME = '/m'                         # Startseite der mobilen Seiten – das feste Ziel nach der mobilen Anmeldung
 LOGIN = '/login?m=1'                # mobile Anmeldeseite – das feste Ziel ohne Sitzung und nach dem Abmelden
@@ -27,9 +28,11 @@ STYLESHEET = '/mobil.css'
 RECEIPT = HOME + '/receipt'         # Beleg fotografieren oder als Datei übergeben
 WORKTIME = HOME + '/worktime'       # Arbeitszeit eintragen
 WORKTIME_ADD = WORKTIME + '/add'    # die Aktion der Seite (nur POST)
+TRIP = HOME + '/trip'               # Fahrt eintragen
+TRIP_ADD = TRIP + '/add'            # die Aktion der Seite (nur POST)
 
 # Die Knöpfe der Knopfleiste: (Adresse, Beschriftung). Eine Seite steht erst hier, wenn es sie gibt.
-NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'), (WORKTIME, 'Arbeitszeit'))
+NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'), (WORKTIME, 'Arbeitszeit'), (TRIP, 'Fahrt'))
 
 _YEAR = re.compile(r'[0-9]{4}')     # nur ASCII-Ziffern (``\d`` nähme auch andere Ziffernzeichen an)
 
@@ -459,11 +462,7 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
     if person_id is None:
         body += "   <p class='mBox'>Es gibt noch keine Person für die Arbeitszeit. Bitte am PC unter Stammdaten anlegen.</p>\n"
         return shell("uBuchhaltung – Arbeitszeit", body)
-    if len(persons) > 1:
-        names = [(row[0], row[3] or f"ID {row[0]}") for row in persons]
-        body += (f"   <form method='GET' action='{WORKTIME}' class='mSwitch'>\n"
-                 f"    <label class='mField'><span>Person</span><select name='person'>{_options(names, person_id)}</select></label>\n"
-                 "    <button type='submit' class='mButton'>Wechseln</button>\n   </form>\n")
+    body += _person_switch(WORKTIME, persons, person_id)
 
     customers = list(db.fetch_contacts(contact_type='customer'))
     customer_names = {row[0]: row[3] or f"ID {row[0]}" for row in customers}
@@ -504,3 +503,89 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
              else "   <p class='mMuted'>Noch kein Eintrag.</p>\n")
     body += f"   <p class='mSum'><span>Diese Woche</span><span>{_esc(format_hours(minutes))} h</span></p>\n"
     return shell("uBuchhaltung – Arbeitszeit", body, script=_SUBMIT_ONCE_JS + "\n" + _WORKTIME_KIND_JS)
+
+
+# ── Fahrt (/m/trip) ───────────────────────────────────────────────────────────────────────
+TRIPS_SHOWN = 5                      # so viele der letzten Fahrten des Fahrers zeigt die Seite
+_ISO_DAY = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})')
+
+
+def _german_day(value) -> str:
+    """Ein ISO-Datum als ``TT.MM.JJJJ``; alles andere unverändert als Text."""
+    found = _ISO_DAY.fullmatch(str(value or ''))
+    return f"{found.group(3)}.{found.group(2)}.{found.group(1)}" if found else str(value or '')
+
+
+def _person_switch(action: str, persons, person_id) -> str:
+    """Das GET-Formular, das die Person wechselt – nur, wenn es mehrere gibt. Ohne Skript."""
+    if len(persons) < 2:
+        return ''
+    names = [(row[0], row[3] or f"ID {row[0]}") for row in persons]
+    return (f"   <form method='GET' action='{action}' class='mSwitch'>\n"
+            f"    <label class='mField'><span>Person</span><select name='person'>{_options(names, person_id)}</select></label>\n"
+            "    <button type='submit' class='mButton'>Wechseln</button>\n   </form>\n")
+
+
+def _trip_rows(trips, own_address) -> str:
+    """Fahrten als Zeilen: Datum, Start → Ziel und die Strecke. Ein leerer Start ist die eigene Adresse (wie am PC)."""
+    rows = ''
+    for trip in trips:
+        route = f"{trip[6] or own_address or '–'} → {trip[7] or '–'}"
+        km = f"{trip[10]} km" if trip[10] is not None else ''
+        rows += f"<li><span>{_esc(_german_day(trip[2]))} · {_esc(route)}</span><span>{_esc(km)}</span></li>"
+    return rows
+
+
+def PageMobileTrip(db: Database, person_id, today: date, saved: bool = False, error_msg=None) -> str:
+    """Die Seite ``/m/trip``: eine Fahrt anlegen (nur anlegen – ändern und löschen bleiben am PC), darunter die letzten Fahrten
+    des Fahrers.
+
+    ``person_id`` kommt aus der Adresse; ist sie keine der wählbaren Personen, gilt die erste. Das Fahrzeug ist wie am PC mit
+    dem der letzten Fahrt vorbelegt; ein leerer Start heißt „eigene Adresse“ (sie steht als Platzhalter im Feld). Gespeichert
+    wird über ``POST /m/trip/add`` – dieselbe Prüfstelle wie am PC (``handlers._trip_fields``). Die Regel „Bleibt locker“ gilt:
+    kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis."""
+    persons = worktime_persons(db)
+    ids = [row[0] for row in persons]
+    if person_id not in ids:
+        person_id = ids[0] if ids else None
+    body = "   <h1>Fahrt</h1>\n"
+    if saved:
+        body += "   <p class='mBox mOk' role='status'>Gespeichert.</p>\n"
+    if error_msg:
+        body += f"   <p class='mError' role='alert'>{_esc(error_msg)}</p>\n"
+    if person_id is None:
+        body += "   <p class='mBox'>Es gibt noch keine Person als Fahrer. Bitte am PC unter Stammdaten anlegen.</p>\n"
+        return shell("uBuchhaltung – Fahrt", body)
+    body += _person_switch(TRIP, persons, person_id)
+
+    own_address = trip_own_address(db)
+    last = db.get_last_trip(person_id)
+    vehicles = ''.join(f"<option value='{_esc(name)}'>" for name in db.get_vehicles(person_id))
+    body += (f"   <form method='POST' action='{TRIP_ADD}' class='mBox' data-once>\n"
+             f"    {csrf_field()}\n"
+             f"    <input type='hidden' name='person_id' value='{_esc(person_id)}'>\n"
+             f"    <label class='mField'><span>Datum</span><input type='date' name='start_date' value='{_esc(today.isoformat())}' required></label>\n"
+             f"    <label class='mField'><span>Start (leer = eigene Adresse)</span><input type='text' name='start_point' maxlength='500'"
+             f" placeholder='{_esc(own_address or 'eigene Adresse')}'></label>\n"
+             "    <label class='mField'><span>Ziel</span><input type='text' name='destination' maxlength='500' required></label>\n"
+             "    <label class='mField'><span>Anlass</span><input type='text' name='reason' maxlength='500'></label>\n"
+             "    <label class='mField'><span>Fahrzeug</span><input type='text' name='vehicle' maxlength='500' list='mVehicles'"
+             f" value='{_esc((last[8] if last else '') or '')}'></label>\n"
+             f"    <datalist id='mVehicles'>{vehicles}</datalist>\n"
+             "    <label class='mField'><span>Strecke (km)</span><input type='number' name='distance_km' min='0' step='1'"
+             " inputmode='numeric'></label>\n"
+             "    <div class='mPair'>\n"
+             "     <label class='mField'><span>Tacho Start</span><input type='number' name='start_km' min='0' step='1'"
+             " inputmode='numeric'></label>\n"
+             "     <label class='mField'><span>Tacho Ende</span><input type='number' name='end_km' min='0' step='1'"
+             " inputmode='numeric'></label>\n"
+             "    </div>\n"
+             "    <p class='mMuted'>Sind beide Tachost&auml;nde angegeben, z&auml;hlt ihre Differenz als Strecke.</p>\n"
+             "    <button type='submit' class='mButton mPrimary'>Speichern</button>\n"
+             "   </form>\n")
+
+    recent = list(db.fetch_trips(person_id))[-TRIPS_SHOWN:][::-1]
+    body += "   <h2>Letzte Fahrten</h2>\n"
+    body += (f"   <ul class='mBox mRows'>{_trip_rows(recent, own_address)}</ul>\n" if recent
+             else "   <p class='mMuted'>Noch keine Fahrt.</p>\n")
+    return shell("uBuchhaltung – Fahrt", body, script=_SUBMIT_ONCE_JS)

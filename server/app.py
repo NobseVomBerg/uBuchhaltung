@@ -1515,6 +1515,15 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, pages_mobile.PageMobileWorktime(
                     db, _int_param(qs, 'person'), datetime.date.today(), saved=qs.get('saved') == ['1'],
                     error_msg=pages_mobile.read_message(qs)))
+            elif route == pages_mobile.TRIP:
+                # Fahrt am Handy: Formular zum Anlegen und die letzten Fahrten des Fahrers. Kein Zeitraum, kein Cookie
+                if db.is_first_run():
+                    self.respond(303, "", headers={"Location": "/setup"})
+                    return
+                qs = self._query()
+                self.respond(200, pages_mobile.PageMobileTrip(
+                    db, _int_param(qs, 'person'), datetime.date.today(), saved=qs.get('saved') == ['1'],
+                    error_msg=pages_mobile.read_message(qs)))
             elif route == pages_mobile.RECEIPT:
                 # Beleg am Handy: nur die Seite. Hochgeladen und gelesen wird über /receipts/upload und /receipts/read der Belege-Seite
                 if db.is_first_run():
@@ -2248,6 +2257,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path == "/worktime/update":
                 self._respond_form_result(handlers.handle_update_worktime(db, post_data))
             # Zeiten / Fahrten
+            elif self.path == pages_mobile.TRIP_ADD:
+                self._respond_form_result(handlers.handle_mobile_add_trip(db, post_data))
             elif self.path == "/trips/add":
                 status_code, location = handlers.handle_add_trip(db, post_data)
                 self.respond(status_code, "", headers={"Location": location})
