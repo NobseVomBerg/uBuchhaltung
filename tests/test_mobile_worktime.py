@@ -595,4 +595,4 @@ def test_the_button_bar_shows_all_three_links(server_port, site, path):
     assert resp.status == 200
     for href, label in (('/m', 'Kennzahlen'), ('/m/receipt', 'Beleg'), ('/m/worktime', 'Arbeitszeit')):
         assert f"<a class='mButton mPrimary' href='{href}'>{label}</a>" in resp.text
-    assert pages_mobile.NAV == (('/m', 'Kennzahlen'), ('/m/receipt', 'Beleg'), ('/m/worktime', 'Arbeitszeit'))
+    assert pages_mobile.NAV[:3] == (('/m', 'Kennzahlen'), ('/m/receipt', 'Beleg'), ('/m/worktime', 'Arbeitszeit'))

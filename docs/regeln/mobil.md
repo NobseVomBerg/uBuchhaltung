@@ -96,3 +96,16 @@ Entscheidungen: `docs/plan-mobil.md`.
 - Doppeltipp: Der Knopf sperrt sich beim Abschicken (`data-once`, Komfort); maßgeblich ist die Transaktion des Servers. Einträge
   ohne Uhrzeit (Urlaub, Krank, Feiertag) prüft die Überschneidungsregel nicht – zwei Anfragen legen sie zweimal an.
 - Tests: `tests/test_mobile_worktime.py`.
+
+## Fahrt (`/m/trip`)
+
+- Formular zum **Anlegen** (Datum, Start, Ziel, Anlass, Fahrzeug, Strecke oder Tacho Start/Ende); ändern und löschen bleiben am PC.
+  Ein leerer Start heißt „eigene Adresse“ wie am PC (sie steht als Platzhalter im Feld, gespeichert wird leer); das Fahrzeug ist
+  mit dem der letzten Fahrt vorbelegt, die bisherigen stehen als Vorschläge da. Darunter die letzten fünf Fahrten des Fahrers.
+- Fahrer: aus der Adresse (`?person=`), sonst die erste wählbare Person; Wechsel wie bei der Arbeitszeit.
+- **Speichern:** `POST /m/trip/add` (`handlers.handle_mobile_add_trip`), eine Formular-Route mit Token. Derselbe Kern wie am PC
+  (`handlers._trip_add`: `_trip_fields`, `insert_trip`, `zeiten-fahrten.md`) – die mobile Aktion bestimmt nur das Ziel: die feste
+  Adresse `/m/trip?person=<ID>` mit `saved=1` oder der Meldung als `error=`.
+- **„Bleibt locker“ gilt auch hier:** kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis. Deshalb hält auch nichts eine
+  doppelt abgeschickte Fahrt auf; der Knopf sperrt sich beim Abschicken (`data-once`).
+- Tests: `tests/test_mobile_trip.py`.

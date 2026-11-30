@@ -5631,15 +5631,31 @@ def _trip_fields(post_data):
     }, None
 
 
+def _trip_add(db: Database, post_data):
+    """Der Kern des Anlegens einer Fahrt, für die Seite am PC und die mobile: prüfen (``_trip_fields``) und schreiben
+    (``insert_trip``). Returns ``(Fahrer oder None, Meldung oder None)``; mit Meldung ist nichts gespeichert."""
+    person_id = _trip_id(post_data.get('person_id', [''])[0])
+    fields, error = _trip_fields(post_data)
+    if error is None and db.insert_trip(driver_id=person_id, **fields) is None:
+        error = _TRIP_NOT_SAVED
+    return person_id, error
+
+
 def handle_add_trip(db: Database, post_data):
     """Neue Fahrt anlegen (benötigt Fahrer, Start-Datum und Ziel). Eine unmögliche Angabe oder ein Speicherfehler
     kommt als Meldung (``error``) auf die Fahrtenseite; gespeichert wird dann nichts."""
     g = lambda k: post_data.get(k, [''])[0]
-    person_id = _trip_id(g('person_id'))
-    fields, error = _trip_fields(post_data)
-    if error is None and db.insert_trip(driver_id=person_id, **fields) is None:
-        error = _TRIP_NOT_SAVED
+    person_id, error = _trip_add(db, post_data)
     return 303, _trip_redirect(person_id, g('from'), g('to'), error)
+
+
+def handle_mobile_add_trip(db: Database, post_data):
+    """Fahrt von der mobilen Seite anlegen (``POST /m/trip/add``): derselbe Kern wie am PC (``_trip_add``), nur das Ziel der
+    Weiterleitung ist ein anderes – die feste Adresse ``/m/trip`` mit dem Fahrer, dazu ``saved=1`` oder die Meldung als
+    ``error=``. Nur anlegen; ändern und löschen bleiben am PC."""
+    person_id, error = _trip_add(db, post_data)
+    target = pages_mobile.TRIP + (f"?person={quote(str(person_id), safe='')}&" if person_id else '?')
+    return 303, target + (f"error={quote(error, safe='')}" if error else "saved=1")
 
 
 def handle_update_trip(db: Database, post_data):
