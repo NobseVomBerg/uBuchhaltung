@@ -63,6 +63,47 @@ Danach unter `http://localhost:8080` öffnen. Mehr dazu unter
 [Installation und Start](#installation-und-start) und in
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
+## Am Handy
+
+Im selben Netz lässt sich uBuchhaltung auch am Handy bedienen – unter `http://<host>:<port>/m`, mit denselben Daten und
+derselben Anmeldung:
+
+- **Beleg** fotografieren oder als Datei übergeben (PDF, Bild, XML). Eine PDF-Rechnung mit eingebetteter E-Rechnung wird
+  dabei gleich gelesen; ein Foto wird abgelegt, aber nicht gelesen (keine Texterkennung).
+- **Arbeitszeit** und **Fahrt** eintragen. Ändern und Löschen bleiben am PC.
+- **Kennzahlen** des Jahres mit dem Vorjahr daneben.
+- Auf Wunsch bleibt das Gerät angemeldet (90 Tage ab der letzten Nutzung).
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <b>Kennzahlen</b><br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mobil/kennzahlen-dark.png">
+        <img alt="Kennzahlen des Jahres am Handy" src="docs/mobil/kennzahlen.png">
+      </picture>
+    </td>
+    <td width="33%" valign="top">
+      <b>Arbeitszeit</b><br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mobil/arbeitszeit-dark.png">
+        <img alt="Arbeitszeit am Handy eintragen" src="docs/mobil/arbeitszeit.png">
+      </picture>
+    </td>
+    <td width="33%" valign="top">
+      <b>Fahrt</b><br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mobil/fahrt-dark.png">
+        <img alt="Fahrt am Handy eintragen" src="docs/mobil/fahrt.png">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+Es sind Seiten der Anwendung, keine eigene App: ohne Verbindung zum Server geht nichts, und nichts wird im Handy
+zwischengespeichert. Die Seite lässt sich als Symbol auf den Startbildschirm legen. Einrichtung und Grenzen:
+[DEPLOYMENT.md](DEPLOYMENT.md#handy-im-lan).
+
 ## Funktionen im Überblick
 
 | Bereich | Was drin ist |
@@ -74,7 +115,7 @@ Danach unter `http://localhost:8080` öffnen. Mehr dazu unter
 | **Rechnungen & Angebote** | PDF als hybride E-Rechnung (ZUGFeRD/Factur-X, EN 16931) und XRechnung, Steuersatz je Position, E-Mail-Versand, Nummernkreise, Stornorechnung, offene Posten, Mahnwesen, Kleinunternehmerregelung |
 | **Anlagen** | Anlagenverzeichnis mit AfA (linear, degressiv, GWG) |
 | **Import & Export** | Kontoauszüge als CAMT.053 (XML oder ZIP, jede Bank), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), [Datenübernahme aus WISO Mein Büro](#datenübernahme-aus-wiso-mein-büro), DATEV-Buchungsstapel |
-| **Außerdem** | Arbeitszeiten mit Stundenzettel, Fahrtenbuch, ein Benutzer ohne Anmeldung oder mehrere mit Login, Datensicherung, Dark Mode |
+| **Außerdem** | Arbeitszeiten mit Stundenzettel, Fahrtenbuch, [mobile Seiten fürs Handy](#am-handy), ein Benutzer ohne Anmeldung oder mehrere mit Login, Datensicherung, Dark Mode |
 
 Alle Funktionen ausführlich: [Funktionen im Detail](#funktionen-im-detail).
 
@@ -332,6 +373,10 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 ### Fahrtenbuch (`/trips`)
 - Fahrten je Fahrer mit Start, Ziel, km-Ständen und Belegverknüpfung; locker nutzbar (einzelne Fahrten, ohne Tachostand, in beliebiger Reihenfolge).
 - Lückenprüfung auf Wunsch je Fahrzeug und Jahr – ein Hilfsmittel, keine Steuerberatung.
+
+### Mobile Seiten (`/m`)
+- Für das Handy im selben Netz: Beleg fotografieren oder als Datei übergeben (`/m/receipt`), Arbeitszeit (`/m/worktime`) und Fahrt (`/m/trip`) eintragen, Kennzahlen des Jahres (`/m`). Geschrieben wird über dieselben Prüfungen wie am PC; Ändern und Löschen bleiben am PC.
+- Mobile Anmeldung mit „Auf diesem Gerät angemeldet bleiben“ (90 Tage ab der letzten Nutzung); Symbol für den Startbildschirm. Kein Offline-Betrieb. Regeln: [`docs/regeln/mobil.md`](docs/regeln/mobil.md)
 
 ### Benutzer (`/users`)
 - Jeder Benutzer hat ein eigenes Datenverzeichnis `data/users/<Name>/`. Die Ersteinrichtung legt den ersten Administrator an, **ohne Anmeldung**
