@@ -1506,6 +1506,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, pages_mobile.PageMobileHome(db, pages_mobile.read_year(self._query(), today), today))
             elif route == pages_mobile.HOME + "/":
                 self.respond(301, "", headers={"Location": pages_mobile.HOME})
+            elif route == pages_mobile.RECEIPT:
+                # Beleg am Handy: nur die Seite. Hochgeladen und gelesen wird über /receipts/upload und /receipts/read der Belege-Seite
+                if db.is_first_run():
+                    self.respond(303, "", headers={"Location": "/setup"})
+                    return
+                self.respond(200, pages_mobile.PageMobileReceipt())
             elif route == "/bwa":
                 # Betriebswirtschaftliche Auswertung: schreibt nichts in den Bestand. Der Zeitraum ist der gemeinsame der Seiten (Adresse >
                 # Cookie > laufendes Jahr, das Cookie wie überall), der Monat folgt daraus; nur die Darstellung kommt aus der Adresse

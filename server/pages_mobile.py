@@ -16,14 +16,16 @@ import userctx
 from db import Database
 from version import APP_VERSION
 
+from . import upload_handler
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data
 
 HOME = '/m'                         # Startseite der mobilen Seiten – das feste Ziel nach der mobilen Anmeldung
 LOGIN = '/login?m=1'                # mobile Anmeldeseite – das feste Ziel ohne Sitzung und nach dem Abmelden
 STYLESHEET = '/mobil.css'
+RECEIPT = HOME + '/receipt'         # Beleg fotografieren oder als Datei übergeben
 
 # Die Knöpfe der Knopfleiste: (Adresse, Beschriftung). Eine Seite steht erst hier, wenn es sie gibt.
-NAV = ()
+NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'))
 
 _YEAR = re.compile(r'[0-9]{4}')     # nur ASCII-Ziffern (``\d`` nähme auch andere Ziffernzeichen an)
 
@@ -76,10 +78,11 @@ def csrf_field() -> str:
     return f"<input type='hidden' name='csrf' value='{_esc(userctx.get_csrf_token())}'>"
 
 
-def shell(title: str, body: str, signed_in: bool = True) -> str:
+def shell(title: str, body: str, signed_in: bool = True, script: str = '') -> str:
     """Das Gerüst jeder mobilen Seite: Viewport, nur ``mobil.css``, Kopfzeile (Name der App, angemeldeter Benutzer), Inhalt,
     Knopfleiste und der Link zur großen Ansicht. Ohne Anmeldung (``signed_in=False``, die Anmeldeseite) gibt es weder Token
-    noch Benutzer, Knopfleiste oder Link. ``body`` ist fertiges HTML."""
+    noch Benutzer, Knopfleiste oder Link. ``body`` ist fertiges HTML, ``script`` das fertige Skript einer Seite (ein fester
+    Text ohne Werte) – es steht nach dem Skript des Gerüsts."""
     user = userctx.get_user() if signed_in else None
     token = userctx.get_csrf_token() if signed_in else ''
     out = ("<!DOCTYPE html>\n<html lang='de'>\n <head>\n  <meta charset='UTF-8'>\n"
@@ -100,7 +103,7 @@ def shell(title: str, body: str, signed_in: bool = True) -> str:
                     + ''.join(f"<a class='mButton mPrimary' href='{_esc(href)}'>{_esc(label)}</a>" for href, label in NAV)
                     + "</nav>\n")
         out += "  <footer class='mFoot'><a href='/'>Gro&szlig;e Ansicht</a></footer>\n"
-    return out + _SCRIPT + "\n </body>\n</html>"
+    return out + _SCRIPT + ("\n" + script if script else '') + "\n </body>\n</html>"
 
 
 def PageMobileLogin(error_msg=None, username="", remember=True) -> str:
@@ -164,3 +167,203 @@ def PageMobileHome(db: Database, year: int, today: date) -> str:
     data = load_dashboard_data(db, f'{year:04d}-01-01', f'{year:04d}-12-31', None, today, history=False)
     body = f"   <h1>Kennzahlen</h1>\n{_year_switch(year, today)}{_tiles(data)}{_logout_form()}"
     return shell("uBuchhaltung", body)
+
+
+# ── Beleg (/m/receipt) ────────────────────────────────────────────────────────────────────
+# Grenzen, die die Seite nennt
+RECEIPT_LIMITS = (
+    'Eine Datei ist ein Beleg.',
+    'Fotos werden abgelegt, aber nicht gelesen.',
+    'Die Datei bleibt unverändert.',
+    'Anhang aus einer Mail oder einer anderen App: erst im Handy speichern, dann „Datei wählen“.',
+)
+
+# Das Skript der Seite: lädt jede gewählte Datei einzeln über ``POST /receipts/upload`` hoch (wie die Belege-Seite am PC) und lässt
+# den angelegten Beleg danach über ``POST /receipts/read`` lesen. Es enthält keinen Wert vom Server; was auf der Seite erscheint
+# (Dateiname, Sätze der Antwort), geht nur über ``textContent``/``createElement``. Nur ``var`` und ``function``.
+_RECEIPT_JS = r'''<script>
+(function () {
+  var BUSY_WAIT = 2000;        // Millisekunden, bis derselbe Beleg erneut angefragt wird, wenn der Server noch einen anderen liest
+  var MAX_ATTEMPTS = 30;       // so oft wird derselbe Beleg höchstens angefragt
+  var HEIC = 'Dieses Fotoformat (HEIC) lässt sich nicht anzeigen und nicht lesen – nicht hochgeladen. Bitte als JPG aufnehmen.';
+  var camera = document.getElementById('mCamera');
+  var picker = document.getElementById('mFiles');
+  var status = document.getElementById('mUploadStatus');
+  var statusText = document.getElementById('mUploadText');
+  var bar = document.getElementById('mUploadBar');
+  var results = document.getElementById('mUploadResults');
+  var meta = document.querySelector('meta[name="csrf-token"]');
+  var token = meta ? meta.content : '';
+  var running = false;
+
+  function line(parent, text, cssClass) {
+    var p = document.createElement('p');
+    p.textContent = text;
+    if (cssClass) p.className = cssClass;
+    parent.appendChild(p);
+  }
+
+  function parse(text) {
+    var data = null;
+    try { data = JSON.parse(text); } catch (e) { data = null; }
+    return (data && typeof data === 'object') ? data : null;
+  }
+
+  // Das Datum eines angelegten Belegs als TT.MM.JJJJ – nur, wenn die Antwort ein ISO-Datum nennt, sonst null.
+  function germanDate(iso) {
+    if (typeof iso !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso)) return null;
+    return iso.slice(8) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
+  }
+
+  // HEIC nach Endung ODER Typ: Die Datei ließe sich weder anzeigen noch lesen, sie wird gar nicht erst hochgeladen.
+  function isHeic(file) {
+    var name = String(file.name || '').toLowerCase();
+    var type = String(file.type || '').toLowerCase();
+    return /\.(heic|heif)$/.test(name) || /^image\/(heic|heif)/.test(type);
+  }
+
+  function setBusy(busy) {
+    running = busy;
+    [camera, picker].forEach(function (input) {
+      input.disabled = busy;
+      input.parentNode.classList.toggle('mBusy', busy);
+    });
+  }
+
+  function progress(text, loaded, total) {
+    status.hidden = false;
+    statusText.textContent = text;
+    bar.hidden = !(total > 0);
+    if (total > 0) { bar.max = total; bar.value = loaded; }
+  }
+
+  // Eine Datei hochladen. done(Status, Antwort als Objekt oder null, Adresse der Antwort); Status 0 = keine Verbindung.
+  function upload(file, onProgress, done) {
+    var xhr = new XMLHttpRequest();
+    var form = new FormData();
+    form.append('files', file, file.name);
+    xhr.open('POST', '/receipts/upload');
+    if (token) xhr.setRequestHeader('X-CSRF-Token', token);
+    xhr.upload.onprogress = function (event) { if (event.lengthComputable) onProgress(event.loaded, event.total); };
+    xhr.onload = function () { done(xhr.status, parse(xhr.responseText), String(xhr.responseURL || '')); };
+    xhr.onerror = function () { done(0, null, ''); };
+    xhr.send(form);
+  }
+
+  // Einen Beleg lesen lassen. done(Antwort als Objekt oder null) – nie ein Fehler nach außen.
+  function readOne(id, attempt, done) {
+    fetch('/receipts/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({documentId: id})})
+      .then(function (response) { return response.text(); })
+      .then(parse)
+      .catch(function () { return null; })
+      .then(function (data) {
+        if (data && data.busy && attempt < MAX_ATTEMPTS) {
+          setTimeout(function () { readOne(id, attempt + 1, done); }, BUSY_WAIT);
+          return;
+        }
+        done(data);
+      });
+  }
+
+  function showReading(box, data) {
+    if (data && data.success === true && data.reading && typeof data.reading.statusLabel === 'string') {
+      var text = 'Lesung: ' + data.reading.statusLabel;
+      if (data.reading.sourceLabel) text += ' (' + data.reading.sourceLabel + ')';
+      line(box, text, data.reading.status === 'ok' ? '' : 'mMuted');
+    } else {
+      line(box, (data && typeof data.error === 'string' && data.error) ? data.error
+        : 'Der Beleg ist abgelegt, ließ sich aber nicht lesen.', 'mWarn');
+    }
+  }
+
+  // Die Antwort des Uploads für EINE Datei zeigen; liefert die ID des angelegten Belegs oder null.
+  function showUpload(box, code, data, url) {
+    var entry = (data && data.success === true && Array.isArray(data.files)) ? data.files[0] : null;
+    if (code === 0) {
+      line(box, 'Keine Verbindung zum Server – nicht hochgeladen.', 'mError');
+    } else if (!data && url.indexOf('/login') !== -1) {
+      line(box, 'Die Anmeldung ist abgelaufen – nicht hochgeladen. Bitte die Seite neu laden und anmelden.', 'mError');
+    } else if (!entry) {
+      line(box, (data && typeof data.error === 'string' && data.error) ? data.error
+        : 'Der Server hat die Anfrage abgelehnt (Status ' + code + ').', 'mError');
+    } else if (entry.status !== 'created') {
+      line(box, (typeof entry.error === 'string' && entry.error) ? entry.error : 'Die Datei wurde nicht abgelegt.', 'mError');
+    } else {
+      line(box, 'Beleg ' + (entry.number ? entry.number + ' ' : '') + 'angelegt.', 'mOk');
+      var day = germanDate(entry.date);
+      if (day && entry.dateRead) line(box, 'Datum aus der Datei (' + day + ').');
+      else if (day) line(box, 'Datum nicht erkannt – Tag des Uploads eingesetzt (' + day + '). Bitte am PC prüfen.', 'mWarn');
+      if (typeof entry.hint === 'string' && entry.hint) line(box, entry.hint, 'mWarn');
+      return typeof entry.id === 'number' ? entry.id : null;
+    }
+    return null;
+  }
+
+  function run(files) {
+    if (running || !files.length) return;
+    setBusy(true);
+    results.textContent = '';
+    var position = 0;
+    var created = 0;
+
+    function finish() {
+      progress(created + ' von ' + files.length + (files.length === 1 ? ' Datei' : ' Dateien') + ' als Beleg angelegt.', 0, 0);
+      camera.value = '';
+      picker.value = '';
+      setBusy(false);
+    }
+
+    function next() {
+      if (position >= files.length) { finish(); return; }
+      var file = files[position];
+      var label = 'Datei ' + (position + 1) + ' von ' + files.length;
+      var box = document.createElement('div');
+      box.className = 'mBox mResult';
+      line(box, String(file.name || 'Datei'), 'mResultName');
+      results.appendChild(box);
+      position += 1;
+      if (isHeic(file)) {
+        line(box, HEIC, 'mError');
+        next();
+        return;
+      }
+      progress(label + ' wird hochgeladen …', 0, file.size || 0);
+      upload(file, function (loaded, total) { progress(label + ' wird hochgeladen …', loaded, total); },
+        function (code, data, url) {
+          var id = showUpload(box, code, data, url);
+          if (id === null) { next(); return; }
+          created += 1;
+          progress(label + ' wird gelesen …', 0, 0);
+          readOne(id, 1, function (reading) { showReading(box, reading); next(); });
+        });
+    }
+    next();
+  }
+
+  function chosen(event) { run(Array.prototype.slice.call(event.target.files || [])); }
+  camera.addEventListener('change', chosen);
+  picker.addEventListener('change', chosen);
+})();
+</script>'''
+
+
+def PageMobileReceipt() -> str:
+    """Die Seite ``/m/receipt``: ein Foto aufnehmen oder Dateien wählen und als Belege ablegen. Kein eigener Schreibweg – das
+    Skript nutzt ``POST /receipts/upload`` und ``POST /receipts/read`` der Belege-Seite. Im Demo-Modus steht der feste Satz statt
+    der Dateiauswahl da (die Routen lehnen ohnehin ab)."""
+    body = "   <h1>Beleg</h1>\n"
+    if demo.is_active():
+        body += f"   <p class='mBox'>{_esc(upload_handler.RECEIPTS_DEMO_REFUSED)}</p>\n"
+        return shell("uBuchhaltung – Beleg", body)
+    limits = ''.join(f"<li>{_esc(text)}</li>" for text in RECEIPT_LIMITS)
+    body += ("   <div class='mFiles'>\n"
+             "    <label class='mButton mPrimary mFile'>Foto aufnehmen"
+             "<input type='file' id='mCamera' accept='image/*' capture='environment'></label>\n"
+             "    <label class='mButton mFile'>Datei w&auml;hlen"
+             "<input type='file' id='mFiles' accept='application/pdf,image/*,.pdf,.xml,text/xml,application/xml' multiple></label>\n"
+             "   </div>\n"
+             "   <div id='mUploadStatus' class='mBox mStatus' role='status' hidden><p id='mUploadText'></p>"
+             "<progress id='mUploadBar' class='mProgress' max='1' value='0' hidden></progress></div>\n"
+             "   <div id='mUploadResults'></div>\n"
+             f"   <ul class='mMuted mList'>{limits}</ul>\n")
+    return shell("uBuchhaltung – Beleg", body, script=_RECEIPT_JS)
