@@ -1,39 +1,30 @@
 # Plan: mobile Seiten (`/m`)
 
-Stand: Stufe 1 bis 4 sind umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
+Stand: Stufe 1 bis 5 sind umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
 LAN einen Beleg fotografieren oder als Datei übergeben, Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten
 liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API.
 
 ## Grundsätze
 
-- Gerüst, Stylesheet-Datei, mobile Adressen, Anmeldung, „Angemeldet bleiben“, Beleg und Arbeitszeit: `docs/regeln/mobil.md`.
+- Gerüst, Stylesheet-Datei, mobile Adressen, Anmeldung, „Angemeldet bleiben“, Beleg, Arbeitszeit und Fahrt: `docs/regeln/mobil.md`.
 - Kein neuer Schreibweg an den Prüfungen vorbei: Türsteher, CSRF-Token und die vorhandenen Prüfstellen
   (`_wt_parse`/`_wt_store`, `_trip_fields`) gelten unverändert.
 - Rücksprungziele sind feste Adressen im Server, nie ein Wert aus dem Formular.
 - Kein Offline-Betrieb, kein Zwischenspeichern von Einträgen im Handy.
 - Keine Änderung am Buchhaltungs-Schema (`db/schema.py`). Jede Stufe ist ein eigener PATCH-Sprung mit ihren Tests.
-- Adressen englisch wie der Bestand: `/m/trip`.
 
 ## Stand heute (aus dem Code)
 
-- Die Fahrt leitet nach dem Speichern auf die Desktop-Seite weiter.
 - Das Dashboard zeichnet das Monatsdiagramm serverseitig als SVG; seine Farben und Klassen stehen in `buch.css`. Auf `/m` fehlt
   es noch (später, eigene Entscheidung).
 - Im LAN ist der Aufruf per IP-Adresse ohne Zusatzkonfiguration erlaubt.
 
 ## Fortsetzen
 
-- Reihenfolge: Stufe 5, 6.
-- Vor jeder Stufe lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`; dazu für Stufe 5 `zeiten-fahrten.md`.
+- Offen: Stufe 6.
+- Vorher lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`.
 - Ist eine Stufe umgesetzt, wird ihr Abschnitt hier gelöscht und die Regel wandert nach `docs/regeln/mobil.md`; nach
   Stufe 6 entfällt diese Datei.
-
-## Stufe 5 – Fahrt (`/m/trip`)
-
-- Formular: Datum, Fahrer, Start (eigene Adresse vorbelegt), Ziel, Anlass, Fahrzeug (aus der letzten Fahrt), Strecke oder
-  Tacho Start/Ende. Darunter die letzten Fahrten.
-- Speichern: `POST /m/trip/add` als Formular-Route wie `/m/worktime/add`, derselbe Kern mit `_trip_fields` und `insert_trip`. Die Regel „Bleibt locker“ gilt:
-  kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis.
 
 ## Stufe 6 – Startbildschirm und Dokumentation
 
