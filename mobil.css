@@ -4,13 +4,16 @@
 
 :root					{ color-scheme: light dark;
 						  --mBg: #F2F2F2; --mFg: #111; --mBox: #FFF; --mLine: #C8C8C8; --mMuted: #666; --mLink: #2233CC;
-						  --mAccent: #1565C0; --mAccentFg: #FFF; --mErrBg: #FDD; --mErrFg: #B71C1C; --mBannerBg: #FFF3CD; --mBannerFg: #664D03; }
+						  --mAccent: #1565C0; --mAccentFg: #FFF; --mErrBg: #FDD; --mErrFg: #B71C1C; --mBannerBg: #FFF3CD; --mBannerFg: #664D03;
+						  --mOk: #1B5E20; --mWarn: #8A4B00; }
 @media (prefers-color-scheme: dark) {
 	:root				{ --mBg: #000; --mFg: #F2F2F2; --mBox: #1E1E1E; --mLine: #444; --mMuted: #999; --mLink: #8888FF;
-						  --mAccent: #4FACFE; --mAccentFg: #000; --mErrBg: #622; --mErrFg: #FCC; --mBannerBg: #4A3A10; --mBannerFg: #FFE69C; }
+						  --mAccent: #4FACFE; --mAccentFg: #000; --mErrBg: #622; --mErrFg: #FCC; --mBannerBg: #4A3A10; --mBannerFg: #FFE69C;
+						  --mOk: #8FD694; --mWarn: #FFC46B; }
 }
 
 *						{ box-sizing: border-box; }
+[hidden]				{ display: none !important; }
 html					{ -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body					{ margin: 0; font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--mBg); color: var(--mFg); }
 a:link, a:visited		{ color: var(--mLink); text-decoration: none; }
@@ -26,7 +29,7 @@ p						{ margin: 0 0 10px 0; }
 a.mBrand:link, a.mBrand:visited	{ color: var(--mFg); }
 .mUser					{ color: var(--mMuted); font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mMain					{ padding: 14px; max-width: 640px; margin: 0 auto; }
-.mNav					{ display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 10px; padding: 0 14px 14px 14px; max-width: 640px; margin: 0 auto; }
+.mNav					{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 14px 14px 14px; max-width: 640px; margin: 0 auto; }
 .mFoot					{ padding: 0 14px 20px 14px; max-width: 640px; margin: 0 auto; font-size: 0.9em; color: var(--mMuted); }
 .mBox					{ background: var(--mBox); border: 1px solid var(--mLine); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
 .mMuted					{ color: var(--mMuted); font-size: 0.9em; }
@@ -46,6 +49,24 @@ a.mBrand:link, a.mBrand:visited	{ color: var(--mFg); }
 						  background: var(--mBg); color: var(--mFg); font: inherit; }
 .mCheck					{ display: flex; align-items: center; gap: 10px; min-height: 48px; margin-bottom: 12px; }
 .mCheck input			{ flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--mAccent); }
+
+/* Beleg: zwei Knöpfe, die ein Dateifeld tragen (das Feld liegt unsichtbar über dem Knopf und bleibt bedienbar), Fortschritt und
+   das Ergebnis je Datei */
+.mFiles					{ display: grid; gap: 10px; margin-bottom: 14px; }
+.mFile					{ position: relative; }
+.mFile input			{ position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+.mFile:focus-within		{ outline: 2px solid var(--mLink); outline-offset: 2px; }
+.mFile.mBusy			{ opacity: .5; }
+.mFile.mBusy input		{ cursor: default; }
+.mStatus p				{ margin: 0; }
+.mProgress				{ display: block; width: 100%; height: 10px; margin-top: 8px; accent-color: var(--mAccent); }
+.mResult p				{ margin-bottom: 6px; overflow-wrap: anywhere; }
+.mResult p:last-child	{ margin-bottom: 0; }
+.mResultName			{ font-weight: 600; }
+.mOk					{ color: var(--mOk); }
+.mWarn					{ color: var(--mWarn); }
+.mList					{ margin: 0 0 14px 0; padding-left: 20px; }
+.mList li				{ margin-bottom: 4px; }
 
 /* Kennzahlen: Jahreswahl und Kacheln (Farben wie die Kacheln des Dashboards in buch.css) */
 .mYears					{ display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
