@@ -47,6 +47,7 @@ a.mBrand:link, a.mBrand:visited	{ color: var(--mFg); }
 .mField input, .mField select, .mField textarea
 						{ display: block; width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--mLine); border-radius: 8px;
 						  background: var(--mBg); color: var(--mFg); font: inherit; }
+.mField input:disabled, .mField select:disabled, .mField textarea:disabled	{ opacity: .45; }
 .mCheck					{ display: flex; align-items: center; gap: 10px; min-height: 48px; margin-bottom: 12px; }
 .mCheck input			{ flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--mAccent); }
 

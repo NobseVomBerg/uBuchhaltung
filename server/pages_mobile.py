@@ -392,6 +392,25 @@ _SUBMIT_ONCE_JS = '''<script>
 </script>'''
 
 
+# Wie am PC (``wtOnKindChange``): Beginn, Ende und Pause gehören nur zur Art „Arbeit“. Bei jeder anderen Art sind die drei Felder
+# gesperrt und werden nicht mitgeschickt – sonst stünden die vorbelegten Zeiten des letzten Arbeitstags in einem Urlaubstag.
+_WORKTIME_KIND_JS = '''<script>
+(function () {
+  var kind = document.querySelector('select[name="kind"]');
+  if (!kind) return;
+  function apply() {
+    var work = kind.value === 'work';
+    ['start_time', 'end_time', 'pause_minutes'].forEach(function (name) {
+      var field = document.querySelector('[name="' + name + '"]');
+      if (field) field.disabled = !work;
+    });
+  }
+  kind.addEventListener('change', apply);
+  apply();
+})();
+</script>'''
+
+
 def read_message(query):
     """Die Meldung einer Seite aus der Adresse (``error=``, von der Aktion der Seite gesetzt): genau EIN Wert, höchstens
     ``MESSAGE_MAX`` Zeichen – sonst keine. Sie erscheint nur als maskierter Text."""
@@ -484,4 +503,4 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
     body += (f"   <ul class='mBox mRows'>{_worktime_rows(todays, customer_names)}</ul>\n" if todays
              else "   <p class='mMuted'>Noch kein Eintrag.</p>\n")
     body += f"   <p class='mSum'><span>Diese Woche</span><span>{_esc(format_hours(minutes))} h</span></p>\n"
-    return shell("uBuchhaltung – Arbeitszeit", body, script=_SUBMIT_ONCE_JS)
+    return shell("uBuchhaltung – Arbeitszeit", body, script=_SUBMIT_ONCE_JS + "\n" + _WORKTIME_KIND_JS)
