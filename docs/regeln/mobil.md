@@ -29,6 +29,26 @@ Entscheidungen: `docs/plan-mobil.md`.
 - Abmelden ist ein Formular auf `/m` (`POST /logout` mit Token). Benutzer wechseln = abmelden und neu anmelden.
 - Automatische Anmeldung und Demo-Modus: keine Anmeldeseite, kein Abmelden – wie am PC.
 
+## Angemeldet bleiben
+
+- Haken „Auf diesem Gerät angemeldet bleiben“ nur auf der mobilen Anmeldung, vorbelegt; nach einem Fehlversuch steht er so, wie er
+  abgeschickt wurde. Er zählt nur zusammen mit `m=1` (`pages_mobile.wants_remember`, genau EIN Wert `remember=1`). Die Anmeldung am
+  PC bleibt ohne: 7 Tage fest, das Cookie endet mit dem Browser.
+- Mit Haken: Sitzung mit `Remember = 1` und 90 Tagen Laufzeit (`auth.REMEMBER_TTL`), Cookie mit `Max-Age`. Jede Nutzung verlängert
+  auf wieder 90 Tage, geschrieben wird höchstens einmal am Tag (`auth.use_session`, `REMEMBER_RENEW_AFTER`). Verlängert wird nur das
+  Ablaufdatum – **das Sitzungs-Token wechselt nie** (das CSRF-Token hängt daran). Eine Sitzung ohne Haken wird nie verlängert.
+- Das verlängerte Cookie ist ein eigener `Set-Cookie`-Header aus `end_headers`, neben einem Cookie der Seite. Das Merkmal dafür gilt
+  für genau EINE Anfrage (zurückgesetzt in `handle_one_request`, `_gate` und nach jeder Antwort) – das Handler-Objekt lebt über
+  Keep-Alive, ein stehengebliebenes Cookie ginge sonst an die nächste Anfrage der Verbindung. Setzt die Antwort das Sitzungs-Cookie
+  selbst (Anmelden, Abmelden), bleibt es bei dem. Eine Datei aus `serve_static_file` (Stylesheets, Logos) trägt nie ein
+  Sitzungs-Cookie – solche Antworten dürfen in einem Zwischenspeicher liegen; das Cookie kommt dann mit der nächsten Verlängerung.
+- Die Spalte `Remember` ergänzt `init_auth_db` idempotent; Sitzungen aus dem Bestand gelten als nicht gemerkt.
+- Verlorenes Handy: Passwort ändern beendet alle Sitzungen des Benutzers, auch die gemerkten (`set_password`); Abmelden am Handy
+  löscht die Sitzung auf dem Server.
+- Grenze: Über HTTP gehen Passwort und Cookie unverschlüsselt durchs Netz, wie am PC; mit langer Sitzung zählt das mehr. HTTPS ist
+  die Empfehlung (`DEPLOYMENT.md`).
+- Tests: `tests/test_remember_session.py`.
+
 ## Kennzahlen (`/m`)
 
 - Die Kacheln eines Kalenderjahres mit dem Vorjahr daneben, alle Konten (wie das Dashboard ohne Kontenauswahl). Die Seite rechnet

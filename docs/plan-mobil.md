@@ -1,25 +1,21 @@
 # Plan: mobile Seiten (`/m`)
 
-Stand: Stufe 1 ist umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
+Stand: Stufe 1 und 2 sind umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
 LAN einen Beleg fotografieren oder als Datei übergeben, Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten
 liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API.
 
 ## Grundsätze
 
-- Gerüst, Stylesheet-Datei, mobile Adressen und Anmeldung: `docs/regeln/mobil.md`.
+- Gerüst, Stylesheet-Datei, mobile Adressen, Anmeldung und „Angemeldet bleiben“: `docs/regeln/mobil.md`.
 - Kein neuer Schreibweg an den Prüfungen vorbei: Türsteher, CSRF-Token und die vorhandenen Prüfstellen
   (`_wt_parse`/`_wt_refusal`, `_trip_fields`, `POST /receipts/upload`) gelten unverändert.
 - Rücksprungziele sind feste Adressen im Server, nie ein Wert aus dem Formular.
 - Kein Offline-Betrieb, kein Zwischenspeichern von Einträgen im Handy.
-- Keine Änderung am Buchhaltungs-Schema (`db/schema.py`). Die gemerkte Anmeldung braucht eine Spalte in der
-  Sitzungstabelle der Benutzer-Datenbank (`auth.py`, außerhalb der Schema-Versionierung). Jede Stufe ist ein eigener
-  PATCH-Sprung mit ihren Tests.
+- Keine Änderung am Buchhaltungs-Schema (`db/schema.py`). Jede Stufe ist ein eigener PATCH-Sprung mit ihren Tests.
 - Adressen englisch wie der Bestand: `/m`, `/m/receipt`, `/m/worktime`, `/m/trip`.
 
 ## Stand heute (aus dem Code)
 
-- Anmeldung: Cookie ohne Ablaufdatum (endet mit der Browser-Sitzung), serverseitig 7 Tage fest (`auth.SESSION_TTL`), keine
-  Verlängerung.
 - Beleg-Upload nimmt jede Datei an (Multipart-Feld `files`, bis 200 MB, höchstens 100 Dateien). Gelesen wird erst danach
   über `POST /receipts/read` je Beleg. E-Rechnungen im PDF werden dabei strukturiert gelesen; ein Bild (JPG, PNG, GIF, WEBP)
   ergibt „kein Text“, HEIC gilt als nicht unterstützt und lässt sich auch nicht anzeigen.
@@ -30,34 +26,19 @@ liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API.
 
 ## Entscheidungen des Owners (getroffen)
 
-1. **Angemeldet bleiben:** 90 Tage, gleitend (jede Nutzung verlängert), Haken auf der mobilen Anmeldung vorbelegt, auf der
-   Desktop-Anmeldung unverändert ohne.
-2. **Arbeitszeit-Schreibweg vorab härten:** Überschneidungsprüfung und Schreiben laufen heute in getrennten Verbindungen,
+1. **Arbeitszeit-Schreibweg vorab härten:** Überschneidungsprüfung und Schreiben laufen heute in getrennten Verbindungen,
    das Ergebnis des Schreibens wird nicht ausgewertet. Vor Stufe 4 als eigener kleiner Release in EINE Transaktion
    (`BEGIN IMMEDIATE`) bringen und einen Fehlschlag melden – am Handy sind Doppeltipper wahrscheinlicher.
-3. **HEIC-Fotos:** am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine Datei
+2. **HEIC-Fotos:** am Handy vor dem Upload mit festem Satz ablehnen (nicht anzeigbar, nicht lesbar), statt eine Datei
    abzulegen, die niemand öffnen kann. Ob iPhones überhaupt HEIC liefern, zeigt der Gerätetest.
 
 ## Fortsetzen
 
-- Reihenfolge: Stufe 2, 3, dann der Arbeitszeit-Release aus Entscheidung 2, dann Stufe 4, 5, 6.
+- Reihenfolge: Stufe 3, dann der Arbeitszeit-Release aus Entscheidung 1, dann Stufe 4, 5, 6.
 - Vor jeder Stufe lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`; dazu für Stufe 3 `belege.md` und
   `werkzeuge.md` (Demo-Sperre), für Stufe 4 und 5 `zeiten-fahrten.md`.
 - Ist eine Stufe umgesetzt, wird ihr Abschnitt hier gelöscht und die Regel wandert nach `docs/regeln/mobil.md`; nach
   Stufe 6 entfällt diese Datei.
-
-## Stufe 2 – Angemeldet bleiben
-
-- Haken „Auf diesem Gerät angemeldet bleiben“ auf der mobilen Anmeldung. Mit Haken: Sitzung mit langer Laufzeit und
-  Cookie mit `Max-Age`. Ohne Haken bleibt alles wie heute (7 Tage, Cookie endet mit dem Browser).
-- Neue Spalte `Remember` in `Sessions` (Bestand: 0), idempotent in `init_auth_db` ergänzt. Nur gemerkte Sitzungen werden
-  verlängert: bei Nutzung höchstens einmal am Tag, nur das Ablaufdatum, das Cookie wird mit neuem `Max-Age` gesetzt.
-  Das Sitzungs-Token wechselt dabei nie (das CSRF-Token hängt daran).
-- Ein verlorenes Handy sperrt man wie heute: Passwort ändern beendet alle Sitzungen des Benutzers.
-- Grenze: Über HTTP gehen Passwort und Cookie unverschlüsselt durchs LAN, wie heute am PC; mit langer Sitzung zählt das
-  mehr. HTTPS bleibt die Empfehlung in `DEPLOYMENT.md`.
-- **Tests** (feste Uhr): Laufzeit, Verlängerung, Ende nach Ablauf, keine Verlängerung ohne Haken, Bestand ohne Spalte,
-  Token bleibt gleich, Passwortwechsel beendet auch gemerkte Sitzungen. **Prüfung:** `security-review`.
 
 ## Stufe 3 – Beleg (`/m/receipt`)
 
