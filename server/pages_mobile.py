@@ -62,6 +62,11 @@ def wants_mobile(values) -> bool:
     return values.get('m') == ['1']
 
 
+def wants_remember(values) -> bool:
+    """Ist im Formular der mobilen Anmeldung „Auf diesem Gerät angemeldet bleiben“ angehakt – genau EIN Wert ``remember=1``?"""
+    return values.get('remember') == ['1']
+
+
 def _esc(value) -> str:
     return _html.escape(str(value if value is not None else ''), quote=True)
 
@@ -98,10 +103,12 @@ def shell(title: str, body: str, signed_in: bool = True) -> str:
     return out + _SCRIPT + "\n </body>\n</html>"
 
 
-def PageMobileLogin(error_msg=None, username="") -> str:
+def PageMobileLogin(error_msg=None, username="", remember=True) -> str:
     """Die Anmeldeseite im mobilen Gerüst. Das Formular trägt das Merkmal ``m=1``: Danach geht es nach ``/m``, ein Fehlversuch
-    zeigt wieder diese Seite."""
+    zeigt wieder diese Seite. ``remember``: ob „Auf diesem Gerät angemeldet bleiben“ angehakt ist – beim ersten Aufruf ja, nach
+    einem Fehlversuch so, wie es abgeschickt wurde."""
     error = f"<p class='mError'>{_esc(error_msg)}</p>" if error_msg else ''
+    checked = ' checked' if remember else ''
     body = (f"   <h1>Anmeldung</h1>\n   {error}\n"
             "   <form method='POST' action='/login' class='mBox'>\n"
             "    <input type='hidden' name='m' value='1'>\n"
@@ -109,6 +116,8 @@ def PageMobileLogin(error_msg=None, username="") -> str:
             " autocomplete='username' autocapitalize='none' autocorrect='off' spellcheck='false' required></label>\n"
             "    <label class='mField'><span>Passwort</span><input type='password' name='password'"
             " autocomplete='current-password' required></label>\n"
+            f"    <label class='mCheck'><input type='checkbox' name='remember' value='1'{checked}>"
+            "<span>Auf diesem Ger&auml;t angemeldet bleiben</span></label>\n"
             "    <button type='submit' class='mButton mPrimary'>Anmelden</button>\n"
             "   </form>\n"
             f"   <p class='mMuted'>uBuchhaltung {_esc(APP_VERSION)}</p>")

@@ -26,6 +26,10 @@ import time
 
 AUTH_DB = "./data/auth.db"
 SESSION_TTL = 7 * 24 * 3600          # 7 Tage
+# „Angemeldet bleiben“: 90 Tage ab der letzten Nutzung. Verlängert wird höchstens einmal am Tag – sonst schriebe jede Anfrage in die
+# Benutzer-Datenbank.
+REMEMBER_TTL = 90 * 24 * 3600
+REMEMBER_RENEW_AFTER = 24 * 3600
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 # Reservierte Benutzernamen (Vergleich ohne Groß-/Kleinschreibung): "tests" ist
 # der Ordner für Testartefakte im Datenverzeichnis (data/tests/) und wird von
@@ -106,9 +110,18 @@ def init_auth_db(db_path=None):
             Token     TEXT PRIMARY KEY,
             Username  TEXT NOT NULL,
             ExpiresAt INTEGER NOT NULL,
+            Remember  INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (Username) REFERENCES Users(Username) ON DELETE CASCADE
         )
     ''')
+    # Bestand ohne die Spalte: ergänzen, vorhandene Sitzungen gelten als nicht gemerkt (0) und laufen wie bisher ab
+    if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
+        try:
+            con.execute("ALTER TABLE Sessions ADD COLUMN Remember INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            # Ein zweiter Prozess war schneller: Dann steht die Spalte da, alles andere ist ein echter Fehler
+            if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
+                raise
     con.commit()
     con.close()
 
@@ -442,15 +455,76 @@ def list_users(db_path=None):
 
 
 # ── Sessions ─────────────────────────────────────────────────────────────────
-def create_session(username, db_path=None, ttl=SESSION_TTL):
+def _now():
+    """Die Uhr der Sitzungen (Sekunden). Eigene Stelle, damit ein Test sie festhalten kann."""
+    return int(time.time())
+
+
+def _with_sessions(db_path, work):
+    """``work(con)`` auf der Benutzer-Datenbank ausführen und das Ergebnis liefern. Fehlt der Tabelle ``Sessions`` die Spalte
+    ``Remember`` (eine Datei eines älteren Stands, die seit dem Start des Servers an diese Stelle kam), wird sie ergänzt und
+    ``work`` EINMAL wiederholt."""
+    for attempt in (0, 1):
+        con = _conn(db_path)
+        try:
+            return work(con)
+        except sqlite3.OperationalError as exc:
+            if attempt or 'Remember' not in str(exc):
+                raise
+        finally:
+            con.close()
+        init_auth_db(db_path)
+
+
+def create_session(username, db_path=None, ttl=None, remember=False, now=None):
+    """Neue Sitzung, liefert ihr Token. ``remember``: „Angemeldet bleiben“ – die Sitzung läuft ``REMEMBER_TTL`` und wird bei
+    Nutzung verlängert (``use_session``); ohne läuft sie fest ``SESSION_TTL``."""
+    if ttl is None:
+        ttl = REMEMBER_TTL if remember else SESSION_TTL
     token = secrets.token_urlsafe(32)
-    expires = int(time.time()) + ttl
-    con = _conn(db_path)
-    con.execute("INSERT INTO Sessions (Token, Username, ExpiresAt) VALUES (?, ?, ?)",
-                (token, username, expires))
-    con.commit()
-    con.close()
+    expires = (_now() if now is None else int(now)) + ttl
+
+    def insert(con):
+        con.execute("INSERT INTO Sessions (Token, Username, ExpiresAt, Remember) VALUES (?, ?, ?, ?)",
+                    (token, username, expires, 1 if remember else 0))
+        con.commit()
+    _with_sessions(db_path, insert)
     return token
+
+
+def use_session(token, db_path=None, now=None):
+    """Eine Sitzung benutzen: ``(Benutzername, neue Laufzeit)``. Ohne gültige Sitzung ``(None, None)``; eine abgelaufene wird
+    dabei gelöscht.
+
+    Die neue Laufzeit (Sekunden, für ``Max-Age`` des Cookies) gibt es nur, wenn eine GEMERKTE Sitzung gerade verlängert wurde –
+    höchstens einmal je ``REMEMBER_RENEW_AFTER``; sonst ``None``. Verlängert wird nur das Ablaufdatum: Das Token bleibt, weil
+    das CSRF-Token daran hängt. Eine Sitzung ohne „Angemeldet bleiben“ wird nie verlängert. Lässt sich die Verlängerung gerade
+    nicht schreiben (Datenbank belegt), gilt die Sitzung trotzdem bis zu ihrem bisherigen Ablauf; die nächste Anfrage versucht es
+    wieder."""
+    if not token:
+        return None, None
+    now = _now() if now is None else int(now)
+
+    def use(con):
+        row = con.execute("SELECT Username, ExpiresAt, Remember FROM Sessions WHERE Token = ?", (token,)).fetchone()
+        if row is None:
+            return None, None
+        username, expires, remember = row
+        if expires < now:
+            con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+            con.commit()
+            return None, None
+        if not remember or now - (expires - REMEMBER_TTL) < REMEMBER_RENEW_AFTER:
+            return username, None
+        try:
+            changed = con.execute("UPDATE Sessions SET ExpiresAt = ? WHERE Token = ? AND Remember = 1",
+                                  (now + REMEMBER_TTL, token)).rowcount
+            con.commit()
+        except sqlite3.OperationalError:
+            return username, None
+        # Keine Zeile getroffen: Die Sitzung wurde inzwischen beendet (Abmelden, Passwortwechsel) – dann gibt es auch kein Cookie
+        return username, (REMEMBER_TTL if changed else None)
+    return _with_sessions(db_path, use)
 
 
 def get_session_user(token, db_path=None):
