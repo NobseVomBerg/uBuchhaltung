@@ -955,7 +955,8 @@ def test_the_page_script_hands_the_ids_of_the_uploaded_receipts_to_the_reader_in
     (script,) = [text for text in Dom(page).scripts if 'uploadFiles' in text]
     assert 'function readReceipts(' in script and 'function readOne(' in script       # im selben Skript: Lesen und Hochladen gibt es nur gemeinsam
     assert "if (typeof entry.id === 'number') created.push(entry.id);" in script
-    assert 'if (created.length) readReceipts(created, afterwards);' in script and 'else afterwards();' in script
+    # eine einzelne Datei ohne Hinweis öffnet nach dem Lesen ihren Beleg (``openReceipt``), sonst läuft ``afterwards`` (Neuladen oder Knopf)
+    assert 'if (created.length) readReceipts(created, single ? openReceipt : afterwards);' in script and 'else afterwards();' in script
     assert re.search(r'const afterwards = \(\) => \{\s*if \(problem\) \{.*?\} else \{\s*setTimeout\(\(\) => location\.reload\(\), 3000\);', script, re.S)
     assert "addUploadNote('✓ ' + entry.filename" in script                          # die Meldungen des Uploads bleiben stehen
     assert len([text for text in Dom(page).scripts if 'function readReceipts(' in text]) == 1

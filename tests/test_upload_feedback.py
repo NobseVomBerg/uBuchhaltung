@@ -20,8 +20,10 @@ einem Fehler: Eine Warnung war nie zu lesen, ein Fehler sah aus wie ein Erfolg.
 * ``server/backup.py``: ``_next_archive_path`` vergleicht Archivnamen ohne Groß-/Kleinschreibung.
 
 Seit 2.5.11 postet die Belege-Seite an ``/receipts/upload`` (jede Datei wird ein Beleg, Antwort ``{"success", "files": [{"filename",
-"status": "created"|"error", "id", "number", "date", "hint", "error"}]}``); die Tests zum Skript der Seite lesen diese Antwort. Die
-ersten vier Tests prüfen weiter ``/upload_receipts`` – den Import der Seite „Buchungen“ (``handle_file_upload``), der unverändert bleibt.
+"status": "created"|"error", "id", "number", "date", "dateRead", "hint", "error"}]}``); die Tests zum Skript der Seite lesen diese Antwort.
+``dateRead`` sagt, ob das Datum aus der Datei stammt: Das Skript zeigt es hinter jedem angelegten Beleg (ein nicht erkanntes Datum ist eine
+Warnung), und eine einzelne Datei ohne Hinweis öffnet nach dem Lesen ihren Beleg. Die ersten vier Tests prüfen weiter ``/upload_receipts`` – den
+Import der Seite „Buchungen“ (``handle_file_upload``), der unverändert bleibt.
 
 Alle Namen und Inhalte sind erfundene Testwerte.
 """
@@ -37,6 +39,7 @@ import pytest
 
 from document_parser import DocumentExists, DocumentParser
 from server import backup as backup_mod
+from server.pages import Footer
 from server.upload_handler import RECEIPT_UPLOAD_FAILED, RECEIPTS_DEMO_REFUSED, UPLOAD_FAILED
 from tests.dom_helpers import Dom
 from tests.http_client import get, own_origin, send
@@ -170,12 +173,13 @@ function element(tag) {
 
 const byId = {};
 const timers = [];
+const hrefs = [];
 let reloads = 0;
 const sandbox = {
   document: {body: element('body'),
              getElementById: id => byId[id] || (byId[id] = element('div')),
              createElement: tag => element(tag)},
-  location: {reload() { reloads += 1; }},
+  location: {reload() { reloads += 1; }, set href(value) { hrefs.push(value); }},
   setTimeout: (fn, delay) => { timers.push({fn, delay}); return timers.length; },
   FormData: class { append() {} },
   fetch: () => scenario.network_error ? Promise.reject(new Error('offline')) : Promise.resolve({
@@ -191,6 +195,7 @@ vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
   const out = {
     notes: shown.map(child => ({tag: child.tagName, text: child.textContent, className: child.className, type: child.type})),
     delays: timers.map(timer => timer.delay),
+    hrefs: hrefs.slice(),
   };
   timers.forEach(timer => timer.fn());
   out.reloadsByTimer = reloads;
@@ -204,16 +209,21 @@ vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
 
 STATEMENT_HINT = ('Kontoauszug erkannt und als Beleg abgelegt – Umsätze werden auf der Seite „Buchungen“ importiert.')
 NO_NUMBER_HINT = 'Kein brauchbarer Nummernkreis „Belegnummern Firma“ – der Beleg hat keine Nummer.'
-CREATED = {'filename': '<b>beleg-1</b>.pdf', 'status': 'created', 'id': 7, 'number': '26B001', 'date': '2026-03-04'}
-CREATED_2 = {'filename': 'liste.xlsx', 'status': 'created', 'id': 8, 'number': '26B002', 'date': '2026-03-04'}
-WITHOUT_NUMBER = {'filename': 'ohne.pdf', 'status': 'created', 'id': 9, 'number': '', 'date': '2026-03-04',
+CREATED = {'filename': '<b>beleg-1</b>.pdf', 'status': 'created', 'id': 7, 'number': '26B001', 'date': '2026-03-04',
+           'dateRead': True}
+CREATED_2 = {'filename': 'liste.xlsx', 'status': 'created', 'id': 8, 'number': '26B002', 'date': '2026-03-04', 'dateRead': True}
+WITHOUT_NUMBER = {'filename': 'ohne.pdf', 'status': 'created', 'id': 9, 'number': '', 'date': '2026-03-04', 'dateRead': True,
                   'hint': NO_NUMBER_HINT}
-STATEMENT = {'filename': 'auszug.pdf', 'status': 'created', 'id': 10, 'number': '26B003', 'date': '2026-01-03',
+STATEMENT = {'filename': 'auszug.pdf', 'status': 'created', 'id': 10, 'number': '26B003', 'date': '2026-01-03', 'dateRead': True,
              'hint': STATEMENT_HINT}
+UPLOAD_DAY = {'filename': 'foto.png', 'status': 'created', 'id': 11, 'number': '26B004', 'date': '2026-03-05', 'dateRead': False}
 BROKEN = {'filename': 'kaputt.pdf', 'status': 'error', 'error': RECEIPT_UPLOAD_FAILED}
 EMPTY = {'filename': 'leer.pdf', 'status': 'error', 'error': 'Die Datei ist leer.'}
 REFUSED = 'Fehler beim Hochladen: Der Server hat die Anfrage abgelehnt (Status {}).'
 REFRESH = {'tag': 'button', 'text': 'Liste aktualisieren', 'className': 'coloredButton btn-sm bg-gray', 'type': 'button'}
+# Die Zeile zum Datum hinter einem angelegten Beleg: aus der Datei – oder nicht erkannt, dann steht der Tag des Uploads da (eine Warnung)
+DATE_READ = ('Datum aus der Datei (04.03.2026)', '')
+DATE_NOT_READ = ('Datum nicht erkannt – Tag des Uploads eingesetzt (05.03.2026)', 'warnColor')
 
 
 def answer(*files):
@@ -223,16 +233,25 @@ def answer(*files):
 # (ok, Status, Antwort, erwartete Zeilen (Text, Klasse), danach: 'reload' = lädt nach 3 s neu, 'button' = Knopf, None = nichts)
 UPLOAD_CASES = [
     pytest.param(True, 200, answer(CREATED, CREATED_2),
-                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), ('✓ liste.xlsx – Beleg 26B002 angelegt', '')],
+                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ,
+                  ('✓ liste.xlsx – Beleg 26B002 angelegt', ''), DATE_READ],
                  'reload', id='glatt'),
     pytest.param(True, 200, answer(), [], 'reload', id='nichts-zu-melden'),
     pytest.param(True, 200, answer(CREATED, STATEMENT),
-                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), ('✓ auszug.pdf – Beleg 26B003 angelegt', ''),
+                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ,
+                  ('✓ auszug.pdf – Beleg 26B003 angelegt', ''), ('Datum aus der Datei (03.01.2026)', ''),
                   (STATEMENT_HINT, 'warnColor')], 'button', id='Kontoauszug-erkannt-Hinweis'),
-    pytest.param(True, 200, answer(WITHOUT_NUMBER),
-                 [('✓ ohne.pdf – Beleg angelegt', ''), (NO_NUMBER_HINT, 'warnColor')], 'button', id='ohne-Nummer-Hinweis'),
+    pytest.param(True, 200, answer(WITHOUT_NUMBER),                       # eine einzelne Datei MIT Hinweis öffnet ihren Beleg nicht
+                 [('✓ ohne.pdf – Beleg angelegt', ''), DATE_READ, (NO_NUMBER_HINT, 'warnColor')], 'button', id='ohne-Nummer-Hinweis'),
+    pytest.param(True, 200, answer(CREATED, UPLOAD_DAY),
+                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ,
+                  ('✓ foto.png – Beleg 26B004 angelegt', ''), DATE_NOT_READ], 'button', id='Datum-nicht-erkannt-Warnung'),
+    pytest.param(True, 200, answer(CREATED, {**CREATED_2, 'date': '2026-3-4'}),
+                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ, ('✓ liste.xlsx – Beleg 26B002 angelegt', '')],
+                 'reload', id='kein-ISO-Datum-keine-Datumszeile'),
     pytest.param(True, 200, answer(CREATED, BROKEN),
-                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), ('✗ kaputt.pdf: ' + RECEIPT_UPLOAD_FAILED, 'errorColor')],
+                 [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ,
+                  ('✗ kaputt.pdf: ' + RECEIPT_UPLOAD_FAILED, 'errorColor')],
                  'button', id='Fehler-je-Datei'),
     pytest.param(True, 200, answer(EMPTY), [('✗ leer.pdf: Die Datei ist leer.', 'errorColor')], 'button', id='leere-Datei'),
     pytest.param(False, 413, json.dumps({'success': False, 'error': 'Die Anfrage ist zu groß (höchstens 200 MB).'}),
@@ -268,6 +287,7 @@ def test_the_upload_script_shows_the_result_and_reloads_only_when_nothing_needs_
     out = run_upload_script(tmp_path, receipts_script(server_port), {'ok': ok, 'status': status, 'body': body})
     assert {note['tag'] for note in out['notes']} <= {'p', 'button'}
     assert [(note['text'], note['className']) for note in out['notes'] if note['tag'] == 'p'] == lines
+    assert out['hrefs'] == []                                                    # hier wechselt die Seite nie zu einem Beleg
     buttons = [note for note in out['notes'] if note['tag'] == 'button']
     if after == 'reload':
         assert buttons == [] and out['delays'] == [3000] and out['reloadsByTimer'] == 1
@@ -278,11 +298,81 @@ def test_the_upload_script_shows_the_result_and_reloads_only_when_nothing_needs_
 
 
 @NO_NODE
+@pytest.mark.parametrize('entry, lines, href', [
+    pytest.param(CREATED, [('✓ <b>beleg-1</b>.pdf – Beleg 26B001 angelegt', ''), DATE_READ],
+                 '/receipts/edit?id=7&uploaded=1&date_read=1', id='Datum-aus-der-Datei'),
+    pytest.param(UPLOAD_DAY, [('✓ foto.png – Beleg 26B004 angelegt', ''), DATE_NOT_READ],
+                 '/receipts/edit?id=11&uploaded=1&date_read=0', id='Datum-nicht-erkannt'),
+])
+def test_a_single_uploaded_file_without_a_hint_opens_its_receipt_after_reading(server_port, auto_login, tmp_path, entry, lines, href):
+    """Genau eine Datei, angelegt und ohne Hinweis: Nach dem Lesen wechselt die Seite zum Beleg (statt die Liste neu zu laden) und nennt in
+    der Adresse, woher das Datum stammt. Die Zeilen bleiben stehen; ein nicht erkanntes Datum ändert den Wechsel nicht."""
+    out = run_upload_script(tmp_path, receipts_script(server_port), {'ok': True, 'status': 200, 'body': answer(entry)})
+    assert [(note['text'], note['className']) for note in out['notes'] if note['tag'] == 'p'] == lines
+    assert out['hrefs'] == [href]
+    assert [note for note in out['notes'] if note['tag'] == 'button'] == []
+    assert out['delays'] == [] and out['reloadsByTimer'] == 0                    # weder eine Neuladung nach drei Sekunden noch ein Knopf
+
+
+def test_the_upload_script_names_the_origin_of_the_date_and_hands_a_single_file_to_the_page_of_its_receipt(server_port, auto_login):
+    """Die Textprüfung zu den Läufen oben (ohne Node): die Zeilen zum Datum, die Bedingung für den Wechsel und die Adresse des Belegs."""
+    script = receipts_script(server_port)
+    assert "addUploadNote('Datum aus der Datei (' + day + ')');" in script
+    assert "addUploadNote('Datum nicht erkannt – Tag des Uploads eingesetzt (' + day + ')', 'warnColor');" in script
+    assert "!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso)" in script                 # nur ein ISO-Datum wird gezeigt
+    assert ("const single = files.length === 1 && files[0].status === 'created' && typeof files[0].id === 'number' && !files[0].hint"
+            in script)
+    assert ("location.href = '/receipts/edit?id=' + encodeURIComponent(single.id) + '&uploaded=1&date_read=' + "
+            "(single.dateRead ? '1' : '0');") in script
+    assert 'if (created.length) readReceipts(created, single ? openReceipt : afterwards);' in script
+
+
+@NO_NODE
 def test_a_network_error_is_shown_and_nothing_reloads(server_port, auto_login, tmp_path):
     out = run_upload_script(tmp_path, receipts_script(server_port), {'network_error': True})
     assert [(note['text'], note['className']) for note in out['notes']] == [
         ('Fehler beim Hochladen: Error: offline', 'errorColor')]
     assert out['delays'] == []
+
+
+# ── appMsg: Eine Meldung mit dem dritten Argument bleibt ─────────────────────
+APP_MSG_RUNNER = r"""
+const vm = require('vm');
+const fs = require('fs');
+const bar = {style: {}, attributes: {}, textContent: '', setAttribute(name, value) { this.attributes[name] = value; }};
+const delays = [];
+const sandbox = {document: {getElementById: id => (id === 'app_msg' ? bar : null), createElement: () => ({}), body: {},
+                            querySelector: () => null, addEventListener() {}},
+                 window: {fetch() {}}, Headers: class {}, URL: {}, setTimeout: (fn, delay) => { delays.push(delay); }};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+const out = {};
+for (const [name, args] of [['info', ['A', 'info']], ['stay', ['B', 'info', true]], ['error', ['C', 'error']], ['success', ['D', 'success']]]) {
+  delays.length = 0;
+  vm.runInContext('appMsg.apply(null, ' + JSON.stringify(args) + ')', sandbox);
+  out[name] = {text: bar.textContent, delays: delays.slice()};
+}
+bar.style.display = 'block';
+bar.onclick();
+out.afterClick = bar.style.display;
+console.log(JSON.stringify(out));
+"""
+
+
+@NO_NODE
+def test_a_message_with_the_third_argument_stays_until_it_is_clicked_away_and_the_others_keep_their_timer(tmp_path):
+    """``appMsg(text, art, true)`` lässt den Zeitgeber aus (so bleibt eine Meldung nach einer Aktion lesbar, die zu einer anderen Seite führte); eine
+    gewöhnliche verschwindet nach 5 Sekunden, ein Fehler nie – und ein Klick auf die Meldung schließt jede."""
+    scripts = [script for script in Dom(Footer()).scripts if 'function appMsg(' in script]
+    assert len(scripts) == 1
+    (tmp_path / 'footer.js').write_text(scripts[0], encoding='utf-8')
+    (tmp_path / 'runner.js').write_text(APP_MSG_RUNNER, encoding='utf-8')
+    done = subprocess.run([NODE, str(tmp_path / 'runner.js'), str(tmp_path / 'footer.js')], capture_output=True, text=True,
+                          encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        'info': {'text': 'A', 'delays': [5000]}, 'success': {'text': 'D', 'delays': [5000]},
+        'stay': {'text': 'B', 'delays': []}, 'error': {'text': 'C', 'delays': []}, 'afterClick': 'none'}
 
 
 # ── openEditForm der Listenseiten ────────────────────────────────────────────

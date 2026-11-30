@@ -14,6 +14,7 @@ from decimal import Decimal
 
 import pytest
 
+from db import numbering
 from server.handlers import handle_add_transaction, handle_transaction_suggest
 from server.pages_transactions import PageTransactions
 
@@ -110,8 +111,14 @@ def test_peek_honours_number_format(tmp_db):
     assert tmp_db.peek_next_number('receipt_company', 2026)[0] == '2026-F01_X'
 
 
-def test_peek_without_range(tmp_db):
-    assert tmp_db.peek_next_number('receipt_company', 2026) == (None, None)
+def test_peek_without_range(tmp_db, monkeypatch):
+    """Ohne jeden Kreis ist der Vorschlag die erste Nummer des Kreises, den das Speichern anlegt – die Kennung ist ``new:<JJJJ>`` statt einer ID
+    und trägt das Jahr. Das Jahr gilt wie ein Belegjahr: ab 1900, höchstens das laufende – alles andere ist das laufende."""
+    monkeypatch.setattr(numbering, '_current_year', lambda: 2026)
+    assert tmp_db.peek_next_number('receipt_company', 2026) == ('26B001', 'new:2026')
+    for year in (None, 0, 202, 1899, 2062, 99999):
+        assert tmp_db.peek_next_number('receipt_company', year) == ('26B001', 'new:2026'), year
+    assert tmp_db.fetch_number_ranges('receipt_company') == []
 
 
 # ── Historie: Kontierung des gleichen Empfängers ─────────────────────────────
@@ -169,12 +176,22 @@ def test_suggestion_does_not_use_the_booking_itself(tmp_db):
 
 
 def test_nothing_to_suggest_at_all(tmp_db):
-    """Weder Historie noch Nummernkreis: klare Rückmeldung statt leerem Erfolg."""
+    """Weder Historie noch brauchbarer Nummernkreis (die Vorlage des Kreises, den das Speichern anlegen müsste, hat keinen Zähler): klare
+    Rückmeldung statt leerem Erfolg."""
+    tmp_db.insert_number_range('receipt_company', 2025, 'F', '', 7, 'Firma', number_format='{yy}{l}')
     offen = tmp_db.insert_booking('2026-02-15', -10.00,
                                   recipient_client='Unbekannt',
                                   booking_type='entry')
     d = _suggest(tmp_db, offen)
     assert d['ok'] is False and 'Nummernkreis' in d['message']
+
+
+def test_without_history_and_without_a_circle_only_the_number_of_the_circle_to_come_is_suggested(tmp_db):
+    """Ohne Kreis schlägt die Maske die erste Nummer des Kreises vor, den das Speichern für das Jahr der Buchung anlegt (``new:<JJJJ>``)."""
+    offen = tmp_db.insert_booking('2026-02-15', -10.00, recipient_client='Unbekannt', booking_type='entry')
+    d = _suggest(tmp_db, offen)
+    assert d['ok'] is True and (d['document_nr'], d['range_id']) == ('26B001', 'new:2026') and d['rows'] == []
+    assert tmp_db.fetch_number_ranges('receipt_company') == []                      # nur ansehen: es entsteht nichts
 
 
 def test_suggestion_offers_the_whole_split(tmp_db):
@@ -330,6 +347,87 @@ def test_saving_an_edited_number_leaves_the_range_alone(tmp_db):
     })
 
     assert tmp_db.peek_next_number('receipt_company', 2026)[0] == '26F012'
+
+
+def test_saving_a_proposal_of_a_circle_that_does_not_exist_yet_uses_the_number_up(tmp_db):
+    """Das Jahr der Buchung hat noch keinen Kreis: Der Vorschlag nennt ``new:2026``, und das Ansehen legt nichts an. Mit dem Speichern trägt die
+    Buchung die Nummer; der Kreis, den es für 2026 einmal geben wird, beginnt dahinter (``_used_running``) – schon der Vorschlag danach rechnet so."""
+    tmp_db.insert_number_range('receipt_company', 2025, 'F', '', 11, 'Firma')
+    coa = tmp_db.get_coa_id_by_account_number(6815)
+    bk = tmp_db.insert_booking('2026-02-15', -10.00, recipient_client='Partner', booking_type='entry')
+    d = _suggest(tmp_db, bk)
+    assert (d['document_nr'], d['range_id']) == ('26F001', 'new:2026')
+    assert [r[2] for r in tmp_db.fetch_number_ranges('receipt_company')] == [2025]
+
+    handle_add_transaction(tmp_db, {
+        'transaction_id': [str(bk)], 'date': ['2026-02-15'], 'amount': ['-10.00'], 'currency': ['EUR'], 'coa_id': [str(coa)],
+        'document_nr': [d['document_nr']], 'suggest_range_id': [d['range_id']],
+    })
+
+    assert tmp_db.get_booking_by_id(bk)[16] == '26F001'
+    assert tmp_db.peek_next_number('receipt_company', 2026) == ('26F002', 'new:2026')
+    assert tmp_db.insert_receipt_entry(None, '2026-03-01', 'a.pdf', '')[1] == '26F002'                    # nicht noch einmal 26F001
+    assert {r[2]: r[5] for r in tmp_db.fetch_number_ranges('receipt_company')} == {2025: 11, 2026: 2}
+
+
+def test_the_booking_hands_the_year_of_the_identifier_to_the_circle_not_the_date_of_the_booking(tmp_db, monkeypatch):
+    """Die Maske einer NEUEN Buchung schlägt die Nummer des laufenden Jahres vor (``new:2026``); der Nutzer trägt als Buchungsdatum den Dezember
+    des Vorjahres ein. Der Handler gibt das Jahr der Kennung weiter – das Datum der Buchung meint den Kreis des Vorjahres. Der nächste Beleg
+    des laufenden Jahres wiederholt die Nummer nicht."""
+    monkeypatch.setattr(numbering, '_current_year', lambda: 2026)
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=3)
+    coa = tmp_db.get_coa_id_by_account_number(6815)
+    d = _suggest(tmp_db, 0, 'Partner')
+    assert (d['document_nr'], d['range_id']) == ('26B001', 'new:2026')
+    consumed, real = [], type(tmp_db).consume_receipt_number
+
+    def recording(self, year, number):
+        consumed.append((year, number))
+        return real(self, year, number)
+    monkeypatch.setattr(type(tmp_db), 'consume_receipt_number', recording)
+    handle_add_transaction(tmp_db, {
+        'transaction_id': ['0'], 'date': ['2025-12-30'], 'amount': ['-10.00'], 'currency': ['EUR'], 'coa_id': [str(coa)],
+        'document_nr': [d['document_nr']], 'suggest_range_id': [d['range_id']],
+    })
+    assert consumed == [(2026, '26B001')]
+    assert [r[2] for r in tmp_db.fetch_number_ranges('receipt_company')] == [2025]                         # die Buchung trägt die Nummer, der Kreis 2026 folgt später
+    assert tmp_db.insert_receipt_entry(None, '2026-01-05', 'a.pdf', '')[1] == '26B002'                     # nicht noch einmal 26B001
+
+
+@pytest.mark.parametrize('range_id', [
+    'new:abc', 'new:20271', 'new:202', 'new:', 'new:2026x', 'new:2026 2027', 'new:２０２６', 'new:-202', 'new', 'abc', '2147483648x'])
+def test_an_invalid_identifier_of_a_new_circle_consumes_nothing(tmp_db, monkeypatch, range_id):
+    """Die Kennung ``new:<JJJJ>`` liest der Handler streng (genau vier ASCII-Ziffern): Alles andere – auch eine fünfte Ziffer – verbraucht nichts;
+    die Buchung wird trotzdem gespeichert."""
+    monkeypatch.setattr(numbering, '_current_year', lambda: 2026)
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=3)
+    before = tmp_db.fetch_number_ranges('receipt_company')
+    coa = tmp_db.get_coa_id_by_account_number(6815)
+    status, _location = handle_add_transaction(tmp_db, {
+        'transaction_id': ['0'], 'date': ['2026-02-15'], 'amount': ['-10.00'], 'currency': ['EUR'], 'coa_id': [str(coa)],
+        'document_nr': ['26B001'], 'suggest_range_id': [range_id]})
+    assert status == 303
+    assert tmp_db.fetch_number_ranges('receipt_company') == before                                           # kein Kreis, kein Zähler bewegt
+
+
+def test_only_the_proposal_itself_creates_the_circle_a_number_the_user_overwrote_does_not(tmp_db, monkeypatch):
+    """``consume_receipt_number``: Ein noch nicht gespeicherter Kreis entsteht nur, wenn die Nummer genau sein Vorschlag ist (seine nächste Nummer);
+    eine, die zwar zur Vorlage passt, aber überschrieben wurde, legt keinen Kreis an – der spätere Kreis zählt sie trotzdem mit (``_used_running``).
+    Ein gespeicherter Kreis wird wie bisher nur nach oben gehoben, und das Jahr gilt wie ein Belegjahr (ab 1900, höchstens das laufende)."""
+    monkeypatch.setattr(numbering, '_current_year', lambda: 2026)
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=3)
+
+    def years():
+        return [r[2] for r in tmp_db.fetch_number_ranges('receipt_company')]
+    for year in (2026, 202, 99999):                                                                           # alle drei meinen das laufende Jahr
+        assert tmp_db.consume_receipt_number(year, '26B005') is False and years() == [2025]                    # passt zur Vorlage, ist aber nicht 26B001
+    assert tmp_db.consume_receipt_number(2026, 'EIGENE-NR') is False and tmp_db.consume_receipt_number(2026, None) is False
+    assert years() == [2025]
+    assert tmp_db.consume_receipt_number(2026, ' 26B001 ') is True                                            # genau der Vorschlag
+    assert {r[2]: r[5] for r in tmp_db.fetch_number_ranges('receipt_company')} == {2025: 3, 2026: 1}
+    assert tmp_db.consume_receipt_number(2026, '26B004') is True and tmp_db.consume_receipt_number(2026, '26B002') is False
+    assert tmp_db.consume_receipt_number(2025, '25B005') is True                                              # ein gespeicherter Kreis: nur nach oben
+    assert {r[2]: r[5] for r in tmp_db.fetch_number_ranges('receipt_company')} == {2025: 5, 2026: 4}
 
 
 def test_a_number_saved_after_a_deletion_lifts_the_counter_so_the_next_upload_does_not_issue_it_again(tmp_db):

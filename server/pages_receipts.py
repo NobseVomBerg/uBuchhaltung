@@ -28,6 +28,20 @@ NO_SUGGESTIONS_TEXT = 'Keine passende Buchung gefunden.'
 NO_AMOUNT_TEXT = 'Ohne gelesenen Betrag gibt es keine Vorschläge.'
 LINKED_TEXT = 'Der Beleg ist bereits einer Buchung zugeordnet.'
 MISMATCH_CHECKS = (receipt_reader.SUM_CHECK_TEXTS['mismatch'], receipt_reader.RATE_CHECK_TEXTS['mismatch'])   # Proben, die nicht stimmen: Warnfarbe
+MSG_MAX_LENGTH = 500                                   # so lang ist die Meldung einer Weiterleitung (``?msg=``) höchstens, die die Seite zeigt
+# Die Seite eines Belegs nach dem Upload einer einzelnen Datei (``/receipts/edit?id=<n>&uploaded=1&date_read=0|1``; ``app._uploaded_param`` liest
+# die Adresse, ``PageReceiptEdit(uploaded=…)`` bekommt eine der beiden Herkünfte): das Datum stammt aus der Datei – oder es ließ sich nicht
+# lesen, und eingesetzt ist der Tag des Uploads (Warnfarbe). Dahinter steht jeweils der Satz zum Jahr: Die Nummer wird beim Speichern nur neu
+# vergeben, wenn der Nummernkreis nach Jahren zählt (``Database.update_receipt``).
+UPLOADED_READ = 'read'
+UPLOADED_UPLOAD_DAY = 'upload_day'
+UPLOADED_TEXTS = {
+    UPLOADED_READ: 'Beleg hochgeladen. Das Datum stammt aus der Datei – bitte Datum und Nummer prüfen.',
+    UPLOADED_UPLOAD_DAY: ('Beleg hochgeladen. Das Datum ließ sich nicht aus der Datei lesen, eingesetzt ist der Tag des Uploads – '
+                          'bitte prüfen.'),
+}
+UPLOADED_YEAR_TEXT = ('Liegt das Datum in einem anderen Jahr, vergibt die App beim Speichern die Nummer neu, '
+                      'sofern der Nummernkreis nach Jahren zählt.')
 
 
 def _esc(value):
@@ -183,11 +197,15 @@ READ_JS = r'''
 '''
 
 
-def PageReceipts(db: Database, date_from=None, date_to=None, err=None):
+def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None):
     """Generate receipts page with upload functionality
 
     ``err``: Klartext, warum eine Aktion abgelehnt wurde (z. B. ein Beleg, auf den Buchungen verweisen, lässt sich
-    nicht löschen); er kommt aus der Adresse und erscheint nur als Meldung am Seitenrand (``appMsg``)."""
+    nicht löschen); er kommt aus der Adresse und erscheint nur als Meldung am Seitenrand (``appMsg``).
+
+    ``msg``: ein Hinweis nach einer Aktion, die gelungen ist (z. B. der Beleg hat wegen seines neuen Datums eine neue Nummer bekommen,
+    ``handlers.receipt_update_message``); wie ``err`` aus der Adresse und nur als Meldung am Seitenrand, in der Art ``info``, auf
+    ``MSG_MAX_LENGTH`` Zeichen gekürzt und ohne Zeitgeber (``appMsg(…, true)``: sie bleibt, bis man sie anklickt oder die Seite verlässt)."""
     current_year = datetime.datetime.now().year
 
     rows = db.fetch_receipts()
@@ -381,10 +399,19 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None):
             addUploadNote(text, cssClass);
         }
 
-        // Das Ergebnis steht je Datei als Text da (Beleg angelegt, darunter ein Hinweis – oder der Fehler). Danach werden die angelegten
-        // Belege gelesen (readReceipts, Fortschritt über der Liste; der Upload selbst liest nie); die Meldungen bleiben stehen. Die
-        // Liste lädt nur neu, wenn es keinen Fehler und keinen Hinweis gab – sonst verschwände die Meldung, bevor jemand sie liest;
-        // dann holt ein Knopf die Liste.
+        // Das Datum eines angelegten Belegs als TT.MM.JJJJ – nur, wenn die Antwort ein ISO-Datum nennt, sonst null.
+        function germanDate(iso) {
+            if (typeof iso !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso)) return null;
+            return iso.slice(8) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
+        }
+
+        // Das Ergebnis steht je Datei als Text da (Beleg angelegt, darunter das Datum mit seiner Herkunft und ein Hinweis – oder der
+        // Fehler). Ein Datum, das sich nicht aus der Datei lesen ließ (eingesetzt ist der Tag des Uploads), ist eine Warnung. Danach
+        // werden die angelegten Belege gelesen (readReceipts, Fortschritt über der Liste; der Upload selbst liest nie); die Meldungen
+        // bleiben stehen. Die Liste lädt nur neu, wenn es keinen Fehler, keinen Hinweis und keine Warnung gab – sonst verschwände die
+        // Meldung, bevor jemand sie liest; dann holt ein Knopf die Liste. Wurde genau EINE Datei hochgeladen und ist sie ohne Hinweis
+        // angelegt, öffnet sich nach dem Lesen ihr Beleg: Datum und Nummer sind gleich zu prüfen (die Seite des Belegs sagt, woher das
+        // Datum stammt).
         function showUploadResult(response, data) {
             if (!response.ok || data === null || data.error || data.success === false) {
                 showUploadStatus('Fehler beim Hochladen: ' + (data && data.error ? data.error
@@ -398,6 +425,13 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None):
                 if (entry.status === 'created') {
                     addUploadNote('✓ ' + entry.filename + ' – Beleg ' + (entry.number ? entry.number + ' ' : '') + 'angelegt');
                     if (typeof entry.id === 'number') created.push(entry.id);
+                    const day = germanDate(entry.date);
+                    if (day && entry.dateRead) {
+                        addUploadNote('Datum aus der Datei (' + day + ')');
+                    } else if (day) {
+                        problem = true;
+                        addUploadNote('Datum nicht erkannt – Tag des Uploads eingesetzt (' + day + ')', 'warnColor');
+                    }
                     if (entry.hint) {
                         problem = true;
                         addUploadNote(entry.hint, 'warnColor');
@@ -419,7 +453,13 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None):
                     setTimeout(() => location.reload(), 3000);
                 }
             };
-            if (created.length) readReceipts(created, afterwards);
+            const files = data.files || [];
+            const single = files.length === 1 && files[0].status === 'created' && typeof files[0].id === 'number' && !files[0].hint
+                ? files[0] : null;
+            const openReceipt = () => {
+                location.href = '/receipts/edit?id=' + encodeURIComponent(single.id) + '&uploaded=1&date_read=' + (single.dateRead ? '1' : '0');
+            };
+            if (created.length) readReceipts(created, single ? openReceipt : afterwards);
             else afterwards();
         }
 
@@ -501,6 +541,9 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None):
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')
+    if msg:
+        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
+              'appMsg(' + script_json(msg[:MSG_MAX_LENGTH]) + ',"info",true);});</script>')
     s+= Footer()
     return s
 
@@ -677,9 +720,13 @@ def _suggestions_area(db, receipt_id, reading, payload):
     return area, data
 
 
-def PageReceiptEdit(db: Database, receipt_id):
+def PageReceiptEdit(db: Database, receipt_id, uploaded=None):
     """Generate receipt edit page. ``receipt_id``: die ID des Belegs (die Belegnummer ist nicht eindeutig); eine unbekannte ID
     zeigt „Beleg nicht gefunden.“
+
+    ``uploaded``: ``UPLOADED_READ`` oder ``UPLOADED_UPLOAD_DAY``, wenn die Belege-Seite diesen Beleg nach dem Upload einer einzelnen
+    Datei geöffnet hat – dann steht über dem Formular ein Absatz mit festen Sätzen (``UPLOADED_TEXTS``, ``UPLOADED_YEAR_TEXT``; im
+    zweiten Fall in Warnfarbe), sonst (``None``, jeder andere Wert) nichts.
 
     Unter dem Formular steht der Kasten „Gelesen“ (die Lesung der Datei, ``_reading_box``), danach die verknüpften Buchungen, bei einer
     gelesenen Datei die Vorschläge (``_suggestions_area``) und eine Suche nach Buchungen zum Zuordnen (``receipt_links``): Die Daten
@@ -693,6 +740,9 @@ def PageReceiptEdit(db: Database, receipt_id):
     s+= Header2()
     s+= Header3()
     s+= "<h1>Beleg bearbeiten</h1>"
+    if uploaded in UPLOADED_TEXTS:
+        css = ' class="warnColor"' if uploaded == UPLOADED_UPLOAD_DAY else ''
+        s += f'<p{css}>{_esc(UPLOADED_TEXTS[uploaded])} {_esc(UPLOADED_YEAR_TEXT)}</p>'
     info = receipt_files.file_info(receipt[4])
     id_url = quote(str(receipt[0]), safe='')
     # Ansehen und Herunterladen nur bei einer gültigen Datei (wie in der Liste); der Pfad steht nie auf der Seite

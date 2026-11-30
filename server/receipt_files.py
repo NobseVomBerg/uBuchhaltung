@@ -21,6 +21,11 @@ Benutzers (Muster ``export/invoice_files.path_in_documents``). Alles andere gilt
 Server-Log, nie in einer Antwort. Gelöscht wird zusätzlich nur, was der Upload selbst abgelegt hat (``_uploaded_shape``:
 ``Belege/<JJJJ>/<Name>``, kein Link) – nie der Bestand des früheren Uploads und nie, was der Kontoauszug-Import unter
 ``Belege/<Jahr>/Konten/`` und ``Belege/<Jahr>/general/`` ablegt.
+
+Bekommt ein Beleg wegen eines Datums in einem anderen Jahr eine neue Nummer (``Database.update_receipt``), zieht seine Datei mit:
+``movable_path`` entscheidet nach den Bedingungen des Löschens (Form des Uploads, reguläre Datei, kein anderer Beleg zeigt auf sie),
+``move_for_number`` legt sie unter dem Namen mit der neuen Nummer in den Jahresordner des neuen Kreises (nie wird eine vorhandene Datei
+überschrieben), ``move_back`` legt sie an ihren alten Platz zurück, wenn danach etwas scheitert.
 """
 import collections
 import datetime
@@ -64,6 +69,9 @@ _DEVICE_NAMES = frozenset({'CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in rang
 _IMPORT_FOLDERS = frozenset({'konten', 'general'})
 
 OpenedReceipt = collections.namedtuple('OpenedReceipt', 'source size name inline removable')
+# Eine Datei, die mit einer neuen Nummer umgezogen ist (``move_for_number``): der neue Wert für ``Documents.Path`` (relativ, mit ``/``) und
+# der alte und der neue Platz auf der Platte (für ``move_back``)
+MovedReceipt = collections.namedtuple('MovedReceipt', 'relative source target')
 
 
 class UnsafeFolder(OSError):
@@ -220,12 +228,14 @@ def _read_dkb_csv(content):
 
 
 def receipt_date(name, content):
-    """Datum und Art eines hochgeladenen Belegs: ``(JJJJ-MM-TT, ist_Kontoauszug)``.
+    """Datum, Art und Herkunft des Datums eines hochgeladenen Belegs: ``(JJJJ-MM-TT, ist_Kontoauszug, aus_der_Datei)``.
 
     Ein erkannter Kontoauszug (PDF der Volksbank oder DKB, CAMT als XML oder ZIP, Umsatzliste der DKB als CSV) liefert sein
-    Belegdatum, wenn er eines nennt; sonst das Datum, das ein PDF nennt, sonst gilt der Tag des Uploads. Die Datei wird dafür nur
-    gelesen – nie importiert, nie abgelegt. Jede Ausnahme beim Lesen heißt nur „kein Datum, kein Auszug“ (im Log steht eine Zeile
-    mit dem Namen der Ausnahme, nie ein Dateiinhalt): Der Beleg entsteht trotzdem."""
+    Belegdatum, wenn er eines nennt; sonst das Datum, das ein PDF nennt, sonst gilt der Tag des Uploads. ``aus_der_Datei`` sagt, woher
+    das Datum stammt: ``True``, wenn die Datei ein gültiges Datum genannt hat (ein ISO-Datum der Jahre 1900–2200, ``_iso_date``),
+    ``False``, wenn der Tag des Uploads eingesetzt ist – die Seite sagt es dem Nutzer (``dateRead`` in der Antwort des Uploads). Die
+    Datei wird dafür nur gelesen – nie importiert, nie abgelegt. Jede Ausnahme beim Lesen heißt nur „kein Datum, kein Auszug“ (im Log
+    steht eine Zeile mit dem Namen der Ausnahme, nie ein Dateiinhalt): Der Beleg entsteht trotzdem."""
     lower = str(name or '').lower()
     recognised, found = False, None
     try:
@@ -238,7 +248,8 @@ def receipt_date(name, content):
     except Exception as exc:
         recognised, found = False, None
         print(f'Beleg-Upload: nicht als Kontoauszug gelesen ({type(exc).__name__})', file=sys.stderr)
-    return _iso_date(found) or _today(), recognised
+    day = _iso_date(found)
+    return day or _today(), recognised, day is not None
 
 
 # ── Gespeicherter Pfad ───────────────────────────────────────────────────────
@@ -390,11 +401,14 @@ def file_info(stored):
 
 
 # ── Löschen ──────────────────────────────────────────────────────────────────
-def _shared(db, real):
-    """Zeigt ein (anderer) Beleg auf dieselbe aufgelöste Datei?"""
+def _shared(db, real, exclude_id=None):
+    """Zeigt ein (anderer) Beleg auf dieselbe aufgelöste Datei? ``exclude_id``: dieser Beleg zählt nicht mit (er zieht selbst um)."""
+    sql, args = "SELECT Path FROM Documents WHERE Path IS NOT NULL AND Path != ''", ()
+    if exclude_id is not None:
+        sql, args = sql + ' AND ID != ?', (exclude_id,)
     conn = db._get_connection()
     try:
-        rows = conn.execute("SELECT Path FROM Documents WHERE Path IS NOT NULL AND Path != ''").fetchall()
+        rows = conn.execute(sql, args).fetchall()
     finally:
         conn.close()
     same = os.path.normcase(real)
@@ -429,3 +443,58 @@ def remove_receipt_file(db, path):
     except Exception:
         traceback.print_exc()
         return False
+
+
+# ── Umziehen mit einer neuen Nummer ──────────────────────────────────────────
+def movable_path(db, path, own_id):
+    """Der aufgelöste Pfad der Datei eines Belegs, wenn sie mit einer neuen Nummer umziehen darf – sonst ``None`` (sie bleibt, wo sie ist). Es
+    gelten die Bedingungen des Löschens (``remove_receipt_file``): Der gespeicherte Pfad hat genau die Form, in der der Upload ablegt
+    (``_uploaded_shape``), die Datei selbst ist eine reguläre Datei (kein Link), und kein ANDERER Beleg zeigt auf dieselbe aufgelöste Datei
+    (``own_id`` ist der Beleg, der umzieht). Ein Fehlschlag steht nur im Server-Log. Es wird nur gelesen."""
+    try:
+        source = _uploaded_shape(path)
+        if source is None or not stat.S_ISREG(os.lstat(source).st_mode) or _shared(db, source, own_id):
+            return None
+        return source
+    except OSError as exc:
+        print(f'Belegdatei zieht nicht mit der neuen Nummer um ({type(exc).__name__}): {path!r}', file=sys.stderr)
+        return None
+
+
+def _without_number(name, number):
+    """Der Name einer abgelegten Datei ohne die Nummer davor (``<Nummer>_``, wie ``stored_file_name`` sie setzt); trägt er sie nicht, bleibt er ganz."""
+    lead = _cut_bytes(safe_file_part(number), NUMBER_BYTES)
+    return name[len(lead) + 1:] if lead and name.startswith(lead + '_') else name
+
+
+def move_for_number(source, old_number, new_number, year):
+    """Die Datei ``source`` (der aufgelöste Pfad aus ``movable_path``) eines Belegs, der eine neue Nummer bekommt, in den Jahresordner ``year``
+    (``Belege/<JJJJ>``) legen – das Jahr des neuen Belegdatums, wie beim Upload, nicht das des Kreises – unter dem bisherigen Namen ohne die alte
+    Nummer davor, mit der neuen davor (``stored_file_name``). Nie wird eine vorhandene Datei überschrieben (``reserve_name``: ein belegter Name
+    bekommt ``_2``, ``_3`` …).
+
+    Returns ``MovedReceipt``. Bei jedem Fehler – ein Jahresordner, der ein Link ist, kein freier Name, das Verschieben selbst – oder wenn ``year``
+    keinen Ordner ``<JJJJ>`` ergibt (die Datei hätte danach nicht mehr die Form des Uploads) ``None``: Die Datei bleibt, wo sie ist, kein
+    Platzhalter bleibt liegen, und der Grund steht nur im Server-Log."""
+    label = f'{year:04d}' if isinstance(year, int) and not isinstance(year, bool) else ''
+    if not re.fullmatch('[0-9]{4}', label):
+        return None
+    target = None
+    try:
+        folder = year_folder(label)
+        target, file_name = reserve_name(folder, stored_file_name(new_number, _without_number(os.path.basename(source), old_number)))
+        os.replace(source, target)         # ersetzt nur die leere Datei, die ``reserve_name`` eben selbst angelegt hat
+    except OSError as exc:
+        if target is not None:
+            remove_quietly(target)
+        print(f'Belegdatei zieht nicht mit der neuen Nummer um ({type(exc).__name__}): {source!r}', file=sys.stderr)
+        return None
+    return MovedReceipt('/'.join((BELEGE_DIR, label, file_name)), source, target)
+
+
+def move_back(moved):
+    """Die Datei, die ``move_for_number`` umgezogen hat, an ihren alten Platz zurücklegen – bestmöglich: Ein Fehlschlag steht nur im Server-Log."""
+    try:
+        os.replace(moved.target, moved.source)
+    except OSError as exc:
+        print(f'Belegdatei ließ sich nicht an ihren alten Platz zurücklegen ({type(exc).__name__}): {moved.source!r}', file=sys.stderr)
