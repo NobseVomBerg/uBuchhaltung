@@ -329,7 +329,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         pausetext = e[11] if len(e) > 11 else ''
         data = (f'data-id="{e[0]}" data-date="{e[2]}" data-kind="{_html.escape(str(kind), quote=True)}" '
                 f'data-customer="{e[4] or ""}" data-start="{start_html}" data-end="{end_html}" '
-                f'data-pause="{pause}" data-locmode="{e[8] or "customer"}" '
+                f'data-pause="{pause}" data-locmode="{_html.escape(str(e[8] or "customer"), quote=True)}" '
                 f'data-loccity="{_html.escape(e[9] or "")}" '
                 f'data-note="{_html.escape(e[10] or "")}" '
                 f'data-pausetext="{_html.escape(pausetext or "")}"')

@@ -78,8 +78,8 @@ class TestWorkTimeCRUD:
     def test_update(self, tmp_db):
         pid = _person(tmp_db)
         wid = tmp_db.insert_worktime(pid, '2026-06-15', start_time='08:00', end_time='16:00')
-        tmp_db.update_worktime(wid, '2026-06-16', start_time='09:00', end_time='17:00',
-                               pause_minutes=45, note='geändert')
+        fields = {'date': '2026-06-16', 'start_time': '09:00', 'end_time': '17:00', 'pause_minutes': 45, 'note': 'geändert'}
+        assert tmp_db.save_worktime(fields, lambda others: False, worktime_id=wid) == ('saved', wid)
         e = tmp_db.get_worktime_by_id(wid)
         assert e[2] == '2026-06-16'
         assert e[5] == '09:00'

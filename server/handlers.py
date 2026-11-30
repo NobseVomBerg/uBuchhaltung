@@ -5217,9 +5217,10 @@ def _wt_span(start, end):
     return start_min, (end_min + DAY_MINUTES if end_min < start_min else end_min)
 
 
-def _wt_has_overlap(db: Database, person_id, fields, exclude_id=None):
-    """True, wenn der Eintrag zeitlich mit einem bestehenden Arbeitseintrag desselben
-    Tags/derselben Person kollidiert. Urlaub/Feiertag lösen keine Sperre aus und
+def _wt_overlaps(fields, others):
+    """True, wenn der Eintrag zeitlich mit einem der ``others`` kollidiert – den übrigen Einträgen derselben Person am selben
+    Tag (Zeilen von ``WorkTimes``, ohne den Eintrag, der geändert wird). Rein: liest nichts; ``Database.save_worktime`` ruft es
+    in der Transaktion des Schreibens. Urlaub/Feiertag lösen keine Sperre aus und
     kollidieren auch nicht mit anderen Einträgen. Verglichen wird auf der Zeitachse des
     Eintragsdatums; Einträge der Nachbartage, in die ein Eintrag über Mitternacht hineinreicht,
     prüft das nicht.
@@ -5229,9 +5230,7 @@ def _wt_has_overlap(db: Database, person_id, fields, exclude_id=None):
     new = _wt_span(fields['start_time'], fields['end_time'])
     if new is None:
         return False  # ohne Zeiten keine Überschneidung prüfbar
-    for e in db.fetch_worktimes(person_id, fields['date'], fields['date']):
-        if exclude_id and e[0] == exclude_id:
-            continue
+    for e in others:
         if (e[3] or 'work') in _WT_NO_LOCK_KINDS:
             continue
         other = _wt_span(e[5], e[6])
@@ -5252,6 +5251,13 @@ def _wt_times_valid(fields):
 
 
 _WT_NOTE_ERROR = f'Die Notiz ist zu lang (höchstens {NOTE_MAX_LENGTH} Zeichen).'
+_WT_DATE_ERROR = 'Bitte ein gültiges Datum angeben.'
+_WT_PAUSE_MAX = 24 * 60                       # Minuten: mehr Pause als ein Tag hat, gibt es nicht
+_WT_PAUSE_ERROR = f'Bitte die Pause in Minuten angeben (0 bis {_WT_PAUSE_MAX}).'
+_WT_LOCATION_MODES = ('own', 'customer', 'other')   # die drei Arbeitsorte des Formulars
+_WT_LOCATION_ERROR = 'Bitte einen gültigen Arbeitsort wählen.'
+_WT_SAVE_FAILED = 'Der Eintrag konnte nicht gespeichert werden – es wurde nichts geändert.'
+_WT_MISSING = 'Der Eintrag existiert nicht mehr – es wurde nichts geändert.'
 _WT_KIND_ERROR = 'Bitte eine gültige Art wählen.'
 
 
@@ -5269,12 +5275,19 @@ def _wt_note_valid(fields):
 
 
 def _wt_refusal(fields):
-    """Der Satz, mit dem ein Eintrag abgelehnt wird, oder ``None`` – in fester Reihenfolge: Uhrzeit, Art, Notiz. Die EINE
-    Stelle für Anlegen und Ändern (die Überschneidung prüft der Handler danach, sie braucht die Datenbank)."""
+    """Der Satz, mit dem ein Eintrag abgelehnt wird, oder ``None`` – in fester Reihenfolge: Datum, Uhrzeit, Art, Pause,
+    Arbeitsort, Notiz. Die EINE Stelle für Anlegen und Ändern (die Überschneidung prüft ``_wt_store`` danach, sie braucht die
+    Datenbank). Ein leeres Datum ist ein ungültiges: Auch dann gibt es eine Meldung, nie ein stilles Weiter."""
+    if parse_iso_date(fields['date']) is None:
+        return _WT_DATE_ERROR
     if not _wt_times_valid(fields):
         return _WT_TIME_ERROR
     if not _wt_kind_valid(fields):
         return _WT_KIND_ERROR
+    if not 0 <= fields['pause_minutes'] <= _WT_PAUSE_MAX:
+        return _WT_PAUSE_ERROR
+    if fields['location_mode'] not in _WT_LOCATION_MODES:
+        return _WT_LOCATION_ERROR
     if not _wt_note_valid(fields):
         return _WT_NOTE_ERROR
     return None
@@ -5286,11 +5299,6 @@ def _wt_error_redirect(person_id, date_from, date_to, text, customer=CUSTOMER_AL
                  f"{_period_args(date_from, date_to)}{customer_query(customer)}&error={quote(text)}")
 
 
-def _wt_overlap_redirect(person_id, date_from, date_to, date, customer=CUSTOMER_ALL):
-    return _wt_error_redirect(person_id, date_from, date_to,
-                              f"Überschneidung am {date}: in diesem Zeitraum existiert bereits ein Eintrag.", customer)
-
-
 def _wt_id(text):
     """Person bzw. Eintrag aus dem Arbeitszeit-Formular: 0 für ein leeres Feld oder ``0`` (wie bisher: nichts gewählt, der
     Handler speichert dann nichts), sonst die ID (``_form_id``) – ``None``, wenn das Feld keine gültige ID nennt."""
@@ -5298,8 +5306,29 @@ def _wt_id(text):
     return 0 if text in ('', '0') else _form_id(text)
 
 
+def _wt_overlap_text(date):
+    return f"Überschneidung am {date}: in diesem Zeitraum existiert bereits ein Eintrag."
+
+
+def _wt_store(db: Database, fields, person_id=None, worktime_id=None):
+    """Einen geprüften Eintrag anlegen (``person_id``) oder ändern (``worktime_id``): der Satz der Ablehnung – oder ``None``, wenn
+    gespeichert ist. Die EINE Stelle, die Arbeitszeit schreibt: erst ``_wt_refusal``, dann Überschneidungsprüfung und Schreiben in
+    EINER Transaktion (``Database.save_worktime``). ``fields`` kommt fertig aus ``_wt_parse`` – der Ort ist dort schon aufgelöst,
+    in der Transaktion wird nichts nachgeschlagen. Ein Fehlschlag des Schreibens ist eine Meldung, nie ein stilles Weiter."""
+    refusal = _wt_refusal(fields)
+    if refusal:
+        return refusal
+    outcome, _saved_id = db.save_worktime(fields, lambda others: _wt_overlaps(fields, others),
+                                          person_id=person_id, worktime_id=worktime_id)
+    if outcome == 'saved':
+        return None
+    if outcome == 'overlap':
+        return _wt_overlap_text(fields['date'])
+    return _WT_MISSING if outcome == 'missing' else _WT_SAVE_FAILED
+
+
 def handle_add_worktime(db: Database, post_data):
-    """Neuen Arbeitszeit-Eintrag anlegen (mit Überschneidungssperre)."""
+    """Neuen Arbeitszeit-Eintrag anlegen (mit Überschneidungssperre, ``_wt_store``)."""
     g = lambda k, d='': post_data.get(k, [d])[0]
     person_id = _wt_id(g('person_id', '0'))
     if person_id is None:
@@ -5308,18 +5337,16 @@ def handle_add_worktime(db: Database, post_data):
     date_to = g('to', '')
     customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
     fields = _wt_parse(db, post_data)
-    if person_id and fields['date']:
-        refusal = _wt_refusal(fields)
+    if person_id:                           # ohne gewählte Person gibt es nichts anzulegen (wie bisher)
+        refusal = _wt_store(db, fields, person_id=person_id)
         if refusal:
             return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-        if _wt_has_overlap(db, person_id, fields):
-            return _wt_overlap_redirect(person_id, date_from, date_to, fields['date'], customer)
-        db.insert_worktime(person_id=person_id, **fields)
     return 303, _wt_redirect(person_id, date_from, date_to, customer)
 
 
 def handle_update_worktime(db: Database, post_data):
-    """Bestehenden Arbeitszeit-Eintrag aktualisieren (mit Überschneidungssperre)."""
+    """Bestehenden Arbeitszeit-Eintrag aktualisieren (mit Überschneidungssperre, ``_wt_store``). Die Person aus dem Formular
+    bestimmt nur das Ziel der Weiterleitung; geprüft wird gegen die Einträge der Person, der der Eintrag gehört."""
     g = lambda k, d='': post_data.get(k, [d])[0]
     person_id = _wt_id(g('person_id', '0'))
     worktime_id = _wt_id(g('id', '0'))
@@ -5329,13 +5356,10 @@ def handle_update_worktime(db: Database, post_data):
     date_to = g('to', '')
     customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
     fields = _wt_parse(db, post_data)
-    if worktime_id and fields['date']:
-        refusal = _wt_refusal(fields)
+    if worktime_id:                         # ohne Eintrag gibt es nichts zu ändern (wie bisher)
+        refusal = _wt_store(db, fields, worktime_id=worktime_id)
         if refusal:
             return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-        if _wt_has_overlap(db, person_id, fields, exclude_id=worktime_id):
-            return _wt_overlap_redirect(person_id, date_from, date_to, fields['date'], customer)
-        db.update_worktime(worktime_id, **fields)
     return 303, _wt_redirect(person_id, date_from, date_to, customer)
 
 
