@@ -84,6 +84,8 @@ Entscheidungen: `docs/plan-mobil.md`.
   Vorbelegt wie am PC aus dem letzten Arbeitseintrag der Person (Kunde, Beginn, Ende, Pause, Arbeitsort). Den Arbeitsort trägt das
   Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Darunter die Einträge von heute und die Summe der
   Woche (Montag bis Sonntag, nur Arbeit, aus Minuten: `compute_minutes`, `format_hours`).
+- **Beginn, Ende und Pause gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das Skript der
+  Seite (`_WORKTIME_KIND_JS`) die drei Felder, sie werden nicht mitgeschickt. Sonst stünden die vorbelegten Zeiten in einem Urlaubstag.
 - Person: aus der Adresse (`?person=`); ist sie keine der wählbaren (`pages_worktime._persons`), gilt die erste. Gibt es
   mehrere, wechselt ein GET-Formular ohne Skript.
 - **Speichern:** `POST /m/worktime/add` (`handlers.handle_mobile_add_worktime`), eine Formular-Route wie `/worktime/add` mit

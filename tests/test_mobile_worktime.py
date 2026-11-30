@@ -414,14 +414,37 @@ def test_the_page_without_a_person_uses_only_known_classes(tmp_db):
 
 
 @pytest.mark.parametrize('word', ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', '=>', 'let ', 'const '])
-def test_the_submit_once_script_has_none_of_the_forbidden_words(word):
+def test_the_scripts_of_the_page_have_none_of_the_forbidden_words(word):
     assert word not in pages_mobile._SUBMIT_ONCE_JS
+    assert word not in pages_mobile._WORKTIME_KIND_JS
 
 
-def test_the_served_page_carries_the_fixed_script_after_the_shell_script(server_port, site):
+def test_the_served_page_carries_its_two_fixed_scripts_after_the_shell_script(server_port, site):
     text = get(server_port, WORKTIME, site.headers).text
-    assert page_script(text) == pages_mobile._SUBMIT_ONCE_JS
-    assert text.count('<script>') == 2
+    scripts = re.findall(r'<script>.*?</script>', text, re.S)
+    assert scripts[1:] == [pages_mobile._SUBMIT_ONCE_JS, pages_mobile._WORKTIME_KIND_JS]
+    assert page_script(text) == pages_mobile._WORKTIME_KIND_JS
+
+
+def test_times_and_pause_belong_to_work_only_the_script_locks_exactly_these_three_fields():
+    """Wie am PC: Bei jeder Art außer Arbeit sind Beginn, Ende und Pause gesperrt und werden nicht mitgeschickt. Das Skript nennt
+    genau diese drei Felder und richtet sich nach dem Wert ``work`` der Auswahl ``kind``."""
+    script = pages_mobile._WORKTIME_KIND_JS
+    assert re.findall(r"\['([a-z_]+)', '([a-z_]+)', '([a-z_]+)'\]", script) == [('start_time', 'end_time', 'pause_minutes')]
+    assert "kind.value === 'work'" in script and 'field.disabled = !work' in script
+    assert "addEventListener('change', apply)" in script and script.rstrip().endswith('</script>')
+    assert 'apply();' in script                                    # gilt auch gleich beim Laden der Seite
+
+
+def test_an_entry_without_times_as_the_locked_form_sends_it_is_stored_without_them(world):
+    """Was die gesperrten Felder bewirken: Ein Urlaubstag ohne ``start_time``, ``end_time`` und ``pause_minutes`` im Formular hat
+    keine Zeiten und keine Pause – und überschneidet sich mit nichts."""
+    add(world.db, world.a, DAY, start_time='08:00', end_time='16:00')
+    form = {'person_id': [str(world.a)], 'date': [DAY], 'kind': ['vacation'], 'location_mode': ['customer'], 'note': ['']}
+    status, location = handlers.handle_mobile_add_worktime(world.db, form)
+    assert status == 303 and location.endswith('&saved=1')
+    row = [entry for entry in world.db.fetch_worktimes(world.a, DAY, DAY) if entry[3] == 'vacation'][0]
+    assert (row[5], row[6], row[7]) == ('', '', 0)
 
 
 # ── 13. Anlegen über HTTP ────────────────────────────────────────────────────
