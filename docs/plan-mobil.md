@@ -1,48 +1,38 @@
 # Plan: mobile Seiten (`/m`)
 
-Stand: Stufe 1 bis 3 sind umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
+Stand: Stufe 1 bis 4 sind umgesetzt (Regeln in `docs/regeln/mobil.md`), die übrigen Stufen stehen unten. Ziel: am Handy im selben
 LAN einen Beleg fotografieren oder als Datei übergeben, Arbeitszeit und Fahrt eintragen, die Kennzahlen sehen. Die Seiten
 liefert uBuchhaltung selbst aus – kein eigener Server, keine Token-API.
 
 ## Grundsätze
 
-- Gerüst, Stylesheet-Datei, mobile Adressen, Anmeldung, „Angemeldet bleiben“ und Beleg: `docs/regeln/mobil.md`.
+- Gerüst, Stylesheet-Datei, mobile Adressen, Anmeldung, „Angemeldet bleiben“, Beleg und Arbeitszeit: `docs/regeln/mobil.md`.
 - Kein neuer Schreibweg an den Prüfungen vorbei: Türsteher, CSRF-Token und die vorhandenen Prüfstellen
   (`_wt_parse`/`_wt_store`, `_trip_fields`) gelten unverändert.
 - Rücksprungziele sind feste Adressen im Server, nie ein Wert aus dem Formular.
 - Kein Offline-Betrieb, kein Zwischenspeichern von Einträgen im Handy.
 - Keine Änderung am Buchhaltungs-Schema (`db/schema.py`). Jede Stufe ist ein eigener PATCH-Sprung mit ihren Tests.
-- Adressen englisch wie der Bestand: `/m/worktime`, `/m/trip`.
+- Adressen englisch wie der Bestand: `/m/trip`.
 
 ## Stand heute (aus dem Code)
 
-- Arbeitszeit und Fahrt leiten nach dem Speichern auf die Desktop-Seiten weiter.
+- Die Fahrt leitet nach dem Speichern auf die Desktop-Seite weiter.
 - Das Dashboard zeichnet das Monatsdiagramm serverseitig als SVG; seine Farben und Klassen stehen in `buch.css`. Auf `/m` fehlt
   es noch (später, eigene Entscheidung).
 - Im LAN ist der Aufruf per IP-Adresse ohne Zusatzkonfiguration erlaubt.
 
 ## Fortsetzen
 
-- Reihenfolge: Stufe 4, 5, 6.
-- Vor jeder Stufe lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`; dazu für Stufe 4 und 5
-  `zeiten-fahrten.md`.
+- Reihenfolge: Stufe 5, 6.
+- Vor jeder Stufe lesen: `CLAUDE.md`, `docs/regeln/sicherheit.md` und `mobil.md`; dazu für Stufe 5 `zeiten-fahrten.md`.
 - Ist eine Stufe umgesetzt, wird ihr Abschnitt hier gelöscht und die Regel wandert nach `docs/regeln/mobil.md`; nach
   Stufe 6 entfällt diese Datei.
-
-## Stufe 4 – Arbeitszeit (`/m/worktime`)
-
-- Formular: Datum (heute), Art, Beginn, Ende, Pause, Kunde, Notiz; Person als Auswahl, wenn es mehrere gibt. Vorbelegung
-  aus dem letzten Eintrag wie am PC. Darunter die Einträge von heute und die Wochensumme (aus Minuten).
-- Speichern: neue Aktion `/m/worktime/add` in `_ACTION_PATHS`. Der Kern ist `handlers._wt_store` (prüfen + schreiben in
-  einer Transaktion, Ergebnis); die Seite am PC und die mobile Seite sind zwei dünne Hüllen, die nur das Ziel der
-  Weiterleitung bestimmen. EINE Prüfstelle bleibt.
-- Nur Anlegen; Ändern und Löschen bleiben am PC.
 
 ## Stufe 5 – Fahrt (`/m/trip`)
 
 - Formular: Datum, Fahrer, Start (eigene Adresse vorbelegt), Ziel, Anlass, Fahrzeug (aus der letzten Fahrt), Strecke oder
   Tacho Start/Ende. Darunter die letzten Fahrten.
-- Speichern: Aktion `/m/trip/add`, derselbe Kern mit `_trip_fields` und `insert_trip`. Die Regel „Bleibt locker“ gilt:
+- Speichern: `POST /m/trip/add` als Formular-Route wie `/m/worktime/add`, derselbe Kern mit `_trip_fields` und `insert_trip`. Die Regel „Bleibt locker“ gilt:
   kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis.
 
 ## Stufe 6 – Startbildschirm und Dokumentation
