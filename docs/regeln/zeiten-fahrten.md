@@ -5,7 +5,11 @@
 - **Rechnet in Minuten** (`server/pages_worktime.py`: `clock_minutes`, `compute_minutes`, `crosses_midnight`, `format_hours`). Uhrzeiten nur `HH:MM` aus ASCII-Ziffern (0–23, 0–59), sonst 0 Minuten und beim Speichern abgelehnt („Bitte die Uhrzeit als HH:MM angeben.“).
 - **Ende vor Beginn = Folgetag** (+ 24 h; Ende = Beginn: 0); Eintrag zählt ganz zu seinem Datum, „(+1)“ in Liste und PDF.
 - **Summen aus Minuten, nie aus gerundeten Stunden** (`compute_hours` nur Zeilenanzeige). „Arbeitstage“ = Kalendertage mit Arbeit > 0 Minuten, auf Seite und Stundenzettel gleich.
-- Überlappung `_wt_has_overlap` rechnet auf der Zeitachse des Eintragsdatums (über Mitternacht über 24:00 hinaus), Nachbartage nicht. Vorschau `wtUpdateHours` rechnet dieselbe Regel.
+- Überlappung `_wt_overlaps` (rein) rechnet auf der Zeitachse des Eintragsdatums (über Mitternacht über 24:00 hinaus), Nachbartage nicht. Vorschau `wtUpdateHours` rechnet dieselbe Regel.
+- **EINE Stelle schreibt** (`handlers._wt_store`, Anlegen und Ändern): erst `_wt_refusal` (Datum ein ISO-Datum – ein leeres ist ungültig –, Uhrzeit, Art, Pause 0 bis 1440 Minuten, Arbeitsort einer der drei des Formulars, Notiz), dann Überschneidungsprüfung und Schreiben in EINER Transaktion
+  (`Database.save_worktime`, `BEGIN IMMEDIATE`; die Prüfung liest die übrigen Einträge des Tages im selben Stand). Der Ort ist vorher aufgelöst (`_wt_parse`), in der Transaktion wird nichts nachgeschlagen.
+  Beim Ändern zählt die Person des Eintrags, nie die aus dem Formular. Ein Fehlschlag ist eine Meldung (`?error=`: Überschneidung, Eintrag existiert nicht mehr, nicht gespeichert), nie ein stilles Weiter.
+  `tests/test_worktime_save.py`
 
 ## Fahrtenbuch
 
@@ -44,5 +48,5 @@
 
 - **Notiz höchstens `NOTE_MAX_LENGTH` = 300 Zeichen** (Entscheidung des Owners): Formularfeld `maxlength` aus der Konstante; Server lehnt beim Anlegen und Ändern ab (EINE Stelle `handlers._wt_refusal`): nichts gespeichert, 303 mit `?error=` und
   „Die Notiz ist zu lang (höchstens 300 Zeichen).“, nie still gekürzt. **Gemessen und gespeichert ohne Leerraum am Rand** (`_wt_parse`: `strip()`).
-- Abgelehnt auch eine **Art, die das Formular nicht kennt** („Bitte eine gültige Art wählen.“). `customer_id` liest nur ASCII-Ziffern, sonst „kein Kunde“. Prüfreihenfolge: Uhrzeit, Art, Notiz, Überschneidung. Die Art steht nur maskiert auf der Seite.
+- Abgelehnt auch eine **Art, die das Formular nicht kennt** („Bitte eine gültige Art wählen.“). `customer_id` liest nur ASCII-Ziffern, sonst „kein Kunde“. Prüfreihenfolge: Datum, Uhrzeit, Art, Pause, Arbeitsort, Notiz, Überschneidung. Die Art steht nur maskiert auf der Seite.
 - **Bestand bleibt:** längere Notizen weder gekürzt noch migriert; PDF bricht sie um (8 Zeilen, „…“); beim Ändern greift die Prüfung. `tests/test_worktime_note_limit.py`
