@@ -31,7 +31,9 @@ _PAGE_FOOTER = re.compile(
 
 _TRANSACTION_HEAD = re.compile(r'^(\d{2}\.\d{2}\.) \d{2}\.\d{2}\. (.+)')
 _NEXT_TRANSACTION = re.compile(r'^\d{2}\.\d{2}\. \d{2}\.\d{2}\.')
-_AMOUNT = re.compile(r'([\d.,]+)\s+([SH])\s*$')
+# Der Rückblick lässt einen Treffer nur am Anfang eines Ziffernlaufs zu: Ohne ihn probiert ``search`` jede Stelle eines langen Laufs
+# einzeln und braucht quadratische Zeit. Gruppen und ``start()`` bleiben die des einfachen Musters (``tests/test_vbr_amount.py``).
+_AMOUNT = re.compile(r'(?<![\d.,])([\d.,]+)\s+([SH])\s*$')
 _IBAN_IN_TEXT = re.compile(
     r'I\s*B\s*A\s*N\s*:?\s*([A-Z]{2}\s*\d{2}[A-Z0-9\s]{15,}?)'
     r'(?:\s*B\s*I\s*C\s*:|\s|$)', re.IGNORECASE)

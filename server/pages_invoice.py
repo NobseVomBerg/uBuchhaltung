@@ -3189,7 +3189,7 @@ function copyInvoiceAsNew(invId) {{
                 skonto_note = f'<div class="hint">+ Skonto {fmt_eur(skonto_of[pid])}</div>' if pid in skonto_of else ''
                 s += f'''            <tr>
                 <td style="padding:6px 8px;">{_html.escape(str(pay_date or "–"))}</td>
-                <td style="padding:6px 8px;">#{booking_id} {_html.escape(str(booking_ref or ""))}</td>
+                <td style="padding:6px 8px;">#{_html.escape(str(booking_id), quote=True)} {_html.escape(str(booking_ref or ""))}</td>
                 <td style="padding:6px 8px; text-align:right;">{fmt_eur(amount)}{skonto_note}</td>
                 <td style="padding:6px 8px; text-align:center;">
                     <a href="javascript:void(0);" onclick="deletePayment({pid})" style="color:#c00;">✕ Entfernen</a>

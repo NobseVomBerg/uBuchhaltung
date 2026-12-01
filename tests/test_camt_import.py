@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from document_parser import DocumentParser
 from importers import camt, check_statement
 from importers.camt import CamtError, parse_upload, parse_xml
 from server import handlers
@@ -157,12 +158,8 @@ def test_preview_and_duplicate_detection_on_reimport(tmp_db, tmp_path, monkeypat
     assert pv["account_name"] == "Giro" and "skipped_status" in pv["warnings"]
 
     # Import bestätigen (über den bestehenden Handler)
-    import os
-    pend = os.path.join("data", "pending_imports")
-    os.makedirs(pend, exist_ok=True)
-    with open(os.path.join(pend, "camt1_test.json"), "w", encoding="utf-8") as f:
-        json.dump({"files": data["files"]}, f, default=str)
-    status, body = handlers.handle_confirm_import(tmp_db, {"import_id": ["camt1"]})
+    import_id = DocumentParser().save_parsed_data("camt", {"files": data["files"]})
+    status, body = handlers.handle_confirm_import(tmp_db, {"import_id": [import_id]})
     res = json.loads(body)
     assert status == 200 and res["ok"] and res["results"][0]["inserted"] == 2
 

@@ -32,13 +32,13 @@ import os
 import re
 import sqlite3
 import urllib.parse
-import uuid
 from types import SimpleNamespace
 
 import pytest
 
 import userctx
 from db import Database
+from document_parser import DocumentParser, pending_import_path
 from db.contacts import ContactRefused
 from server import handlers, receipt_files, upload_handler
 from server.pages_masterdata import PageArticleEdit, PageArticles
@@ -541,15 +541,11 @@ def test_an_unexpected_error_is_a_fixed_sentence_and_the_text_stays_in_the_log(w
 
 def test_a_failing_import_is_a_fixed_sentence_in_the_json_answer(tmp_db, capsys):
     tmp_db.insert_account('Girokonto', 'Inhaber', IBAN, 'TESTDEFFXXX', 'Probebank', skr_account=1200)
-    pending = os.path.join(userctx.user_data_dir(), 'pending_imports')
-    os.makedirs(pending, exist_ok=True)
-    import_id = 'pytest_' + uuid.uuid4().hex[:8]
-    path = os.path.join(pending, f'{import_id}_test.json')
     transaction = {'date': DAY, 'amount': 'keine Zahl', 'reference': 'A-1', 'recipient': 'Partner',
                    'foreign_iban': 'DE00FOREIGN'}
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump({'files': [{'filename': 'a.pdf', 'bank_code': 'VBR', 'iban': IBAN, 'document_date': DAY,
-                              'transactions': [transaction]}], 'import_id': import_id}, f)
+    import_id = DocumentParser().save_parsed_data('test', {'files': [{'filename': 'a.pdf', 'bank_code': 'VBR', 'iban': IBAN,
+                                                                      'document_date': DAY, 'transactions': [transaction]}]})
+    path = pending_import_path(userctx.user_data_dir(), import_id)
     try:
         status, body = handlers.handle_confirm_import(tmp_db, {'import_id': [import_id]})
     finally:
