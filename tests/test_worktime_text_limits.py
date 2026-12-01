@@ -8,7 +8,8 @@
 * Der Server lehnt Längeres beim Anlegen UND Ändern ab (``handlers._wt_refusal``), am PC wie am Handy: nichts gespeichert, 303 mit ``?error=`` und
   dem festen Satz, nie still gekürzt. Der Arbeitsort wird nur gemessen, wenn er frei eingegeben ist (``other``); bei ``own`` und ``customer``
   stammt er aus dem Kontakt.
-* Beide Texte sind ohne Zeilenumbruch und ohne Steuer- und Formatzeichen (Unicode-Kategorien ``Cc``/``Cf``).
+* Beide Texte sind ohne Zeilenumbruch und ohne Steuerzeichen (Unicode-Kategorie ``Cc``, dazu U+2028 und U+2029); Formatzeichen (``Cf``, etwa U+200D in
+  einem Emoji oder das weiche Trennzeichen) sind erlaubt. Jeder Text hat seinen eigenen festen Satz.
 * Die Pause in Minuten liest nur ASCII-Ziffern von 0 bis 1440 (leer: 0); alles andere ist ``_WT_PAUSE_ERROR``.
 * Die Reihenfolge der Prüfungen: Datum, Uhrzeit, Art, Pause, Pausentext, Arbeitsort, Notiz, Überschneidung.
 * Der Bestand bleibt, wie er ist: Längere Texte in der Datenbank werden weder gekürzt noch migriert; beim Ändern greift die Prüfung.
@@ -33,7 +34,8 @@ DAY = '2026-06-10'
 PERIOD = ('2026-06-01', '2026-06-30')
 PAUSE_SENTENCE = 'Der Pausentext ist zu lang (höchstens 300 Zeichen).'
 LOCATION_SENTENCE = 'Der Arbeitsort ist zu lang (höchstens 200 Zeichen).'
-FORM_SENTENCE = 'Pausentext und Arbeitsort bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
+PAUSE_FORM_SENTENCE = 'Den Pausentext bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
+LOCATION_FORM_SENTENCE = 'Den Arbeitsort bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
 COLUMNS = 'ID, PersonID, Date, Kind, CustomerID, StartTime, EndTime, PauseMinutes, LocationMode, LocationCity, Note, PauseText'
 LONG_CITY = 'Hauptstraße-' * 21                                                  # 252 Zeichen
 
@@ -81,7 +83,8 @@ def test_the_limits_are_300_and_200_and_the_sentences_are_built_from_the_constan
     assert (PAUSE_TEXT_MAX_LENGTH, LOCATION_MAX_LENGTH) == (300, 200)
     assert handlers._WT_PAUSE_TEXT_ERROR == PAUSE_SENTENCE == f'Der Pausentext ist zu lang (höchstens {PAUSE_TEXT_MAX_LENGTH} Zeichen).'
     assert handlers._WT_LOCATION_TEXT_ERROR == LOCATION_SENTENCE == f'Der Arbeitsort ist zu lang (höchstens {LOCATION_MAX_LENGTH} Zeichen).'
-    assert handlers._WT_TEXT_FORM_ERROR == FORM_SENTENCE
+    assert handlers._WT_PAUSE_TEXT_FORM_ERROR == PAUSE_FORM_SENTENCE
+    assert handlers._WT_LOCATION_FORM_ERROR == LOCATION_FORM_SENTENCE
 
 
 def test_the_numbers_stand_in_one_place():
@@ -167,18 +170,21 @@ def test_a_line_break_in_the_unused_location_field_is_not_looked_at_when_the_pla
 
 
 # ── Zeilenumbrüche und Steuerzeichen ─────────────────────────────────────────
-BAD = ['a\nb', 'a\r\nb', 'a\tb', 'a\x00b', 'a\x1bb', 'a\x7fb', 'a\x85b', 'gnp.pdf‮txt', 'a​b', 'a﻿b']
+# Abgelehnt: Steuerzeichen (Kategorie Cc: Zeilenumbruch, Wagenrücklauf, Tabulator, NUL, ESC, DEL, NEL) sowie U+2028 und U+2029 (Zeilen- und Absatztrenner)
+BAD = ['a\nb', 'a\r\nb', 'a\tb', 'a\x00b', 'a\x1bb', 'a\x7fb', 'a\x85b', 'a\u2028b', 'a\u2029b']
+# Angenommen: Formatzeichen (Kategorie Cf) – U+200D verbindet die Teile eines Emoji, U+00AD ist das weiche Trennzeichen
+ORDINARY = ['12:00–12:30', 'Mittagspause (30 min)', 'Köln/Bonn · Ü', '😀 Pause', 'a b', '👩\u200d💻 Pause', 'Kaffee\u00adpause']
 
 
 @pytest.mark.parametrize('way', sorted(ADD))
 @pytest.mark.parametrize('text', BAD, ids=[ascii(text) for text in BAD])
 def test_line_breaks_in_pause_text_or_location_are_refused(world, way, text):
-    assert _add(way, world, pause_text=text) == FORM_SENTENCE
-    assert _add(way, world, location_mode='other', location_city=text) == FORM_SENTENCE
+    assert _add(way, world, pause_text=text) == PAUSE_FORM_SENTENCE
+    assert _add(way, world, location_mode='other', location_city=text) == LOCATION_FORM_SENTENCE
     assert _rows(world.db) == []
 
 
-@pytest.mark.parametrize('text', ['12:00–12:30', 'Mittagspause (30 min)', 'Köln/Bonn · Ü', '😀 Pause', 'a b'])
+@pytest.mark.parametrize('text', ORDINARY, ids=[ascii(text) for text in ORDINARY])
 def test_ordinary_texts_pass_the_form_check(world, text):
     assert _add('pc', world, pause_text=text, location_city=text) is None
     assert [(row[9], row[11]) for row in _rows(world.db)] == [(text, text)]
@@ -219,7 +225,7 @@ def test_changing_an_entry_checks_both_texts_and_leaves_the_entry_as_it_was(worl
                                      location_city='Kiel', pause_text='12:00-12:10', pause_minutes=10)
     before = _rows(world.db)
     for fields, sentence in (({'pause_text': 'x' * 301}, PAUSE_SENTENCE), ({'location_city': 'x' * 201}, LOCATION_SENTENCE),
-                             ({'pause_text': 'a\nb'}, FORM_SENTENCE), ({'location_city': 'a\nb'}, FORM_SENTENCE),
+                             ({'pause_text': 'a\nb'}, PAUSE_FORM_SENTENCE), ({'location_city': 'a\nb'}, LOCATION_FORM_SENTENCE),
                              ({'pause_minutes': 'abc'}, handlers._WT_PAUSE_ERROR)):
         status, location = handlers.handle_update_worktime(world.db, _form(world, id=entry, **fields))
         assert status == 303 and _query(location)['error'] == [sentence]
@@ -257,9 +263,9 @@ def test_refusal_order_is_date_time_kind_pause_pausetext_location_note():
               'note': 'z' * 301}
     expected = [(handlers._WT_DATE_ERROR, {'date': DAY}), (handlers._WT_TIME_ERROR, {'start_time': '08:00'}),
                 (handlers._WT_KIND_ERROR, {'kind': 'work'}), (handlers._WT_PAUSE_ERROR, {'pause_minutes': 0}),
-                (PAUSE_SENTENCE, {'pause_text': 'x' * 150 + '\n' + 'x' * 149}), (FORM_SENTENCE, {'pause_text': ''}),
+                (PAUSE_SENTENCE, {'pause_text': 'x' * 150 + '\n' + 'x' * 149}), (PAUSE_FORM_SENTENCE, {'pause_text': ''}),
                 (handlers._WT_LOCATION_ERROR, {'location_mode': 'other'}),
-                (LOCATION_SENTENCE, {'location_city': 'y' * 100 + '\n' + 'y' * 99}), (FORM_SENTENCE, {'location_city': 'Kiel'}),
+                (LOCATION_SENTENCE, {'location_city': 'y' * 100 + '\n' + 'y' * 99}), (LOCATION_FORM_SENTENCE, {'location_city': 'Kiel'}),
                 (handlers._WT_NOTE_ERROR, {'note': 'kurz'}), (None, {})]
     for sentence, repair in expected:
         assert handlers._wt_refusal(broken) == sentence
@@ -277,7 +283,7 @@ def test_the_overlap_check_comes_after_the_text_checks(world):
 @pytest.mark.parametrize('route, field, value, sentence', [
     ('/worktime/add', 'pause_text', 'x' * 301, PAUSE_SENTENCE), ('/worktime/add', 'location_city', 'x' * 201, LOCATION_SENTENCE),
     ('/m/worktime/add', 'pause_text', 'x' * 301, PAUSE_SENTENCE), ('/m/worktime/add', 'location_city', 'x' * 201, LOCATION_SENTENCE),
-    ('/worktime/add', 'pause_text', 'a\nb', FORM_SENTENCE), ('/m/worktime/add', 'location_city', 'a\nb', FORM_SENTENCE),
+    ('/worktime/add', 'pause_text', 'a\nb', PAUSE_FORM_SENTENCE), ('/m/worktime/add', 'location_city', 'a\nb', LOCATION_FORM_SENTENCE),
 ])
 def test_the_server_refuses_over_both_routes_and_shows_the_sentence(server_port, auto_login, route, field, value, sentence):
     bank_account(auto_login.db, 'Giro-Eins', 1800)                 # ohne Bankkonto gilt der Bestand als leer: Die mobile Seite führt zur Einrichtung

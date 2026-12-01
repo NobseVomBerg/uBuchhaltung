@@ -5272,7 +5272,8 @@ def _wt_times_valid(fields):
 _WT_NOTE_ERROR = f'Die Notiz ist zu lang (höchstens {NOTE_MAX_LENGTH} Zeichen).'
 _WT_PAUSE_TEXT_ERROR = f'Der Pausentext ist zu lang (höchstens {PAUSE_TEXT_MAX_LENGTH} Zeichen).'
 _WT_LOCATION_TEXT_ERROR = f'Der Arbeitsort ist zu lang (höchstens {LOCATION_MAX_LENGTH} Zeichen).'
-_WT_TEXT_FORM_ERROR = 'Pausentext und Arbeitsort bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
+_WT_PAUSE_TEXT_FORM_ERROR = 'Den Pausentext bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
+_WT_LOCATION_FORM_ERROR = 'Den Arbeitsort bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
 _WT_DATE_ERROR = 'Bitte ein gültiges Datum angeben.'
 _WT_PAUSE_MAX = 24 * 60                       # Minuten: mehr Pause als ein Tag hat, gibt es nicht
 _WT_PAUSE_ERROR = f'Bitte die Pause in Minuten angeben (0 bis {_WT_PAUSE_MAX}).'
@@ -5297,8 +5298,9 @@ def _wt_note_valid(fields):
 
 
 def _wt_plain(text):
-    """Der Text trägt kein Steuer- und kein Formatzeichen (Unicode-Kategorien ``Cc`` und ``Cf``, auch Zeilenumbruch und Tabulator)."""
-    return not any(unicodedata.category(char) in ('Cc', 'Cf') for char in text)
+    """Der Text trägt kein Steuerzeichen (Unicode-Kategorie ``Cc``, auch Zeilenumbruch und Tabulator) und keinen Zeilen- oder Absatztrenner
+    (U+2028, U+2029). Formatzeichen (Kategorie ``Cf``, etwa U+200D in einem Emoji oder das weiche Trennzeichen U+00AD) sind erlaubt."""
+    return not any(unicodedata.category(char) == 'Cc' or char in '\u2028\u2029' for char in text)
 
 
 def _wt_texts_refusal(fields):
@@ -5310,7 +5312,7 @@ def _wt_texts_refusal(fields):
     if len(pause_text) > PAUSE_TEXT_MAX_LENGTH:
         return _WT_PAUSE_TEXT_ERROR
     if not _wt_plain(pause_text):
-        return _WT_TEXT_FORM_ERROR
+        return _WT_PAUSE_TEXT_FORM_ERROR
     if fields['location_mode'] not in _WT_LOCATION_MODES:
         return _WT_LOCATION_ERROR
     if fields['location_mode'] == 'other':
@@ -5318,7 +5320,7 @@ def _wt_texts_refusal(fields):
         if len(city) > LOCATION_MAX_LENGTH:
             return _WT_LOCATION_TEXT_ERROR
         if not _wt_plain(city):
-            return _WT_TEXT_FORM_ERROR
+            return _WT_LOCATION_FORM_ERROR
     return None
 
 

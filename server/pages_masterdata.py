@@ -288,7 +288,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
                         if active else
                         "<span class='badge bg-orange' title='Inaktiv'>✗</span>")
         s += (f"<tr class='article-row' "
-              f"data-active='{active}' "
+              f"data-active='{_html.escape(str(active), quote=True)}' "
               f"data-tax='{format(tax_rate, 'f')}' "
               f"data-price='{unit_price}'>")
         s += f"<td>{name}</td>"
@@ -545,10 +545,10 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         <div class="rectRounded">
             <table class="form-table">
                 <tr><td>Kontenrahmen:</td><td>{framework_field}</td></tr>
-                <tr><td>Konto:</td><td><input type="number" name="account" value="{es_account}" min="1"{fixed_attr}></td></tr>
+                <tr><td>Konto:</td><td><input type="number" name="account" value="{_html.escape(str(es_account), quote=True)}" min="1"{fixed_attr}></td></tr>
                 <tr><td>Name:</td><td><input type="text" name="name" value="{es_name}"{name_attr}></td></tr>
                 <tr><td>Gruppe:</td><td><input type="text" name="group" value="{es_group}"{name_attr}></td></tr>
-                <tr><td>Privatanteil %:</td><td><input type="number" name="private_share_percent" value="{es_psp}" min="0" max="100"></td></tr>
+                <tr><td>Privatanteil %:</td><td><input type="number" name="private_share_percent" value="{_html.escape(str(es_psp), quote=True)}" min="0" max="100"></td></tr>
                 <tr><td>Im Auswahlmenü:</td><td><input type="checkbox" name="show_in_menu" value="1" {show_checked}></td></tr>
                 <tr><td>Standard-Konto:</td><td><input type="checkbox" name="is_standard" value="1" {std_checked}></td></tr>
             </table>
@@ -564,7 +564,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         is_standard = row[5] if len(row) > 5 else 0
         standard_text = "\u2713" if is_standard else ""
         psp = row[6] if len(row) > 6 and row[6] else 0
-        psp_display = f"{psp}\u2009%" if psp else ""
+        psp_display = _html.escape(f"{psp}\u2009%", quote=True) if psp else ""
         show_in_menu = row[7] if len(row) > 7 else 1
         eye_glyph = '&#128065;' if show_in_menu else '&#128683;'  # \ud83d\udc41 sichtbar / \ud83d\udeab ausgeblendet
         eye_title = 'Im Men\u00fc sichtbar \u2013 ausblenden' if show_in_menu else 'Ausgeblendet \u2013 einblenden'
@@ -574,7 +574,8 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         if not is_standard:
             del_icon = (f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
                         f" onclick='appConfirmPost(\"/masterdata/skr/delete?id={row[0]}\", \"Konto wirklich l\u00f6schen?\")'>&#128465;</a>")
-        s += (f"<tr><td>{row[0]}</td><td>{row[1]}</td><td>{row[2]}</td><td>{_html.escape(str(row[3] or ''))}</td><td>{_html.escape(str(row[4] or ''))}</td>"
+        s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1]), quote=True)}</td><td>{_html.escape(str(row[2]), quote=True)}</td>"
+              f"<td>{_html.escape(str(row[3] or ''))}</td><td>{_html.escape(str(row[4] or ''))}</td>"
               f"<td>{psp_display}</td><td>{standard_text}</td>"
               f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/skr/edit?id={row[0]}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
               f" {eye_icon}{del_icon}</td></tr>")

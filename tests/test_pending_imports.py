@@ -43,7 +43,7 @@ NOT_A_LINK = pytest.mark.skipif(not hasattr(os, 'symlink'), reason='keine symbol
 
 def _statement(name='eins.xml', transactions=None):
     return {'filename': name, 'bank_code': 'CAMT', 'iban': IBAN_A, 'document_date': '2026-03-31',
-            'transactions': transactions if transactions is not None else [_txn('2026-03-15', -9.99, 'Netflix')]}
+            'transactions': transactions if transactions is not None else [_txn('2026-03-15', -9.99, 'Musterabo')]}
 
 
 def _folder(base=None):
@@ -316,7 +316,7 @@ def test_discard_is_answered_with_a_json_503_during_a_restore(server_port, auto_
 
 # ── Zurückschreiben ──────────────────────────────────────────────────────────
 def test_a_partial_import_rewrites_the_preview_in_one_step_and_leaves_nothing_behind(db_two_accounts, pending_factory):
-    files = [_statement('eins.xml', [_txn('2026-03-15', -9.99, 'Netflix')]), _statement('zwei.xml', [_txn('2026-03-16', -5.0, 'Neu')])]
+    files = [_statement('eins.xml', [_txn('2026-03-15', -9.99, 'Musterabo')]), _statement('zwei.xml', [_txn('2026-03-16', -5.0, 'Neu')])]
     identifier = pending_factory(files)
     status, body = handlers.handle_confirm_import(db_two_accounts, {'import_id': [identifier], 'file_index': ['0']})
     assert status == 200 and json.loads(body)['all_done'] is False
