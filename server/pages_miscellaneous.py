@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
 Seite „Daten“ (Adresse ``/miscellaneous``) – Datensicherung, vorhandene Sicherungen, Wiederherstellung, Bestand leeren (nur Administratoren,
-nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen. Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
+nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen; ganz oben, nur bei Funden, der Kasten „Werte, die keine Zahlen sind“ (``_numbers_box``). Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
 """
 import html as _html
 import re
@@ -363,8 +363,9 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
 
     s += '<div class="grid3Cols gridMain">'
     # Zwei Kästen in einem DIV: DATEV-Export und Zahlungszuordnungen (die Datenbank-Übersicht, die SQL-Konsole und der
-    # DB-Export stehen auf der About-Seite, siehe ``pages.PageAbout``)
+    # DB-Export stehen auf der About-Seite, siehe ``pages.PageAbout``); darüber, nur bei Funden, der Kasten der Zahlenspalten
     s += '\t<div class="grid1Col gridMiddle">'
+    s += _numbers_box(db)
     # ── DATEV Export ──────────────────────────────────────────────────────────
     s += '\t\t<div class="rectRounded">'
     import datetime
@@ -438,8 +439,10 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
           '<button type="submit" class="coloredButton bg-blue">Zahlungszuordnungen prüfen</button>'
           '</form>')
     if check_payments:
-        findings = db.find_payment_inconsistencies()
-        if not findings:
+        findings = _payment_findings(db)
+        if findings is None:
+            s += f'<p class="errorColor">{_html.escape(PAYMENT_CHECK_FAILED)}</p>'
+        elif not findings:
             s += '<p class="successColor">Keine Unstimmigkeiten gefunden.</p>'
         else:
             shown = findings[:50]
@@ -1061,6 +1064,73 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
 
     s += Footer()
     return s
+
+
+#: Meldung unter „Zahlungszuordnungen“, wenn sich die Prüfung nicht ausführen lässt (``_payment_findings``)
+PAYMENT_CHECK_FAILED = 'Die Prüfung ließ sich nicht ausführen – Einzelheiten stehen im Server-Log.'
+
+
+def _payment_findings(db):
+    """Die Befunde der Prüfung der Zahlungszuordnungen (``Database.find_payment_inconsistencies``) oder ``None``, wenn sie scheitert: Steht in einer
+    Zahlenspalte Text, rechnet die Prüfung nicht mehr – die Seite *Daten* bleibt dann erreichbar (der Kasten „Werte, die keine Zahlen sind“ nennt die
+    Spalte, der volle Fehler steht im Server-Log), statt mit einem Fehler abzubrechen."""
+    try:
+        return db.find_payment_inconsistencies()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+#: Der Kasten „Werte, die keine Zahlen sind“ (``_numbers_box``, nur bei Funden) und die feste Seite, wenn eine Anfrage daran scheitert
+#: (``PageNonNumeric``, ``NUMBERS_ERROR_JSON`` für die JSON-Routen; ``server/app.py``): Titel, Zeile je Fund (``numbers_line``) und Hinweis stehen nur
+#: hier. Genannt werden Namen von Tabellen und Spalten und Zahlen – nie ein Wert aus dem Bestand.
+NUMBERS_TITLE = 'Werte, die keine Zahlen sind'
+NUMBERS_HINT = ('In diesen Spalten steht Text, wo die App Zahlen erwartet. Auswertungen können dadurch falsch sein. Solche Werte entstehen nicht '
+                'über die Masken, sondern etwa über die SQL-Konsole oder eine zurückgespielte Sicherung. Berichtigen lässt sich das über die '
+                'SQL-Konsole (Administrator) oder durch Zurückspielen einer früheren Sicherung.')
+NUMBERS_ERROR_TITLE = 'Der Bestand enthält Werte, die keine Zahlen sind'
+NUMBERS_ERROR_SENTENCE = 'Diese Seite lässt sich deshalb nicht anzeigen.'
+NUMBERS_ERROR_JSON = 'Der Bestand enthält Werte, die keine Zahlen sind – Einzelheiten zeigt die Seite Daten.'
+NUMBERS_ERROR_LINK = 'Zur Seite Daten'
+
+
+def numbers_line(table, column, count):
+    """Die Zeile eines Funds: ``Tabelle <Tabelle>, Spalte <Spalte>: <n> Zeile(n)`` (``Database.non_numeric_values``)."""
+    return f'Tabelle {table}, Spalte {column}: {count} {"Zeile" if count == 1 else "Zeilen"}'
+
+
+def _numbers_list(findings):
+    """Die Funde als Liste, je Fund eine Zeile. Tabellen und Spalten können aus der SQL-Konsole stammen: jeder Name steht maskiert da."""
+    items = ''.join(f'<li>{_html.escape(numbers_line(table, column, int(count)), quote=True)}</li>' for table, column, count in findings)
+    return f'<ul>{items}</ul>'
+
+
+def _numbers_box(db):
+    """Der Kasten „Werte, die keine Zahlen sind“: nur, wenn die Bestandsprüfung (``Database.non_numeric_values``) etwas findet – auch im Demo-Modus
+    (sie ändert nichts). Er nennt die Zahlenspalten mit Text und den Hinweis; ein Knopf oder eine Aktion gehört nicht dazu: Berichtigt wird über die
+    SQL-Konsole oder die Wiederherstellung."""
+    findings = db.non_numeric_values()
+    if not findings:
+        return ''
+    return f'''
+    <div class="rectRounded">
+        <h2>{_html.escape(NUMBERS_TITLE)}</h2>
+        {_numbers_list(findings)}
+        <p class="hint">{_html.escape(NUMBERS_HINT)}</p>
+    </div>
+    '''
+
+
+def PageNonNumeric(findings):
+    """Die feste Seite, wenn eine Anfrage scheitert und der Bestand Werte enthält, die keine Zahlen sind (``server/app.py``, nur auf dem Fehlerweg):
+    Überschrift, ein Satz, die Funde wie im Kasten der Seite *Daten* (``findings`` aus ``Database.non_numeric_values``), derselbe Hinweis und ein
+    Verweis auf diese Seite. Kein Ausnahmetext, kein Pfad, kein Wert aus dem Bestand. Wie die anderen festen Fehlerseiten ohne Gerüst, Stylesheet und
+    Datenbankzugriff: Sie braucht nur die Funde und gilt für jede Adresse, auch unter ``/m`` (dort laden die Seiten nur ``mobil.css``)."""
+    return ("<!DOCTYPE html>\n<html><head><meta charset='UTF-8'><title>uBuchhaltung</title></head><body>"
+            f'<h1>{_html.escape(NUMBERS_ERROR_TITLE)}</h1><p>{_html.escape(NUMBERS_ERROR_SENTENCE)}</p>'
+            f'{_numbers_list(findings)}<p>{_html.escape(NUMBERS_HINT)}</p>'
+            f'<p><a href="/miscellaneous">{_html.escape(NUMBERS_ERROR_LINK)}</a></p></body></html>')
 
 
 LEFTOVERS_HINT = ('In einem Ordner „replaced_…“ liegt der Stand vor einer Wiederherstellung, die nicht zu Ende kam – er kann der einzige '

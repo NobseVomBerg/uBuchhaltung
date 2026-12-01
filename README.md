@@ -359,6 +359,9 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
   bevor er schreibt. Regeln: [`docs/regeln/auswertungen.md`](docs/regeln/auswertungen.md)
 - **Datensicherung und Wiederherstellung:** Archiv nach `<Datenordner>/backup/` (7-Zip, sonst `.zip`; nur Datenbank oder alle Daten); vorhandene Sicherungen
   lassen sich herunterladen und löschen (nicht im Demo-Modus). Regeln: [`docs/regeln/sicherung.md`](docs/regeln/sicherung.md)
+- **Reste einer abgebrochenen Wiederherstellung** zeigt die Seite an; entfernt werden sie nur auf Wunsch, einzeln angehakt und mit Bestätigungswort.
+- **Werte, die keine Zahlen sind:** Steht in einer Zahlenspalte Text (möglich nach einer zurückgespielten Sicherung oder über die SQL-Konsole), nennt die
+  Seite Tabelle, Spalte und Zahl der Zeilen. Die App meldet das nur; berichtigt wird von Hand.
 - **Bestand leeren** (nur Administratoren, für die Anfangszeit): löscht Buchungen, Bankbewegungen, Anlagen, Rechnungen, Angebote, Belege,
   Kontakte, Arbeitszeiten, Fahrten und das SQL-Protokoll, setzt die Nummernkreise auf 0 und räumt den Datenordner leer – auch
   Kontoauszüge und Fassungen; es bleiben nur Datenbank, Logos und Sicherungen. Gedacht vor einem Neuaufbau, etwa einem erneuten

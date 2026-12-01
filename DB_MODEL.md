@@ -55,7 +55,8 @@ die Oberfläche lädt sie nicht. Dateien: `test_accounts`, `test_articles` (50),
 ## Tabellendefinitionen
 
 Beträge sind `INTEGER` in Minor Units (1 = 0,0001 EUR, `money.SCALE` = 4), Daten ISO 8601, Steuersätze in `Bookings`/`DocumentReadings`
-als Anteil (0.19). Die meisten Tabellen tragen keine CHECK-Regeln; was ein Feld tragen darf, prüft die Anwendung.
+als Anteil (0.19). Die meisten Tabellen tragen keine CHECK-Regeln; was ein Feld tragen darf, prüft die Anwendung. Eine Zahlenspalte (`INTEGER`, `REAL`)
+nimmt in SQLite auch Text; ob so ein Wert im Bestand steht, meldet `Database.non_numeric_values` (Kasten auf der Seite *Daten*, `docs/regeln/sicherung.md`).
 
 ### 1. ChartOfAccounts (Kontenrahmen)
 

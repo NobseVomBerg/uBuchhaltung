@@ -47,7 +47,7 @@ from .pages_masterdata import (
 )
 from .pages_tax_rates import PageTaxRates
 from .pages_contacts import PageContacts, PageContactNew, PageContactEdit
-from .pages_miscellaneous import PageMiscellaneous
+from .pages_miscellaneous import NUMBERS_ERROR_JSON, PageMiscellaneous, PageNonNumeric
 from .pages_transactions import PageTransactions
 from .pages_dashboard import PageDashboard, stored_view
 from .pages_bwa import BWA_CSV_FAILED_TEXT, PDF_FAILED_TEXT, BwaQuery, PageBwa, read_pdf_query, read_variant
@@ -476,6 +476,16 @@ _JSON_ANSWER_ROUTES = (_JSON_PATHS | _GENERATE_PATHS | _UPLOAD_PATHS | _SEARCH_P
                        | frozenset({"/upload_receipts", "/masterdata/contacts/upload-logo",
                                     "/confirm_transactions", "/execute_sql"}))
 
+# Feste Antworten auf einen Fehler, den die Anfrage nicht selbst abfängt: Der volle Fehler steht im Server-Log, die Antwort nennt nie einen
+# Ausnahmetext oder Pfad. ``INTERNAL_ERROR_*``: die Anfrage scheitert (``_respond_internal_error``); ``OPEN_FAILED_*``: die Datenbank lässt
+# sich nicht öffnen (``_open_db``).
+INTERNAL_ERROR_PAGE = ("<h1>Server Fehler</h1><p>Es ist ein interner Fehler "
+                       "aufgetreten. Details stehen im Server-Log.</p>")
+INTERNAL_ERROR_TEXT = 'Interner Fehler – Einzelheiten stehen im Server-Log.'
+OPEN_FAILED_PAGE = ("<h1>Datenbank konnte nicht geöffnet werden</h1><p>Beim Öffnen der Datenbank ist ein Fehler "
+                    "aufgetreten. Einzelheiten stehen im Server-Log.</p>")
+OPEN_FAILED_TEXT = 'Die Datenbank konnte nicht geöffnet werden – Einzelheiten stehen im Server-Log.'
+
 
 class SimpleWebServer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -513,6 +523,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         self._request_begun = False
         self._request_parsed = False
         self._session_renewal = None                # gilt nur für EINE Anfrage, siehe ``_gate`` und ``end_headers``
+        self._head_sent = False                     # ebenso: die Köpfe der Antwort sind hinaus (``end_headers``, ``_respond_internal_error``)
+        self._interim = False
         try:
             super().handle_one_request()
         except ConnectionError as exc:
@@ -596,11 +608,17 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.send_header('Set-Cookie', renewal)
 
             super().end_headers()                                       # Call the Base
+            if not getattr(self, '_interim', False):
+                self._head_sent = True                                  # ab hier folgt der Body: Eine zweite Antwort stünde mitten darin
         finally:
             # Eine Keep-Alive-Verbindung beantwortet viele Anfragen mit dieser Instanz: Die Merkmale gelten nur für die laufende Antwort
             self._cache_control_sent = False
             self._session_cookie_sent = False
             self._session_renewal = None
+
+    def send_response_only(self, code, message=None):
+        self._interim = int(code) < 200                                 # ``100 Continue`` ist noch nicht die Antwort
+        super().send_response_only(code, message)
 
     def send_error(self, code, message=None, explain=None):
         # Kaputte Anfragezeile: Bis dahin gilt die Anfrage als HTTP/0.9, und je nach Patch-Stand
@@ -718,7 +736,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
     def _open_db(self):
         """Wie ``_maybe_db``; stammt die Datenbank von einer neueren Programmversion,
-        wird das dem Nutzer gesagt (Antwort gesendet, Rückgabe ``False``)."""
+        wird das dem Nutzer gesagt (Antwort gesendet, Rückgabe ``False``).
+
+        Jede andere Ausnahme beim Öffnen endet mit der festen Antwort ``OPEN_FAILED_*`` (500, JSON, wo die Seite JSON erwartet; der volle
+        Fehler im Server-Log). Der Aufruf steht in ``_dispatch_get`` und ``_dispatch_post`` vor ihrem ``try``, und ``handle_one_request`` der
+        Standardbibliothek fängt nur ``TimeoutError``: Sonst bräche die Verbindung ohne Antwort ab."""
         try:
             return self._maybe_db()
         except SchemaTooNewError as e:
@@ -739,6 +761,16 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                               "gescheitert. Die Datenbank wurde nicht geöffnet und nicht "
                               "verändert. Bitte Schreibrechte und freien Speicherplatz im Ordner "
                               "der Datenbank prüfen; Einzelheiten stehen im Server-Log.</p>")
+            return False
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            self._drain_body()
+            if self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES:
+                # die Schlüssel, die die Seiten lesen – wie bei ``_refuse_restoring``
+                self._respond_json(500, {'success': False, 'ok': False, 'error': OPEN_FAILED_TEXT, 'errors': [OPEN_FAILED_TEXT]})
+            else:
+                self.respond(500, OPEN_FAILED_PAGE)
             return False
 
     def _session_token(self):
@@ -1357,6 +1389,32 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         self.respond(status_code, json.dumps(payload), headers=headers,
                      content_type="application/json")
 
+    def _respond_internal_error(self, db, as_json=False):
+        """500 auf eine unerwartete Ausnahme der Anfrage (der volle Fehler steht schon im Server-Log): als JSON ``{'success': False, 'error': …}``
+        (``as_json``: die Routen, die JSON lesen) oder als feste Seite.
+
+        Nur auf diesem Fehlerweg läuft die Bestandsprüfung ``Database.non_numeric_values``: Stehen in Zahlenspalten Werte, die keine Zahlen
+        sind, ist das der wahrscheinlichste Grund – die Antwort nennt dann Tabellen und Spalten (nie einen Wert, einen Ausnahmetext oder einen
+        Pfad), mit dem Verweis auf die Seite *Daten*. Ohne Funde, oder scheitert die Prüfung selbst, bleibt es beim allgemeinen Fehler.
+
+        Sind die Köpfe einer Antwort schon hinaus (``_head_sent``), folgt keine zweite Antwort: Die Verbindung wird geschlossen, sonst nichts."""
+        if getattr(self, '_head_sent', False):
+            self.close_connection = True            # die Köpfe sind hinaus (wie bei ``_send_backup_download``): keine zweite Antwort in den laufenden Body
+            return
+        findings, page = [], None
+        try:
+            findings = [] if db is None else db.non_numeric_values()
+            if findings and not as_json:
+                page = PageNonNumeric(findings)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            findings, page = [], None
+        if as_json:
+            self._respond_json(500, {'success': False, 'error': NUMBERS_ERROR_JSON if findings else INTERNAL_ERROR_TEXT})
+        else:
+            self.respond(500, INTERNAL_ERROR_PAGE if page is None else page)
+
     def _post_wiso_fdb_upload(self):
         """POST /wiso/fdb-upload?slot=client|standard[&upload=<Kennung>]: die WISO-Datenbank (``DB1.FDB`` im Slot ``client``,
         ``DB0.FDB`` im Slot ``standard``) als roher Body in den Zwischenordner des Benutzers legen
@@ -1446,7 +1504,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 raise                               # die Antwort ließ sich nicht zustellen: nichts mehr senden
             import traceback
             traceback.print_exc()
-            self._respond_json(500, {'success': False, 'error': 'Interner Fehler – Einzelheiten stehen im Server-Log.'})
+            self._respond_internal_error(db, as_json=True)
             return
         self._respond_json(status_code, payload)
 
@@ -1499,8 +1557,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 raise                               # die Antwort ließ sich nicht zustellen: nichts mehr senden
             import traceback
             traceback.print_exc()
-            self._respond_json(500, {'success': False, 'error':
-                                     'Interner Fehler – Einzelheiten stehen im Server-Log.'})
+            self._respond_internal_error(db, as_json=True)
             return
         self.respond(status_code, response, content_type="application/json")
 
@@ -1541,7 +1598,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     or route in _UPLOAD_PATHS):
                 self._respond_post_only()
                 return
-            if self.path == "/" or self.path == "/dashboard" or self.path.startswith("/dashboard?"):
+            if route == "/" or self.path == "/dashboard" or self.path.startswith("/dashboard?"):
                 if db.is_first_run():
                     self.respond(303, "", headers={"Location": "/setup"})
                     return
@@ -1706,7 +1763,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                         self.respond(500, USTVA_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
                     else:
                         self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
-            elif self.path == "/setup":
+            elif route == "/setup":
                 # Erststart: solange noch kein Administrator angelegt ist, die
                 # Ersteinrichtung zeigen; danach das gewohnte Kontaktformular.
                 if self._needs_setup:
@@ -1760,7 +1817,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._send_invoice_document(invoice_id, 'pdf', "application/pdf",
                                             disposition=disposition)
                 return
-            elif self.path == "/invoice/reminders":
+            elif route == "/invoice/reminders":
                 self.respond(200, pages.PageReminders(db))
             # ── Angebote (Quotes) ─────────────────────────────────────────
             elif self.path == "/quote" or self.path.startswith("/quote?"):
@@ -1782,7 +1839,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._send_invoice_document(_id_param(qs), 'pdf', "application/pdf",
                                             disposition=disposition, doc_type='quote')
                 return
-            elif self.path == "/dashboard":
+            elif route == "/dashboard":
                 self.respond(200, PageDashboard(db, view=stored_view(db)))
             # ── Master Data (Stammdaten) ──────────────────────────────────
             elif route == "/masterdata":
@@ -2024,7 +2081,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.startswith("/contacts/"):
                 new_path = self.path.replace("/contacts/", "/masterdata/contacts/")
                 self.respond(301, "", headers={"Location": new_path})
-            elif self.path == "/skr":
+            elif route == "/skr":
                 self.respond(301, "", headers={"Location": "/masterdata/skr"})
             elif self.path.startswith("/edit_skr"):
                 new_path = self.path.replace("/edit_skr", "/masterdata/skr/edit")
@@ -2089,8 +2146,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # (Information Disclosure). Client erhaelt eine generische Seite.
             import traceback
             traceback.print_exc()
-            self.respond(500, "<h1>Server Fehler</h1><p>Es ist ein interner Fehler "
-                              "aufgetreten. Details stehen im Server-Log.</p>")
+            self._respond_internal_error(db)
         finally:
             userctx.clear()
 
@@ -2146,13 +2202,37 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         self._run_locked(self._dispatch_post)
 
     def _dispatch_post(self):
-        if self._auth_routes_post():
+        """Die POST-Anfrage bearbeiten: Anmeldung und Abmeldung (``_auth_routes_post``), dann alle übrigen Routen (``_post_routes``).
+
+        Beides läuft über ``_answer_failures``: Eine unerwartete Ausnahme in einem Zweig – auch in einem, der nicht im allgemeinen ``try`` von
+        ``_post_routes`` steht (Dokumente erzeugen, Uploads, Logo) – endet mit einer festen Antwort statt ohne."""
+        if self._answer_failures(None, self._auth_routes_post):
             userctx.clear()
             return
         db = self._open_db()
         if db is False:
             return
+        self._answer_failures(db, self._post_routes, db)
 
+    def _answer_failures(self, db, branch, *args):
+        """``branch(*args)`` ausführen und seinen Rückgabewert zurückgeben. Scheitert er mit einer unerwarteten Ausnahme, ist der volle Fehler im
+        Server-Log und die Antwort fest (``_respond_internal_error``: JSON auf den Routen von ``_JSON_ANSWER_ROUTES``, sonst die Seite); Rückgabe
+        ``True`` (beantwortet). Nie beantwortet wird, was die Verbindung selbst betrifft: eine Zeitüberschreitung oder ein Abbruch beim Lesen des Bodys
+        (``handle_one_request`` schließt sie) und eine Antwort, die sich nicht zustellen ließ (``wfile.failed``)."""
+        try:
+            return branch(*args)
+        except (TimeoutError, ConnectionError):
+            raise
+        except Exception:
+            if self.wfile.failed:
+                raise
+            import traceback
+            traceback.print_exc()
+            self._respond_internal_error(db, as_json=self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES)
+            return True
+
+    def _post_routes(self, db):
+        """Die POST-Routen eines Benutzers mit geöffneter Datenbank ``db`` (``_dispatch_post``)."""
         # ── CSRF für fetch-Routen (Body wird erst im Handler gelesen): Token
         # kommt als X-CSRF-Token-Header (Footer-JS umhüllt window.fetch).
         # /wiso/import ist ein klassisches Multipart-Formular und prüft das
@@ -2418,8 +2498,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # Vollen Traceback nur ins Server-Log, nie an den Client.
             import traceback
             traceback.print_exc()
-            self.respond(500, "<h1>Server Fehler</h1><p>Es ist ein interner Fehler "
-                              "aufgetreten. Details stehen im Server-Log.</p>")
+            self._respond_internal_error(db)
 
     def respond(self, status_code, content, headers=None, content_type="text/html"):
         # Send HTTP status and headers
