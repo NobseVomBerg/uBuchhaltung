@@ -1215,7 +1215,7 @@ def test_afa_der_app_wird_nicht_mit_einer_wiso_afa_verwechselt(db_with_coa, tmp_
     assert _euer_total(db, 6220) == -800.0
 
 
-@pytest.mark.parametrize('text', ['Rechnung 100 € netto', 'Büro – Material', 'Abo Netflix…',
+@pytest.mark.parametrize('text', ['Rechnung 100 € netto', 'Büro – Material', 'Abo Musterabo…',
                                   'Test … Ende'],
                          ids=['Euro', 'Gedankenstrich', 'Auslassung am Ende', 'Auslassung in der Mitte'])
 def test_text_mit_cp1252_zeichen_stimmt_in_csv_und_datenbank_ueberein(db_with_coa, tmp_path, text):

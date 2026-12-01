@@ -11,9 +11,9 @@
   legt nur die genannten Umsätze an, einer ohne wird ganz importiert. Die Duplikat-Zählung bleibt exakt wie sonst; geprüft wird
   streng und vor dem ersten Schreiben (ungültig → 400 „Ungültige Auswahl“, Konto ohne Auswahl → 400 „Für ein reines
   Geschäftskonto …“, nichts ist importiert).
-* Die Seite zeigt Kästchen, Suchfeld, „Alle“/„Keine“ und den Zähler nur bei ``selectable``; Datenwerte stehen maskiert. Bei
+* Die Seite zeigt Kästchen, Suchfeld, „Alle“/„Keine“ und den Zähler nur bei ``selectable``; Datenwerte stehen als Text im Baum. Bei
   ``selectable`` steht die Liste beim Anzeigen der Vorschau aufgeklappt (Knopf „Umsätze auswählen“, er klappt sie weiter zu und
-  auf); ohne Auswahl bleibt sie hinter „Alle Einzelbuchungen“ zugeklappt, Zeichen für Zeichen wie vorher.
+  auf); ohne Auswahl bleibt sie hinter „Alle Einzelbuchungen“ zugeklappt (``display:none``).
 * Das Bankkonto-Formular führt das Kennzeichen „Reines Geschäftskonto“ (Standard angehakt) mit einem versteckten Feld
   ``business_only_field``; ohne dieses Feld bleibt der gespeicherte Wert.
 
@@ -21,8 +21,6 @@ Namen, Beträge und IBANs sind erfundene Testwerte.
 """
 import json
 import re
-import shutil
-import subprocess
 from contextlib import closing
 
 import pytest
@@ -37,13 +35,12 @@ from tests.test_confirm_import import (IBAN_A, IBAN_B, _bank_bookings, _txn,  # 
 from tests.test_import_upload_http import (NO_NODE, Tree, _buttons, _camt, _multipart, _node, _preview_source, _text,
                                            _walk)
 
-NODE = shutil.which('node')
 IBAN_CASH = 'DE02200505501015871393'
 INVALID = {'ok': False, 'error': 'Ungültige Auswahl'}
 MIXED_ONLY = {'ok': False, 'error': 'Für ein reines Geschäftskonto wird der Auszug vollständig importiert. '
                                     'Bitte die Vorschau verwerfen und die Datei erneut hochladen.'}
 
-ROWS = [_txn('2025-01-10', -10.0, 'Netflix'), _txn('2025-01-11', -20.0, 'Miete'), _txn('2025-01-12', -30.0, 'Privat Kino'),
+ROWS = [_txn('2025-01-10', -10.0, 'Musterabo'), _txn('2025-01-11', -20.0, 'Miete'), _txn('2025-01-12', -30.0, 'Privat Kino'),
         _txn('2025-01-13', -40.0, 'Strom'), _txn('2025-01-14', 50.0, 'Erstattung')]
 
 
@@ -95,9 +92,9 @@ def _confirm(db, import_id, selection=None, file_index=None, **extra):
 def test_the_preview_carries_index_importability_and_selectability(books):
     acc_a = _account_id(books, IBAN_A)
     books.insert_booking(date_booking='2025-01-10', amount=-10.0, account_id=acc_a, foreign_bank_account='DE00FOREIGN',
-                         recipient_client='Partner', text='Netflix', booking_type='bank')
+                         recipient_client='Partner', text='Musterabo', booking_type='bank')
     incomplete = _txn(None, 5.0, 'ohne Datum')
-    files = [_file('a.xml', [_txn('2025-01-10', -10.0, 'Netflix'), _txn('2025-01-11', -20.0, 'Miete'), incomplete,
+    files = [_file('a.xml', [_txn('2025-01-10', -10.0, 'Musterabo'), _txn('2025-01-11', -20.0, 'Miete'), incomplete,
                              _txn('2025-01-13', -40.0, 'Strom')]),
              _file('b.xml', [_txn('2025-01-11', -5.0, 'Neu')], iban=IBAN_B),
              _file('c.xml', [_txn('2025-01-11', -5.0, 'Fremd')], iban='DE00000000001000000001')]
@@ -192,7 +189,7 @@ def test_a_statement_without_an_entry_is_booked_whole_next_to_one_with_an_entry(
     first, second = answer['results']
     assert status == 200 and answer['all_done'] is True
     assert (first['inserted'], first['skipped_unselected']) == (1, 4) and (second['inserted'], second['skipped_unselected']) == (2, 0)
-    assert sorted(_texts(books)) == ['B-1', 'B-2', 'Netflix']
+    assert sorted(_texts(books)) == ['B-1', 'B-2', 'Musterabo']
 
 
 def test_a_single_statement_import_with_a_selection_leaves_the_others_open(books, pending_factory):
@@ -217,8 +214,8 @@ def test_the_duplicate_count_is_the_same_with_and_without_a_selection(books, pen
     """Der Bestand hat schon einen von zwei gleichen Umsätzen: Der erste der Datei ist das Duplikat, der zweite neu – ob etwas
     gewählt ist oder nicht. Die Zählung rückt für jede Zeile vor, gewählt oder nicht."""
     books.insert_booking(date_booking='2025-01-10', amount=-10.0, account_id=_account_id(books, IBAN_A),
-                         foreign_bank_account='DE00FOREIGN', recipient_client='Partner', text='Netflix', booking_type='bank')
-    twice = [_txn('2025-01-10', -10.0, 'Netflix'), _txn('2025-01-10', -10.0, 'Netflix')]
+                         foreign_bank_account='DE00FOREIGN', recipient_client='Partner', text='Musterabo', booking_type='bank')
+    twice = [_txn('2025-01-10', -10.0, 'Musterabo'), _txn('2025-01-10', -10.0, 'Musterabo')]
     preview = build_import_preview(books, {'files': [_file('a.xml', twice)]})['files'][0]
     assert [t['dup'] for t in preview['transactions']] == [True, False]
     status, answer = _confirm(books, pending_factory([_file('a.xml', twice)]), selection)
@@ -549,8 +546,8 @@ def preview(books):
     unvollständige Zeile, feindlicher Text, ein langer Verwendungszweck), Karte 1 auf dem reinen Geschäftskonto, Karte 2 ohne
     Konto."""
     books.insert_booking(date_booking='2025-01-10', amount=-10.0, account_id=_account_id(books, IBAN_A),
-                         foreign_bank_account='DE00FOREIGN', recipient_client='Partner', text='Netflix', booking_type='bank')
-    files = [_file('a.xml', [_txn('2025-01-10', -10.0, 'Netflix'), _txn('2025-01-11', -20.0, 'Miete', recipient=HOSTILE),
+                         foreign_bank_account='DE00FOREIGN', recipient_client='Partner', text='Musterabo', booking_type='bank')
+    files = [_file('a.xml', [_txn('2025-01-10', -10.0, 'Musterabo'), _txn('2025-01-11', -20.0, 'Miete', recipient=HOSTILE),
                              _txn(None, 5.0, 'ohne Datum'), _txn('2025-01-13', -40.0, LONG_TEXT),
                              _txn('2025-01-14', 1234.5, '</td><img src=x onerror=alert(1)>')]),
              _file('b.xml', [_txn('2025-01-11', -5.0, 'Neu'), _txn('2025-01-12', -6.0, 'Neu 2')], iban=IBAN_B),
@@ -577,6 +574,13 @@ def _toggle_and_list(card):
     return button, listing
 
 
+def _follows(card, first, second):
+    """Ob ``second`` unmittelbar hinter ``first`` unter den Kindern von ``card`` steht (dieselben Knoten, nicht gleiche)."""
+    children = card['children']
+    at = next(i for i, node in enumerate(children) if node is first)
+    return children[at + 1] is second
+
+
 @NO_NODE
 def test_a_selectable_card_has_a_checkbox_per_row_a_search_field_all_none_and_the_counter(tmp_path, books, preview):
     out = _render(tmp_path, books, preview['files'])
@@ -600,25 +604,28 @@ def test_a_selectable_card_has_a_checkbox_per_row_a_search_field_all_none_and_th
 
 @NO_NODE
 def test_a_selectable_card_is_opened_when_the_preview_appears_and_its_button_says_select_rows(tmp_path, books, preview):
-    """Die Auswahl stand zugeklappt hinter „Alle Einzelbuchungen“ und wurde nicht gefunden, obwohl der Import-Knopf schon
-    „Importieren (n ausgewählt)“ sagte: Jetzt steht die Liste offen (kein ``display:none``), der Knopf heißt „Umsätze auswählen“."""
-    out = _render(tmp_path, books, preview['files'])
-    button, listing = _toggle_and_list(_cards(out)[0])
+    """Bei einer Karte mit Auswahl steht die Liste beim Anzeigen offen (kein ``display:none``), und der Knopf heißt „Umsätze
+    auswählen“ – zugeklappt fände man die Kästchen nicht, obwohl der Import-Knopf schon „Importieren (n ausgewählt)“ sagt."""
+    card = _cards(_render(tmp_path, books, preview['files']))[0]
+    button, listing = _toggle_and_list(card)
     assert _text(button) == 'Umsätze auswählen' and listing['attrs'] == {'id': 'det-0'}
     assert _by_class(listing, 'input', 'selBox') and _by_class(listing, 'input', 'selSearch')    # Kästchen und Suchfeld liegen darin
-    assert ('<button type="button" class="coloredButton btn-sm bg-gray btnToggleDet" data-target="det-0">Umsätze auswählen</button>'
-            '<div id="det-0">') in out['html']
+    assert button['attrs'] == {'class': 'coloredButton btn-sm bg-gray btnToggleDet', 'type': 'button', 'data-target': 'det-0'}
+    assert _follows(card, button, listing)
 
 
 @NO_NODE
-def test_a_card_without_the_selection_keeps_the_closed_list_and_the_old_button_character_for_character(tmp_path, books, preview):
-    """Reines Geschäftskonto (Karte 1) und Datei ohne Konto (Karte 2): Knopf „Alle Einzelbuchungen“, Liste zugeklappt – wie bisher."""
-    out = _render(tmp_path, books, preview['files'])
+def test_a_card_without_the_selection_has_a_closed_list_behind_the_button_all_single_bookings(tmp_path, books, preview):
+    """Reines Geschäftskonto (Karte 1) und Datei ohne Konto (Karte 2): Knopf „Alle Einzelbuchungen“, die Liste folgt ihm
+    unmittelbar und ist zugeklappt (``display:none``)."""
+    cards = _cards(_render(tmp_path, books, preview['files']))
     for number in (1, 2):
-        button, listing = _toggle_and_list(_cards(out)[number])
+        card = cards[number]
+        button, listing = _toggle_and_list(card)
         assert _text(button) == 'Alle Einzelbuchungen' and listing['attrs'] == {'id': f'det-{number}', 'style': 'display:none'}
-        assert ('<button type="button" class="coloredButton btn-sm bg-gray btnToggleDet" data-target="det-%d">Alle Einzelbuchungen</button>'
-                '<div id="det-%d" style="display:none">' % (number, number)) in out['html']
+        assert button['attrs'] == {'class': 'coloredButton btn-sm bg-gray btnToggleDet', 'type': 'button',
+                                   'data-target': f'det-{number}'}
+        assert _follows(card, button, listing)
 
 
 @NO_NODE
@@ -681,101 +688,51 @@ def test_a_preview_without_selectable_renders_like_before(tmp_path, books, previ
     assert _text(button) == 'Alle Einzelbuchungen' and listing['attrs']['style'] == 'display:none'      # zugeklappt wie bisher
 
 
-def test_the_page_offers_csv_uploads_and_the_new_markup_adds_no_inline_style(tmp_db):
+def test_the_page_offers_csv_uploads(tmp_db):
     from server.pages_transactions import PageTransactions
-    from tests.test_import_upload_http import _page_script
     page = PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
     assert 'CSV (Umsatzliste der DKB)' in page and '.csv' in page.split('id="fileInput"')[1].split('>')[0]
-    script = _page_script(tmp_db)
-    card = script[script.index('function renderCard('):script.index("document.addEventListener('click'")]
-    new_markup = card[card.index('const fileNo'):card.index("h += '</table></div>'")]
-    assert new_markup.count('style=') == 1                                               # nur der bisherige Einklapp-Container
 
 
-def test_the_page_source_closes_the_list_and_keeps_the_old_label_only_for_a_card_without_the_selection(tmp_db):
-    """Ohne Node prüfbar (die Tests der gerenderten Karte oben laufen nur mit Node): Im Quelltext hängt das ``display:none`` der
-    Liste und die Beschriftung des Knopfes an ``f.selectable`` – nie wieder bedingungslos zugeklappt."""
-    from tests.test_import_upload_http import _page_script
-    script = _page_script(tmp_db)
-    card = script[script.index('function renderCard('):script.index("document.addEventListener('click'")]
-    assert "(f.selectable ? 'Umsätze auswählen' : 'Alle Einzelbuchungen')" in card
-    assert "(f.selectable ? '' : ' style=\"display:none\"')" in card
-    assert '" style="display:none">' not in card
+@NO_NODE
+def test_the_cards_use_an_inline_style_only_to_close_a_list(tmp_path, books, preview):
+    """Außer dem ``display:none`` an der zugeklappten Liste (Karte 1 und 2) trägt kein Element der Karten ein ``style``."""
+    styled = [n for n in _walk(Tree(_render(tmp_path, books, preview['files'])['html']).root) if 'style' in n['attrs']]
+    assert [(n['attrs']['id'], n['attrs']['style']) for n in styled] == [('det-1', 'display:none'), ('det-2', 'display:none')]
+
+
+def _card_with(selectable, forceable):
+    """Eine Karte mit einem Umsatz, von Hand gebaut (ohne Datenbank): ``selectable`` und ``forceable`` wie der Server sie meldet."""
+    return {'file_index': 0, 'filename': 'a.xml', 'bank_code': 'CAMT', 'iban': IBAN_A, 'document_date': '2025-01-31', 'status': 'ok',
+            'account_name': 'Konto A', 'total': 1, 'new_count': 1, 'dup_count': 0, 'selectable': selectable,
+            'transactions': [{'index': 0, 'date': '2025-01-10', 'recipient': 'Partner', 'reference': 'Musterabo', 'amount': -10.0,
+                              'dup': False, 'importable': True, 'forceable': forceable}]}
+
+
+@NO_NODE
+@pytest.mark.parametrize('selectable, forceable, label, closed', [
+    pytest.param(False, False, 'Alle Einzelbuchungen', True, id='ohne-Auswahl-zugeklappt'),
+    pytest.param(True, False, 'Umsätze auswählen', False, id='mit-Auswahl-offen'),
+    pytest.param(False, True, 'Alle Einzelbuchungen', False, id='mit-verdaechtiger-Zeile-offen'),
+    pytest.param(True, True, 'Umsätze auswählen', False, id='mit-beidem-offen'),
+])
+def test_the_list_is_closed_only_for_a_card_with_neither_a_selection_nor_a_suspect_row(tmp_path, books, selectable, forceable,
+                                                                                       label, closed):
+    """Das ``display:none`` der Liste und die Beschriftung des Knopfes hängen an ``selectable`` (und die Liste an einer
+    verdächtigen Zeile) – nie wird sie bedingungslos zugeklappt."""
+    (card,) = _cards(_render(tmp_path, books, [_card_with(selectable, forceable)]))
+    button, listing = _toggle_and_list(card)
+    assert _text(button) == label
+    assert listing['attrs'] == ({'id': 'det-0', 'style': 'display:none'} if closed else {'id': 'det-0'})
 
 
 # ══ Die Seite: Verhalten im Skript (Node, mit kleinem DOM) ═══════════════════════════════════════════════════════
 
-DOM_HARNESS = r"""
-const vm = require('vm');
-const fs = require('fs');
-const [, , sourceFile, scenarioFile] = process.argv;
-const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
-const messages = [], calls = [], generic = {};
-function element(id) {
-  return generic[id] || (generic[id] = {id, innerHTML: '', style: {}, textContent: '', disabled: false, removed: false,
-                                        remove() { this.removed = true; }});
-}
-// Karten wie sie renderCard baut: je Zeile ein Kästchen mit data-i, ein Suchtext (data-hay) und eine Klasse selHidden
-const cards = {};
-const buttons = [];
-for (const [idx, card] of Object.entries(scenario.cards)) {
-  cards[idx] = card.rows.map(r => {
-    const row = {dataset: {hay: r.hay}, hidden: false,
-                 classList: {toggle(name, on) { if (name === 'selHidden') row.hidden = !!on; }}};
-    row.box = {checked: !!r.checked, disabled: !!r.disabled, dataset: {i: String(r.i), idx}};
-    return row;
-  });
-  const button = element('btnimp-' + idx);
-  button.dataset = {idx};
-  buttons.push(button);
-}
-function select(sel) {
-  let m;
-  if ((m = /^#det-(\d+) \.selBox$/.exec(sel))) return (cards[m[1]] || []).map(r => r.box);
-  if ((m = /^#det-(\d+) \.selRow$/.exec(sel))) return cards[m[1]] || [];
-  if ((m = /^#det-(\d+) \.selRow:not\(\.selHidden\) \.selBox:not\(:disabled\)$/.exec(sel)))
-    return (cards[m[1]] || []).filter(r => !r.hidden && !r.box.disabled).map(r => r.box);
-  if (sel === '.btnImportBeleg' || sel === '.btnImportBeleg, .btnImportAll, .btnDismiss') return buttons;
-  return [];
-}
-const sandbox = {
-  document: {getElementById: element, querySelectorAll: select, addEventListener: () => {}},
-  window: {location: {href: 'http://127.0.0.1/transactions'}},
-  appMsg: (text, kind) => messages.push([text, kind]),
-  fetch: (url, init) => {
-    calls.push({url, body: init && init.body ? String(init.body) : ''});
-    return Promise.resolve({json: () => Promise.resolve(scenario.response || {}), text: () => Promise.resolve('')});
-  },
-  DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
-  URLSearchParams, console,
-};
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
-(async () => {
-  for (const step of [].concat(scenario.action)) {
-    vm.runInContext(step, sandbox);
-    await new Promise(resolve => setTimeout(resolve, 30));
-  }
-  const out = {messages, calls};
-  out.cards = Object.fromEntries(Object.entries(cards).map(([idx, rows]) =>
-    [idx, rows.map(r => ({i: r.box.dataset.i, checked: r.box.checked, disabled: r.box.disabled, hidden: r.hidden}))]));
-  out.elements = Object.fromEntries(Object.entries(generic).map(([id, e]) =>
-    [id, {text: e.textContent, disabled: e.disabled, removed: e.removed}]));
-  console.log(JSON.stringify(out));
-})();
-"""
-
-
 def _dom(tmp_path, db, cards, action, response=None):
-    """Führt das Skript der Seite gegen ein kleines DOM aus: ``cards`` = ``{Karte: {rows: [{i, hay, checked, disabled}]}}``,
+    """Führt das Skript der Seite gegen das kleine DOM aus: ``cards`` = ``{Karte: {rows: [{i, hay, checked, disabled}]}}`` (Karten
+    von Hand gebaut, mit dem Zustand ihrer Kästchen; ``force`` und ``data`` siehe ``tests.test_import_upload_http._node``),
     ``action`` = Aufrufe (ein Text oder eine Liste), ``response`` = die Antwort des Servers."""
-    harness, script, data = (tmp_path / name for name in ('dom_harness.js', 'preview.js', 'dom_scenario.json'))
-    harness.write_text(DOM_HARNESS, encoding='utf-8')
-    script.write_text(_preview_source(db), encoding='utf-8')
-    data.write_text(json.dumps({'cards': cards, 'action': action, 'response': response or {}}), encoding='utf-8')
-    done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    return _node(tmp_path, _preview_source(db), {'cards': cards, 'action': action, 'response': response or {}})
 
 
 def _row(i, hay, checked=True, disabled=False):
@@ -919,60 +876,37 @@ def test_a_checkbox_change_updates_the_counter_and_the_button(tmp_path, books):
     assert out['elements']['btnimp-0']['text'] == 'Importieren (1 ausgewählt)' and out['elements']['btnimp-0']['disabled'] is False
 
 
-TOGGLE_HARNESS = r"""
-const vm = require('vm');
-const fs = require('fs');
-const [, , sourceFile, scenarioFile] = process.argv;
-const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
-const listeners = {};
-const lists = {};
-for (const [id, display] of Object.entries(scenario.lists)) lists[id] = {id, innerHTML: '', style: {display}};
-const sandbox = {
-  document: {
-    getElementById: id => lists[id] || (lists[id] = {id, innerHTML: '', style: {}}),
-    querySelectorAll: () => [],
-    addEventListener: (type, listener) => { (listeners[type] = listeners[type] || []).push(listener); },
-  },
-  window: {location: {href: 'http://127.0.0.1/transactions'}},
-  appMsg: () => {},
-  fetch: () => Promise.resolve({json: () => Promise.resolve({}), text: () => Promise.resolve('')}),
-  DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
-  URLSearchParams, console,
-};
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
-// Ein Klick auf den Knopf einer Karte: Der Hörer fragt e.target.closest('.btnToggleDet') und liest dataset.target
-const seen = {};
-for (const id of scenario.clicks) {
-  const button = {dataset: {target: id}};
-  const event = {target: {closest: selector => selector === '.btnToggleDet' ? button : null}};
-  (listeners.click || []).forEach(listener => listener(event));
-  (seen[id] = seen[id] || []).push(lists[id].style.display);
-}
-console.log(JSON.stringify(seen));
-"""
-
-
-def _clicks(tmp_path, db, displays, clicks):
-    """Klickt im Skript der Seite nacheinander auf die Knöpfe der Listen ``clicks`` (Ids) und nennt je Liste ihr ``style.display``
-    nach jedem Klick. ``displays`` ist der Stand beim Anzeigen: ``''`` für eine Liste ohne ``style``, sonst ``'none'``."""
-    harness, script, data = (tmp_path / name for name in ('toggle_harness.js', 'preview.js', 'toggle_scenario.json'))
-    harness.write_text(TOGGLE_HARNESS, encoding='utf-8')
-    script.write_text(_preview_source(db), encoding='utf-8')
-    data.write_text(json.dumps({'lists': displays, 'clicks': clicks}), encoding='utf-8')
-    done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
-
-
 @NO_NODE
 def test_the_button_closes_an_opened_list_with_the_first_click_and_opens_a_closed_one(tmp_path, books, preview):
     """Der Hörer schaltet ``style.display`` zwischen ``none`` und ``block``. Eine offene Liste trägt kein ``style`` (``display`` ist
-    dort leer): Der erste Klick klappt sie zu – nicht „auf“, sonst bräuchte es zwei Klicks –, der zweite klappt sie wieder auf."""
-    start = {}
-    for card in _cards(_render(tmp_path, books, preview['files'])):
-        _button, listing = _toggle_and_list(card)
-        start[listing['attrs']['id']] = 'none' if listing['attrs'].get('style') == 'display:none' else ''
-    assert start == {'det-0': '', 'det-1': 'none', 'det-2': 'none'}                      # offen, zu, zu – wie die Karten sie schreiben
-    seen = _clicks(tmp_path, books, start, ['det-0', 'det-0', 'det-0', 'det-1', 'det-1'])
-    assert seen == {'det-0': ['none', 'block', 'none'], 'det-1': ['block', 'none']}
+    dort leer): Der erste Klick klappt sie zu – nicht „auf“, sonst bräuchte es zwei Klicks –, der zweite klappt sie wieder auf.
+    Geklickt wird auf die Umschalter der gezeichneten Karten."""
+    out = _node(tmp_path, _preview_source(books), {'preview': {'files': preview['files'], 'other_files': []},
+                                                   'clicks': ['det-0', 'det-0', 'det-0', 'det-1', 'det-1']})
+    assert out['start'] == {'det-0': '', 'det-1': 'none', 'det-2': 'none'}                # offen, zu, zu – wie die Karten sie schreiben
+    assert out['seen'] == {'det-0': ['none', 'block', 'none'], 'det-1': ['block', 'none']}
+
+
+PRESS = "document.fire('click', document.querySelectorAll('%s')[0])"           # ein Klick auf den ersten Knopf dieser Klasse
+
+
+@NO_NODE
+def test_none_all_and_the_import_work_on_the_boxes_of_the_drawn_card(tmp_path, books, preview):
+    """Mit der gezeichneten Karte (nicht von Hand gebaut): „Keine“ und „Alle“ wirken auf ihre Kästchen, der Zähler und der
+    Import-Knopf folgen, und der Import schickt die angehakten Positionen – eine Zeile von Hand abzuwählen gehört dazu."""
+    files = {'files': preview['files'], 'other_files': []}
+    out = _node(tmp_path, _preview_source(books), {'preview': files, 'action': [PRESS % '.btnSelNone']})
+    assert out['elements']['selcount-0']['text'] == '0 von 3 ausgewählt'               # Duplikat und unvollständige Zeile zählen nicht
+    assert out['elements']['btnimp-0'] == {'text': 'Importieren (0 ausgewählt)', 'disabled': True}
+
+    ok = {'ok': True, 'results': [{'file_index': 0, 'inserted': 2, 'skipped': 0, 'account_found': True}]}
+    steps = [PRESS % '.btnSelNone', PRESS % '.btnSelAll', "currentImportId = 'abc'; importBeleg(0)"]
+    out = _node(tmp_path, _preview_source(books), {'preview': files, 'response': ok, 'action': steps})
+    assert json.loads(_sent(_import_calls(out)[0])['selection']) == {'0': [1, 3, 4]}
+
+    untick = ("const box = document.querySelectorAll('#det-0 .selBox')[3]; box.checked = false; document.fire('change', box)")
+    out = _node(tmp_path, _preview_source(books), {'preview': files, 'action': [untick]})
+    assert out['elements']['selcount-0']['text'] == '2 von 3 ausgewählt'
+    assert out['elements']['btnimp-0'] == {'text': 'Importieren (2 ausgewählt)', 'disabled': False}
+    out = _node(tmp_path, _preview_source(books), {'preview': files, 'response': ok, 'action': [untick, "currentImportId = 'abc'; importBeleg(0)"]})
+    assert json.loads(_sent(_import_calls(out)[0])['selection']) == {'0': [1, 4]}      # Zeile 3 ist abgewählt

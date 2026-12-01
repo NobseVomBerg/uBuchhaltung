@@ -40,6 +40,11 @@ Ungeprüft (die vorhandenen Dateien haben keine so hohen Transaktionsnummern; na
 umgesetzt): das Flag ``rhd_long_tranum``. Die oberen 16 Bit der Transaktionsnummer stehen dann
 bei Offset 14 des Satzkopfs, und die Nutzdaten beginnen bei 16 (bei einem fragmentierten Satz
 wie sonst bei 22).
+
+**Grenzen.** Die Datei kommt aus einem Upload und wird nicht als vertrauenswürdig gelesen: Ein Satz hat entpackt höchstens
+``MAX_RECORD_BYTES``, eine Fragmentkette höchstens ``MAX_FRAGMENTS`` Glieder (kein Fragment doppelt), ein Blob höchstens
+``MAX_BLOB_BYTES`` (keine Seite doppelt), die Seitengröße ist eine aus ``PAGE_SIZES``. Wer darüber liegt, bekommt
+:class:`OdsLimit` – die Datei wird nicht gelesen, nie gekürzt. Die Grenzen werden bei jedem Aufruf gelesen.
 """
 import os
 import struct
@@ -80,9 +85,26 @@ MAX_VERSIONS = 1024
 #: Header-Flag für verschlüsselte Datenbanken (Firebird 3+).
 HDR_ENCRYPTED = 0x40
 
+#: Ein Satz hat entpackt höchstens so viele Bytes. Firebird begrenzt einen Satz auf 64 KB; das ist das 16-Fache.
+MAX_RECORD_BYTES = 1024 * 1024
+#: Eine Fragmentkette hat höchstens so viele Glieder.
+MAX_FRAGMENTS = 4096
+#: Ein Blob hat höchstens so viele Bytes: mehr als das größte Dokument, das die App selbst annimmt (200 MB).
+MAX_BLOB_BYTES = 256 * 1024 ** 2
+#: Die Seitengrößen, die Firebird kennt.
+PAGE_SIZES = frozenset({1024, 2048, 4096, 8192, 16384, 32768})
+
 
 class OdsError(Exception):
     """Datei ist keine lesbare Firebird-Datenbank."""
+
+
+class OdsLimit(OdsError):
+    """Die Datei enthält Daten außerhalb der Grenzen einer WISO-Datenbank (``MAX_RECORD_BYTES`` …). Der Text ist fest: Er nennt weder einen
+    Pfad noch einen Wert aus der Datei."""
+
+    def __init__(self):
+        super().__init__('Die Datei enthält Daten außerhalb der Grenzen einer WISO-Datenbank.')
 
 
 def apply_diff(diff, newer):
@@ -96,6 +118,9 @@ def apply_diff(diff, newer):
 
     ``None``, wenn der Strom sich nicht anwenden lässt: ein wörtlicher Lauf, der über das Ende des
     Stroms hinausgeht (abgeschnitten), oder Unverändertes jenseits der Daten der neueren Version.
+
+    Kommt das Ergebnis über ``MAX_RECORD_BYTES`` (ein Lauf oder ein Sprung führt dorthin), ``OdsLimit``: Sonst ließe ein kurzer Strom aus
+    lauter Sprüngen und einem wörtlichen Byte am Ende die Rechnung auf ein Vielfaches seiner Länge wachsen.
     """
     out = bytearray(newer)
     pos = i = 0
@@ -106,6 +131,8 @@ def apply_diff(diff, newer):
             chunk = diff[i:i + control]
             if len(chunk) < control:
                 return None
+            if pos + control > MAX_RECORD_BYTES:
+                raise OdsLimit()
             if pos + control > len(out):
                 out.extend(b'\0' * (pos + control - len(out)))
             out[pos:pos + control] = chunk
@@ -113,6 +140,8 @@ def apply_diff(diff, newer):
             i += control
         else:
             pos += 256 - control
+            if pos > MAX_RECORD_BYTES:
+                raise OdsLimit()
     return bytes(out[:pos]) if pos <= len(out) else None
 
 
@@ -132,6 +161,8 @@ class OdsFile:
         if len(header) < 64 or header[0] != P_HEADER:
             raise OdsError(f'{path}: keine Firebird-Datei')
         self.page_size, ods = struct.unpack_from('<HH', header, 16)
+        if self.page_size not in PAGE_SIZES:
+            raise OdsError(f'{path}: keine Firebird-Datei')
         self.ods = ods & 0x7FFF
         if self.ods != 12:
             raise OdsError(f'{path}: ODS {self.ods}, unterstützt wird nur 12')
@@ -321,12 +352,16 @@ class OdsFile:
         return page[offset:offset + length]
 
     @staticmethod
-    def decompress(data):
+    def decompress(data, limit=None):
         """Firebirds RLE.
 
         Steuerbyte c: ``0`` beendet, ``1..127`` kopiert c Bytes wörtlich,
         ``128..255`` wiederholt das nächste Byte ``256-c`` mal.
+
+        Mehr als ``limit`` Bytes (Vorgabe ``MAX_RECORD_BYTES``, bei jedem Aufruf gelesen) ergeben ``OdsLimit`` – geprüft, bevor angehängt
+        wird: Ein Lauf von 128 Wiederholungen je zwei Byte Eingabe machte aus einer kleinen Seite sonst Megabytes.
         """
+        room = MAX_RECORD_BYTES if limit is None else limit
         out, i, n = bytearray(), 0, len(data)
         while i < n:
             control = data[i]
@@ -334,20 +369,32 @@ class OdsFile:
             if control == 0:
                 break
             if control < 128:
-                out += data[i:i + control]
+                chunk = data[i:i + control]
+                if len(out) + len(chunk) > room:
+                    raise OdsLimit()
+                out += chunk
                 i += control
             else:
                 if i >= n:
                     break
+                if len(out) + 256 - control > room:
+                    raise OdsLimit()
                 out += bytes(data[i:i + 1]) * (256 - control)
                 i += 1
         return bytes(out)
 
     def _assemble(self, page_no, line, flags, data):
-        """Fragmentkette eines übergroßen Satzes zusammensetzen."""
+        """Fragmentkette eines übergroßen Satzes zusammensetzen.
+
+        Der ganze Satz hat höchstens ``MAX_RECORD_BYTES`` entpackt, die Kette höchstens ``MAX_FRAGMENTS`` Glieder, und jedes Fragment steht
+        nur einmal darin (``OdsLimit``): Eine Kette, die auf sich zurückführt, ergäbe sonst den Satz viele tausend Mal. Fehlt eine
+        Fortsetzung oder ist sie zu kurz, endet die Kette dort."""
         out = bytearray(self.decompress(data))
+        seen = {page_no << 16 | line}
         guard = 0
-        while flags & R_INCOMPLETE and guard < 4096:
+        while flags & R_INCOMPLETE:
+            if guard == MAX_FRAGMENTS:
+                raise OdsLimit()
             guard += 1
             record = self.slot(page_no, line)
             if record is None or len(record) < HEAD_F:
@@ -356,12 +403,15 @@ class OdsFile:
             line = struct.unpack_from('<H', record, F_LINE_OFF)[0]
             if not page_no:
                 break
+            if page_no << 16 | line in seen:
+                raise OdsLimit()
+            seen.add(page_no << 16 | line)
             fragment = self.slot(page_no, line)
             if fragment is None or len(fragment) < HEAD:
                 break
             flags = struct.unpack_from('<H', fragment, 10)[0]
             head = HEAD_F if flags & R_INCOMPLETE else HEAD
-            out += self.decompress(fragment[head:])
+            out += self.decompress(fragment[head:], MAX_RECORD_BYTES - len(out))
         return bytes(out)
 
     @staticmethod
@@ -470,30 +520,51 @@ class OdsFile:
             return b''
         level = record[12]
         length = struct.unpack_from('<I', record, 20)[0]
-        stream = record[28:] if level == 0 else self._blob_pages(record, level)
+        if length > MAX_BLOB_BYTES:
+            raise OdsLimit()
+        # Echte Blobs belegen jede Seite einmal und füllen nur ``length`` Bytes (dazu die Längenpräfixe der Segmente): Der Strom ist höchstens
+        # um eine Seite länger. Mit ``length <= MAX_BLOB_BYTES`` ist damit auch der Strom begrenzt.
+        stream = record[28:] if level == 0 else self._blob_pages(record, level, length + self.page_size)
         return self._unsegment(stream, length)
 
-    def _blob_pages(self, record, level):
-        """Blobseiten einsammeln (Level 1 direkt, Level 2 über Zeigerseiten)."""
+    def _blob_pages(self, record, level, limit):
+        """Blobseiten einsammeln (Level 1 direkt, Level 2 über Zeigerseiten).
+
+        Jede Seite wird nur einmal gelesen und der Strom ist höchstens ``limit`` Bytes lang (``OdsLimit``): Ein Verzeichnis, das dieselbe
+        Seite beliebig oft nennt, ergäbe sonst – über zwei Ebenen – ein Vielfaches der Datei."""
         out = bytearray()
+        seen = set()
+
+        def blob_page(number):
+            """Die Blobseite ``number`` – ``None``, wenn es keine ist –, jede Seite höchstens einmal."""
+            if number in seen:
+                raise OdsLimit()
+            seen.add(number)
+            page = self.page(number)
+            return page if len(page) >= 28 and page[0] == P_BLOB else None
+
+        def add(page):
+            out.extend(page[28:28 + struct.unpack_from('<H', page, 24)[0]])
+            if len(out) > limit:
+                raise OdsLimit()
+
         count = (len(record) - 28) // 4
         for page_no in struct.unpack_from(f'<{count}I', record, 28):
             if not page_no:
                 continue
-            page = self.page(page_no)
-            if len(page) < 28 or page[0] != P_BLOB:
+            page = blob_page(page_no)
+            if page is None:
+                continue
+            if level == 1:
+                add(page)
                 continue
             used = struct.unpack_from('<H', page, 24)[0]
-            if level == 1:
-                out += page[28:28 + used]
-                continue
             for inner in struct.unpack_from(f'<{used // 4}I', page, 28):
                 if not inner:
                     continue
-                sub = self.page(inner)
-                if len(sub) < 28 or sub[0] != P_BLOB:
-                    continue
-                out += sub[28:28 + struct.unpack_from('<H', sub, 24)[0]]
+                sub = blob_page(inner)
+                if sub is not None:
+                    add(sub)
         return bytes(out)
 
     @staticmethod

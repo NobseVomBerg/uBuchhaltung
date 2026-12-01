@@ -49,11 +49,11 @@ from db.matching import LEGACY_CASH_NUMBERS, import_entry_form
 from money import format_de, from_minor, round_minor, to_minor
 
 from .catalog import Catalog
-from .ods import OdsError, OdsFile
+from .ods import OdsError, OdsFile, OdsLimit
 from .rtf import rtf_to_text
 
 __all__ = [
-    'Catalog', 'OdsError', 'OdsFile', 'WisoAccount', 'WisoAsset',
+    'Catalog', 'OdsError', 'OdsFile', 'OdsLimit', 'WisoAccount', 'WisoAsset',
     'WisoBooking', 'WisoData', 'WisoDatabase', 'WisoDepreciation',
     'WisoPayment', 'DEFAULT_LIQUID_ACCOUNTS', 'read_wiso_database',
 ]
@@ -495,6 +495,9 @@ class WisoDatabase:
         if standard_chart_path:
             try:
                 self._standard = Catalog(standard_chart_path)
+            except OdsLimit:
+                self.catalog.close()
+                raise                       # eine Datei außerhalb der Grenzen wird nie übergangen: der Import liest nichts
             except (OdsError, OSError):
                 self._standard = None       # ohne Standardrahmen geht es auch
         self._chart = None

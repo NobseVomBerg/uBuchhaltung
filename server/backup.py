@@ -43,6 +43,13 @@ aus (nie ganz im Speicher: eine Sicherung kann Gigabyte groß sein).
 
 Löschen (``POST /backup/delete``): ``delete_backup`` entfernt genau eine Datei aus dieser Liste – dieselbe Positivliste,
 dieselben Prüfungen wie beim Herunterladen, und nur, solange keine Sicherung und keine Wiederherstellung läuft.
+
+Grenzen beim Entpacken: Anzahl der Einträge, größte Einzeldatei und freier Platz werden vor dem ersten entpackten Byte geprüft
+(``_check_extract_size``, aus der Liste von 7-Zip bzw. dem Zentralverzeichnis des zip) und danach noch einmal am entpackten Baum
+(``_check_staging``).
+
+Reste abgebrochener Wiederherstellungen (``restore_leftovers``): ``backup/replaced_*`` und ``*.restore_tmp`` neben ihrem Ziel. Sie werden
+nie automatisch entfernt; ``remove_restore_leftovers`` entfernt nur, was die Seite „Daten“ auf Wunsch angehakt hat.
 """
 import collections
 import errno
@@ -63,6 +70,8 @@ from datetime import datetime
 
 import version
 from document_parser import _find_sevenzip
+
+from . import wiso_upload
 
 # Verzeichnisse, die nie mitgesichert oder beim Wiederherstellen gelöscht oder überschrieben werden.
 # 'tests' = Artefakte des letzten pytest-Laufs (data/tests/, siehe tests/conftest.py);
@@ -109,6 +118,25 @@ OVERLAY_DB_FAILED = ('Wiederherstellen abgebrochen: Die übrigen Dateien sind zu
 OVERLAY_SIDECARS_LEFT = ('Die Sicherung ist zurückgespielt, aber eine Begleitdatei der bisherigen Datenbank (buch.db-journal, '
                          'buch.db-wal oder buch.db-shm) ließ sich nicht entfernen. Bitte uBuchhaltung beenden und diese Dateien '
                          'im Datenordner löschen, bevor weitergearbeitet wird. Einzelheiten stehen im Server-Log.')
+
+
+def _grouped(number):
+    return f'{number:,}'.replace(',', ' ')
+
+
+# Grenzen beim Entpacken (vor dem ersten Byte, dann noch einmal am entpackten Baum); sie werden bei jedem Aufruf gelesen
+MAX_RESTORE_ENTRIES = 200_000                          # Dateien und Ordner in einem Archiv
+MAX_RESTORE_FILE_BYTES = 2 * 1024 ** 3                 # die größte Einzeldatei, die die App annimmt (WISO-Datenbank, ``MAX_WISO_DB_BODY``)
+RESTORE_SPACE_MARGIN = wiso_upload.FREE_SPACE_MARGIN   # so viel Platz muss nach dem Entpacken frei bleiben
+RESTORE_TOO_MANY = (f'Die Sicherung enthält mehr als {_grouped(MAX_RESTORE_ENTRIES)} Einträge und wird nicht zurückgespielt. '
+                    'Am Datenverzeichnis wurde nichts geändert.')
+RESTORE_FILE_TOO_LARGE = (f'Eine Datei in der Sicherung ist größer als {MAX_RESTORE_FILE_BYTES // 1024 ** 3} GB – die Sicherung wird '
+                          'nicht zurückgespielt. Am Datenverzeichnis wurde nichts geändert.')
+RESTORE_NO_SPACE = ('Für das Entpacken der Sicherung ist nicht genug Platz frei. '
+                    'Am Datenverzeichnis wurde nichts geändert.')
+
+# So endet die Kopie, die ``_move_file`` neben dem Ziel anlegt, bevor sie es ersetzt; nach einem Abbruch bleibt sie liegen
+RESTORE_TMP_SUFFIX = '.restore_tmp'
 
 # Sperre je Datenverzeichnis (Schlüssel: aufgelöster Pfad). Zwei gleichzeitige Läufe würden
 # einander die Zwischenordner wegräumen bzw. eine Sicherung ein halb ersetztes Verzeichnis lesen.
@@ -280,7 +308,7 @@ def _move_file(src, dst):
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-    tmp = dst + '.restore_tmp'
+    tmp = dst + RESTORE_TMP_SUFFIX
     try:
         shutil.copy2(src, tmp, follow_symlinks=False)
         os.replace(tmp, dst)
@@ -336,12 +364,16 @@ def _check_7z_listing(sevenzip, archive):
 
     ``-t7z`` erzwingt das 7z-Format: Ein als ``.7zip`` getarntes tar oder zip wird sonst
     ebenfalls geöffnet (und entpackt), hier aber abgelehnt.
+
+    Liefert ``(Anzahl der Einträge, Summe ihrer Größen, größte Einzeldatei)`` aus ``Path`` und ``Size`` der Liste – ``_check_extract_size``
+    prüft sie vor dem Entpacken. Eine ``Size``, die keine Zahl aus ASCII-Ziffern ist, macht die Datei zu einem nicht lesbaren Archiv.
     """
     r = subprocess.run([sevenzip, 'l', '-slt', '-t7z', '--', archive],
                        capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise BackupRefused('Die Datei ist kein lesbares 7-Zip-Archiv.')
     in_entries = False
+    count = total = largest = 0
     # Nur an \n trennen: str.splitlines träfe auch Zeichen wie U+0085 oder U+2028, die in
     # Dateinamen vorkommen dürfen – die Sicherung wäre dann nicht mehr zurückspielbar.
     for line in r.stdout.decode('utf-8', errors='replace').replace('\r\n', '\n').split('\n'):
@@ -358,10 +390,17 @@ def _check_7z_listing(sevenzip, archive):
             # eines Dateinamens mit Zeilenumbruch – der Rest entginge der Pfadprüfung.
             raise BackupRefused(UNSAFE_PATH)
         if key == 'Path':
+            count += 1
             if (value.startswith(('/', '\\')) or _DRIVE_PATH.match(value)
                     or '..' in re.split(r'[/\\]', value)):
                 print(f'Sicherung abgelehnt, Pfad im Archiv: {value!r}', file=sys.stderr)
                 raise BackupRefused(UNSAFE_PATH)
+        elif key == 'Size':
+            if not re.fullmatch(r'[0-9]{1,20}', value.strip()):
+                raise BackupRefused('Die Datei ist kein lesbares 7-Zip-Archiv.')
+            size = int(value)
+            total += size
+            largest = max(largest, size)
         elif key == 'Attributes':
             if any(re.fullmatch(r'l[-rwxsStT]{9}', token) for token in value.split()):
                 raise BackupRefused(_LINKS_REJECTED)
@@ -369,6 +408,22 @@ def _check_7z_listing(sevenzip, archive):
             raise BackupRefused(_LINKS_REJECTED)
     if not in_entries:
         raise BackupRefused('Die Datei ist kein lesbares 7-Zip-Archiv.')
+    return count, total, largest
+
+
+def _check_extract_size(count, total, largest, staging):
+    """Die Grenzen beim Entpacken prüfen, bevor etwas entpackt wird: höchstens ``MAX_RESTORE_ENTRIES`` Einträge, keine Datei über
+    ``MAX_RESTORE_FILE_BYTES``, und nach dem Entpacken der ``total`` Bytes müssen noch ``RESTORE_SPACE_MARGIN`` Bytes frei sein (gemessen
+    dort, wo ``staging`` liegt). Sonst ``BackupRefused`` mit festem Satz; am Datenverzeichnis ist dann nichts geändert."""
+    if count > MAX_RESTORE_ENTRIES:
+        raise BackupRefused(RESTORE_TOO_MANY)
+    if largest > MAX_RESTORE_FILE_BYTES:
+        raise BackupRefused(RESTORE_FILE_TOO_LARGE)
+    folder = os.path.abspath(staging)
+    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:      # das Ziel kann erst beim Entpacken entstehen
+        folder = os.path.dirname(folder)
+    if shutil.disk_usage(folder).free < total + RESTORE_SPACE_MARGIN:
+        raise BackupRefused(RESTORE_NO_SPACE)
 
 
 def archive_members(archive):
@@ -424,7 +479,8 @@ def _extract(archive, dest):
     """Archiv (.7zip/.7z mit 7-Zip, .zip per stdlib) nach ``dest`` entpacken."""
     sevenzip = _find_sevenzip()
     if sevenzip and archive.endswith(('.7zip', '.7z')):
-        _check_7z_listing(sevenzip, archive)
+        count, total, largest = _check_7z_listing(sevenzip, archive)
+        _check_extract_size(count, total, largest, dest)
         r = subprocess.run([sevenzip, 'x', '-bd', '-y', '-t7z', f'-o{dest}', archive],
                            capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
@@ -433,6 +489,10 @@ def _extract(archive, dest):
     elif archive.endswith('.zip'):
         try:
             with zipfile.ZipFile(archive) as zf:
+                # Größen aus dem Zentralverzeichnis: ``ZipExtFile`` liefert nie mehr als ``file_size`` Bytes
+                infos = zf.infolist()
+                _check_extract_size(len(infos), sum(info.file_size for info in infos),
+                                    max((info.file_size for info in infos), default=0), dest)
                 base = os.path.realpath(dest)
                 for member in zf.namelist():
                     # Zip-Slip-Schutz: Ziel muss im Zielverzeichnis bleiben
@@ -490,11 +550,20 @@ def _check_staging(staging, user_dir, wipe):
     Nimmt heraus, was nie zurückgespielt wird, und wirft ``BackupRefused`` mit Klartext,
     wenn die Sicherung nicht brauchbar ist.
     """
-    # Links könnten beim Zurückspielen aus dem Datenverzeichnis hinausführen
+    # Links könnten beim Zurückspielen aus dem Datenverzeichnis hinausführen. Derselbe Durchlauf zählt auch für die Grenzen beim Entpacken
+    # (Rückhalt zur Prüfung vor dem Entpacken, ``_check_extract_size``; den freien Platz prüft nur sie).
+    entries = 0
     for root, dirs, files in os.walk(staging, followlinks=False):
         for name in dirs + files:
-            if os.path.islink(os.path.join(root, name)):
+            path = os.path.join(root, name)
+            if os.path.islink(path):
                 raise BackupRefused(_LINKS_REJECTED)
+            entries += 1
+            if entries > MAX_RESTORE_ENTRIES:
+                raise BackupRefused(RESTORE_TOO_MANY)
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and info.st_size > MAX_RESTORE_FILE_BYTES:
+                raise BackupRefused(RESTORE_FILE_TOO_LARGE)
 
     _drop_unwanted(staging)
     if not os.listdir(staging):
@@ -825,3 +894,101 @@ def delete_backup(user_dir, name):
         except OSError as e:
             raise BackupRefused(DELETE_FAILED) from e
         return entry
+
+
+# ── Reste abgebrochener Wiederherstellungen ─────────────────────────────────
+# ``folders``: die Ordner ``backup/replaced_*`` als ``BackupEntry`` (``kind`` ist ``'replaced'``, ``size`` ist die Größe samt Inhalt);
+# ``temp_files``: die Pfade der Kopien ``*.restore_tmp`` relativ zum Datenordner (mit ``/``)
+Leftovers = collections.namedtuple('Leftovers', 'folders temp_files')
+
+
+def referenced_paths(user_dir, stored):
+    """Die aufgelösten Pfade (``realpath``, ``normcase``) zu den gespeicherten Dateipfaden ``stored`` – Belege und Dokumente der Rechnungen
+    und Angebote, wie sie in der Datenbank stehen (``Database.stored_file_paths``). Ein relativer Wert zählt vom Arbeitsverzeichnis UND vom
+    Datenordner aus: So ist jede Lesart erfasst, mit der eine Seite ihn öffnet."""
+    found = set()
+    for value in stored:
+        if not isinstance(value, str) or not value or '\0' in value:
+            continue
+        for candidate in ((value,) if os.path.isabs(value) else (value, os.path.join(user_dir, value))):
+            try:
+                found.add(os.path.normcase(os.path.realpath(candidate)))
+            except (OSError, ValueError):
+                continue
+    return found
+
+
+def _folder_size(path):
+    """Die Größe aller Dateien unter ``path`` (``lstat``, ohne einem Link zu folgen)."""
+    total = 0
+    for root, _dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def restore_leftovers(user_dir, referenced):
+    """Was eine abgebrochene Wiederherstellung liegen gelassen hat – rein lesend, es wird nichts angelegt: ``Leftovers``.
+
+    * Ordner ``replaced_*`` direkt in ``backup/``: nur echte Ordner, kein Link. In einem solchen Ordner liegt der Stand vor der
+      Wiederherstellung, er kann der einzige vollständige sein.
+    * Kopien ``*.restore_tmp`` (``_move_file``) im Datenordner, ohne ``_EXCLUDED_DIRS`` und ohne einem Link zu folgen: nur reguläre
+      Dateien, neben denen die Datei ohne die Endung liegt (das Ziel, das sie ersetzen sollte) und die kein Beleg und kein Dokument einer
+      Rechnung ist (``referenced``: die Menge der aufgelösten Pfade aus ``referenced_paths``, oder eine Funktion, die sie liefert – sie
+      wird nur gerufen, wenn es überhaupt Kopien gibt). So trifft es nie einen Beleg, der zufällig so heißt."""
+    folders = []
+    folder = os.path.join(user_dir, 'backup')
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.startswith('replaced_') or not _encodable(name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):               # ``lstat``: ein Link ist kein Ordner
+            folders.append(BackupEntry(name, 'replaced', _folder_size(path), info.st_mtime, None))
+    copies = []
+    for root, dirs, files in os.walk(user_dir, followlinks=False):
+        if root == user_dir:
+            dirs[:] = [name for name in dirs if name not in _EXCLUDED_DIRS]
+        for name in files:
+            if len(name) <= len(RESTORE_TMP_SUFFIX) or not name.endswith(RESTORE_TMP_SUFFIX):
+                continue
+            path = os.path.join(root, name)
+            try:
+                regular = stat.S_ISREG(os.lstat(path).st_mode)
+            except OSError:
+                continue
+            if regular and os.path.lexists(path[:-len(RESTORE_TMP_SUFFIX)]):
+                copies.append(path)
+    temp_files = []
+    if copies:
+        known = referenced() if callable(referenced) else referenced
+        temp_files = sorted(os.path.relpath(path, user_dir).replace(os.sep, '/') for path in copies
+                            if os.path.normcase(os.path.realpath(path)) not in known)
+    return Leftovers(folders, temp_files)
+
+
+def remove_restore_leftovers(user_dir, folder_names, temp_files, referenced):
+    """Die ausgewählten Reste entfernen und ``(Zahl der Ordner, Zahl der Dateien)`` liefern. Die Liste wird unter ``_exclusive`` (ohne zu
+    warten: läuft eine Sicherung oder Wiederherstellung, ``BackupRefused(BUSY)``) neu gebildet; entfernt wird nur, was darin steht –
+    ein Ordner, dessen Name in ``folder_names`` steht, und mit ``temp_files`` alle Kopien. Ein Link wird nie verfolgt
+    (``_remove_entry``). Scheitert das Entfernen, ist die Ausnahme die des Betriebssystems; was davor entfernt war, bleibt entfernt."""
+    with _exclusive(user_dir):
+        found = restore_leftovers(user_dir, referenced)
+        chosen = set(folder_names)
+        folders = [entry.name for entry in found.folders if entry.name in chosen]
+        files = found.temp_files if temp_files else []
+        for name in folders:
+            _remove_entry(os.path.join(user_dir, 'backup', name))
+        for relative in files:
+            os.remove(os.path.join(user_dir, relative))
+        return len(folders), len(files)

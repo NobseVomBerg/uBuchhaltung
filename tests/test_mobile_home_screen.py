@@ -207,8 +207,10 @@ def test_the_open_routes_are_exactly_the_three_old_ones_and_the_four_new_ones():
     assert server_app._OPEN_STATIC_ROUTES == frozenset({'/buch.css', '/mobil.css', '/favicon.ico'} | set(PATHS))
 
 
-def test_the_routes_free_of_the_lock_are_the_open_ones_and_the_backup_download():
-    assert server_app._LOCK_FREE_ROUTES == server_app._OPEN_STATIC_ROUTES | {'/backup/download'}
+def test_the_routes_free_of_the_lock_are_the_open_ones_the_backup_download_and_the_file_of_a_receipt():
+    assert server_app._SELF_LOCKING_ROUTES == {'/receipts/file'}                     # nimmt die Lesesperre selbst, nur zum Nachschlagen und Öffnen
+    assert server_app._LOCK_FREE_ROUTES == server_app._OPEN_STATIC_ROUTES | {'/backup/download'} | server_app._SELF_LOCKING_ROUTES
+    assert not server_app._SELF_LOCKING_ROUTES & server_app._OPEN_STATIC_ROUTES      # nie ohne Anmeldung erreichbar
 
 
 def test_the_table_of_the_server_is_the_one_of_these_tests():

@@ -281,6 +281,9 @@ class WisoFdbImportMixin:
             nicht nachschlagen ließ (gelesen, wie sie in der Datei stehen). Mandanten- und Standarddatei sind zusammengezählt;
             die Zahlen stehen erst nach dem Lesen aller Tabellen fest.
 
+            Grenzen des Lesers: Hält die Datei Daten außerhalb der Grenzen einer WISO-Datenbank (``importers.wiso_fdb.ods.OdsLimit``: Satz,
+            Blob, Seitengröße), ist nichts gelesen und nichts geschrieben; das Ergebnis trägt ``unreadable`` und ``too_large``.
+
             Neu angelegte Sätze (seit 2.3.2): Legt WISO die Buchungen eines Zeitraums neu an (nach einem
             DATEV-Export oder einer Korrektur), stehen sie mit **neuer** ``ACCOUNTINGID`` und sonst gleichem Inhalt in
             der Datenbank; die alte Quellgruppe gibt es dort nicht mehr. Der Import liest immer die **ganze** Datenbank:
@@ -367,7 +370,7 @@ class WisoFdbImportMixin:
             einem Import bis 2.2.4 (künftige AfA-Buchungen mit Quellgruppe, Jahre ``booked``) bleibt
             unberührt.
         """
-        from importers.wiso_fdb import WisoDatabase
+        from importers.wiso_fdb import OdsLimit, WisoDatabase
 
         result = {'imported': 0, 'skipped': 0, 'adopted': 0, 'adopted_rows': [],
                   'possible_duplicates_count': 0, 'possible_duplicates': [],
@@ -392,19 +395,24 @@ class WisoFdbImportMixin:
                   'uncommitted_records': 0, 'unreadable_versions': 0, 'unknown_tx_state': 0}
         try:
             wiso = WisoDatabase(path, standard_chart_path)
+        except OdsLimit:
+            return self._wiso_beyond_limits(result)
         except Exception as exc:                       # defekte/fremde Datei
             result['errors'].append(f'{path}: {exc}')
             result['unreadable'] = True                # nichts gelesen, nichts geschrieben
             return result
 
         with wiso:
-            blocker, hints = wiso.check()
-            result['hints'] = hints
-            if blocker:
-                result['blocker'] = blocker
-                result['errors'] += blocker
-                return result
-            data = wiso.read(self._liquid_skr_accounts(), today=today)
+            try:
+                blocker, hints = wiso.check()
+                result['hints'] = hints
+                if blocker:
+                    result['blocker'] = blocker
+                    result['errors'] += blocker
+                    return result
+                data = wiso.read(self._liquid_skr_accounts(), today=today)
+            except OdsLimit:
+                return self._wiso_beyond_limits(result)
             # Die Zahlen entstehen beim Lesen: erst jetzt, nachdem alle Tabellen gelesen sind
             versions = wiso.version_stats()
             result['uncommitted_records'] = versions['uncommitted']
@@ -438,6 +446,14 @@ class WisoFdbImportMixin:
             if with_invoices:
                 contacts = self._insert_wiso_customers(data.customers, result)
                 self._insert_wiso_invoices(data, contacts, result)
+        return result
+
+    @staticmethod
+    def _wiso_beyond_limits(result):
+        """Die Datei hält Daten außerhalb der Grenzen einer WISO-Datenbank (``importers.wiso_fdb.ods.OdsLimit``): nichts ist gelesen, nichts
+        geschrieben – ``unreadable`` und ``too_large``, ohne Pfad oder Wert aus der Datei."""
+        result['unreadable'] = True
+        result['too_large'] = True
         return result
 
     def link_wiso_invoice_payments(self, path, standard_chart_path=None) -> dict:

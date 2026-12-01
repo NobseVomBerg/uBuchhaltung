@@ -9,13 +9,15 @@ Kontoauszug-Import über HTTP und die Vorschau-Seite (2.0.6).
   ``dup_upload_differs_count``.
 * ``/confirm_transactions`` ohne ``file_index`` („Alle importieren“) legt nichts doppelt an und nennt
   ``skipped_upload``/``skipped_invalid``; mit ``file_index`` nacheinander kommt dasselbe heraus.
-* Die Seite enthält die neuen Texte, und die Karte einer Datei wird nicht mehr zu früh geschlossen:
-  ein überzähliges ``</div>`` im Block „Auffällige Buchungen“ ließ den Import-Knopf nach dem
-  Einzelimport stehen (die Karte wurde entfernt, der Knopf lag außerhalb).
+* Die Seite enthält die Texte für Duplikate aus anderer Datei und unvollständige Umsätze, und die Karte einer
+  Datei ist ein eigenes Element mit allem, was zu ihr gehört (Tabelle der Auffälligen, Einzelbuchungen,
+  Import-Knopf): Nach dem Einzelimport bleibt nichts von ihr stehen.
+* Die Vorschau besteht aus Knoten (``createElement``/``textContent``), nie aus Markup: Dateiname, Empfänger,
+  Zweck und Befunde mit Markup stehen als Text im Baum.
 
-Das JavaScript der Seite läuft in Node (``vm``, ohne Browser): ``renderPreview``/``renderCard``
-liefern das HTML, ``importAll``/``importBeleg`` die Meldungen – gegen Stubs für ``document``,
-``fetch`` und ``appMsg``. Ohne Node laufen nur die statischen Prüfungen.
+Das JavaScript der Seite läuft in Node (``vm``, ohne Browser) gegen das kleine DOM aus ``tests/js_dom.py``:
+``renderPreview``/``renderCard`` bauen den Baum (``innerHTML`` liest ihn als HTML), ``importAll``/``importBeleg``
+liefern die Meldungen – gegen Stubs für ``fetch`` und ``appMsg``. Ohne Node laufen nur die statischen Prüfungen.
 
 Zugangsdaten, Namen und Beträge sind erfunden; die IBAN ist die erlaubte Test-IBAN.
 """
@@ -32,6 +34,7 @@ import pytest
 from server.import_preview import build_import_preview, match_account
 from server.pages_transactions import PageTransactions
 from tests.http_client import own_origin, post, send
+from tests.js_dom import MINI_DOM_JS
 from tests.test_confirm_import import (IBAN_A, _txn,  # noqa: F401
                                        db_two_accounts)
 
@@ -233,7 +236,7 @@ def _page_script(db):
 
 def _preview_source(db):
     """Vorschau-Teil des Skripts: ab ``currentImportId`` bis vor das Bearbeitungsformular. Er
-    enthält nur Definitionen (und einen Klick-Hörer), lässt sich also ohne Seite ausführen."""
+    enthält nur Definitionen (und Hörer), lässt sich also ohne Seite ausführen."""
     script = _page_script(db)
     return script[script.index("let currentImportId = null;"):script.index("function openEditForm(")]
 
@@ -249,66 +252,117 @@ def test_page_contains_the_texts_for_upload_duplicates_and_incomplete_rows(tmp_d
     assert "res.skipped_invalid" in script and "r.skipped_invalid" in script
 
 
-def test_card_problem_block_no_longer_closes_the_card(tmp_db):
-    """Der Block „Auffällige Buchungen“ schließt nur seine Tabelle – ein ``</div>`` dort schlösse die
-    Karte, und der Import-Knopf bliebe nach dem Einzelimport stehen."""
+def test_preview_script_sets_no_markup_with_data(tmp_db):
+    """Von ``currentImportId`` bis vor ``refreshTable`` (Hochladen, Vorschau, Auswahl, Import, Verwerfen) setzt das
+    Skript kein Markup: Die Karten entstehen mit ``createElement`` und ``textContent``, und keine Zeichenkette
+    beginnt mit einem Tag. ``refreshTable`` und ``openEditForm`` tauschen Seitenteile aus einer Antwort des Servers
+    aus und gehören nicht dazu."""
     script = _page_script(tmp_db)
-    card = script[script.index("function renderCard("):script.index("document.addEventListener('click'")]
-    problem_block = card[card.index("Auffällige Buchungen"):card.index("btnToggleDet")]
-    assert "h += '</table>';" in problem_block
-    assert "</table></div>" not in problem_block            # das war der Fehler
-    assert card.count("</table></div>") == 1                # nur die Tabelle der Einzelbuchungen
+    part = script[script.index("let currentImportId = null;"):script.index("function refreshTable()")]
+    for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):
+        assert forbidden not in part, forbidden
+    assert "createElement(" in part and "textContent" in part and "replaceChildren(" in part
+    assert not re.search(r"""['"`]<[A-Za-z/!]""", part)            # kein HTML aus Zeichenketten
 
 
-# ── Die Seite: HTML und Meldungen im Skript (Node) ───────────────────────────
+# ── Die Seite: Baum und Meldungen im Skript (Node) ───────────────────────────
 
 HARNESS = r"""
 const vm = require('vm');
 const fs = require('fs');
 const [, , sourceFile, scenarioFile] = process.argv;
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
-const messages = [];
-const elements = {};
-function element(id) {
-  return elements[id] || (elements[id] = {id, innerHTML: '', style: {}, removed: false,
-                                          remove() { this.removed = true; }});
-}
+const messages = [], calls = [], out = {};
+const document = miniPage(['importPreview', 'uploadStatus']);
+const preview = document.getElementById('importPreview');
 const sandbox = {
-  document: {getElementById: element, querySelectorAll: () => [], addEventListener: () => {}},
+  document,
   window: {location: {href: 'http://127.0.0.1/transactions'}},
   appMsg: (text, kind) => messages.push([text, kind]),
-  fetch: () => Promise.resolve({json: () => Promise.resolve(scenario.response || {}),
-                                text: () => Promise.resolve('')}),
+  fetch: (url, init) => {
+    calls.push({url, body: init && init.body ? String(init.body) : ''});
+    if (url === '/upload_receipts') out.statusDuring = document.getElementById('uploadStatus').innerHTML;
+    return Promise.resolve({json: () => Promise.resolve(scenario.response || {}), text: () => Promise.resolve('')});
+  },
   DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
+  FormData: class { append() {} },
   URLSearchParams, console,
 };
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
+
+// Karten von Hand, mit dem Zustand des Szenarios (angehakt, gesperrt, Suchtext): dieselben Ids, Klassen und data-Felder, die renderCard
+// schreibt – für die Läufe, die nur Auswahl und Import prüfen
+function make(tag, attributes, children = []) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) if (value !== undefined) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+function tick(kind, idx, row) {
+  const box = make('input', {type: 'checkbox', class: kind, 'data-idx': idx, 'data-i': row.i});
+  box.checked = !!row.checked;
+  box.disabled = !!row.disabled;
+  return box;
+}
+for (const [idx, spec] of Object.entries(scenario.cards || {})) {
+  const rows = (spec.rows || []).map(row => make('tr', {class: 'selRow', 'data-hay': row.hay},
+                                                  [make('td', {class: 'selCell'}, [tick('selBox', idx, row)])]));
+  const forced = (spec.force || []).map(row => make('tr', {}, [make('td', {}, [make('label', {}, [tick('forceBox', idx, row)])])]));
+  const button = {id: 'btnimp-' + idx, class: 'btnImportBeleg', 'data-idx': idx};
+  for (const [name, value] of Object.entries(spec.data || {})) button['data-' + name] = value;
+  preview.append(make('div', {id: 'beleg-' + idx}, [make('span', {id: 'selcount-' + idx}), make('button', button),
+                                                     make('div', {id: 'det-' + idx}, [make('table', {}, rows.concat(forced))])]));
+}
+const nodes = () => [...document.body.descendants()];
+const idsOf = () => nodes().map(node => node.id).filter(Boolean);
+
 (async () => {
-  const out = {};
   if (scenario.preview) {
     vm.runInContext('renderPreview(' + JSON.stringify(scenario.preview) + ')', sandbox);
-    out.html = element('importPreview').innerHTML;
+    out.html = preview.innerHTML;
   }
-  if (scenario.action) {
-    vm.runInContext(scenario.action, sandbox);
+  out.idsBefore = idsOf();
+  out.start = Object.fromEntries(nodes().filter(node => /^det-/.test(node.id)).map(list => [list.id, list.style.display]));
+  for (const step of [].concat(scenario.action || [])) {
+    vm.runInContext(step, sandbox);
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  out.seen = {};
+  for (const id of scenario.clicks || []) {                       // Klick auf den Umschalter, der auf die Liste zeigt
+    document.fire('click', document.querySelectorAll('.btnToggleDet').find(button => button.dataset.target === id));
+    (out.seen[id] = out.seen[id] || []).push(document.getElementById(id).style.display);
+  }
   out.messages = messages;
-  out.removed = Object.values(elements).filter(e => e.removed).map(e => e.id);
+  out.calls = calls;
+  out.ids = idsOf();
+  out.tags = tagNames(preview);
+  out.status = document.getElementById('uploadStatus').innerHTML;
+  out.cards = Object.fromEntries(Object.keys(scenario.cards || {}).map(idx => [idx,
+    document.querySelectorAll('#det-' + idx + ' .selRow').map(row => {
+      const box = row.querySelector('.selBox');
+      return {i: box.dataset.i, checked: box.checked, disabled: box.disabled, hidden: row.classList.contains('selHidden')};
+    })]));
+  out.elements = Object.fromEntries(nodes().filter(node => /^(btnimp|selcount)-/.test(node.id))
+                                           .map(node => [node.id, {text: node.textContent, disabled: node.disabled}]));
   console.log(JSON.stringify(out));
 })();
 """
 
 
 def _node(tmp_path, source, scenario):
-    """Führt das Skript mit einem Szenario aus (Vorschau-Daten, Antwort des Servers, Aufruf)."""
+    """Führt das Skript mit einem Szenario aus: ``preview`` (Vorschau-Daten, die ``renderPreview`` zeichnet) oder
+    ``cards`` (von Hand gebaute Karten mit dem Zustand ihrer Kästchen), ``action`` (ein Aufruf oder eine Liste),
+    ``clicks`` (Ids von Listen, deren Umschalter angeklickt wird) und ``response`` (die Antwort des Servers).
+    Ergebnis: ``html`` (die Vorschau nach dem Zeichnen), ``messages``, ``calls``, die Ids vor und nach dem Lauf, ``start``
+    und ``seen`` (``style.display`` der Listen vor und nach jedem Klick), ``cards``, ``elements``, ``tags`` und der Statusbereich
+    der Ablage (``statusDuring``: beim Senden eines Uploads, ``status``: am Ende)."""
     harness, script, data = (tmp_path / name for name in ("harness.js", "preview.js", "scenario.json"))
-    harness.write_text(HARNESS, encoding="utf-8")
+    harness.write_text(MINI_DOM_JS + HARNESS, encoding="utf-8")
     script.write_text(source, encoding="utf-8")
     data.write_text(json.dumps(scenario), encoding="utf-8")
     done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True,
-                          text=True, timeout=60)
+                          text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -373,9 +427,9 @@ def preview_data(db_two_accounts):
                 "transactions": transactions}
 
     files = [
-        one_file("eins.xml", [_txn("2026-03-15", -9.99, "Netflix"), incomplete]),
-        one_file("zwei.xml", [_txn("2026-03-15", -9.99, "Spotify"), _txn("2026-03-16", -5.0, "Neu")]),
-        one_file("drei.xml", [_txn("2026-03-15", -9.99, "Netflix Abo")]),
+        one_file("eins.xml", [_txn("2026-03-15", -9.99, "Musterabo"), incomplete]),
+        one_file("zwei.xml", [_txn("2026-03-15", -9.99, "Musikabo"), _txn("2026-03-16", -5.0, "Neu")]),
+        one_file("drei.xml", [_txn("2026-03-15", -9.99, "Musterabo Abo")]),
         one_file("vier.xml", [_txn("2026-03-01", -1.0, "Fremd")], iban="DE00000000000000000000"),
         one_file("fuenf.xml", [_txn("2026-03-20", -3.0, "Bestand")]),
     ]
@@ -411,6 +465,31 @@ def test_preview_html_keeps_every_card_closed_and_its_import_button_inside(tmp_p
             assert [b["attrs"]["data-idx"] for b in imports] == [str(index)]
         assert len(_buttons(card, "btnToggleDet")) == 1
         assert any(n["attrs"].get("id") == f"det-{index}" for n in _walk(card))   # Einzelbuchungen
+
+
+@NO_NODE
+def test_the_problem_table_lies_in_the_card_and_the_import_button_comes_after_it(tmp_path, db_two_accounts,
+                                                                                preview_data):
+    """Die Tabelle „Auffällige Buchungen“ ist ein Kind der Karte und enthält nur sich selbst; die
+    Einzelbuchungen stehen in ihrer eigenen Liste dahinter, und der Import-Knopf folgt beiden – er gehört
+    zur Karte und verschwindet mit ihr."""
+    out = _node(tmp_path, _preview_source(db_two_accounts), {"preview": {
+        "files": preview_data["files"], "other_files": []}})
+    (card,) = [n for n in Tree(out["html"]).root["children"] if n["attrs"].get("id") == "beleg-0"]
+    parts = card["children"]
+
+    note = next(i for i, n in enumerate(parts) if "Auffällige Buchungen" in _text(n))
+    problems = parts[note + 1]
+    assert problems["tag"] == "table" and "ohne Datum/Betrag – wird nicht importiert" in _text(problems)
+
+    toggle = next(i for i, n in enumerate(parts) if _buttons(n, "btnToggleDet") == [n])
+    listing = parts[toggle + 1]
+    assert toggle > note + 1 and listing["attrs"]["id"] == "det-0"           # Umschalter und Liste folgen der Tabelle
+    assert len([n for n in _walk(listing) if n["tag"] == "table"]) == 1     # nur die Tabelle der Einzelbuchungen
+    assert not [n for n in _walk(listing) if n is problems]                 # die Auffälligen stehen nicht darin
+
+    imports = [i for i, n in enumerate(parts) if _buttons(n, "btnImportBeleg")]
+    assert len(imports) == 1 and imports[0] > toggle + 1                    # der Knopf kommt danach, in derselben Karte
 
 
 @NO_NODE
@@ -480,15 +559,192 @@ def test_message_without_extras_stays_short(tmp_path, db_two_accounts):
 
 
 @NO_NODE
-def test_single_import_message_and_the_card_is_removed(tmp_path, db_two_accounts):
+def test_single_import_message_and_the_card_is_removed(tmp_path, db_two_accounts, preview_data):
     """Einzelimport: Meldung mit „davon aus anderer Datei“ und „ohne Datum/Betrag“; die Karte mit
-    ihrem Knopf verschwindet."""
+    ihrem Knopf verschwindet, die übrigen bleiben."""
     response = {"ok": True, "results": [
         {"file_index": 1, "inserted": 0, "skipped": 2, "skipped_upload": 2, "skipped_invalid": 1,
          "text_updated": 0, "account_found": True, "error": None}]}
-    out = _node(tmp_path, _preview_source(db_two_accounts), {"response": response,
-                                                             "action": "importBeleg(1)"})
+    out = _node(tmp_path, _preview_source(db_two_accounts), {
+        "preview": {"files": preview_data["files"], "other_files": []}, "response": response,
+        "action": "importBeleg(1)"})
     assert out["messages"] == [[
         "0 neu importiert, 2 Duplikate übersprungen (davon 2 aus anderer Datei dieses Uploads), "
         "1 ohne Datum/Betrag nicht importiert", "success"]]
-    assert out["removed"] == ["beleg-1"]
+    assert set(out["idsBefore"]) - set(out["ids"]) == {"beleg-1", "det-1", "btnimp-1"}    # die Karte, sonst nichts
+    assert {"beleg-0", "btnimp-0", "beleg-2", "btnimp-2", "beleg-4", "btnimp-4"} <= set(out["ids"])
+
+
+@NO_NODE
+def test_the_upload_shows_a_waiting_note_and_then_the_preview(tmp_path, db_two_accounts, preview_data):
+    """``uploadFiles``: Während der Anfrage steht im Statusbereich der Hinweis (als Absatz mit Text), nach der
+    Antwort ist er leer, und die Vorschau steht unter ``#importPreview``."""
+    response = {"import_id": "kennung", "files": preview_data["files"], "other_files": []}
+    out = _node(tmp_path, _preview_source(db_two_accounts), {"response": response,
+                                                             "action": "uploadFiles([{name: 'eins.xml'}])"})
+    assert out["statusDuring"] == "<p>Lade hoch &amp; analysiere ...</p>"
+    assert out["status"] == "" and out["messages"] == []
+    assert [i for i in out["ids"] if i.startswith("beleg-")] == [f"beleg-{n}" for n in range(5)]
+
+
+@NO_NODE
+def test_dismissing_the_preview_empties_it_and_asks_the_server_to_discard_the_file(tmp_path, db_two_accounts,
+                                                                                   preview_data):
+    out = _node(tmp_path, _preview_source(db_two_accounts), {
+        "preview": {"files": preview_data["files"], "other_files": []},
+        "action": ["currentImportId = 'kennung'", "dismissPreview()"]})
+    assert [i for i in out["idsBefore"] if i.startswith(("beleg-", "btnimp-"))]       # sie stand da
+    assert out["ids"] == ["importPreview", "uploadStatus"]                            # jetzt steht nichts mehr darin
+    (call,) = out["calls"]
+    assert call["url"] == "/import/discard" and json.loads(call["body"]) == {"importId": "kennung"}
+
+
+# ── Werte mit Markup bleiben Text ────────────────────────────────────────────
+
+HOSTILE_TAG = "<img src=x onerror=alert(1)>"
+HOSTILE_DATE = "<i>1</i>"
+HOSTILE_TAGS = {"div", "strong", "span", "em", "table", "tr", "th", "td", "button", "input", "label"}   # was die Karten bauen
+
+
+def _hostile_row(index, **fields):
+    return {"index": index, "date": HOSTILE_DATE, "recipient": HOSTILE_TAG, "reference": HOSTILE_TAG,
+            "amount": HOSTILE_TAG, "dup": False, "importable": True, "forceable": False, **fields}
+
+
+def _hostile_card(index, **fields):
+    return {"file_index": index, "filename": HOSTILE_TAG + ".xml", "bank_code": HOSTILE_TAG, "iban": HOSTILE_TAG,
+            "document_date": HOSTILE_DATE, "status": "warn", "account_name": HOSTILE_TAG, "total": 2, "new_count": 1,
+            "dup_count": 1, "dup_upload_count": 0, "dup_upload_differs_count": 0, "warnings": [HOSTILE_TAG],
+            "selectable": False, "transactions": [], "problems": [], **fields}
+
+
+@NO_NODE
+def test_hostile_file_and_row_texts_stay_text(tmp_path, db_two_accounts):
+    """Dateiname, Bank, IBAN, Konto, Befund-Schlüssel, Empfänger, Zweck und Betrag mit Markup stehen als Text im
+    Baum – auch ein Schlüssel, den das Skript nicht kennt – und Angaben zu anderen Dateien ebenso. Geprüft wird der
+    Baum selbst (kein Element außer denen der Karten, ``innerHTML`` wirft in der Attrappe) und seine Ausgabe als HTML."""
+    problem = {"date": HOSTILE_DATE, "recipient": HOSTILE_TAG, "reference": HOSTILE_TAG, "amount": HOSTILE_TAG,
+               "dup": True, "dup_source": "db", "warn": [HOSTILE_TAG]}
+    plain = _hostile_card(0, problems=[problem], transactions=[
+        _hostile_row(0, dup=True, importable=False), _hostile_row(1, dup=True, importable=False, forceable=True)])
+    mixed = _hostile_card(1, selectable=True, transactions=[_hostile_row(0)])
+    others = [{"filename": HOSTILE_TAG + ".pdf", "status": "error", "error": HOSTILE_TAG},
+              {"filename": HOSTILE_TAG + ".pdf", "status": "organized", "path": HOSTILE_TAG},
+              {"filename": HOSTILE_TAG + ".txt", "status": "uploaded"}]
+    out = _node(tmp_path, _preview_source(db_two_accounts), {"preview": {"files": [plain, mixed], "other_files": others}})
+
+    assert set(out["tags"]) <= HOSTILE_TAGS, out["tags"]                      # der Baum, nicht erst sein HTML
+    tree = Tree(out["html"])
+    assert tree.errors == [] and "<img" not in out["html"] and "&lt;img src=x onerror=alert(1)&gt;" in out["html"]
+    assert not [n for n in _walk(tree.root) if n["tag"] not in HOSTILE_TAGS | {"#root"}]
+
+    box, head, first, second = tree.root["children"]
+    assert [_text(n) for n in box["children"]] == [
+        f"⚠ {HOSTILE_TAG}.pdf: {HOSTILE_TAG}", f"✓ {HOSTILE_TAG}.pdf abgelegt ({HOSTILE_TAG})", f"✓ {HOSTILE_TAG}.txt hochgeladen"]
+    (title, account, counts, warning, note, problems, toggle, listing, imports) = first["children"]
+    assert title["children"][0]["tag"] == "strong" and _text(title["children"][0]) == HOSTILE_TAG + ".xml"
+    assert _text(account) == f"{HOSTILE_TAG} · {HOSTILE_TAG} · {HOSTILE_DATE} · Konto: {HOSTILE_TAG}"
+    assert _text(warning) == "⚠ " + HOSTILE_TAG                                                       # Schlüssel ohne Beschriftung
+    (problem_row,) = [r for r in problems["children"] if r["tag"] == "tr"]
+    assert [_text(td) for td in problem_row["children"]] == [HOSTILE_DATE, HOSTILE_TAG, HOSTILE_TAG, HOSTILE_TAG,
+                                                             "Duplikat, " + HOSTILE_TAG]
+    table = next(n for n in listing["children"] if n["tag"] == "table")
+    detail_rows = [r for r in table["children"] if r["tag"] == "tr" and r["children"][0]["tag"] == "td"]
+    assert [[_text(td) for td in r["children"]][:4] for r in detail_rows] == [[HOSTILE_DATE, HOSTILE_TAG, HOSTILE_TAG, HOSTILE_TAG]] * 2
+    select_row = next(n for n in _walk(second) if n["tag"] == "tr" and "selRow" in n["attrs"].get("class", ""))
+    assert [_text(td) for td in select_row["children"]][1:] == [HOSTILE_DATE, HOSTILE_TAG, HOSTILE_TAG, HOSTILE_TAG]
+    assert HOSTILE_TAG in select_row["attrs"]["data-hay"]                                              # als Attributwert, nicht als Markup
+
+
+# ── Das kleine DOM selbst ────────────────────────────────────────────────────
+
+MINI_DOM_CHECK = r"""
+const out = {};
+const document = miniPage(['host']);
+const host = document.getElementById('host');
+const row = document.createElement('tr');
+row.className = 'selRow';
+const box = document.createElement('input');
+box.type = 'checkbox';
+box.dataset.i = 3;
+box.checked = true;
+const cell = document.createElement('td');
+cell.append(box, ' a & <b>"x"</b>');
+row.append(cell);
+host.append(row);
+out.html = host.innerHTML;
+out.text = host.textContent;
+
+const attribute = document.createElement('div');
+attribute.setAttribute('data-hay', 'a "q" <b>&');
+attribute.style.display = 'none';
+out.attribute = toHTML(attribute);
+
+const count = selector => document.querySelectorAll(selector).length;
+out.counts = {open: count('.selRow:not(.selHidden) input:not(:disabled)'), chain: count('#host td input'), list: count('td, tr'),
+              none: count('#host .selBox'), checked: count('input:checked')};
+row.classList.toggle('selHidden', true);
+box.disabled = true;
+out.after = {open: count('.selRow:not(.selHidden) input:not(:disabled)'), disabled: count('input:disabled'), hidden: count('.selHidden')};
+out.closest = [box.closest('.selRow') === row, box.closest('#nobody'), box.closest('td') === cell];
+
+const other = document.createElement('div');
+other.id = 'other';
+other.append(cell);                                                   // ein Knoten ist nur an einer Stelle
+out.moved = {rowEmpty: row.childNodes.length, found: document.getElementById('other'), attached: host.contains(cell)};
+document.body.append(other);
+out.moved.foundAfter = document.getElementById('other') === other;
+other.remove();
+out.removed = [document.getElementById('other'), other.parentNode];
+
+host.replaceChildren('x', document.createElement('b'));
+out.replaced = host.innerHTML;
+host.textContent = '';
+out.emptied = [host.childNodes.length, host.innerHTML];
+
+const seen = [];
+document.addEventListener('click', event => seen.push('document'));
+host.addEventListener('click', event => { seen.push('host'); });
+host.append(row);
+cell.append(box);
+row.append(cell);
+document.fire('click', box);
+out.bubbled = seen.slice();
+seen.length = 0;
+row.addEventListener('click', event => { seen.push('row'); event.stopPropagation(); });
+document.fire('click', box);
+out.stopped = seen.slice();
+
+const throws = [];
+for (const attempt of [() => { host.innerHTML = 'x'; }, () => { host.outerHTML = 'x'; }, () => host.insertAdjacentHTML('beforeend', 'x'),
+                       () => count('td > input'), () => count('[id]')]) {
+  try { attempt(); throws.push(false); } catch (error) { throws.push(true); }
+}
+out.throws = throws;
+console.log(JSON.stringify(out));
+"""
+
+
+@NO_NODE
+def test_the_mini_dom_serializes_selects_and_refuses_markup_like_the_browser_does(tmp_path):
+    """Die Attrappe ist selbst Teil der Prüfung: Text und Attribute maskiert, ``:not``/``:disabled`` und Nachfahren,
+    ein Knoten nur an einer Stelle, Ereignisse mit Aufstieg – und Markup setzen oder ein Selektor, den die Attrappe
+    nicht liest, wirft."""
+    script = tmp_path / "mini_dom_check.js"
+    script.write_text(MINI_DOM_JS + MINI_DOM_CHECK, encoding="utf-8")
+    done = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+
+    assert out["html"] == ('<tr class="selRow"><td><input type="checkbox" data-i="3" checked>'
+                           ' a &amp; &lt;b&gt;"x"&lt;/b&gt;</td></tr>')
+    assert out["text"] == ' a & <b>"x"</b>'
+    assert out["attribute"] == '<div data-hay="a &quot;q&quot; &lt;b&gt;&amp;" style="display:none"></div>'
+    assert out["counts"] == {"open": 1, "chain": 1, "list": 2, "none": 0, "checked": 1}
+    assert out["after"] == {"open": 0, "disabled": 1, "hidden": 1}
+    assert out["closest"] == [True, None, True]
+    assert out["moved"] == {"rowEmpty": 0, "found": None, "attached": False, "foundAfter": True}
+    assert out["removed"] == [None, None]
+    assert out["replaced"] == "x<b></b>" and out["emptied"] == [0, ""]
+    assert out["bubbled"] == ["host", "document"] and out["stopped"] == ["row"]
+    assert out["throws"] == [True] * 5
