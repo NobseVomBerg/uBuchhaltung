@@ -685,8 +685,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         <form method="POST" action="/transactions/add">
                 <table class="form-table">
                     {id_display}{detail_rows}
-                    <tr><td>Buchungsdatum:</td><td><input type="date" name="date" value="{edit_trans[1] if edit_trans else ""}" required></td></tr>
-                    <tr><td>Steuerdatum:</td><td><input type="date" name="date_tax" value="{edit_trans[2] if edit_trans and edit_trans[2] else ""}"></td></tr>
+                    <tr><td>Buchungsdatum:</td><td><input type="date" name="date" value="{_html.escape(str(edit_trans[1]), quote=True) if edit_trans else ""}" required></td></tr>
+                    <tr><td>Steuerdatum:</td><td><input type="date" name="date_tax" value="{_html.escape(str(edit_trans[2]), quote=True) if edit_trans and edit_trans[2] else ""}"></td></tr>
                     <tr><td>Empfänger/Auftragg.:</td><td><input type="text" name="recipient" value="{edit_recipient}" size="40"></td></tr>
                     <tr><td>Verwendungszweck:</td><td><textarea name="text" rows="3" cols="42">{edit_text}</textarea></td></tr>
                     <tr><td>Bankkonto:</td><td><select name="account"{account_required}>
@@ -766,18 +766,18 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         tax_rows = (
             f'<tr><td>Steuersatz (%):</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_rate" id="tax_rate"'
-            f' value="{edit_trans[13]*100 if edit_trans and edit_trans[13] else ""}"'
+            f' value="{_html.escape(str(edit_trans[13] * 100), quote=True) if edit_trans and edit_trans[13] and isinstance(edit_trans[13], (int, float)) else ""}"'
             f' placeholder="z.B. 19 für 19%"></td></tr>'
             f'<tr><td>Steuerbetrag:</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_amount" id="tax_amount"'
-            f' value="{edit_trans[14] if edit_trans and edit_trans[14] else ""}"></td></tr>')
+            f' value="{_html.escape(str(edit_trans[14]), quote=True) if edit_trans and edit_trans[14] else ""}"></td></tr>')
     tax_rows += (
         f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"'
         f' value="{_html.escape(str(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
 
     s+= f'''
                     {accounting_rows}
-                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{edit_trans[11] if edit_trans else prefill.get("amount", "")}" required></td></tr>
+                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{_html.escape(str(edit_trans[11] if edit_trans else prefill.get("amount", "")), quote=True)}" required></td></tr>
                     <tr><td>Währung:</td><td><input type="text" name="currency" value="{_html.escape(str(edit_trans[12])) if edit_trans and edit_trans[12] else "EUR"}" size="5"></td></tr>
                     {tax_rows}
                     {invoice_row}
@@ -857,7 +857,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Bankkonto ist. Ohne dieses Feld könnte eine per Vorschlag
             # kopierte Umbuchung ihr Ziel nicht mitbringen.
             hint = (f'<input type="hidden" name="split_counter_coa"'
-                    f' value="{counter or ""}">') + hint
+                    f' value="{_attr(counter)}">') + hint
             # Was das ✕ beim Speichern tut (Database.remove_split_row): Eine importierte Buchung und
             # eine AfA-Buchung bleiben bestehen und werden nur gelöst, jede andere wird gelöscht.
             if template:
@@ -878,7 +878,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             on_rate = '' if locked else ' oninput="splitTax(this)"'
             if locked:
                 coa_cell = (f'<select title="{_attr(sel_label)}" disabled>{opts}</select>'
-                            f'<input type="hidden" name="split_coa" value="{sel_coa or ""}">')
+                            f'<input type="hidden" name="split_coa" value="{_attr(sel_coa)}">')
             else:
                 # title zeigt den vollen Kontonamen – in der schmalen Spalte
                 # schneidet das Auswahlfeld lange SKR-Bezeichnungen ab.
@@ -932,7 +932,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Steuersatz und -betrag kommen mit in die Zeile (splitAdopt): Die Buchung behält ihre Steuer
             adopt_opts += (f'<option value="{c[0]}" data-amount="{c[2]:.2f}"'
                            f' data-docnr="{_attr(c[3])}" data-text="{_attr(c[4])}"'
-                           f' data-coa="{purpose or ""}" data-rate="{_attr(_rate_text(c[9]))}"'
+                           f' data-coa="{_attr(purpose)}" data-rate="{_attr(_rate_text(c[9]))}"'
                            f' data-tax="{_attr(_tax_text(c[10]))}">{_html.escape(label)}</option>')
         if adopt_opts:
             adopt_widget = (
@@ -1601,6 +1601,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         }
 
         function dismissPreview() {
+            // Die Datei der Vorschau auf dem Server entfernen (die Antwort ist gleichgültig: Fehlt sie, ist sie schon weg)
+            if (currentImportId) {
+                fetch('/import/discard', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({importId: currentImportId})}).catch(() => {});
+            }
             document.getElementById('importPreview').innerHTML = '';
             currentImportId = null;
         }
@@ -1718,7 +1723,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         if row_type == 'group':
             # ── Split-Gruppen-Kopfzeile ───────────────────────────────────
             gid          = item['group_id']
-            date_booking = item['date']
+            date_booking = _attr(item['date'])
             amount       = item['amount'] or 0
             currency     = _html.escape(str(item['currency'] or ''))
             description  = _attr(item['description'])
@@ -1756,9 +1761,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 amount_style = ''
             s+= (f"<tr class='{row_class}' "
                  f"data-group-id='{gid}' "
-                 f"data-account-id='{account_id or ''}' "
+                 f"data-account-id='{_attr(account_id)}' "
                  f"data-date='{date_booking}' "
-                 f"data-contact-id='{contact_id or ''}' "
+                 f"data-contact-id='{_attr(contact_id)}' "
                  f"data-currency='{currency}' "
                  f"data-amount='{amount}' "
                  f"data-recipient='{search_recip}' "
@@ -1781,7 +1786,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # ── Bank-Buchung (merged mit Entry-Daten wenn verknüpft) ──────
             booking      = item['booking']
             bank_id      = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             amount       = booking[11]
@@ -1864,9 +1869,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                         [booking[15]] + [ch['booking'][15] or '' for ch in children])))
                     s+= (f"<tr class='transaction-row row-ok' "
                          f"data-group-id='{bid}' "
-                         f"data-account-id='{account_id or ''}' "
+                         f"data-account-id='{_attr(account_id)}' "
                          f"data-date='{date_booking}' "
-                         f"data-contact-id='{entry_contact or ''}' "
+                         f"data-contact-id='{_attr(entry_contact)}' "
                          f"data-currency='{currency}' "
                          f"data-amount='{amount}' "
                          f"data-recipient='{search_recip}' "
@@ -1894,9 +1899,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     # Übersicht und EÜR und muss einzeln bearbeitbar sein).
                     s+= (f"<tr class='transaction-row row-ok' "
                          f"data-group-id='{bid}' "
-                         f"data-account-id='{account_id or ''}' "
+                         f"data-account-id='{_attr(account_id)}' "
                          f"data-date='{date_booking}' "
-                         f"data-contact-id='{entry_contact or ''}' "
+                         f"data-contact-id='{_attr(entry_contact)}' "
                          f"data-currency='{currency}' "
                          f"data-amount='{amount}' "
                          f"data-recipient='{recipient}' "
@@ -1927,7 +1932,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     if bank_id in pay_hints:
                         status_badge += _invoice_hint_badge(pay_hints[bank_id])
                 s+= (f"<tr class='{row_class}' "
-                     f"data-account-id='{account_id or ''}' "
+                     f"data-account-id='{_attr(account_id)}' "
                      f"data-date='{date_booking}' "
                      f"data-currency='{currency}' "
                      f"data-amount='{amount}' "
@@ -1953,7 +1958,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             gid     = item['group_id']
             booking = item['booking']
             booking_id   = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             contact_id   = booking[7]
@@ -2000,7 +2005,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # ── Normale Einzelbuchung ─────────────────────────────────────
             booking      = item['booking']
             booking_id   = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             contact_id   = booking[7]
@@ -2027,9 +2032,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             else:
                 status_badge = ""
             s+= (f"<tr class='transaction-row' "
-                 f"data-account-id='{account_id or ''}' "
+                 f"data-account-id='{_attr(account_id)}' "
                  f"data-date='{date_booking}' "
-                 f"data-contact-id='{contact_id or ''}' "
+                 f"data-contact-id='{_attr(contact_id)}' "
                  f"data-currency='{currency}' "
                  f"data-amount='{amount}' "
                  f"data-recipient='{recipient}' "

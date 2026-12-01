@@ -11,6 +11,16 @@
 - Ablage der Seite *Buchungen*: `#dropZone`/`#fileInput`/`#uploadStatus` stehen im Bereich, den `openEditForm` austauscht. Hörer
   an `document.body`, Elemente bei jedem Ereignis neu suchen; nie ein Hörer oder eine Konstante an diesen Elementen
   (`tests/test_statement_upload_listeners.py`).
+- **Zwischenablage der Vorschau** (`pending_imports/`, `document_parser.save_parsed_data`):
+  - Die Kennung ist `secrets.token_hex(16)` (32 Hex-Zeichen) und zugleich der Dateiname `<Kennung>.json`; geschrieben wird mit `O_EXCL` und
+    `O_NOFOLLOW`, nur für den Eigentümer lesbar – zwei Uploads teilen nie eine Datei. Der Name der hochgeladenen Datei steht nur im Inhalt.
+  - Bestätigen und Verwerfen finden genau diese Kennung (`pending_import_path`: Länge und Zeichen geprüft, reguläre Datei, kein Link); ein Teil, ein
+    Zusatz, ein Pfad oder Großbuchstaben ergeben beim Bestätigen 404 „Import nicht gefunden“, wie jede unbekannte Kennung. Das Zurückschreiben nach
+    einem Teilimport ersetzt die Datei in einem Schritt (`rewrite_pending_import`).
+  - „Verwerfen“ entfernt die Datei: `POST /import/discard` (JSON `{"importId"}`, `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS`; Antwort 200, auch wenn sie
+    schon fehlt; ungültige Kennung 400; im Demo-Modus 403).
+  - Ein Upload räumt vorher die Vorschauen weg, die seit `PENDING_MAX_AGE` = 7 Tagen nicht geändert wurden (`sweep_pending_imports`: nur Namen einer
+    Vorschau, ein Link nur selbst, ein Ordner nie). `tests/test_pending_imports.py`
 
 ### CAMT und PDF
 
@@ -25,6 +35,7 @@
   unter `RltdPties/Cdtr` (Form .02/.04 und .08, `_creditor_id`).
 - Saldoprüfung für alle Formate: `pdftext.find_balances` (lineare Laufzeit), `plausibility.check_balance`; `balance` = stimmt
   nicht, `no_balance` = nicht gefunden – nichts wird geraten.
+- Der Betrag am Zeilenende eines Volksbank-Auszugs wird in linearer Laufzeit gelesen (`_AMOUNT`, `tests/test_vbr_amount.py`).
 - Volksbank-PDF: Jahr nur aus dem Kopf (`header_year`, sonst `no_year`); Buchung nach `latest` → Vorjahr (`_booking_date`);
   nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`), nie das heutige; Buchungskopf ohne lesbaren Betrag
   = `unparsed`; Saldozeilen und Strichzeilen (U+2500–U+257F) gehören zu keiner Buchung. `daterange` meldet auch ein Datum mehr

@@ -567,7 +567,7 @@ Gelesen und geschrieben wird allein über `Database.get_setting` und `Database.s
 ### Kontoauszug-Import
 
 ```
-1. Upload (POST /upload_receipts): PDF, CAMT.053 oder CSV → BankStatement; nur CAMT liefert Zusatzfelder; Ablage als pending_imports/*.json
+1. Upload (POST /upload_receipts): PDF, CAMT.053 oder CSV → BankStatement; nur CAMT liefert Zusatzfelder; Ablage als pending_imports/<Kennung>.json (Kennung = 32 Hex-Zeichen; „Verwerfen“ entfernt die Datei, ein Upload räumt Dateien über 7 Tage)
 2. Vorschau (server/import_preview.py, rein lesend): Konto über die IBAN; Duplikate = Konto + Datum + Betrag (classify_duplicates; Bestand je Schlüssel:
    Database.bank_stock): die Zahl nach der Zählung, welche Umsätze nach der Bankreferenz; „verdächtig“ = nur nach Zählung ein Duplikat (eigene Referenz, keine Zeile passt)
 3. POST /confirm_transactions: je Beleg Bookings mit BookingType='bank' (insert_booking); die Zusatzfelder eines CAMT-Umsatzes → BankTransactionDetails in

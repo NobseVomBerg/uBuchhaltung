@@ -37,6 +37,7 @@ from tests.test_body_limits import assert_closed, exchange
 from tests.test_dkb_csv_import import NEW_ROWS, OWN_IBAN, new_format
 
 SENTENCE = 'Im Demo-Modus ist das Hochladen von Kontoauszügen abgeschaltet.'
+FIRST_ID, SECOND_ID = '0123456789abcdef0123456789abcdef', 'fedcba9876543210fedcba9876543210'          # Kennungen einer Import-Vorschau: 32 Hex-Zeichen
 NODE = shutil.which('node')
 NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – die Textprüfungen derselben Datei decken das Wichtigste ab')
 
@@ -90,10 +91,10 @@ def booking_count(db):
 
 def pending_import(folder, import_id):
     """Ein Import aus der Zeit vor der Sperre: die Datei, die der Upload unter ``pending_imports/`` abgelegt hätte (ein Auszug mit
-    einem Umsatz auf dem Konto mit ``OWN_IBAN``)."""
+    einem Umsatz auf dem Konto mit ``OWN_IBAN``); ``import_id`` ist eine Kennung aus 32 Hex-Zeichen."""
     pending = os.path.join(folder, 'pending_imports')
     os.makedirs(pending)
-    path = os.path.join(pending, f'{import_id}_test.json')
+    path = os.path.join(pending, f'{import_id}.json')
     statement = {'filename': 'auszug.pdf', 'bank_code': 'VBR', 'iban': OWN_IBAN, 'document_date': '2025-01-31',
                  'transactions': [{'date': '2025-01-10', 'amount': -50.0, 'reference': 'A-1', 'recipient': 'Partner',
                                    'foreign_iban': 'DE00FOREIGN'}]}
@@ -148,11 +149,11 @@ def test_in_demo_mode_a_request_without_a_valid_token_is_still_the_csrf_refusal(
 
 def test_in_demo_mode_an_older_pending_import_cannot_be_confirmed_and_stays_untouched(server_port, demo_site):
     demo_site.db.insert_account('Konto A', 'Inhaber', OWN_IBAN, 'GENODE1X', 'Bank A', skr_account=1200)
-    path = pending_import(demo_site.folder, 'pytest_demo01')
+    path = pending_import(demo_site.folder, FIRST_ID)
     content, bookings = read_text(path), booking_count(demo_site.db)
     before = installation.tree(demo_site.folder)
-    for form in ({'import_id': 'pytest_demo01'},                         # alle Belege
-                 {'import_id': 'pytest_demo01', 'file_index': '0'},      # ein Beleg
+    for form in ({'import_id': FIRST_ID},                         # alle Belege
+                 {'import_id': FIRST_ID, 'file_index': '0'},      # ein Beleg
                  {'import_id': 'gibt-es-nicht'},                         # auch kein Import: 403, nicht 404
                  {}):                                                    # und ohne ``import_id``: 403, nicht 400
         response = confirm(server_port, demo_site.csrf, **form)
@@ -163,9 +164,9 @@ def test_in_demo_mode_an_older_pending_import_cannot_be_confirmed_and_stays_unto
 
 
 def test_in_demo_mode_the_confirmation_needs_the_token_too(server_port, demo_site):
-    path = pending_import(demo_site.folder, 'pytest_demo02')
+    path = pending_import(demo_site.folder, SECOND_ID)
     content = read_text(path)
-    response = confirm(server_port, 'falsch', import_id='pytest_demo02')
+    response = confirm(server_port, 'falsch', import_id=SECOND_ID)
     assert response.status == 403 and 'Sicherheits-Token' in response.text and SENTENCE not in response.text
     assert read_text(path) == content
 
