@@ -69,10 +69,9 @@ Im selben Netz lässt sich uBuchhaltung auch am Handy bedienen – unter `http:/
 derselben Anmeldung:
 
 - **Beleg** fotografieren oder als Datei übergeben (PDF, Bild, XML). Eine PDF-Rechnung mit eingebetteter E-Rechnung wird
-  dabei gleich gelesen; ein Foto wird abgelegt, aber nicht gelesen (keine Texterkennung).
+  dabei gleich gelesen; ein Foto wird abgelegt, aber nicht gelesen (Texterkennung tbd).
 - **Arbeitszeit** und **Fahrt** eintragen. Ändern und Löschen bleiben am PC.
 - **Kennzahlen** des Jahres mit dem Vorjahr daneben.
-- Auf Wunsch bleibt das Gerät angemeldet (90 Tage ab der letzten Nutzung).
 
 <table>
   <tr>
@@ -376,7 +375,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 
 ### Mobile Seiten (`/m`)
 - Für das Handy im selben Netz: Beleg fotografieren oder als Datei übergeben (`/m/receipt`), Arbeitszeit (`/m/worktime`) und Fahrt (`/m/trip`) eintragen, Kennzahlen des Jahres (`/m`). Geschrieben wird über dieselben Prüfungen wie am PC; Ändern und Löschen bleiben am PC.
-- Mobile Anmeldung mit „Auf diesem Gerät angemeldet bleiben“ (90 Tage ab der letzten Nutzung); Symbol für den Startbildschirm. Kein Offline-Betrieb. Regeln: [`docs/regeln/mobil.md`](docs/regeln/mobil.md)
+- Symbol für den Startbildschirm; kein Offline-Betrieb. Regeln: [`docs/regeln/mobil.md`](docs/regeln/mobil.md)
 
 ### Benutzer (`/users`)
 - Jeder Benutzer hat ein eigenes Datenverzeichnis `data/users/<Name>/`. Die Ersteinrichtung legt den ersten Administrator an, **ohne Anmeldung**
