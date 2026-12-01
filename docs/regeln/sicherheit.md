@@ -76,6 +76,7 @@
   - `<script>`: nur `pages.script_json`, nie `json.dumps` allein (`</script>` = XSS); in HTML-Attributen (`onclick="…"`) zusätzlich `html.escape`.
   - Adresse im Inline-JS: `urllib.parse.quote(…, safe='')` (ein maskiertes `'` löst der Browser im `onclick` wieder auf).
   - Browser-JS: nie `innerHTML`/Template-String mit Daten, sondern `textContent`, `createElement`, `.value = …`.
+  - `tests/test_output_sweep.py` schreibt eine feste Nutzlast in jedes Textfeld des Bestands und prüft jede GET-Seite (Text, Skript, Attribute, Ereignis-Attribute); Zahlen, die eine Seite ohne Umrechnung ausgibt, stehen in `NUMBER_CASES`. Eine neue Seite gehört in `PAGES` oder begründet in `NOT_HTML`.
 - **Richtext** (Einleitung/Schluss der Angebote) nur über Positivliste `richtext.sanitize_richtext` (b, strong, i, em, u, p, br, ul, ol, li, div, span, ohne Attribute, höchstens 50 Ebenen): beim Speichern UND bei jeder Ausgabe (Formular, PDF), auch Altbestand.
 - **Header:** `send_header` entfernt CR/LF/NUL und ersetzt Zeichen außerhalb Latin-1 durch `?` (letzte Sicherung gegen Header-Injection). Jede Antwort trägt `X-Content-Type-Options: nosniff` und `X-Frame-Options: DENY` (`end_headers`); die App rahmt sich nicht selbst ein.
 - **Cache-Control:** genau einer je Antwort – der des Handlers (`serve_static_file`), sonst `no-store` für `/backup/download`, `/receipts/file` und die Suchen, `no-cache` für alles andere. Entschieden an der Route, nie an der Query, keine Endungs-Regel (`tests/test_cache_headers.py`).

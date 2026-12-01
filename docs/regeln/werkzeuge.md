@@ -15,7 +15,7 @@
 - Demodaten **ausschließlich unter `data/users/demo/`**, nur geladen, wenn das Verzeichnis fehlt oder leer ist und es keinen Benutzer `demo` gibt – **diese Garantie nie aufweichen**.
   Jeder Besucher arbeitet als `demo` (kein Administrator); `demo` ist wie `tests` ein reservierter Benutzername. Demodaten (`demo_seed.py`, `seed_data/test/demo_scenario.json`) entstehen über die App-eigenen Code-Pfade, relativ zum Startdatum; pytest-Testdaten bleiben getrennt.
 - **Der Demo-Modus nimmt gar keine Datei eines Besuchers an** (403 vor dem Lesen, die Seite zeigt den Satz statt der Ablage/Dateiauswahl):
-  - WISO-Datenbank (`wiso_upload.DEMO_REFUSED`), Belege `POST /receipts/upload` (`upload_handler.RECEIPTS_DEMO_REFUSED`), Kontoauszüge `POST /upload_receipts` (`upload_handler.STATEMENTS_DEMO_REFUSED`; `POST /confirm_transactions` ebenfalls 403, gelöscht wird nichts;
+  - WISO-Datenbank (`wiso_upload.DEMO_REFUSED`), Belege `POST /receipts/upload` (`upload_handler.RECEIPTS_DEMO_REFUSED`), Kontoauszüge `POST /upload_receipts` (`upload_handler.STATEMENTS_DEMO_REFUSED`; `POST /confirm_transactions` und `POST /import/discard` ebenfalls 403, gelöscht wird nichts;
     `tests/test_statement_upload_demo.py`), Logo `POST /masterdata/contacts/upload-logo` (`handlers.LOGO_DEMO_REFUSED`), WISO-Textexport `POST /wiso/import` (`handlers.WISO_TEXT_DEMO_REFUSED`).
   - **Ein neuer Upload-Weg braucht dieselbe Sperre** (`tests/test_demo_uploads_closed.py` zählt die Wege auf).
   - **Logo der Demo-Firma:** Die App legt es beim Anlegen der Demodaten selbst ab (`demo._install_logo`: `seed_data/test/demo_logo.png`

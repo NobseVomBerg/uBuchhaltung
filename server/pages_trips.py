@@ -102,6 +102,9 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
         except (ValueError, TypeError):
             return value or ''
 
+    # Jeder Wert der Zeile wird beim Einsetzen maskiert, auch Daten, Uhrzeiten und Zahlen: Die Spalten nehmen in SQLite jeden Wert
+    attr = lambda value: _html.escape('' if value is None else str(value), quote=True)
+
     def entry_row(e):
         nonlocal total_km
         km = e[10]
@@ -109,26 +112,26 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
             total_km += km
         start_point = _html.escape(e[6] or own_address or '–')
         dest = _html.escape(e[7] or '')
-        when = fmt_date(e[2])
+        when = attr(fmt_date(e[2]))
         if e[3]:
-            when += f' {e[3]}'
-        data = (f'data-id="{e[0]}" data-startdate="{e[2]}" data-starttime="{e[3] or ""}" '
-                f'data-enddate="{e[4] or ""}" data-endtime="{e[5] or ""}" '
+            when += f' {attr(e[3])}'
+        data = (f'data-id="{e[0]}" data-startdate="{attr(e[2])}" data-starttime="{attr(e[3])}" '
+                f'data-enddate="{attr(e[4])}" data-endtime="{attr(e[5])}" '
                 f'data-startpoint="{_html.escape(e[6] or "")}" '
                 f'data-destination="{_html.escape(e[7] or "")}" '
                 f'data-vehicle="{_html.escape(e[8] or "")}" '
                 f'data-reason="{_html.escape(e[9] or "")}" '
-                f'data-km="{km if km is not None else ""}" '
-                f'data-startkm="{e[11] if e[11] is not None else ""}" '
-                f'data-endkm="{e[12] if e[12] is not None else ""}" '
-                f'data-document="{e[13] if e[13] is not None else ""}"')
+                f'data-km="{attr(km)}" '
+                f'data-startkm="{attr(e[11])}" '
+                f'data-endkm="{attr(e[12])}" '
+                f'data-document="{attr(e[13])}"')
         return (
             f'<tr {data}>'
             f'<td>{when}</td>'
             f'<td>{start_point} → {dest}</td>'
             f'<td>{_html.escape(e[8] or "")}</td>'
             f'<td>{_html.escape(e[9] or "")}</td>'
-            f'<td style="text-align:right;">{km if km is not None else ""}</td>'
+            f'<td style="text-align:right;">{attr(km)}</td>'
             f'<td>'
             f'<a href="#" class="action-icon" title="Bearbeiten" '
             f'onclick="trEditFromRow(this); return false;">&#9998;</a> '
@@ -273,8 +276,8 @@ def _logbook_check_result(check, vehicle, year, date_from, date_to, fmt_date):
         # Adresse aus prozentkodierten Teilen: kein Zeichen, das ein Attribut beenden könnte
         edit = (f"/trips/edit?id={quote(str(gap['next_id']), safe='')}"
                 f"&person={quote(str(gap['next_driver']), safe='')}{period}")
-        s += (f"<tr><td>{esc(fmt_date(gap['prev_date']))}</td><td>{gap['prev_end_km']}</td>"
-              f"<td>{esc(fmt_date(gap['next_date']))}</td><td>{gap['next_start_km']}</td>"
+        s += (f"<tr><td>{esc(fmt_date(gap['prev_date']))}</td><td>{esc(gap['prev_end_km'])}</td>"
+              f"<td>{esc(fmt_date(gap['next_date']))}</td><td>{esc(gap['next_start_km'])}</td>"
               f'<td>{diff:+d} km {meaning}</td><td>{between}</td>'
               f'<td><a href="{edit}">Bearbeiten</a></td></tr>')
     s += '</table>'

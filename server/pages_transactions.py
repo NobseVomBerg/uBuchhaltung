@@ -685,8 +685,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         <form method="POST" action="/transactions/add">
                 <table class="form-table">
                     {id_display}{detail_rows}
-                    <tr><td>Buchungsdatum:</td><td><input type="date" name="date" value="{edit_trans[1] if edit_trans else ""}" required></td></tr>
-                    <tr><td>Steuerdatum:</td><td><input type="date" name="date_tax" value="{edit_trans[2] if edit_trans and edit_trans[2] else ""}"></td></tr>
+                    <tr><td>Buchungsdatum:</td><td><input type="date" name="date" value="{_html.escape(str(edit_trans[1]), quote=True) if edit_trans else ""}" required></td></tr>
+                    <tr><td>Steuerdatum:</td><td><input type="date" name="date_tax" value="{_html.escape(str(edit_trans[2]), quote=True) if edit_trans and edit_trans[2] else ""}"></td></tr>
                     <tr><td>Empfänger/Auftragg.:</td><td><input type="text" name="recipient" value="{edit_recipient}" size="40"></td></tr>
                     <tr><td>Verwendungszweck:</td><td><textarea name="text" rows="3" cols="42">{edit_text}</textarea></td></tr>
                     <tr><td>Bankkonto:</td><td><select name="account"{account_required}>
@@ -766,18 +766,18 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         tax_rows = (
             f'<tr><td>Steuersatz (%):</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_rate" id="tax_rate"'
-            f' value="{edit_trans[13]*100 if edit_trans and edit_trans[13] else ""}"'
+            f' value="{_html.escape(str(edit_trans[13] * 100), quote=True) if edit_trans and edit_trans[13] and isinstance(edit_trans[13], (int, float)) else ""}"'
             f' placeholder="z.B. 19 für 19%"></td></tr>'
             f'<tr><td>Steuerbetrag:</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_amount" id="tax_amount"'
-            f' value="{edit_trans[14] if edit_trans and edit_trans[14] else ""}"></td></tr>')
+            f' value="{_html.escape(str(edit_trans[14]), quote=True) if edit_trans and edit_trans[14] else ""}"></td></tr>')
     tax_rows += (
         f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"'
         f' value="{_html.escape(str(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
 
     s+= f'''
                     {accounting_rows}
-                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{edit_trans[11] if edit_trans else prefill.get("amount", "")}" required></td></tr>
+                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{_html.escape(str(edit_trans[11] if edit_trans else prefill.get("amount", "")), quote=True)}" required></td></tr>
                     <tr><td>Währung:</td><td><input type="text" name="currency" value="{_html.escape(str(edit_trans[12])) if edit_trans and edit_trans[12] else "EUR"}" size="5"></td></tr>
                     {tax_rows}
                     {invoice_row}
@@ -1601,6 +1601,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         }
 
         function dismissPreview() {
+            // Die Datei der Vorschau auf dem Server entfernen (die Antwort ist gleichgültig: Fehlt sie, ist sie schon weg)
+            if (currentImportId) {
+                fetch('/import/discard', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({importId: currentImportId})}).catch(() => {});
+            }
             document.getElementById('importPreview').innerHTML = '';
             currentImportId = null;
         }
@@ -1718,7 +1723,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         if row_type == 'group':
             # ── Split-Gruppen-Kopfzeile ───────────────────────────────────
             gid          = item['group_id']
-            date_booking = item['date']
+            date_booking = _attr(item['date'])
             amount       = item['amount'] or 0
             currency     = _html.escape(str(item['currency'] or ''))
             description  = _attr(item['description'])
@@ -1781,7 +1786,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # ── Bank-Buchung (merged mit Entry-Daten wenn verknüpft) ──────
             booking      = item['booking']
             bank_id      = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             amount       = booking[11]
@@ -1953,7 +1958,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             gid     = item['group_id']
             booking = item['booking']
             booking_id   = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             contact_id   = booking[7]
@@ -2000,7 +2005,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # ── Normale Einzelbuchung ─────────────────────────────────────
             booking      = item['booking']
             booking_id   = booking[0]
-            date_booking = booking[1]
+            date_booking = _attr(booking[1])
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             contact_id   = booking[7]
