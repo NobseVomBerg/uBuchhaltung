@@ -12,8 +12,8 @@ sich negativ rechnen lässt. Geprüft wird:
   gelesen werden – die Tests verkleinern sie): ``OdsLimit`` mit festem Text, sonst bleibt das Ergebnis, wie es war;
 * dass beide echten Firebird-Dateien (``tests/fixtures/firebird/``) ohne Ablehnung lesbar bleiben und ihr größter Satz weit unter der
   Grenze liegt;
-* der Weg bis zur Seite: Der Import meldet die Grenze mit einem festen Satz, liest und schreibt nichts, und eine Standarddatei außerhalb
-  der Grenzen wird nie still übergangen.
+* der Weg bis zur Seite: Der Import meldet die Grenze mit einem festen Satz, liest und schreibt nichts, und weder eine Standarddatei noch die
+  Nebentabelle der DATEV-Nummern außerhalb der Grenzen wird still übergangen.
 
 Alle Dateien und Werte sind erfunden.
 """
@@ -70,6 +70,18 @@ def assembler(slots):
     """Ein ``OdsFile`` ohne Datei, dessen ``slot`` die Slots aus ``slots`` (``{(Seite, Zeile): Bytes}``) liefert."""
     fake = object.__new__(OdsFile)
     fake.slot = lambda page_no, line: slots.get((page_no, line))
+    return fake
+
+
+def following(slots, reads):
+    """Wie ``assembler``, aber jeder Zugriff auf einen Slot steht in ``reads`` – und eine Kette, die nach 50 Zugriffen noch nicht abgelehnt ist, bricht den
+    Test ab, statt weiterzulaufen."""
+    def slot(page_no, line):
+        reads.append((page_no, line))
+        assert len(reads) <= 50, 'die Kette wird über ihre erste Wiederholung hinaus verfolgt'
+        return slots.get((page_no, line))
+    fake = object.__new__(OdsFile)
+    fake.slot = slot
     return fake
 
 
@@ -167,17 +179,24 @@ def test_the_rle_answers_as_usual_below_the_limit():
 
 
 # ── Fragmente ────────────────────────────────────────────────────────────────
-def test_a_fragment_chain_that_returns_to_itself_is_refused():
-    chain = assembler({(1, 0): fragment(R_INCOMPLETE, 1, 1), (1, 1): fragment(R_INCOMPLETE, 1, 0, literal(b'ab'))})
+@pytest.mark.parametrize('slots, visited', [
+    pytest.param({(1, 0): fragment(R_INCOMPLETE, 1, 1), (1, 1): fragment(R_INCOMPLETE, 1, 0, literal(b'ab'))},
+                 [(1, 0), (1, 1), (1, 1)], id='zurueck-zum-Anfang'),
+    pytest.param({(1, 0): fragment(R_INCOMPLETE, 1, 0)}, [(1, 0)], id='ein-Fragment-zeigt-auf-sich'),
+    pytest.param({(1, 0): fragment(R_INCOMPLETE, 1, 1), (1, 1): fragment(R_INCOMPLETE, 1, 2, literal(b'ab')),
+                  (1, 2): fragment(R_INCOMPLETE, 1, 1, literal(b'cd'))},
+                 [(1, 0), (1, 1), (1, 1), (1, 2), (1, 2)], id='die-Schleife-beginnt-im-zweiten-Glied'),
+])
+def test_a_fragment_chain_that_returns_to_itself_is_refused(monkeypatch, slots, visited):
+    """Weder die Länge der Kette noch die des Satzes kann hier ablehnen – beide Grenzen liegen weit über dem, was die Kette je liest: Es ist allein die
+    Prüfung auf ein Fragment, das schon in der Kette steht, und sie greift an der ersten Wiederholung. Ohne sie kreiste die Kette, bis eine der beiden
+    Grenzen sie beendete (``visited``: jeder Slot, den die Kette bis dahin liest)."""
+    monkeypatch.setattr(ods_module, 'MAX_FRAGMENTS', 10 ** 9)
+    monkeypatch.setattr(ods_module, 'MAX_RECORD_BYTES', 10 ** 9)
+    reads = []
     with pytest.raises(OdsLimit):
-        chain._assemble(1, 0, R_INCOMPLETE, literal(b'xy'))
-    loop = assembler({(1, 0): fragment(R_INCOMPLETE, 1, 0)})                                      # ein Fragment, das auf sich zeigt
-    with pytest.raises(OdsLimit):
-        loop._assemble(1, 0, R_INCOMPLETE, literal(b'xy'))
-    middle = assembler({(1, 0): fragment(R_INCOMPLETE, 1, 1), (1, 1): fragment(R_INCOMPLETE, 1, 2, literal(b'ab')),
-                        (1, 2): fragment(R_INCOMPLETE, 1, 1, literal(b'cd'))})                    # die Schleife beginnt erst im zweiten Glied
-    with pytest.raises(OdsLimit):
-        middle._assemble(1, 0, R_INCOMPLETE, literal(b'xy'))
+        following(slots, reads)._assemble(1, 0, R_INCOMPLETE, literal(b'xy'))
+    assert reads == visited
 
 
 def test_a_chain_of_distinct_fragments_is_assembled():
@@ -428,6 +447,45 @@ def test_a_standard_file_beyond_the_limits_is_never_skipped(db, tmp_path, monkey
     status, location = handlers.handle_wiso_fdb_import(db, fields)
     assert query_of(location) == {'wiso_fdb': 'error', 'msg': handlers.WISO_FDB_LIMIT}
     assert query(db, 'SELECT COUNT(*) FROM Bookings') == [(0,)]
+
+
+DATEV_FORMAT_ROW = {'NAME': 'Datev-Format', 'CONSULTANT_NO': '4711', 'CLIENT_NO': '12', 'USERPASSWORD': ''}
+
+
+def file_with_datev_numbers(tmp_path):
+    """Eine Mandantendatei mit der Nebentabelle ``SYS_FINACCSYSTEMS``; geliefert wird ihr Pfad und die Nummer ihrer Relation."""
+    path = wiso_database(tmp_path / 'a.fdb', [wiso_row(4980, 1200, 119.0, 'U-1')], systems=[DATEV_FORMAT_ROW])
+    with Catalog(str(path)) as catalog:
+        return path, catalog.relation_id['SYS_FINACCSYSTEMS']
+
+
+def test_a_side_table_beyond_the_limits_stops_the_import_like_any_other(db, tmp_path, monkeypatch):
+    """Berater- und Mandantennummer stehen in der Nebentabelle ``SYS_FINACCSYSTEMS``: Ein Lesefehler dort hält den Import nie auf
+    (``datev_numbers_unreadable``). Eine Grenze des Lesers ist kein Lesefehler – liegt die Tabelle außerhalb der Grenzen, endet der Import mit demselben
+    festen Satz wie bei jeder anderen Tabelle, und nichts ist geschrieben."""
+    path, side_table = file_with_datev_numbers(tmp_path)
+    fields = uploaded(path)
+    refusing_rows(monkeypatch, lambda ods, relation: relation == side_table)
+    status, location = handlers.handle_wiso_fdb_import(db, fields)
+    assert status == 303
+    assert query_of(location) == {'wiso_fdb': 'error', 'msg': handlers.WISO_FDB_LIMIT}
+    for table in ('Bookings', 'Assets', 'Contacts', 'Invoices'):
+        assert query(db, f'SELECT COUNT(*) FROM {table}') == [(0,)], table
+    assert stored_result()['unreadable'] is True and stored_result()['too_large'] is True
+    assert stored_result()['errors'] == [] and stored_result()['imported'] == 0 and stored_result()['datev_numbers_set'] == 0
+    assert not os.path.isdir(wiso_upload.upload_root()) or os.listdir(wiso_upload.upload_root()) == []      # der Zwischenordner ist weg
+
+
+def test_the_reader_of_the_datev_numbers_passes_a_limit_on(tmp_path, monkeypatch):
+    path, side_table = file_with_datev_numbers(tmp_path)
+    with WisoDatabase(str(path)) as wiso:
+        assert wiso.datev_numbers() == ('4711', '12')                                              # ohne Grenze liest er die Nummern
+        refusing_rows(monkeypatch, lambda ods, relation: relation == side_table)
+        with pytest.raises(OdsLimit):
+            wiso.datev_numbers()
+        with pytest.raises(OdsLimit):
+            wiso.read()
+        assert wiso._datev_numbers_unreadable is False                                             # eine Grenze ist kein „nicht lesbar“
 
 
 def test_a_standard_file_that_is_no_firebird_file_is_still_skipped(db, tmp_path):

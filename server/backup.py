@@ -900,6 +900,9 @@ def delete_backup(user_dir, name):
 # ``folders``: die Ordner ``backup/replaced_*`` als ``BackupEntry`` (``kind`` ist ``'replaced'``, ``size`` ist die Größe samt Inhalt);
 # ``temp_files``: die Pfade der Kopien ``*.restore_tmp`` relativ zum Datenordner (mit ``/``)
 Leftovers = collections.namedtuple('Leftovers', 'folders temp_files')
+# Beim Entfernen weicht die Zahl der Kopien von der Zahl ab, die die Seite gezeigt hat (``remove_restore_leftovers``)
+LEFTOVERS_CHANGED = ('Die Reste haben sich inzwischen geändert – bitte die Seite neu laden. '
+                     'Es wurde nichts entfernt.')
 
 
 def referenced_paths(user_dir, stored):
@@ -977,13 +980,17 @@ def restore_leftovers(user_dir, referenced):
     return Leftovers(folders, temp_files)
 
 
-def remove_restore_leftovers(user_dir, folder_names, temp_files, referenced):
+def remove_restore_leftovers(user_dir, folder_names, temp_files, referenced, temp_count):
     """Die ausgewählten Reste entfernen und ``(Zahl der Ordner, Zahl der Dateien)`` liefern. Die Liste wird unter ``_exclusive`` (ohne zu
     warten: läuft eine Sicherung oder Wiederherstellung, ``BackupRefused(BUSY)``) neu gebildet; entfernt wird nur, was darin steht –
-    ein Ordner, dessen Name in ``folder_names`` steht, und mit ``temp_files`` alle Kopien. Ein Link wird nie verfolgt
-    (``_remove_entry``). Scheitert das Entfernen, ist die Ausnahme die des Betriebssystems; was davor entfernt war, bleibt entfernt."""
+    ein Ordner, dessen Name in ``folder_names`` steht, und mit ``temp_files`` alle Kopien. ``temp_count`` ist die Zahl der Kopien, die die Seite
+    gezeigt hat (``None``: keine gültige Angabe): Mit ``temp_files`` muss die frisch gebildete Liste genau so viele nennen, sonst
+    ``BackupRefused(LEFTOVERS_CHANGED)`` und nichts wird entfernt – auch kein Ordner; ohne ``temp_files`` zählt die Zahl nicht. Ein Link wird nie
+    verfolgt (``_remove_entry``). Scheitert das Entfernen, ist die Ausnahme die des Betriebssystems; was davor entfernt war, bleibt entfernt."""
     with _exclusive(user_dir):
         found = restore_leftovers(user_dir, referenced)
+        if temp_files and len(found.temp_files) != temp_count:
+            raise BackupRefused(LEFTOVERS_CHANGED)
         chosen = set(folder_names)
         folders = [entry.name for entry in found.folders if entry.name in chosen]
         files = found.temp_files if temp_files else []

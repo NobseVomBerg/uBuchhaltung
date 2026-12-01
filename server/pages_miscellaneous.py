@@ -1071,7 +1071,8 @@ LEFTOVERS_QUESTION = 'Die angehakten Reste wirklich entfernen? Das lässt sich n
 def _leftovers_box(user_dir, db):
     """Der Kasten „Reste abgebrochener Wiederherstellungen“ (``POST /backup/leftovers/remove``, ``backup.restore_leftovers``): nur, wenn es
     Reste gibt, und nie im Demo-Modus. Je Ordner ``replaced_*`` stehen Name, Datum, Größe und ein Kästchen da, dazu die Zahl der Kopien
-    ``*.restore_tmp`` mit einem Kästchen; entfernt wird nur Angehaktes, mit dem Bestätigungswort und einer Rückfrage. Gezeigt werden nur
+    ``*.restore_tmp`` mit einem Kästchen und – als verstecktes Feld ``temp_count`` – dieser Zahl: Weicht sie beim Entfernen von der frisch gebildeten
+    Liste ab, wird nichts entfernt. Entfernt wird nur Angehaktes, mit dem Bestätigungswort und einer Rückfrage. Gezeigt werden nur
     Ordnernamen und Zahlen – nie ein Pfad; jeder Wert ist maskiert. Die Meldung der Weiterleitung steht im Skript der Wiederherstellung."""
     from server import backup as _backup
     from server.pages import script_json
@@ -1092,7 +1093,8 @@ def _leftovers_box(user_dir, db):
     if found.temp_files:
         count = len(found.temp_files)
         copies = ('<div class="rowWithObjects"><label><input type="checkbox" name="temp_files" value="1">'
-                  f'&nbsp;{count} {"Zwischendatei" if count == 1 else "Zwischendateien"} (<code>….restore_tmp</code>)</label></div>')
+                  f'&nbsp;{count} {"Zwischendatei" if count == 1 else "Zwischendateien"} (<code>….restore_tmp</code>)</label>'
+                  f'<input type="hidden" name="temp_count" value="{count}"></div>')
     question = _html.escape(script_json(LEFTOVERS_QUESTION), quote=True)
     word = _html.escape(LEFTOVERS_CONFIRM_WORD)
     return f'''

@@ -6,7 +6,8 @@
 Nach einem Abbruch (Prozessende, Strom weg) bleiben zwei Dinge liegen: der Ordner ``backup/replaced_*`` mit dem Stand vor der
 Wiederherstellung – er kann der einzige vollständige sein – und Kopien ``<Ziel>.restore_tmp`` neben ihrem Ziel (``_move_file``).
 ``backup.restore_leftovers`` listet sie rein lesend; ``POST /backup/leftovers/remove`` entfernt nur, was angehakt ist, mit dem Wort
-``ENTFERNEN``, nie im Demo-Modus und nie, solange eine Sicherung oder Wiederherstellung läuft. Automatisch wird nichts entfernt, und
+``ENTFERNEN``, nie im Demo-Modus und nie, solange eine Sicherung oder Wiederherstellung läuft. Das Formular nennt die gezeigte Zahl der Kopien
+(``temp_count``): Weicht die frisch gebildete Liste ab, wird nichts entfernt. Automatisch wird nichts entfernt, und
 ``/backup/delete`` bleibt bei seiner Positivliste (nie ``replaced_*``).
 
 Alle Namen, Dateien und Inhalte sind erfundene Testwerte.
@@ -129,6 +130,7 @@ def test_leftovers_are_listed_with_name_size_and_count(server_port, auto_login):
     inputs = Dom(box).all('input')
     assert [attrs['value'] for attrs in inputs if attrs.get('name') == 'folder'] == ['replaced_ab12cd34', 'replaced_zz99xx00']
     assert [attrs.get('value') for attrs in inputs if attrs.get('name') == 'temp_files'] == ['1']
+    assert [(attrs.get('type'), attrs.get('value')) for attrs in inputs if attrs.get('name') == 'temp_count'] == [('hidden', '2')]    # die gezeigte Zahl
     words = [attrs for attrs in inputs if attrs.get('name') == 'confirm_word']
     assert len(words) == 1 and 'required' in words[0]
     assert '<td>replaced_ab12cd34</td>' in box and '<td class="num">3 KB</td>' in box and '<td class="num">2,5 MB</td>' in box
@@ -143,6 +145,7 @@ def test_one_copy_is_counted_in_the_singular(server_port, auto_login):
     plant_copy('notiz.txt')
     box = box_of(page_of(server_port))
     assert '1 Zwischendatei ' in box and 'Zwischendateien' not in box and 'name="folder"' not in box
+    assert [attrs.get('value') for attrs in Dom(box).all('input') if attrs.get('name') == 'temp_count'] == ['1']
 
 
 def test_without_leftovers_the_page_has_no_box_and_the_hint_names_the_risk_when_there_are(server_port, auto_login):
@@ -197,7 +200,7 @@ def test_a_receipt_named_restore_tmp_is_never_listed(server_port, auto_login):
     assert '1 Zwischendatei ' in box_of(page_of(server_port))                  # die Seite rechnet ebenso
 
     # entfernt wird auch nur die eine: die vier Belege bleiben, wie sie sind
-    assert answer(remove(server_port, auto_login, [('temp_files', '1'), ('confirm_word', WORD)])) == removed(0, 1)
+    assert answer(remove(server_port, auto_login, [('temp_files', '1'), ('temp_count', '1'), ('confirm_word', WORD)])) == removed(0, 1)
     assert not os.path.exists(real)
     assert all(os.path.exists(path) for path in (relative, absolute, dotted, invoice))
 
@@ -225,7 +228,7 @@ def test_a_link_named_replaced_is_not_listed_and_its_target_stays(server_port, a
     assert backup_mod.restore_leftovers(admin_dir(), set()) == backup_mod.Leftovers([], [])
     assert HEADING not in page_of(server_port)
     before = (state(admin_dir()), state(str(outside)))
-    fields = [('folder', 'replaced_verweis'), ('folder', 'replaced_datei'), ('temp_files', '1'), ('confirm_word', WORD)]
+    fields = [('folder', 'replaced_verweis'), ('folder', 'replaced_datei'), ('temp_files', '1'), ('temp_count', '0'), ('confirm_word', WORD)]
     assert answer(remove(server_port, auto_login, fields)) == removed(0, 0)
     assert (state(admin_dir()), state(str(outside))) == before                 # weder die Links noch ihre Ziele
 
@@ -277,7 +280,7 @@ def test_removal_needs_the_word_and_removes_only_what_was_chosen(server_port, au
     assert os.path.isdir(second) and os.path.isdir(restore) and os.path.exists(copy) and os.path.exists(other_copy)   # Angehaktes, sonst nichts
     assert os.path.exists(archive) and os.path.exists(target)
 
-    assert answer(remove(server_port, auto_login, [('temp_files', '1'), ('confirm_word', WORD)])) == removed(0, 2)
+    assert answer(remove(server_port, auto_login, [('temp_files', '1'), ('temp_count', '2'), ('confirm_word', WORD)])) == removed(0, 2)
     assert not os.path.exists(copy) and not os.path.exists(other_copy)
     assert os.path.isdir(second) and os.path.exists(archive) and os.path.exists(target)
     with open(os.path.join(admin_dir(), 'Belege', '2026', 'a.pdf'), 'rb') as handle:
@@ -295,6 +298,70 @@ def test_the_copies_go_only_with_exactly_one_flag_of_one(server_port, auto_login
     fields = [('temp_files', value) for value in flag] + [('confirm_word', WORD)]
     assert answer(remove(server_port, auto_login, fields)) == removed(0, 0)
     assert os.path.exists(copy)
+
+
+def test_the_number_the_page_shows_is_the_number_the_removal_expects(server_port, auto_login):
+    """Der Weg des Browsers: Das Formular der Seite trägt die Zahl, und mit ihr geht das Entfernen durch."""
+    plant_folder('replaced_aaaa1111')
+    first, second = plant_copy('Belege/2026/a.pdf'), plant_copy('notiz.txt')
+    inputs = Dom(box_of(page_of(server_port))).all('input')
+    shown = [attrs['value'] for attrs in inputs if attrs.get('name') == 'temp_count']
+    assert shown == ['2']
+    fields = [('folder', 'replaced_aaaa1111'), ('temp_files', '1'), ('temp_count', shown[0]), ('confirm_word', WORD)]
+    assert answer(remove(server_port, auto_login, fields)) == removed(1, 2)
+    assert not os.path.exists(first) and not os.path.exists(second)
+
+
+def test_when_the_copies_have_changed_since_the_page_was_shown_nothing_is_removed(server_port, auto_login):
+    """Die Seite zeigte zwei Kopien. Kommt vor dem Entfernen eine dritte dazu oder ist eine weg, bleibt alles, wie es ist – auch der Ordner und
+    die Kopien, die schon angezeigt waren; nach dem Neuladen (die Seite zeigt die neue Zahl) geht es."""
+    folder = plant_folder('replaced_aaaa1111')
+    first, second = plant_copy('Belege/2026/a.pdf'), plant_copy('notiz.txt')
+    fields = [('folder', 'replaced_aaaa1111'), ('temp_files', '1'), ('confirm_word', WORD)]
+    before = state(admin_dir())
+
+    third = plant_copy('Belege/2026/c.pdf')                                     # eine kam hinzu: gezeigt 2, jetzt 3
+    changed = ('error', backup_mod.LEFTOVERS_CHANGED)
+    assert answer(remove(server_port, auto_login, fields + [('temp_count', '2')])) == changed
+    assert os.path.isdir(folder) and all(os.path.exists(path) for path in (first, second, third))
+    os.remove(third)
+    os.remove(third[:-len(backup_mod.RESTORE_TMP_SUFFIX)])
+    assert state(admin_dir()) == before
+
+    os.remove(second)                                                           # eine ist weg: gezeigt 2, jetzt 1
+    assert answer(remove(server_port, auto_login, fields + [('temp_count', '2')])) == changed
+    assert os.path.isdir(folder) and os.path.exists(first)
+
+    assert [attrs['value'] for attrs in Dom(box_of(page_of(server_port))).all('input') if attrs.get('name') == 'temp_count'] == ['1']
+    assert answer(remove(server_port, auto_login, fields + [('temp_count', '1')])) == removed(1, 1)
+    assert not os.path.lexists(folder) and not os.path.exists(first)
+
+
+@pytest.mark.parametrize('counts', [
+    pytest.param([], id='fehlt'), pytest.param([''], id='leer'), pytest.param(['  '], id='Leerraum'), pytest.param(['abc'], id='Text'),
+    pytest.param(['-2'], id='negativ'), pytest.param(['+2'], id='mit-Vorzeichen'), pytest.param(['2.0'], id='Dezimalzahl'),
+    pytest.param(['2e0'], id='Exponent'), pytest.param(['0x2'], id='hexadezimal'), pytest.param(['２'], id='Ziffer-anderer-Schrift'),
+    pytest.param(['2', '2'], id='zweimal'), pytest.param(['1', '2'], id='zwei-Werte'), pytest.param(['9' * 20], id='viel-zu-gross'),
+    pytest.param(['1000000000'], id='ueber-der-Grenze'), pytest.param(['3'], id='eine-andere-Zahl'),
+])
+def test_without_the_exact_number_of_copies_the_copies_and_the_folders_stay(server_port, auto_login, counts):
+    plant_folder('replaced_aaaa1111')
+    plant_copy('Belege/2026/a.pdf')
+    plant_copy('notiz.txt')
+    before = state(admin_dir())
+    fields = [('folder', 'replaced_aaaa1111'), ('temp_files', '1'), ('confirm_word', WORD)] + [('temp_count', value) for value in counts]
+    assert answer(remove(server_port, auto_login, fields)) == ('error', backup_mod.LEFTOVERS_CHANGED)
+    assert state(admin_dir()) == before
+
+
+def test_without_the_tick_for_the_copies_the_number_does_not_matter(server_port, auto_login):
+    first, second = plant_folder('replaced_aaaa1111'), plant_folder('replaced_bbbb2222')
+    copy = plant_copy('notiz.txt')
+    fields = [('folder', 'replaced_aaaa1111'), ('confirm_word', WORD)]
+    assert answer(remove(server_port, auto_login, fields + [('temp_count', '9')])) == removed(1, 0)       # eine falsche Zahl
+    assert answer(remove(server_port, auto_login, [('folder', 'replaced_bbbb2222'), ('temp_count', 'abc'), ('confirm_word', WORD)])) == removed(1, 0)
+    assert not os.path.lexists(first) and not os.path.lexists(second) and os.path.exists(copy)
+    assert answer(remove(server_port, auto_login, [('confirm_word', WORD)])) == removed(0, 0)             # keine Zahl, nichts gewählt
 
 
 @pytest.mark.parametrize('name', ['restore_dddd4444', 'replaced_gibtsnicht', '../Belege', 'Belege', '.', '..', '', 'backup', '/etc',
@@ -395,7 +462,7 @@ def test_message_shows_only_names_and_numbers(server_port, auto_login):
     plant_folder('replaced_aaaa1111')
     plant_copy('Belege/2026/a.pdf')
     plant_copy('notiz.txt')
-    resp = remove(server_port, auto_login, [('folder', 'replaced_aaaa1111'), ('temp_files', '1'), ('confirm_word', WORD)])
+    resp = remove(server_port, auto_login, [('folder', 'replaced_aaaa1111'), ('temp_files', '1'), ('temp_count', '2'), ('confirm_word', WORD)])
     assert answer(resp) == ('ok', 'Reste entfernt: 1 Ordner, 2 Zwischendateien.')
     for fragment in (userctx.DATA_ROOT, 'backup', 'Belege', 'notiz', 'restore_tmp'):
         assert fragment not in urllib.parse.unquote(resp.headers['Location']), fragment
@@ -419,8 +486,9 @@ def test_a_failing_removal_is_a_fixed_sentence_and_the_error_goes_only_to_the_lo
 
 
 def test_the_fixed_sentences_name_no_path():
+    assert backup_mod.LEFTOVERS_CHANGED == 'Die Reste haben sich inzwischen geändert – bitte die Seite neu laden. Es wurde nichts entfernt.'
     assert handlers.LEFTOVERS_WORD_MISSING == 'Zur Bestätigung bitte ENTFERNEN eintippen – es wurde nichts geändert.'
     assert handlers.LEFTOVERS_FAILED.endswith('Einzelheiten stehen im Server-Log.')
-    for sentence in (handlers.LEFTOVERS_DEMO_REFUSED, handlers.LEFTOVERS_WORD_MISSING, handlers.LEFTOVERS_FAILED,
+    for sentence in (handlers.LEFTOVERS_DEMO_REFUSED, handlers.LEFTOVERS_WORD_MISSING, handlers.LEFTOVERS_FAILED, backup_mod.LEFTOVERS_CHANGED,
                      handlers.LEFTOVERS_REMOVED.format(folders=1, files=2)):
         assert '/' not in sentence and '\\' not in sentence

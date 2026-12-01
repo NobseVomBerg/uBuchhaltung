@@ -17,6 +17,7 @@ nach ``Belege/<Jahr>/Konten/<Bank>/`` (``DocumentParser.organize_file``), alles 
 vorhandene Datei überschrieben, nie folgt die Ablage einem Link. Der Zwischenordner entfällt nach jeder Datei (``finally``); Reste nach einem
 Prozessende räumt ``receipt_files.sweep_staging`` auf.
 """
+import errno
 import os
 import json
 import secrets
@@ -113,20 +114,28 @@ def _stage(name, content):
 
 def _to_documents(staged, name, content):
     """Eine Datei, die nicht ins Belegarchiv gehört (kein Kontoauszug mit Datum, kein PDF), aus dem Zwischenordner nach ``Documents/`` legen und den
-    Pfad liefern. ``Documents/`` selbst darf kein Link sein (``receipt_files.safe_subfolder``). Gibt es den Namen schon mit demselben Inhalt, wird nichts
-    geschrieben; mit anderem Inhalt (oder als Link, Ordner) bekommt die Datei einen neuen Namen – ``_2``, ``_3`` … vor der Endung
-    (``receipt_files.reserve_name``). Nie wird eine vorhandene Datei überschrieben."""
+    Namen liefern, unter dem sie dort liegt. ``Documents/`` selbst darf kein Link sein (``receipt_files.safe_subfolder``). Gibt es den Namen schon mit
+    demselben Inhalt, wird nichts geschrieben; mit anderem Inhalt (oder als Link, Ordner) bekommt die Datei einen neuen Namen – ``_2``, ``_3`` … vor der
+    Endung (``receipt_files.reserve_name``). Nie wird eine vorhandene Datei überschrieben. Liegt der Zwischenordner auf einem anderen Dateisystem
+    (``EXDEV``), schreibt ``receipt_files.place_new`` den Inhalt unter dem reservierten Namen, und die Quelle entfällt – wie in
+    ``DocumentParser.organize_file``."""
     folder = receipt_files.safe_subfolder(os.path.realpath(userctx.user_data_dir()), 'Documents')
     target = os.path.join(folder, name)
     if receipt_files.same_content(target, content) is True:
-        return target
-    path, _file_name = receipt_files.reserve_name(folder, name)
+        return name
+    path, file_name = receipt_files.reserve_name(folder, name)
     try:
         os.replace(staged, path)                 # ersetzt nur den leeren Platz, den ``reserve_name`` eben selbst angelegt hat
+    except OSError as exc:
+        receipt_files.remove_quietly(path)
+        if exc.errno != errno.EXDEV:
+            raise
+        receipt_files.place_new(folder, file_name, content)
+        receipt_files.remove_quietly(staged)
     except BaseException:
         receipt_files.remove_quietly(path)
         raise
-    return path
+    return file_name
 
 
 def handle_file_upload(request_handler, db):
@@ -137,10 +146,11 @@ def handle_file_upload(request_handler, db):
           "files": [ <Beleg-Vorschau>, ... ],
           "other_files": [ {filename, status, ...}, ... ] }
     """
-    # Die gemeldeten Pfade der abgelegten Dateien stehen relativ zu ``Documents/`` (aufgelöst wie die Ablage selbst). Der Ordner entsteht bei
-    # jedem Upload, auch bei einem, der nichts dorthin legt (CAMT, CSV); geschrieben wird dort nur über ``_to_documents``.
-    upload_dir = os.path.join(os.path.realpath(userctx.user_data_dir()), 'Documents')
-    os.makedirs(upload_dir, exist_ok=True)
+    # Die gemeldeten Pfade der abgelegten Dateien stehen relativ zu ``Documents/`` und bestehen nur aus Teilen, die die Ablage selbst bildet – nie aus
+    # aufgelösten Pfaden: Ist ``Belege/`` ein Link, verriete ein aufgelöster Pfad die Lage seines Ziels auf dem Server. Der Ordner entsteht bei jedem
+    # Upload, auch bei einem, der nichts dorthin legt (CAMT, CSV); geschrieben wird dort nur über ``_to_documents``.
+    documents = os.path.join(userctx.user_data_dir(), 'Documents')
+    os.makedirs(documents, exist_ok=True)
 
     content_type = request_handler.headers.get('Content-Type') or ''
     if 'multipart/form-data' not in content_type:
@@ -185,7 +195,9 @@ def handle_file_upload(request_handler, db):
                 parser = DocumentParser()
                 new_path, parsed_data = parser.process_and_organize(staged)
                 if os.path.abspath(new_path) == os.path.abspath(staged):
-                    new_path = _to_documents(staged, safe_name, content)       # ohne Datum bleibt die Datei im Zwischenordner
+                    reported = _to_documents(staged, safe_name, content)       # ohne Datum bleibt die Datei im Zwischenordner
+                else:
+                    reported = os.path.relpath(new_path, documents)
                 transactions = parsed_data.get('transactions') or []
 
                 if transactions:
@@ -205,13 +217,13 @@ def handle_file_upload(request_handler, db):
                         'filename': filename,
                         'status': 'warning',
                         'error': 'Kontoauszug erkannt, aber keine Umsätze gelesen.',
-                        'path': os.path.relpath(new_path, upload_dir),
+                        'path': reported,
                     })
                 else:
                     other_files.append({
                         'filename': filename,
                         'status': 'organized',
-                        'path': os.path.relpath(new_path, upload_dir),
+                        'path': reported,
                     })
             else:
                 _to_documents(staged, safe_name, content)

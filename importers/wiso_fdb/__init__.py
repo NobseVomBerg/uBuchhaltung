@@ -1198,7 +1198,7 @@ class WisoDatabase:
         Die Tabelle trägt auch Zugangsdaten anderer Schnittstellen. Benutzt wird allein ``NAME``, ``CONSULTANT_NO``
         und ``CLIENT_NO``; kein anderer Wert aus ihr verlässt diese Methode – auch nicht im Fehlerfall: Jeder Lese- oder
         Dekodierfehler beim Lesen der Tabelle gibt ``None`` (``datev_numbers_unreadable`` hält ihn fest, ohne den
-        Fehlertext) und bricht den Import nicht ab."""
+        Fehlertext) und bricht den Import nicht ab – außer einer Grenze des Lesers (``OdsLimit``): Sie bricht ihn ab, wie in jeder anderen Tabelle."""
         self._datev_numbers_unreadable = False
         try:
             for row in self._safe_rows(T_FIN_SYSTEMS):
@@ -1208,6 +1208,8 @@ class WisoDatabase:
                                       client_no(_stripped(row.get('CLIENT_NO'))))
                 if consultant and client:
                     return consultant, client
+        except OdsLimit:
+            raise                              # eine Datei außerhalb der Grenzen wird nie übergangen, auch nicht in dieser Nebentabelle
         except Exception:                      # kein Fehler dieser Nebentabelle darf den Import der Buchungen verhindern
             self._datev_numbers_unreadable = True
         return None
