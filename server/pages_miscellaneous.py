@@ -1095,14 +1095,17 @@ NUMBERS_ERROR_JSON = 'Der Bestand enthält Werte, die keine Zahlen sind – Einz
 NUMBERS_ERROR_LINK = 'Zur Seite Daten'
 
 
-def numbers_line(table, column, count):
-    """Die Zeile eines Funds: ``Tabelle <Tabelle>, Spalte <Spalte>: <n> Zeile(n)`` (``Database.non_numeric_values``)."""
-    return f'Tabelle {table}, Spalte {column}: {count} {"Zeile" if count == 1 else "Zeilen"}'
+def numbers_line(table, column, count, blank=0):
+    """Die Zeile eines Funds: ``Tabelle <Tabelle>, Spalte <Spalte>: <n> Zeile(n)``, bei leerem Text dazu ``, davon <m> mit leerem Text``
+    (``Database.non_numeric_values``: ``count`` zählt auch den leeren Text, ``blank`` ist sein Teil)."""
+    line = f'Tabelle {table}, Spalte {column}: {count} {"Zeile" if count == 1 else "Zeilen"}'
+    return f'{line}, davon {blank} mit leerem Text' if blank else line
 
 
 def _numbers_list(findings):
     """Die Funde als Liste, je Fund eine Zeile. Tabellen und Spalten können aus der SQL-Konsole stammen: jeder Name steht maskiert da."""
-    items = ''.join(f'<li>{_html.escape(numbers_line(table, column, int(count)), quote=True)}</li>' for table, column, count in findings)
+    items = ''.join(f'<li>{_html.escape(numbers_line(table, column, int(count), int(blank)), quote=True)}</li>'
+                    for table, column, count, blank in findings)
     return f'<ul>{items}</ul>'
 
 
