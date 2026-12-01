@@ -22,6 +22,11 @@ Server-Log, nie in einer Antwort. Gelöscht wird zusätzlich nur, was der Upload
 ``Belege/<JJJJ>/<Name>``, kein Link) – nie der Bestand des früheren Uploads und nie, was der Kontoauszug-Import unter
 ``Belege/<Jahr>/Konten/`` und ``Belege/<Jahr>/general/`` ablegt.
 
+Ablage ohne Überschreiben (auch für den Import der Seite „Buchungen“): ``place_new`` legt Inhalt unter einem Namen ab, den es noch nicht gibt
+(``O_EXCL``, ein Link oder Ordner gleichen Namens zählt als vorhanden), ``same_content`` vergleicht eine vorhandene Datei, ohne einem Link zu
+folgen, und ``safe_subfolder`` legt einen Unterordner an und lehnt einen Link auf dem Weg ab. Die Zwischenablage unter ``upload_tmp/`` räumt
+``sweep_staging`` auf, wenn ein Prozessende etwas liegen ließ.
+
 Bekommt ein Beleg wegen eines Datums in einem anderen Jahr eine neue Nummer (``Database.update_receipt``), zieht seine Datei mit:
 ``movable_path`` entscheidet nach den Bedingungen des Löschens (Form des Uploads, reguläre Datei, kein anderer Beleg zeigt auf sie),
 ``move_for_number`` legt sie unter dem Namen mit der neuen Nummer in den Jahresordner des neuen Kreises (nie wird eine vorhandene Datei
@@ -29,11 +34,14 @@ Bekommt ein Beleg wegen eines Datums in einem anderen Jahr eine neue Nummer (``D
 """
 import collections
 import datetime
+import hashlib
 import os
 import re
 import secrets
+import shutil
 import stat
 import sys
+import time
 import traceback
 import unicodedata
 
@@ -44,6 +52,8 @@ from .period import parse_iso_date
 BELEGE_DIR = 'Belege'                  # hier legt der Upload ab
 LEGACY_DIR = 'Documents'               # hier legte der frühere Upload ab: Bestand bleibt les- und herunterladbar
 STAGING_DIR = ('upload_tmp', 'receipts')     # Zwischenablage zum Lesen eines PDF (``upload_tmp`` sichert die Datensicherung nicht)
+STATEMENT_STAGING_DIR = ('upload_tmp', 'statements')    # Zwischenablage des Imports der Seite „Buchungen“: ein Ordner je Datei
+STAGING_MAX_AGE = 3600                 # so alt (Sekunden seit der letzten Änderung) muss ein Rest in der Zwischenablage sein, bevor ``sweep_staging`` ihn entfernt: Das Lesen einer PDF dauert Sekunden, eine Stunde schützt jeden laufenden Upload
 
 NAME_LIMIT = 120                       # so lang ist der bereinigte Name einer hochgeladenen Datei höchstens (Zeichen, ohne die Nummer davor)
 EXTENSION_LIMIT = 20                   # davon die Endung mit Punkt höchstens
@@ -60,6 +70,9 @@ NO_FILE = 'Zu diesem Beleg liegt keine Datei vor.'
 FOREIGN = 'Belege lassen sich nur über die Seite „Belege“ öffnen.'
 OPEN_FAILED = 'Die Datei konnte nicht geöffnet werden – Einzelheiten stehen im Server-Log.'
 
+# So heißen die Reste in der Zwischenablage: eine Datei ``<32 Hex-Zeichen>.pdf`` (Belegupload) bzw. ein Ordner ``<32 Hex-Zeichen>`` (Import der Seite „Buchungen“)
+_STAGED_FILE = re.compile(r'[0-9a-f]{32}\.pdf')
+_STAGED_FOLDER = re.compile(r'[0-9a-f]{32}')
 # Erlaubt im Dateinamen einer abgelegten Datei – alles andere wird ``_``
 _OUTSIDE = re.compile(r'[^A-Za-z0-9ÄÖÜäöüß ._()-]')
 # Namen, unter denen Windows ein Gerät öffnet, auch mit Endung („NUL.pdf“): Als Dateiname bekämen sie nie eine Datei
@@ -75,7 +88,8 @@ MovedReceipt = collections.namedtuple('MovedReceipt', 'relative source target')
 
 
 class UnsafeFolder(OSError):
-    """Der Jahresordner unter ``Belege/`` ist ein Link (oder liegt sonst nicht dort, wo er liegen soll): Dort wird nichts abgelegt."""
+    """Ein Ordner der Ablage – der Jahresordner unter ``Belege/``, ``Konten/``, der Bankordner, ``Documents/`` – ist ein Link (oder liegt sonst nicht
+    dort, wo er liegen soll): Dort wird nichts abgelegt."""
 
 
 def _today():
@@ -190,6 +204,93 @@ def reserve_name(folder, name):
     raise FileExistsError(f'Kein freier Dateiname nach {MAX_NAME_TRIES} Versuchen.')
 
 
+def place_new(folder, name, content):
+    """Den Inhalt unter ``name`` in ``folder`` ablegen und den Pfad liefern – nie über etwas, das schon so heißt: ``FileExistsError`` (auch für einen
+    Link oder Ordner dieses Namens). Der Inhalt wird zuerst als Teildatei geschrieben (``write_part``), der Name mit ``O_CREAT|O_EXCL|O_NOFOLLOW`` als
+    leere Datei belegt und erst dann ersetzt (``os.replace``): Die Datei steht nie halb geschrieben da, und zwischen Prüfung und Ablegen kann nichts
+    dazwischenkommen. Scheitert ein Schritt, bleiben weder die Teildatei noch der eigene Platzhalter liegen."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    part = write_part(folder, content)
+    target = os.path.join(folder, name)
+    reserved = False
+    try:
+        os.close(os.open(target, flags, 0o640))
+        reserved = True
+        os.replace(part, target)
+    except BaseException:
+        remove_quietly(part)
+        if reserved:
+            remove_quietly(target)
+        raise
+    return target
+
+
+def same_content(path, content):
+    """Hat die Datei ``path`` genau diesen Inhalt (SHA-256, in Stücken gelesen)? ``None``, wenn es keine reguläre Datei ist – ein Link, ein Ordner, eine Pipe,
+    nichts – oder sie sich nicht öffnen lässt. Geöffnet wird mit ``O_NOFOLLOW`` und ohne zu warten; einem Link folgt der Vergleich nie."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    if not regular:
+        os.close(descriptor)
+        return None
+    digest = hashlib.sha256()
+    with os.fdopen(descriptor, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.digest() == hashlib.sha256(content).digest()
+
+
+def safe_subfolder(base_real, *parts):
+    """``<base_real>/<parts>`` – angelegt, wenn er fehlt. ``base_real`` ist ein aufgelöster Pfad (``realpath``). Der aufgelöste Pfad des Ordners muss
+    genau ``<base_real>/<parts>`` sein, sonst ``UnsafeFolder``: Ein Teil des Wegs ist ein Link (oder liegt sonst anderswo), und eine Datei läge dort, wohin
+    er zeigt – wie bei ``year_folder``. Ein Link, der schon da ist, wird erkannt, bevor darunter etwas angelegt wird."""
+    folder = base_real
+    for part in parts:
+        folder = os.path.join(folder, part)
+        if os.path.islink(folder):
+            raise UnsafeFolder('Ein Ordner auf dem Weg der Ablage ist ein Link.')
+    os.makedirs(folder, exist_ok=True)
+    if os.path.normcase(os.path.realpath(folder)) != os.path.normcase(os.path.join(os.path.realpath(base_real), *parts)):
+        raise UnsafeFolder('Ein Ordner auf dem Weg der Ablage ist ein Link.')
+    return folder
+
+
+def sweep_staging(now=None):
+    """Reste in der Zwischenablage des angemeldeten Benutzers entfernen, die ein Prozessende liegen ließ: in ``upload_tmp/receipts/`` die Dateien
+    ``<32 Hex-Zeichen>.pdf``, in ``upload_tmp/statements/`` die Ordner ``<32 Hex-Zeichen>``, deren letzte Änderung (``lstat``) länger als
+    ``STAGING_MAX_AGE`` Sekunden vor ``now`` (Vorgabe: jetzt) liegt. Alles mit einem anderen Namen bleibt; ein Link wird selbst entfernt, nie
+    verfolgt. Ein Fehler hält nichts auf – der Rest bleibt für das nächste Mal."""
+    limit = (time.time() if now is None else now) - STAGING_MAX_AGE
+    for parts, pattern in ((STAGING_DIR, _STAGED_FILE), (STATEMENT_STAGING_DIR, _STAGED_FOLDER)):
+        folder = os.path.join(userctx.user_data_dir(), *parts)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if pattern.fullmatch(name) is None:
+                continue
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+                if info.st_mtime >= limit:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.remove(path)
+            except OSError:
+                continue
+
+
 # ── Datum und Art ────────────────────────────────────────────────────────────
 def _iso_date(value):
     """``value`` (ein Datum oder ein Text) als ISO-Datum, wenn es ein gültiges ist (Jahr 1900–2200), sonst ``None``."""
@@ -203,6 +304,7 @@ def _iso_date(value):
 def _read_pdf(content):
     """``(als Kontoauszug erkannt, Datum oder None)``. Das PDF liegt nur für diesen Aufruf unter ``upload_tmp/receipts/``."""
     from document_parser import DocumentParser
+    sweep_staging()
     folder = os.path.join(userctx.user_data_dir(), *STAGING_DIR)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, secrets.token_hex(16) + '.pdf')

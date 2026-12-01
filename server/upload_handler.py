@@ -10,10 +10,21 @@ Transaktionsseite den Import inline (ohne Seitenwechsel) anzeigen kann
 
 Die Belege-Seite hat ihren eigenen Weg (``handle_receipt_upload``, ``POST /receipts/upload``): Jede Datei wird ein Beleg –
 auch ein Kontoauszug –, ohne Import-Vorschau.
+
+Eine hochgeladene Datei landet nie direkt am Ziel: Sie liegt zuerst allein in einem neuen Zwischenordner
+(``upload_tmp/statements/<32 Hex-Zeichen>/``), dort liest sie der Parser, und von dort zieht sie an ihren Platz – ein Kontoauszug mit Datum
+nach ``Belege/<Jahr>/Konten/<Bank>/`` (``DocumentParser.organize_file``), alles andere nach ``Documents/`` (``_to_documents``). Nie wird eine
+vorhandene Datei überschrieben, nie folgt die Ablage einem Link. Der Zwischenordner entfällt nach jeder Datei (``finally``); Reste nach einem
+Prozessende räumt ``receipt_files.sweep_staging`` auf.
 """
+import errno
 import os
 import json
+import secrets
+import shutil
 import traceback
+
+import userctx
 
 from . import receipt_files
 from .import_preview import build_import_preview
@@ -82,6 +93,51 @@ def _collect_csv(name, content, statement_files, other_files):
     statement_files.append(data)
 
 
+def _stage(name, content):
+    """Die hochgeladene Datei allein in einen neuen Zwischenordner legen (``upload_tmp/statements/<32 Hex-Zeichen>/``, nur für den Eigentümer
+    zugänglich), unter ihrem bereinigten Namen und mit ``O_CREAT|O_EXCL|O_NOFOLLOW``. Returns ``(Ordner, Pfad der Datei)``; scheitert das
+    Schreiben, ist der Ordner wieder weg."""
+    root = os.path.join(userctx.user_data_dir(), *receipt_files.STATEMENT_STAGING_DIR)
+    os.makedirs(root, exist_ok=True)
+    folder = os.path.join(root, secrets.token_hex(16))
+    os.mkdir(folder, 0o700)
+    path = os.path.join(folder, name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        with os.fdopen(os.open(path, flags, 0o666), 'wb') as handle:
+            handle.write(content)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder, path
+
+
+def _to_documents(staged, name, content):
+    """Eine Datei, die nicht ins Belegarchiv gehört (kein Kontoauszug mit Datum, kein PDF), aus dem Zwischenordner nach ``Documents/`` legen und den
+    Namen liefern, unter dem sie dort liegt. ``Documents/`` selbst darf kein Link sein (``receipt_files.safe_subfolder``). Gibt es den Namen schon mit
+    demselben Inhalt, wird nichts geschrieben; mit anderem Inhalt (oder als Link, Ordner) bekommt die Datei einen neuen Namen – ``_2``, ``_3`` … vor der
+    Endung (``receipt_files.reserve_name``). Nie wird eine vorhandene Datei überschrieben. Liegt der Zwischenordner auf einem anderen Dateisystem
+    (``EXDEV``), schreibt ``receipt_files.place_new`` den Inhalt unter dem reservierten Namen, und die Quelle entfällt – wie in
+    ``DocumentParser.organize_file``."""
+    folder = receipt_files.safe_subfolder(os.path.realpath(userctx.user_data_dir()), 'Documents')
+    target = os.path.join(folder, name)
+    if receipt_files.same_content(target, content) is True:
+        return name
+    path, file_name = receipt_files.reserve_name(folder, name)
+    try:
+        os.replace(staged, path)                 # ersetzt nur den leeren Platz, den ``reserve_name`` eben selbst angelegt hat
+    except OSError as exc:
+        receipt_files.remove_quietly(path)
+        if exc.errno != errno.EXDEV:
+            raise
+        receipt_files.place_new(folder, file_name, content)
+        receipt_files.remove_quietly(staged)
+    except BaseException:
+        receipt_files.remove_quietly(path)
+        raise
+    return file_name
+
+
 def handle_file_upload(request_handler, db):
     """Multipart-Upload von Belegen / Kontoauszügen verarbeiten.
 
@@ -90,13 +146,17 @@ def handle_file_upload(request_handler, db):
           "files": [ <Beleg-Vorschau>, ... ],
           "other_files": [ {filename, status, ...}, ... ] }
     """
-    import userctx
-    upload_dir = os.path.join(userctx.user_data_dir(), "Documents")
-    os.makedirs(upload_dir, exist_ok=True)
+    # Die gemeldeten Pfade der abgelegten Dateien stehen relativ zu ``Documents/`` und bestehen nur aus Teilen, die die Ablage selbst bildet – nie aus
+    # aufgelösten Pfaden: Ist ``Belege/`` ein Link, verriete ein aufgelöster Pfad die Lage seines Ziels auf dem Server. Der Ordner entsteht bei jedem
+    # Upload, auch bei einem, der nichts dorthin legt (CAMT, CSV); geschrieben wird dort nur über ``_to_documents``.
+    documents = os.path.join(userctx.user_data_dir(), 'Documents')
+    os.makedirs(documents, exist_ok=True)
 
     content_type = request_handler.headers.get('Content-Type') or ''
     if 'multipart/form-data' not in content_type:
         return 400, json.dumps({'error': 'Ungültiger Content-Type'})
+
+    receipt_files.sweep_staging()
 
     content_length = int(request_handler.headers['Content-Length'])
     post_data = request_handler.rfile.read(content_length)
@@ -128,15 +188,16 @@ def handle_file_upload(request_handler, db):
             _collect_csv(safe_name, content, statement_files, other_files)
             continue
 
-        # Datei temporär speichern
-        filepath = os.path.join(upload_dir, safe_name)
-        with open(filepath, 'wb') as f:
-            f.write(content)
-
-        if PARSER_AVAILABLE and filename.lower().endswith('.pdf'):
-            try:
+        stage_dir = None
+        try:
+            stage_dir, staged = _stage(safe_name, content)
+            if PARSER_AVAILABLE and filename.lower().endswith('.pdf'):
                 parser = DocumentParser()
-                new_path, parsed_data = parser.process_and_organize(filepath)
+                new_path, parsed_data = parser.process_and_organize(staged)
+                if os.path.abspath(new_path) == os.path.abspath(staged):
+                    reported = _to_documents(staged, safe_name, content)       # ohne Datum bleibt die Datei im Zwischenordner
+                else:
+                    reported = os.path.relpath(new_path, documents)
                 transactions = parsed_data.get('transactions') or []
 
                 if transactions:
@@ -156,26 +217,29 @@ def handle_file_upload(request_handler, db):
                         'filename': filename,
                         'status': 'warning',
                         'error': 'Kontoauszug erkannt, aber keine Umsätze gelesen.',
-                        'path': os.path.relpath(new_path, upload_dir),
+                        'path': reported,
                     })
                 else:
                     other_files.append({
                         'filename': filename,
                         'status': 'organized',
-                        'path': os.path.relpath(new_path, upload_dir),
+                        'path': reported,
                     })
-            except DocumentExists as e:
-                other_files.append({
-                    'filename': filename, 'status': 'warning', 'error': str(e)
-                })
-            except Exception:
-                import traceback
-                traceback.print_exc()                   # der volle Fehler nur ins Server-Log, nie in die Antwort
-                other_files.append({
-                    'filename': filename, 'status': 'error', 'error': UPLOAD_FAILED
-                })
-        else:
-            other_files.append({'filename': filename, 'status': 'uploaded'})
+            else:
+                _to_documents(staged, safe_name, content)
+                other_files.append({'filename': filename, 'status': 'uploaded'})
+        except DocumentExists as e:
+            other_files.append({
+                'filename': filename, 'status': 'warning', 'error': str(e)
+            })
+        except Exception:
+            traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+            other_files.append({
+                'filename': filename, 'status': 'error', 'error': UPLOAD_FAILED
+            })
+        finally:
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
     # Kontoauszüge: pending-import speichern + Vorschau berechnen
     import_id = None

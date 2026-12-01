@@ -292,6 +292,7 @@ _POST_LOCATION = {
     "/asset_categories/delete": r"/asset_categories",
     "/assets/delete": r"/assets",
     "/backup/delete": r"/miscellaneous\?backup_delete=error&msg=[^&]+",                # kein Feld „file“: die Meldung steht auf der Seite Daten
+    "/backup/leftovers/remove": r"/miscellaneous\?leftovers=error&msg=[^&]+",         # kein Bestätigungswort: nichts entfernt, Meldung auf Daten
     "/data/reset": r"/miscellaneous\?reset=error&msg=[^&]+",                           # kein Bestätigungswort: nichts geleert, Meldung auf Daten
     "/masterdata/articles/delete": r"/masterdata/articles",
     "/masterdata/bankaccounts/delete": r"/masterdata/bankaccounts",

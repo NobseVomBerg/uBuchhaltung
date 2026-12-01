@@ -11,6 +11,7 @@
 - Ablage der Seite *Buchungen*: `#dropZone`/`#fileInput`/`#uploadStatus` stehen im Bereich, den `openEditForm` austauscht. Hörer
   an `document.body`, Elemente bei jedem Ereignis neu suchen; nie ein Hörer oder eine Konstante an diesen Elementen
   (`tests/test_statement_upload_listeners.py`).
+- Die Vorschau baut ihre Karten mit `createElement`/`textContent` (`renderCard`), nie mit `innerHTML`.
 - **Zwischenablage der Vorschau** (`pending_imports/`, `document_parser.save_parsed_data`):
   - Die Kennung ist `secrets.token_hex(16)` (32 Hex-Zeichen) und zugleich der Dateiname `<Kennung>.json`; geschrieben wird mit `O_EXCL` und
     `O_NOFOLLOW`, nur für den Eigentümer lesbar – zwei Uploads teilen nie eine Datei. Der Name der hochgeladenen Datei steht nur im Inhalt.
@@ -119,6 +120,9 @@
   Vorversion ist Differenzstrom (`apply_diff`). Kein Rückzeiger oder abgeschlossen gelöscht: Satz gibt es nicht.
 - Gezählt, nichts verschwiegen: `version_stats` → `uncommitted_records`, `unreadable_versions` (kein Blocker),
   `unknown_tx_state`. Tests: `tests/fixtures/firebird/`, `tests/fdb_builder.py`. Nicht aufweichen.
+- **Grenzen des Lesers** (`MAX_RECORD_BYTES`, `MAX_FRAGMENTS`, `MAX_BLOB_BYTES`, `PAGE_SIZES`; die Datei kommt aus einem Upload): ein Satz höchstens 1 MiB entpackt, ein Blob höchstens 256 MiB,
+  keine Seite und kein Fragment doppelt (eine Kette höchstens 4096 Glieder), Seitengröße 1–32 KB. Sonst `OdsLimit`: feste Ablehnung (`WISO_FDB_LIMIT`, „Es wurde nichts importiert“), nie gekürzt – auch ein Standard-Kontenrahmen
+  (`DB0.FDB`) und die Nebentabelle der DATEV-Nummern (`SYS_FINACCSYSTEMS`) außerhalb der Grenzen werden nie übergangen. `tests/test_wiso_fdb_limits.py`
 
 ### Konten
 
@@ -168,7 +172,8 @@
 - Berater-/Mandantennummer aus `SYS_FINACCSYSTEMS` (`NAME` = „Datev-Format“; **nur** `NAME`, `CONSULTANT_NO`, `CLIENT_NO` lesen –
   die Tabelle trägt Zugangsdaten anderer Schnittstellen; nie loggen). Sie gehen nur in die eigene Firma, wenn deren beide Felder
   leer sind (`datev_numbers_set`), **erst nachdem die Buchungen geschrieben sind**. Keine Firma, fehlende Tabelle/Spalte,
-  Lesefehler (`datev_numbers_unreadable`): Hinweis ohne Nummern/Fehlertext, nie ein Abbruch.
+  Lesefehler (`datev_numbers_unreadable`): Hinweis ohne Nummern/Fehlertext, nie ein Abbruch – außer einer Grenze des Lesers (`OdsLimit`,
+  *Satzversionen*): Sie lehnt den ganzen Import ab.
 
 ### CSV und Datenbank nacheinander
 

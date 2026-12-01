@@ -5,10 +5,10 @@
 Document Parser for receipts and bank statements
 Supports PDF parsing with text extraction and OCR fallback
 """
+import errno
 import os
 import re
 import json
-import hashlib
 import secrets
 import shutil
 import stat
@@ -258,53 +258,78 @@ class DocumentParser:
         """
         Organize file into year/type/subdir structure
         Example: ./data/Belege/2026/Konten/VBR/filename.pdf
+
+        Nie wird eine vorhandene Datei überschrieben, und kein Link wird verfolgt: Der Jahresordner entsteht über ``receipt_files.year_folder``
+        (``data_dir`` ist der Standard ``Belege/``) bzw. ``safe_subfolder``, ``Konten`` und der Bankordner darunter über ``safe_subfolder`` (ein
+        Link auf dem Weg ist ``UnsafeFolder``), das Ziel wird mit ``O_EXCL`` belegt, bevor die Datei
+        dorthin zieht (``os.replace``; über Dateisystemgrenzen ``receipt_files.place_new``). Gibt es das Ziel schon (auch als Link oder Ordner),
+        entscheidet allein der Inhalt: gleicher Inhalt (``same_content``) – die Quelle entfällt, das vorhandene Ziel gilt –, sonst ``DocumentExists``.
+        Der Bankordner ist ``subdir`` nur aus ``[A-Za-z0-9_-]`` (höchstens 20 Zeichen), sonst ``unknown``.
+
+        Geliefert wird der Pfad aus den nicht aufgelösten Teilen (``<data_dir>/<Jahr>/…/<Name>``), nie der aufgelöste Platz auf der Platte: Ist
+        ``Belege/`` ein Link, nennte der aufgelöste Pfad in der Antwort des Imports die Lage seines Ziels auf dem Server.
         """
+        from server import receipt_files
         year = document_date.year
         filename = os.path.basename(filepath)
-        
-        # Build target directory
+
         if doc_type == "bank_statement":
-            target_dir = os.path.join(self.data_dir, str(year), "Konten", subdir)
+            parts = ("Konten", subdir if re.fullmatch(r'[A-Za-z0-9_-]{1,20}', subdir or '') else "unknown")
         else:
-            target_dir = os.path.join(self.data_dir, str(year), doc_type)
-        
-        # Create directory if not exists
-        os.makedirs(target_dir, exist_ok=True)
-        
-        # Build target path
+            parts = (doc_type,)
+        import userctx
+        standard = os.path.join(userctx.user_data_dir(), receipt_files.BELEGE_DIR)
+        if os.path.normcase(os.path.abspath(self.data_dir)) == os.path.normcase(os.path.abspath(standard)):
+            year_dir = receipt_files.year_folder(year)          # ``Belege/<Jahr>`` des Benutzers: wie beim Upload der Seite Belege
+        else:
+            year_dir = receipt_files.safe_subfolder(os.path.realpath(self.data_dir), str(year))
+        target_dir = receipt_files.safe_subfolder(os.path.realpath(year_dir), *parts)
         target_path = os.path.join(target_dir, filename)
-        
-        # If target already exists and source is different location
-        if os.path.exists(target_path) and os.path.abspath(filepath) != os.path.abspath(target_path):
-            # Compare file contents using hash
-            source_hash = self._calculate_file_hash(filepath)
-            target_hash = self._calculate_file_hash(target_path)
-            
-            if source_hash == target_hash:
-                # Files are identical - remove source and use existing target
-                os.remove(filepath)
-                return target_path
-            else:
-                # Files have same name but different content - ERROR
-                raise DocumentExists(
-                    f"Datei '{filename}' existiert bereits mit unterschiedlichem Inhalt. "
-                    f"Bitte umbenennen oder vorhandene Datei prüfen."
-                )
-        
-        # Move file if source and target are different locations
-        if os.path.abspath(filepath) != os.path.abspath(target_path):
-            os.rename(filepath, target_path)
-        
-        return target_path
-    
-    def _calculate_file_hash(self, filepath: str) -> str:
-        """Calculate SHA256 hash of file for comparison"""
-        sha256_hash = hashlib.sha256()
-        with open(filepath, "rb") as f:
-            for byte_block in iter(lambda: f.read(4096), b""):
-                sha256_hash.update(byte_block)
-        return sha256_hash.hexdigest()
-    
+        shown_path = os.path.join(self.data_dir, str(year), *parts, filename)          # was geliefert wird: aus den nicht aufgelösten Teilen, nie ``target_path``
+
+        # Die Datei liegt schon an ihrem Platz
+        if os.path.normcase(os.path.realpath(filepath)) == os.path.normcase(os.path.join(os.path.realpath(target_dir), filename)):
+            return shown_path
+        if os.path.lexists(target_path):
+            self._reuse_or_refuse(filepath, target_path, filename)
+            return shown_path
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+        try:
+            os.close(os.open(target_path, flags, 0o640))
+        except FileExistsError:
+            self._reuse_or_refuse(filepath, target_path, filename)
+            return shown_path
+        try:
+            os.replace(filepath, target_path)        # ersetzt nur den leeren Platzhalter, den dieser Aufruf eben selbst angelegt hat
+        except BaseException as exc:
+            receipt_files.remove_quietly(target_path)
+            if not (isinstance(exc, OSError) and exc.errno == errno.EXDEV):
+                raise
+            with open(filepath, 'rb') as handle:
+                content = handle.read()
+            try:
+                receipt_files.place_new(target_dir, filename, content)
+            except FileExistsError:
+                self._reuse_or_refuse(filepath, target_path, filename)
+                return shown_path
+            os.remove(filepath)
+        return shown_path
+
+    @staticmethod
+    def _reuse_or_refuse(filepath, target_path, filename):
+        """Das Ziel gibt es schon: Hat es den Inhalt der Quelle, entfällt die Quelle und das Ziel gilt; sonst (anderer Inhalt, ein Link, ein Ordner)
+        ``DocumentExists``. Es wird nichts überschrieben."""
+        from server import receipt_files
+        with open(filepath, 'rb') as handle:
+            content = handle.read()
+        if receipt_files.same_content(target_path, content) is True:
+            os.remove(filepath)
+            return
+        raise DocumentExists(
+            f"Datei '{filename}' existiert bereits mit unterschiedlichem Inhalt. "
+            f"Bitte umbenennen oder vorhandene Datei prüfen."
+        )
+
     # Extraktions-Helfer liegen in importers/pdftext.py – sie werden von allen
     # Importmodulen gebraucht und haben mit der Ablage-Logik hier nichts zu tun.
     def extract_text_from_pdf(self, filepath: str) -> str:

@@ -233,6 +233,18 @@ class ReceiptsMixin:
             return conn.execute(sql, params).fetchall()
         finally:
             conn.close()
+    def stored_file_paths(self):
+        """Alle gespeicherten Dateipfade, roh und rein lesend: die der Belege (``Documents.Path``) und die der Dokumente von Rechnungen und
+        Angeboten (``Invoices.PDFPath``, ``XMLPath``) – ohne leere Werte, jeder Wert höchstens einmal. Wer prüft, ob eine Datei zu einem Beleg
+        gehört (die Reste einer Wiederherstellung), löst sie selbst auf."""
+        conn = self._get_connection()
+        try:
+            return [path for (path,) in conn.execute(
+                "SELECT Path FROM Documents WHERE COALESCE(Path, '') <> '' "
+                "UNION SELECT PDFPath FROM Invoices WHERE COALESCE(PDFPath, '') <> '' "
+                "UNION SELECT XMLPath FROM Invoices WHERE COALESCE(XMLPath, '') <> ''")]
+        finally:
+            conn.close()
     def receipt_link_counts(self):
         """Je Beleg die Zahl seiner verknüpften Buchungen: ``{ID des Belegs: Zahl}`` – Belege ohne Verknüpfung fehlen."""
         conn = self._get_connection()

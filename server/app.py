@@ -351,7 +351,8 @@ def request_is_same_origin(headers):
 
 # Aktionen mit Seiteneffekt – nur per POST, siehe `_post_action_routes`; die
 # Parameter bleiben in der Query. `/masterdata/skr/add_standard` hat keinen, `/backup/delete` nennt die
-# Sicherung im Formularfeld `file`, `/data/reset` (Bestand leeren) trägt Bestätigungswort und Wahl-Gruppen im Formular.
+# Sicherung im Formularfeld `file`, `/data/reset` (Bestand leeren) trägt Bestätigungswort und Wahl-Gruppen im Formular,
+# `/backup/leftovers/remove` (Reste abgebrochener Wiederherstellungen) Ordnernamen, Kennzeichen und Bestätigungswort.
 _ACTION_PATHS = frozenset({
     "/masterdata/articles/delete",
     "/masterdata/contacts/delete",
@@ -371,6 +372,7 @@ _ACTION_PATHS = frozenset({
     "/quote/delete",
     "/invoice/delete",
     "/backup/delete",
+    "/backup/leftovers/remove",
     "/data/reset",
 })
 
@@ -448,6 +450,9 @@ _UPLOAD_PATHS = frozenset({
 # ``_run_locked``); während einer Wiederherstellung antwortet der Server mit 503. Ausgenommen sind diese Adressen (nur GET): Der
 # Download einer Sicherung liest nur aus backup/ – das eine Wiederherstellung nie anfasst – und kann lange dauern, er darf sie nicht
 # aufhalten; die statischen Dateien gehören zu keinem Datenverzeichnis. Logos (``/data/logos/``) liegen im Datenordner: gesperrt.
+# Die Datei eines Belegs (``_SELF_LOCKING_ROUTES``) liegt im Datenordner, den eine Wiederherstellung ersetzt: Die Route nimmt die Lesesperre
+# selbst, aber nur zum Nachschlagen und Öffnen (``_send_receipt_file``); gesendet wird ohne sie, sonst hielte eine große Datei oder ein
+# langsamer Client die Wiederherstellung auf.
 # Feste Dateien für den Startbildschirm des Handys (Manifest und Symbole der mobilen Seiten): Adresse → (Datei im Projektordner,
 # Typ). Ohne Daten und ohne Anmeldung lesbar – ein Browser holt das Manifest ohne Cookies. Erzeugt von tools/make_mobile_icons.py.
 _HOME_SCREEN_FILES = {
@@ -458,7 +463,12 @@ _HOME_SCREEN_FILES = {
 }
 # Feste Dateien ohne Daten: lesend ohne Anmeldung erreichbar (``_gate``)
 _OPEN_STATIC_ROUTES = frozenset({"/buch.css", "/mobil.css", "/favicon.ico"} | set(_HOME_SCREEN_FILES))
-_LOCK_FREE_ROUTES = frozenset({"/backup/download"} | _OPEN_STATIC_ROUTES)
+_SELF_LOCKING_ROUTES = frozenset({"/receipts/file"})
+_LOCK_FREE_ROUTES = frozenset({"/backup/download"} | _SELF_LOCKING_ROUTES | _OPEN_STATIC_ROUTES)
+# Wo sich eine geöffnete Datei nicht ersetzen lässt (Windows), hält ``_send_receipt_file`` die Lesesperre bis zum Ende des Sendens: Eine
+# Wiederherstellung, die den Datenordner ersetzt, scheiterte sonst mitten im Austausch an der offenen Datei – so wartet sie auf das Senden
+# oder lehnt nach ihrer Frist ab, ohne etwas zu ändern. Wird bei jedem Aufruf gelesen (die Tests setzen sie).
+_SEND_RECEIPT_UNDER_LOCK = os.name == 'nt'
 
 # Routen, deren Seiten JSON erwarten (fetch/XMLHttpRequest): Die 503 während einer Wiederherstellung kommt dort als JSON, mit den
 # Schlüsseln, die die Seiten lesen (``success``/``error``; ``ok``/``error`` beim Import der Auszüge; ``errors`` der SQL-Konsole).
@@ -1102,7 +1112,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.close_connection = True                    # die Datei ist während des Sendens kürzer geworden
                 print(f"Download unvollständig ({sent} von {entry.size} Bytes): {entry.name!r}", file=sys.stderr)
 
-    def _send_receipt_file(self, db):
+    def _send_receipt_file(self):
         """Die Datei eines Belegs ausliefern (``GET /receipts/file?id=<n>[&inline=1]``) – nur lesend.
 
         Welche Datei es gibt, entscheidet allein ``receipt_files.open_receipt`` (``stored_receipt_path``: nur innerhalb von
@@ -1117,6 +1127,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         Typ der Positivliste; alles andere ist immer ``attachment`` mit ``application/octet-stream`` (ein HTML oder SVG liefe
         sonst als Skript im Ursprung der App).
 
+        Die Lesesperre des Datenverzeichnisses (``dirlock.shared``) hält die Route nur für das Nachschlagen des Belegs und das Öffnen der
+        Datei (``_SELF_LOCKING_ROUTES``): Läuft eine Wiederherstellung, antwortet sie wie jede andere Anfrage mit 503 und ``Retry-After``. Der
+        offene Deskriptor gehört der Route; gesendet wird ohne die Sperre – eine Wiederherstellung wartet nicht auf einen langsamen Client.
+        Wo sich eine geöffnete Datei nicht ersetzen lässt (``_SEND_RECEIPT_UNDER_LOCK``, bei jedem Aufruf gelesen), bleibt die Sperre bis zum Ende
+        des Sendens gehalten: Die Wiederherstellung wartet dann auf das Senden oder lehnt nach ihrer Frist ab, ohne etwas zu ändern.
+
         Nach den Köpfen darf nichts mehr in den allgemeinen 500-Zweig fallen – er schriebe eine zweite Antwort in den laufenden
         Body: Ein Fehler beim Senden endet mit geschlossener Verbindung."""
         plain = "text/plain; charset=utf-8"
@@ -1125,51 +1141,62 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return
         qs = self._query()
         receipt_id = _id_param(qs)
-        row = db.get_receipt_by_id(receipt_id)
-        if row is None:
-            self.respond(404, receipt_files.NOT_FOUND, content_type=plain)
-            return
-        try:
-            opened = receipt_files.open_receipt(row[4])
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            self.respond(500, receipt_files.OPEN_FAILED, content_type=plain)
-            return
-        if opened is None:
-            self.respond(404, receipt_files.NO_FILE, content_type=plain)
-            return
-        if qs.get('inline', [''])[0] == '1' and opened.inline:
-            content_type, disposition = opened.inline, 'inline'
-        else:
-            content_type, disposition = 'application/octet-stream', 'attachment'
-        with opened.source as source:
-            name = str(row[3] or '').strip() or opened.name
-            disposition_header, filename_header = content_disposition(disposition, name), quote(name, safe='')
-            previous_timeout = self.connection.gettimeout()
+        with contextlib.ExitStack() as lock:
             try:
-                # je gesendetem Stück: Ein Client, der nicht mehr liest, hält Verbindung und Datei sonst unbegrenzt
-                self.connection.settimeout(backup.DOWNLOAD_SEND_TIMEOUT)
-                self.send_response(200)
-                self.send_header("Content-type", content_type)
-                self.send_header("Content-Disposition", disposition_header)
-                self.send_header("X-Filename", filename_header)
-                self.send_header("Content-Length", str(opened.size))
-                self.end_headers()
-                sent = backup.copy_to(source, opened.size, self.wfile.write)
-            except (ConnectionError, TimeoutError):
-                self.close_connection = True                    # der Client hat abgebrochen
-                print(f"Download abgebrochen: Beleg {receipt_id}", file=sys.stderr)
+                lock.enter_context(dirlock.shared(userctx.user_data_dir()))
+                db = self._open_db()
+                if db is False:
+                    return
+                row = db.get_receipt_by_id(receipt_id)
+                opened = None if row is None else receipt_files.open_receipt(row[4])
+            except dirlock.DirBusy:
+                self._refuse_restoring("/receipts/file")
                 return
-            except OSError:
+            except Exception:
+                lock.close()
                 import traceback
                 traceback.print_exc()
-                self.close_connection = True
+                self.respond(500, receipt_files.OPEN_FAILED, content_type=plain)
                 return
-            self.connection.settimeout(previous_timeout)
-            if sent < opened.size:
-                self.close_connection = True                    # die Datei ist während des Sendens kürzer geworden
-                print(f"Download unvollständig ({sent} von {opened.size} Bytes): Beleg {receipt_id}", file=sys.stderr)
+            if opened is None or not _SEND_RECEIPT_UNDER_LOCK:
+                lock.close()                    # gesendet und geantwortet wird ohne die Sperre – außer unter ``_SEND_RECEIPT_UNDER_LOCK``
+            if row is None:
+                self.respond(404, receipt_files.NOT_FOUND, content_type=plain)
+                return
+            if opened is None:
+                self.respond(404, receipt_files.NO_FILE, content_type=plain)
+                return
+            if qs.get('inline', [''])[0] == '1' and opened.inline:
+                content_type, disposition = opened.inline, 'inline'
+            else:
+                content_type, disposition = 'application/octet-stream', 'attachment'
+            with opened.source as source:
+                name = str(row[3] or '').strip() or opened.name
+                disposition_header, filename_header = content_disposition(disposition, name), quote(name, safe='')
+                previous_timeout = self.connection.gettimeout()
+                try:
+                    # je gesendetem Stück: Ein Client, der nicht mehr liest, hält Verbindung und Datei sonst unbegrenzt
+                    self.connection.settimeout(backup.DOWNLOAD_SEND_TIMEOUT)
+                    self.send_response(200)
+                    self.send_header("Content-type", content_type)
+                    self.send_header("Content-Disposition", disposition_header)
+                    self.send_header("X-Filename", filename_header)
+                    self.send_header("Content-Length", str(opened.size))
+                    self.end_headers()
+                    sent = backup.copy_to(source, opened.size, self.wfile.write)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True                    # der Client hat abgebrochen
+                    print(f"Download abgebrochen: Beleg {receipt_id}", file=sys.stderr)
+                    return
+                except OSError:
+                    import traceback
+                    traceback.print_exc()
+                    self.close_connection = True
+                    return
+                self.connection.settimeout(previous_timeout)
+                if sent < opened.size:
+                    self.close_connection = True                    # die Datei ist während des Sendens kürzer geworden
+                    print(f"Download unvollständig ({sent} von {opened.size} Bytes): Beleg {receipt_id}", file=sys.stderr)
 
     def _respond_after_delete(self, delete, target, list_path, error_param):
         """303 auf die Listenseite ``list_path`` nach ``delete(target)``. Lehnt das Löschen ab (``DeleteRefused``: andere
@@ -1197,7 +1224,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         """Aktionen mit Seiteneffekt (Löschen, Umschalten, Lösen). Parameter stehen
         in der Query, der Body trägt nur den CSRF-Token – außer bei ``/backup/delete``: Dort nennt
         das Formularfeld ``file`` (``post_data``) die Sicherung; ``/data/reset`` liest Bestätigungswort und
-        Wahl-Gruppen aus dem Formular. Returns True, wenn die Anfrage hier beantwortet wurde."""
+        Wahl-Gruppen aus dem Formular, ``/backup/leftovers/remove`` Ordnernamen, Kennzeichen und Bestätigungswort.
+        Returns True, wenn die Anfrage hier beantwortet wurde."""
         path = self.path.split('?', 1)[0]
         if path not in _ACTION_PATHS:
             return False
@@ -1205,7 +1233,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         # Pflichtparameter der Aktion: Fehlt einer oder ist er keine Ganzzahl,
         # kommt 400 – wie bei /invoice/delete, nicht KeyError/ValueError und damit 500.
         item_id = _int_param(qs, "id")
-        if path in ("/masterdata/skr/add_standard", "/backup/delete", "/data/reset"):
+        if path in ("/masterdata/skr/add_standard", "/backup/delete", "/backup/leftovers/remove", "/data/reset"):
             invalid = False                         # die Aktion nennt keine ID
         else:
             invalid = item_id is None
@@ -1275,6 +1303,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(status_code, "", headers={"Location": location})
         elif path == "/backup/delete":
             self._respond_form_result(handlers.handle_backup_delete(post_data or {}))
+        elif path == "/backup/leftovers/remove":
+            self._respond_form_result(handlers.handle_backup_leftovers(db, post_data or {}))
         elif path == "/data/reset":
             self._respond_form_result(handlers.handle_data_reset(db, post_data or {}))
         return True
@@ -1488,6 +1518,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # darf keine zweite Antwort mehr folgen, siehe _send_backup_download
             try:
                 self._send_backup_download()
+            finally:
+                userctx.clear()
+            return
+        if self.path.split('?', 1)[0] == "/receipts/file":
+            # Ohne die Lesesperre des Aufrufers (``_SELF_LOCKING_ROUTES``): Die Methode nimmt sie nur zum Nachschlagen und Öffnen und
+            # behandelt ihre Fehler selbst – nach den Köpfen darf keine zweite Antwort mehr folgen
+            try:
+                self._send_receipt_file()
             finally:
                 userctx.clear()
             return
@@ -1817,9 +1855,6 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageReceipts(db, date_from, date_to, err=qs.get("err", [None])[0],
                                                msg=qs.get("msg", [None])[0]), headers=hdrs)
-            elif self.path.split('?', 1)[0] == "/receipts/file":
-                self._send_receipt_file(db)
-                return
             elif route in _SEARCH_PATHS:
                 # Rein lesend, aber mit Herkunftsprüfung wie die Datei eines Belegs: die Treffer sind Daten des Benutzers
                 suggestions = route == "/receipts/suggestions"
