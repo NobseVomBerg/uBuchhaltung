@@ -269,15 +269,14 @@ def world(template):
 
 # ── Die Seiten ───────────────────────────────────────────────────────────────
 class Page(SimpleNamespace):
-    """``pattern``: Adresse, ``{id}``/``{person}`` … aus den Zeilen ``rows`` (``ROW_QUERIES``, ``TAINTED_ROW_QUERIES``); ``plain``: nimmt keine
-    Angaben in der Adresse. Die Gegenprobe – ohne sie liefe ein Durchlauf leer: ``shows`` sind die Spalten, deren Nutzlast die Seite in beiden
-    Beständen maskiert zeigen muss; ``shows_branches`` die, die sie nur im Bestand ``branches`` zeigt (im anderen schaltet die Nutzlast in einer
-    Art- oder Statusspalte den Zweig aus), ``shows_all`` die, die sie nur im Bestand ``all`` zeigt (im anderen fällt der Befund weg, der sie nennt);
-    ``static`` der Grund, wenn die Seite keinen gespeicherten Wert zeigt."""
+    """``pattern``: Adresse, ``{id}``/``{person}`` … aus den Zeilen ``rows`` (``ROW_QUERIES``, ``TAINTED_ROW_QUERIES``). Jede Seite wird ohne Angaben, mit
+    beiden Zeiträumen und mit den Meldungen der Adresse abgefragt (``variants``). Die Gegenprobe – ohne sie liefe ein Durchlauf leer: ``shows`` sind die
+    Spalten, deren Nutzlast die Seite in beiden Beständen maskiert zeigen muss; ``shows_branches`` die, die sie nur im Bestand ``branches`` zeigt (im anderen
+    schaltet die Nutzlast in einer Art- oder Statusspalte den Zweig aus), ``shows_all`` die, die sie nur im Bestand ``all`` zeigt (im anderen fällt der
+    Befund weg, der sie nennt); ``static`` der Grund, wenn die Seite keinen gespeicherten Wert zeigt."""
 
-    def __init__(self, pattern, rows=None, plain=False, shows=(), shows_branches=(), shows_all=(), static=''):
-        super().__init__(pattern=pattern, rows=rows, plain=plain, shows=tuple(shows), shows_branches=tuple(shows_branches), shows_all=tuple(shows_all),
-                         static=static)
+    def __init__(self, pattern, rows=None, shows=(), shows_branches=(), shows_all=(), static=''):
+        super().__init__(pattern=pattern, rows=rows, shows=tuple(shows), shows_branches=tuple(shows_branches), shows_all=tuple(shows_all), static=static)
 
     def route(self):
         return self.pattern.split('?', 1)[0]
@@ -286,8 +285,6 @@ class Page(SimpleNamespace):
         return [self.pattern.format(**row) for row in world.rows[self.rows]] if self.rows else [self.pattern]
 
     def variants(self):
-        if self.plain:
-            return ['']
         join = '&' if '?' in self.pattern else '?'
         return ['', f'{join}{PERIOD_ALL}&{MESSAGES}', f'{join}{PERIOD_MONTH}&{MESSAGES}']
 
@@ -296,7 +293,7 @@ class Page(SimpleNamespace):
 
 
 PAGES = [
-    Page('/', plain=True, shows=('Accounts.Name',)),
+    Page('/', shows=('Accounts.Name',)),
     Page('/dashboard', shows=('Accounts.Name',)),
     Page('/m', static='nur Zahlen: Beträge, Prozente und Zähler der Kennzahlen'),
     Page('/m/worktime', shows=('Contacts.DisplayName',), shows_branches=('WorkTimes.StartTime', 'WorkTimes.EndTime')),
@@ -309,7 +306,7 @@ PAGES = [
     Page('/ustva', shows_branches=('ChartOfAccounts.Name',)),
     Page('/about', static='Version, feste Texte, die Tabellennamen des Schemas und Zahlen'),
     Page('/users', shows=('Users.CreatedAt',)),
-    Page('/setup', plain=True, static='das leere Formular der Einrichtung'),
+    Page('/setup', static='das leere Formular der Einrichtung'),
     Page('/masterdata', static='Verweise und die gewählte Ansicht des Dashboards (eine Zahl, die nur eine Option vorwählt)'),
     Page('/miscellaneous', static='ohne die Prüfung der Zahlungszuordnungen nur feste Texte und die Vorgabe des laufenden Jahres'),
     Page('/miscellaneous?check_payments=1', shows_all=('Invoices.InvoiceNumber',), shows_branches=('Bookings.DocumentNumber',)),
@@ -318,7 +315,7 @@ PAGES = [
          shows_branches=('Bookings.RecipientClient', 'TaxRates.Label')),
     Page('/invoice/view?id={id}', 'invoice', shows=('Invoices.BuyerName', 'InvoiceItems.Description'),
          shows_branches=('Bookings.RecipientClient', 'TaxRates.Label')),
-    Page('/invoice/reminders', plain=True, shows_branches=('Invoices.InvoiceNumber', 'Invoices.InvoiceDate', 'Invoices.PaymentDueDate')),
+    Page('/invoice/reminders', shows_branches=('Invoices.InvoiceNumber', 'Invoices.InvoiceDate', 'Invoices.PaymentDueDate')),
     Page('/quote', shows=('Invoices.BuyerName', 'Invoices.InvoiceNumber'), shows_branches=('TaxRates.Label',)),
     Page('/quote/edit?id={id}', 'quote', shows=('Invoices.BuyerName', 'InvoiceItems.Description'), shows_branches=('TaxRates.Label',)),
     Page('/masterdata/articles', shows=('Articles.Name', 'Articles.Description')),
