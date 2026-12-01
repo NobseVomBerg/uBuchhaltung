@@ -1651,6 +1651,52 @@ def handle_backup_delete(post_data):
         return 303, f"/miscellaneous?backup_delete=error&msg={quote(backup_mod.DELETE_FAILED, safe='')}"
 
 
+#: Reste abgebrochener Wiederherstellungen entfernen (``POST /backup/leftovers/remove``): Im Demo-Modus teilen alle Besucher ein
+#: Verzeichnis – 403, die Seite zeigt den Kasten nicht. Entfernt wird nur mit dem Bestätigungswort, nur Angehaktes, nie von selbst.
+LEFTOVERS_CONFIRM_WORD = 'ENTFERNEN'
+LEFTOVERS_DEMO_REFUSED = 'Im Demo-Modus lassen sich keine Reste entfernen.'
+LEFTOVERS_WORD_MISSING = 'Zur Bestätigung bitte ENTFERNEN eintippen – es wurde nichts geändert.'
+LEFTOVERS_REMOVED = 'Reste entfernt: {folders} Ordner, {files} Zwischendateien.'
+LEFTOVERS_FAILED = 'Die Reste ließen sich nicht vollständig entfernen – Einzelheiten stehen im Server-Log.'
+_LEFTOVERS_COUNT_MAX = 999_999_999            # so groß darf die Zahl der Zwischendateien im Formular höchstens sein (``temp_count``)
+
+
+def handle_backup_leftovers(db: Database, post_data):
+    """Die angehakten Reste einer abgebrochenen Wiederherstellung entfernen (``POST /backup/leftovers/remove``, ``backup.remove_restore_leftovers``).
+
+    Vor jedem Schreiben, in dieser Reihenfolge: Demo-Modus → ``(403, LEFTOVERS_DEMO_REFUSED)``; Feld ``confirm_word`` nicht genau
+    ``ENTFERNEN`` (Leerraum außen zählt nicht) → Weiterleitung mit ``LEFTOVERS_WORD_MISSING``. Felder: ``folder`` (mehrfach: Ordnernamen
+    ``replaced_*`` aus der Liste der Seite), ``temp_files`` (genau ``1``: die Kopien ``*.restore_tmp``) und ``temp_count`` (die Zahl der Kopien,
+    die die Seite zeigte, über ``_form_int``): Mit ``temp_files`` muss die frisch gebildete Liste genau so viele nennen, sonst wird nichts entfernt
+    (``backup.LEFTOVERS_CHANGED``). Was sich nicht in der frisch gebildeten Liste findet, wird ignoriert.
+
+    Weiterleitung auf ``/miscellaneous?leftovers=ok|error&msg=…``: bei Erfolg ``LEFTOVERS_REMOVED`` mit den beiden Zahlen, sonst der
+    Klartext einer ``BackupRefused`` (läuft gerade eine Sicherung oder Wiederherstellung) oder ``LEFTOVERS_FAILED`` – nie ein Pfad, nie
+    der Text einer Ausnahme."""
+    import traceback
+    from . import backup as backup_mod
+    if demo.is_active():
+        return 403, LEFTOVERS_DEMO_REFUSED
+    words = post_data.get('confirm_word', [])
+    if len(words) != 1 or words[0].strip() != LEFTOVERS_CONFIRM_WORD:
+        return 303, f"/miscellaneous?leftovers=error&msg={quote(LEFTOVERS_WORD_MISSING, safe='')}"
+    counts = post_data.get('temp_count', [])
+    temp_count = _form_int(counts[0], 0, _LEFTOVERS_COUNT_MAX) if len(counts) == 1 else None
+    user_dir = userctx.user_data_dir()
+    try:
+        referenced = backup_mod.referenced_paths(user_dir, db.stored_file_paths())
+        folders, files = backup_mod.remove_restore_leftovers(
+            user_dir, post_data.get('folder', []), post_data.get('temp_files', []) == ['1'], referenced, temp_count)
+    except backup_mod.BackupRefused as refused:
+        if refused.__cause__ is not None:
+            traceback.print_exc()                   # worauf die Meldung („Einzelheiten stehen im Server-Log“) verweist
+        return 303, f"/miscellaneous?leftovers=error&msg={quote(str(refused), safe='')}"
+    except Exception:
+        traceback.print_exc()
+        return 303, f"/miscellaneous?leftovers=error&msg={quote(LEFTOVERS_FAILED, safe='')}"
+    return 303, f"/miscellaneous?leftovers=ok&msg={quote(LEFTOVERS_REMOVED.format(folders=folders, files=files), safe='')}"
+
+
 #: Bestand leeren (``POST /data/reset``): Im Demo-Modus teilen alle Besucher ein Verzeichnis – 403, die Seite zeigt den Kasten nicht.
 RESET_DEMO_REFUSED = 'Im Demo-Modus lässt sich der Bestand nicht leeren.'
 #: Wie die SQL-Konsole nur für Administratoren (``auth.sql_console_allowed``) – sonst 403, nichts geändert.
@@ -2110,6 +2156,11 @@ WISO_FDB_STOCK_REFUSED = 'Der Bestand ist nicht leer – bitte den Import ausdr�
 #: Zur Kennung des Formulars gibt es keine hochgeladene Mandantendatei (mehr): Jeder Import löscht seinen Zwischenordner.
 WISO_FDB_UPLOAD_MISSING = 'Die hochgeladene Datei wurde nicht gefunden – bitte erneut hochladen.'
 
+#: Die hochgeladene Datei trägt Daten außerhalb der Grenzen einer WISO-Datenbank (``importers/wiso_fdb/ods.py``: Satz, Blob, Seitengröße):
+#: Es wurde nichts importiert.
+WISO_FDB_LIMIT = ('Die hochgeladene Datei enthält Daten außerhalb der Grenzen einer WISO-Datenbank und wird nicht gelesen. '
+                  'Es wurde nichts importiert.')
+
 #: Die hochgeladene Datei ist keine lesbare WISO-Datenbank: Es wurde nichts importiert.
 WISO_FDB_UNREADABLE = ('Die hochgeladene Datei ließ sich nicht als WISO-Datenbank lesen – bitte DB1.FDB (und DB0.FDB) '
                        'aus dem DB-Verzeichnis von WISO wählen. Es wurde nichts importiert.')
@@ -2185,6 +2236,9 @@ def handle_wiso_fdb_import(db: Database, post_data):
                 db.import_wiso_fdb(client, standard, with_assets=with_assets, with_invoices=with_invoices), token)
             result['file'] = WISO_CLIENT_DB
             result['standard_chart'] = WISO_STANDARD_DB if standard else ''
+            if result.get('too_large'):
+                _store_fdb_result(result)
+                return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_LIMIT)}'
             if result.get('unreadable'):
                 # Keine WISO-Datenbank (falsche Datei gewählt, Upload beschädigt): ein Fehler, kein „Import abgeschlossen“
                 _store_fdb_result(result)

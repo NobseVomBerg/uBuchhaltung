@@ -73,10 +73,17 @@ const [, , sourceFile, scenarioFile, variant] = process.argv;          // varian
 class El {
   constructor(id, tag) {
     this.id = id; this.tag = tag; this.nodeType = 1; this.parentElement = null; this.children = [];
-    this.listeners = {}; this.classes = new Set(); this.disabled = false; this.value = ''; this.innerHTML = ''; this.files = [];
+    this.listeners = {}; this.classes = new Set(); this.disabled = false; this.value = ''; this.text = ''; this.files = [];
     this.classList = {add: name => this.classes.add(name), remove: name => this.classes.delete(name), contains: name => this.classes.has(name)};
   }
   add(child) { child.parentElement = this; this.children.push(child); return child; }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }       // wie im Browser: der Text samt Kindern
+  set textContent(value) { this.replaceChildren(); this.text = String(value); }
+  replaceChildren(...nodes) {
+    this.children.forEach(child => { child.parentElement = null; });
+    this.children = []; this.text = '';
+    nodes.forEach(node => this.add(node));
+  }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   closest(selector) {                                                    // nur ``#id`` – mehr braucht das Skript hier nicht
     for (let el = this; el; el = el.parentElement) if (selector === '#' + el.id) return el;
@@ -110,6 +117,7 @@ const documentNode = {
   listeners: {}, body,
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
   getElementById: id => body.all().find(el => el.id === id) || null,     // nur, was im Baum hängt, wie im Browser
+  createElement: tag => new El('', tag),
   querySelectorAll: () => [], querySelector: () => null,
 };
 
@@ -224,10 +232,10 @@ for (let round = 1; round <= 2; round++) {                       // der Bereich 
   input.value = file.name;
   if (via === 'change') { input.files = [file]; world.fire('change', input); }
   else world.fire('drop', zone.children[0], {dataTransfer: {files: [file]}});
-  const during = {calls: world.calls.length, blocked: button.disabled, status: status.innerHTML};
+  const during = {calls: world.calls.length, blocked: button.disabled, status: status.textContent};
   world.respond(); await world.settle();
   results.push({replaced: zone !== old.zone && input !== old.input && button !== old.button && status !== old.status,
-                during, after: {blocked: button.disabled, status: status.innerHTML, value: input.value, busy: world.read('uploadBusy')}});
+                during, after: {blocked: button.disabled, status: status.textContent, value: input.value, busy: world.read('uploadBusy')}});
 }
 return results;
 """
@@ -257,7 +265,7 @@ input2.files = [{name: 'zweite.csv'}];
 world.fire('change', input2);                                     // ein zweites Auswählen, solange der erste Upload läuft
 const meanwhile = {calls: world.calls.length, messages: world.messages.slice()};
 world.respond(); await world.settle();                            // die Antwort kommt
-const after = {busy: world.read('uploadBusy'), blocked: button2.disabled, status: world.get('uploadStatus').innerHTML};
+const after = {busy: world.read('uploadBusy'), blocked: button2.disabled, status: world.get('uploadStatus').textContent};
 input2.files = [{name: 'dritte.csv'}];
 world.fire('change', input2);                                     // jetzt geht der nächste
 return {meanwhile, after, next: world.calls.length};
