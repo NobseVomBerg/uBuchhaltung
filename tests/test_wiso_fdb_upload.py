@@ -634,7 +634,8 @@ def test_an_unexpected_error_leaves_no_new_folder_behind(server_port, auto_login
         raise RuntimeError('unerwartet')
     monkeypatch.setattr(wiso_upload, 'store', store)
     answer = upload_request(server_port, auto_login.csrf, b'abc')
-    assert answer.status == 500 and upload_json(answer) == {'success': False, 'error': 'Interner Fehler – Einzelheiten stehen im Server-Log.'}
+    text = 'Interner Fehler – Einzelheiten stehen im Server-Log.'
+    assert answer.status == 500 and upload_json(answer) == {'success': False, 'ok': False, 'error': text, 'errors': [text]}
     assert 'unerwartet' not in answer.text                          # der Text der Ausnahme steht nur im Server-Log
     assert folders() == []
     assert 'unerwartet' in capsys.readouterr().err

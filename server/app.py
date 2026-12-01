@@ -487,6 +487,12 @@ OPEN_FAILED_PAGE = ("<h1>Datenbank konnte nicht geöffnet werden</h1><p>Beim Öf
 OPEN_FAILED_TEXT = 'Die Datenbank konnte nicht geöffnet werden – Einzelheiten stehen im Server-Log.'
 
 
+def _json_failure(text):
+    """Die Antwort einer JSON-Route auf einen Fehler mit allen Schlüsseln, die die Seiten lesen: ``success``/``error``, ``ok``/``error`` (Import der
+    Auszüge), ``errors`` (SQL-Konsole)."""
+    return {'success': False, 'ok': False, 'error': text, 'errors': [text]}
+
+
 class SimpleWebServer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = CONNECTION_TIMEOUT      # ``StreamRequestHandler.setup`` legt es als Zeitgrenze auf jede Verbindung (je Lese-/Sendeschritt)
@@ -734,13 +740,18 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return None
         return Database()
 
-    def _open_db(self):
+    def _open_db(self, general=True):
         """Wie ``_maybe_db``; stammt die Datenbank von einer neueren Programmversion,
         wird das dem Nutzer gesagt (Antwort gesendet, Rückgabe ``False``).
 
         Jede andere Ausnahme beim Öffnen endet mit der festen Antwort ``OPEN_FAILED_*`` (500, JSON, wo die Seite JSON erwartet; der volle
         Fehler im Server-Log). Der Aufruf steht in ``_dispatch_get`` und ``_dispatch_post`` vor ihrem ``try``, und ``handle_one_request`` der
-        Standardbibliothek fängt nur ``TimeoutError``: Sonst bräche die Verbindung ohne Antwort ab."""
+        Standardbibliothek fängt nur ``TimeoutError``: Sonst bräche die Verbindung ohne Antwort ab. Mit ``general=False`` geht so eine Ausnahme
+        an den Aufrufer weiter, der sie selbst beantwortet (``_send_receipt_file``).
+
+        Der Body einer POST-Anfrage wird vor der Antwort weggelesen; was ihn auch ohne das davon abhält, als nächste Anfrage zu gelten, ist
+        ``_settle_body`` nach der Antwort. ``_drain_body`` bewirkt hier, dass eine Antwort auf einen übergroßen Body schon ``Connection: close``
+        trägt, statt dass der Server die Verbindung erst danach schließt."""
         try:
             return self._maybe_db()
         except SchemaTooNewError as e:
@@ -763,12 +774,13 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                               "der Datenbank prüfen; Einzelheiten stehen im Server-Log.</p>")
             return False
         except Exception:
+            if not general:
+                raise
             import traceback
             traceback.print_exc()
             self._drain_body()
             if self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES:
-                # die Schlüssel, die die Seiten lesen – wie bei ``_refuse_restoring``
-                self._respond_json(500, {'success': False, 'ok': False, 'error': OPEN_FAILED_TEXT, 'errors': [OPEN_FAILED_TEXT]})
+                self._respond_json(500, _json_failure(OPEN_FAILED_TEXT))
             else:
                 self.respond(500, OPEN_FAILED_PAGE)
             return False
@@ -845,11 +857,16 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         return True
 
     def _gate(self):
-        """Auth-Türsteher. Setzt den angemeldeten Benutzer in den Request-Kontext.
+        """Auth-Türsteher (die Prüfungen stehen in ``_check_gate``). Setzt den angemeldeten Benutzer in den Request-Kontext.
 
         Returns True, wenn die Anfrage weiterverarbeitet werden darf; False, wenn
-        bereits eine (Redirect-)Antwort gesendet wurde.
+        bereits eine (Redirect-)Antwort gesendet wurde. Eine unerwartete Ausnahme der Prüfungen (etwa beim Zugriff auf die Benutzerdatenbank
+        ``auth.db``) endet mit der festen Antwort (``_answer_failures``) und ``False``.
         """
+        return self._answer_failures(None, self._check_gate, answered=False)
+
+    def _check_gate(self):
+        """Die Prüfungen des Türstehers (``_gate``)."""
         # Keep-Alive: derselbe Thread bedient mehrere Requests einer Verbindung –
         # daher den Kontext zu Beginn JEDES Requests leeren (kein User-Leak).
         userctx.clear()
@@ -952,10 +969,16 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             dispatch()
             return
         with contextlib.ExitStack() as stack:
-            try:
-                stack.enter_context(dirlock.shared(userctx.user_data_dir()))
-            except dirlock.DirBusy:
-                self._refuse_restoring(route)
+            def enter():
+                """Die Lesesperre betreten: ``True``, wenn sie gehalten wird; ``False`` nach der 503 (``DirBusy``)."""
+                try:
+                    stack.enter_context(dirlock.shared(userctx.user_data_dir()))
+                except dirlock.DirBusy:
+                    self._refuse_restoring(route)
+                    return False
+                return True
+
+            if not self._answer_failures(None, enter, answered=False):         # auch das Betreten (etwa der Ordner des Benutzers) endet nie ohne Antwort
                 return
             dispatch()
 
@@ -971,7 +994,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self._drain_body()
         if route in _JSON_ANSWER_ROUTES:
             text = dirlock.RESTORE_RUNNING
-            self._respond_json(503, {'success': False, 'ok': False, 'error': text, 'errors': [text]}, headers=headers)
+            self._respond_json(503, _json_failure(text), headers=headers)
         else:
             self.respond(503, dirlock.RESTORE_RUNNING, headers=headers, content_type="text/plain; charset=utf-8")
         userctx.clear()
@@ -1176,7 +1199,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         with contextlib.ExitStack() as lock:
             try:
                 lock.enter_context(dirlock.shared(userctx.user_data_dir()))
-                db = self._open_db()
+                db = self._open_db(general=False)
                 if db is False:
                     return
                 row = db.get_receipt_by_id(receipt_id)
@@ -1390,17 +1413,23 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                      content_type="application/json")
 
     def _respond_internal_error(self, db, as_json=False):
-        """500 auf eine unerwartete Ausnahme der Anfrage (der volle Fehler steht schon im Server-Log): als JSON ``{'success': False, 'error': …}``
-        (``as_json``: die Routen, die JSON lesen) oder als feste Seite.
+        """500 auf eine unerwartete Ausnahme der Anfrage (der volle Fehler steht schon im Server-Log): als JSON mit den Schlüsseln, die die Seiten
+        lesen (``_json_failure``; ``as_json``: die Routen aus ``_JSON_ANSWER_ROUTES``) oder als feste Seite.
 
         Nur auf diesem Fehlerweg läuft die Bestandsprüfung ``Database.non_numeric_values``: Stehen in Zahlenspalten Werte, die keine Zahlen
         sind, ist das der wahrscheinlichste Grund – die Antwort nennt dann Tabellen und Spalten (nie einen Wert, einen Ausnahmetext oder einen
         Pfad), mit dem Verweis auf die Seite *Daten*. Ohne Funde, oder scheitert die Prüfung selbst, bleibt es beim allgemeinen Fehler.
 
-        Sind die Köpfe einer Antwort schon hinaus (``_head_sent``), folgt keine zweite Antwort: Die Verbindung wird geschlossen, sonst nichts."""
+        Sind die Köpfe einer Antwort schon hinaus (``_head_sent``), folgt keine zweite Antwort: Die Verbindung wird geschlossen, sonst nichts.
+        Stehen Köpfe im Puffer, ohne hinaus zu sein (eine Ausnahme zwischen ``send_response`` und ``end_headers``), werden sie verworfen: Auf der
+        Leitung steht genau eine Antwort."""
         if getattr(self, '_head_sent', False):
             self.close_connection = True            # die Köpfe sind hinaus (wie bei ``_send_backup_download``): keine zweite Antwort in den laufenden Body
             return
+        if getattr(self, '_headers_buffer', None):
+            self._headers_buffer = []               # nie hinausgegangene Köpfe: sonst stünden zwei Statuszeilen in einer Antwort
+            self._cache_control_sent = False        # und ``end_headers`` schriebe keinen eigenen Cache-Control dazu
+            self._session_cookie_sent = False
         findings, page = [], None
         try:
             findings = [] if db is None else db.non_numeric_values()
@@ -1411,7 +1440,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             traceback.print_exc()
             findings, page = [], None
         if as_json:
-            self._respond_json(500, {'success': False, 'error': NUMBERS_ERROR_JSON if findings else INTERNAL_ERROR_TEXT})
+            self._respond_json(500, _json_failure(NUMBERS_ERROR_JSON if findings else INTERNAL_ERROR_TEXT))
         else:
             self.respond(500, INTERNAL_ERROR_PAGE if page is None else page)
 
@@ -1567,7 +1596,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         self._run_locked(self._dispatch_get)
 
     def _dispatch_get(self):
-        if self._auth_routes_get():
+        if self._answer_failures(None, self._auth_routes_get):
             userctx.clear()
             return
         if self.path.split('?', 1)[0] == "/backup/download":
@@ -2146,7 +2175,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # (Information Disclosure). Client erhaelt eine generische Seite.
             import traceback
             traceback.print_exc()
-            self._respond_internal_error(db)
+            self._respond_internal_error(db, as_json=self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES)
         finally:
             userctx.clear()
 
@@ -2214,11 +2243,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return
         self._answer_failures(db, self._post_routes, db)
 
-    def _answer_failures(self, db, branch, *args):
+    def _answer_failures(self, db, branch, *args, answered=True):
         """``branch(*args)`` ausführen und seinen Rückgabewert zurückgeben. Scheitert er mit einer unerwarteten Ausnahme, ist der volle Fehler im
         Server-Log und die Antwort fest (``_respond_internal_error``: JSON auf den Routen von ``_JSON_ANSWER_ROUTES``, sonst die Seite); Rückgabe
-        ``True`` (beantwortet). Nie beantwortet wird, was die Verbindung selbst betrifft: eine Zeitüberschreitung oder ein Abbruch beim Lesen des Bodys
-        (``handle_one_request`` schließt sie) und eine Antwort, die sich nicht zustellen ließ (``wfile.failed``)."""
+        ``answered`` (die Bedeutung „beantwortet“ im Zweig: ``True`` bei einer Route, ``False`` beim Türsteher). Nie beantwortet wird, was die
+        Verbindung selbst betrifft: eine Zeitüberschreitung oder ein Abbruch beim Lesen des Bodys (``handle_one_request`` schließt sie) und eine
+        Antwort, die sich nicht zustellen ließ (``wfile.failed``)."""
         try:
             return branch(*args)
         except (TimeoutError, ConnectionError):
@@ -2229,7 +2259,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             self._respond_internal_error(db, as_json=self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES)
-            return True
+            return answered
 
     def _post_routes(self, db):
         """Die POST-Routen eines Benutzers mit geöffneter Datenbank ``db`` (``_dispatch_post``)."""
@@ -2498,7 +2528,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # Vollen Traceback nur ins Server-Log, nie an den Client.
             import traceback
             traceback.print_exc()
-            self._respond_internal_error(db)
+            self._respond_internal_error(db, as_json=route in _JSON_ANSWER_ROUTES)
 
     def respond(self, status_code, content, headers=None, content_type="text/html"):
         # Send HTTP status and headers

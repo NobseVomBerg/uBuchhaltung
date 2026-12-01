@@ -355,15 +355,18 @@ class _CoreMixin:
             conn.close()
 
     def non_numeric_values(self):
-        """Die Zahlenspalten, in denen Text oder Binärdaten stehen: ``[(Tabelle, Spalte, Anzahl)]``, nach Tabelle und Spalte sortiert, ohne
+        """Die Zahlenspalten, in denen Text oder Binärdaten stehen: ``[(Tabelle, Spalte, Anzahl, davon_leer)]``, nach Tabelle und Spalte sortiert, ohne
         die internen Tabellen von SQLite; leer, wenn alles stimmt. Nur lesend – die Prüfung ändert nichts und sperrt nichts.
 
         Eine Spalte mit dem deklarierten Typ ``INTEGER`` oder ``REAL`` (``NUMBER_TYPES``) nimmt in SQLite jeden Wert. Über die Masken der App
-        entsteht dort kein Text, wohl aber über eine zurückgespielte Sicherung oder die SQL-Konsole; SQL rechnet damit still mit 0. Gezählt wird
-        jede Zeile, deren Wert laut ``typeof`` ein ``blob`` ist oder ein ``text`` mit mehr als Leerzeichen – leerer Text gilt wie NULL.
+        entsteht dort kein Text, wohl aber über eine zurückgespielte Sicherung oder die SQL-Konsole; SQL rechnet damit still mit 0. ``Anzahl`` ist
+        die Zahl der Zeilen, deren Wert laut ``typeof`` ein ``text`` oder ein ``blob`` ist – auch leerer Text: Er lässt dieselben Seiten scheitern wie
+        anderer. ``davon_leer`` ist der Teil davon, der ein ``text`` ist, der nach dem Entfernen von Leerraum (Leerzeichen, Tabulator, Zeilenumbruch,
+        Wagenrücklauf) leer ist. NULL zählt nicht.
 
         Eine Abfrage je Tabelle (``SUM(CASE …)`` je Spalte). Namen stehen als Bezeichner in Anführungszeichen im Text der Abfrage, Werte nie.
-        Lässt sich eine Tabelle nicht lesen (etwa eine virtuelle Tabelle, deren Modul fehlt), bleibt sie außen vor – die anderen werden geprüft."""
+        Lässt sich eine Tabelle nicht lesen (etwa eine virtuelle Tabelle, deren Modul fehlt), bleibt sie außen vor und steht mit Namen und Art des
+        Fehlers im Server-Log – die anderen werden geprüft."""
         conn = self._get_connection()
         try:
             tables = [str(name) for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -376,12 +379,14 @@ class _CoreMixin:
                     if not columns:
                         continue
                     sums = ', '.join(
-                        f"COALESCE(SUM(CASE WHEN typeof({quoted}) = 'blob' OR (typeof({quoted}) = 'text' AND TRIM({quoted}) <> '') "
+                        f"COALESCE(SUM(CASE WHEN typeof({quoted}) IN ('text', 'blob') THEN 1 ELSE 0 END), 0), "
+                        f"COALESCE(SUM(CASE WHEN typeof({quoted}) = 'text' AND TRIM({quoted}, ' ' || char(9) || char(10) || char(13)) = '' "
                         f"THEN 1 ELSE 0 END), 0)" for quoted in map(self._sql_identifier, columns))
                     counts = conn.execute(f'SELECT {sums} FROM {self._sql_identifier(table)}').fetchone()
-                except sqlite3.Error:
+                except sqlite3.Error as error:
+                    print(f"WARNUNG: Bestandsprüfung der Zahlenspalten: Tabelle {table!r} übersprungen ({type(error).__name__}: {error})")
                     continue
-                found.extend((table, column, count) for column, count in zip(columns, counts) if count)
+                found.extend((table, column, count, blank) for column, count, blank in zip(columns, counts[0::2], counts[1::2]) if count)
             return sorted(found)
         finally:
             conn.close()

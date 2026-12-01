@@ -6,20 +6,22 @@
 SQLite nimmt in einer Zahlenspalte jeden Wert. Über die Masken der App entsteht dort kein Text, wohl aber über eine zurückgespielte Sicherung oder die
 SQL-Konsole; dann rechnet SQL still mit 0, und manche Seiten brechen mit einem allgemeinen Fehler ab. Die Prüfung meldet das und ändert nichts:
 
-* **Die Funktion:** Auf dem unberührten Demo-Bestand (Aufbau und Hilfen wie ``tests/test_output_sweep.py``) und auf einer frischen oder umgestellten
-  Datenbank findet sie nichts. Je Zahlenspalte des Schemas (``NUMBER_COLUMNS``, ein Wächter hält die Liste und die Einteilung in Text- und
-  Zahlenspalten gegen das Schema) nennt sie genau diese Spalte mit der richtigen Anzahl, sobald Text darin steht; leerer Text, Leerzeichen und NULL zählen nicht.
+* **Die Funktion:** Auf dem unberührten Demo-Bestand (Aufbau und Hilfen wie ``tests/test_output_sweep.py``, dazu der Weg des Demo-Modus selbst) und auf einer frischen
+  oder umgestellten Datenbank findet sie nichts. Je Zahlenspalte des Schemas (``NUMBER_COLUMNS``, ein Wächter hält die Liste und die Einteilung in Text- und
+  Zahlenspalten gegen das Schema) nennt sie genau diese Spalte mit der richtigen Anzahl, sobald Text darin steht – auch leerer Text (nur Leerzeichen, Tabulator,
+  Zeilenumbruch, Wagenrücklauf), der als ``davon_leer`` eigens gezählt wird. NULL zählt nicht.
 * **Die Seite *Daten*:** Der Kasten „Werte, die keine Zahlen sind“ steht nur bei Funden (auch im Demo-Modus), nennt Namen und Zahlen und hat keinen Knopf. *Daten*
   und die Seite der SQL-Konsole (*About*) laden mit Text in jeder Zahlenspalte – je Spalte einzeln und in allen zugleich –, sonst käme man nicht zur Berichtigung.
 * **Der Fehlerweg:** Bricht eine Seite wegen Text in einer Zahlenspalte ab (``BREAKING_PAGES``: je Spalte eine Seite, gefunden mit einer Probe über alle Seiten von
-  ``test_output_sweep.PAGES``), antwortet der Server mit der festen Seite (500), die Tabelle und Spalte nennt – ohne Wert, Traceback und Pfad –, und die Verbindung
-  bleibt benutzbar. Die Prüfung läuft nur auf diesem Fehlerweg; ohne Funde bleibt der allgemeine Fehler, wie er war. JSON-Routen bekommen den festen Satz.
+  ``test_output_sweep.PAGES``; mit Text, leerem Text und Leerzeichen), antwortet der Server mit der festen Seite (500), die Tabelle und Spalte nennt – ohne Wert,
+  Traceback und Pfad –, und die Verbindung bleibt benutzbar. Die Prüfung läuft nur auf diesem Fehlerweg; ohne Funde bleibt der allgemeine Fehler, wie er war.
+  JSON-Routen bekommen JSON mit allen Schlüsseln, die ihre Seiten lesen – auch aus den inneren allgemeinen Zweigen (SQL-Konsole, Import, Suchen).
 * **Beim Öffnen:** Steht in ``Accounts.IsCash`` Text, legt ``ensure_kasse_exists`` keine zweite Kasse an (sonst scheiterte das Öffnen am eindeutigen Namen); eine
-  unerwartete Ausnahme beim Öffnen der Datenbank endet als 500 mit festem Satz statt ohne Antwort.
-* **Zweige vor dem allgemeinen ``try``:** Auch die POST-Zweige, die nicht im allgemeinen ``try`` von ``_post_routes`` stehen (Dokumente erzeugen, Uploads, Logo, Import
-  der Textexporte, Anmeldung), enden bei einer unerwarteten Ausnahme mit der festen Antwort (``SimpleWebServer._answer_failures``): JSON, wo die Seite JSON liest, sonst
-  die Seite; mit Text in einem Betrag der feste Satz der Bestandsprüfung. Sind die Köpfe einer Antwort schon hinaus, folgt keine zweite; die Verbindung selbst
-  (Zeitüberschreitung, Abbruch) bleibt Sache von ``handle_one_request``.
+  unerwartete Ausnahme beim Öffnen der Datenbank endet als 500 mit festem Satz statt ohne Antwort; ``/receipts/file`` behält seinen eigenen Klartext-Satz.
+* **Das Netz (``SimpleWebServer._answer_failures``):** Auch der Türsteher (``auth.db``), das Betreten der Lesesperre, die Anmeldeseiten und die POST-Zweige, die nicht im
+  allgemeinen ``try`` von ``_post_routes`` stehen (Dokumente erzeugen, Uploads, Logo, Import der Textexporte), enden bei einer unerwarteten Ausnahme mit der festen
+  Antwort. Sind die Köpfe einer Antwort schon hinaus, folgt keine zweite; Köpfe, die nie hinausgingen, werden verworfen. Die Verbindung selbst (Zeitüberschreitung,
+  Abbruch, nicht zustellbare Antwort) bleibt Sache von ``handle_one_request``; ein Body, der nie als nächste Anfrage gelten darf, auch.
 * ``GET /``, ``/setup``, ``/invoice/reminders`` und ``/skr`` nehmen eine Query an; ein Wächter hält fest, dass kein Zweig von ``_dispatch_get`` die ganze Adresse allein vergleicht.
 
 Alle Namen und Werte sind erfunden (Demodaten).
@@ -40,6 +42,8 @@ from types import SimpleNamespace
 import pytest
 
 import auth
+import demo
+import demo_seed
 import userctx
 import version
 from db import Database, _CoreMixin
@@ -48,18 +52,24 @@ from server import app as server_app
 from server import handlers
 from server import pages as server_pages
 from server import pages_miscellaneous as misc
+from server import receipt_files
 from server import upload_handler
 from server import wiso_upload
 from tests import installation
 from tests.document_helpers import post_json
 from tests.http_client import KeepAlive, get, own_origin, post, send
-from tests.test_output_sweep import PERIOD_ALL, TEXT_TYPES, base  # noqa: F401  (base ist eine Fixture: der Demo-Bestand)
+from tests.test_output_sweep import PERIOD_ALL, TEXT_TYPES, TODAY, base  # noqa: F401  (base ist eine Fixture: der Demo-Bestand)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET = 'geheimer-Wert </script><x>'
 GENERAL_PAGE = '<h1>Server Fehler</h1><p>Es ist ein interner Fehler aufgetreten. Details stehen im Server-Log.</p>'
 GENERAL_TEXT = 'Interner Fehler – Einzelheiten stehen im Server-Log.'
 BOOM_TEXT = 'geheimer Interna-Text /home/niemand/buch.db'
+
+
+def _failure(text):
+    """Die JSON-Antwort einer Route auf einen Fehler: alle Schlüssel, die die Seiten lesen (``success``/``error``, ``ok``/``error``, ``errors``)."""
+    return {'success': False, 'ok': False, 'error': text, 'errors': [text]}
 
 #: Die Zahlenspalten des Schemas (deklarierter Typ INTEGER oder REAL) ohne die Primärschlüssel ``INTEGER PRIMARY KEY``: Das ist der Zeilenschlüssel von SQLite und
 #: nimmt keinen Text (``test_a_primary_key_column_takes_no_text``). Ein Wächter (``test_the_list_of_number_columns_is_the_schema``) hält die Liste gegen das
@@ -179,9 +189,13 @@ def _put_text(path, table, column):
         return con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
 
 
+BLANK_VALUES = ('', ' \t\n\r ')                          # leer nach dem Entfernen von Leerzeichen, Tabulator, Zeilenumbruch und Wagenrücklauf
+
+
 def _put_blank(path, table, column, nullable):
-    """Leeren Text, Leerzeichen und – wo die Spalte NULL nimmt – NULL in je eine Zeile (je Zeile ein anderer Wert: eine eindeutige Spalte nimmt sie)."""
-    values = ['', '   '] + ([None] if nullable else [])
+    """Leeren Text in je eine Zeile (``BLANK_VALUES``: je Zeile ein anderer Wert, eine eindeutige Spalte nimmt sie) und – wo die Spalte NULL nimmt – NULL in
+    eine weitere. Gibt die Zahl der leeren Texte zurück."""
+    values = [*BLANK_VALUES, *([None] if nullable else [])]
     with contextlib.closing(sqlite3.connect(path)) as con:
         while con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] < len(values):
             con.execute(f'INSERT INTO "{table}" DEFAULT VALUES')
@@ -189,6 +203,21 @@ def _put_blank(path, table, column, nullable):
         for rowid, value in zip(rowids, values):
             con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?', (value, rowid))
         con.commit()
+    return len(BLANK_VALUES)
+
+
+def _put_blank_everywhere(path, table, column, value):
+    """Dieselbe leere Zeichenkette in jede Zeile der Spalte; trägt die Spalte eine Eindeutigkeit mit (UNIQUE), bekommt jede Zeile eine andere Zahl von
+    Leerzeichen dahinter – auch das bleibt leerer Text. Gibt die Zahl der Zeilen zurück."""
+    with contextlib.closing(sqlite3.connect(path)) as con:
+        try:
+            con.execute(f'UPDATE "{table}" SET "{column}" = ?', (value,))
+        except sqlite3.IntegrityError:
+            con.rollback()
+            for number, (rowid,) in enumerate(con.execute(f'SELECT rowid FROM "{table}" ORDER BY rowid').fetchall()):
+                con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?', (value + ' ' * number, rowid))
+        con.commit()
+        return con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
 
 
 def _row_ids(path):
@@ -219,7 +248,7 @@ def _lines(text):
 
 
 def _expected_lines(findings):
-    return [html.escape(misc.numbers_line(table, column, count)) for table, column, count in findings]
+    return [html.escape(misc.numbers_line(table, column, count, blank)) for table, column, count, blank in findings]
 
 
 def _assert_nothing_leaks(text, db_file):
@@ -276,6 +305,20 @@ def test_the_untouched_demo_stock_has_no_findings(base, tmp_path):
     assert Database(db_name=_copy_of_the_stock(base, tmp_path)).non_numeric_values() == []
 
 
+def test_the_demo_mode_seeding_leaves_no_finding(monkeypatch):
+    """Der Demo-Modus füllt seinen Bestand selbst (``demo.prepare``: Testdaten ohne Rechnungen, dazu das Szenario): Auch danach – mit dem leeren Text als Fund –
+    steht in keiner Zahlenspalte etwas, das keine Zahl ist. Der Tag steht fest (der des Sweep-Tests)."""
+    real = demo_seed.load_demo_scenario
+    monkeypatch.setattr(demo_seed, 'load_demo_scenario', lambda db: real(db, today=TODAY))
+    monkeypatch.setenv(demo.ENV_VAR, '1')
+    assert demo.prepare(log=lambda *args: None) == demo.SEEDED
+    userctx.set_user(demo.USERNAME)
+    try:
+        assert Database().non_numeric_values() == []
+    finally:
+        userctx.clear()
+
+
 def test_a_fresh_and_a_migrated_database_have_no_findings(tmp_path):
     path = str(tmp_path / 'user' / 'buch.db')
     db = Database(db_name=path)
@@ -295,16 +338,46 @@ def test_text_in_a_number_column_is_found_with_the_right_count(base, tmp_path, c
     table, name = column.split('.')
     rows = _put_text(path, table, name)
     assert rows > 0
-    assert db.non_numeric_values() == [(table, name, rows)]
+    assert db.non_numeric_values() == [(table, name, rows, 0)]
 
 
 @pytest.mark.parametrize('column', NUMBER_COLUMNS)
-def test_empty_text_spaces_and_null_are_no_findings(base, tmp_path, column):
+def test_empty_text_is_a_finding_with_its_own_count_and_null_is_none(base, tmp_path, column):
+    """Leerer Text lässt dieselben Seiten scheitern wie anderer Text: Er zählt als Fund und ist zugleich als ``davon_leer`` genannt. NULL zählt nicht."""
     path = _copy_of_the_stock(base, tmp_path)
     db = Database(db_name=path)
     table, name = column.split('.')
-    _put_blank(path, table, name, nullable=not _schema(path)[(table, name)][1])
-    assert db.non_numeric_values() == []
+    blanks = _put_blank(path, table, name, nullable=not _schema(path)[(table, name)][1])
+    assert db.non_numeric_values() == [(table, name, blanks, blanks)]
+
+
+@pytest.mark.parametrize('value, blank', [
+    pytest.param('', 1, id='leer'), pytest.param(' ', 1, id='Leerzeichen'), pytest.param('\t', 1, id='Tabulator'),
+    pytest.param('\n', 1, id='Zeilenumbruch'), pytest.param('\r', 1, id='Wagenruecklauf'), pytest.param(' \t\r\n ', 1, id='gemischt'),
+    pytest.param('\u00a0', 0, id='geschuetztes-Leerzeichen'), pytest.param('\x0b', 0, id='vertikaler-Tabulator'), pytest.param('a', 0, id='Buchstabe'),
+    pytest.param(b'', 0, id='leerer-Blob'), pytest.param(b' ', 0, id='Blob')])
+def test_what_counts_as_empty_text(base, tmp_path, value, blank):
+    """Leer ist, was nach dem Entfernen von Leerzeichen, Tabulator, Zeilenumbruch und Wagenrücklauf nichts mehr enthält – jeder andere Wert (auch ein
+    geschütztes Leerzeichen oder ein Blob) ist ein Fund ohne den Zusatz."""
+    path = _copy_of_the_stock(base, tmp_path)
+    db = Database(db_name=path)
+    with contextlib.closing(sqlite3.connect(path)) as con:
+        con.execute('UPDATE Bookings SET Amount = ? WHERE rowid = (SELECT MIN(rowid) FROM Bookings)', (value,))
+        con.commit()
+    assert db.non_numeric_values() == [('Bookings', 'Amount', 1, blank)]
+
+
+def test_empty_text_is_counted_with_other_text_and_the_line_names_both(base, tmp_path):
+    path = _copy_of_the_stock(base, tmp_path)
+    db = Database(db_name=path)
+    with contextlib.closing(sqlite3.connect(path)) as con:
+        for rowid, value in zip([row[0] for row in con.execute('SELECT rowid FROM Bookings ORDER BY rowid LIMIT 3').fetchall()], ['', ' ', 'Text']):
+            con.execute('UPDATE Bookings SET Amount = ? WHERE rowid = ?', (value, rowid))
+        con.commit()
+    assert db.non_numeric_values() == [('Bookings', 'Amount', 3, 2)]
+    assert misc.numbers_line('Bookings', 'Amount', 3, 2) == 'Tabelle Bookings, Spalte Amount: 3 Zeilen, davon 2 mit leerem Text'
+    assert misc.numbers_line('Bookings', 'Amount', 1, 1) == 'Tabelle Bookings, Spalte Amount: 1 Zeile, davon 1 mit leerem Text'
+    assert misc.numbers_line('Bookings', 'Amount', 3) == 'Tabelle Bookings, Spalte Amount: 3 Zeilen'
 
 
 def test_a_blob_is_a_finding_and_a_number_stored_as_text_is_not(base, tmp_path):
@@ -316,7 +389,7 @@ def test_a_blob_is_a_finding_and_a_number_stored_as_text_is_not(base, tmp_path):
         con.execute("UPDATE Articles SET UnitPrice = '12', TaxRate = '1.5'")
         con.commit()
         assert con.execute("SELECT COUNT(*) FROM Articles WHERE typeof(UnitPrice) = 'integer' AND typeof(TaxRate) = 'real'").fetchone()[0] == 50
-    assert db.non_numeric_values() == [('Bookings', 'Amount', 3)]
+    assert db.non_numeric_values() == [('Bookings', 'Amount', 3, 0)]
 
 
 def test_the_findings_are_sorted_by_table_and_column(base, tmp_path):
@@ -325,12 +398,13 @@ def test_the_findings_are_sorted_by_table_and_column(base, tmp_path):
     for column in ('Trips.DistanceKm', 'Assets.SalePrice', 'Articles.UnitPrice', 'Assets.PurchasePrice', 'Articles.Active'):
         _put_text(path, *column.split('.'))
     found = db.non_numeric_values()
-    assert [(table, column) for table, column, _count in found] == [
+    assert [(table, column) for table, column, _count, _blank in found] == [
         ('Articles', 'Active'), ('Articles', 'UnitPrice'), ('Assets', 'PurchasePrice'), ('Assets', 'SalePrice'), ('Trips', 'DistanceKm')]
 
 
-def test_a_table_that_cannot_be_read_is_left_out_and_the_others_are_checked(base, tmp_path, monkeypatch):
-    """Lässt sich eine Tabelle nicht lesen (etwa eine virtuelle Tabelle, deren Modul fehlt), bleibt sie außen vor – die Funde der anderen gehen nicht verloren."""
+def test_a_table_that_cannot_be_read_is_left_out_and_the_others_are_checked(base, tmp_path, monkeypatch, capsys):
+    """Lässt sich eine Tabelle nicht lesen (etwa eine virtuelle Tabelle, deren Modul fehlt), bleibt sie außen vor – die Funde der anderen gehen nicht verloren. Der
+    Server-Log nennt sie mit Namen und Art des Fehlers; in einer Antwort steht davon nichts."""
     path = _copy_of_the_stock(base, tmp_path)
     db = Database(db_name=path)
     articles = _put_text(path, 'Articles', 'UnitPrice')
@@ -349,7 +423,11 @@ def test_a_table_that_cannot_be_read_is_left_out_and_the_others_are_checked(base
             self._conn.close()
 
     monkeypatch.setattr(Database, '_get_connection', lambda self: Unreadable(sqlite3.connect(self.db_name)))
-    assert db.non_numeric_values() == [('Articles', 'UnitPrice', articles)]
+    assert db.non_numeric_values() == [('Articles', 'UnitPrice', articles, 0)]
+    logged = capsys.readouterr().out
+    assert "'Invoices'" in logged and 'OperationalError' in logged and 'WARNUNG' in logged
+    box = misc._numbers_box(db)
+    assert 'Invoices' not in box and 'OperationalError' not in box and 'fts5' not in box and 'Articles' in box        # nichts davon in einer Antwort
 
 
 def test_text_in_a_text_column_is_no_finding(base, tmp_path):
@@ -368,7 +446,7 @@ def test_the_check_reads_only_and_changes_nothing(base, tmp_path):
     db = Database(db_name=path)
     rows = _put_text(path, 'Invoices', 'SumGross')
     before = installation.file_digest(path)
-    assert db.non_numeric_values() == [('Invoices', 'SumGross', rows)]
+    assert db.non_numeric_values() == [('Invoices', 'SumGross', rows, 0)]
     assert installation.file_digest(path) == before
 
 
@@ -382,7 +460,7 @@ def test_names_are_quoted_and_a_name_never_becomes_a_command(base, tmp_path):
         con.execute('INSERT INTO "Tab""; DROP TABLE Accounts; --" VALUES (?, ?)', ('Text', 'Text'))
         con.execute('INSERT INTO "Tab""; DROP TABLE Accounts; --" VALUES (?, ?)', (5, 'Text'))
         con.commit()
-    assert db.non_numeric_values() == [(name, 'Spalte "x"; DROP TABLE Bookings', 1)]
+    assert db.non_numeric_values() == [(name, 'Spalte "x"; DROP TABLE Bookings', 1, 0)]
     with contextlib.closing(sqlite3.connect(path)) as con:
         assert con.execute('SELECT COUNT(*) FROM Accounts').fetchone()[0] == 4 and con.execute('SELECT COUNT(*) FROM Bookings').fetchone()[0] > 0
 
@@ -418,7 +496,7 @@ def test_the_box_names_tables_columns_and_numbers_and_has_no_button(server_port,
     assert resp.status == 200
     box = _box(resp.text)
     assert box, 'kein Kasten'
-    assert _lines(box) == _expected_lines([('Articles', 'UnitPrice', rows['Articles.UnitPrice']), ('Trips', 'DistanceKm', rows['Trips.DistanceKm'])])
+    assert _lines(box) == _expected_lines([('Articles', 'UnitPrice', rows['Articles.UnitPrice'], 0), ('Trips', 'DistanceKm', rows['Trips.DistanceKm'], 0)])
     assert f'Tabelle Articles, Spalte UnitPrice: {rows["Articles.UnitPrice"]} Zeilen' in box and html.escape(misc.NUMBERS_HINT) in box
     assert '<form' not in box and '<button' not in box and '<input' not in box and '<a ' not in box and '<script' not in box
     assert SECRET not in resp.text and html.escape(SECRET) not in resp.text and 'geheimer' not in resp.text
@@ -442,7 +520,7 @@ def test_names_from_the_sql_console_are_masked(base, tmp_path):
         con.execute('INSERT INTO "<b>Tab</b>" VALUES (?)', ('Text',))
         con.commit()
     findings = db.non_numeric_values()
-    assert findings == [('<b>Tab</b>', "<i onclick='x'>Spalte</i>", 1)]
+    assert findings == [('<b>Tab</b>', "<i onclick='x'>Spalte</i>", 1, 0)]
     for page in (misc.PageMiscellaneous(db), misc.PageNonNumeric(findings)):
         assert '<b>Tab' not in page and '<i onclick' not in page
         assert '&lt;b&gt;Tab&lt;/b&gt;' in page and '&lt;i onclick=&#x27;x&#x27;&gt;Spalte&lt;/i&gt;' in page
@@ -470,7 +548,7 @@ def test_data_and_the_sql_console_load_with_text_in_one_column(server_port, stoc
     table, name = column.split('.')
     rows = _put_text(stock.db_file, table, name)
     _forget_open(stock.db_file)
-    _loads(server_port, [(table, name, rows)])
+    _loads(server_port, [(table, name, rows, 0)])
 
 
 def test_data_and_the_sql_console_load_with_text_in_every_column_at_once(server_port, stock):
@@ -478,7 +556,7 @@ def test_data_and_the_sql_console_load_with_text_in_every_column_at_once(server_
         _put_text(stock.db_file, *column.split('.'))
     _forget_open(stock.db_file)
     findings = Database(db_name=stock.db_file).non_numeric_values()
-    assert [f'{table}.{name}' for table, name, _count in findings] == sorted(NUMBER_COLUMNS)
+    assert [f'{table}.{name}' for table, name, _count, _blank in findings] == sorted(NUMBER_COLUMNS)
     _forget_open(stock.db_file)
     _loads(server_port, findings)
 
@@ -516,10 +594,41 @@ def test_a_page_that_breaks_on_text_answers_with_the_fixed_page(server_port, sto
         resp = conn.get(address)
         assert resp.status == 500 and resp.headers['Content-Type'].startswith('text/html'), address
         assert resp.text != GENERAL_PAGE, 'der allgemeine Fehler statt der festen Seite'
-        _assert_fixed_page(resp.text, [(table, name, rows)], stock.db_file)
+        _assert_fixed_page(resp.text, [(table, name, rows, 0)], stock.db_file)
         assert 'Traceback' in capsys.readouterr().err                                # der volle Fehler steht im Server-Log
         follow = conn.get('/miscellaneous')                                          # dieselbe Verbindung bleibt benutzbar
-        assert follow.status == 200 and _lines(_box(follow.text)) == _expected_lines([(table, name, rows)])
+        assert follow.status == 200 and _lines(_box(follow.text)) == _expected_lines([(table, name, rows, 0)])
+
+
+@pytest.mark.parametrize('value', ['', ' '], ids=['leer', 'Leerzeichen'])
+@pytest.mark.parametrize('column, pattern', BREAKING_PAGES, ids=[column for column, _pattern in BREAKING_PAGES])
+def test_a_page_that_breaks_on_empty_text_answers_with_the_fixed_page(server_port, stock, capsys, column, pattern, value):
+    """Leerer Text lässt dieselben Seiten scheitern wie anderer Text. Scheitert die Seite, ist die Antwort die feste Seite mit dieser Spalte – nie der allgemeine
+    Fehler –, und die Fundzeile nennt, wie viele Zeilen leer sind. Bricht sie nicht ab, steht die Spalte trotzdem im Kasten."""
+    table, name = column.split('.')
+    ids = _row_ids(stock.db_file)
+    rows = _put_blank_everywhere(stock.db_file, table, name, value)
+    finding = [(table, name, rows, rows)]
+    with KeepAlive(server_port) as conn:
+        resp = conn.get(pattern.format(**ids))
+        assert resp.status in (200, 500), resp.status
+        if resp.status == 500:
+            assert resp.text != GENERAL_PAGE, 'der allgemeine Fehler statt der festen Seite'
+            _assert_fixed_page(resp.text, finding, stock.db_file)
+            assert f'{rows} {"Zeile" if rows == 1 else "Zeilen"}, davon {rows} mit leerem Text' in resp.text
+            assert 'Traceback' in capsys.readouterr().err
+        follow = conn.get('/miscellaneous')                                          # dieselbe Verbindung bleibt benutzbar
+        assert follow.status == 200 and _lines(_box(follow.text)) == _expected_lines(finding)
+
+
+def test_empty_text_in_an_amount_breaks_the_page_and_the_fixed_page_names_it(server_port, stock):
+    """Der Fall, der ohne den leeren Text unbemerkt blieb: ``''`` in einem Betrag lässt die Liste der Rechnungen abbrechen – mit der festen Seite statt des
+    allgemeinen Fehlers."""
+    rows = _put_blank_everywhere(stock.db_file, 'Invoices', 'SumNet', '')
+    resp = get(server_port, '/invoice?' + PERIOD_ALL)
+    assert resp.status == 500 and resp.text != GENERAL_PAGE
+    _assert_fixed_page(resp.text, [('Invoices', 'SumNet', rows, rows)], stock.db_file)
+    assert f'Tabelle Invoices, Spalte SumNet: {rows} Zeilen, davon {rows} mit leerem Text' in resp.text
 
 
 def test_a_mobile_page_that_breaks_gets_the_same_page_without_a_stylesheet(server_port, stock):
@@ -527,7 +636,7 @@ def test_a_mobile_page_that_breaks_gets_the_same_page_without_a_stylesheet(serve
     rows = _put_text(stock.db_file, 'Bookings', 'Amount')
     resp = get(server_port, '/m')
     assert resp.status == 500
-    _assert_fixed_page(resp.text, [('Bookings', 'Amount', rows)], stock.db_file)
+    _assert_fixed_page(resp.text, [('Bookings', 'Amount', rows, 0)], stock.db_file)
 
 
 def test_text_in_iscash_does_not_break_opening_the_database(server_port, stock):
@@ -537,7 +646,7 @@ def test_text_in_iscash_does_not_break_opening_the_database(server_port, stock):
     _forget_open(stock.db_file)                                                     # wie nach einem Neustart des Servers
     with KeepAlive(server_port) as conn:
         resp = conn.get('/miscellaneous')
-        assert resp.status == 200 and _lines(_box(resp.text)) == _expected_lines([('Accounts', 'IsCash', rows)])
+        assert resp.status == 200 and _lines(_box(resp.text)) == _expected_lines([('Accounts', 'IsCash', rows, 0)])
         for address in ('/masterdata/bankaccounts', '/transactions?' + PERIOD_ALL, '/dashboard?' + PERIOD_ALL, '/about'):
             assert conn.get(address).status == 200, address
     with contextlib.closing(sqlite3.connect(stock.db_file)) as con:
@@ -554,7 +663,7 @@ def test_without_findings_an_unexpected_error_stays_the_general_error(server_por
     form = post(server_port, '/masterdata/articles/add', form={'name': 'x'}, csrf=stock.csrf)
     assert form.status == 500 and form.text == GENERAL_PAGE
     json_route = post_json(server_port, '/invoice/status', {'invoice_id': 1, 'status': 'sent'}, stock.csrf)
-    assert json_route.status == 500 and json.loads(json_route.text) == {'success': False, 'error': GENERAL_TEXT}
+    assert json_route.status == 500 and json.loads(json_route.text) == _failure(GENERAL_TEXT)
     for resp in (page, form, json_route):
         assert 'geheimer' not in resp.text and 'niemand' not in resp.text
     assert capsys.readouterr().err.count(BOOM_TEXT) >= 3                            # der volle Fehler steht im Server-Log
@@ -584,12 +693,33 @@ def test_a_failing_check_leaves_the_general_error(server_port, stock, monkeypatc
     assert capsys.readouterr().err.count(BOOM_TEXT) >= 1
 
 
+@pytest.mark.parametrize('with_findings', [False, True], ids=['ohne-Funde', 'mit-Funden'])
+@pytest.mark.parametrize('method, route, target', [
+    pytest.param('POST', '/execute_sql', (handlers, 'handle_execute_sql'), id='SQL-Konsole'),
+    pytest.param('POST', '/confirm_transactions', (handlers, 'handle_confirm_import'), id='Import-bestaetigen'),
+    pytest.param('GET', '/receipts/search?q=x', (handlers, 'handle_receipt_search'), id='Suche-Belege'),
+    pytest.param('GET', '/transactions/search?q=x', (handlers, 'handle_booking_search'), id='Suche-Buchungen')])
+def test_the_general_branches_answer_a_json_route_with_json(server_port, stock, monkeypatch, method, route, target, with_findings):
+    """Die inneren allgemeinen Zweige von GET und Formular-POST antworten auf Routen, deren Seiten JSON lesen, mit JSON und allen Schlüsseln, die die Seiten
+    lesen (die SQL-Konsole liest ``errors``, der Import ``ok``/``error``) – ohne Funde mit dem allgemeinen Satz, mit Funden mit dem der Bestandsprüfung."""
+    if with_findings:
+        _put_text(stock.db_file, 'Invoices', 'SumGross')
+    monkeypatch.setattr(*target, _boom)
+    if method == 'GET':
+        resp = get(server_port, route)
+    else:
+        resp = post(server_port, route, form={'sql_commands': 'SELECT 1'}, csrf=stock.csrf)
+    assert resp.status == 500 and resp.headers['Content-Type'].startswith('application/json'), route
+    assert json.loads(resp.text) == _failure(misc.NUMBERS_ERROR_JSON if with_findings else GENERAL_TEXT)
+    assert 'geheimer' not in resp.text and 'niemand' not in resp.text
+
+
 def test_a_form_route_that_fails_answers_with_the_fixed_page(server_port, stock, monkeypatch):
     rows = _put_text(stock.db_file, 'Articles', 'UnitPrice')
     monkeypatch.setattr(handlers, 'handle_add_article', _boom)
     resp = post(server_port, '/masterdata/articles/add', form={'name': 'x'}, csrf=stock.csrf)
     assert resp.status == 500
-    _assert_fixed_page(resp.text, [('Articles', 'UnitPrice', rows)], stock.db_file)
+    _assert_fixed_page(resp.text, [('Articles', 'UnitPrice', rows, 0)], stock.db_file)
 
 
 def test_a_json_route_that_fails_answers_with_the_fixed_sentence(server_port, stock, monkeypatch):
@@ -597,7 +727,7 @@ def test_a_json_route_that_fails_answers_with_the_fixed_sentence(server_port, st
     monkeypatch.setattr(handlers, 'handle_update_invoice_status', _boom)
     resp = post_json(server_port, '/invoice/status', {'invoice_id': 1, 'status': 'sent'}, stock.csrf)
     assert resp.status == 500 and resp.headers['Content-Type'].startswith('application/json')
-    assert json.loads(resp.text) == {'success': False, 'error': misc.NUMBERS_ERROR_JSON}
+    assert json.loads(resp.text) == _failure(misc.NUMBERS_ERROR_JSON)
     _assert_nothing_leaks(resp.text, stock.db_file)
 
 
@@ -605,10 +735,10 @@ def test_the_upload_route_that_fails_answers_with_the_fixed_sentence(server_port
     monkeypatch.setattr(upload_handler, 'handle_receipt_upload', _boom)
     headers = {'X-CSRF-Token': stock.csrf, 'Content-Type': 'multipart/form-data; boundary=x'}
     without = send(server_port, 'POST', '/receipts/upload', headers, b'--x--')
-    assert without.status == 500 and json.loads(without.text) == {'success': False, 'error': GENERAL_TEXT}
+    assert without.status == 500 and json.loads(without.text) == _failure(GENERAL_TEXT)
     _put_text(stock.db_file, 'Invoices', 'SumGross')
     with_findings = send(server_port, 'POST', '/receipts/upload', headers, b'--x--')
-    assert with_findings.status == 500 and json.loads(with_findings.text) == {'success': False, 'error': misc.NUMBERS_ERROR_JSON}
+    assert with_findings.status == 500 and json.loads(with_findings.text) == _failure(misc.NUMBERS_ERROR_JSON)
 
 
 # ── Zweige vor dem allgemeinen try: kein Ende ohne Antwort ────────────────────
@@ -636,7 +766,7 @@ def test_a_post_branch_before_the_general_try_answers_an_unexpected_error(server
         assert resp.status == 500
         if as_json:
             assert resp.headers['Content-Type'].startswith('application/json')
-            assert json.loads(resp.text) == {'success': False, 'error': GENERAL_TEXT}
+            assert json.loads(resp.text) == _failure(GENERAL_TEXT)
         else:
             assert resp.headers['Content-Type'].startswith('text/html') and resp.text == GENERAL_PAGE
         assert 'geheimer' not in resp.text and 'niemand' not in resp.text and 'Traceback' not in resp.text
@@ -651,10 +781,10 @@ def test_generating_a_document_with_text_in_an_amount_answers_with_the_fixed_sen
     with KeepAlive(server_port) as conn:
         resp = conn.request('POST', f'/invoice/pdf_generate?id={invoice}', {'X-CSRF-Token': stock.csrf}, body=b'')
         assert resp.status == 500 and resp.headers['Content-Type'].startswith('application/json')
-        assert json.loads(resp.text) == {'success': False, 'error': misc.NUMBERS_ERROR_JSON}
+        assert json.loads(resp.text) == _failure(misc.NUMBERS_ERROR_JSON)
         _assert_nothing_leaks(resp.text, stock.db_file)
         follow = conn.get('/miscellaneous')                                          # dieselbe Verbindung bleibt benutzbar
-        assert follow.status == 200 and _lines(_box(follow.text)) == _expected_lines([('Invoices', 'SumGross', rows)])
+        assert follow.status == 200 and _lines(_box(follow.text)) == _expected_lines([('Invoices', 'SumGross', rows, 0)])
     assert 'Traceback' in capsys.readouterr().err                                    # der volle Fehler steht im Server-Log
 
 
@@ -669,12 +799,16 @@ def test_a_failing_login_answers_with_the_general_page(server_port, monkeypatch,
 
 
 def _read_to_the_end(port, request):
-    """Eine rohe Anfrage senden und alles lesen, bis der Server die Verbindung schließt (ein Server, der sie offen hält, lässt den Test scheitern)."""
+    """Eine rohe Anfrage senden und alles lesen, bis der Server die Verbindung schließt (ein Server, der sie offen hält, lässt den Test scheitern). Schließt er
+    mit ungelesenen Bytes der Anfrage, setzt das Betriebssystem die Verbindung zurück: Das ist auch ein Ende."""
     chunks = []
     with socket.create_connection(('127.0.0.1', port), timeout=10) as sock:
         sock.sendall(request)
         while True:
-            data = sock.recv(65536)
+            try:
+                data = sock.recv(65536)
+            except ConnectionResetError:
+                return b''.join(chunks)
             if not data:
                 return b''.join(chunks)
             chunks.append(data)
@@ -702,7 +836,121 @@ def test_a_continue_is_not_the_answer_so_a_failure_after_it_still_gets_one(serve
                'Expect: 100-continue\r\nContent-Length: 0\r\nConnection: close\r\n\r\n').encode()
     data = _read_to_the_end(server_port, request)
     assert data.startswith(b'HTTP/1.1 100 ') and b'HTTP/1.1 500 ' in data
-    assert json.loads(data.rsplit(b'\r\n\r\n', 1)[1]) == {'success': False, 'error': GENERAL_TEXT}
+    assert json.loads(data.rsplit(b'\r\n\r\n', 1)[1]) == _failure(GENERAL_TEXT)
+
+
+def _raw_post(port, path, csrf, body, content_type='multipart/form-data; boundary=x', close=True):
+    """Eine rohe POST-Anfrage (Köpfe und Body als Bytes); ``close``: ``Connection: close`` mitschicken."""
+    return (f'POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: {content_type}\r\n'
+            f'Content-Length: {len(body)}\r\n{"Connection: close" + chr(13) + chr(10) if close else ""}\r\n').encode() + body
+
+
+def test_a_failure_between_two_answers_does_not_inherit_the_state_of_the_first(server_port, stock, monkeypatch):
+    """``_head_sent`` und ``_interim`` gelten für EINE Anfrage (``handle_one_request`` setzt sie zurück): Auf einer Keep-Alive-Verbindung folgt auf eine 200 eine
+    scheiternde Anfrage – sie bekommt ihre 500 und nicht Schweigen – und danach wieder eine 200."""
+    monkeypatch.setattr(upload_handler, 'handle_file_upload', _boom)
+    with KeepAlive(server_port) as conn:
+        assert conn.get('/about').status == 200
+        failed = conn.request('POST', '/upload_receipts', {**MULTIPART, 'X-CSRF-Token': stock.csrf}, body=b'--x--')
+        assert failed.status == 500 and json.loads(failed.text) == _failure(GENERAL_TEXT)
+        assert conn.get('/about').status == 200
+
+
+@pytest.mark.parametrize('error', [TimeoutError, ConnectionResetError], ids=['Zeitueberschreitung', 'Verbindung-zurueckgesetzt'])
+def test_a_timeout_or_a_reset_in_a_post_branch_is_not_answered(server_port, stock, monkeypatch, error):
+    """Was die Verbindung selbst betrifft, beantwortet das Netz nie: ``handle_one_request`` schließt sie (``tests/test_connection_timeout.py`` hält dasselbe für
+    den echten Zeitablauf fest). Der Server antwortet danach weiter."""
+    def lost_connection(*args, **kwargs):
+        raise error('Verbindung')
+    monkeypatch.setattr(upload_handler, 'handle_file_upload', lost_connection)
+    assert _read_to_the_end(server_port, _raw_post(server_port, '/upload_receipts', stock.csrf, b'--x--')) == b''
+    assert get(server_port, '/about').status == 200
+
+
+def test_nothing_is_answered_after_a_failed_send_and_the_check_does_not_run(server_port, stock, monkeypatch):
+    """Ließ sich eine Antwort nicht zustellen (``wfile.failed``), gibt es nichts mehr zu senden: keine 500, und auch die Bestandsprüfung läuft nicht (sie
+    diente nur der Antwort)."""
+    calls = []
+    real = Database.non_numeric_values
+    monkeypatch.setattr(Database, 'non_numeric_values', lambda self: calls.append(1) or real(self))
+
+    def fails_after_a_lost_write(request_handler, db):
+        request_handler.wfile.failed = True                                           # der Client ist weg: ein Schreibversuch scheiterte
+        raise RuntimeError(BOOM_TEXT)
+    monkeypatch.setattr(upload_handler, 'handle_file_upload', fails_after_a_lost_write)
+    assert _read_to_the_end(server_port, _raw_post(server_port, '/upload_receipts', stock.csrf, b'--x--')) == b''
+    assert calls == []
+    assert get(server_port, '/about').status == 200
+
+
+def test_a_head_that_never_went_out_is_dropped_before_the_error_answer(server_port, stock, monkeypatch):
+    """Köpfe im Puffer, die nie hinausgingen (eine Ausnahme zwischen ``send_response`` und ``end_headers``), gehören nicht vor die 500: Auf der Leitung steht
+    genau eine Antwort mit genau einem Cache-Control."""
+    def half_an_answer(self, invoice_id, kind, content_type, disposition='attachment', doc_type='invoice'):
+        self.send_response(200)
+        self.send_header('X-Halb', '1')
+        self.send_header('Cache-Control', 'public, max-age=3600')
+        raise RuntimeError(BOOM_TEXT)
+
+    monkeypatch.setattr(server_app.SimpleWebServer, '_send_invoice_document', half_an_answer)
+    invoice = _row_ids(stock.db_file)['invoice']
+    request = f'GET /invoice/pdf_download?id={invoice} HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\nConnection: close\r\n\r\n'.encode()
+    data = _read_to_the_end(server_port, request)
+    head, body = data.split(b'\r\n\r\n', 1)
+    assert data.count(b'HTTP/1.1 ') == 1 and head.startswith(b'HTTP/1.1 500 ')
+    assert b'X-Halb' not in head
+    assert [value.strip() for value in re.findall(rb'(?im)^cache-control: (.*)$', head)] == [b'no-cache']
+    assert body.decode() == GENERAL_PAGE
+
+
+# ── Türsteher und Sperre im Netz ─────────────────────────────────────────────
+def _unreadable_auth(*args, **kwargs):
+    raise sqlite3.OperationalError('unable to open database file')
+
+
+@pytest.mark.parametrize('method, route', [('GET', '/about'), ('POST', '/masterdata/articles/add'), ('POST', '/invoice/status'), ('GET', '/receipts/search?q=x')],
+                         ids=['GET-Seite', 'POST-Formular', 'POST-JSON', 'GET-JSON'])
+def test_a_failing_auth_database_in_the_gate_answers_with_the_fixed_sentence(server_port, stock, monkeypatch, capsys, method, route):
+    """Der Türsteher liest ``auth.db`` (Administrator, Sitzung). Scheitert das, endet die Anfrage – GET wie POST, Seite wie JSON-Route – mit der festen Antwort
+    statt ohne; die Verbindung bleibt benutzbar."""
+    headers = {'X-CSRF-Token': stock.csrf, 'Origin': own_origin(server_port)}
+    with KeepAlive(server_port) as conn:
+        with monkeypatch.context() as patch:
+            patch.setattr(auth, 'admin_exists', _unreadable_auth)
+            resp = conn.get(route, headers) if method == 'GET' else conn.request('POST', route, headers, body=b'name=x')
+        assert resp.status == 500
+        if route.split('?')[0] in server_app._JSON_ANSWER_ROUTES:
+            assert resp.headers['Content-Type'].startswith('application/json') and json.loads(resp.text) == _failure(GENERAL_TEXT)
+        else:
+            assert resp.headers['Content-Type'].startswith('text/html') and resp.text == GENERAL_PAGE
+        assert 'unable to open' not in resp.text and 'Traceback' not in resp.text
+        assert conn.get('/about').status == 200                                       # dieselbe Verbindung bleibt benutzbar
+    assert 'unable to open database file' in capsys.readouterr().err                  # der volle Fehler steht im Server-Log
+
+
+def test_a_failure_when_the_lock_of_the_data_folder_is_entered_answers_with_the_fixed_sentence(server_port, stock, monkeypatch, capsys):
+    """Das Betreten der Lesesperre (``_run_locked``) braucht den Ordner des Benutzers: Scheitert das, endet die Anfrage mit der festen Antwort statt ohne – die
+    503 während einer Wiederherstellung bleibt, wie sie ist (``tests/test_dirlock.py``)."""
+    with KeepAlive(server_port) as conn:
+        with monkeypatch.context() as patch:
+            patch.setattr(userctx, 'user_data_dir', _boom)
+            page = conn.get('/about')
+            form = conn.request('POST', '/masterdata/articles/add', {'X-CSRF-Token': stock.csrf}, body=b'name=x')
+        assert page.status == 500 and page.text == GENERAL_PAGE
+        assert form.status == 500 and form.text == GENERAL_PAGE
+        assert conn.get('/about').status == 200
+    assert capsys.readouterr().err.count(BOOM_TEXT) >= 2
+
+
+def test_a_failing_login_page_answers_with_the_general_page(server_port, monkeypatch, capsys):
+    """Die Anmeldeseite (``_auth_routes_get``) läuft wie die POST-Anmeldung im Netz."""
+    installation.set_up(auto_login=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(server_app, 'PageLogin', _boom)
+        resp = get(server_port, '/login')
+    assert resp.status == 500 and resp.text == GENERAL_PAGE
+    assert BOOM_TEXT in capsys.readouterr().err
+    assert get(server_port, '/login').status == 200
 
 
 # ── Beim Öffnen der Datenbank ────────────────────────────────────────────────
@@ -724,7 +972,7 @@ def test_ensure_kasse_exists_leaves_a_cash_account_with_text_alone(tmp_path):
     reopened.ensure_kasse_exists()
     db.ensure_kasse_exists()
     assert _accounts(path) == before                                                # kein zweites Konto, nichts geändert
-    assert reopened.non_numeric_values() == [('Accounts', 'IsCash', 1)]
+    assert reopened.non_numeric_values() == [('Accounts', 'IsCash', 1, 0)]
 
 
 def test_ensure_kasse_exists_leaves_an_account_named_kasse_alone(tmp_path):
@@ -770,13 +1018,41 @@ def test_an_unexpected_error_when_opening_the_database_is_a_500_with_a_fixed_sen
     assert BOOM_TEXT in err and 'Traceback' in err                                    # der volle Fehler steht im Server-Log
 
 
+def test_the_body_of_a_request_whose_database_cannot_be_opened_is_never_read_as_the_next_request(server_port, stock, cannot_open):
+    """Eine Anfrage, die an der Datenbank scheitert, hat ihren Body nicht gelesen: Er darf nie als nächste Anfrage gelten. Das trägt ``_settle_body`` nach der
+    Antwort – es liest den Rest weg (bis ``MAX_DRAIN_BODY``) oder schließt die Verbindung; ``_drain_body`` in ``_open_db`` ändert daran nichts, es liest den
+    Body nur schon vor der Antwort weg. Hier steckt eine ganze Anfrage im Body."""
+    embedded = b'GET /eingebettete-anfrage HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
+    first = _raw_post(server_port, '/masterdata/articles/add', stock.csrf, embedded + b'x' * 300, 'application/x-www-form-urlencoded', close=False)
+    second = f'GET /about HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\nConnection: close\r\n\r\n'.encode()
+    data = _read_to_the_end(server_port, first + second)
+    assert re.findall(rb'HTTP/1\.1 (\d{3})', data) == [b'500', b'500']                  # die Anfrage selbst und das GET danach – die eingebettete Anfrage lief nie
+
+
+def test_the_answer_to_an_oversized_body_of_a_failed_open_already_says_close(server_port, stock, cannot_open):
+    """Was ``_drain_body`` in ``_open_db`` bewirkt: Ein Body über ``MAX_DRAIN_BODY`` wird nicht weggelesen, und die Antwort trägt schon ``Connection: close`` –
+    ohne den Aufruf schlösse der Server die Verbindung erst danach (``_settle_body``), ohne es zu sagen."""
+    head = (f'POST /masterdata/articles/add HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\nContent-Type: application/x-www-form-urlencoded\r\n'
+            f'Content-Length: {3 * server_app.MAX_DRAIN_BODY}\r\n\r\n').encode()
+    data = _read_to_the_end(server_port, head)                                       # der Body wird nie gesendet: Der Server darf nicht auf ihn warten
+    answer_head, body = data.split(b'\r\n\r\n', 1)
+    assert answer_head.startswith(b'HTTP/1.1 500 ') and b'connection: close' in answer_head.lower()
+    assert body.decode() == server_app.OPEN_FAILED_PAGE
+
+
+def test_the_file_of_a_receipt_keeps_its_own_sentence_when_the_database_cannot_be_opened(server_port, stock, cannot_open):
+    """``/receipts/file`` hat seinen eigenen Fehlerweg (Klartext, ``receipt_files.OPEN_FAILED``): Die allgemeine Antwort von ``_open_db`` gilt dort nicht."""
+    resp = get(server_port, '/receipts/file?id=1')
+    assert resp.status == 500 and resp.headers['Content-Type'].startswith('text/plain') and resp.text == receipt_files.OPEN_FAILED
+
+
 @pytest.mark.parametrize('method, route', [('POST', '/invoice/status'), ('POST', '/execute_sql'), ('POST', '/receipts/upload'), ('GET', '/receipts/search?q=x')])
 def test_a_json_route_gets_json_when_the_database_cannot_be_opened(server_port, stock, cannot_open, method, route):
     headers = {'X-CSRF-Token': stock.csrf, 'Origin': own_origin(server_port), 'Content-Type': 'application/json'}
     resp = send(server_port, method, route, headers, b'{}' if method == 'POST' else None)
     assert resp.status == 500 and resp.headers['Content-Type'].startswith('application/json'), route
     text = server_app.OPEN_FAILED_TEXT
-    assert json.loads(resp.text) == {'success': False, 'ok': False, 'error': text, 'errors': [text]}
+    assert json.loads(resp.text) == _failure(text)
     assert 'geheimer' not in resp.text and 'niemand' not in resp.text
 
 

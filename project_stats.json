@@ -1,8 +1,8 @@
 {
   "code": {
-    "code_lines": 49613,
+    "code_lines": 49631,
     "files": 142,
-    "lines": 73835
+    "lines": 73873
   },
   "data": {
     "files": 14,
@@ -10,11 +10,11 @@
     "non_blank_lines": 2296
   },
   "tests": {
-    "cases": 28492,
-    "code_lines": 123667,
+    "cases": 28574,
+    "code_lines": 123860,
     "files": 329,
-    "functions": 10717,
-    "lines": 179899
+    "functions": 10733,
+    "lines": 180176
   },
   "version": "2.11.14"
 }
