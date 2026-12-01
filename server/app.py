@@ -465,6 +465,10 @@ _HOME_SCREEN_FILES = {
 _OPEN_STATIC_ROUTES = frozenset({"/buch.css", "/mobil.css", "/favicon.ico"} | set(_HOME_SCREEN_FILES))
 _SELF_LOCKING_ROUTES = frozenset({"/receipts/file"})
 _LOCK_FREE_ROUTES = frozenset({"/backup/download"} | _SELF_LOCKING_ROUTES | _OPEN_STATIC_ROUTES)
+# Wo sich eine geöffnete Datei nicht ersetzen lässt (Windows), hält ``_send_receipt_file`` die Lesesperre bis zum Ende des Sendens: Eine
+# Wiederherstellung, die den Datenordner ersetzt, scheiterte sonst mitten im Austausch an der offenen Datei – so wartet sie auf das Senden
+# oder lehnt nach ihrer Frist ab, ohne etwas zu ändern. Wird bei jedem Aufruf gelesen (die Tests setzen sie).
+_SEND_RECEIPT_UNDER_LOCK = os.name == 'nt'
 
 # Routen, deren Seiten JSON erwarten (fetch/XMLHttpRequest): Die 503 während einer Wiederherstellung kommt dort als JSON, mit den
 # Schlüsseln, die die Seiten lesen (``success``/``error``; ``ok``/``error`` beim Import der Auszüge; ``errors`` der SQL-Konsole).
@@ -1126,6 +1130,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         Die Lesesperre des Datenverzeichnisses (``dirlock.shared``) hält die Route nur für das Nachschlagen des Belegs und das Öffnen der
         Datei (``_SELF_LOCKING_ROUTES``): Läuft eine Wiederherstellung, antwortet sie wie jede andere Anfrage mit 503 und ``Retry-After``. Der
         offene Deskriptor gehört der Route; gesendet wird ohne die Sperre – eine Wiederherstellung wartet nicht auf einen langsamen Client.
+        Wo sich eine geöffnete Datei nicht ersetzen lässt (``_SEND_RECEIPT_UNDER_LOCK``, bei jedem Aufruf gelesen), bleibt die Sperre bis zum Ende
+        des Sendens gehalten: Die Wiederherstellung wartet dann auf das Senden oder lehnt nach ihrer Frist ab, ohne etwas zu ändern.
 
         Nach den Köpfen darf nichts mehr in den allgemeinen 500-Zweig fallen – er schriebe eine zweite Antwort in den laufenden
         Body: Ein Fehler beim Senden endet mit geschlossener Verbindung."""
@@ -1135,58 +1141,62 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return
         qs = self._query()
         receipt_id = _id_param(qs)
-        try:
-            with dirlock.shared(userctx.user_data_dir()):
+        with contextlib.ExitStack() as lock:
+            try:
+                lock.enter_context(dirlock.shared(userctx.user_data_dir()))
                 db = self._open_db()
                 if db is False:
                     return
                 row = db.get_receipt_by_id(receipt_id)
                 opened = None if row is None else receipt_files.open_receipt(row[4])
-        except dirlock.DirBusy:
-            self._refuse_restoring("/receipts/file")
-            return
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            self.respond(500, receipt_files.OPEN_FAILED, content_type=plain)
-            return
-        if row is None:
-            self.respond(404, receipt_files.NOT_FOUND, content_type=plain)
-            return
-        if opened is None:
-            self.respond(404, receipt_files.NO_FILE, content_type=plain)
-            return
-        if qs.get('inline', [''])[0] == '1' and opened.inline:
-            content_type, disposition = opened.inline, 'inline'
-        else:
-            content_type, disposition = 'application/octet-stream', 'attachment'
-        with opened.source as source:
-            name = str(row[3] or '').strip() or opened.name
-            disposition_header, filename_header = content_disposition(disposition, name), quote(name, safe='')
-            previous_timeout = self.connection.gettimeout()
-            try:
-                # je gesendetem Stück: Ein Client, der nicht mehr liest, hält Verbindung und Datei sonst unbegrenzt
-                self.connection.settimeout(backup.DOWNLOAD_SEND_TIMEOUT)
-                self.send_response(200)
-                self.send_header("Content-type", content_type)
-                self.send_header("Content-Disposition", disposition_header)
-                self.send_header("X-Filename", filename_header)
-                self.send_header("Content-Length", str(opened.size))
-                self.end_headers()
-                sent = backup.copy_to(source, opened.size, self.wfile.write)
-            except (ConnectionError, TimeoutError):
-                self.close_connection = True                    # der Client hat abgebrochen
-                print(f"Download abgebrochen: Beleg {receipt_id}", file=sys.stderr)
+            except dirlock.DirBusy:
+                self._refuse_restoring("/receipts/file")
                 return
-            except OSError:
+            except Exception:
+                lock.close()
                 import traceback
                 traceback.print_exc()
-                self.close_connection = True
+                self.respond(500, receipt_files.OPEN_FAILED, content_type=plain)
                 return
-            self.connection.settimeout(previous_timeout)
-            if sent < opened.size:
-                self.close_connection = True                    # die Datei ist während des Sendens kürzer geworden
-                print(f"Download unvollständig ({sent} von {opened.size} Bytes): Beleg {receipt_id}", file=sys.stderr)
+            if opened is None or not _SEND_RECEIPT_UNDER_LOCK:
+                lock.close()                    # gesendet und geantwortet wird ohne die Sperre – außer unter ``_SEND_RECEIPT_UNDER_LOCK``
+            if row is None:
+                self.respond(404, receipt_files.NOT_FOUND, content_type=plain)
+                return
+            if opened is None:
+                self.respond(404, receipt_files.NO_FILE, content_type=plain)
+                return
+            if qs.get('inline', [''])[0] == '1' and opened.inline:
+                content_type, disposition = opened.inline, 'inline'
+            else:
+                content_type, disposition = 'application/octet-stream', 'attachment'
+            with opened.source as source:
+                name = str(row[3] or '').strip() or opened.name
+                disposition_header, filename_header = content_disposition(disposition, name), quote(name, safe='')
+                previous_timeout = self.connection.gettimeout()
+                try:
+                    # je gesendetem Stück: Ein Client, der nicht mehr liest, hält Verbindung und Datei sonst unbegrenzt
+                    self.connection.settimeout(backup.DOWNLOAD_SEND_TIMEOUT)
+                    self.send_response(200)
+                    self.send_header("Content-type", content_type)
+                    self.send_header("Content-Disposition", disposition_header)
+                    self.send_header("X-Filename", filename_header)
+                    self.send_header("Content-Length", str(opened.size))
+                    self.end_headers()
+                    sent = backup.copy_to(source, opened.size, self.wfile.write)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True                    # der Client hat abgebrochen
+                    print(f"Download abgebrochen: Beleg {receipt_id}", file=sys.stderr)
+                    return
+                except OSError:
+                    import traceback
+                    traceback.print_exc()
+                    self.close_connection = True
+                    return
+                self.connection.settimeout(previous_timeout)
+                if sent < opened.size:
+                    self.close_connection = True                    # die Datei ist während des Sendens kürzer geworden
+                    print(f"Download unvollständig ({sent} von {opened.size} Bytes): Beleg {receipt_id}", file=sys.stderr)
 
     def _respond_after_delete(self, delete, target, list_path, error_param):
         """303 auf die Listenseite ``list_path`` nach ``delete(target)``. Lehnt das Löschen ab (``DeleteRefused``: andere

@@ -265,6 +265,9 @@ class DocumentParser:
         dorthin zieht (``os.replace``; über Dateisystemgrenzen ``receipt_files.place_new``). Gibt es das Ziel schon (auch als Link oder Ordner),
         entscheidet allein der Inhalt: gleicher Inhalt (``same_content``) – die Quelle entfällt, das vorhandene Ziel gilt –, sonst ``DocumentExists``.
         Der Bankordner ist ``subdir`` nur aus ``[A-Za-z0-9_-]`` (höchstens 20 Zeichen), sonst ``unknown``.
+
+        Geliefert wird der Pfad aus den nicht aufgelösten Teilen (``<data_dir>/<Jahr>/…/<Name>``), nie der aufgelöste Platz auf der Platte: Ist
+        ``Belege/`` ein Link, nennte der aufgelöste Pfad in der Antwort des Imports die Lage seines Ziels auf dem Server.
         """
         from server import receipt_files
         year = document_date.year
@@ -282,17 +285,20 @@ class DocumentParser:
             year_dir = receipt_files.safe_subfolder(os.path.realpath(self.data_dir), str(year))
         target_dir = receipt_files.safe_subfolder(os.path.realpath(year_dir), *parts)
         target_path = os.path.join(target_dir, filename)
+        shown_path = os.path.join(self.data_dir, str(year), *parts, filename)          # was geliefert wird: aus den nicht aufgelösten Teilen, nie ``target_path``
 
         # Die Datei liegt schon an ihrem Platz
         if os.path.normcase(os.path.realpath(filepath)) == os.path.normcase(os.path.join(os.path.realpath(target_dir), filename)):
-            return target_path
+            return shown_path
         if os.path.lexists(target_path):
-            return self._reuse_or_refuse(filepath, target_path, filename)
+            self._reuse_or_refuse(filepath, target_path, filename)
+            return shown_path
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
         try:
             os.close(os.open(target_path, flags, 0o640))
         except FileExistsError:
-            return self._reuse_or_refuse(filepath, target_path, filename)
+            self._reuse_or_refuse(filepath, target_path, filename)
+            return shown_path
         try:
             os.replace(filepath, target_path)        # ersetzt nur den leeren Platzhalter, den dieser Aufruf eben selbst angelegt hat
         except BaseException as exc:
@@ -304,9 +310,10 @@ class DocumentParser:
             try:
                 receipt_files.place_new(target_dir, filename, content)
             except FileExistsError:
-                return self._reuse_or_refuse(filepath, target_path, filename)
+                self._reuse_or_refuse(filepath, target_path, filename)
+                return shown_path
             os.remove(filepath)
-        return target_path
+        return shown_path
 
     @staticmethod
     def _reuse_or_refuse(filepath, target_path, filename):
@@ -317,7 +324,7 @@ class DocumentParser:
             content = handle.read()
         if receipt_files.same_content(target_path, content) is True:
             os.remove(filepath)
-            return target_path
+            return
         raise DocumentExists(
             f"Datei '{filename}' existiert bereits mit unterschiedlichem Inhalt. "
             f"Bitte umbenennen oder vorhandene Datei prüfen."

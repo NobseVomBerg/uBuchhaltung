@@ -8,6 +8,9 @@ dort zieht sie an ihren Platz: ein Kontoauszug mit Datum nach ``Belege/<Jahr>/Ko
 gleichem Namen wird nicht noch einmal geschrieben; anderer Inhalt bekommt in ``Documents/`` einen neuen Namen (``_2``, ``_3`` …), bei einem Kontoauszug
 bleibt die Ablehnung (``DocumentExists``). Ein Link als Ordner oder Ziel wird nie verfolgt. Nach jeder Datei ist der Zwischenordner weg.
 
+Die Antwort nennt je Datei den Pfad relativ zu ``Documents/`` (``scan.pdf``, ``../Belege/<Jahr>/Konten/<Bank>/<Name>``), gebildet aus den Teilen der Ablage:
+Ist ``Belege/`` ein Link auf einen anderen Ort, steht dessen Lage nie darin.
+
 Der Parser ist ersetzt (``DocumentParser.parse_document`` liefert ein festes Ergebnis): Geprüft wird die Ablage, nicht das Lesen.
 
 Alle Namen und Inhalte sind erfundene Testwerte.
@@ -22,6 +25,7 @@ import pytest
 
 import userctx
 from document_parser import DocumentExists, DocumentParser
+from server import upload_handler
 from server.upload_handler import UPLOAD_FAILED
 from tests.test_backup_download import admin_dir, make_symlink
 from tests.test_upload_feedback import other_files, upload
@@ -29,6 +33,7 @@ from tests.test_upload_feedback import other_files, upload
 GENERIC = {'type': 'generic', 'text': '', 'iban': None, 'date': None}
 STATEMENT = {'transactions': [], 'document_date': datetime.datetime(2026, 5, 31), 'bank_code': 'TESTBANK', 'iban': 'DE00TEST', 'currency': 'EUR',
              'warnings': []}
+DATED_DOCUMENT = {'document_date': datetime.datetime(2026, 5, 31), 'bank_code': 'TESTBANK'}        # datiert, aber kein Kontoauszug: ``Belege/<Jahr>/general/``
 KNOWN_SENTENCE = ("Datei 'auszug.pdf' existiert bereits mit unterschiedlichem Inhalt. "
                   "Bitte umbenennen oder vorhandene Datei prüfen.")
 
@@ -228,6 +233,25 @@ def test_a_belege_folder_that_is_a_link_to_another_place_still_works(server_port
     assert_staging_empty()
 
 
+@pytest.mark.parametrize('parsed, folders', [
+    pytest.param(STATEMENT, ('Konten', 'TESTBANK'), id='Kontoauszug'),
+    pytest.param(DATED_DOCUMENT, ('general',), id='Beleg-mit-Datum'),
+])
+def test_the_report_never_names_where_a_belege_folder_that_is_a_link_points(server_port, auto_login, monkeypatch, tmp_path, parsed, folders):
+    """Die Antwort nennt den Pfad aus den Teilen der Ablage (``../Belege/<Jahr>/…``), nicht den aufgelösten: Der Ordner, auf den der Link zeigt, bleibt
+    auf dem Server."""
+    parsed_as(monkeypatch, parsed)
+    outside = tmp_path / 'archivlaufwerk' / 'sammlung'
+    outside.mkdir(parents=True)
+    make_symlink(str(outside), path_in('Belege'))
+    response = upload(server_port, auto_login, ('auszug.pdf', b'Kontoauszug eins'))
+    assert only(other_files(response))['path'] == os.path.join('..', 'Belege', '2026', *folders, 'auszug.pdf')
+    for part in (str(tmp_path), str(outside), 'archivlaufwerk', 'sammlung', userctx.DATA_ROOT):
+        assert part not in response.text, part
+    assert (outside.joinpath('2026', *folders, 'auszug.pdf')).read_bytes() == b'Kontoauszug eins'                # abgelegt ist sie dort
+    assert_staging_empty()
+
+
 @pytest.mark.parametrize('bank_code, folder', [
     ('TESTBANK', 'TESTBANK'), ('VBR', 'VBR'), ('Bank_1-x', 'Bank_1-x'), ('A' * 20, 'A' * 20),
     ('A' * 21, 'unknown'), ('', 'unknown'), (None, 'unknown'), ('../evil', 'unknown'), ('a/b', 'unknown'), ('a b', 'unknown'), ('..', 'unknown'),
@@ -313,7 +337,7 @@ def test_across_filesystems_the_content_is_written_in_place_and_the_source_goes(
         return real(src, dst, *args, **kwargs)
     monkeypatch.setattr(os, 'replace', replace)
     stored = parser.organize_file(str(source), datetime.datetime(2026, 5, 31), 'bank_statement', 'TESTBANK')
-    assert stored == os.path.join(os.path.realpath(data), '2026', 'Konten', 'TESTBANK', 'auszug.pdf')
+    assert stored == os.path.join(str(data), '2026', 'Konten', 'TESTBANK', 'auszug.pdf')
     assert read(stored) == b'Kontoauszug eins' and not source.exists()
     assert sorted(os.listdir(os.path.dirname(stored))) == ['auszug.pdf']                              # weder Teildatei noch Platzhalter bleiben
 
@@ -359,6 +383,48 @@ def test_the_report_names_the_file_by_its_path_in_documents(server_port, auto_lo
     body = upload(server_port, auto_login, ('scan.pdf', b'x'))
     assert body.status == 200 and json.loads(body.text)['other_files'] == [{'filename': 'scan.pdf', 'status': 'organized', 'path': 'scan.pdf'}]
     assert userctx.DATA_ROOT not in body.text
+
+
+# ── _to_documents selbst ─────────────────────────────────────────────────────
+def staged_in_documents_setup(content):
+    """``(Ordner Documents/ ohne Besucher, Pfad der Datei im Zwischenordner)`` – ohne Server, im Datenordner ohne Benutzer."""
+    documents = os.path.join(userctx.DATA_ROOT, 'Documents')
+    os.makedirs(documents)
+    _folder, staged = upload_handler._stage('scan.pdf', content)
+    return documents, staged
+
+
+def test_across_filesystems_a_file_for_documents_is_written_in_place_and_the_source_goes(monkeypatch):
+    documents, staged = staged_in_documents_setup(b'neuer Beleg, anderer Inhalt')
+    with open(os.path.join(documents, 'scan.pdf'), 'wb') as handle:
+        handle.write(b'alter Beleg')
+    real, moves = os.replace, []
+
+    def replace(src, dst, *args, **kwargs):
+        if os.fspath(src) == staged and not moves:                                                       # nur das Verschieben aus dem Zwischenordner, einmal
+            moves.append(os.fspath(dst))
+            raise OSError(errno.EXDEV, 'Ungültiger Link über Gerätegrenzen hinweg (Test)', os.fspath(src))
+        return real(src, dst, *args, **kwargs)
+    monkeypatch.setattr(os, 'replace', replace)
+    assert upload_handler._to_documents(staged, 'scan.pdf', b'neuer Beleg, anderer Inhalt') == 'scan_2.pdf'      # die Namensregel gilt weiter
+    assert len(moves) == 1
+    assert read(os.path.join(documents, 'scan.pdf')) == b'alter Beleg'                                  # nie überschrieben
+    assert read(os.path.join(documents, 'scan_2.pdf')) == b'neuer Beleg, anderer Inhalt'
+    assert sorted(os.listdir(documents)) == ['scan.pdf', 'scan_2.pdf']                                  # weder Platzhalter noch Teildatei
+    assert not os.path.exists(staged)                                                                   # die Quelle ist entfernt
+
+
+@pytest.mark.parametrize('code', [errno.EIO, errno.EXDEV])
+def test_a_move_into_documents_that_fails_leaves_neither_placeholder_nor_part_and_keeps_the_source(monkeypatch, code):
+    documents, staged = staged_in_documents_setup(b'neu')
+
+    def replace(src, dst, *args, **kwargs):
+        raise OSError(code, 'Fehler beim Verschieben (Test)', os.fspath(src))
+    monkeypatch.setattr(os, 'replace', replace)
+    with pytest.raises(OSError):
+        upload_handler._to_documents(staged, 'scan.pdf', b'neu')
+    assert os.listdir(documents) == []
+    assert read(staged) == b'neu'
 
 
 # ── die Hilfen von receipt_files ─────────────────────────────────────────────
