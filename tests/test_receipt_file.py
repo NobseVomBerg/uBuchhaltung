@@ -354,12 +354,13 @@ def test_a_request_from_a_foreign_page_is_refused(server_port, auto_login, heade
     assert get(server_port, url(receipt), {'Origin': own_origin(server_port)}).status == 200      # die eigene Seite
 
 
-def test_only_get_serves_a_file_and_the_route_is_no_exception_to_the_lock(server_port, auto_login):
+def test_only_get_serves_a_file_and_a_restore_still_turns_the_route_away(server_port, auto_login):
     receipt = add(auto_login.db, 'Belege/2026/26B001_a.pdf', b'%PDF-1.4 inhalt')
     resp = post(server_port, url(receipt), headers={'Origin': own_origin(server_port)}, csrf=auto_login.csrf)
     assert resp.status == 404 and b'inhalt' not in resp.body
-    # Ein Beleg liegt im Datenordner, den eine Wiederherstellung ersetzt: anders als die Sicherungen wartet die Route auf sie
-    assert '/receipts/file' not in server_app._LOCK_FREE_ROUTES
+    # Ein Beleg liegt im Datenordner, den eine Wiederherstellung ersetzt: anders als die Sicherungen nimmt die Route die Lesesperre selbst, zum
+    # Nachschlagen und Öffnen (``_SELF_LOCKING_ROUTES``; dass das Senden sie nicht hält: tests/test_receipt_file_lock.py)
+    assert '/receipts/file' in server_app._SELF_LOCKING_ROUTES and '/receipts/file' not in server_app._OPEN_STATIC_ROUTES
     with exclusive_held(admin_dir()):
         busy = get(server_port, url(receipt))
     assert busy.status == 503 and 'Retry-After' in busy.headers and b'inhalt' not in busy.body

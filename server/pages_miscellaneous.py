@@ -16,7 +16,7 @@ from db.wiso_fdb_import import MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
 from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
-from .handlers import WISO_TEXT_DEMO_REFUSED
+from .handlers import LEFTOVERS_CONFIRM_WORD, WISO_TEXT_DEMO_REFUSED
 from .period import parse_iso_date
 
 
@@ -1045,15 +1045,70 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             }
             document.addEventListener('DOMContentLoaded', () => appMsg(text, type));
         })();
+        (function() {
+            // Entfernen der Reste (Kasten darunter): Die Meldung steht hier, weil der Kasten nach dem Entfernen fehlen kann
+            const status = new URLSearchParams(window.location.search).get('leftovers');
+            if (!status || !miscMsg) return;
+            document.addEventListener('DOMContentLoaded', () => appMsg(miscMsg, status === 'ok' ? 'success' : 'error'));
+        })();
         </script>
         '''
     s += '\t</div>'
+    s += _leftovers_box(_userctx.user_data_dir(), db)
     s += _reset_box(db)
     s += '\t</div>'
     s += '</div>'
 
     s += Footer()
     return s
+
+
+LEFTOVERS_HINT = ('In einem Ordner „replaced_…“ liegt der Stand vor einer Wiederherstellung, die nicht zu Ende kam – er kann der einzige '
+                  'vollständige Stand sein. Erst prüfen oder zurückkopieren, dann entfernen. Dateien „….restore_tmp“ sind Kopien.')
+LEFTOVERS_QUESTION = 'Die angehakten Reste wirklich entfernen? Das lässt sich nicht rückgängig machen.'
+
+
+def _leftovers_box(user_dir, db):
+    """Der Kasten „Reste abgebrochener Wiederherstellungen“ (``POST /backup/leftovers/remove``, ``backup.restore_leftovers``): nur, wenn es
+    Reste gibt, und nie im Demo-Modus. Je Ordner ``replaced_*`` stehen Name, Datum, Größe und ein Kästchen da, dazu die Zahl der Kopien
+    ``*.restore_tmp`` mit einem Kästchen; entfernt wird nur Angehaktes, mit dem Bestätigungswort und einer Rückfrage. Gezeigt werden nur
+    Ordnernamen und Zahlen – nie ein Pfad; jeder Wert ist maskiert. Die Meldung der Weiterleitung steht im Skript der Wiederherstellung."""
+    from server import backup as _backup
+    from server.pages import script_json
+    if _demo.is_active():
+        return ''
+    found = _backup.restore_leftovers(user_dir, lambda: _backup.referenced_paths(user_dir, db.stored_file_paths()))
+    if not found.folders and not found.temp_files:
+        return ''
+    table = ''
+    if found.folders:
+        rows = ''.join(
+            f'<tr><td>{_html.escape(entry.name)}</td><td>{_html.escape(_date_label(entry.mtime))}</td>'
+            f'<td class="num">{_html.escape(_size_label(entry.size))}</td>'
+            f'<td><input type="checkbox" name="folder" value="{_html.escape(entry.name, quote=True)}"></td></tr>'
+            for entry in found.folders)
+        table = f'<table class="backupTable"><tr><th>Ordner</th><th>Angelegt</th><th class="num">Größe</th><th></th></tr>{rows}</table>'
+    copies = ''
+    if found.temp_files:
+        count = len(found.temp_files)
+        copies = ('<div class="rowWithObjects"><label><input type="checkbox" name="temp_files" value="1">'
+                  f'&nbsp;{count} {"Zwischendatei" if count == 1 else "Zwischendateien"} (<code>….restore_tmp</code>)</label></div>')
+    question = _html.escape(script_json(LEFTOVERS_QUESTION), quote=True)
+    word = _html.escape(LEFTOVERS_CONFIRM_WORD)
+    return f'''
+    <div class="rectRounded">
+        <h2>Reste abgebrochener Wiederherstellungen</h2>
+        <p class="hint">{_html.escape(LEFTOVERS_HINT)}</p>
+        <form method="POST" action="/backup/leftovers/remove" onsubmit="return confirm({question})">
+            {table}
+            {copies}
+            <div class="rowWithObjects"><label>Zur Bestätigung <strong>{word}</strong> eintippen:&nbsp;
+                <input type="text" name="confirm_word" required autocomplete="off" spellcheck="false"></label></div>
+            <br>
+            <button type="submit" class="coloredButton bg-red">Angehakte entfernen</button>
+        </form>
+    </div>
+    '''
 
 
 #: Was der Kasten „Bestand leeren“ als gelöscht nennt: Beschriftung und Schlüssel der Vorschau (``db.reset.COUNT_KEYS``)

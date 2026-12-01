@@ -1248,15 +1248,25 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
 
         let currentImportId = null;
 
-        function esc(v) {
-            if (v === null || v === undefined) return '';
-            return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+        // Die Vorschau besteht aus Knoten, nie aus Markup: Was aus Datei oder Datenbank kommt (Dateiname, Empfänger, Zweck, Befund-Schlüssel),
+        // geht nur über textContent oder dataset in die Seite.
+        function str(v) { return (v === null || v === undefined) ? '' : String(v); }
+        function el(tag, cls, text) {
+            const node = document.createElement(tag);
+            if (cls) node.className = cls;
+            if (text !== undefined) node.textContent = str(text);
+            return node;
         }
-        function clip(v, n) { v = (v === null || v === undefined) ? '' : String(v); return v.length > n ? v.substring(0, n) : v; }
+        function button(cls, text) {
+            const node = el('button', 'coloredButton btn-sm ' + cls, text);
+            node.type = 'button';
+            return node;
+        }
+        function clip(v, n) { v = str(v); return v.length > n ? v.substring(0, n) : v; }
         function fmtAmount(a) {
             if (a === null || a === undefined || a === '') return '';
             var n = Number(a);
-            if (isNaN(n)) return esc(a);
+            if (isNaN(n)) return String(a);
             if (n === 0) n = 0;                             // −0 (ein Auszug schreibt „0,00 S“) steht als 0,00 da, nicht als −0,00
             return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' €';
         }
@@ -1279,7 +1289,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         }
         function clearUploadStatus() {
             const box = document.getElementById('uploadStatus');
-            if (box) box.innerHTML = '';
+            if (box) box.replaceChildren();
         }
         function uploadFiles(files) {
             if (files.length === 0) return;
@@ -1288,7 +1298,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             const startButton = dropZoneButton();
             if (startButton) startButton.disabled = true;
             const waitBox = document.getElementById('uploadStatus');
-            if (waitBox) waitBox.innerHTML = '<p>Lade hoch & analysiere ...</p>';
+            if (waitBox) waitBox.replaceChildren(el('p', '', 'Lade hoch & analysiere ...'));
             const formData = new FormData();
             for (let i = 0; i < files.length; i++) { formData.append('files', files[i]); }
             fetch('/upload_receipts', { method: 'POST', body: formData })
@@ -1334,131 +1344,177 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         };
 
         function statusBadge(status) {
-            if (status === 'error') return '<span class="badge bg-red">Konto nicht gefunden</span>';
-            if (status === 'warn')  return '<span class="badge bg-orange">Hinweise</span>';
-            return '<span class="badge bg-green">OK</span>';
+            if (status === 'error') return el('span', 'badge bg-red', 'Konto nicht gefunden');
+            if (status === 'warn')  return el('span', 'badge bg-orange', 'Hinweise');
+            return el('span', 'badge bg-green', 'OK');
         }
 
         function renderPreview(data) {
             const host = document.getElementById('importPreview');
             const files = data.files || [];
             const others = data.other_files || [];
-            let html = '';
+            const parts = [];
 
             if (others.length) {
-                html += '<div class="rectRounded">';
+                const box = el('div', 'rectRounded');
                 others.forEach(o => {
                     if (o.status === 'error' || o.status === 'warning')
-                        html += '<div class="errorColor">⚠ ' + esc(o.filename) + ': ' + esc(o.error) + '</div>';
+                        box.append(el('div', 'errorColor', '⚠ ' + str(o.filename) + ': ' + str(o.error)));
                     else if (o.status === 'organized')
-                        html += '<div>✓ ' + esc(o.filename) + ' abgelegt (' + esc(o.path) + ')</div>';
+                        box.append(el('div', '', '✓ ' + str(o.filename) + ' abgelegt (' + str(o.path) + ')'));
                     else
-                        html += '<div>✓ ' + esc(o.filename) + ' hochgeladen</div>';
+                        box.append(el('div', '', '✓ ' + str(o.filename) + ' hochgeladen'));
                 });
-                html += '</div>';
+                parts.push(box);
             }
 
             if (!files.length) {
-                host.innerHTML = html;
+                host.replaceChildren(...parts);
                 if (others.length) appMsg(others.length + ' Datei(en) verarbeitet.', 'info');
                 return;
             }
 
             const importable = files.filter(f => f.status !== 'error').length;
-            html += '<div class="rectRounded rowWithObjects">';
-            html += '<strong>' + files.length + ' Kontoauszug/-auszüge erkannt</strong> ';
-            if (importable > 1) html += '<button type="button" class="coloredButton btn-sm bg-green btnImportAll">Alle importieren</button> ';
-            html += '<button type="button" class="coloredButton btn-sm bg-gray btnDismiss">Verwerfen</button>';
-            html += '</div>';
+            const head = el('div', 'rectRounded rowWithObjects');
+            head.append(el('strong', '', files.length + ' Kontoauszug/-auszüge erkannt'), ' ');
+            if (importable > 1) head.append(button('bg-green btnImportAll', 'Alle importieren'), ' ');
+            head.append(button('bg-gray btnDismiss', 'Verwerfen'));
+            parts.push(head);
 
-            files.forEach(f => { html += renderCard(f); });
-            host.innerHTML = html;
+            files.forEach(f => { parts.push(renderCard(f)); });
+            host.replaceChildren(...parts);
         }
 
         function renderCard(f) {
-            const detId = 'det-' + f.file_index;
-            let h = '<div class="rectRounded" id="beleg-' + f.file_index + '">';
+            const fileNo = Number(f.file_index);
+            const detId = 'det-' + fileNo;
+            const card = el('div', 'rectRounded');
+            card.id = 'beleg-' + fileNo;
 
-            h += '<div><strong>' + esc(f.filename) + '</strong> ' + statusBadge(f.status) + '</div>';
-            h += '<div class="muted">' + esc(f.bank_code || '') + ' · ' + esc(f.iban || 'IBAN?') +
-                 ' · ' + esc(f.document_date || '') + ' · Konto: ' +
-                 (f.account_name ? esc(f.account_name) : '<span class="errorColor">nicht gefunden</span>') + '</div>';
-            h += '<div class="muted">' + f.total + ' erkannt · ' + f.new_count + ' neu · ' +
-                 f.dup_count + ' mögliche Duplikate' +
-                 (f.dup_upload_count ? ' (davon ' + f.dup_upload_count + ' bereits in anderer Datei dieses Uploads' +
-                      (f.dup_upload_differs_count ? ', davon ' + f.dup_upload_differs_count + ' mit abweichendem Text' : '') + ')' : '') +
-                 '</div>';
+            const title = el('div');
+            title.append(el('strong', '', f.filename), ' ', statusBadge(f.status));
+            card.append(title);
+
+            const account = el('div', 'muted');
+            account.append((f.bank_code || '') + ' · ' + (f.iban || 'IBAN?') + ' · ' + (f.document_date || '') + ' · Konto: ',
+                           f.account_name ? str(f.account_name) : el('span', 'errorColor', 'nicht gefunden'));
+            card.append(account);
+
+            card.append(el('div', 'muted', Number(f.total) + ' erkannt · ' + Number(f.new_count) + ' neu · ' +
+                 Number(f.dup_count) + ' mögliche Duplikate' +
+                 (f.dup_upload_count ? ' (davon ' + Number(f.dup_upload_count) + ' bereits in anderer Datei dieses Uploads' +
+                      (f.dup_upload_differs_count ? ', davon ' + Number(f.dup_upload_differs_count) + ' mit abweichendem Text' : '') + ')' : '')));
 
             (f.warnings || []).forEach(w => {
-                h += '<div class="errorColor">⚠ ' + esc(FILE_WARN_LABELS[w] || w) + '</div>';
+                card.append(el('div', 'errorColor', '⚠ ' + str(FILE_WARN_LABELS[w] || w)));
             });
 
             // Befunde der Plausibilitätsprüfung (importers/plausibility.py)
             if (f.problems && f.problems.length) {
-                h += '<div class="muted"><em>Auffällige Buchungen:</em></div>';
-                h += '<table>';
+                const note = el('div', 'muted');
+                note.append(el('em', '', 'Auffällige Buchungen:'));
+                card.append(note);
+                const problems = el('table');
                 f.problems.forEach(p => {
                     let tags = [];
                     if (p.dup) tags.push(p.dup_source === 'upload'
                         ? 'in anderer Datei dieses Uploads' + (p.text_differs ? ' – Text weicht ab, bitte prüfen' : '')
                         : 'Duplikat');
                     (p.warn || []).forEach(w => tags.push(WARN_LABELS[w] || w));
-                    h += '<tr class="row-open"><td>' + esc(clip(p.date,10)) + '</td><td>' + esc(clip(p.recipient,30)) +
-                         '</td><td>' + esc(clip(p.reference,40)) + '</td><td>' + fmtAmount(p.amount) +
-                         '</td><td>' + tags.join(', ') + '</td></tr>';
+                    const row = el('tr', 'row-open');
+                    [clip(p.date, 10), clip(p.recipient, 30), clip(p.reference, 40), fmtAmount(p.amount), tags.join(', ')]
+                        .forEach(text => row.append(el('td', '', text)));
+                    problems.append(row);
                 });
-                h += '</table>';     // kein </div>: das schlösse die Karte, der Import-Knopf bliebe nach dem Import stehen
+                card.append(problems);
             }
 
-            // Einzelne Umsätze lassen sich nur bei einem gemischt genutzten Konto auswählen (f.selectable, vom Server);
-            // sonst sieht die Karte aus wie bisher. Indizes stehen nur als Zahl im HTML, jeder Datenwert geht durch esc().
+            // Einzelne Umsätze lassen sich nur bei einem gemischt genutzten Konto auswählen (f.selectable, vom Server); sonst gibt es keine Kästchen.
             // Mit Auswahl steht die Liste beim Anzeigen offen – zugeklappt fände man die Kästchen nicht, obwohl der Import-Knopf
             // schon „n ausgewählt“ sagt; der Knopf klappt sie weiter zu und auf.
-            const fileNo = Number(f.file_index);
             const rows = f.transactions || [];
             const chosenAtStart = rows.filter(t => t.importable).length;
             // Verdächtige Duplikate (andere Bankreferenz, ``forceable``) lassen sich doch importieren: ein Kästchen je Zeile, nie vorab angehakt – mit ihnen steht die Liste offen, auch ohne Auswahl.
             const hasForce = rows.some(t => t.forceable);
-            const forceCell = t => hasForce ? '<td>' + (t.forceable ? '<label><input type="checkbox" class="forceBox" data-idx="' + fileNo +
-                 '" data-i="' + Number(t.index) + '"> trotzdem importieren</label>' : '') + '</td>' : '';
-            h += '<button type="button" class="coloredButton btn-sm bg-gray btnToggleDet" data-target="' + detId + '">' +
-                 (f.selectable ? 'Umsätze auswählen' : 'Alle Einzelbuchungen') + '</button>';
-            h += '<div id="' + detId + '"' + (hasForce ? '' : (f.selectable ? '' : ' style="display:none"')) + '>';
+            const toggle = button('bg-gray btnToggleDet', f.selectable ? 'Umsätze auswählen' : 'Alle Einzelbuchungen');
+            toggle.dataset.target = detId;
+            card.append(toggle);
+            const det = el('div');
+            det.id = detId;
+            if (!hasForce && !f.selectable) det.style.display = 'none';
+            card.append(det);
             if (f.selectable) {
-                h += '<div class="rowWithObjects"><input type="search" class="selSearch" data-idx="' + fileNo +
-                     '" placeholder="Suchen in Datum, Empfänger, Zweck, Betrag" aria-label="Umsätze durchsuchen">' +
-                     '<button type="button" class="coloredButton btn-sm bg-gray btnSelAll" data-idx="' + fileNo + '">Alle</button>' +
-                     '<button type="button" class="coloredButton btn-sm bg-gray btnSelNone" data-idx="' + fileNo + '">Keine</button>' +
-                     '<span class="muted" id="selcount-' + fileNo + '">' + chosenAtStart + ' von ' + chosenAtStart + ' ausgewählt</span></div>';
+                const tools = el('div', 'rowWithObjects');
+                const search = el('input', 'selSearch');
+                search.type = 'search';
+                search.dataset.idx = fileNo;
+                search.setAttribute('placeholder', 'Suchen in Datum, Empfänger, Zweck, Betrag');
+                search.setAttribute('aria-label', 'Umsätze durchsuchen');
+                const selAll = button('bg-gray btnSelAll', 'Alle');
+                selAll.dataset.idx = fileNo;
+                const selNone = button('bg-gray btnSelNone', 'Keine');
+                selNone.dataset.idx = fileNo;
+                const count = el('span', 'muted', chosenAtStart + ' von ' + chosenAtStart + ' ausgewählt');
+                count.id = 'selcount-' + fileNo;
+                tools.append(search, selAll, selNone, count);
+                det.append(tools);
             } else if (f.status !== 'error') {
-                h += '<div class="muted hint">Einzelne Umsätze auswählen: in den Stammdaten des Bankkontos den Haken „Reines Geschäftskonto“ entfernen.</div>';
+                det.append(el('div', 'muted hint', 'Einzelne Umsätze auswählen: in den Stammdaten des Bankkontos den Haken „Reines Geschäftskonto“ entfernen.'));
             }
-            h += '<table' + (f.selectable ? ' class="selTable"' : '') + '><tr>' + (f.selectable ? '<th class="selCell"></th>' : '') +
-                 '<th>Datum</th><th>Empfänger</th><th>Zweck</th><th>Betrag</th>' + (hasForce ? '<th></th>' : '') + '</tr>';
+            const table = el('table', f.selectable ? 'selTable' : '');
+            const header = el('tr');
+            if (f.selectable) header.append(el('th', 'selCell'));
+            ['Datum', 'Empfänger', 'Zweck', 'Betrag'].forEach(name => header.append(el('th', '', name)));
+            if (hasForce) header.append(el('th'));
+            table.append(header);
             rows.forEach(t => {
+                const row = el('tr');
                 if (f.selectable) {
-                    const hay = [t.date, t.recipient, t.reference, amountSearchText(t.amount)].join(' ').toLowerCase();
-                    h += '<tr class="selRow' + (t.importable ? '' : ' row-open') + '" data-hay="' + esc(hay) + '"><td class="selCell">' +
-                         '<input type="checkbox" class="selBox" data-idx="' + fileNo + '" data-i="' + Number(t.index) + '"' +
-                         (t.importable ? ' checked' : ' disabled') + '></td><td>' + esc(t.date) + '</td><td>' + esc(t.recipient) +
-                         '</td><td>' + esc(t.reference) + '</td><td>' + fmtAmount(t.amount) + '</td>' + forceCell(t) + '</tr>';
+                    row.className = 'selRow' + (t.importable ? '' : ' row-open');
+                    row.dataset.hay = [t.date, t.recipient, t.reference, amountSearchText(t.amount)].join(' ').toLowerCase();
+                    const box = el('input', 'selBox');
+                    box.type = 'checkbox';
+                    box.dataset.idx = fileNo;
+                    box.dataset.i = Number(t.index);
+                    if (t.importable) box.checked = true; else box.disabled = true;
+                    const boxCell = el('td', 'selCell');
+                    boxCell.append(box);
+                    row.append(boxCell, el('td', '', t.date), el('td', '', t.recipient), el('td', '', t.reference), el('td', '', fmtAmount(t.amount)));
                 } else {
-                    const cls = t.dup ? ' class="row-open"' : '';
-                    h += '<tr' + cls + '><td>' + esc(clip(t.date,10)) + '</td><td>' + esc(clip(t.recipient,30)) +
-                         '</td><td>' + esc(clip(t.reference,40)) + '</td><td>' + fmtAmount(t.amount) + '</td>' + forceCell(t) + '</tr>';
+                    if (t.dup) row.className = 'row-open';
+                    row.append(el('td', '', clip(t.date, 10)), el('td', '', clip(t.recipient, 30)), el('td', '', clip(t.reference, 40)),
+                               el('td', '', fmtAmount(t.amount)));
                 }
+                if (hasForce) {
+                    const forceCell = el('td');
+                    if (t.forceable) {
+                        const force = el('input', 'forceBox');
+                        force.type = 'checkbox';
+                        force.dataset.idx = fileNo;
+                        force.dataset.i = Number(t.index);
+                        const label = el('label');
+                        label.append(force, ' trotzdem importieren');
+                        forceCell.append(label);
+                    }
+                    row.append(forceCell);
+                }
+                table.append(row);
             });
-            h += '</table></div>';
+            det.append(table);
 
             if (f.status === 'error') {
-                h += '<div class="errorColor">Import nicht möglich – Bankkonto zu dieser IBAN anlegen.</div>';
+                card.append(el('div', 'errorColor', 'Import nicht möglich – Bankkonto zu dieser IBAN anlegen.'));
             } else {
-                h += '<div><button type="button" class="coloredButton btn-sm bg-green btnImportBeleg" id="btnimp-' + fileNo +
-                     '" data-idx="' + f.file_index + '"' + (hasForce && !f.selectable ? ' data-new="' + Number(f.new_count) + '"' : '') + '>Importieren (' +
-                     (f.selectable ? chosenAtStart + ' ausgewählt' : f.new_count + ' neu') + ')</button></div>';
+                const importButton = button('bg-green btnImportBeleg', 'Importieren (' +
+                    (f.selectable ? chosenAtStart + ' ausgewählt' : Number(f.new_count) + ' neu') + ')');
+                importButton.id = 'btnimp-' + fileNo;
+                importButton.dataset.idx = fileNo;
+                if (hasForce && !f.selectable) importButton.dataset.new = Number(f.new_count);
+                const importRow = el('div');
+                importRow.append(importButton);
+                card.append(importRow);
             }
-            h += '</div>';
-            return h;
+            return card;
         }
 
         document.addEventListener('click', function(e) {
@@ -1606,7 +1662,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 fetch('/import/discard', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                           body: JSON.stringify({importId: currentImportId})}).catch(() => {});
             }
-            document.getElementById('importPreview').innerHTML = '';
+            document.getElementById('importPreview').replaceChildren();
             currentImportId = null;
         }
 

@@ -21,7 +21,6 @@ Namen, Beträge und Referenzen sind erfunden; die IBANs sind die erlaubten Test-
 """
 import datetime
 import json
-import subprocess
 from contextlib import closing
 from itertools import chain, combinations, product
 from types import SimpleNamespace
@@ -34,7 +33,7 @@ from server.import_preview import build_import_preview, classify_duplicates, mat
 from tests.http_client import own_origin, post, send
 from tests.test_confirm_import import IBAN_A, IBAN_B, _bank_bookings, _txn, db_two_accounts, pending_factory  # noqa: F401
 from tests.test_import_selection import _by_class, _cards, _render, _set_mixed, _toggle_and_list, books  # noqa: F401
-from tests.test_import_upload_http import (NO_NODE, NODE, OWN_IBAN, Tree, _buttons, _multipart, _preview_source, _text,  # noqa: F401
+from tests.test_import_upload_http import (NO_NODE, OWN_IBAN, Tree, _buttons, _multipart, _node, _preview_source, _text,  # noqa: F401
                                            _walk, giro)
 
 DATE = "2026-03-02"
@@ -804,73 +803,24 @@ def test_the_page_source_knows_the_label_the_box_and_the_field(tmp_db):
     script = _preview_source(tmp_db)
     assert "ref_differs: 'gleiches Datum und gleicher Betrag, aber andere Bankreferenz als die vorhandene Bewegung'" in script
     assert "vermutlich" not in script[script.index("var WARN_LABELS"):script.index("var FILE_WARN_LABELS")]
-    for text in ("class=\"forceBox\"", " trotzdem importieren</label>", "body.append('force'", "function forceOf(", "function updateForce(",
+    for text in ("'forceBox'", "' trotzdem importieren'", "body.append('force'", "function forceOf(", "function updateForce(",
                  "' trotzdem importiert)'"):
         assert text in script, text
-    card = script[script.index("function renderCard("):script.index("document.addEventListener('click'")]
-    new_markup = card[card.index("const fileNo"):card.index("h += '</table></div>'")]
-    assert new_markup.count("style=") == 1                                                                     # kein neues Inline-Style
 
 
-FORCE_HARNESS = r"""
-const vm = require('vm');
-const fs = require('fs');
-const [, , sourceFile, scenarioFile] = process.argv;
-const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
-const messages = [], calls = [], generic = {}, buttons = [], cards = {};
-function element(id) {
-  return generic[id] || (generic[id] = {id, innerHTML: '', style: {}, textContent: '', disabled: false, removed: false, dataset: {},
-                                        remove() { this.removed = true; }});
-}
-for (const [idx, card] of Object.entries(scenario.cards)) {
-  cards[idx] = {
-    sel: (card.sel || []).map(r => ({checked: !!r.checked, disabled: !!r.disabled, dataset: {i: String(r.i), idx}})),
-    force: (card.force || []).map(r => ({checked: !!r.checked, dataset: {i: String(r.i), idx}})),
-  };
-  const button = element('btnimp-' + idx);
-  button.dataset = Object.assign({idx}, card.data || {});
-  buttons.push(button);
-}
-function select(sel) {
-  let m;
-  if ((m = /^#det-(\d+) \.selBox$/.exec(sel))) return (cards[m[1]] || {sel: []}).sel;
-  if ((m = /^#det-(\d+) \.forceBox$/.exec(sel))) return (cards[m[1]] || {force: []}).force;
-  if (sel === '.btnImportBeleg' || sel === '.btnImportBeleg, .btnImportAll, .btnDismiss') return buttons;
-  return [];
-}
-const sandbox = {
-  document: {getElementById: element, querySelectorAll: select, addEventListener: () => {}},
-  window: {location: {href: 'http://127.0.0.1/transactions'}},
-  appMsg: (text, kind) => messages.push([text, kind]),
-  fetch: (url, init) => {
-    calls.push({url, body: init && init.body ? String(init.body) : ''});
-    return Promise.resolve({json: () => Promise.resolve(scenario.response || {}), text: () => Promise.resolve('')});
-  },
-  DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
-  URLSearchParams, console,
-};
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
-(async () => {
-  for (const step of [].concat(scenario.action)) {
-    vm.runInContext(step, sandbox);
-    await new Promise(resolve => setTimeout(resolve, 30));
-  }
-  console.log(JSON.stringify({messages, calls, elements: Object.fromEntries(
-    Object.entries(generic).map(([id, e]) => [id, {text: e.textContent, disabled: e.disabled}]))}));
-})();
-"""
+@NO_NODE
+def test_the_cards_with_suspect_rows_add_no_inline_style(tmp_path, books, suspect_preview):
+    """In dieser Vorschau steht jede Liste offen (Karte 0 und 2 mit Auswahl, Karte 1 mit der verdächtigen Zeile): Kein Element
+    der Karten trägt ein ``style`` – das Kästchen „trotzdem importieren“ bringt keines mit."""
+    out = _render(tmp_path, books, suspect_preview)
+    assert [_toggle_and_list(card)[1]["attrs"] for card in _cards(out)] == [{"id": "det-0"}, {"id": "det-1"}, {"id": "det-2"}]
+    assert [n for n in _walk(Tree(out["html"]).root) if "style" in n["attrs"]] == []
 
 
 def _force_dom(tmp_path, db, cards, action, response=None):
-    """Das Skript der Seite gegen ein kleines DOM: ``cards`` = ``{Karte: {sel: [{i, checked, disabled}], force: [{i, checked}], data: {…Attribute des Knopfes}}}``."""
-    harness, script, data = (tmp_path / name for name in ("force_harness.js", "preview.js", "force_scenario.json"))
-    harness.write_text(FORCE_HARNESS, encoding="utf-8")
-    script.write_text(_preview_source(db), encoding="utf-8")
-    data.write_text(json.dumps({"cards": cards, "action": action, "response": response or {}}), encoding="utf-8")
-    done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    """Das Skript der Seite gegen das kleine DOM: ``cards`` = ``{Karte: {rows: [{i, checked, disabled}], force: [{i, checked}], data: {…data-Felder
+    des Import-Knopfs}}}`` (Karten von Hand gebaut; ``rows`` sind die Kästchen der Auswahl, ``force`` die „trotzdem importieren“)."""
+    return _node(tmp_path, _preview_source(db), {"cards": cards, "action": action, "response": response or {}})
 
 
 def _sent(out):
@@ -900,7 +850,7 @@ def test_without_a_ticked_box_no_force_field_is_sent(tmp_path, books):
 
 @NO_NODE
 def test_all_cards_import_collects_the_ticked_boxes_of_every_card_next_to_the_selections(tmp_path, books):
-    cards = {"0": {"sel": [{"i": 0, "disabled": True}, {"i": 2, "checked": True}], "force": [{"i": 0, "checked": True}]},
+    cards = {"0": {"rows": [{"i": 0, "disabled": True}, {"i": 2, "checked": True}], "force": [{"i": 0, "checked": True}]},
              "1": {"force": [{"i": 0, "checked": True}, {"i": 1, "checked": False}]}, "2": {"force": [{"i": 4, "checked": False}]}}
     out = _force_dom(tmp_path, books, cards, "currentImportId = 'abc'; importAll()", _ok({"inserted": 2, "forced": 1}, {"inserted": 1, "forced": 1}, {"inserted": 0}))
     sent = _sent(out)
@@ -927,11 +877,27 @@ def test_the_button_of_a_card_without_selection_counts_the_ticked_boxes(tmp_path
 
 @NO_NODE
 def test_the_button_of_a_card_with_selection_counts_the_ticked_boxes_and_stays_usable_when_only_those_are_ticked(tmp_path, books):
-    sel = [{"i": 0, "disabled": True}, {"i": 1, "checked": False}]
-    cards = {"0": {"sel": sel, "force": [{"i": 0, "checked": True}]}}
+    rows = [{"i": 0, "disabled": True}, {"i": 1, "checked": False}]
+    cards = {"0": {"rows": rows, "force": [{"i": 0, "checked": True}]}}
     out = _force_dom(tmp_path, books, cards, "updateForce('0')")
     assert out["elements"]["btnimp-0"] == {"text": "Importieren (0 ausgewählt, 1 trotzdem)", "disabled": False}
-    cards = {"0": {"sel": sel, "force": [{"i": 0, "checked": False}]}}
+    cards = {"0": {"rows": rows, "force": [{"i": 0, "checked": False}]}}
     out = _force_dom(tmp_path, books, cards, "updateForce('0')")
     assert out["elements"]["btnimp-0"] == {"text": "Importieren (0 ausgewählt)", "disabled": True}               # wie bisher
     assert out["elements"]["selcount-0"]["text"] == "0 von 1 ausgewählt"
+
+
+@NO_NODE
+def test_the_box_of_the_drawn_card_counts_for_the_button_and_goes_into_the_import(tmp_path, books, suspect_preview):
+    """Mit der gezeichneten Karte 1 (reines Geschäftskonto, eine verdächtige Zeile): Das Kästchen „trotzdem importieren“ hängt den
+    Zähler an den Knopf, und der Import schickt die Position als ``force``."""
+    tick = "const box = document.querySelectorAll('#det-1 .forceBox')[0]; box.checked = true; document.fire('change', box)"
+    run = {"preview": {"files": suspect_preview, "other_files": []}}
+    out = _node(tmp_path, _preview_source(books), dict(run, action=[tick]))
+    assert out["elements"]["btnimp-1"] == {"text": "Importieren (1 neu, 1 trotzdem)", "disabled": False}
+    out = _node(tmp_path, _preview_source(books), dict(run, response=_ok({}, {"inserted": 2, "forced": 1}),
+                                                       action=[tick, "currentImportId = 'abc'; importBeleg('1')"]))
+    sent = _sent(out)
+    assert json.loads(sent["force"]) == {"1": [0]} and "selection" not in sent
+    out = _node(tmp_path, _preview_source(books), dict(run, action=["updateForce('1')"]))                   # ohne Haken: nur die neuen
+    assert out["elements"]["btnimp-1"]["text"] == "Importieren (1 neu)"
