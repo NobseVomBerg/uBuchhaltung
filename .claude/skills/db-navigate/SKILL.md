@@ -17,8 +17,8 @@ NIE alle Module gleichzeitig laden.
 
 | Modul | Inhalt |
 |-------|--------|
-| `core.py` | `_CoreMixin`: Verbindung, Init-Guard, `transaction`, `_minor_opt`/`_euro_row` (Geld-Grenze), `_log_sql`, `get_table_statistics`, `export_to_sql`; freie Fn `coa_id`; Klassen-Attribute (`_initialized_dbs`, `_init_lock`, `_CONTACTS_QUERY`) |
-| `schema.py` | **alle CREATE TABLE** (`initialize_database`), `_create_extended_schema`, `_ensure_*_schema` (Tabellen und Indizes in der Transaktion der Umstellung), `ensure_kasse_exists`, Migrationen, `SchemaTooNewError`, `MigrationBackupError` |
+| `core.py` | `_CoreMixin`: Verbindung, Init-Guard, `transaction`, `_minor_opt`/`_euro_row` (Geld-Grenze), `_log_sql`, `get_table_statistics`, `non_numeric_values` (Bestandsprüfung Zahlenspalten, `NUMBER_TYPES`), `export_to_sql`; freie Fn `coa_id`; Klassen-Attribute (`_initialized_dbs`, `_init_lock`, `_CONTACTS_QUERY`) |
+| `schema.py` | **alle CREATE TABLE** (`initialize_database`), `_create_extended_schema`, `_ensure_*_schema` (Tabellen und Indizes in der Transaktion der Umstellung), `ensure_kasse_exists` (legt nichts an, wenn ein Konto „Kasse“ heißt), Migrationen, `SchemaTooNewError`, `MigrationBackupError` |
 | `seed.py` | Seed-/Testdaten, SKR-Konten, Steuerschlüssel, `load_test_seed_data`, `is_first_run`, `missing_standard_accounts`, `add_missing_standard_accounts` |
 | `datev_keys.py` | BU-Schlüssel des DATEV-Stapels, rein, ohne Datenbank: `derive_key`, `key_rate`, `parse_key`/`checked_key`, `booking_kind`, `is_receivable_row`, `is_vat_row` |
 | `bookings.py` | Buchungen, Buchungsgruppen, Booking↔Document, `fetch_bookings_grouped`, Speichern des Bank-Editors in einer Transaktion (`save_bank_with_rows`); Zusatzfelder einer Bankbewegung (Tabelle `BankTransactionDetails`: `insert_booking(bank_details=…)`, `get_bank_details` → `BankDetails`) und der Bestand der Duplikatprüfung mit Bankreferenz (`bank_stock`, gleiche Länge wie `check_booking_exists`); `payment_row_ids`: welche Sätze die Marke einer Rechnungszahlung tragen (der Editor zeigt sie schreibgeschützt) |

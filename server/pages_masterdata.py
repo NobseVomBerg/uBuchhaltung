@@ -488,7 +488,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     from db.accounts import SKR_FRAMEWORKS
     if is_existing:
         fw_label = SKR_FRAMEWORKS.get(es_framework, f'SKR{es_framework:02d}')
-        framework_field = (f'<input type="hidden" name="framework_nr" value="{es_framework}">'
+        framework_field = (f'<input type="hidden" name="framework_nr" value="{_html.escape(str(es_framework), quote=True)}">'
                            f'<input type="text" value="{_html.escape(fw_label)}" readonly>')
     else:
         try:

@@ -1153,13 +1153,17 @@ class SchemaMixin:
 
         Eine neu angelegte Kasse bekommt das Kassenkonto 1600 (SKR04); fehlt es im
         Kontenrahmen, wird es nachgelegt. Eine vorhandene Kasse bleibt unverändert,
-        mit oder ohne SKR-Nummer."""
+        mit oder ohne SKR-Nummer. Gibt es kein Konto mit ``IsCash = 1``, wohl aber eines
+        namens „Kasse“ (steht in ``IsCash`` Text, findet die Zählung die Kasse nicht), wird
+        nichts angelegt und nichts geändert: Der Name ist eindeutig, das Anlegen scheiterte,
+        und die Datenbank ließe sich nicht öffnen. Die Spalte nennt ``non_numeric_values``."""
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute('SELECT COUNT(*) FROM Accounts WHERE IsCash = 1')
         count = cursor.fetchone()[0]
+        named = cursor.execute("SELECT COUNT(*) FROM Accounts WHERE Name = 'Kasse'").fetchone()[0]
         conn.close()
-        if count == 0:
+        if count == 0 and named == 0:
             self.ensure_cash_coa()
             conn = self._get_connection()
             conn.execute('''

@@ -1377,7 +1377,6 @@ SAMPLE_VALUES = {
     "variant": "vorjahr", "art": "quartal",
 }
 TOLERATED_SERVER_ERRORS = {"/invoice/reminders"}      # PageReminders scheitert mit den Seed-Daten in der App selbst
-NOT_ROUTED_WITH_QUERY = {"/"}                         # do_GET kennt das Dashboard unter "/" nur ohne Query (sonst /dashboard)
 
 
 def _page_calls(page, receipt_number):
@@ -1432,9 +1431,6 @@ def test_every_listed_page_and_query_key_exists_and_writes_nothing(seeded_instan
         assert not is_error, path
         status = _status_of(text)
         page = path.split("?")[0]
-        if "?" in path and page in NOT_ROUTED_WITH_QUERY:
-            assert status == 404, path                              # Erwartung dokumentiert; ändert die App das, hier anpassen
-            continue
         assert status != 404, path                                  # die Route gibt es (kein Tippfehler im Eintrag)
         assert status != 500 or page in TOLERATED_SERVER_ERRORS, (path, text)
     assert _state(seeded_instance) == before
