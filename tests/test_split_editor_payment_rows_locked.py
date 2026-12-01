@@ -493,15 +493,30 @@ def test_a_list_of_another_length_than_the_amounts_refuses_the_whole_request(db,
 
 
 @pytest.mark.parametrize('how', ['fehlt', 'leer'])
-@pytest.mark.parametrize('name', LISTS)
+@pytest.mark.parametrize('name', [name for name in LISTS if name != 'split_id'])
 def test_a_missing_or_empty_list_is_not_refused_by_the_length_check(db, name, how):
-    """Ältere Aufrufer schicken manche Felder gar nicht: Eine fehlende oder leere Liste lehnt die Längenprüfung nicht ab (was sie sonst bedeutet, regeln die übrigen Prüfungen)."""
+    """Ältere Aufrufer schicken manche Felder gar nicht: Eine fehlende oder leere Liste lehnt die Längenprüfung nicht ab (was sie sonst bedeutet, regeln die übrigen Prüfungen).
+    Ausgenommen ist ``split_id``: Sie muss dabei sein, sobald es Zeilen gibt (der folgende Test)."""
     _invoice_id, bank, marked, ordinary = _paid_with_an_ordinary_row(db)
     post, _options = open_form(db, bank)
     post = {key: list(values) for key, values in post.items() if not (key == name and how == 'fehlt')}
     if how == 'leer':
         post[name] = []
     assert handle_add_transaction(db, post) != (400, INVALID_REQUEST)
+
+
+@pytest.mark.parametrize('how', ['fehlt', 'leer'])
+def test_a_missing_or_empty_split_id_refuses_the_whole_request_and_keeps_the_payment(db, how):
+    """Ohne ``split_id`` gälten alle Zeilen als neu und jeder vorhandene Satz – auch die Sätze der Zahlung – als entfernt: abgelehnt, nichts gespeichert
+    (``tests/test_split_editor_missing_ids.py``)."""
+    _invoice_id, bank, marked, ordinary = _paid_with_an_ordinary_row(db)
+    before = snapshot(db)
+    post, _options = open_form(db, bank)
+    post = {key: list(values) for key, values in post.items() if not (key == 'split_id' and how == 'fehlt')}
+    if how == 'leer':
+        post['split_id'] = []
+    assert handle_add_transaction(db, post) == (400, INVALID_REQUEST)
+    assert snapshot(db) == before
 
 
 @pytest.mark.parametrize('how', ['fehlt', 'leer'])

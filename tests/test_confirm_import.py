@@ -15,11 +15,11 @@ siehe conftest.py) angelegt und nach dem Test wieder entfernt.
 """
 import os
 import json
-import uuid
 
 import pytest
 
 import userctx
+from document_parser import DocumentParser, pending_import_path
 from server import handlers
 from server.import_preview import match_account
 
@@ -35,24 +35,20 @@ def _txn(date, amount, reference, recipient="Partner", foreign_iban="DE00FOREIGN
 
 @pytest.fixture
 def pending_factory():
-    """Erzeugt pending-import-Dateien und räumt sie hinterher weg."""
+    """Legt pending-import-Dateien so ab, wie der Upload es tut (``DocumentParser.save_parsed_data``: ``pending_imports/<Kennung>.json`` im
+    Datenverzeichnis des Nutzers), und räumt sie hinterher weg."""
     created = []
 
     def make(files):
-        # wie handle_confirm_import: pending_imports/ im Datenverzeichnis des Nutzers
-        pending_dir = os.path.join(userctx.user_data_dir(), "pending_imports")
-        os.makedirs(pending_dir, exist_ok=True)
-        import_id = "pytest_" + uuid.uuid4().hex[:8]
-        path = os.path.join(pending_dir, f"{import_id}_test.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({"files": files, "import_id": import_id}, f)
-        created.append((import_id, path))
+        import_id = DocumentParser().save_parsed_data("test", {"files": files})
+        created.append(import_id)
         return import_id
 
     yield make
 
-    for _id, path in created:
-        if os.path.exists(path):
+    for import_id in created:
+        path = pending_import_path(userctx.user_data_dir(), import_id)
+        if path is not None:
             os.remove(path)
 
 

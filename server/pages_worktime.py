@@ -31,6 +31,11 @@ KIND_LABELS = dict(KINDS)
 # Formular begrenzt das Feld (``maxlength``), der Server lehnt Längeres ab (``handlers._wt_note_valid``). Bestand bleibt, wie er ist.
 NOTE_MAX_LENGTH = 300
 
+# Ebenso der Pausentext und der frei eingegebene Arbeitsort („Sonstiger“; bei „eigener Ort“ und „Ort des Kunden“ kommt er aus dem Kontakt und wird nicht gemessen):
+# ``len`` des Textes ohne Leerraum am Rand, das Formular begrenzt das Feld, der Server lehnt Längeres ab (``handlers._wt_refusal``).
+PAUSE_TEXT_MAX_LENGTH = 300
+LOCATION_MAX_LENGTH = 200
+
 WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
 MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
           'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez']
@@ -327,9 +332,10 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         note = _html.escape(e[10] or '')
         row_cls = ' class="wt-weekend"' if weekend else ''
         pausetext = e[11] if len(e) > 11 else ''
-        data = (f'data-id="{e[0]}" data-date="{e[2]}" data-kind="{_html.escape(str(kind), quote=True)}" '
-                f'data-customer="{e[4] or ""}" data-start="{start_html}" data-end="{end_html}" '
-                f'data-pause="{pause}" data-locmode="{_html.escape(str(e[8] or "customer"), quote=True)}" '
+        pause_html = _html.escape(str(pause), quote=True)
+        data = (f'data-id="{e[0]}" data-date="{_html.escape(str(e[2]), quote=True)}" data-kind="{_html.escape(str(kind), quote=True)}" '
+                f'data-customer="{_html.escape(str(e[4] or ""), quote=True)}" data-start="{start_html}" data-end="{end_html}" '
+                f'data-pause="{pause_html}" data-locmode="{_html.escape(str(e[8] or "customer"), quote=True)}" '
                 f'data-loccity="{_html.escape(e[9] or "")}" '
                 f'data-note="{_html.escape(e[10] or "")}" '
                 f'data-pausetext="{_html.escape(pausetext or "")}"')
@@ -337,7 +343,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         return (
             f'<tr{row_cls} {data}>'
             f'<td>{wd}</td><td>{date_label(d)}</td>'
-            f'<td>{start_html}</td><td>{end_cell}</td><td>{pause if start else ""}</td>'
+            f'<td>{start_html}</td><td>{end_cell}</td><td>{pause_html if start else ""}</td>'
             f'<td style="text-align:right;">{hours_txt}</td>'
             f'<td>{info}</td><td>{note}</td>'
             f'<td>'
@@ -497,14 +503,14 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
             <tr><td>Kunde:</td><td><select name="customer_id" id="wtCustomer" onchange="wtOnCustomerChange()">{customer_opts}</select></td></tr>
             <tr><td>Startzeit:</td><td><input type="time" name="start_time" id="wtStart" onchange="wtUpdateHours()"></td></tr>
             <tr><td>Endzeit:</td><td><input type="time" name="end_time" id="wtEnd" onchange="wtUpdateHours()"></td></tr>
-            <tr><td>Pausen:</td><td><input type="text" name="pause_text" id="wtPauseText" placeholder="z.B. 12:00-12:30" onchange="wtOnPauseText()"></td></tr>
+            <tr><td>Pausen:</td><td><input type="text" name="pause_text" id="wtPauseText" maxlength="{PAUSE_TEXT_MAX_LENGTH}" placeholder="z.B. 12:00-12:30" onchange="wtOnPauseText()"></td></tr>
             <tr><td>Pause (min):</td><td><input type="number" name="pause_minutes" id="wtPause" min="0" value="0" onchange="wtUpdateHours()"></td></tr>
             <tr><td>Stunden:</td><td><span id="wtHoursPreview" class="muted">0,00</span> <span id="wtNextDayHint" class="muted"></span></td></tr>
             <tr><td>Arbeitsort:</td><td>
                 <label><input type="radio" name="location_mode" value="own" onchange="wtOnLocModeChange()"> eigener Ort</label><br>
                 <label><input type="radio" name="location_mode" value="customer" checked onchange="wtOnLocModeChange()"> Ort des Kunden</label><br>
                 <label><input type="radio" name="location_mode" value="other" onchange="wtOnLocModeChange()"> Sonstiger:</label>
-                <input type="text" name="location_city" id="wtLocCity" placeholder="Stadt/Dorf">
+                <input type="text" name="location_city" id="wtLocCity" maxlength="{LOCATION_MAX_LENGTH}" placeholder="Stadt/Dorf">
             </td></tr>
             <tr><td>Notiz:</td><td><input type="text" name="note" id="wtNote" maxlength="{NOTE_MAX_LENGTH}" placeholder="Was wurde gemacht?"></td></tr>
         </table>

@@ -83,7 +83,8 @@ der Gerätetest: `docs/aufgaben.md`.
 
 - Formular zum **Anlegen** (Datum heute, Art, Beginn, Ende, Pause in Minuten, Kunde, Notiz); ändern und löschen bleiben am PC.
   Vorbelegt wie am PC aus dem letzten Arbeitseintrag der Person (Kunde, Beginn, Ende, Pause, Arbeitsort). Den Arbeitsort trägt das
-  Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Darunter die Einträge von heute und die Summe der
+  Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Ist ein frei eingegebener Ort aus dem Bestand länger als
+  `LOCATION_MAX_LENGTH` oder trägt er einen Zeilenumbruch, lehnt der Server das Speichern mit dem festen Satz ab (`zeiten-fahrten.md`). Darunter die Einträge von heute und die Summe der
   Woche (Montag bis Sonntag, nur Arbeit, aus Minuten: `compute_minutes`, `format_hours`).
 - **Beginn, Ende und Pause gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das Skript der
   Seite (`_WORKTIME_KIND_JS`) die drei Felder, sie werden nicht mitgeschickt. Sonst stünden die vorbelegten Zeiten in einem Urlaubstag.

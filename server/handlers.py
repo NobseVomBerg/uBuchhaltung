@@ -62,7 +62,7 @@ from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_grou
 from decimal import Decimal
 
 try:
-    from document_parser import DocumentParser
+    from document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import
     PARSER_AVAILABLE = True
 except ImportError:
     PARSER_AVAILABLE = False
@@ -303,14 +303,10 @@ def handle_confirm_import(db: Database, post_data):
     if not import_id:
         return 400, json.dumps({'ok': False, 'error': 'Fehlende import_id'})
 
-    import_dir = os.path.join(userctx.user_data_dir(), 'pending_imports')
-    try:
-        import_files = [f for f in os.listdir(import_dir) if f.startswith(import_id)]
-    except FileNotFoundError:
-        import_files = []
-    if not import_files:
+    # Die Kennung ist genau der Dateiname der Vorschau (32 Hex-Zeichen): ein Teil davon, ein Zusatz oder ein Pfad findet nichts – wie jede unbekannte
+    import_file = pending_import_path(userctx.user_data_dir(), import_id)
+    if import_file is None:
         return 404, json.dumps({'ok': False, 'error': 'Import nicht gefunden'})
-    import_file = os.path.join(import_dir, import_files[0])
 
     try:
         with open(import_file, 'r', encoding='utf-8') as f:
@@ -485,8 +481,7 @@ def handle_confirm_import(db: Database, post_data):
         if all_done:
             os.remove(import_file)
         else:
-            with open(import_file, 'w', encoding='utf-8') as f:
-                json.dump(import_data, f, indent=2, default=str)
+            rewrite_pending_import(import_file, import_data)
 
         return 200, json.dumps({
             'ok': True,
@@ -499,6 +494,28 @@ def handle_confirm_import(db: Database, post_data):
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
         return 500, json.dumps({'ok': False, 'error': 'Der Import ist fehlgeschlagen. Einzelheiten stehen im Server-Log.'})
+
+
+def handle_import_discard(db: Database, post_body: bytes):
+    """Eine Import-Vorschau verwerfen (``POST /import/discard``, JSON ``{"importId": "<32 Hex-Zeichen>"}``): Die Datei in ``pending_imports/`` wird
+    entfernt – genau die mit dieser Kennung (``pending_import_path``). Das Verwerfen ist idempotent: Gibt es die Datei nicht (mehr), ist die Antwort
+    trotzdem 200. Eine Kennung in anderer Form oder kein JSON-Objekt ist ``InvalidRequest`` (400). Im Demo-Modus gilt vor allem anderen 403
+    (``STATEMENTS_DEMO_REFUSED``), wie beim Bestätigen.
+
+    Returns tuple: (status_code, json_body)"""
+    if demo.is_active():
+        return 403, json.dumps({'success': False, 'error': STATEMENTS_DEMO_REFUSED})
+    import_id = _json_request(post_body).get('importId')
+    if not isinstance(import_id, str) or PENDING_ID.fullmatch(import_id) is None:
+        raise InvalidRequest('importId ist keine gültige Kennung')
+    path = pending_import_path(userctx.user_data_dir(), import_id)
+    if path is not None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+    return 200, json.dumps({'success': True})
+
 
 SUGGEST_RECIPIENT_MAX = 2000
 SUGGEST_RECIPIENT_TOO_LONG = f'Der Empfänger ist zu lang (höchstens {SUGGEST_RECIPIENT_MAX} Zeichen).'
@@ -802,7 +819,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     vor dem ersten Schreiben: Die Prüfung dort ist die maßgebliche, der Stand ändert
     sich bis zum Schreiben nicht mehr.
 
-    Alle Feldlisten einer Zeile haben so viele Einträge wie ``split_amount`` (eine fehlende oder leere Liste ausgenommen): Eine andere Länge ist ``_Refused(INVALID_REQUEST)``, bevor eine Zeile gelesen ist.
+    Alle Feldlisten einer Zeile haben so viele Einträge wie ``split_amount`` (eine fehlende oder leere Liste ausgenommen, ``split_id`` ausgenommen: Sie muss dabei sein, sobald es Zeilen gibt):
+    Eine andere Länge ist ``_Refused(INVALID_REQUEST)``, bevor eine Zeile gelesen ist.
 
     Das Feld ``split_loaded`` nennt die Sätze, die die Maske beim Öffnen gezeigt hat (``_loaded_split_ids``): Hängt unter der Bankbewegung
     inzwischen einer, den sie nie gesehen hat (ein zweites Fenster hat eine Zahlung zugeordnet, der Import oder der Abgleich hat einen
@@ -824,6 +842,9 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     # Gelesen wird über den Index: Jede mitgeschickte Liste muss so lang sein wie die der Beträge – sonst gehörten Felder zu der falschen Zeile. Eine ganz fehlende oder leere Liste bleibt erlaubt (ältere
     # Aufrufer schicken manche Felder nicht, ``_at`` nimmt dann den Vorgabewert).
     if any(values and len(values) != len(amounts) for values in (ids, coas, texts, docnrs, counters, rates, tax_amounts)):
+        raise _Refused(INVALID_REQUEST)
+    # Die Maske schickt je Zeile ein ``split_id`` (leer = neue Zeile). Fehlte es ganz, gälten alle Zeilen als neu und jeder vorhandene Satz als entfernt.
+    if amounts and len(ids) != len(amounts):
         raise _Refused(INVALID_REQUEST)
     loaded = _loaded_split_ids(post_data)         # ein ungültiges Feld lehnt ab, bevor eine Zeile gelesen ist – auch bei einer neuen Bewegung
     bank_coa_ids = db.get_bank_coa_ids()
@@ -5123,8 +5144,8 @@ def handle_quote_pdf_generate(quote_id: int):
 # ── Arbeitszeiten (WorkTimes) ─────────────────────────────────────────────────
 
 from . import pages_mobile
-from .pages_worktime import (CUSTOMER_ALL, DAY_MINUTES, KIND_LABELS, NOTE_MAX_LENGTH, clock_minutes, customer_filter,
-                             customer_query)
+from .pages_worktime import (CUSTOMER_ALL, DAY_MINUTES, KIND_LABELS, LOCATION_MAX_LENGTH, NOTE_MAX_LENGTH, PAUSE_TEXT_MAX_LENGTH,
+                             clock_minutes, customer_filter, customer_query)
 
 
 def _period_args(date_from, date_to):
@@ -5180,14 +5201,11 @@ def _wt_parse(db: Database, post_data):
     customer_raw = g('customer_id', '').strip()
     customer_id = int(customer_raw) if _re.fullmatch(r'[0-9]{1,18}', customer_raw) else None
     mode = g('location_mode', 'customer')
-    pause_raw = g('pause_minutes', '0')
-    try:
-        pause = int(pause_raw)
-    except ValueError:
-        pause = 0
-    # Pausentext hat Vorrang: Minuten daraus ableiten, falls auswertbar
+    # leer: 0; alles andere, was keine Ganzzahl von 0 bis 1440 aus ASCII-Ziffern ist, ist ``None`` – ``_wt_refusal`` lehnt es ab
+    pause = _form_int(g('pause_minutes', '0'), 0, _WT_PAUSE_MAX, default=0)
+    # Pausentext hat Vorrang: Minuten daraus ableiten, falls auswertbar. Ein zu langer Text wird nie gelesen (``_wt_refusal`` lehnt ihn ab)
     pause_text = g('pause_text', '').strip()
-    derived = _wt_pause_minutes_from_text(pause_text)
+    derived = _wt_pause_minutes_from_text(pause_text) if len(pause_text) <= PAUSE_TEXT_MAX_LENGTH else 0
     if derived > 0:
         pause = derived
     return {
@@ -5252,6 +5270,9 @@ def _wt_times_valid(fields):
 
 
 _WT_NOTE_ERROR = f'Die Notiz ist zu lang (höchstens {NOTE_MAX_LENGTH} Zeichen).'
+_WT_PAUSE_TEXT_ERROR = f'Der Pausentext ist zu lang (höchstens {PAUSE_TEXT_MAX_LENGTH} Zeichen).'
+_WT_LOCATION_TEXT_ERROR = f'Der Arbeitsort ist zu lang (höchstens {LOCATION_MAX_LENGTH} Zeichen).'
+_WT_TEXT_FORM_ERROR = 'Pausentext und Arbeitsort bitte ohne Zeilenumbrüche und Steuerzeichen angeben.'
 _WT_DATE_ERROR = 'Bitte ein gültiges Datum angeben.'
 _WT_PAUSE_MAX = 24 * 60                       # Minuten: mehr Pause als ein Tag hat, gibt es nicht
 _WT_PAUSE_ERROR = f'Bitte die Pause in Minuten angeben (0 bis {_WT_PAUSE_MAX}).'
@@ -5275,8 +5296,34 @@ def _wt_note_valid(fields):
     return len(fields['note'].strip()) <= NOTE_MAX_LENGTH
 
 
+def _wt_plain(text):
+    """Der Text trägt kein Steuer- und kein Formatzeichen (Unicode-Kategorien ``Cc`` und ``Cf``, auch Zeilenumbruch und Tabulator)."""
+    return not any(unicodedata.category(char) in ('Cc', 'Cf') for char in text)
+
+
+def _wt_texts_refusal(fields):
+    """Der Satz, mit dem der Pausentext oder der Arbeitsort abgelehnt wird, oder ``None``: Der Pausentext ist – ohne Leerraum am Rand –
+    höchstens ``PAUSE_TEXT_MAX_LENGTH`` Zeichen lang, der Arbeitsort ebenso höchstens ``LOCATION_MAX_LENGTH``, beide ohne Zeilenumbruch und
+    Steuerzeichen. Der Arbeitsort wird nur gemessen, wenn er frei eingegeben ist (``other``); bei ``own`` und ``customer`` stammt er aus dem
+    Kontakt. Eine zu lange Angabe wird abgelehnt, nie still gekürzt. Was schon in der Datenbank steht, bleibt, bis der Eintrag geändert wird."""
+    pause_text = fields['pause_text'].strip()
+    if len(pause_text) > PAUSE_TEXT_MAX_LENGTH:
+        return _WT_PAUSE_TEXT_ERROR
+    if not _wt_plain(pause_text):
+        return _WT_TEXT_FORM_ERROR
+    if fields['location_mode'] not in _WT_LOCATION_MODES:
+        return _WT_LOCATION_ERROR
+    if fields['location_mode'] == 'other':
+        city = fields['location_city'].strip()
+        if len(city) > LOCATION_MAX_LENGTH:
+            return _WT_LOCATION_TEXT_ERROR
+        if not _wt_plain(city):
+            return _WT_TEXT_FORM_ERROR
+    return None
+
+
 def _wt_refusal(fields):
-    """Der Satz, mit dem ein Eintrag abgelehnt wird, oder ``None`` – in fester Reihenfolge: Datum, Uhrzeit, Art, Pause,
+    """Der Satz, mit dem ein Eintrag abgelehnt wird, oder ``None`` – in fester Reihenfolge: Datum, Uhrzeit, Art, Pause, Pausentext,
     Arbeitsort, Notiz. Die EINE Stelle für Anlegen und Ändern (die Überschneidung prüft ``_wt_store`` danach, sie braucht die
     Datenbank). Ein leeres Datum ist ein ungültiges: Auch dann gibt es eine Meldung, nie ein stilles Weiter."""
     if parse_iso_date(fields['date']) is None:
@@ -5285,10 +5332,11 @@ def _wt_refusal(fields):
         return _WT_TIME_ERROR
     if not _wt_kind_valid(fields):
         return _WT_KIND_ERROR
-    if not 0 <= fields['pause_minutes'] <= _WT_PAUSE_MAX:
+    if fields['pause_minutes'] is None or not 0 <= fields['pause_minutes'] <= _WT_PAUSE_MAX:
         return _WT_PAUSE_ERROR
-    if fields['location_mode'] not in _WT_LOCATION_MODES:
-        return _WT_LOCATION_ERROR
+    texts = _wt_texts_refusal(fields)
+    if texts:
+        return texts
     if not _wt_note_valid(fields):
         return _WT_NOTE_ERROR
     return None

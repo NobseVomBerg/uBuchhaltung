@@ -9,8 +9,11 @@ import os
 import re
 import json
 import hashlib
+import secrets
 import shutil
+import stat
 import threading
+import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 try:
@@ -111,6 +114,86 @@ class DocumentExists(FileExistsError):
     ``FileExistsError`` des Betriebssystems, deren Text einen Pfad trägt. Nur diesen Text gibt der Upload weiter."""
 
 
+# ── Zwischenablage der Import-Vorschau ───────────────────────────────────────
+# Jeder Upload von Kontoauszügen legt seine gelesenen Umsätze als ``pending_imports/<Kennung>.json`` ab, bis der Nutzer sie bestätigt oder verwirft.
+# Die Kennung (32 Hex-Zeichen) ist zufällig und steht nur in der geöffneten Seite; Suche und Löschen kennen nur genau diese Form.
+PENDING_DIR = 'pending_imports'
+PENDING_ID = re.compile(r'[0-9a-f]{32}')
+#: Die Namen, die das Aufräumen als Vorschau kennt: die Kennung und der ältere Name ``JJJJMMTT_HHMMSS_<Name>.json``
+PENDING_NAME = re.compile(r'(?:[0-9a-f]{32}|[0-9]{8}_[0-9]{6}_.+)\.json')
+#: So lange (Sekunden seit der letzten Änderung der Datei) bleibt eine Vorschau, die niemand bestätigt oder verworfen hat
+PENDING_MAX_AGE = 7 * 24 * 3600
+
+
+def pending_import_path(base_dir, import_id):
+    """Der Pfad der Vorschau mit dieser Kennung unter ``base_dir`` – oder ``None``: Die Kennung ist genau 32 Hex-Zeichen (Kleinbuchstaben), und die Datei
+    ist eine reguläre Datei (kein Link, kein Ordner). Eine ungültige und eine unbekannte Kennung sind nicht zu unterscheiden."""
+    if not isinstance(import_id, str) or PENDING_ID.fullmatch(import_id) is None:
+        return None
+    path = os.path.join(base_dir, PENDING_DIR, import_id + '.json')
+    try:
+        return path if stat.S_ISREG(os.lstat(path).st_mode) else None
+    except OSError:
+        return None
+
+
+def sweep_pending_imports(base_dir, now=None, max_age=None):
+    """Die Vorschauen unter ``base_dir`` entfernen, deren letzte Änderung länger als ``max_age`` Sekunden (Vorgabe ``PENDING_MAX_AGE``) vor ``now``
+    (Vorgabe: jetzt) liegt. Entfernt werden nur Namen der Vorschau (``PENDING_NAME``); ein Link wird selbst entfernt, nie verfolgt, ein Ordner nie.
+    Liefert die Zahl der entfernten Einträge."""
+    folder = os.path.join(base_dir, PENDING_DIR)
+    limit = (time.time() if now is None else now) - (PENDING_MAX_AGE if max_age is None else max_age)
+    removed = 0
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    for name in names:
+        if PENDING_NAME.fullmatch(name) is None:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode) or info.st_mtime >= limit:
+                continue
+            os.remove(path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _write_json_exclusive(path, data):
+    """``data`` als JSON in eine NEUE Datei schreiben: ``O_EXCL`` (nie über eine vorhandene Datei), ``O_NOFOLLOW`` (nie über einen Link), nur für den
+    Eigentümer lesbar. Scheitert das Schreiben, bleibt keine halbe Datei zurück."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    handle = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, default=str)
+    except BaseException:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+
+
+def rewrite_pending_import(path, data):
+    """Eine vorhandene Vorschau ersetzen, ohne dass sie je halb geschrieben dasteht: erst eine Teildatei NEBEN ihr (neue Kennung als Name, ``O_EXCL``),
+    dann ``os.replace``. Ein Rest nach einem Abbruch trägt einen Namen der Vorschau und wird vom Aufräumen (``sweep_pending_imports``) entfernt."""
+    part = os.path.join(os.path.dirname(path), secrets.token_hex(16) + '.json')
+    _write_json_exclusive(part, data)
+    try:
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
 class DocumentParser:
     def __init__(self, data_dir=None, log_dir=None):
         # Ohne explizite Pfade richtet sich die Ablage nach dem aktuellen Nutzer:
@@ -152,22 +235,23 @@ class DocumentParser:
             f.write(f"{clean_sql};\n")
     
     def save_parsed_data(self, filename: str, parsed_data: Dict) -> str:
-        """Save parsed data to temporary JSON file for review"""
-        temp_dir = os.path.join(self.log_dir, "pending_imports")
+        """Gelesene Umsätze als Vorschau ablegen (``pending_imports/<Kennung>.json``) und die Kennung liefern.
+
+        Zuerst räumt ``sweep_pending_imports`` die Vorschauen weg, die niemand mehr bestätigt hat. Die Kennung ist zufällig (32 Hex-Zeichen), die Datei wird neu
+        angelegt (``O_EXCL``): Zwei Uploads teilen nie eine Datei. ``filename`` steht nur im Inhalt (``original_filename``), nie im Namen der Datei."""
+        temp_dir = os.path.join(self.log_dir, PENDING_DIR)
         os.makedirs(temp_dir, exist_ok=True)
-        
-        # Generate unique ID for this import
-        import_id = datetime.now().strftime('%Y%m%d_%H%M%S')
-        json_file = os.path.join(temp_dir, f"{import_id}_{filename}.json")
-        
+        sweep_pending_imports(self.log_dir)
+
+        import_id = secrets.token_hex(16)
+        json_file = os.path.join(temp_dir, import_id + '.json')
+
         # Add metadata
         parsed_data['import_id'] = import_id
         parsed_data['original_filename'] = filename
         parsed_data['parsed_at'] = datetime.now().isoformat()
-        
-        with open(json_file, 'w', encoding='utf-8') as f:
-            json.dump(parsed_data, f, indent=2, default=str)
-        
+
+        _write_json_exclusive(json_file, parsed_data)
         return import_id
         
     def organize_file(self, filepath: str, document_date: datetime, doc_type: str = "general", subdir: str = "") -> str:

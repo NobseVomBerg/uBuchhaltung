@@ -106,6 +106,7 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 - Der Datenbankweg liest Texte als latin-1 statt cp1252 (Anzeige von „€“ u. ä.); „…“ (0x85) geht schon im Leser verloren (`_clean`) – solche Texte werden nicht wiedererkannt
 - Neu angelegte Buchungen der WISO-Importe stehen nicht im SQL-Protokoll (nur die Übernahmen per UPDATE)
 - Arbeitszeit: Ein Pausentext über Mitternacht („23:50-00:10“) rechnet 0 Minuten; die Überlappungsprüfung sieht Einträge der Nachbartage nicht
+- Arbeitszeit: Ein gespeichertes Datum, das kein ISO-Kalendertag ist (nur über die SQL-Konsole oder eine Sicherung möglich), fehlt in der Monatsansicht und bricht die Ansicht über mehrere Monate ab (`server/pages_worktime.py`)
 - Fahrtenbuch: Fahrzeuge sind Freitext an der Fahrt – eine Fahrzeug-Stammliste (mit Einstellung für die Lückenprüfung) wäre eine Schemaänderung
 - Beträge: Anlagenformular (`purchase_price`/`sale_price`), die übrigen Betragsfelder der Formulare (`_finite_number` nutzt `float()` und nimmt auch Ziffern anderer Schriften und `1_000`) und die Saldosuche der PDF-Auszüge (`importers/pdftext.py`) lesen noch nicht über `money.parse_amount`
 - Kontaktformular: Bei einer abgelehnten Eingabe (doppelte Nummer oder Kürzel, ungültige Angabe) gehen die Eingaben verloren – das Formular öffnet leer bzw. neu geladen
