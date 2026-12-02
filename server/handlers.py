@@ -4262,6 +4262,38 @@ def _open_invoice_fields(data):
     return fields
 
 
+BANK_ACCOUNT_INVALID = 'Bitte eine gültige Bankverbindung wählen.'
+
+
+def _blank(value):
+    """Leer im Sinn des Formulars: nichts oder Text nur aus Leerraum."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _bank_account_id(data):
+    """``bankAccountId`` des Formulars, wie ``Invoices.BankAccountId`` es bekommt: ``None`` (NULL) für „keine Bankverbindung“ – nichts oder ``''``, so schickt die Maske sie –,
+    sonst die ID, streng wie ``_json_positive_id`` (eine ganze Zahl oder Ziffern in Normalform). Alles andere – Text, Wahrheitswert, Bruch, Liste, 0, eine negative oder zu große
+    Zahl – lehnt ab (:class:`_SaveRefused`, 400, ``BANK_ACCOUNT_INVALID``), bevor etwas geschrieben ist. Gibt es zu einer gültigen ID kein Konto, sagt es der Fremdschlüssel beim
+    Schreiben (``db.core.ForeignKeyError``)."""
+    if data.get('bankAccountId') in (None, ''):
+        return None
+    try:
+        return _json_positive_id(data, 'bankAccountId')
+    except InvalidRequest:
+        raise _SaveRefused(BANK_ACCOUNT_INVALID, 400) from None
+
+
+def _skonto_columns(days, percent):
+    """Was ``Invoices.SkontoDays``/``SkontoPercent`` aus den Angaben des Formulars bekommen – nach ``_check_skonto``, das sie angenommen hat: ein gültiges Skonto als Zahlen (Tage
+    ``int``, Prozent ``float``, nie der Text des Formulars), „kein Skonto“ in der Form leer (nichts, ``''``, Text nur aus Leerraum) als ``None`` (NULL), eine 0 als 0 (die Maske
+    schickt nie 0, ein anderer Client kann es). ``(Tage, Prozent)``."""
+    from export.einvoice_model import parse_skonto
+    skonto = parse_skonto(days, percent)
+    if skonto is not None:
+        return skonto[0], float(skonto[1])
+    return tuple(None if _blank(value) else 0 for value in (days, percent))     # beide sind leer oder 0: was nicht leer ist, ist eine 0
+
+
 def _check_skonto(invoice_date, due_date, days, percent, gross):
     """Die Skonto-Angaben des Formulars prüfen (``export.einvoice_model.parse_skonto``); sonst :class:`_SaveRefused` mit dem
     Klartext. Skonto gibt es nur bei einem positiven Rechnungsbetrag (``gross``, Euro) und mit lesbarem Rechnungsdatum, dessen
@@ -4294,7 +4326,8 @@ def _check_skonto(invoice_date, due_date, days, percent, gross):
 
 def _invoice_fields(db, data, stored):
     """Kopf und Positionen aus dem Formular: ``(invoice_data, item_rows)``, Summen serverseitig
-    exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`."""
+    exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
+    als Zahl da (``_skonto_columns``, ``_bank_account_id``)."""
     invoice_number = data.get('invoiceNumber')
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
@@ -4302,7 +4335,6 @@ def _invoice_fields(db, data, stored):
     buyer_reference = data.get('buyerReference')
     payment_terms = data.get('paymentTerms')
     due_date = data.get('dueDate')
-    bank_account_id = data.get('bankAccountId')
     tax_rate = data.get('taxRate')
     show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
     currency = data.get('currency', 'EUR')
@@ -4352,9 +4384,11 @@ def _invoice_fields(db, data, stored):
 
     # Skonto: Prozent und Tage zusammen und brauchbar, nur bei positivem Betrag, die Frist nicht nach der Fälligkeit. Eine
     # eingefrorene Rechnung wird nicht geprüft: Ihr Skonto ist gesperrt, und ein Altwert darf sie nicht an einer Berichtigung
-    # hindern.
+    # hindern – ihre Werte gehen so, wie sie kommen, nur in den Vergleich der Sperre (geschrieben werden sie nie). Was eine bearbeitbare
+    # Rechnung speichert, sagt ``_skonto_columns``: NULL oder Zahlen.
     if not frozen:
         _check_skonto(invoice_date, due_date, discount_days, discount_percentage, gross_amount)
+        discount_days, discount_percentage = _skonto_columns(discount_days, discount_percentage)
 
     # Get customer data for invoice
     customer = db.get_contact_by_id(customer_id)
@@ -4367,6 +4401,7 @@ def _invoice_fields(db, data, stored):
         raise _SaveRefused('Eigene Firma nicht gefunden')
 
     # Get bank account data
+    bank_account_id = _bank_account_id(data)
     iban = None
     bic = None
     account = None

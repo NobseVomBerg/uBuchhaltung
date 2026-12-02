@@ -264,6 +264,9 @@
   bei Brutto > 0 und gültigem Rechnungsdatum; Frist nicht nach der Fälligkeit. PDF: Absatz nach dem Zahlungshinweis (Abzug in EINEM
   Schritt halb auf den Cent, `skonto_amount`). E-Rechnung: erste Zeile der Zahlungsbedingungen (`#SKONTO#TAGE=7#PROZENT=2.00#` +
   Zeilenumbruch). Die Stornorechnung trägt nie Skonto. Gebucht: `zahlungen.md`.
+- **Gespeichert** wird in `Invoices.SkontoDays`/`SkontoPercent`/`BankAccountId` nur NULL oder eine Zahl: „kein Skonto“ in der Form leer (nichts, `''`, nur Leerraum) ist NULL, ein gültiges Skonto steht als
+  `int` und Kommazahl da, eine 0 bleibt 0 (`handlers._skonto_columns`, nach `_check_skonto`); die Bankverbindung liest `handlers._bank_account_id` streng (leer ist NULL, sonst eine ID in der Form von
+  `_json_positive_id`, alles andere lehnt mit festem Satz ab: 400, vor dem ersten Schreiben). Angebote schreiben die drei Spalten nie. `tests/test_invoice_save_number_fields.py`
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
   Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“), wird die UBL-Datei **nicht
   geschrieben** (ein abgelegtes XML eines Entwurfs wird entfernt – nur `.xml`, nie das PDF); das PDF mit CII entsteht immer. Ergebnis
