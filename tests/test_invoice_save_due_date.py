@@ -24,12 +24,13 @@ import sqlite3
 import pytest
 
 import server.handlers as handlers
-from export.einvoice_model import (SKONTO_AFTER_DUE_MESSAGE, SKONTO_DATE_MESSAGE, SKONTO_DAYS_MESSAGE, SKONTO_PAIR_MESSAGE, SKONTO_PERCENT_MESSAGE,
+from export.einvoice_model import (SKONTO_AFTER_DUE_MESSAGE, SKONTO_DAYS_MESSAGE, SKONTO_PAIR_MESSAGE, SKONTO_PERCENT_MESSAGE,
                                    SKONTO_POSITIVE_MESSAGE)
 from tests.invoice_world import build_world, columns, make_invoice, make_payload, run_sql, save, save_open, save_raw, snapshot
 from tests.test_mixed_tax_mask import NO_NODE, ONE_RATE, make_doc, page_of, run_mask, sent_payload
 
 DUE_MESSAGE = 'Bitte ein gültiges Fälligkeitsdatum angeben oder das Feld leer lassen.'
+INVOICE_DATE_MESSAGE = 'Bitte ein gültiges Rechnungsdatum angeben.'
 LOCKED_PREFIX = 'Versendete Rechnung: Beträge, Positionen'
 INVOICE_DAY = '2026-06-07'                       # das Rechnungsdatum von ``make_payload``
 NO_SKONTO = {'discountPercentage': None, 'discountDays': None}            # mit Skonto lässt die Frist keine Fälligkeit am oder vor dem Rechnungsdatum zu
@@ -195,18 +196,25 @@ def test_the_sentence_never_names_the_value_of_the_request(world):
 
 # ── Die Form kommt vor der Skonto-Prüfung, deren Sätze bleiben ─────────────────
 
-# ``_check_skonto`` läse ``2026-06-07T00:00`` bis zum zehnten Zeichen und lehnte mit „Die Skontofrist endet nach der Fälligkeit.“ ab; ein unbrauchbares Skonto oder Rechnungsdatum daneben
+# ``_check_skonto`` läse ``2026-06-07T00:00`` bis zum zehnten Zeichen und lehnte mit „Die Skontofrist endet nach der Fälligkeit.“ ab; ein unbrauchbares Skonto daneben
 # änderte den Satz ebenso: Die Form der Fälligkeit wird zuerst geprüft
 @pytest.mark.parametrize('over', [
     {'dueDate': '2026-06-07T00:00'},                                          # Formular mit 2 % in 7 Tagen: die Frist endet am 14.06.
     {'dueDate': 'übermorgen', 'discountPercentage': 2.333},                   # unbrauchbares Skonto daneben
     {'dueDate': '07.06.2026', 'discountDays': 400},
-    {'dueDate': 20260607, 'invoiceDate': 'übermorgen'},
 ], ids=repr)
 def test_an_unusable_due_date_is_refused_with_its_own_sentence_whatever_the_skonto_says(world, over):
     raw = save_raw(make_payload(world, numberSuggestion='26R100', **over))
 
     assert json.loads(raw) == {'success': False, 'error': DUE_MESSAGE} and raw.status == 400
+    assert world.db.fetch_invoices() == []
+
+
+def test_an_unusable_invoice_date_next_to_an_unusable_due_date_is_refused_with_the_sentence_of_the_invoice_date(world):
+    """Das Rechnungsdatum wird vor der Fälligkeit geprüft (``test_invoice_save_dates.py``)."""
+    raw = save_raw(make_payload(world, numberSuggestion='26R100', dueDate=20260607, invoiceDate='übermorgen'))
+
+    assert json.loads(raw) == {'success': False, 'error': INVOICE_DATE_MESSAGE} and raw.status == 400
     assert world.db.fetch_invoices() == []
 
 
@@ -217,8 +225,6 @@ FREE_ITEM = {'position': 1, 'quantity': 1, 'unit': 'C62', 'description': 'Gratis
     ({'dueDate': '2026-06-10'}, SKONTO_AFTER_DUE_MESSAGE),                    # Formular mit 2 % in 7 Tagen: die Frist endet am 14.06., nach der Fälligkeit
     ({'dueDate': INVOICE_DAY}, SKONTO_AFTER_DUE_MESSAGE),
     ({'dueDate': '2026-06-13'}, SKONTO_AFTER_DUE_MESSAGE),
-    ({'dueDate': None, 'invoiceDate': 'übermorgen'}, SKONTO_DATE_MESSAGE),
-    ({'dueDate': '2026-06-21', 'invoiceDate': '07.06.2026'}, SKONTO_DATE_MESSAGE),
     ({'dueDate': '2026-06-21', 'discountPercentage': 2.333}, SKONTO_PERCENT_MESSAGE),
     ({'dueDate': '2026-06-21', 'discountDays': 400}, SKONTO_DAYS_MESSAGE),
     ({'dueDate': '2026-06-21', 'discountDays': None}, SKONTO_PAIR_MESSAGE),
@@ -228,6 +234,17 @@ def test_the_sentences_of_the_skonto_check_stay_where_they_apply(world, over, se
     raw = save_raw(make_payload(world, numberSuggestion='26R100', **over))
 
     assert json.loads(raw) == {'success': False, 'error': sentence} and raw.status == 200
+    assert world.db.fetch_invoices() == []
+
+
+@pytest.mark.parametrize('over', [
+    {'dueDate': None, 'invoiceDate': 'übermorgen'},                           # Formular mit 2 % in 7 Tagen: ohne ein Rechnungsdatum, aus dem sich die Frist rechnen lässt
+    {'dueDate': '2026-06-21', 'invoiceDate': '07.06.2026'},
+], ids=repr)
+def test_an_unusable_invoice_date_next_to_a_skonto_is_refused_by_the_form_check_not_by_the_skonto_check(world, over):
+    raw = save_raw(make_payload(world, numberSuggestion='26R100', **over))
+
+    assert json.loads(raw) == {'success': False, 'error': INVOICE_DATE_MESSAGE} and raw.status == 400
     assert world.db.fetch_invoices() == []
 
 
