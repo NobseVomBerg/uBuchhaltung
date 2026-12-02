@@ -261,7 +261,8 @@
   USt-IdNr. ist, geht nicht in die E-Rechnung.
 - **Skonto-Bedingungen** (`Invoices.SkontoDays`/`SkontoPercent`, `parse_skonto`): Tage 1–365, Prozent 0–100 mit ≤ 2 Nachkommastellen,
   geprüft am Text bzw. an der Zahl, BEVOR umgerechnet wird (`1e9999999`); nur beim Speichern einer nicht eingefrorenen Rechnung, nur
-  bei Brutto > 0 und gültigem Rechnungsdatum; Frist nicht nach der Fälligkeit. PDF: Absatz nach dem Zahlungshinweis (Abzug in EINEM
+  bei Brutto > 0 und gültigem Rechnungsdatum; Frist nicht nach der Fälligkeit (Zahlungsziel 0 ist erlaubt und lässt kein Skonto zu; leer = 14 Tage; die Maske zeigt und sendet
+  dieselbe Fälligkeit: `readPaymentTermDays` liest das Ziel, `dueDateAfter` rechnet für Anzeige und Speichern in UTC, `tests/test_invoice_payment_term_zero.py`). PDF: Absatz nach dem Zahlungshinweis (Abzug in EINEM
   Schritt halb auf den Cent, `skonto_amount`). E-Rechnung: erste Zeile der Zahlungsbedingungen (`#SKONTO#TAGE=7#PROZENT=2.00#` +
   Zeilenumbruch). Die Stornorechnung trägt nie Skonto. Gebucht: `zahlungen.md`.
 - **Gespeichert** wird in den Zahlenspalten nur eine Zahl (oder NULL), nie der Text der Anfrage – bei Rechnung und Angebot gleich. Die Prüfung und die Rechnung laufen mit den Werten des Formulars (gleiche Annahmen, gleiche Ablehnungen,
