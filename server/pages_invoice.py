@@ -2780,9 +2780,16 @@ function copyInvoiceAsNew(invId) {{
         function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
         function parseDe(t) { return parseFloat(String(t).replace(/<[^>]*>/g, '').replace('€', '').replace(/\\./g, '').replace(',', '.').trim()); }
 
+        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
+        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
+        function rowQuantity(row) {
+            const quantity = parseFloat(row.querySelector('.item-quantity').value);
+            return Number.isFinite(quantity) ? quantity : 1;
+        }
+
         // Calculate row total
         function calculateRowTotal(row) {
-            const quantity = parseFloat(row.querySelector('.item-quantity').value) || 0;
+            const quantity = rowQuantity(row);
             const price = parseFloat(row.querySelector('.item-price').value) || 0;
             const total = quantity * price;
             row.querySelector('.item-total').textContent = fmtDe(total) + ' €';
@@ -2965,7 +2972,7 @@ function copyInvoiceAsNew(invId) {{
                 if (description) {  // Only include rows with description
                     const item = {
                         position: index + 1,
-                        quantity: parseFloat(row.querySelector('.item-quantity').value) || 1,
+                        quantity: rowQuantity(row),
                         unit: row.querySelector('.item-unit').value,
                         description: description,
                         unitPrice: parseFloat(row.querySelector('.item-price').value) || 0,
