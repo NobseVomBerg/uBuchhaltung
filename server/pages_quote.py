@@ -576,8 +576,14 @@ def _quote_form_html(db: Database, quote_id=None):
         // über fmtDe/parseDe, nie nur '.'/',' tauschen.
         function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
         function parseDe(t) { return parseFloat(String(t).replace(/<[^>]*>/g, '').replace('€', '').replace(/\\./g, '').replace(',', '.').trim()); }
+        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
+        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
+        function rowQuantity(row){
+            const q = parseFloat(row.querySelector('.item-quantity').value);
+            return Number.isFinite(q) ? q : 1;
+        }
         function calculateRowTotal(row){
-            const q = parseFloat(row.querySelector('.item-quantity').value)||0;
+            const q = rowQuantity(row);
             const p = parseFloat(row.querySelector('.item-price').value)||0;
             row.querySelector('.item-total').textContent = fmtDe(q*p) + ' €';
         }
@@ -650,7 +656,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 if (!desc) return;
                 const item = {
                     position: i+1,
-                    quantity: parseFloat(row.querySelector('.item-quantity').value)||1,
+                    quantity: rowQuantity(row),
                     unit: row.querySelector('.item-unit').value,
                     description: desc,
                     unitPrice: parseFloat(row.querySelector('.item-price').value)||0,
