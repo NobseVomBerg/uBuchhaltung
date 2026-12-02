@@ -4320,29 +4320,64 @@ def _stored_position(value):
     return position
 
 
+def _comma_number(number):
+    """``number`` (``Decimal``) als Kommazahl, so wie die Spalte REAL sie speichert – ``None``, wenn das nicht DIESELBE Zahl wäre: ``number`` ist nicht endlich, zu groß für eine Kommazahl (``1e999`` wäre
+    ``inf``) oder hat mehr Stellen, als eine Kommazahl trägt (``1.00000000000000001`` wäre ``1.0``, und ``1.0`` liest die App als 100 %). Verglichen wird als Zahl, nicht als Text: ``19.0`` und ``1e2`` sind 19 und 100."""
+    if not number.is_finite():
+        return None
+    stored = float(number)
+    return stored if Decimal(repr(stored)) == number else None
+
+
+# Ab hier trägt ein Beleg keine Menge mehr (Grenze wie ``_finite_number``)
+_QUANTITY_LIMIT = Decimal(10) ** 12
+
+
 def _stored_quantity(value):
-    """``InvoiceItems.Quantity`` aus ``item['quantity']``, nachdem ``recompute_invoice_totals`` damit gerechnet hat: eine JSON-Zahl bleibt, wie sie ist; ein Text, den die Rechnung als
-    Zahl gelesen hat (``money._to_decimal``: Leerraum außen, Dezimalkomma, Exponent), steht als diese Zahl da – ``''`` als 1, wie die Rechnung es rechnet –, nie als Text. Fehlt die Menge
-    (``None``), bleibt es dabei: Die Datenbank lehnt sie ab (``NOT NULL``)."""
-    return float(_to_decimal(1 if value == '' else value)) if isinstance(value, str) else value
+    """``InvoiceItems.Quantity`` aus ``item['quantity']``, nachdem ``recompute_invoice_totals`` damit gerechnet hat – gespeichert wird die Zahl, mit der gerechnet wurde: eine JSON-Zahl bleibt, wie sie ist; ein
+    Text, den die Rechnung als Zahl gelesen hat (``money._to_decimal``: Leerraum außen, Dezimalkomma, Exponent), steht als diese Zahl da – ``''`` als 1, wie die Rechnung es rechnet –, nie als Text. Fehlt die Menge
+    (``None``), bleibt es dabei: Die Datenbank lehnt sie ab (``NOT NULL``). Abgelehnt wird, was sich nicht als dieselbe Zahl speichern lässt – eine Menge, deren Betrag ``_QUANTITY_LIMIT`` erreicht (``1e999`` steht bei
+    Preis 0 sonst als ``inf`` da), und ein Text, dessen Kommazahl nicht dieselbe Zahl ist (``_comma_number``) –, mit dem Satz jeder unlesbaren Menge: ``ValueError`` wie bei ``money._to_decimal``, ``_save_error_text`` macht
+    den festen Satz daraus (nie ein Wert der Anfrage)."""
+    if value is None:
+        return None
+    number = _to_decimal(1 if value == '' else value)
+    if not -_QUANTITY_LIMIT < number < _QUANTITY_LIMIT:      # kein ``abs``: Es rechnet im Kontext und scheitert bei einem riesigen Exponenten mit ``Overflow``
+        raise ValueError('Menge zu groß')
+    if not isinstance(value, str):
+        return value
+    stored = _comma_number(number)
+    if stored is None:
+        raise ValueError('Menge nicht als dieselbe Kommazahl speicherbar')
+    return stored
 
 
-def _stored_rate(value):
-    """Ein Steuersatz des Formulars für ``Invoices.TaxRate`` bzw. ``InvoiceItems.TaxRate``, nachdem ``_tax_fields`` ihn geprüft hat: eine JSON-Zahl bleibt, wie sie ist; ein Text (``_tax_fields``
-    hat ihn über ``Decimal`` gelesen: Leerraum außen, Exponent) steht als dieselbe Zahl da – 0,19 bleibt 0,19, 19 bleibt 19, nie auf Prozent umgerechnet –, nie als Text."""
-    return float(Decimal(value)) if isinstance(value, str) else value
+def _stored_rate(value, refusal):
+    """Ein Steuersatz des Formulars für ``Invoices.TaxRate`` bzw. ``InvoiceItems.TaxRate``, nachdem ``_tax_fields`` ihn geprüft hat – gespeichert wird die Zahl, mit der gerechnet wurde: eine JSON-Zahl bleibt, wie sie ist; ein
+    Text (``_tax_fields`` hat ihn über ``Decimal`` gelesen: Leerraum außen, Exponent) steht als dieselbe Zahl da – 0,19 bleibt 0,19, 19 bleibt 19, nie auf Prozent umgerechnet –, nie als Text. Abgelehnt wird, was sich nicht
+    als dieselbe Zahl speichern lässt – ein Satz, der nicht endlich ist, und ein Text, dessen Kommazahl nicht dieselbe Zahl ist (``_comma_number``) –, mit ``refusal`` (:class:`_SaveRefused`): dem festen Satz der Stelle,
+    ``TAX_RATE_INVALID`` im Kopf, ``TAX_ITEM_INVALID`` an einer Position."""
+    if not isinstance(value, str):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise _SaveRefused(refusal)
+        return value
+    stored = _comma_number(Decimal(value))
+    if stored is None:
+        raise _SaveRefused(refusal)
+    return stored
 
 
 def _store_as_numbers(head, rows):
     """Kopf und Positionen, wie ``_invoice_fields`` und ``handle_quote_save`` sie aus dem Formular gebaut haben, zu dem, was die Spalten bekommen: Zahlen, nie der Text der Anfrage. Das läuft
     NACH der Prüfung und der Rechnung, die mit den Werten des Formulars gelaufen sind (gleiche Annahmen, gleiche Ablehnungen, gleiche Summen). ``head``: der Kopf wie bei ``insert_invoice``
-    (``tax_rate``), ``rows``: die Positionen wie bei ``insert_invoice_item`` (``position``, ``quantity``, ``tax_rate``); beide werden verändert. Der Einzelpreis und alle Beträge sind schon
-    Zahlen: ``insert_invoice_item`` und ``insert_invoice`` schreiben sie als Minor Units (``to_minor``)."""
-    head['tax_rate'] = _stored_rate(head['tax_rate'])
+    (``tax_rate``), ``rows``: die Positionen wie bei ``insert_invoice_item`` (``position``, ``quantity``, ``tax_rate``); beide werden verändert. Was sich nicht als die Zahl speichern lässt, mit
+    der gerechnet wurde, lehnt ab, bevor etwas geschrieben ist (``_stored_position``, ``_stored_quantity``, ``_stored_rate``). Der Einzelpreis und alle Beträge sind schon Zahlen:
+    ``insert_invoice_item`` und ``insert_invoice`` schreiben sie als Minor Units (``to_minor``, das nichts Unendliches annimmt)."""
+    head['tax_rate'] = _stored_rate(head['tax_rate'], TAX_RATE_INVALID)
     for row in rows:
         row['position'] = _stored_position(row['position'])
         row['quantity'] = _stored_quantity(row['quantity'])
-        row['tax_rate'] = _stored_rate(row['tax_rate'])
+        row['tax_rate'] = _stored_rate(row['tax_rate'], TAX_ITEM_INVALID.format(n=row['position']))
 
 
 def _check_skonto(invoice_date, due_date, days, percent, gross):
@@ -4379,7 +4414,7 @@ def _invoice_fields(db, data, stored):
     """Kopf und Positionen aus dem Formular: ``(invoice_data, item_rows)``, Summen serverseitig
     exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
     als Zahl da (``_skonto_columns``, ``_bank_account_id``), die Kontakte als IDs (``_contact_id``), Position, Menge und Steuersätze
-    als Zahlen (``_store_as_numbers``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
+    als Zahlen (``_store_as_numbers``; was sich nicht als die Zahl speichern lässt, mit der gerechnet wurde, lehnt ab) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
     invoice_number = data.get('invoiceNumber')
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
@@ -5048,7 +5083,7 @@ def handle_quote_save(post_body: bytes):
     Angebotsnummer (``allocate_document_number``). Eine Aktualisierung trifft nur ein Angebot – die ID
     einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. Position, Menge und Steuersätze stehen als
     Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine Position, die sich nicht lesen
-    lässt, lehnt ab, bevor etwas geschrieben ist."""
+    lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
     try:
         quote_id = data.get('quoteId')
@@ -5138,7 +5173,7 @@ def handle_quote_save(post_body: bytes):
             'tax_rate': item_rates[idx],
             **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
         } for idx, item in enumerate(items)]
-        _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – eine Zeile, die sich nicht lesen lässt, lehnt ab, bevor etwas geschrieben ist
+        _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – was sich nicht lesen oder als dieselbe Zahl speichern lässt, lehnt ab, bevor etwas geschrieben ist
 
         try:
             with db.transaction() as tx:
