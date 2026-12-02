@@ -282,6 +282,11 @@
     keine Nummer verbraucht); ein fehlender Wert (nichts, `''`, `0`, `false`) bleibt „Pflichtfelder fehlen“.
   - `Invoices.PaymentDueDate` und `Invoices.ValidUntil` („gültig bis“ des Angebots): leer (nichts, `''`, nur Leerraum) steht so da, wie es kam, sonst gilt nur ein Kalendertag `JJJJ-MM-TT`, alles andere lehnt mit festem Satz ab
     (`handlers._check_optional_day`: 400, vor dem ersten Schreiben, die Fälligkeit vor `_check_skonto`; die eingefrorene Rechnung prüft ihre Fälligkeit nicht). `tests/test_invoice_save_due_date.py`, `tests/test_quote_save_fields.py`
+  - `Invoices.InvoiceDate` (Rechnungsdatum, beim Angebot das Angebotsdatum) und `Invoices.DeliveryDate` (Leistungsdatum der Rechnung; ein Angebot führt keines): Es gilt nur, was die App überall als Tag liest (`period.parse_iso_date`, wie das Buchungsdatum: genau `JJJJ-MM-TT`,
+    ein Kalendertag, Jahr 1900–2200, kein Leerraum, kein Zeitanteil, kein anderer Typ), alles andere lehnt mit festem Satz des Felds ab (`handlers._check_day`: `INVOICE_DATE_INVALID`, `DELIVERY_DATE_INVALID`, `QUOTE_DATE_INVALID`; 400, vor dem ersten Schreiben:
+    nichts angelegt, keine Nummer verbraucht). Fehlt ein Pflichtdatum ganz (nichts, `''`), bleiben die Sätze der Anwesenheitsprüfung („Pflichtfelder fehlen“, „Leistungsdatum fehlt …“); sie läuft zuerst, die Form danach und vor allem, was mit dem Datum rechnet
+    (`normalize_service_end`, die Fälligkeit, `_check_skonto`). Die eingefrorene Rechnung prüft ihr Rechnungsdatum nicht (gesperrt: Der Wert geht roh in den Vergleich der Sperre, ein Altwert blockiert keine Berichtigung); ihr Leistungsdatum prüft
+    `Database.correct_invoice` selbst. `tests/test_invoice_save_dates.py`
   - `quoteId` liest `/quote/save` streng wie `/invoice/save` die `invoiceId` (`handlers._document_id`: eine ganze Zahl in einer der drei Formen, sonst `'Ungültige Angebots-ID'`, 400); die Antwort trägt die ID als Zahl.
   - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, Position, Menge und Satz nicht auf Speicherbarkeit geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
     Berichtigung blockiert; der Altwert bleibt stehen.

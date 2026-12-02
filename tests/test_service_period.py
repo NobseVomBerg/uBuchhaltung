@@ -127,7 +127,8 @@ def test_an_end_that_is_no_date_is_refused(world, end):
 
 
 def test_a_start_that_is_no_date_is_refused_with_its_own_text(world):
-    assert refused(make_payload(world, deliveryDate='abc', serviceDateEnd=END)) == SERVICE_PERIOD_START_MESSAGE
+    # das Leistungsdatum prüft das Speichern vor dem Ende des Zeitraums (``test_invoice_save_dates.py``): ``SERVICE_PERIOD_START_MESSAGE`` bleibt der Satz der Berichtigung (unten) und von ``normalize_service_end``
+    assert refused(make_payload(world, deliveryDate='abc', serviceDateEnd=END)) == 'Bitte ein gültiges Leistungsdatum angeben.'
 
 
 def test_without_a_delivery_date_the_draft_is_refused_as_before(world):
