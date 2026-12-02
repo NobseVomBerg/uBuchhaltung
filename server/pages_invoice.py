@@ -2627,18 +2627,33 @@ function copyInvoiceAsNew(invId) {{
             }
         }
         
+        // Das Zahlungsziel der Maske – Anzeige und Speichern lesen es hier: eine lesbare ganze Zahl bleibt, wie sie ist (auch 0 = sofort fällig),
+        // ein leeres oder unlesbares Feld ist 14 (die Vorgabe der Maske)
+        function readPaymentTermDays() {
+            const days = parseInt(document.getElementById('payment_term_days').value);
+            return Number.isNaN(days) ? 14 : days;
+        }
+
+        // Rechnungsdatum („JJJJ-MM-TT“) plus Tage als „JJJJ-MM-TT“ – die Anzeige und der Rückfall beim Speichern rechnen die Fälligkeit hier. new Date liest das Datum als
+        // Mitternacht UTC, darum wird in UTC gerechnet und gelesen: mit Ortszeit ergäbe Zahlungsziel 0 westlich von UTC den Vortag und ein Ziel über den Beginn der Sommerzeit
+        // einen Tag zu früh. Ein Datum, das sich nicht rechnen lässt (absurd großes Ziel), bleibt leer.
+        function dueDateAfter(invoiceDate, days) {
+            const date = new Date(invoiceDate);
+            date.setUTCDate(date.getUTCDate() + days);
+            if (Number.isNaN(date.getTime())) return '';
+            const year = date.getUTCFullYear();
+            const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+            const day = String(date.getUTCDate()).padStart(2, '0');
+            return year + '-' + month + '-' + day;
+        }
+
         // Auto-calculate payment due date when invoice date or payment terms change
         function updatePaymentDueDate() {
             const invoiceDate = document.getElementById('invoice_date').value;
-            const paymentTermDays = parseInt(document.getElementById('payment_term_days').value) || 14;
+            const paymentTermDays = readPaymentTermDays();
             
             if (invoiceDate) {
-                const date = new Date(invoiceDate);
-                date.setDate(date.getDate() + paymentTermDays);
-                const year = date.getFullYear();
-                const month = String(date.getMonth() + 1).padStart(2, '0');
-                const day = String(date.getDate()).padStart(2, '0');
-                document.getElementById('payment_due_date').value = year + '-' + month + '-' + day;
+                document.getElementById('payment_due_date').value = dueDateAfter(invoiceDate, paymentTermDays);
             }
         }
         
@@ -2999,16 +3014,14 @@ function copyInvoiceAsNew(invId) {{
             const grossAmount = parseDe(document.getElementById('sum_gross').textContent);
             
             // Get payment terms
-            const paymentTermDays = parseInt(document.getElementById('payment_term_days').value) || 14;
+            const paymentTermDays = readPaymentTermDays();
             const paymentTerms = document.getElementById('payment_terms').value;
             
             // Calculate due date
             const dueDateField = document.getElementById('payment_due_date').value;
             let dueDate = dueDateField;
             if (!dueDate && invoiceDate) {
-                const d = new Date(invoiceDate);
-                d.setDate(d.getDate() + paymentTermDays);
-                dueDate = d.toISOString().split('T')[0];
+                dueDate = dueDateAfter(invoiceDate, paymentTermDays);
             }
             
             // Collect invoice data
