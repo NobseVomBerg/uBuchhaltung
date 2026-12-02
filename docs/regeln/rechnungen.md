@@ -280,6 +280,9 @@
     mit `TAX_RATE_INVALID` (Kopf) bzw. `TAX_ITEM_INVALID` (Position). Der Einzelpreis steht über `to_minor` immer als ganze Zahl (Minor Units); was nicht endlich oder zu groß ist, lehnt `to_minor` bzw. die Spalte ab, ohne eigene Prüfung.
   - `Invoices.CustomerId`/`OwnCompanyId`: `handlers._contact_id` liest streng wie `_json_positive_id` (ganze Zahl oder Ziffern in Normalform); alles andere endet mit „Kunde nicht gefunden“ bzw. „Eigene Firma nicht gefunden“ (nichts geschrieben,
     keine Nummer verbraucht); ein fehlender Wert (nichts, `''`, `0`, `false`) bleibt „Pflichtfelder fehlen“.
+  - `Invoices.PaymentDueDate` und `Invoices.ValidUntil` („gültig bis“ des Angebots): leer (nichts, `''`, nur Leerraum) steht so da, wie es kam, sonst gilt nur ein Kalendertag `JJJJ-MM-TT`, alles andere lehnt mit festem Satz ab
+    (`handlers._check_optional_day`: 400, vor dem ersten Schreiben, die Fälligkeit vor `_check_skonto`; die eingefrorene Rechnung prüft ihre Fälligkeit nicht). `tests/test_invoice_save_due_date.py`, `tests/test_quote_save_fields.py`
+  - `quoteId` liest `/quote/save` streng wie `/invoice/save` die `invoiceId` (`handlers._document_id`: eine ganze Zahl in einer der drei Formen, sonst `'Ungültige Angebots-ID'`, 400); die Antwort trägt die ID als Zahl.
   - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, Position, Menge und Satz nicht auf Speicherbarkeit geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
     Berichtigung blockiert; der Altwert bleibt stehen.
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
