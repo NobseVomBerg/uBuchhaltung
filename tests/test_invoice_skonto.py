@@ -310,7 +310,7 @@ PERCENT = 'Skonto: Prozent größer 0 und kleiner 100, höchstens zwei Nachkomma
 DAYS = 'Skonto: Tage als ganze Zahl von 1 bis 365.'
 AFTER_DUE = 'Die Skontofrist endet nach der Fälligkeit.'
 POSITIVE = 'Skonto nur bei einem positiven Rechnungsbetrag.'
-INVOICE_DATE = 'Skonto braucht ein gültiges Rechnungsdatum.'
+INVOICE_DATE = 'Bitte ein gültiges Rechnungsdatum angeben.'         # die Form des Rechnungsdatums prüft das Speichern vor dem Skonto (400, ``test_invoice_save_dates.py``)
 
 
 @pytest.mark.parametrize('percent, days, message', [
@@ -421,17 +421,17 @@ def test_a_document_of_no_positive_amount_is_saved_without_skonto(world, item, p
 
 @pytest.mark.parametrize('invoice_date', ['übermorgen', '07.06.2026', '2026-13-45', '2026/06/07'])
 def test_a_skonto_needs_an_invoice_date_to_count_the_period_from(world, invoice_date):                 # noqa: F811
-    answer = save(make_payload(world, invoiceDate=invoice_date, dueDate=None))
+    raw = save_raw(make_payload(world, invoiceDate=invoice_date, dueDate=None))
 
-    assert answer == {'success': False, 'error': INVOICE_DATE}
+    assert json.loads(raw) == {'success': False, 'error': INVOICE_DATE} and raw.status == 400
     assert world.db.fetch_invoices() == []
 
 
 @pytest.mark.parametrize('due_date', [None, '9999-12-31'])
 def test_a_period_beyond_the_calendar_is_refused_not_a_server_error(world, due_date):                  # noqa: F811
-    answer = save(make_payload(world, invoiceDate='9999-12-30', dueDate=due_date, discountDays=7, discountPercentage=2))
+    raw = save_raw(make_payload(world, invoiceDate='9999-12-30', dueDate=due_date, discountDays=7, discountPercentage=2))
 
-    assert answer == {'success': False, 'error': INVOICE_DATE}
+    assert json.loads(raw) == {'success': False, 'error': INVOICE_DATE} and raw.status == 400
     assert world.db.fetch_invoices() == []
 
 
