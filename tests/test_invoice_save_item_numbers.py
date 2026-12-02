@@ -205,6 +205,7 @@ TEXT_ACCEPTED = [
     ('quantity', '+2', ('real', 2.0), BASE_SUMS), ('quantity', '2.0', ('real', 2.0), BASE_SUMS), ('quantity', '1e0', ('real', 1.0), (1000000, 190000, 1190000)),
     ('quantity', '', ('real', 1.0), (1000000, 190000, 1190000)),                      # leer rechnet die Rechnung als 1
     ('quantity', '1,5', ('real', 1.5), (1500000, 285000, 1785000)), ('quantity', '1_0', ('real', 10.0), (10000000, 1900000, 11900000)),
+    ('quantity', '1.234,5', ('real', 1234.5), (1234500000, 234555000, 1469055000)),   # Tausenderpunkt und Dezimalkomma: gelesen wie die Rechnung, nicht über float()
     ('unitPrice', '100', ('integer', 1000000), BASE_SUMS), ('unitPrice', ' 100 ', ('integer', 1000000), BASE_SUMS),
     ('unitPrice', NBSP + '100' + NBSP, ('integer', 1000000), BASE_SUMS), ('unitPrice', '12,5', ('integer', 125000), (250000, 47500, 297500)),
     ('unitPrice', '', ('integer', 0), (0, 0, 0)),
