@@ -4269,6 +4269,9 @@ def _open_invoice_fields(data):
 BANK_ACCOUNT_INVALID = 'Bitte eine gültige Bankverbindung wählen.'
 DUE_DATE_INVALID = 'Bitte ein gültiges Fälligkeitsdatum angeben oder das Feld leer lassen.'
 VALID_UNTIL_INVALID = 'Bitte ein gültiges Datum für „gültig bis“ angeben oder das Feld leer lassen.'
+INVOICE_DATE_INVALID = 'Bitte ein gültiges Rechnungsdatum angeben.'
+DELIVERY_DATE_INVALID = 'Bitte ein gültiges Leistungsdatum angeben.'
+QUOTE_DATE_INVALID = 'Bitte ein gültiges Angebotsdatum angeben.'
 
 
 def _blank(value):
@@ -4288,6 +4291,15 @@ def _check_optional_day(value, refusal):
     except ValueError:
         pass
     raise _SaveRefused(refusal, 400)
+
+
+def _check_day(value, refusal):
+    """Ein Pflichtdatum des Formulars (``invoiceDate`` und ``deliveryDate`` der Rechnung, ``quoteDate`` des Angebots), das die Anwesenheitsprüfung schon bestanden hat (fehlt es ganz – nichts oder ``''`` –,
+    lehnt sie mit ihrem eigenen Satz ab): Es gilt nur, was die App überall als Tag liest (``period.parse_iso_date``, wie das Buchungsdatum: genau ``JJJJ-MM-TT``, ein Kalendertag, Jahr 1900–2200; kein Leerraum, kein
+    Zeitanteil, kein anderer Typ – auch ``[]``, ``0`` und ``false`` sind angegeben und kein Tag). Alles andere lehnt ab (:class:`_SaveRefused`, 400, ``refusal``), bevor etwas geschrieben ist: Die Spalte nähme in SQLite
+    jeden Wert."""
+    if parse_iso_date(value) is None:
+        raise _SaveRefused(refusal, 400)
 
 
 def _bank_account_id(data):
@@ -4431,7 +4443,7 @@ def _invoice_fields(db, data, stored):
     exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
     als Zahl da (``_skonto_columns``, ``_bank_account_id``), die Kontakte als IDs (``_contact_id``), Position, Menge und Steuersätze
     als Zahlen (``_store_as_numbers``; was sich nicht als die Zahl speichern lässt, mit der gerechnet wurde, lehnt ab), die Fälligkeit ist leer oder ein Kalendertag
-    (``_check_optional_day``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
+    (``_check_optional_day``), Rechnungs- und Leistungsdatum sind ein Kalendertag (``_check_day``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
     invoice_number = data.get('invoiceNumber')
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
@@ -4452,8 +4464,8 @@ def _invoice_fields(db, data, stored):
     discount_percentage = data.get('discountPercentage')
     discount_days = data.get('discountDays')
 
-    # Validate required fields
-    if not invoice_number or not invoice_date or not customer_id or not own_company_id:
+    # Validate required fields – ein Datum fehlt ganz, wenn nichts oder ``''`` kommt; jeder andere Wert ist angegeben, ob er ein Tag ist, prüft ``_check_day``
+    if not invoice_number or invoice_date in (None, '') or not customer_id or not own_company_id:
         raise _SaveRefused('Pflichtfelder fehlen')
 
     if not items or len(items) == 0:
@@ -4462,13 +4474,16 @@ def _invoice_fields(db, data, stored):
     # Leistungsdatum ist Pflicht (§ 14 UStG). Bereits versendete Rechnungen
     # sind eingefroren und werden nicht nachträglich geprüft.
     frozen = stored is not None and status_group(stored[InvoiceCol.STATUS]) != 'editable'
-    if not delivery_date and not frozen:
+    if delivery_date in (None, '') and not frozen:
         raise _SaveRefused('Leistungsdatum fehlt – Pflichtangabe nach § 14 UStG '
                            '(Datum der Lieferung/Leistung).')
-    # Das Ende des Leistungszeitraums, die Zahlungsart und die Fälligkeit eines Entwurfs: ungültig oder ein Ende vor dem Beginn wird abgelehnt (400), bevor etwas geschrieben
-    # ist; die Überweisung und ein Ende am Beginn stehen als NULL da, die Fälligkeit bleibt leer oder ein Kalendertag (``_check_optional_day``, vor ``_check_skonto``, das sie liest).
-    # Bei einer eingefrorenen Rechnung prüft die Berichtigung (Ende) bzw. die Sperre (Zahlungsart, Fälligkeit) selbst: Die Werte gehen so, wie sie kommen, an ``Database.correct_invoice``
+    # Rechnungs- und Leistungsdatum, das Ende des Leistungszeitraums, die Zahlungsart und die Fälligkeit eines Entwurfs: Die beiden Daten sind ein Kalendertag (``_check_day``, zuerst – alles Weitere rechnet mit ihnen),
+    # ungültig oder ein Ende vor dem Beginn wird abgelehnt (400), bevor etwas geschrieben ist; die Überweisung und ein Ende am Beginn stehen als NULL da, die Fälligkeit bleibt leer oder ein Kalendertag
+    # (``_check_optional_day``, vor ``_check_skonto``, das sie liest). Bei einer eingefrorenen Rechnung prüft die Berichtigung (Leistungsdatum, Ende) bzw. die Sperre (Rechnungsdatum, Zahlungsart, Fälligkeit) selbst:
+    # Die Werte gehen so, wie sie kommen, an ``Database.correct_invoice``
     if not frozen:
+        _check_day(invoice_date, INVOICE_DATE_INVALID)
+        _check_day(delivery_date, DELIVERY_DATE_INVALID)
         try:
             service_end = normalize_service_end(delivery_date, service_end)
             payment_means = stored_payment_means(payment_means)
@@ -5110,7 +5125,7 @@ def handle_quote_save(post_body: bytes):
     eine unvollständige Position), bleibt nichts halb gespeichert zurück – auch keine verbrauchte
     Angebotsnummer (``allocate_document_number``). Eine Aktualisierung trifft nur ein Angebot – die ID
     einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. ``quoteId`` liest sie streng wie die Rechnung ihre ID (``_document_id``) und antwortet mit der ID als Zahl,
-    ``validUntil`` ist leer oder ein Kalendertag (``_check_optional_day``). Position, Menge und Steuersätze stehen als
+    ``quoteDate`` ist ein Kalendertag (``_check_day``), ``validUntil`` leer oder ein Kalendertag (``_check_optional_day``). Position, Menge und Steuersätze stehen als
     Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine ID und ein Datum, die sich nicht lesen lassen, eine Position, die sich nicht lesen
     lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
@@ -5132,10 +5147,11 @@ def handle_quote_save(post_body: bytes):
             status = 'draft'
         items = data.get('items', [])
 
-        if not quote_number or not quote_date or not customer_id or not own_company_id:
+        if not quote_number or quote_date in (None, '') or not customer_id or not own_company_id:
             return json.dumps({'success': False, 'error': 'Pflichtfelder fehlen'}).encode()
         if not items:
             return json.dumps({'success': False, 'error': 'Mindestens eine Position erforderlich'}).encode()
+        _check_day(quote_date, QUOTE_DATE_INVALID)
         _check_optional_day(valid_until, VALID_UNTIL_INVALID)
 
         # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
