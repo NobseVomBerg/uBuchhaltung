@@ -420,8 +420,8 @@ def extract_function(script, name):
         i += 1
 
 
-PAGE_FUNCTIONS = ('fmtDe', 'parseDe', 'calculateRowTotal', 'calculateTotals', 'attachCalculationListeners', 'addFreeRow', 'addArticleRow',
-                  'removeRow', 'renumberRows')
+PAGE_FUNCTIONS = ('fmtDe', 'parseDe', 'rowQuantity', 'calculateRowTotal', 'calculateTotals', 'attachCalculationListeners', 'addFreeRow',
+                  'addArticleRow', 'removeRow', 'renumberRows')
 SAVE_FUNCTION = {'invoice': 'saveInvoice', 'quote': 'saveQuote'}
 
 # Was die Seite beim Laden verdrahtet (die Zeilen stehen im Skript der Seite; ``page_script`` prüft, dass sie noch dort stehen)
