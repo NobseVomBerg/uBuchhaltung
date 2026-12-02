@@ -11,7 +11,11 @@ läsen ``true`` als Kontakt 1. Gespeichert wird die Zahl, mit der gerechnet wurd
   bevor etwas geschrieben oder eine Nummer vergeben ist.
 * **Menge, Steuersatz je Position, Steuersatz im Kopf:** Prüfung und Rechnung bleiben, wie sie sind (gleiche Annahmen, gleiche Ablehnungen, gleiche Summen); was die Rechnung als Zahl gelesen
   hat, steht als diese Zahl da – ``''`` als Menge als 1, die Menge, mit der gerechnet wird. Was sie ablehnt (``' '``, Text ohne Zahl), lehnt weiter ab.
-* **Einzelpreis:** steht über ``to_minor`` immer als ganze Zahl (Minor Units), in jeder Form.
+* **Was sich nicht als dieselbe Zahl speichern ließe, lehnt ab,** bevor etwas geschrieben oder eine Nummer vergeben ist, unabhängig vom Preis: bei der Menge ein Wert, der nicht endlich ist oder dessen Betrag 1e12
+  erreicht, und ein Text, dessen Kommazahl nicht dieselbe Zahl ist (``'1e999'`` stünde bei Preis 0 als ``inf`` da; der Satz ist der jeder unlesbaren Menge); beim Steuersatz ein Wert, der nicht endlich ist, und ein
+  Text, dessen Kommazahl nicht dieselbe Zahl ist (``'1.00000000000000001'`` stünde als ``1.0`` da, und die App liest ``1.0`` als 100 %; ``TAX_RATE_INVALID`` im Kopf, ``TAX_ITEM_INVALID`` an einer Position).
+  Die Anfragen stehen als JSON-Text da, wie sie der echte Handler bekommt (``send_literal``: ``json.loads`` liest ``1e400`` als ``inf``, ``Infinity`` und ``NaN`` als Zahlen).
+* **Einzelpreis:** steht über ``to_minor`` immer als ganze Zahl (Minor Units), in jeder Form; ``to_minor`` und die Spalte lehnen ab, was nicht endlich oder zu groß ist – der Preis braucht keine eigene Prüfung.
 * **Kontakte:** ``customerId`` und ``ownCompanyId`` gelten nur als ganze Zahl oder Ziffern in Normalform; alles andere ist „Kunde nicht gefunden“ bzw. „Eigene Firma nicht gefunden“ (fehlt der
   Wert, bleibt es „Pflichtfelder fehlen“).
 * **Eine eingefrorene Rechnung** schreibt nichts: Ihre Werte gehen so, wie sie kommen, in den Vergleich der Sperre – ein Altwert im Bestand lässt sie nicht als geändert erscheinen und blockiert
@@ -86,10 +90,25 @@ def send(way, world, item=None, items=None, **head):
 
 def transmit(way, payload):
     handler = save_raw if way == 'Rechnung' else (lambda body: handlers.handle_quote_save(json.dumps(body).encode()))
-    raw = handler(payload)
+    return outcome(handler(payload))
+
+
+def transmit_text(way, text):
+    """Der Body als JSON-Text, so wie der echte Handler ihn bekommt (``json.loads``: ``1e400`` wird zu ``inf``, ``Infinity`` und ``NaN`` sind Zahlen) – kein Python-Wert von Hand."""
+    handler = handlers.handle_invoice_save if way == 'Rechnung' else handlers.handle_quote_save
+    return outcome(handler(text.encode()))
+
+
+def outcome(raw):
     answer = json.loads(raw)
     return SimpleNamespace(ok=answer['success'], error=answer.get('error'), doc_id=answer.get('invoice_id', answer.get('quote_id')),
                            status=getattr(raw, 'status', 200))
+
+
+def send_literal(way, world, literal, item=None, items=None, **head):
+    """Wie ``send``, nur steht ``literal`` (JSON-Text) dort, wo das Formular ``'@@'`` trägt: Die Zahl steht in der Anfrage, wie sie ein Client schreibt."""
+    payload = payload_of(way, world, item, items, **head)
+    return transmit_text(way, json.dumps(payload).replace('"@@"', literal))
 
 
 def cells(db, doc_id):
@@ -537,3 +556,237 @@ def test_the_sums_of_an_example_invoice_are_the_known_ones(world, way):
     assert out.ok is True, out.error
     assert head_cells(world.db, out.doc_id)['sums'] == (2505000, 476000, 2981000)
     assert world.db.non_numeric_values() == []
+
+
+# ── Was sich nicht als dieselbe Zahl speichern ließe: abgelehnt, bevor etwas geschrieben ist ──────────────────
+
+# Die Menge als JSON-Text, so wie der echte Handler sie bekommt: Der Leseweg (``json.loads``) lehnt nichts davon vorher ab – ``1e400`` wird zu ``inf``, ``Infinity`` und ``NaN`` sind Zahlen.
+UNSTORABLE_QUANTITIES = [
+    '"1e999"', '"-1e999"', '"1e309"', '"1e9999999"', '"1e-9999999"',                              # Text, riesiger Exponent: die Kommazahl wäre ``inf`` (oder 0)
+    '"1e12"', '"-1e12"', '"1000000000000"', '"1e13"',                                              # Text, der Betrag erreicht 1e12
+    '"1.00000000000000001"', '"2.00000000000000001"', '"0.1000000000000000055511151231257827"',  # Text mit mehr Stellen, als eine Kommazahl trägt
+    '"Infinity"', '"-Infinity"', '"NaN"',                                                          # Text, nicht endlich
+    '1e400', '-1e400', 'Infinity', '-Infinity', 'NaN',                                             # JSON-Zahl, nicht endlich
+    '1e12', '-1e12', '1000000000000', '9007199254740993', '10000000000000000000000000',           # JSON-Zahl, der Betrag erreicht 1e12
+]
+PRICES = [pytest.param({'unitPrice': 0}, id='price_0'), pytest.param({'unitPrice': MISSING}, id='no_price'), pytest.param({'unitPrice': 100.0}, id='price_100')]
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('price', PRICES)
+@pytest.mark.parametrize('literal', UNSTORABLE_QUANTITIES)
+def test_a_quantity_that_would_not_be_stored_as_the_number_it_was_read_as_is_refused_before_anything_is_written(world, way, price, literal):
+    before = snapshot(world.db)
+
+    out = send_literal(way, world, literal, item={**price, 'quantity': '@@'})
+
+    assert (out.ok, out.error, out.status) == (False, UNREADABLE_MESSAGE, 200)      # der Satz jeder unlesbaren Menge, kein Wert der Anfrage darin
+    assert snapshot(world.db) == before                                              # nichts angelegt, keine Nummer verbraucht
+
+
+# Ein Satz als Text mit mehr Stellen, als eine Kommazahl trägt: ``_tax_fields`` liest ihn über ``Decimal`` (etwa 1 %, 19 %, 7 %), die Spalte bekäme eine andere Zahl – bei ``1.00000000000000001`` die ``1.0``, die die App als 100 % liest
+LONG_RATES = ['"1.00000000000000001"', '"19.00000000000000001"', '"0.19000000000000001"', '"7.000000000000000001"', '"0.0700000000000000055511151231257827"']
+NOT_FINITE_RATES = ['1e400', '-1e400', 'Infinity', '-Infinity', 'NaN', '"Infinity"', '"-Infinity"', '"NaN"']
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal', LONG_RATES)
+def test_a_text_rate_in_the_head_with_more_digits_than_a_comma_number_carries_is_refused(world, way, literal):
+    before = snapshot(world.db)
+
+    out = send_literal(way, world, literal, item={'taxRate': MISSING}, taxRate='@@')       # die Position ohne eigenen Satz nimmt den des Kopfs
+
+    assert (out.ok, out.error, out.status) == (False, HEAD_RATE_MESSAGE, 200)
+    assert snapshot(world.db) == before
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal', ['"19.00000000000000001"', '"19.000000000000000001"', '"18.99999999999999999"'])
+def test_a_text_rate_at_a_position_with_more_digits_than_a_comma_number_carries_is_refused_with_the_row_of_the_mask(world, way, literal):
+    before = snapshot(world.db)
+
+    out = send_literal(way, world, literal, item={'position': 3, 'taxRate': '@@'})        # der Kopf trägt 0,19: Für ``_tax_fields`` ist es derselbe Satz
+
+    assert (out.ok, out.error, out.status) == (False, 'Position 3: Ungültiger Steuersatz.', 200)
+    assert snapshot(world.db) == before
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal', NOT_FINITE_RATES)
+def test_a_rate_that_is_not_finite_is_refused_in_the_head_and_at_a_position(world, way, literal):
+    before = snapshot(world.db)
+
+    in_head = send_literal(way, world, literal, item={'taxRate': MISSING}, taxRate='@@')
+    at_position = send_literal(way, world, literal, item={'taxRate': '@@'})
+
+    assert [(one.ok, one.error, one.status) for one in (in_head, at_position)] == [(False, HEAD_RATE_MESSAGE, 200), (False, ITEM_RATE_MESSAGE, 200)]
+    assert snapshot(world.db) == before
+
+
+@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan'), 'Infinity', '-Infinity', 'NaN', 'sNaN', '1e999', '1e-999', '1.00000000000000001', '0.1000000000000000055511151231257827'],
+                         ids=repr)
+def test_a_rate_that_is_not_the_same_number_as_a_comma_number_is_never_stored(value):
+    """Auch wo ``_tax_fields`` es nicht vorher abfängt: Die Stelle, die den Satz zur Zahl macht, lehnt mit dem festen Satz ab, den sie bekommt."""
+    with pytest.raises(handlers._SaveRefused) as refused:
+        handlers._stored_rate(value, HEAD_RATE_MESSAGE)
+
+    assert (refused.value.text, refused.value.status) == (HEAD_RATE_MESSAGE, 200)
+
+
+@pytest.mark.parametrize('value', ['1e999', '1e9999999', '-1e9999999', '1e999999999999999999', '1e-9999999', '1e12', -10 ** 12, 1e12, 10 ** 25, '1.00000000000000001', float('inf'), float('-inf'), float('nan'),
+                                   'Infinity', 'NaN', 'sNaN'], ids=repr)
+def test_a_quantity_that_is_not_a_value_of_a_document_is_never_stored(value):
+    """Der Satz ist der jeder unlesbaren Menge: Die Ablehnung geht über denselben Weg (``ValueError``, ``_save_error_text``) – auch bei einem riesigen Exponenten, den ``abs`` nur mit ``Overflow`` verlöre."""
+    with pytest.raises(ValueError) as refused:
+        handlers._stored_quantity(value)
+
+    assert handlers._save_error_text(refused.value) == UNREADABLE_MESSAGE
+
+
+@pytest.mark.parametrize('value', ['abc', ' ', True, [2]], ids=repr)
+def test_a_quantity_that_cannot_be_read_is_never_stored(value):
+    with pytest.raises((ValueError, TypeError)) as refused:
+        handlers._stored_quantity(value)
+
+    assert handlers._save_error_text(refused.value) == UNREADABLE_MESSAGE
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('field, literal, message', [pytest.param('quantity', '"1e999"', UNREADABLE_MESSAGE, id='quantity_1e999'), pytest.param('quantity', '1e12', UNREADABLE_MESSAGE, id='quantity_1e12'),
+                                                    pytest.param('quantity', '"1.00000000000000001"', UNREADABLE_MESSAGE, id='quantity_many_digits'),
+                                                    pytest.param('taxRate', '"19.00000000000000001"', ITEM_RATE_MESSAGE, id='rate_many_digits')])
+def test_a_refused_number_leaves_an_existing_document_as_it_is(world, way, field, literal, message):
+    created = send(way, world)
+    assert created.ok is True, created.error
+    before = snapshot(world.db)
+
+    out = send_literal(way, world, literal, item={'unitPrice': 0, field: '@@'}, **{'invoiceId' if way == 'Rechnung' else 'quoteId': created.doc_id})
+
+    assert (out.ok, out.error) == (False, message)
+    assert snapshot(world.db) == before
+
+
+# Der Einzelpreis braucht keine eigene Prüfung: ``to_minor`` lehnt ab, was nicht endlich ist oder in keine Minor Unit passt, und was für eine Spalte von 64 Bit zu groß ist, lehnt das Schreiben ab – in
+# EINER Transaktion, ohne dass etwas stehen bleibt. Der Satz ist der der unlesbaren Menge.
+UNSTORABLE_PRICES = ['"1e999"', '"-1e999"', '"1e309"', '"1e9999999"', '"Infinity"', '"-Infinity"', '"NaN"', '1e400', '-1e400', 'Infinity', '-Infinity', 'NaN',
+                     '"1e30"', '1e30', '"1e20"', '1e15', '10000000000000000000000000']
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal', UNSTORABLE_PRICES)
+def test_a_price_that_is_not_finite_or_too_large_is_refused_and_nothing_is_written(world, way, literal):
+    before = snapshot(world.db)
+
+    out = send_literal(way, world, literal, item={'unitPrice': '@@'})
+
+    assert (out.ok, out.error, out.status) == (False, UNREADABLE_MESSAGE, 200)
+    assert snapshot(world.db) == before
+
+
+# ── Was weiter angenommen wird: gespeichert, wie die Rechnung es liest ────────────────────────────────────────
+
+# (Menge als JSON-Text, (typeof, Wert) in der Spalte, Summen bei 100,00 € netto je Stück zu 19 %): gewöhnliche JSON-Zahlen, Texte derselben Zahl, knapp unter den Grenzen
+ACCEPTED_QUANTITIES = [
+    ('0.1', ('real', 0.1), (100000, 19000, 119000)), ('2.5', ('real', 2.5), (2500000, 475000, 2975000)), ('12.5', ('real', 12.5), (12500000, 2375000, 14875000)),
+    ('0', ('real', 0.0), (0, 0, 0)), ('-1', ('real', -1.0), (-1000000, -190000, -1190000)),
+    ('999999999999', ('real', 999999999999.0), (999999999999000000, 189999999999810000, 1189999999998810000)),               # knapp unter 1e12
+    ('"0.1"', ('real', 0.1), (100000, 19000, 119000)), ('"19.0"', ('real', 19.0), (19000000, 3610000, 22610000)), ('"1e2"', ('real', 100.0), (100000000, 19000000, 119000000)),
+    ('"999999999999"', ('real', 999999999999.0), (999999999999000000, 189999999999810000, 1189999999998810000)),
+    ('"1e11"', ('real', 100000000000.0), (100000000000000000, 19000000000000000, 119000000000000000)),
+    ('"2.0000000000000000000000"', ('real', 2.0), (2000000, 380000, 2380000)),                                              # viele Stellen, aber dieselbe Zahl
+    ('"0.30000000000000004"', ('real', 0.30000000000000004), (300000, 57000, 357000)),                                      # 17 Stellen: die kürzeste Darstellung dieser Kommazahl
+]
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal, expected, sums', ACCEPTED_QUANTITIES)
+def test_a_quantity_that_is_the_same_number_as_a_comma_number_is_stored_as_the_number_it_was_read_as(world, way, literal, expected, sums):
+    out = send_literal(way, world, literal, item={'quantity': '@@'})
+
+    assert out.ok is True, out.error
+    assert cells(world.db, out.doc_id)['quantity'] == expected
+    assert head_cells(world.db, out.doc_id)['sums'] == sums
+    assert world.db.non_numeric_values() == []
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('price', PRICES)
+@pytest.mark.parametrize('literal, expected', [('999999999999', ('real', 999999999999.0)), ('"999999999999"', ('real', 999999999999.0)), ('"1e2"', ('real', 100.0)), ('"0.1"', ('real', 0.1))])
+def test_a_quantity_below_the_limit_is_stored_whatever_the_price_is(world, way, price, literal, expected):
+    out = send_literal(way, world, literal, item={**price, 'quantity': '@@'})
+
+    assert out.ok is True, out.error
+    assert cells(world.db, out.doc_id)['quantity'] == expected
+
+
+# (Satz im Kopf als JSON-Text – die Position ohne eigenen Satz nimmt ihn –, (typeof, Wert) im Kopf und an der Position, Summen bei 200,00 € netto)
+ACCEPTED_HEAD_RATES = [
+    ('"0.1"', ('real', 0.1), (2000000, 200000, 2200000)),                                        # bis 1 ein Bruch: 10 %
+    ('"19.0"', ('real', 19.0), BASE_SUMS), ('"1e2"', ('real', 100.0), (2000000, 2000000, 4000000)), ('"0.07"', ('real', 0.07), (2000000, 140000, 2140000)),
+    ('"19.0000000000000000000"', ('real', 19.0), BASE_SUMS),                                     # viele Stellen, aber dieselbe Zahl
+]
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal, expected, sums', ACCEPTED_HEAD_RATES)
+def test_a_text_rate_in_the_head_that_is_the_same_number_as_a_comma_number_is_stored_as_the_number_it_was_read_as(world, way, literal, expected, sums):
+    out = send_literal(way, world, literal, item={'taxRate': MISSING}, taxRate='@@')
+
+    assert out.ok is True, out.error
+    assert head_cells(world.db, out.doc_id)['taxRate'] == expected
+    assert cells(world.db, out.doc_id)['taxRate'] == expected
+    assert head_cells(world.db, out.doc_id)['sums'] == sums
+    assert world.db.non_numeric_values() == []
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('literal', ['"19.0"', '"19.0000000000000000000"', '"1.9e1"'])
+def test_a_text_rate_at_a_position_that_is_the_same_number_as_a_comma_number_is_stored_as_that_number(world, way, literal):
+    out = send_literal(way, world, literal, item={'taxRate': '@@'})
+
+    assert out.ok is True, out.error
+    assert cells(world.db, out.doc_id)['taxRate'] == ('real', 19.0)
+    assert head_cells(world.db, out.doc_id)['taxRate'] == ('real', 0.19)
+    assert head_cells(world.db, out.doc_id)['sums'] == BASE_SUMS
+
+
+@pytest.mark.parametrize('way', WAYS)
+def test_text_rates_of_a_form_with_a_rate_per_position_are_stored_as_numbers(world, way):
+    items = [{**ITEM, 'position': 1, 'taxRate': '@@'}, {**ITEM, 'position': 2, 'taxRate': '7.0'}]
+
+    out = send_literal(way, world, '"19.0"', items=items, taxMode='mixed')
+
+    assert out.ok is True, out.error
+    assert [row[4:6] for row in all_cells(world.db, out.doc_id)] == [('real', 19.0), ('real', 7.0)]
+    assert head_cells(world.db, out.doc_id)['taxRate'] == ('real', 0.19)
+
+
+# ── Eine eingefrorene Rechnung prüft nichts davon ─────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('status', LOCKED)
+def test_an_old_quantity_beyond_the_limit_neither_refuses_nor_blocks_a_locked_invoice(world, status):
+    """Eine Menge ab 1e12 nimmt das Speichern nicht an; steht sie im Bestand (Sicherung, SQL-Konsole), gehört sie zur eingefrorenen Rechnung: Sie wird nicht geprüft, blockiert keine Berichtigung und bleibt stehen."""
+    invoice_id = make_invoice(world, status)
+    run_sql(world.db, 'UPDATE InvoiceItems SET Quantity = ? WHERE ID = (SELECT MIN(ID) FROM InvoiceItems WHERE InvoiceId = ?)', 1e12, invoice_id)
+    before = snapshot(world.db)
+    items = [{'position': 1, 'quantity': 1000000000000, 'unit': 'Std.', 'description': 'Beratung', 'unitPrice': 100.0, 'taxRate': 19},
+             {'position': 2, 'quantity': 1, 'unit': 'Stk.', 'description': 'Material', 'unitPrice': 50.5, 'taxRate': 19}]
+
+    raw = save_raw(make_payload(world, invoiceId=invoice_id, items=items))
+
+    assert json.loads(raw) == {'success': True, 'invoice_id': invoice_id} and raw.status == 200
+    assert snapshot(world.db) == before
+
+
+@pytest.mark.parametrize('status', LOCKED)
+def test_a_locked_invoice_takes_a_text_rate_with_many_digits_raw_into_the_comparison(world, status):
+    """Der Satz mit mehr Stellen, als eine Kommazahl trägt, ist für den Vergleich der Sperre derselbe wie der gespeicherte: Er lehnt nicht ab und schreibt nichts."""
+    invoice_id = make_invoice(world, status)
+    before = snapshot(world.db)
+    items = [{'position': 1, 'quantity': 2, 'unit': 'Std.', 'description': 'Beratung', 'unitPrice': 100.0, 'taxRate': '19.00000000000000001'},
+             {'position': 2, 'quantity': 1, 'unit': 'Stk.', 'description': 'Material', 'unitPrice': 50.5, 'taxRate': '19.00000000000000001'}]
+
+    raw = save_raw(make_payload(world, invoiceId=invoice_id, items=items, taxRate='0.19000000000000001'))
+
+    assert json.loads(raw) == {'success': True, 'invoice_id': invoice_id} and raw.status == 200
+    assert snapshot(world.db) == before
