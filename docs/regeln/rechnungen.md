@@ -264,9 +264,20 @@
   bei Brutto > 0 und gültigem Rechnungsdatum; Frist nicht nach der Fälligkeit. PDF: Absatz nach dem Zahlungshinweis (Abzug in EINEM
   Schritt halb auf den Cent, `skonto_amount`). E-Rechnung: erste Zeile der Zahlungsbedingungen (`#SKONTO#TAGE=7#PROZENT=2.00#` +
   Zeilenumbruch). Die Stornorechnung trägt nie Skonto. Gebucht: `zahlungen.md`.
-- **Gespeichert** wird in `Invoices.SkontoDays`/`SkontoPercent`/`BankAccountId` nur NULL oder eine Zahl: „kein Skonto“ in der Form leer (nichts, `''`, nur Leerraum) ist NULL, ein gültiges Skonto steht als
-  `int` und Kommazahl da, eine 0 bleibt 0 (`handlers._skonto_columns`, nach `_check_skonto`); die Bankverbindung liest `handlers._bank_account_id` streng (leer ist NULL, sonst eine ID in der Form von
-  `_json_positive_id`, alles andere lehnt mit festem Satz ab: 400, vor dem ersten Schreiben). Angebote schreiben die drei Spalten nie. `tests/test_invoice_save_number_fields.py`
+- **Gespeichert** wird in den Zahlenspalten nur eine Zahl (oder NULL), nie der Text der Anfrage – bei Rechnung und Angebot gleich. Die Prüfung und die Rechnung laufen mit den Werten des Formulars (gleiche Annahmen, gleiche Ablehnungen,
+  gleiche Summen), danach schreibt der Server Zahlen; eine JSON-Zahl steht so da, wie sie ist. `tests/test_invoice_save_number_fields.py` (Skonto, Bankverbindung), `tests/test_invoice_save_item_numbers.py` (Positionen, Steuersätze, Kontakte)
+  - `Invoices.SkontoDays`/`SkontoPercent`/`BankAccountId`: „kein Skonto“ in der Form leer (nichts, `''`, nur Leerraum) ist NULL, ein gültiges Skonto steht als `int` und Kommazahl da, eine 0 bleibt 0 (`handlers._skonto_columns`, nach
+    `_check_skonto`); die Bankverbindung liest `handlers._bank_account_id` streng (leer ist NULL, sonst eine ID in der Form von `_json_positive_id`, alles andere lehnt mit festem Satz ab: 400, vor dem ersten Schreiben). Angebote schreiben
+    die drei Spalten nie.
+  - `InvoiceItems.Position` ist die Zeile der Maske als `int` (`handlers._read_position`: ganze Zahl von 1 bis 9999, dieselbe Lesart wie die Meldungen von `_tax_fields`); alles andere – fehlt, Text, Kommazahl, Wahrheitswert, außerhalb des Bereichs –
+    lehnt mit `POSITION_INVALID` ab (400, vor dem ersten Schreiben, keine Nummer verbraucht).
+  - `InvoiceItems.Quantity`, `InvoiceItems.TaxRate` und der Satz im Kopf `Invoices.TaxRate` (`handlers._store_as_numbers`, nach `_tax_fields` und `recompute_invoice_totals`): Ein Text, den die Rechnung als Zahl gelesen hat (Leerraum außen, auch ein
+    geschütztes Leerzeichen; bei der Menge Dezimalkomma und Exponent), steht als diese Zahl da – `''` als Menge als 1, wie gerechnet; ein Satz bleibt Bruch oder Prozentzahl, wie er kam (0,19 bleibt 0,19). Was die Rechnung ablehnt (`' '` als Menge,
+    `''` als Satz), lehnt weiter ab. Der Einzelpreis steht über `to_minor` immer als ganze Zahl (Minor Units).
+  - `Invoices.CustomerId`/`OwnCompanyId`: `handlers._contact_id` liest streng wie `_json_positive_id` (ganze Zahl oder Ziffern in Normalform); alles andere endet mit „Kunde nicht gefunden“ bzw. „Eigene Firma nicht gefunden“ (nichts geschrieben,
+    keine Nummer verbraucht); ein fehlender Wert (nichts, `''`, `0`, `false`) bleibt „Pflichtfelder fehlen“.
+  - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, die Position nicht geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
+    Berichtigung blockiert; der Altwert bleibt stehen.
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
   Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“), wird die UBL-Datei **nicht
   geschrieben** (ein abgelegtes XML eines Entwurfs wird entfernt – nur `.xml`, nie das PDF); das PDF mit CII entsteht immer. Ergebnis
