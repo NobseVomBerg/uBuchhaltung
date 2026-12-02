@@ -57,7 +57,7 @@ from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, is_bank_effective, is_
 from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
 from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
-from money import to_minor, from_minor, multiply, tax_from_gross, round_minor, round_to_cent, fmt_eur
+from money import to_minor, from_minor, multiply, tax_from_gross, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
 from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_groups
 from decimal import Decimal
 
@@ -4046,12 +4046,16 @@ def _head_rate(value):
     return rate if rate is not None and 0 <= rate <= 100 else None
 
 
+def _read_position(value):
+    """Die Zeile, die die Maske für eine Position schickt (``item['position']``): eine ganze Zahl von 1 bis 9999 – ein Wahrheitswert, eine Kommazahl und ein Text zählen nicht –,
+    sonst ``None``. Die EINE Lesart: für die Meldungen von ``_tax_fields`` (``_position_number``) und für ``InvoiceItems.Position`` (``_stored_position``)."""
+    return value if type(value) is int and 1 <= value <= 9999 else None
+
+
 def _position_number(item, number):
-    """Die Nummer einer Position in den Meldungen von ``_tax_fields``: die Zeile, die die Maske schickt (``item['position']``, eine ganze Zahl von 1 bis 9999 –
-    ein Wahrheitswert, eine Kommazahl und ein Text zählen nicht), sonst ihre laufende Nummer (``number``, ab 1). So nennt die Meldung die Zeile, die der
-    Nutzer sieht."""
-    position = item.get('position')
-    return position if type(position) is int and 1 <= position <= 9999 else number
+    """Die Nummer einer Position in den Meldungen von ``_tax_fields``: die Zeile, die die Maske schickt (``item['position']``, ``_read_position``), sonst ihre laufende Nummer
+    (``number``, ab 1). So nennt die Meldung die Zeile, die der Nutzer sieht."""
+    return _read_position(item.get('position')) or number
 
 
 def _choice_id(value):
@@ -4075,7 +4079,7 @@ def _tax_fields(db, data, items):
     (``_invoice_fields``, ``handle_quote_save``). Returns ``(Satz im Kopf, Kennzeichen, Sätze der Positionen, Momentaufnahmen)``: was
     ``Invoices.TaxRate`` bekommt (−1: ohne Steuerausweis), was ``Invoices.MixedTaxRates`` bekommt (``None`` oder ``1``), je
     Position der Wert für ``InvoiceItems.TaxRate`` – so, wie das Formular ihn schickt (nie ein normalisierter ``Decimal``:
-    ``normalize`` schreibt 10 als ``1E+1``) – und je Position ihre Momentaufnahme eines Steuersatzes aus den Stammdaten
+    ``normalize`` schreibt 10 als ``1E+1``; ein Text wird erst beim Schreiben zur Zahl, ``_store_as_numbers``) – und je Position ihre Momentaufnahme eines Steuersatzes aus den Stammdaten
     (``db.tax_rates.entry_snapshot``: die Schlüssel ``tax_category``, ``tax_rate_bp``, ``tax_exempt_reason``, ``revenue_coa_id`` für
     ``insert_invoice_item``) oder ``None`` – eine Position wie bisher, ohne die vier neuen Werte. **Verglichen wird der Satz, mit dem gerechnet
     wird** (``_exact_rate``, ungerundet; 0,19 und 19 sind derselbe Satz) – ein Beleg, dessen Summen nicht zu dem Satz passen, unter dem er geführt
@@ -4294,6 +4298,53 @@ def _skonto_columns(days, percent):
     return tuple(None if _blank(value) else 0 for value in (days, percent))     # beide sind leer oder 0: was nicht leer ist, ist eine 0
 
 
+POSITION_INVALID = 'Die Positionen ließen sich nicht lesen – bitte die Seite neu laden.'
+
+
+def _contact_id(data, key):
+    """``customerId`` bzw. ``ownCompanyId`` des Formulars, streng wie ``_json_positive_id`` (eine ganze Zahl oder Ziffern in Normalform) – ``None``, wenn es keine ID ist (``true``, ``1.5``,
+    ``'01'``, ``' 1'``, eine Liste, eine negative Zahl): Der Aufrufer meldet dann „Kunde nicht gefunden“ bzw. „Eigene Firma nicht gefunden“, bevor etwas geschrieben ist. Die Datenbank
+    läse ``true`` als Kontakt 1."""
+    try:
+        return _json_positive_id(data, key)
+    except InvalidRequest:
+        return None
+
+
+def _stored_position(value):
+    """``InvoiceItems.Position`` aus ``item['position']``: die Zeile der Maske als ``int`` (``_read_position``). Alles andere – fehlt, Text, Kommazahl, Wahrheitswert, unter 1 oder über
+    9999 – lehnt ab (:class:`_SaveRefused`, 400, ``POSITION_INVALID``), bevor etwas geschrieben ist."""
+    position = _read_position(value)
+    if position is None:
+        raise _SaveRefused(POSITION_INVALID, 400)
+    return position
+
+
+def _stored_quantity(value):
+    """``InvoiceItems.Quantity`` aus ``item['quantity']``, nachdem ``recompute_invoice_totals`` damit gerechnet hat: eine JSON-Zahl bleibt, wie sie ist; ein Text, den die Rechnung als
+    Zahl gelesen hat (``money._to_decimal``: Leerraum außen, Dezimalkomma, Exponent), steht als diese Zahl da – ``''`` als 1, wie die Rechnung es rechnet –, nie als Text. Fehlt die Menge
+    (``None``), bleibt es dabei: Die Datenbank lehnt sie ab (``NOT NULL``)."""
+    return float(_to_decimal(1 if value == '' else value)) if isinstance(value, str) else value
+
+
+def _stored_rate(value):
+    """Ein Steuersatz des Formulars für ``Invoices.TaxRate`` bzw. ``InvoiceItems.TaxRate``, nachdem ``_tax_fields`` ihn geprüft hat: eine JSON-Zahl bleibt, wie sie ist; ein Text (``_tax_fields``
+    hat ihn über ``Decimal`` gelesen: Leerraum außen, Exponent) steht als dieselbe Zahl da – 0,19 bleibt 0,19, 19 bleibt 19, nie auf Prozent umgerechnet –, nie als Text."""
+    return float(Decimal(value)) if isinstance(value, str) else value
+
+
+def _store_as_numbers(head, rows):
+    """Kopf und Positionen, wie ``_invoice_fields`` und ``handle_quote_save`` sie aus dem Formular gebaut haben, zu dem, was die Spalten bekommen: Zahlen, nie der Text der Anfrage. Das läuft
+    NACH der Prüfung und der Rechnung, die mit den Werten des Formulars gelaufen sind (gleiche Annahmen, gleiche Ablehnungen, gleiche Summen). ``head``: der Kopf wie bei ``insert_invoice``
+    (``tax_rate``), ``rows``: die Positionen wie bei ``insert_invoice_item`` (``position``, ``quantity``, ``tax_rate``); beide werden verändert. Der Einzelpreis und alle Beträge sind schon
+    Zahlen: ``insert_invoice_item`` und ``insert_invoice`` schreiben sie als Minor Units (``to_minor``)."""
+    head['tax_rate'] = _stored_rate(head['tax_rate'])
+    for row in rows:
+        row['position'] = _stored_position(row['position'])
+        row['quantity'] = _stored_quantity(row['quantity'])
+        row['tax_rate'] = _stored_rate(row['tax_rate'])
+
+
 def _check_skonto(invoice_date, due_date, days, percent, gross):
     """Die Skonto-Angaben des Formulars prüfen (``export.einvoice_model.parse_skonto``); sonst :class:`_SaveRefused` mit dem
     Klartext. Skonto gibt es nur bei einem positiven Rechnungsbetrag (``gross``, Euro) und mit lesbarem Rechnungsdatum, dessen
@@ -4327,7 +4378,8 @@ def _check_skonto(invoice_date, due_date, days, percent, gross):
 def _invoice_fields(db, data, stored):
     """Kopf und Positionen aus dem Formular: ``(invoice_data, item_rows)``, Summen serverseitig
     exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
-    als Zahl da (``_skonto_columns``, ``_bank_account_id``)."""
+    als Zahl da (``_skonto_columns``, ``_bank_account_id``), die Kontakte als IDs (``_contact_id``), Position, Menge und Steuersätze
+    als Zahlen (``_store_as_numbers``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
     invoice_number = data.get('invoiceNumber')
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
@@ -4390,13 +4442,15 @@ def _invoice_fields(db, data, stored):
         _check_skonto(invoice_date, due_date, discount_days, discount_percentage, gross_amount)
         discount_days, discount_percentage = _skonto_columns(discount_days, discount_percentage)
 
-    # Get customer data for invoice
-    customer = db.get_contact_by_id(customer_id)
+    # Get customer data for invoice – die ID streng (``_contact_id``): ``true`` ist nicht der Kontakt 1
+    customer_id = _contact_id(data, 'customerId')
+    customer = db.get_contact_by_id(customer_id) if customer_id else None
     if not customer:
         raise _SaveRefused('Kunde nicht gefunden')
 
     # Get own company for sender line
-    own_company = db.get_contact_by_id(own_company_id)
+    own_company_id = _contact_id(data, 'ownCompanyId')
+    own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
     if not own_company:
         raise _SaveRefused('Eigene Firma nicht gefunden')
 
@@ -4463,6 +4517,10 @@ def _invoice_fields(db, data, stored):
         'tax_rate': item_rates[idx],
         **(snapshots[idx] or {}),             # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
     } for idx, item in enumerate(items)]
+    # Eine eingefrorene Rechnung schreibt weder Kopf noch Positionen: Ihre Werte gehen so, wie sie kommen, in den Vergleich der Sperre (wie das Skonto), damit ein Altwert im Bestand sie nicht
+    # als geändert erscheinen lässt. Was eine bearbeitbare Rechnung schreibt, sind Zahlen.
+    if not frozen:
+        _store_as_numbers(invoice_data, item_rows)
     return invoice_data, item_rows
 
 
@@ -4988,7 +5046,9 @@ def handle_quote_save(post_body: bytes):
     Kopf und Positionen werden in EINER Transaktion geschrieben: scheitert ein Schritt (auch
     eine unvollständige Position), bleibt nichts halb gespeichert zurück – auch keine verbrauchte
     Angebotsnummer (``allocate_document_number``). Eine Aktualisierung trifft nur ein Angebot – die ID
-    einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an."""
+    einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. Position, Menge und Steuersätze stehen als
+    Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine Position, die sich nicht lesen
+    lässt, lehnt ab, bevor etwas geschrieben ist."""
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
     try:
         quote_id = data.get('quoteId')
@@ -5022,10 +5082,12 @@ def handle_quote_save(post_body: bytes):
             Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
             snapshots)
 
-        customer = db.get_contact_by_id(customer_id)
+        customer_id = _contact_id(data, 'customerId')              # streng, wie bei der Rechnung: ``true`` ist nicht der Kontakt 1
+        customer = db.get_contact_by_id(customer_id) if customer_id else None
         if not customer:
             return json.dumps({'success': False, 'error': 'Kunde nicht gefunden'}).encode()
-        own_company = db.get_contact_by_id(own_company_id)
+        own_company_id = _contact_id(data, 'ownCompanyId')
+        own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
         if not own_company:
             return json.dumps({'success': False, 'error': 'Eigene Firma nicht gefunden'}).encode()
 
@@ -5064,6 +5126,19 @@ def handle_quote_save(post_body: bytes):
             'intro_text': intro_text,
             'closing_text': closing_text,
         }
+        item_rows = [{
+            'position': item.get('position'),
+            'article_id': None,
+            'description': item.get('description'),
+            'quantity': item.get('quantity'),
+            'unit': item.get('unit', 'C62'),
+            'price_per_unit': item.get('unitPrice'),
+            'total_net': line_nets[idx],
+            'tax_category': 'S',
+            'tax_rate': item_rates[idx],
+            **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
+        } for idx, item in enumerate(items)]
+        _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – eine Zeile, die sich nicht lesen lässt, lehnt ab, bevor etwas geschrieben ist
 
         try:
             with db.transaction() as tx:
@@ -5080,26 +5155,14 @@ def handle_quote_save(post_body: bytes):
                     doc['invoice_number'] = db.allocate_document_number(tx.conn, 'quote', quote_date, requested)
                     quote_id = db.insert_invoice(doc, tx=tx)
 
-                for idx, item in enumerate(items):
-                    db.insert_invoice_item({
-                        'invoice_id': quote_id,
-                        'position': item.get('position'),
-                        'article_id': None,
-                        'description': item.get('description'),
-                        'quantity': item.get('quantity'),
-                        'unit': item.get('unit', 'C62'),
-                        'price_per_unit': item.get('unitPrice'),
-                        'total_net': line_nets[idx],
-                        'tax_category': 'S',
-                        'tax_rate': item_rates[idx],
-                        **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
-                    }, tx=tx)
+                for row in item_rows:
+                    db.insert_invoice_item({**row, 'invoice_id': quote_id}, tx=tx)
         except (DocumentNotFound, QuoteStatusLocked, NumberRangeError) as e:
             return json.dumps({'success': False, 'error': str(e)}).encode()
 
         return json.dumps({'success': True, 'quote_id': quote_id}).encode()
     except _SaveRefused as refusal:
-        return json.dumps({'success': False, 'error': refusal.text}).encode()
+        return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:
         import traceback
         traceback.print_exc()
