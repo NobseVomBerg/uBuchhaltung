@@ -23,6 +23,7 @@ Die Tests mit Node überspringen sich ohne Node. Alle Namen, Adressen und Nummer
 import datetime
 import inspect
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -445,11 +446,12 @@ def page_script(html, kind):
     return dom, main, mix
 
 
-def run_mask(tmp_path, html, kind, program, answer=None, real_send=False):
+def run_mask(tmp_path, html, kind, program, answer=None, real_send=False, zone=None):
     """Die Maske in Node: das HTML der Seite als DOM, der Block mit den Bausteinen und die Funktionen der Seite (``PAGE_FUNCTIONS``, das Speichern), dazu
     ``program`` (JavaScript, mit ``emit``, ``fire``, ``tick``, ``type``, ``choose``, ``rows``, ``snap`` …). ``answer``: was ``fetch`` antwortet (ohne:
     keine Antwort). Liefert, was das Programm mit ``emit`` ausgegeben hat, die Meldungen (``messages``) und alles, was die Maske abgeschickt hat
-    (``sent``: bei der Rechnung ``sendInvoice(daten, …)`` – es sei denn ``real_send`` –, beim Angebot jede Anfrage an ``fetch``)."""
+    (``sent``: bei der Rechnung ``sendInvoice(daten, …)`` – es sei denn ``real_send`` –, beim Angebot jede Anfrage an ``fetch``). ``zone``: die Zeitzone
+    des Browsers (``TZ`` nur für Node, nie für den Prozess der Tests); ohne Angabe die des Rechners."""
     dom, main, mix = page_script(html, kind)
     body = re.sub(r'<(script|style)\b.*?</\1>', '', html, flags=re.S | re.I)
     functions = [extract_function(main, name) for name in PAGE_FUNCTIONS + (SAVE_FUNCTION[kind],)]
@@ -458,6 +460,7 @@ def run_mask(tmp_path, html, kind, program, answer=None, real_send=False):
     sources = [mix, prelude] + functions
     if kind == 'invoice':
         boot += INVOICE_BOOT
+        sources += [extract_function(main, name) for name in ('readPaymentTermDays', 'dueDateAfter')]       # ``saveInvoice`` liest das Zahlungsziel und rechnet die Fälligkeit darüber
         if real_send:
             sources.append(extract_function(main, 'sendInvoice'))
         else:
@@ -466,7 +469,8 @@ def run_mask(tmp_path, html, kind, program, answer=None, real_send=False):
     harness, data = tmp_path / 'harness.js', tmp_path / 'scenario.json'
     harness.write_text(HARNESS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')
-    done = subprocess.run([NODE, str(harness), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    env = None if zone is None else {**os.environ, 'TZ': zone}
+    done = subprocess.run([NODE, str(harness), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60, env=env)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
