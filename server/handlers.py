@@ -4267,11 +4267,27 @@ def _open_invoice_fields(data):
 
 
 BANK_ACCOUNT_INVALID = 'Bitte eine gültige Bankverbindung wählen.'
+DUE_DATE_INVALID = 'Bitte ein gültiges Fälligkeitsdatum angeben oder das Feld leer lassen.'
+VALID_UNTIL_INVALID = 'Bitte ein gültiges Datum für „gültig bis“ angeben oder das Feld leer lassen.'
 
 
 def _blank(value):
     """Leer im Sinn des Formulars: nichts oder Text nur aus Leerraum."""
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _check_optional_day(value, refusal):
+    """Ein Datum des Formulars, das leer bleiben darf (``dueDate`` der Rechnung, ``validUntil`` des Angebots). Leer (nichts, ``''``, Text nur aus Leerraum) ist „kein Datum“ und geht so durch, wie es kam; sonst gilt nur ein
+    Kalendertag als Text in der Form ``JJJJ-MM-TT`` (kein ``2026-02-30``, kein Zeitanteil, kein Leerraum außen, kein anderer Typ – ``fromisoformat`` allein läse auch ``20260607``, darum der Vergleich mit dem Rückweg).
+    Alles andere lehnt ab (:class:`_SaveRefused`, 400, ``refusal``), bevor etwas geschrieben ist: Die Spalte nähme in SQLite jeden Wert."""
+    if _blank(value):
+        return
+    try:
+        if isinstance(value, str) and datetime.date.fromisoformat(value).isoformat() == value:
+            return
+    except ValueError:
+        pass
+    raise _SaveRefused(refusal, 400)
 
 
 def _bank_account_id(data):
@@ -4414,7 +4430,8 @@ def _invoice_fields(db, data, stored):
     """Kopf und Positionen aus dem Formular: ``(invoice_data, item_rows)``, Summen serverseitig
     exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
     als Zahl da (``_skonto_columns``, ``_bank_account_id``), die Kontakte als IDs (``_contact_id``), Position, Menge und Steuersätze
-    als Zahlen (``_store_as_numbers``; was sich nicht als die Zahl speichern lässt, mit der gerechnet wurde, lehnt ab) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
+    als Zahlen (``_store_as_numbers``; was sich nicht als die Zahl speichern lässt, mit der gerechnet wurde, lehnt ab), die Fälligkeit ist leer oder ein Kalendertag
+    (``_check_optional_day``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
     invoice_number = data.get('invoiceNumber')
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
@@ -4448,15 +4465,16 @@ def _invoice_fields(db, data, stored):
     if not delivery_date and not frozen:
         raise _SaveRefused('Leistungsdatum fehlt – Pflichtangabe nach § 14 UStG '
                            '(Datum der Lieferung/Leistung).')
-    # Das Ende des Leistungszeitraums und die Zahlungsart eines Entwurfs: ungültig oder ein Ende vor dem Beginn wird abgelehnt (400), bevor etwas geschrieben
-    # ist; die Überweisung und ein Ende am Beginn stehen als NULL da. Bei einer eingefrorenen Rechnung prüft die Berichtigung (Ende) bzw. die Sperre
-    # (Zahlungsart) selbst: Beide Werte gehen so, wie sie kommen, an ``Database.correct_invoice``
+    # Das Ende des Leistungszeitraums, die Zahlungsart und die Fälligkeit eines Entwurfs: ungültig oder ein Ende vor dem Beginn wird abgelehnt (400), bevor etwas geschrieben
+    # ist; die Überweisung und ein Ende am Beginn stehen als NULL da, die Fälligkeit bleibt leer oder ein Kalendertag (``_check_optional_day``, vor ``_check_skonto``, das sie liest).
+    # Bei einer eingefrorenen Rechnung prüft die Berichtigung (Ende) bzw. die Sperre (Zahlungsart, Fälligkeit) selbst: Die Werte gehen so, wie sie kommen, an ``Database.correct_invoice``
     if not frozen:
         try:
             service_end = normalize_service_end(delivery_date, service_end)
             payment_means = stored_payment_means(payment_means)
         except ValueError as invalid:
             raise _SaveRefused(str(invalid), 400) from None
+        _check_optional_day(due_date, DUE_DATE_INVALID)
 
     # Phase 2: Summen serverseitig exakt neu berechnen – den vom Client
     # gelieferten net/tax/gross-Werten wird bewusst nicht vertraut. Bei
@@ -4559,13 +4577,18 @@ def _invoice_fields(db, data, stored):
     return invoice_data, item_rows
 
 
-def _invoice_id(data):
-    """``invoiceId`` des Formulars als Ganzzahl; fehlt es (oder ist es ``null``), ist es eine neue Rechnung
+INVOICE_ID_INVALID = 'Ungültige Rechnungs-ID'
+QUOTE_ID_INVALID = 'Ungültige Angebots-ID'
+
+
+def _document_id(data, key, invalid):
+    """``key`` des Formulars (``invoiceId``, ``quoteId``) als Ganzzahl; fehlt es (oder ist es ``null``), ist es ein neuer Beleg
     (``None``). Gelesen wird nur eine ganze Zahl – als Zahl, als ganzzahliger Bruch (``1.0``) oder als Text in
     Normalform (``"1"``). Alles andere (``1.5``, ``true``, ``"01"``, ``"1.0"``, ``" 1"``, ``""``) lehnt die Anfrage
-    ab: Die Datenbank fände die Rechnung 1 auch damit, aber den Ordner ``Fassungen/1.0`` gibt es nicht – die
-    Nummernsperre eines Bestands aus 2.1.2 griffe nicht."""
-    value = data.get('invoiceId')
+    ab (:class:`_SaveRefused`, 400, ``invalid``): Die Datenbank fände den Beleg 1 auch damit, aber den Ordner
+    ``Fassungen/1.0`` gibt es nicht – die Nummernsperre eines Bestands aus 2.1.2 griffe nicht –, und die Antwort
+    trüge den Wert der Anfrage statt der ID. Zurück kommt ``None`` oder ein ``int``."""
+    value = data.get(key)
     if value is None:
         return None
     try:
@@ -4576,8 +4599,13 @@ def _invoice_id(data):
     except ValueError:                           # mehr Ziffern, als Python in eine Zahl wandelt
         value = None
     if isinstance(value, bool) or not isinstance(value, int):
-        raise _SaveRefused('Ungültige Rechnungs-ID', 400)
+        raise _SaveRefused(invalid, 400)
     return value
+
+
+def _invoice_id(data):
+    """``invoiceId`` des Formulars (``_document_id``)."""
+    return _document_id(data, 'invoiceId', INVOICE_ID_INVALID)
 
 
 def _save_invoice(data):
@@ -5081,12 +5109,13 @@ def handle_quote_save(post_body: bytes):
     Kopf und Positionen werden in EINER Transaktion geschrieben: scheitert ein Schritt (auch
     eine unvollständige Position), bleibt nichts halb gespeichert zurück – auch keine verbrauchte
     Angebotsnummer (``allocate_document_number``). Eine Aktualisierung trifft nur ein Angebot – die ID
-    einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. Position, Menge und Steuersätze stehen als
-    Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine Position, die sich nicht lesen
+    einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. ``quoteId`` liest sie streng wie die Rechnung ihre ID (``_document_id``) und antwortet mit der ID als Zahl,
+    ``validUntil`` ist leer oder ein Kalendertag (``_check_optional_day``). Position, Menge und Steuersätze stehen als
+    Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine ID und ein Datum, die sich nicht lesen lassen, eine Position, die sich nicht lesen
     lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
     try:
-        quote_id = data.get('quoteId')
+        quote_id = _document_id(data, 'quoteId', QUOTE_ID_INVALID)
         is_update = quote_id is not None
 
         quote_number = data.get('quoteNumber')
@@ -5107,6 +5136,7 @@ def handle_quote_save(post_body: bytes):
             return json.dumps({'success': False, 'error': 'Pflichtfelder fehlen'}).encode()
         if not items:
             return json.dumps({'success': False, 'error': 'Mindestens eine Position erforderlich'}).encode()
+        _check_optional_day(valid_until, VALID_UNTIL_INVALID)
 
         # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
         # ``_tax_fields``, wie bei der Rechnung (es liest die Stammdaten nur, wenn eine ``taxRateId`` da ist)
