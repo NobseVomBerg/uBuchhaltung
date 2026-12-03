@@ -1126,8 +1126,7 @@ def test_the_package_imports_nothing_from_server_or_db_and_touches_no_files_or_n
                  'smtplib', 'pathlib', 'multiprocessing', 'threading'}
     sources = sorted((ROOT / 'receipt_reading').glob('*.py')) + [ROOT / 'importers' / 'safe_xml.py']
     assert len(sources) >= 5
-    may_start_processes = {'isolated.py': {'subprocess'}}                    # der Starter des Kindprozesses, sonst niemand
-    for path in sources:
+    for path in sources:                                                     # auch ``isolated.py`` startet nichts selbst: Das tut der gemeinsame Läufer ``childproc``
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
@@ -1135,7 +1134,6 @@ def test_the_package_imports_nothing_from_server_or_db_and_touches_no_files_or_n
                 modules = [node.module or '']
             else:
                 modules = []
-            assert not {module.split('.')[0] for module in modules} & (
-                forbidden - may_start_processes.get(path.name, set())), (path.name, modules)
+            assert not {module.split('.')[0] for module in modules} & forbidden, (path.name, modules)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 assert node.func.id not in ('open', 'exec', 'eval', 'print', '__import__'), (path.name, node.func.id)

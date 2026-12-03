@@ -592,6 +592,9 @@ class _FakePage:
     def extract_text(self):
         return self._text
 
+    def close(self):                  # die Leser geben jede Seite frei, sobald sie gelesen ist (``Page.close``)
+        pass
+
 
 class _FakePdf:
     def __init__(self, pages):

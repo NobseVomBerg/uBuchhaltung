@@ -23,6 +23,7 @@ import warnings
 
 import pytest
 
+import childproc
 import receipt_reading
 from export.einvoice_model import _VAT_ID_RULES as MODEL_VAT_ID_RULES, tax_id_kind
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
@@ -1100,7 +1101,7 @@ def test_the_header_of_a_request_is_checked_strictly():
     bad = [b'', b'\n', b'kein JSON\n', b'[]\n', b'"x"\n', b'null\n', head_line()[:-1], head_line() + b'x',
            head_line(name=5), head_line(name=None), head_line(own=None), head_line(own=[[]]), head_line(own=[[], [], []]),
            head_line(own=[['a'], 'b']), head_line(own=[[5], []]), head_line(own={'a': 1}), head_line(timeout=0), head_line(timeout=-1),
-           head_line(timeout=True), head_line(timeout='15'), head_line(timeout=None), head_line(timeout=worker.MAX_TIMEOUT + 1),
+           head_line(timeout=True), head_line(timeout='15'), head_line(timeout=None), head_line(timeout=childproc.MAX_TIMEOUT + 1),
            head_line(timeout=float('inf')), b'\xff\xfe\n', b'{"name": "a.pdf"}\n', b'x' * (worker.MAX_HEADER_BYTES + 1) + b'\n']
     for line in bad:
         assert worker.parse_header(line) is None, line[:60]
@@ -1122,22 +1123,24 @@ class FakeResource:
 
 
 def test_the_limits_are_set_under_posix_only_and_never_above_the_hard_limit(monkeypatch):
+    """Die Grenzen liegen in ``childproc`` (beide Worker nutzen sie, ``worker.limit_memory`` ist dieselbe Funktion)."""
+    assert worker.limit_memory is childproc.limit_memory and worker.limit_cpu is childproc.limit_cpu
     fake = FakeResource()
-    monkeypatch.setattr(worker, 'resource', fake)
+    monkeypatch.setattr(childproc, 'resource', fake)
     worker.limit_memory()
     worker.limit_cpu(15)
     worker.limit_cpu(0.2)
     mib = 768 * 1024 * 1024
     assert fake.calls == [(9, (mib, mib)), (0, (20, 20)), (0, (6, 6))]                              # Zeitlimit + 5 s, aufgerundet
     lower = FakeResource(hard=100 * 1024 * 1024)
-    monkeypatch.setattr(worker, 'resource', lower)
+    monkeypatch.setattr(childproc, 'resource', lower)
     worker.limit_memory()
     assert lower.calls == [(9, (100 * 1024 * 1024,) * 2)]
     for error in (ValueError('no'), OSError('no')):
-        monkeypatch.setattr(worker, 'resource', FakeResource(error=error))
+        monkeypatch.setattr(childproc, 'resource', FakeResource(error=error))
         worker.limit_memory()                                                                      # ein System ohne Erlaubnis: kein Abbruch
         worker.limit_cpu(15)
-    monkeypatch.setattr(worker, 'resource', None)                                                  # Windows: gibt es nicht
+    monkeypatch.setattr(childproc, 'resource', None)                                               # Windows: gibt es nicht
     worker.limit_memory()
     worker.limit_cpu(15)
 
@@ -1145,8 +1148,8 @@ def test_the_limits_are_set_under_posix_only_and_never_above_the_hard_limit(monk
 @pytest.fixture
 def run_worker(monkeypatch):
     """``worker.main()`` im eigenen Prozess der Tests: stdin/stdout durch Puffer ersetzt, die Grenzen des Systems nie gesetzt
-    (``resource`` fehlt), Logging und Warnungen danach wie vorher."""
-    monkeypatch.setattr(worker, 'resource', None)
+    (``childproc.resource`` fehlt), Logging und Warnungen danach wie vorher."""
+    monkeypatch.setattr(childproc, 'resource', None)
     monkeypatch.setattr(logging.root.manager, 'disable', logging.root.manager.disable)
 
     def run(stdin_bytes):
@@ -1187,6 +1190,19 @@ def test_the_worker_gives_the_reading_a_soft_deadline_of_four_fifths_of_the_limi
     (name, data, own, deadline), = seen
     assert (name, data, own) == ('a.pdf', b'bytes', (['Muster GmbH'], [OTHER_VAT_ID]))
     assert before + 8 <= deadline <= time.monotonic() + 8
+
+
+def test_the_worker_sets_both_limits_before_it_reads_the_file(run_worker, monkeypatch):
+    """Der Adressraum (``childproc.MEMORY_LIMIT``) ist gesetzt, bevor die Kopfzeile gelesen wird, die Rechenzeit (Zeitlimit + 5 s) bevor die Datei gelesen wird."""
+    fake = FakeResource()
+    monkeypatch.setattr(childproc, 'resource', fake)
+    at_read = []
+    monkeypatch.setattr(worker, 'read_document', lambda name, data, own, deadline=None: at_read.append(list(fake.calls)) or Reading(status='empty'))
+    assert run_worker(head_line(timeout=10) + b'bytes')[0] == 0
+    mib = 768 * 1024 * 1024
+    assert fake.calls == [(9, (mib, mib)), (0, (15, 15))] and at_read == [fake.calls]
+    fake.calls.clear()
+    assert run_worker(b'kein JSON\n')[0] == 2 and fake.calls == [(9, (mib, mib))]                      # der Adressraum zuerst, die Rechenzeit erst mit einer Anfrage
 
 
 def test_the_worker_refuses_a_bad_header_with_code_2_and_no_output(run_worker):
@@ -1306,11 +1322,22 @@ def test_the_child_gets_the_header_and_the_bytes_and_works_in_the_project_folder
     assert os.path.samefile(reading.notes[4], ROOT)
 
 
+def test_the_child_of_the_reader_inherits_only_the_environment_of_the_list(monkeypatch):
+    """Der Läufer (``childproc``) gibt dem Kind der Belegerkennung nur die Positivliste mit – Zugangsdaten und Einstellungen der App bleiben beim Server."""
+    monkeypatch.setenv('UB_TEST_SECRET', 'geheim')
+    monkeypatch.setenv('SMTP_PASSWORD', 'noch-ein-geheimnis')
+    monkeypatch.setenv('LANG', 'C.UTF-8')
+    code = 'import json, os, sys; sys.stdout.write(json.dumps({"status": "empty", "notes": sorted(os.environ)}))'
+    reading = isolated.read_isolated('a.pdf', b'%PDF-', OWN, command=python(code))
+    assert reading.status == 'empty' and 'LANG' in reading.notes
+    assert 'UB_TEST_SECRET' not in reading.notes and 'SMTP_PASSWORD' not in reading.notes and set(reading.notes) <= set(childproc.ENV_NAMES)
+
+
 def test_a_file_over_the_limit_never_starts_a_process(monkeypatch):
     def started(*args, **kwargs):
         raise AssertionError('es darf kein Prozess starten')
     monkeypatch.setattr(receipt_reading, 'MAX_READ_BYTES', 100)
-    monkeypatch.setattr(isolated.subprocess, 'run', started)
+    monkeypatch.setattr(childproc, 'run', started)
     assert isolated.read_isolated('a.pdf', b'%PDF-' + b'0' * 200, OWN) == Reading(status='too_large')
     assert isolated.read_isolated('a.pdf', b'x' * 101, OWN).status == 'too_large'
     monkeypatch.undo()
@@ -1332,14 +1359,14 @@ def test_read_isolated_never_raises_whatever_it_is_given():
 def test_the_child_is_started_without_dash_i_in_the_project_folder(monkeypatch):
     calls = []
 
-    def fake_run(command, **kwargs):
-        calls.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(Reading(status='empty').to_dict()).encode(), stderr=b'')
-    monkeypatch.setattr(isolated.subprocess, 'run', fake_run)
+    def fake_run(command, parts, timeout, **kwargs):
+        calls.append((command, parts, timeout, kwargs))
+        return childproc.Result(childproc.OK, 0, json.dumps(Reading(status='empty').to_dict()).encode(), b'')
+    monkeypatch.setattr(childproc, 'run', fake_run)
     assert isolated.read_isolated('a.pdf', b'%PDF-', ([], [])) == Reading(status='empty')
-    (command, kwargs), = calls
+    (command, parts, timeout, kwargs), = calls
     assert command == [sys.executable, '-m', 'receipt_reading.worker'] and '-I' not in command
-    assert os.path.samefile(kwargs['cwd'], ROOT) and kwargs['timeout'] == receipt_reading.READ_TIMEOUT
-    assert kwargs['capture_output'] is True
-    head, _, body = kwargs['input'].partition(b'\n')
+    assert os.path.samefile(kwargs['cwd'], ROOT) and timeout == receipt_reading.READ_TIMEOUT
+    assert kwargs['max_output'] == isolated.MAX_OUTPUT_BYTES and 'env' not in kwargs           # die knappe Umgebung ist die Vorgabe des Läufers
+    head, _, body = b''.join(parts).partition(b'\n')
     assert json.loads(head) == {'name': 'a.pdf', 'own': [[], []], 'timeout': receipt_reading.READ_TIMEOUT} and body == b'%PDF-'

@@ -41,8 +41,33 @@ _BALANCE_TAIL = re.compile(r'[^\S\n]*(?:EUR(?![A-Za-z]))?[^\S\n]*(?:(?P<mark>[SH
                            re.IGNORECASE)
 
 
+MAX_ERROR_CHAIN = 64          # so viele Glieder einer Ausnahmekette prüft ``out_of_memory`` höchstens
+
+
+def out_of_memory(error) -> bool:
+    """Steckt in ``error`` ein ``MemoryError``? Ein erschöpfter Speicher ist kein Lesefehler der Datei: Wer ihn wie einen behandelte, lieferte ein leeres
+    Dokument oder einen halb gelesenen Auszug. pdfplumber verpackt jede Ausnahme des Lesens in eine eigene (``PdfminerException(e)``, der Fehler steht in
+    ``args``); ``raise … from`` und eine Ausnahme im ``except`` hängen den ursprünglichen Fehler an ``__cause__``/``__context__``. Geprüft wird die ganze Kette
+    (``error`` selbst, ``args``, ``__cause__``, ``__context__``), gegen Schleifen und überlange Ketten gesichert.
+
+    JEDES ``except Exception`` (und ``except:``) auf dem Leseweg ruft dies zuerst und reicht einen Speicherfehler als ``MemoryError`` weiter –
+    ``tests/test_statement_read_isolated.py`` hält das statisch fest."""
+    pending, seen = [error], set()
+    while pending and len(seen) < MAX_ERROR_CHAIN:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, MemoryError):
+            return True
+        if isinstance(item, BaseException):
+            pending.extend((item.__cause__, item.__context__, *item.args))
+    return False
+
+
 def extract_text(filepath: str) -> str:
-    """Gesamten Text eines PDFs lesen; bei Fehlern leerer String."""
+    """Gesamten Text eines PDFs lesen; bei Fehlern leerer String (ein erschöpfter Speicher ist keiner: ``MemoryError``). Jede Seite wird freigegeben,
+    sobald sie gelesen ist (``Page.close``): Der Speicher wächst nicht mit der Seitenzahl."""
     if not PDFPLUMBER_AVAILABLE:
         print("pdfplumber not installed. Run: pip install pdfplumber")
         return ""
@@ -51,7 +76,10 @@ def extract_text(filepath: str) -> str:
         with pdfplumber.open(filepath) as pdf:
             for page in pdf.pages:
                 text += page.extract_text() or ""
+                page.close()
     except Exception as e:
+        if out_of_memory(e):
+            raise MemoryError from e
         print(f"Error extracting text from {filepath}: {e}")
     return text
 

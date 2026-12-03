@@ -8,7 +8,8 @@ Jede Datei, die auf der Belege-Seite hochgeladen wird, bekommt sofort einen Eint
 liegt unter ``<Datenordner des Benutzers>/Belege/<Jahr>/<Nummer>_<Name>``; ``Documents.Path`` steht relativ zum Datenordner (mit
 ``/``). Den Pfad setzt der Server, nie der Client. Ein Kontoauszug ist dort ein Beleg wie jede andere Datei: Er wird nur gelesen,
 um das Belegdatum zu finden und auf den Import der Seite „Buchungen“ hinzuweisen (``receipt_date``), nie importiert und nie in
-``pending_imports/`` abgelegt.
+``pending_imports/`` abgelegt. Eine PDF liest dafür ein Kindprozess (``document_parser.parse_document_isolated``): Der Serverprozess öffnet sie nie
+mit pdfplumber, und sie wird dafür nirgends abgelegt.
 
 Der Inhalt wird VOR der Transaktion der Datenbank als Teildatei (``write_part``) in den Jahresordner geschrieben (``year_folder``
 legt ihn an und prüft, dass er kein Link ist); in der Transaktion belegt ``reserve_name`` nur den Namen, und ``os.replace`` setzt
@@ -51,9 +52,10 @@ from .period import parse_iso_date
 
 BELEGE_DIR = 'Belege'                  # hier legt der Upload ab
 LEGACY_DIR = 'Documents'               # hier legte der frühere Upload ab: Bestand bleibt les- und herunterladbar
-STAGING_DIR = ('upload_tmp', 'receipts')     # Zwischenablage zum Lesen eines PDF (``upload_tmp`` sichert die Datensicherung nicht)
+STAGING_DIR = ('upload_tmp', 'receipts')     # Altbestand: Dort liegt nichts Neues mehr (eine PDF liest ein Kindprozess über ihre Bytes); ``sweep_staging`` räumt, was noch darin liegt, weiter ab (``upload_tmp`` sichert die Datensicherung nicht)
 STATEMENT_STAGING_DIR = ('upload_tmp', 'statements')    # Zwischenablage des Imports der Seite „Buchungen“: ein Ordner je Datei
-STAGING_MAX_AGE = 3600                 # so alt (Sekunden seit der letzten Änderung) muss ein Rest in der Zwischenablage sein, bevor ``sweep_staging`` ihn entfernt: Das Lesen einer PDF dauert Sekunden, eine Stunde schützt jeden laufenden Upload
+STAGING_MAX_AGE = 3600                 # so alt (Sekunden seit der letzten Änderung) muss ein Rest in der Zwischenablage sein, bevor ``sweep_staging`` ihn entfernt: Das Lesen einer PDF dauert höchstens Minuten, eine Stunde schützt jeden laufenden Upload
+READ_NAME = 'beleg.pdf'                # unter diesem Namen liest das Kind eine PDF für ``receipt_date``: Die Importer erkennen eine Bank auch am Dateinamen, der des Uploads bestimmt hier nie, ob ein Beleg ein Kontoauszug ist
 
 NAME_LIMIT = 120                       # so lang ist der bereinigte Name einer hochgeladenen Datei höchstens (Zeichen, ohne die Nummer davor)
 EXTENSION_LIMIT = 20                   # davon die Endung mit Punkt höchstens
@@ -70,7 +72,7 @@ NO_FILE = 'Zu diesem Beleg liegt keine Datei vor.'
 FOREIGN = 'Belege lassen sich nur über die Seite „Belege“ öffnen.'
 OPEN_FAILED = 'Die Datei konnte nicht geöffnet werden – Einzelheiten stehen im Server-Log.'
 
-# So heißen die Reste in der Zwischenablage: eine Datei ``<32 Hex-Zeichen>.pdf`` (Belegupload) bzw. ein Ordner ``<32 Hex-Zeichen>`` (Import der Seite „Buchungen“)
+# So heißen die Reste in der Zwischenablage: eine Datei ``<32 Hex-Zeichen>.pdf`` (Altbestand des Belegupload) bzw. ein Ordner ``<32 Hex-Zeichen>`` (Import der Seite „Buchungen“)
 _STAGED_FILE = re.compile(r'[0-9a-f]{32}\.pdf')
 _STAGED_FOLDER = re.compile(r'[0-9a-f]{32}')
 # Erlaubt im Dateinamen einer abgelegten Datei – alles andere wird ``_``
@@ -264,10 +266,10 @@ def safe_subfolder(base_real, *parts):
 
 
 def sweep_staging(now=None):
-    """Reste in der Zwischenablage des angemeldeten Benutzers entfernen, die ein Prozessende liegen ließ: in ``upload_tmp/receipts/`` die Dateien
-    ``<32 Hex-Zeichen>.pdf``, in ``upload_tmp/statements/`` die Ordner ``<32 Hex-Zeichen>``, deren letzte Änderung (``lstat``) länger als
-    ``STAGING_MAX_AGE`` Sekunden vor ``now`` (Vorgabe: jetzt) liegt. Alles mit einem anderen Namen bleibt; ein Link wird selbst entfernt, nie
-    verfolgt. Ein Fehler hält nichts auf – der Rest bleibt für das nächste Mal."""
+    """Reste in der Zwischenablage des angemeldeten Benutzers entfernen, die ein Prozessende liegen ließ: in ``upload_tmp/receipts/`` (Altbestand, es wird
+    nichts mehr hineingelegt) die Dateien ``<32 Hex-Zeichen>.pdf``, in ``upload_tmp/statements/`` die Ordner ``<32 Hex-Zeichen>``, deren letzte Änderung
+    (``lstat``) länger als ``STAGING_MAX_AGE`` Sekunden vor ``now`` (Vorgabe: jetzt) liegt. Alles mit einem anderen Namen bleibt; ein Link wird selbst
+    entfernt, nie verfolgt. Ein Fehler hält nichts auf – der Rest bleibt für das nächste Mal."""
     limit = (time.time() if now is None else now) - STAGING_MAX_AGE
     for parts, pattern in ((STAGING_DIR, _STAGED_FILE), (STATEMENT_STAGING_DIR, _STAGED_FOLDER)):
         folder = os.path.join(userctx.user_data_dir(), *parts)
@@ -302,18 +304,16 @@ def _iso_date(value):
 
 
 def _read_pdf(content):
-    """``(als Kontoauszug erkannt, Datum oder None)``. Das PDF liegt nur für diesen Aufruf unter ``upload_tmp/receipts/``."""
-    from document_parser import DocumentParser
+    """``(als Kontoauszug erkannt, Datum oder None)``. Gelesen wird im Kindprozess (``document_parser.parse_document_isolated``, Name ``READ_NAME``); die
+    PDF wird dafür nirgends abgelegt. Scheitert das Lesen (Zeit, besetzt, Speicher, Absturz, Ausgabe), ist es „kein Datum, kein Auszug“ mit einer Logzeile, die nur
+    den Grund nennt. Vorher räumt ``sweep_staging`` die Reste der Zwischenablage ab (auch den Altbestand unter ``upload_tmp/receipts/``)."""
+    import document_parser
     sweep_staging()
-    folder = os.path.join(userctx.user_data_dir(), *STAGING_DIR)
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, secrets.token_hex(16) + '.pdf')
     try:
-        with open(path, 'xb') as handle:
-            handle.write(content)
-        parsed = DocumentParser().parse_document(path) or {}
-    finally:
-        remove_quietly(path)
+        parsed = document_parser.parse_document_isolated(READ_NAME, content) or {}
+    except document_parser.StatementReadError as exc:
+        print(f'Beleg-Upload: PDF nicht gelesen ({exc.reason})', file=sys.stderr)
+        return False, None
     return 'transactions' in parsed, parsed.get('document_date') or parsed.get('date')
 
 
@@ -337,7 +337,7 @@ def receipt_date(name, content):
     das Datum stammt: ``True``, wenn die Datei ein gültiges Datum genannt hat (ein ISO-Datum der Jahre 1900–2200, ``_iso_date``),
     ``False``, wenn der Tag des Uploads eingesetzt ist – die Seite sagt es dem Nutzer (``dateRead`` in der Antwort des Uploads). Die
     Datei wird dafür nur gelesen – nie importiert, nie abgelegt. Jede Ausnahme beim Lesen heißt nur „kein Datum, kein Auszug“ (im Log
-    steht eine Zeile mit dem Namen der Ausnahme, nie ein Dateiinhalt): Der Beleg entsteht trotzdem."""
+    steht eine Zeile mit dem Namen der Ausnahme, beim Lesen einer PDF im Kindprozess mit dem festen Grund, nie ein Dateiinhalt): Der Beleg entsteht trotzdem."""
     lower = str(name or '').lower()
     recognised, found = False, None
     try:
