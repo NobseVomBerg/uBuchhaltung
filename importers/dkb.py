@@ -5,12 +5,13 @@
 
 Die eigentliche Seitenauswertung liegt weiterhin in ``document_parser`` und
 wird hier nur eingehängt: Sie ist umfangreich, arbeitet mit
-pdfplumber-Wortkoordinaten und hat – anders als der VBR-Parser – keine
+pdfplumber-Wortkoordinaten und hat – anders als der VBR-Parser – nur wenig
 Testabdeckung. Ein Verschieben wäre ein Umbau ohne Netz; die Abstraktion
 gewinnt dadurch nichts, was sie nicht schon durch dieses Modul hat.
 
-Sobald der DKB-Parser Tests hat (oder für den CSV-Import ohnehin neu
-geschrieben wird), gehört er hierher.
+Was der Leser nicht sicher lesen konnte, meldet er als Befund am Auszug
+(``no_year``, ``parse_error``) oder an der Buchung (leeres Datum → ``date``);
+dieses Modul reicht die Befunde weiter.
 """
 from typing import Optional
 
@@ -41,6 +42,9 @@ class DkbImporter(StatementImporter):
         )
         for row in raw.get('transactions') or []:
             statement.transactions.append(StatementTransaction.from_dict(row))
+        for key in raw.get('warnings') or []:                 # ``no_year``, ``parse_error``: was der Leser nicht sicher lesen konnte
+            if key not in statement.warnings:
+                statement.warnings.append(key)
         if text is None:
             text = pdftext.extract_text(filepath)
         check_balance(statement, *pdftext.find_balances(text))
