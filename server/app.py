@@ -1489,7 +1489,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         created = folder is None
         try:
             if created:
-                token = wiso_upload.begin()
+                token = wiso_upload.begin(uploading=True)     # der Ordner trägt den Marker schon, bis ``store`` seinen eigenen setzt
             elif slot == 'client':
                 wiso_upload.sweep(keep=token)
             wiso_upload.store(token, slot, self.rfile, length)
