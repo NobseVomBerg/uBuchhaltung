@@ -1160,7 +1160,7 @@ def test_no_message_of_sqlite_reachable_through_the_console_names_a_server_path(
 def test_a_damaged_database_file_is_reported_without_its_path(tmp_path, write):
     path = tmp_path / "kaputt.db"
     path.write_bytes(b"keine SQLite-Datei " * 200)
-    result = _run(SimpleNamespace(db_name=str(path)), "SELECT 1", write)
+    result = _run(SimpleNamespace(db_name=str(path)), "SELECT count(*) FROM sqlite_master", write)   # liest das Schema: ``SELECT 1`` käme je nach SQLite ohne die Datei aus
     text = json.dumps(result, ensure_ascii=False)
     assert "file is not a database" in text and str(tmp_path) not in text
 
