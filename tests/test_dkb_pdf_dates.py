@@ -53,7 +53,7 @@ def test_the_29th_of_february_of_a_leap_year_is_a_date(tmp_path):
     assert [(t['date'], t['warnings']) for t in result['transactions']] == [('2016-01-06', []), ('2016-02-29', [])]
 
 
-def test_the_preview_marks_the_booking_without_a_date_and_the_import_leaves_it_out(server_port, giro):
+def test_the_preview_marks_the_booking_without_a_date_as_not_importable(server_port, giro):
     pdf = dkb_pdf([DEBIT, credit('31.02.')])
     data = json.loads(upload(server_port, giro, ('auszug_dkb.pdf', pdf)).text)
     card, = data['files']
@@ -107,6 +107,22 @@ def test_a_reading_that_breaks_off_keeps_what_was_read_and_says_so(tmp_path, mon
     result = read(tmp_path, dkb_pages(3))
     assert len(result['transactions']) == 5 and len(calls) == 2
     assert result['warnings'][0] == 'parse_error' and 'balance' in result['warnings']    # fehlt eine Seite, stimmt auch die Saldenrechnung nicht
+
+
+def test_a_reading_that_breaks_off_still_reports_the_missing_year(tmp_path, monkeypatch):
+    """Kein Zeitraum im Kopf UND Abbruch auf der zweiten Seite: Die Buchungen der ersten tragen das laufende Jahr – der Auszug sagt beides."""
+    real, calls = DocumentParser._parse_dkb_page, []
+
+    def breaking(self, page, year_from, year_to):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError('Seite nicht lesbar')
+        return real(self, page, year_from, year_to)
+    monkeypatch.setattr(DocumentParser, '_parse_dkb_page', breaking)
+    monkeypatch.setattr(DocumentParser, '_dkb_year_range', staticmethod(lambda header: None))
+    result = read(tmp_path, dkb_pages(3))
+    assert len(result['transactions']) == 5
+    assert result['warnings'][:2] == ['parse_error', 'no_year']
 
 
 def test_a_complete_reading_carries_no_finding(tmp_path):
