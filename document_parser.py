@@ -421,6 +421,45 @@ def rewrite_pending_import(path, data):
         raise
 
 
+# ── DKB statement (PDF): technical fields behind recipient and purpose ──────────────────────────────────────────────────────
+# A booking's detail lines end with technical fields (``IBAN: … BIC: …``, ``EREF+…``, ``SVWZ+…``); everything from the first field on
+# is cut off. A name that could be part of ordinary text only counts where it stands for itself – never inside a word (a name
+# beginning with "Bic…", a purpose containing "…bica…", "…i Ban…" or "…ref:") –: IBAN only in front of a value of its form, BIC with a
+# colon or in front of a value of its form, a key with a colon (``EREF:``) and the bare ``REF`` only at the start of a word. A key
+# with its plus sign (``EREF+``, ``SVWZ+``) is a field also glued to the text before it – then with its letters unbroken, so that
+# the end of one word and the start of the next never add up to a key. In doubt the text stays.
+_DKB_WORD_START = r'(?<![A-Za-zÄÖÜäöüß0-9])'
+
+
+def _dkb_name(letters: str) -> str:
+    """The field name ``letters``, case-insensitive, its letters possibly spaced out by the PDF."""
+    return '(?i:' + r'\s*'.join(letters) + ')'
+
+
+def _dkb_key(letters: str, marks: str = '[+:]'):
+    """A key of the transfer data: at the start of a word followed by one of ``marks``, or – letters unbroken – directly by ``+``."""
+    return re.compile(_DKB_WORD_START + _dkb_name(letters) + r'\s*' + marks + '|(?i:' + letters + r')\+')
+
+
+_DKB_FIELDS = (
+    re.compile(_DKB_WORD_START + _dkb_name('IBAN') + r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                   # only in front of an IBAN
+    re.compile(_DKB_WORD_START + _dkb_name('BIC') + r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),       # with a colon, or in front of a BIC
+    _dkb_key('MREF'),
+    _dkb_key('EREF'),
+    _dkb_key('CRED'),
+    _dkb_key('KREF'),
+    _dkb_key('SVWZ', r'\+'),
+    re.compile(_DKB_WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+|(?i:ABW[AE])\+'),
+)
+_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (re.compile(_DKB_WORD_START + _dkb_name('REF') + r'\s*[+:]'),)
+
+
+def _dkb_cut_fields(text: str, fields=_DKB_FIELDS) -> str:
+    """``text`` up to the first technical field (see above); unchanged when there is none."""
+    starts = [found.start() for found in (pattern.search(text) for pattern in fields) if found]
+    return text[:min(starts)] if starts else text
+
+
 class DocumentParser:
     def __init__(self, data_dir=None, log_dir=None):
         # Ohne explizite Pfade richtet sich die Ablage nach dem aktuellen Nutzer:
@@ -609,8 +648,9 @@ class DocumentParser:
 
         Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``warnings`` (keys of ``importers.plausibility``):
         ``no_year`` – the header names no statement period, so the bookings carry the current year and must be checked;
-        ``parse_error`` – reading failed part-way, bookings may be missing. Nothing is guessed silently: a booking day
-        that does not exist stays ``None`` (see ``_parse_dkb_page``).
+        ``parse_error`` – reading failed part-way, bookings may be missing; ``unparsed`` – a line that looks like a booking
+        header carries no readable amount. Nothing is guessed silently: a booking day that does not exist stays ``None``
+        (see ``_parse_dkb_page``).
         """
         result: Dict = {
             'iban': None,
@@ -620,6 +660,7 @@ class DocumentParser:
             'warnings': [],
         }
         year_known = True
+        problems: list = []
 
         try:
             with pdfplumber.open(filepath) as pdf:
@@ -658,25 +699,14 @@ class DocumentParser:
                 # ── Parse each page ───────────────────────────────
                 for page in pdf.pages:
                     txns, continuation = self._parse_dkb_page(
-                        page, year_from, year_to)
+                        page, year_from, year_to, problems)
+                    if continuation and not result['transactions'] and 'unparsed' not in problems:
+                        problems.append('unparsed')      # lines before the first booking of the statement: there is no booking they could continue
                     # Merge continuation from page-spanning transaction
                     if continuation and result['transactions']:
                         last_tx = result['transactions'][-1]
                         cont_text = '\n'.join(continuation)
-                        # Clean continuation (same SEPA markers)
-                        for pat in (
-                            r'I\s*B\s*A\s*N\s*:?.*',
-                            r'B\s*I\s*C\s*:?.*',
-                            r'M\s*R\s*E\s*F\s*[+:].*',
-                            r'E\s*R\s*E\s*F\s*[+:].*',
-                            r'C\s*R\s*E\s*D\s*[+:].*',
-                            r'K\s*R\s*E\s*F\s*[+:].*',
-                            r'S\s*V\s*W\s*Z\s*\+.*',
-                            r'A\s*B\s*W[AE]\s*\+.*',
-                        ):
-                            cont_text = re.sub(
-                                pat, '', cont_text,
-                                flags=re.I | re.DOTALL)
+                        cont_text = _dkb_cut_fields(cont_text)          # same technical fields as in ``_parse_dkb_page``
                         cont_clean = '\n'.join(
                             ln.strip() for ln in cont_text.split('\n')
                             if ln.strip())
@@ -708,6 +738,7 @@ class DocumentParser:
             result['warnings'].append('parse_error')              # what was read so far stays, but never without the finding
         if not year_known and result['transactions']:                 # after the ``except``: also when reading broke off
             result['warnings'].append('no_year')
+        result['warnings'].extend(problems)
 
         return result
 
@@ -727,8 +758,11 @@ class DocumentParser:
         return None
 
     # ----------------------------------------------------------------
-    def _parse_dkb_page(self, page, year_from: int, year_to: int) -> tuple:
+    def _parse_dkb_page(self, page, year_from: int, year_to: int, problems: Optional[list] = None) -> tuple:
         """Parse a single DKB PDF page into transaction dicts.
+
+        ``problems`` (optional list): gets ``'unparsed'`` (once) when a line that looks like a booking header carries no
+        readable amount after the first booking of the page – it would vanish silently otherwise.
 
         Returns (transactions, continuation_lines).
         continuation_lines: raw text lines overflowing from the
@@ -766,10 +800,10 @@ class DocumentParser:
                 amount_by_top[round(w['top'])] = w
 
         # ── 2. Map bu-tag date words to y-positions ───────────────
-        bu_tag_tops: list = []
+        bu_tag_tops: list = []          # (top, text) of every date word in the left column, in reading order
         for w in words:
             if re.match(r'^\d{2}\.\d{2}\.$', w['text']) and w['x0'] < 60:
-                bu_tag_tops.append(round(w['top']))
+                bu_tag_tops.append((round(w['top']), w['text']))
 
         # ── 3. Strip footer / boilerplate ─────────────────────────
         text = re.sub(
@@ -788,6 +822,16 @@ class DocumentParser:
         first_real_tx_found = False
         i = 0
         bu_tag_idx = 0  # index into bu_tag_tops
+
+        def own_top(day):
+            """The y position of the line's own date word – the next one in the left column, if it names ``day``. Only then the
+            index moves on: a line that merely looks like a booking header (a detail line "01.01. 31.01. …", a date word outside
+            the left column) never takes the date word, and with it the column, of the booking after it."""
+            nonlocal bu_tag_idx
+            if bu_tag_idx < len(bu_tag_tops) and bu_tag_tops[bu_tag_idx][1] == day:
+                bu_tag_idx += 1
+                return bu_tag_tops[bu_tag_idx - 1][0]
+            return None
 
         while i < len(lines):
             line = lines[i].strip()
@@ -826,9 +870,7 @@ class DocumentParser:
                 # No valid amount → continuation from previous page
                 if not first_real_tx_found:
                     continuation_lines.append(rest_of_line)
-                    # Advance bu_tag_idx for this date entry
-                    if bu_tag_idx < len(bu_tag_tops):
-                        bu_tag_idx += 1
+                    own_top(bu_tag)          # its date word is used up
                     # Collect subsequent non-date detail lines
                     j = i + 1
                     while j < len(lines):
@@ -847,6 +889,11 @@ class DocumentParser:
                         j += 1
                     i = j
                     continue
+                # A booking header without a readable amount after the first booking: it is no booking – but its date word is
+                # used up (the following bookings keep their own column), and the statement says so.
+                own_top(bu_tag)
+                if problems is not None and 'unparsed' not in problems:
+                    problems.append('unparsed')
                 i += 1
                 continue
 
@@ -857,10 +904,7 @@ class DocumentParser:
 
             # ── Determine debit/credit via y-position ─────────────
             # Find the bu-tag y that corresponds to this line
-            y_top = None
-            if bu_tag_idx < len(bu_tag_tops):
-                y_top = bu_tag_tops[bu_tag_idx]
-                bu_tag_idx += 1
+            y_top = own_top(bu_tag)
 
             if y_top is not None and y_top in credit_tops:
                 amount = amount_val       # credit → positive
@@ -917,34 +961,7 @@ class DocumentParser:
                 foreign_iban = re.sub(r'\s+', '', iban_m.group(1).upper())
 
             # ── Clean detail text (remove IBAN/BIC/REF fields) ────
-            cleaned = '\n'.join(all_detail_lines)
-            cleaned = re.sub(
-                r'I\s*B\s*A\s*N\s*:?.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'B\s*I\s*C\s*:?.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'M\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'E\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'C\s*R\s*E\s*D\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'K\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'A\s*B\s*W[AE]\s*\+.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'S\s*V\s*W\s*Z\s*\+.*', '', cleaned,
-                flags=re.I | re.DOTALL)
+            cleaned = _dkb_cut_fields('\n'.join(all_detail_lines), _DKB_FIELDS_OF_A_BOOKING)
 
             cleaned_lines = [
                 ln.strip() for ln in cleaned.split('\n')
