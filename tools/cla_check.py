@@ -3,8 +3,9 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Prüft für einen Pull Request, ob die Zustimmung zum CLA (CLA.md) vorliegt – nur Standardbibliothek.
 
-Aufruf: ``python3 tools/cla_check.py`` aus ``.github/workflows/cla.yml`` (Ereignisse
-``pull_request_target`` und ``issue_comment``). Das Skript
+Aufruf: ``python3 tools/cla_check.py`` aus ``.github/workflows/cla.yml`` (Ereignisse ``workflow_run`` und
+``issue_comment``). ``workflow_run`` meldet Start und Ende des Workflows „CLA-Anstoß“ (``cla-trigger.yml``), der bei
+jedem neuen oder geänderten Pull Request läuft; ein Ereignis ``pull_request_target`` versteht das Skript ebenfalls. Das Skript
 
 * ermittelt, wer zustimmen muss (``required_signers``): der Autor des Pull Requests und jeder
   Commit-Autor, den GitHub einem Konto zuordnet – ohne das Konto des Repository-Inhabers und ohne
@@ -17,6 +18,14 @@ Aufruf: ``python3 tools/cla_check.py`` aus ``.github/workflows/cla.yml`` (Ereign
 * hält jede gefundene Zustimmung in einem eigenen Kommentar fest (``record_body``): der Nachweis
   bleibt, wenn der Kommentar später geändert oder gelöscht wird.
 
+Welcher Pull Request gemeint ist, nennt das Ereignis bei ``issue_comment`` (und ``pull_request_target``) als Nummer. Ein
+``workflow_run``-Ereignis nennt nur den Kopf-Commit des auslösenden Laufs (``head_sha``, genau 40 Hex-Zeichen): Das Skript
+sucht über die API die OFFENEN Pull Requests dieses Repositorys, deren Kopf genau dieser Commit ist
+(``GitHub.open_pulls_with_head``), und prüft jeden von ihnen wie bei einem Kommentar. Die Liste ``pull_requests`` im
+Ereignis benutzt es nie – bei Pull Requests aus Forks ist sie leer. Ging der auslösende Lauf nicht von einem Pull Request
+aus (``workflow_run.event`` ist nicht ``pull_request``) oder trägt kein offener Pull Request diesen Kopf, gibt es nichts
+zu prüfen (Ende mit 0).
+
 Die Zustimmung gilt für den ganzen Pull Request, auch für spätere Commits – sie nennt keinen Commit.
 Der Lauf endet mit 0, auch wenn die Zustimmung fehlt: Das Ergebnis trägt der Status. Als Pflicht-Check
 gehört deshalb der Status ``CLA-Zustimmung`` ins Ruleset, nicht der Lauf. Mit 1 endet er nur, wenn die
@@ -25,8 +34,9 @@ Prüfung gar nicht laufen konnte (fehlende Angaben, Fehler der GitHub-API).
 Sicherheit – der Lauf hat Schreibrechte:
 
 * Das Skript kommt immer vom Standard-Branch, nie aus dem Pull Request. Autor, letzten Commit,
-  Commits und Kommentare liest es frisch über die API; das Ereignis liefert nur die Nummer, den
-  Inhaber und den Namen des Standard-Branches.
+  Commits und Kommentare liest es frisch über die API; das Ereignis liefert nur die Nummer (bei
+  ``workflow_run`` stattdessen den Kopf-Commit des Laufs), den Inhaber und den Namen des
+  Standard-Branches. Der Status geht an den Kopf-Commit, den die API für den Pull Request nennt.
 * Text aus dem Pull Request (Kommentare, Titel, Branchnamen) steht weder in der Ausgabe noch in einer
   Fehlermeldung noch in dem, was das Skript schreibt: GitHub Actions deutet Zeilen wie ``::add-mask::``
   in der Ausgabe als Befehle. Ausgegeben werden nur Nummern, Zustand, Anzahlen, Kennungen und
@@ -41,7 +51,9 @@ Sicherheit – der Lauf hat Schreibrechte:
 
 Grenzen: GitHub liefert zu einem Pull Request höchstens 250 Commits; hat er mehr, besteht die Prüfung
 nicht (``unseen_commits``). ``Co-authored-by`` kennt die API nicht; nur der Autor eines Commits wird einem Konto zugeordnet.
-Es zählen Kommentare der Unterhaltung des Pull Requests, keine Review-Kommentare an Codezeilen.
+Es zählen Kommentare der Unterhaltung des Pull Requests, keine Review-Kommentare an Codezeilen. Die Suche nach den
+Pull Requests eines ``workflow_run`` liest höchstens ``MAX_PULL_PAGES`` Seiten mit offenen Pull Requests; gibt es mehr,
+endet der Lauf mit 1, statt einen Pull Request zu übersehen.
 
 Umgebung (in GitHub Actions gesetzt): ``GITHUB_EVENT_PATH``, ``GITHUB_REPOSITORY``, ``GITHUB_TOKEN``,
 optional ``GITHUB_API_URL`` (Standard https://api.github.com) und ``GITHUB_SERVER_URL`` (Standard
@@ -71,6 +83,7 @@ PAGE_SIZE = 100
 MAX_COMMIT_PAGES = 3              # GitHub liefert zu einem Pull Request höchstens 250 Commits
 MAX_COMMITS = 250
 MAX_COMMENT_PAGES = 50
+MAX_PULL_PAGES = 10               # offene Pull Requests des Repositorys, die Suche nach dem Kopf-Commit
 DESCRIPTION_LIMIT = 140           # längere Statusbeschreibungen lehnt GitHub ab
 CLA_PATH = Path(__file__).resolve().parent.parent / "CLA.md"
 
@@ -448,14 +461,14 @@ class GitHub:
             raise ClaError(f"GitHub-API: {method} {path} lieferte eine unerwartete Antwort (Status {status}).")
         return result
 
-    def _pages(self, path, max_pages):
-        """Eine Liste seitenweise lesen: ``(Einträge, vollständig)``.
+    def _pages(self, path, max_pages, query=""):
+        """Eine Liste seitenweise lesen: ``(Einträge, vollständig)``; ``query`` ist ein fester Anhang wie ``&state=open``.
 
         Unvollständig heißt: ``max_pages`` volle Seiten sind gelesen, weitere könnten folgen.
         """
         items = []
         for page in range(1, max_pages + 1):
-            chunk = self._call("GET", f"{path}?per_page={PAGE_SIZE}&page={page}", None, list)
+            chunk = self._call("GET", f"{path}?per_page={PAGE_SIZE}&page={page}{query}", None, list)
             items.extend(chunk)
             if len(chunk) < PAGE_SIZE:
                 return items, True
@@ -475,6 +488,26 @@ class GitHub:
             raise ClaError(f"Mehr als {MAX_COMMENT_PAGES * PAGE_SIZE} Kommentare – nicht prüfbar.")
         return items
 
+    def open_pulls_with_head(self, sha):
+        """Nummern der OFFENEN Pull Requests, deren Kopf-Commit ``sha`` ist: aufsteigend, ohne Doppelte.
+
+        Gibt es mehr offene Pull Requests, als ``MAX_PULL_PAGES`` Seiten fassen, ist das ein Fehler – auch wenn
+        ein Treffer schon dabei ist: Ein weiterer könnte auf einer späteren Seite stehen.
+        """
+        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+            raise ClaError("Ungültige Prüfsumme des Commits.")
+        items, complete = self._pages(f"/repos/{self.repo}/pulls", MAX_PULL_PAGES, "&state=open")
+        if not complete:
+            raise ClaError(f"Mehr als {MAX_PULL_PAGES * PAGE_SIZE} offene Pull Requests – nicht prüfbar.")
+        numbers = set()
+        for item in items:
+            head = item.get("head") if isinstance(item, dict) else None
+            if not isinstance(head, dict):
+                raise ClaError("Ein Pull Request in der Antwort von GitHub hat keinen Kopf-Commit.")
+            if head.get("sha") == sha:
+                numbers.add(_check_number(item.get("number")))
+        return sorted(numbers)
+
     def set_status(self, sha, state, description, target_url):
         if not isinstance(sha, str) or not _SHA.fullmatch(sha):
             raise ClaError("Ungültige Prüfsumme des Commits.")
@@ -490,7 +523,7 @@ class GitHub:
 
 # ── Ablauf ───────────────────────────────────────────────────────────────────
 def pull_request_number(event):
-    """Nummer des Pull Requests aus dem Ereignis, ``None`` wenn es keinen betrifft (Kommentar an einem Issue)."""
+    """Nummer des Pull Requests aus dem Ereignis, ``None`` wenn es keine nennt (Kommentar an einem Issue, ``workflow_run``)."""
     if not isinstance(event, dict):
         raise ClaError("Die Ereignisdatei enthält kein JSON-Objekt.")
     pull = event.get("pull_request")
@@ -500,6 +533,22 @@ def pull_request_number(event):
     if isinstance(issue, dict) and issue.get("pull_request"):
         return _check_number(issue.get("number"))
     return None
+
+
+def workflow_run_head(event):
+    """Kopf-Commit des Laufs hinter einem ``workflow_run``-Ereignis, sonst ``None``.
+
+    ``None`` heißt: nichts zu prüfen – das Ereignis ist keines von ``workflow_run``, oder der Lauf ging nicht von
+    einem Pull Request aus. Aus dem Ereignis kommt nur dieser eine Wert, geprüft auf genau 40 Hex-Zeichen; die Liste
+    ``pull_requests`` bleibt unbenutzt (bei Pull Requests aus Forks ist sie leer).
+    """
+    run = event.get("workflow_run")
+    if not isinstance(run, dict) or run.get("event") != "pull_request":
+        return None
+    sha = run.get("head_sha")
+    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        raise ClaError("Das Ereignis nennt keinen gültigen Kopf-Commit des Laufs (erwartet: 40 Hex-Zeichen).")
+    return sha
 
 
 def _owner_id(event):
@@ -529,17 +578,8 @@ def cla_url(event, env):
     return f"{server}/{repo}/blob/{branch}/CLA.md"
 
 
-def run(event, env, github, cla_text):
-    """Prüfung für ein Ereignis; 0 auch bei fehlender Zustimmung (das Ergebnis trägt der Status)."""
-    number = pull_request_number(event)
-    if number is None:
-        _info("Das Ereignis gehört zu keinem Pull Request – nichts zu prüfen.")
-        return 0
-    version = cla_version(cla_text)
-    cla_sha256 = hashlib.sha256(cla_text.encode("utf-8")).hexdigest()
-    owner_id = _owner_id(event)
-    fallback_url = cla_url(event, env)
-
+def check_pull_request(number, github, owner_id, version, cla_sha256, fallback_url):
+    """Prüfung eines Pull Requests, alles frisch über die API: erst der Status, dann der Nachweis je Zustimmung."""
     pr = github.pull(number)
     head = pr.get("head") if isinstance(pr, dict) else None
     sha = head.get("sha") if isinstance(head, dict) else None
@@ -558,6 +598,28 @@ def run(event, env, github, cla_text):
             continue
         github.add_comment(number, record_body(login, account_id, comment, version, cla_sha256))
         _info(f"Zustimmung von {safe_login(login)} (GitHub-ID {account_id}) festgehalten.")
+
+
+def run(event, env, github, cla_text):
+    """Prüfung für ein Ereignis; 0 auch bei fehlender Zustimmung (das Ergebnis trägt der Status).
+
+    Alles, was sich ohne Netz prüfen lässt, steht vor dem ersten Aufruf der API.
+    """
+    number = pull_request_number(event)
+    head_sha = workflow_run_head(event) if number is None else None
+    if number is None and head_sha is None:
+        _info("Das Ereignis gehört zu keinem Pull Request – nichts zu prüfen.")
+        return 0
+    version = cla_version(cla_text)
+    cla_sha256 = hashlib.sha256(cla_text.encode("utf-8")).hexdigest()
+    owner_id = _owner_id(event)
+    fallback_url = cla_url(event, env)
+
+    numbers = [number] if head_sha is None else github.open_pulls_with_head(head_sha)
+    if not numbers:
+        _info("Kein offener Pull Request hat den Kopf-Commit des Laufs – nichts zu prüfen.")
+    for pull_number in numbers:
+        check_pull_request(pull_number, github, owner_id, version, cla_sha256, fallback_url)
     return 0
 
 
