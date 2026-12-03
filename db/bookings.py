@@ -418,9 +418,9 @@ class BookingsMixin:
             for entry in entries:
                 if tx:
                     tx.log.append(entry)
-                else:
-                    self._log_sql(*entry)
-        
+                elif self._log_sql(*entry) is False:
+                    break                         # Die Warnung steht im Server-Log; kein späterer Eintrag ohne den früheren.
+
         return last_id
     def backfill_booking_fields(self, booking_id, coa_id=None, tax_rate=None,
                                 tax_amount=None, contact_id=None,

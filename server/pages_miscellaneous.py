@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
 Seite „Daten“ (Adresse ``/miscellaneous``) – Datensicherung, vorhandene Sicherungen, Wiederherstellung, Bestand leeren (nur Administratoren,
-nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen; ganz oben, nur bei Funden, der Kasten „Werte, die keine Zahlen sind“ (``_numbers_box``). Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
+nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen; ganz oben, nur bei Funden, die Kästen „Werte, die keine Zahlen sind“ (``_numbers_box``) und „Trigger und Sichten, die nicht von der App stammen“ (``_foreign_objects_box``). Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
 """
 import html as _html
 import re
@@ -366,6 +366,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     # DB-Export stehen auf der About-Seite, siehe ``pages.PageAbout``); darüber, nur bei Funden, der Kasten der Zahlenspalten
     s += '\t<div class="grid1Col gridMiddle">'
     s += _numbers_box(db)
+    s += _foreign_objects_box(db)
     # ── DATEV Export ──────────────────────────────────────────────────────────
     s += '\t\t<div class="rectRounded">'
     import datetime
@@ -1125,6 +1126,35 @@ def _numbers_box(db):
     '''
 
 
+#: Der Kasten „Trigger und Sichten, die nicht von der App stammen“ (``_foreign_objects_box``, nur bei Funden): Titel, Zeile je Objekt (``foreign_line``) und Hinweis stehen
+#: nur hier. Genannt werden Art und Namen – nie der SQL-Text eines Objekts.
+FOREIGN_TITLE = 'Trigger und Sichten, die nicht von der App stammen'
+FOREIGN_HINT = ('Diese Objekte wurden außerhalb der Masken angelegt, etwa über die SQL-Konsole oder mit einer zurückgespielten Sicherung. Ein Trigger kann '
+                'jede spätere Buchung verändern. Prüfen und entfernen lässt sich das über die SQL-Konsole (Administrator).')
+
+
+def foreign_line(kind, name, table):
+    """Die Zeile eines Objekts (``Database.foreign_schema_objects``): ``Trigger <Name> an Tabelle <Tabelle>`` bzw. ``Sicht <Name>``."""
+    return f'Trigger {name} an Tabelle {table}' if kind == 'trigger' else f'Sicht {name}'
+
+
+def _foreign_objects_box(db):
+    """Der Kasten „Trigger und Sichten, die nicht von der App stammen“: nur, wenn ``Database.foreign_schema_objects`` etwas findet – auch im Demo-Modus (die Prüfung
+    ändert nichts). Er nennt Art und Namen und den Hinweis; ein Knopf oder eine Aktion gehört nicht dazu: Geprüft und entfernt wird über die SQL-Konsole. Die Namen sind
+    frei wählbar und stehen maskiert da."""
+    found = db.foreign_schema_objects()
+    if not found:
+        return ''
+    items = ''.join(f'<li>{_html.escape(foreign_line(kind, name, table), quote=True)}</li>' for kind, name, table in found)
+    return f'''
+    <div class="rectRounded">
+        <h2>{_html.escape(FOREIGN_TITLE)}</h2>
+        <ul>{items}</ul>
+        <p class="hint">{_html.escape(FOREIGN_HINT)}</p>
+    </div>
+    '''
+
+
 def PageNonNumeric(findings):
     """Die feste Seite, wenn eine Anfrage scheitert und der Bestand Werte enthält, die keine Zahlen sind (``server/app.py``, nur auf dem Fehlerweg):
     Überschrift, ein Satz, die Funde wie im Kasten der Seite *Daten* (``findings`` aus ``Database.non_numeric_values``), derselbe Hinweis und ein
@@ -1208,13 +1238,21 @@ RESET_QUESTION = 'Bestand wirklich leeren? Vorher entsteht eine Datensicherung, 
 
 def _reset_box(db):
     """Der Kasten „Bestand leeren“ (``POST /data/reset``, ``server/stock_reset.py``): nur für Administratoren
-    (``auth.sql_console_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
+    (``auth.admin_tools_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
     aus ``Database.reset_stock_preview``, maskiert) und was bleibt; Bestätigungswort Pflicht, Rückfrage vor dem Absenden. Die Meldung
-    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``."""
+    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``.
+
+    Einzige Ausnahme: Ein Administrator in einer Sitzung mit „Angemeldet bleiben“ (``auth.admin_tools_remembered``) sieht statt des Formulars den Titel
+    und den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT`` als Hinweis – ohne Formular, Feld, Knopf und Skript."""
     import auth
-    from server.pages import script_json
-    if _demo.is_active() or not auth.sql_console_allowed():
+    from server.pages import FUNCTION_REMEMBERED_TEXT, script_json
+    if _demo.is_active():
         return ''
+    if not auth.admin_tools_allowed():
+        if not auth.admin_tools_remembered():
+            return ''
+        return ('\n    <div class="rectRounded">\n        <h2>&#x1F9F9; Bestand leeren</h2>\n'
+                f'        <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>\n    </div>\n    ')
     counts = db.reset_stock_preview()
     goes = ', '.join(f'{_html.escape(label)} ({_html.escape(str(int(counts[key])))})' for label, key in RESET_GOES)
     question = _html.escape(script_json(RESET_QUESTION), quote=True)

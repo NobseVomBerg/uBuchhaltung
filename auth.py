@@ -417,14 +417,40 @@ def admin_exists(db_path=None):
 def sql_console_allowed(db_path=None):
     """Darf der aktuelle Nutzer die SQL-Konsole verwenden?
 
-    Nur Administratoren. Solange die Installation nicht eingerichtet ist (Werkzeuge,
-    Tests ohne Einrichtung), gibt es keine Einschränkung.
+    Nur Administratoren in einer gewöhnlichen Anmeldung: Eine Sitzung mit „Angemeldet bleiben“ (90 Tage, ``userctx.remembered_session``) lässt die Konsole nie
+    zu, auch einem Administrator nicht – er meldet sich am PC neu an (``sql_console_remembered``). Die automatische Anmeldung hat keine Sitzung und gilt als
+    gewöhnlich. Solange die Installation nicht eingerichtet ist (Werkzeuge, Tests ohne Einrichtung), gibt es keine Einschränkung.
+
+    Dieselbe Frage entscheidet über den DB-Export und das Leeren des Bestands (``admin_tools_allowed``).
     """
     import userctx
     if not userctx.auth_enabled():
         return True
     user = userctx.get_user()
+    return bool(user and is_admin(user, db_path)) and not userctx.remembered_session()
+
+
+def sql_console_remembered(db_path=None):
+    """Bleibt dem aktuellen Nutzer die SQL-Konsole nur verschlossen, weil seine Sitzung „Angemeldet bleiben“ ist – er wäre sonst berechtigt (Administrator)? Damit
+    unterscheiden die About-Seite und die Antwort von ``POST /execute_sql`` den Hinweis auf die gemerkte Sitzung von der Ablehnung eines Nutzers ohne das Recht."""
+    import userctx
+    if not userctx.auth_enabled() or not userctx.remembered_session():
+        return False
+    user = userctx.get_user()
     return bool(user and is_admin(user, db_path))
+
+
+def admin_tools_allowed(db_path=None):
+    """Darf der aktuelle Nutzer die Werkzeuge des Administrators benutzen – SQL-Konsole, DB-Export und „Bestand leeren“? Dieselbe Prüfung wie ``sql_console_allowed``
+    (sie ruft diese auf; ``sql_console_allowed`` bleibt der Name dort, wo es um die Konsole selbst geht): nur Administratoren in einer gewöhnlichen Anmeldung.
+    DB-Export und „Bestand leeren“ fragen hier, damit der Name sagt, was die Prüfung steuert."""
+    return sql_console_allowed(db_path)
+
+
+def admin_tools_remembered(db_path=None):
+    """Bleiben die Werkzeuge des Administrators dem aktuellen Nutzer nur verschlossen, weil seine Sitzung „Angemeldet bleiben“ ist – er wäre sonst berechtigt? Dieselbe
+    Frage wie ``sql_console_remembered``: Sie wählt für DB-Export und „Bestand leeren“ den Satz für die gemerkte Sitzung statt der Ablehnung für Nicht-Administratoren."""
+    return sql_console_remembered(db_path)
 
 
 def auto_login_user(db_path=None):
@@ -493,37 +519,41 @@ def create_session(username, db_path=None, ttl=None, remember=False, now=None):
 
 
 def use_session(token, db_path=None, now=None):
-    """Eine Sitzung benutzen: ``(Benutzername, neue Laufzeit)``. Ohne gültige Sitzung ``(None, None)``; eine abgelaufene wird
+    """Eine Sitzung benutzen: ``(Benutzername, neue Laufzeit, gemerkt)``. Ohne gültige Sitzung ``(None, None, False)``; eine abgelaufene wird
     dabei gelöscht.
 
     Die neue Laufzeit (Sekunden, für ``Max-Age`` des Cookies) gibt es nur, wenn eine GEMERKTE Sitzung gerade verlängert wurde –
     höchstens einmal je ``REMEMBER_RENEW_AFTER``; sonst ``None``. Verlängert wird nur das Ablaufdatum: Das Token bleibt, weil
     das CSRF-Token daran hängt. Eine Sitzung ohne „Angemeldet bleiben“ wird nie verlängert. Lässt sich die Verlängerung gerade
     nicht schreiben (Datenbank belegt), gilt die Sitzung trotzdem bis zu ihrem bisherigen Ablauf; die nächste Anfrage versucht es
-    wieder."""
+    wieder.
+
+    ``gemerkt``: Es ist eine Sitzung mit „Angemeldet bleiben“ (``Sessions.Remember``). Der Türsteher stellt es dem Request-Kontext
+    bereit (``userctx.remembered_session``); die SQL-Konsole steht so einer Sitzung nicht offen (``sql_console_allowed``)."""
     if not token:
-        return None, None
+        return None, None, False
     now = _now() if now is None else int(now)
 
     def use(con):
         row = con.execute("SELECT Username, ExpiresAt, Remember FROM Sessions WHERE Token = ?", (token,)).fetchone()
         if row is None:
-            return None, None
+            return None, None, False
         username, expires, remember = row
+        remembered = bool(remember)
         if expires < now:
             con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
             con.commit()
-            return None, None
+            return None, None, False
         if not remember or now - (expires - REMEMBER_TTL) < REMEMBER_RENEW_AFTER:
-            return username, None
+            return username, None, remembered
         try:
             changed = con.execute("UPDATE Sessions SET ExpiresAt = ? WHERE Token = ? AND Remember = 1",
                                   (now + REMEMBER_TTL, token)).rowcount
             con.commit()
         except sqlite3.OperationalError:
-            return username, None
+            return username, None, remembered
         # Keine Zeile getroffen: Die Sitzung wurde inzwischen beendet (Abmelden, Passwortwechsel) – dann gibt es auch kein Cookie
-        return username, (REMEMBER_TTL if changed else None)
+        return username, (REMEMBER_TTL if changed else None), remembered
     return _with_sessions(db_path, use)
 
 

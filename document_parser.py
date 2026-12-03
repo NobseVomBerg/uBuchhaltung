@@ -14,6 +14,7 @@ import shutil
 import stat
 import threading
 import time
+import unicodedata
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 try:
@@ -109,8 +110,10 @@ def _rotate_if_needed(path):
 
 # ── SQL-Protokoll: Zerlegung und Maske ───────────────────────────────────────
 _SQL_OPENER = re.compile(r"['\"`\[]|--|/\*")
-_SQL_WHITESPACE = re.compile(r'[ \t\n\v\f\r]+')                  # der Leerraum der SQLite-Zerlegung (nicht ``str.split``: kein NBSP)
-_LOG_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')   # Steuerzeichen und alles, was ``str.splitlines`` als Zeilenende trennt
+_SQL_WHITESPACE = re.compile(r'[ \t\n\f\r]+')                      # der Leerraum der SQLite-Zerlegung: nicht ``str.split`` (kein NBSP) und kein ``\v`` (für SQLite ein ungültiges Zeichen)
+_LOG_ODD = re.compile(r'[^\x20-\x7e]')                           # alles außer druckbarem ASCII: nur dort kann ein Zeichen maskiert werden müssen
+_LOG_MASKED = ('Cc', 'Cf')                                       # Steuer- und Formatzeichen (Richtungs- und Nullbreite-Zeichen, BOM) …
+_LOG_MASKED_EXTRA = '\u2028\u2029'                               # … dazu alles, was ``str.splitlines`` als Zeilenende trennt
 _LOG_ESCAPES = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
 
@@ -158,11 +161,16 @@ def sql_pieces(sql):
 
 def _mask_log_text(text):
     """``text`` für eine Zeile des lesbaren Protokolls: Zeilenumbruch, Wagenrücklauf, Tabulator und jedes andere Steuerzeichen (auch Zeilentrenner wie
-    U+2028) stehen sichtbar als ``\\n``, ``\\r``, ``\\t``, ``\\xNN`` bzw. ``\\uNNNN`` da – ein Wert kann so keine Zeile und keinen Eintrag vortäuschen."""
+    U+2028) und jedes Formatzeichen (Unicode-Kategorie ``Cf``: Richtungsumschalter, Nullbreite-Zeichen, BOM) stehen sichtbar als ``\\n``, ``\\r``, ``\\t``,
+    ``\\xNN``, ``\\uNNNN`` bzw. ``\\UNNNNNNNN`` da – ein Wert kann so keine Zeile und keinen Eintrag vortäuschen und im Protokoll nichts umordnen oder
+    verstecken."""
     def escaped(match):
         char = match.group()
-        return _LOG_ESCAPES.get(char) or (f'\\x{ord(char):02x}' if ord(char) < 0x100 else f'\\u{ord(char):04x}')
-    return _LOG_CONTROL.sub(escaped, str(text))
+        if unicodedata.category(char) not in _LOG_MASKED and char not in _LOG_MASKED_EXTRA:
+            return char
+        code = ord(char)
+        return _LOG_ESCAPES.get(char) or (f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
+    return _LOG_ODD.sub(escaped, str(text))
 
 
 def _compact_pieces(sql):
@@ -301,11 +309,13 @@ class DocumentParser:
         """Log SQL statements to file for audit trail.
 
         ``sql_operations.log`` (lesbar): Der Befehl steht mit zusammengefasstem Leerraum da (``_readable_text``; eine mehrzeilige Vorlage in
-        einer Zeile), Zeilenumbrüche und andere Steuerzeichen in Beschreibung, Befehl und Parametern maskiert (``_mask_log_text``): Ein Eintrag belegt
-        genau die Zeilen des Formats, kein Wert täuscht einen Kopf oder Eintrag vor, ein Umbruch im Wert bleibt sichtbar.
+        einer Zeile), Zeilenumbrüche, andere Steuerzeichen und Formatzeichen in Beschreibung, Befehl und Parametern maskiert (``_mask_log_text``): Ein
+        Eintrag belegt genau die Zeilen des Formats, kein Wert täuscht einen Kopf oder Eintrag vor, ein Umbruch im Wert bleibt sichtbar.
         ``sql_operations.sql`` (zum Nachspielen): ein Befehl samt ``;``; Zeichenketten, Bezeichner in Anführungszeichen und Kommentare
-        bleiben Byte für Byte (``_replay_text``) – ein Wert mit Zeilenumbruch verteilt den Eintrag auf mehrere Zeilen, wird aber beim
-        Nachspielen derselbe. Ohne Zeilenübersetzung geschrieben (``newline=''``), sonst änderte Windows jeden Zeilenumbruch im Wert."""
+        bleiben Byte für Byte (``_replay_text``): Der Befehl steht da, wie ``log_sql`` ihn bekommt. Die Schreibwege der Datenbankschicht
+        (``Database._log_sql``) setzen jedes Steuerzeichen eines Werts als ``char(…)`` ein (``db.core.log_sql_literal``), ihre Einträge sind einzeilig;
+        ein Literal mit Zeilenumbruch, das ein Aufrufer selbst schreibt (ein Befehl der SQL-Konsole), verteilt den Eintrag auf mehrere Zeilen und wird
+        beim Nachspielen derselbe. Ohne Zeilenübersetzung geschrieben (``newline=''``), sonst änderte Windows jeden Zeilenumbruch im Wert."""
         # Detailed log with timestamps and descriptions
         log_file = os.path.join(self.log_dir, "sql_operations.log")
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')

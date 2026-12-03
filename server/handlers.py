@@ -26,7 +26,7 @@ from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
 from . import wiso_upload
-from .pages import Header1, Header2, Header3, Footer
+from .pages import FUNCTION_REMEMBERED_TEXT, Header1, Header2, Header3, Footer
 from .pages_invoice import article_json
 from .pages_receipts import suggestions_empty_text
 from .import_preview import (UploadClassifier, bank_stock_for, classify_duplicates, duplicate_rows, file_transactions,
@@ -1699,7 +1699,8 @@ def handle_backup_leftovers(db: Database, post_data):
 
 #: Bestand leeren (``POST /data/reset``): Im Demo-Modus teilen alle Besucher ein Verzeichnis – 403, die Seite zeigt den Kasten nicht.
 RESET_DEMO_REFUSED = 'Im Demo-Modus lässt sich der Bestand nicht leeren.'
-#: Wie die SQL-Konsole nur für Administratoren (``auth.sql_console_allowed``) – sonst 403, nichts geändert.
+#: Wie die SQL-Konsole nur für Administratoren (``auth.admin_tools_allowed``) – sonst 403, nichts geändert. Einem Administrator in einer Sitzung mit
+#: „Angemeldet bleiben“ antwortet die Route mit ``pages.FUNCTION_REMEMBERED_TEXT`` (``auth.admin_tools_remembered``), ebenfalls 403.
 RESET_ADMIN_REFUSED = 'Den Bestand leeren können nur Administratoren.'
 RESET_WORD_MISSING = 'Zur Bestätigung bitte LEEREN eintippen – es wurde nichts geändert.'
 RESET_FAILED = 'Das Leeren ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
@@ -1709,7 +1710,8 @@ def handle_data_reset(db: Database, post_data):
     """Den Bestand des angemeldeten Benutzers leeren (``POST /data/reset``, ``server/stock_reset.py``, ``db/reset.py``).
 
     Vor jedem Schreiben, in dieser Reihenfolge: Demo-Modus → ``(403, RESET_DEMO_REFUSED)``; kein Administrator →
-    ``(403, RESET_ADMIN_REFUSED)``; Feld ``confirm_word`` nicht genau ``LEEREN`` (Leerraum außen zählt nicht) → Weiterleitung mit
+    ``(403, RESET_ADMIN_REFUSED)``, ein Administrator in einer Sitzung mit „Angemeldet bleiben“ → ``(403, FUNCTION_REMEMBERED_TEXT)``; Feld
+    ``confirm_word`` nicht genau ``LEEREN`` (Leerraum außen zählt nicht) → Weiterleitung mit
     ``RESET_WORD_MISSING``. Dann sperrt, sichert und leert ``stock_reset.reset`` – alles außer der Einrichtung (``db/reset.py``).
 
     Weiterleitung auf ``/miscellaneous?reset=ok|error&msg=…``: bei Erfolg die Zusammenfassung (``stock_reset.summary``: Zahlen und der
@@ -1721,8 +1723,8 @@ def handle_data_reset(db: Database, post_data):
 
     if demo.is_active():
         return 403, RESET_DEMO_REFUSED
-    if not auth.sql_console_allowed():
-        return 403, RESET_ADMIN_REFUSED
+    if not auth.admin_tools_allowed():
+        return 403, (FUNCTION_REMEMBERED_TEXT if auth.admin_tools_remembered() else RESET_ADMIN_REFUSED)
     words = post_data.get('confirm_word', [])
     if len(words) != 1 or words[0].strip() != stock_reset.CONFIRM_WORD:
         return 303, f"/miscellaneous?reset=error&msg={quote(RESET_WORD_MISSING, safe='')}"
@@ -1741,13 +1743,14 @@ def handle_data_reset(db: Database, post_data):
 
 
 def handle_db_export(db: Database):
-    """Alle Tabellen als INSERT-Statements nach <Datenordner des Benutzers>/db-export.sql schreiben – nur für die, die die SQL-Konsole
-    benutzen dürfen (``auth.sql_console_allowed``): Sonst ``(403, DB_EXPORT_REFUSED)``, und es wird nichts geschrieben. Das Ergebnis steht
+    """Alle Tabellen als INSERT-Statements nach <Datenordner des Benutzers>/db-export.sql schreiben – nur für die, die die Werkzeuge des Administrators
+    benutzen dürfen (``auth.admin_tools_allowed``): Sonst ``(403, DB_EXPORT_REFUSED)`` – einem Administrator in einer Sitzung mit „Angemeldet bleiben“
+    ``(403, FUNCTION_REMEMBERED_TEXT)`` –, und es wird nichts geschrieben. Das Ergebnis steht
     auf der About-Seite, bei der auch der Kasten des Exports steht: ``/about?export=ok&tables=…&rows=…`` bzw. ``/about?export=error``
     (der volle Fehler steht im Server-Log, nie in der Adresse)."""
     import os
-    if not auth.sql_console_allowed():
-        return 403, DB_EXPORT_REFUSED
+    if not auth.admin_tools_allowed():
+        return 403, (FUNCTION_REMEMBERED_TEXT if auth.admin_tools_remembered() else DB_EXPORT_REFUSED)
     filepath = os.path.join(userctx.user_data_dir(), 'db-export.sql')
     try:
         tables, rows = db.export_to_sql(filepath)
@@ -2337,13 +2340,14 @@ _CONSOLE_PROGRESS_STEPS = 1000          # der Fortschrittshandler läuft alle n 
 _CONSOLE_MAX_VALUE_BYTES = 2_000_000    # größter einzelner Wert (SQLITE_LIMIT_LENGTH, ab Python 3.11)
 _CONSOLE_MAX_COLUMNS = 250              # Spalten je Ergebnis/Tabelle (SQLITE_LIMIT_COLUMN, ab Python 3.11)
 _CONSOLE_MAX_OUTPUT_ROWS = 200_000      # Zeilen der Ausgabe je Anfrage (Kopfzeilen mitgezählt)
-_CONSOLE_MAX_OUTPUT_BYTES = 20_000_000  # Bytes der Ausgabe je Anfrage, wie die JSON-Antwort sie trägt (_console_json_size)
+_CONSOLE_MAX_OUTPUT_BYTES = 20_000_000  # Bytes der Ausgabe und der Fehlertexte je Anfrage, wie die JSON-Antwort sie trägt (_console_json_size)
 # Seit 2.3.11: Grenzen der Eingabe (_console_statements prüft sie, bevor etwas läuft), der Fehlerliste und der Platte.
 _CONSOLE_MAX_SQL_BYTES = 10_000_000     # UTF-8-Bytes der Eingabe (die Anfrage selbst endet ohnehin bei MAX_FORM_BODY)
 _CONSOLE_MAX_STATEMENTS = 200_000       # Befehle je Anfrage
 _CONSOLE_MAX_SPLIT_TRIES = 2_000        # je Befehl geprüfte Semikolons: sonst würde ein Text voller Semikolons quadratisch
 _CONSOLE_MAX_SPLIT_SCAN = 500_000_000   # … und so viele Zeichen darf das Trennen insgesamt erneut lesen (Semikolons in Texten)
 _CONSOLE_MAX_ERRORS = 100               # Einträge in "errors"; weitere fasst eine Zeile „… n weitere Fehler“ zusammen
+_CONSOLE_MAX_ERROR_CHARS = 2000         # Zeichen je Eintrag in "errors" (ein längerer endet auf „…“); die Bytes zählen in die Grenze der Ausgabe
 _CONSOLE_MAX_GROWTH_BYTES = 1_000_000_000   # Schreibmodus: so viel darf die Datenbankdatei wachsen (PRAGMA max_page_count)
 _CONSOLE_MIN_FREE_BYTES = 256_000_000   # freier Platz im Datenordner und in den Temp-Ordnern: sinkt er darunter, bricht die Anfrage ab
 _CONSOLE_MAX_DISK_BYTES = 1_000_000_000  # … ebenso, wenn der freie Platz seit Beginn der Anfrage um mehr gesunken ist
@@ -2439,12 +2443,18 @@ class _ConsoleRefused(Exception):
     """Die Eingabe überschreitet eine Grenze der Konsole; ``str(…)`` ist der Text für den Nutzer."""
 
 
+#: Der Leerraum, den SQLite beim Zerlegen eines Befehls kennt (``_console_statements``, ``_console_log_text``): Leerzeichen, Tabulator, Zeilenumbruch,
+#: Seitenvorschub, Wagenrücklauf. Anderer Leerraum (ein geschütztes Leerzeichen, U+2028 …) gehört zu einem Bezeichner und darf am Rand nicht wegfallen.
+_SQLITE_SPACE = ' \t\n\f\r'
+
+
 def _console_statements(sql):
     """Die Befehle einer Eingabe der SQL-Konsole als Liste.
 
     Getrennt wird an einem ``;`` nur dort, wo ``sqlite3.complete_statement`` den Text seit dem letzten Befehl als vollständig
     ansieht: Semikolons in Zeichenketten, Kommentaren und Rümpfen von Triggern (``BEGIN … END;``) trennen nichts. Der Rest
-    ohne abschließendes ``;`` ist der letzte Befehl; leere Befehle (nur Leerraum oder ``;``) entfallen. Die Grenzen
+    ohne abschließendes ``;`` ist der letzte Befehl; leere Befehle (nur Leerraum oder ``;``) entfallen. Als Leerraum am Rand eines Befehls zählt nur der von SQLite
+    (``_SQLITE_SPACE``), nie Unicode-Leerraum: Ausgeführt wird, was eingegeben wurde. Die Grenzen
     (_CONSOLE_MAX_SQL_BYTES, _CONSOLE_MAX_STATEMENTS, _CONSOLE_MAX_SPLIT_TRIES, _CONSOLE_MAX_SPLIT_SCAN) gelten vor jeder
     Ausführung: Wer sie überschreitet, bekommt ``_ConsoleRefused`` mit Klartext, und nichts läuft.
     """
@@ -2466,8 +2476,8 @@ def _console_statements(sql):
             raise _ConsoleRefused('Die Eingabe enthält ein ungültiges Zeichen – nichts wurde ausgeführt.') from None
         if complete:
             start, tries = position + 1, 0
-            if piece.replace(';', '').strip():
-                commands.append(piece.strip())
+            if piece.replace(';', '').strip(_SQLITE_SPACE):
+                commands.append(piece.strip(_SQLITE_SPACE))
                 if len(commands) > _CONSOLE_MAX_STATEMENTS:
                     raise _ConsoleRefused(too_many)
         else:
@@ -2477,7 +2487,7 @@ def _console_statements(sql):
                 raise _ConsoleRefused(f'Befehl {len(commands) + 1}: zu viele Semikolons in einer Zeichenkette oder einem '
                                       'Kommentar – nichts wurde ausgeführt.')
         position = sql.find(';', position + 1)
-    rest = sql[start:].strip()
+    rest = sql[start:].strip(_SQLITE_SPACE)
     if rest:
         commands.append(rest)
         if len(commands) > _CONSOLE_MAX_STATEMENTS:
@@ -2490,7 +2500,9 @@ def _console_log_text(command):
 
     Ein Eintrag der Konsole in sql_operations.sql trägt so nur, was der Befehl ausführt – ein Zeilenkommentar vor dem Rest des Befehls
     verschluckte beim Nachspielen sonst Zeilen, die er nicht meint. Zeichenketten und Bezeichner in Anführungszeichen bleiben unberührt
-    (Zerlegung: ``document_parser.sql_pieces``, dieselbe wie in ``DocumentParser.log_sql``)."""
+    (Zerlegung: ``document_parser.sql_pieces``, dieselbe wie in ``DocumentParser.log_sql``). Am Rand fällt nur der Leerraum von SQLite weg
+    (Leerzeichen, Tabulator, Zeilenumbruch, Seitenvorschub, Wagenrücklauf), nie Unicode-Leerraum: Ein Bezeichner darf auf ein geschütztes
+    Leerzeichen enden."""
     kept = []
     for kind, text in sql_pieces(command):
         if kind != 'comment':
@@ -2499,7 +2511,7 @@ def _console_log_text(command):
             kept.append('\n' if text.endswith('\n') else '')        # das Zeilenende bleibt, der Kommentar davor geht
         else:
             kept.append(' ')
-    return ''.join(kept).strip().rstrip(';').rstrip()
+    return ''.join(kept).strip(_SQLITE_SPACE).rstrip(';').rstrip(_SQLITE_SPACE)
 
 
 def _console_write_log(commands):
@@ -2604,9 +2616,18 @@ def _console_result_lines(cursor):
         yield ';'.join(_console_cell(v) for v in row)
 
 
+def _console_error_entry(text):
+    """Ein Eintrag der Fehlerliste, höchstens ``_CONSOLE_MAX_ERROR_CHARS`` Zeichen lang: Ein längerer endet auf „…“. SQLite nennt in manchen Fehlern große Teile der
+    Eingabe oder eines Wertes (fts5, JSON); bis zu 100 Einträge dieser Größe wären die ganze Antwort."""
+    if len(text) <= _CONSOLE_MAX_ERROR_CHARS:
+        return text
+    return text[:max(_CONSOLE_MAX_ERROR_CHARS - 1, 0)] + '…'
+
+
 def _console_result(success_count, total, errors, output, **extra):
-    """Die Antwort der Konsole als dict (``handle_execute_sql`` macht JSON daraus)."""
-    return {'success_count': success_count, 'total': total, 'errors': errors, 'output': output, **extra}
+    """Die Antwort der Konsole als dict (``handle_execute_sql`` macht JSON daraus). Jeder Eintrag der Fehlerliste ist auf ``_CONSOLE_MAX_ERROR_CHARS`` Zeichen gekürzt –
+    gleich, woher der Fehler kommt."""
+    return {'success_count': success_count, 'total': total, 'errors': [_console_error_entry(text) for text in errors], 'output': output, **extra}
 
 
 def _console_undone(conn, write, total, errors):
@@ -2762,13 +2783,16 @@ def _run_console(db, commands, write):
                         # allein träfe auch „no such table: interrupted“.
                         aborted = (state['abort'], i)
                         break
-                    text = f'Befehl {i}: {_console_error_text(e, write)}'
+                    text = _console_error_entry(f'Befehl {i}: {_console_error_text(e, write)}')
                     if write:
                         failure = text
                         break
                     error_count += 1
-                    if len(errors) < _CONSOLE_MAX_ERRORS:
+                    # Die Bytes eines Eintrags zählen wie die der Ausgabe in die Grenze der Antwort: sein Text in der JSON-Form, dazu die zwei Anführungszeichen und das ", " der Liste.
+                    size = _console_json_size(text) + 4
+                    if len(errors) < _CONSOLE_MAX_ERRORS and output_bytes + size <= _CONSOLE_MAX_OUTPUT_BYTES:
                         errors.append(text)
+                        output_bytes += size
                     continue
                 finally:
                     cursor.close()                  # beendet auch ein halb gelesenes Ergebnis (RETURNING) vor dem COMMIT

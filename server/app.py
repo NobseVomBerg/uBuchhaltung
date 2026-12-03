@@ -942,11 +942,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 return False
             return True
         token = self._session_token()
-        user, renewed = auth.use_session(token)
+        user, renewed, remembered = auth.use_session(token)
         if user:
             if renewed:
                 self._session_renewal = self._session_cookie_header(token, renewed)
             userctx.set_user(user)
+            userctx.set_remembered_session(remembered)      # je Anfrage, wie der Benutzer: ``clear()`` zu Beginn jeder Anfrage leert es
             userctx.set_csrf_token(auth.csrf_for(self._csrf_key()))
             return True
         if path in ('/login', '/logout'):
@@ -2480,9 +2481,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path == "/execute_sql":
                 if not auth.sql_console_allowed():
                     import json as _json
+                    # Wer als Administrator nur wegen „Angemeldet bleiben“ ausgeschlossen ist, bekommt den Hinweis darauf; sonst die Ablehnung für Nicht-Administratoren
+                    refusal = (pages.CONSOLE_REMEMBERED_TEXT if auth.sql_console_remembered()
+                               else "Die SQL-Konsole steht nur Administratoren zur Verfügung.")
                     self.respond(403, _json.dumps({
                         "success_count": 0, "total": 0, "output": "",
-                        "errors": ["Die SQL-Konsole steht nur Administratoren zur Verfügung."],
+                        "errors": [refusal],
                     }, ensure_ascii=False), content_type="application/json")
                 else:
                     content = handlers.handle_execute_sql(db, post_data)

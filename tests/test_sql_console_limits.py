@@ -20,7 +20,9 @@ beenden. Deshalb gelten je Anfrage:
   3. Ausgabegrenzen für Zeilen (Kopfzeilen zählen mit) und Bytes über alle Ergebnisse der Anfrage – gezählt
      wird, was die JSON-Antwort trägt (ein Steuerzeichen als ``\\u00XX``, der Zeilenumbruch als ``\\n``);
      danach wird nicht weiter gelesen und eine Hinweiszeile angehängt, die Befehle laufen und
-     werden festgeschrieben.
+     werden festgeschrieben. Die Fehlertexte gehören dazu: Jeder Eintrag der Fehlerliste ist auf
+     ``_CONSOLE_MAX_ERROR_CHARS`` Zeichen gekürzt (mit „…“ am Ende), und seine Bytes – in der JSON-Form, mit den
+     Anführungszeichen und dem Komma der Liste – zählen in dieselbe Grenze wie die Ausgabe.
 
 Befehle, die schreiben, laufen mit ``write=True`` (Schreibmodus); alles andere im Lesemodus, dem Standard.
 
@@ -523,7 +525,7 @@ def test_the_console_page_names_the_time_limit_in_force(probe_db):
     """Der Hinweis über dem Eingabefeld darf nicht von der Grenze abweichen, die tatsächlich gilt."""
     html = PageAbout(probe_db)
     assert 'id="sql_input"' in html
-    assert f"läuft höchstens {handlers._CONSOLE_TIME_LIMIT_S} Sekunden" in html
+    assert f"Zeitgrenze je Anfrage: {handlers._CONSOLE_TIME_LIMIT_S} Sekunden" in html
 
 
 # ── Teil 1: HTTP ─────────────────────────────────────────────────────────────
@@ -718,6 +720,7 @@ def test_the_limits_are_not_loosened():
     assert 0 < handlers._CONSOLE_MAX_COLUMNS <= 250
     assert 0 < handlers._CONSOLE_MAX_OUTPUT_ROWS <= 200_000
     assert 0 < handlers._CONSOLE_MAX_OUTPUT_BYTES <= 20_000_000
+    assert 0 < handlers._CONSOLE_MAX_ERROR_CHARS <= 2000
 
 
 # ── Teil 3: Ausgabegrenzen ───────────────────────────────────────────────────
@@ -823,6 +826,131 @@ def test_json_size_is_what_the_answer_carries(text):
     answer = json.dumps({"output": text}, ensure_ascii=False).encode("utf-8")
     assert handlers._console_json_size(text) == len(answer) - len(b'{"output": ""}')
     assert handlers._console_json_size(text) >= len(text.encode("utf-8"))
+
+
+# ── Teil 3b: Fehlertexte zählen zur Grenze der Antwort ───────────────────────
+def _no_such_table(length):
+    """Ein Befehl, dessen Fehlertext den ganzen Namen nennt – so lang wie der Name: ``Befehl 1: no such table: aaa…``."""
+    return f'SELECT * FROM "{"a" * length}"'
+
+
+ERROR_START = "Befehl 1: no such table: "                       # 25 Zeichen
+
+
+def test_an_error_text_is_cut_to_the_limit_and_ends_with_an_ellipsis(plain_db, monkeypatch):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    result = _run(plain_db, _no_such_table(200))
+    assert result["errors"] == [ERROR_START + "a" * 14 + "…"] and len(result["errors"][0]) == 40
+    assert (result["success_count"], result["total"], result["output"]) == (0, 1, "")
+
+
+@pytest.mark.parametrize("name_length, kept", [
+    pytest.param(14, True, id="ein-Zeichen-unter-der-Grenze"),
+    pytest.param(15, True, id="genau-die-Grenze"),
+    pytest.param(16, False, id="ein-Zeichen-darueber"),
+])
+def test_an_error_text_of_exactly_the_limit_stays_and_one_more_character_is_cut(plain_db, monkeypatch, name_length, kept):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    (entry,) = _run(plain_db, _no_such_table(name_length))["errors"]
+    assert (entry == ERROR_START + "a" * name_length) is kept
+    assert len(entry) <= 40 and (kept or entry == ERROR_START + "a" * 14 + "…")
+
+
+def test_every_entry_of_the_error_list_is_cut_not_only_the_first(plain_db, monkeypatch):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    result = _run(plain_db, "; ".join(_no_such_table(300) for _ in range(5)))
+    assert len(result["errors"]) == 5 and all(len(entry) == 40 and entry.endswith("a…") for entry in result["errors"])
+
+
+def test_the_limit_of_the_app_is_2000_characters(plain_db):
+    assert handlers._CONSOLE_MAX_ERROR_CHARS == 2000
+    (entry,) = _run(plain_db, _no_such_table(5000))["errors"]
+    assert len(entry) == 2000 and entry.startswith(ERROR_START + "aaa") and entry.endswith("a…")
+    (kept,) = _run(plain_db, _no_such_table(2000 - len(ERROR_START)))["errors"]             # genau 2000 Zeichen: unverändert
+    assert len(kept) == 2000 and not kept.endswith("…")
+
+
+def test_a_failure_while_writing_is_cut_as_well(plain_db, monkeypatch):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 120)                 # der feste Satz „Nichts wurde geändert …“ (95 Zeichen) bleibt ganz
+    result = _run(plain_db, f"INSERT INTO Probe VALUES ('z', 3); {_no_such_table(300)}", write=True)
+    assert result["errors"] == ["Befehl 2: no such table: " + "a" * 94 + "…", NOTHING_CHANGED] and result["rolled_back"] is True
+    assert len(result["errors"][0]) == 120 and len(NOTHING_CHANGED) == 95
+    assert _probe(plain_db) == PROBE_ROWS                                                    # nichts blieb
+
+
+def test_the_answer_cuts_every_error_whatever_its_source(monkeypatch):
+    """Auch ein Fehler, der nicht aus einem Befehl kommt (Fehlschlag beim Festschreiben, beim Starten des Schreibmodus), steht höchstens so lang in der Antwort."""
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    result = handlers._console_result(0, 1, ["x" * 500, "kurz"], "", rolled_back=True)
+    assert result["errors"] == ["x" * 39 + "…", "kurz"] and result["rolled_back"] is True
+
+
+def _error_size(entry):
+    """Die Bytes, die ein Eintrag der Fehlerliste in der JSON-Antwort belegt: sein Text, die zwei Anführungszeichen und das ``, `` der Liste."""
+    return handlers._console_json_size(entry) + 4
+
+
+def test_the_size_of_an_error_entry_is_what_the_json_answer_carries():
+    entries = ["Befehl 1: kurz", "Befehl 2: Käse für 5 € 😀", "Befehl 3: \x01\"\\\n"]
+    assert sum(_error_size(entry) for entry in entries) == len(json.dumps(entries, ensure_ascii=False).encode("utf-8"))
+
+
+@pytest.mark.parametrize("spare, kept", [
+    pytest.param(0, 3, id="genau-die-Summe"),
+    pytest.param(-1, 2, id="ein-Byte-zu-wenig"),
+    pytest.param(45, 3, id="fast-Platz-fuer-einen-weiteren"),
+])
+def test_the_bytes_of_the_errors_count_into_the_limit_of_the_output(plain_db, monkeypatch, spare, kept):
+    """Zehn Fehler zu je 42 Bytes (39 Zeichen und „…“ zu 3 Bytes) plus 4 für die Liste: Die Grenze der Antwort lässt so viele zu, wie hineinpassen – der Rest steht
+    in der Zeile „… n weitere Fehler“."""
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    sizes = [_error_size(ERROR_START.replace("1", str(i)) + "a" * 14 + "…") for i in range(1, 11)]
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", sum(sizes[:3]) + spare)
+    result = _run(plain_db, "; ".join(_no_such_table(200) for _ in range(10)))
+    assert len(result["errors"]) == kept + 1 and result["errors"][-1] == f"… {10 - kept} weitere Fehler"
+    assert result["errors"][0].startswith("Befehl 1: ") and (result["success_count"], result["total"]) == (0, 10)
+    assert len(json.dumps(result["errors"][:kept], ensure_ascii=False).encode("utf-8")) <= sum(sizes[:3]) + spare
+
+
+@pytest.mark.parametrize("limit, listed", [
+    pytest.param(89, True, id="genau-die-Groesse-in-der-Antwort"),
+    pytest.param(88, False, id="ein-Byte-weniger"),
+])
+def test_control_characters_in_an_error_count_with_their_six_bytes_in_the_json_answer(plain_db, monkeypatch, limit, listed):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", limit)
+    result = _run(plain_db, 'SELECT * FROM "' + "\x01" * 10 + '"')                       # 25 Zeichen + 10 × ``\u0001`` = 85, dazu 4
+    assert result["errors"] == ([f"{ERROR_START}{chr(1) * 10}"] if listed else ["… 1 weitere Fehler"])
+
+
+def test_errors_and_output_share_one_budget_in_either_order(plain_db, monkeypatch):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_ERROR_CHARS", 40)
+    error = ERROR_START + "a" * 14 + "…"
+    table = _no_such_table(200)
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", _error_size(error) + 3 + 22)       # ein Fehler, der Kopf „h“ (3) und die Zeile (20 Zeichen + 2)
+    both = _run(plain_db, f"{table}; SELECT 'aaaaaaaaaaaaaaaaaaaa' AS h")
+    assert both["errors"] == [error] and both["output"] == "h\naaaaaaaaaaaaaaaaaaaa"
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", _error_size(error) + 3 + 21)       # ein Byte zu wenig: Die Zeile fällt weg
+    cut = _run(plain_db, f"{table}; SELECT 'aaaaaaaaaaaaaaaaaaaa' AS h")
+    assert cut["errors"] == [error] and cut["output"].startswith("h\n" + NOTE_START)
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", _error_size(error) + 3 + 22)
+    first = _run(plain_db, f"SELECT 'aaaaaaaaaaaaaaaaaaaa' AS h; {table}")                                  # erst die Ausgabe (25), dann der Fehler
+    assert first["output"] == "h\naaaaaaaaaaaaaaaaaaaa" and first["errors"] == [error.replace("Befehl 1", "Befehl 2")]
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", _error_size(error) + 3 + 21)
+    dropped = _run(plain_db, f"SELECT 'aaaaaaaaaaaaaaaaaaaa' AS h; {table}")
+    assert dropped["output"] == "h\naaaaaaaaaaaaaaaaaaaa" and dropped["errors"] == ["… 1 weitere Fehler"]
+
+
+@pytest.mark.skipif(not hasattr(sqlite3.Connection, "setlimit"), reason="ohne setlimit gibt es die Wertgrenze nicht")
+def test_a_big_error_text_from_sqlite_itself_stays_small_in_the_answer(probe_db):
+    """Ein Fehler, der einen Wert von fast 2 MB nennt (der Spaltenfilter von fts5): hundert davon in einer Anfrage ergäben ohne die Grenze an die 200 MB Antwort."""
+    if _run(probe_db, "CREATE VIRTUAL TABLE Volltext USING fts5(Inhalt)", write=True)["errors"]:
+        pytest.skip("diese SQLite-Bauart hat kein fts5")
+    command = "SELECT * FROM Volltext WHERE Volltext MATCH printf('%.*c', 1900000, 'a') || ':x'"
+    (single,) = _run(probe_db, command)["errors"]
+    assert len(single) == 2000 and single.endswith("…")
+    result = _run(probe_db, "; ".join([command] * 100))
+    assert len(result["errors"]) == 100 and all(len(entry) <= 2000 for entry in result["errors"])
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 400_000
 
 
 def test_the_byte_limit_spans_several_selects(probe_db, monkeypatch):

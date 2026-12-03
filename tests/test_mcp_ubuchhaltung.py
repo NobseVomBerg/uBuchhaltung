@@ -1556,6 +1556,27 @@ def test_a_user_without_administrator_rights_gets_an_error(server_port):
     assert "Administratoren" in text
 
 
+def test_the_tool_logs_in_with_an_ordinary_session_that_the_console_accepts(login_mode):
+    """Das Werkzeug meldet sich über ``POST /login`` ohne ``m=1`` und ohne „Angemeldet bleiben“: Seine Sitzung ist gewöhnlich (``Remember = 0``, 7 Tage) und die SQL-Konsole
+    steht ihr offen – eine gemerkte Sitzung (nur die mobile Anmeldung legt sie an) bliebe der Konsole verschlossen."""
+    text, is_error = call(login_mode.server, "sql", query="SELECT 1 AS n")
+    assert not is_error and text.splitlines()[:2] == ['["n"]', "[1]"]
+    with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
+        assert con.execute("SELECT Remember FROM Sessions WHERE Token = ?", (login_mode.client.session_token,)).fetchone() == (0,)
+    info, is_error = call(login_mode.server, "info")
+    assert not is_error and f"Angemeldet als: {ADMIN}" in info
+
+
+def test_a_remembered_session_of_the_tool_gets_the_fixed_sentence_as_a_tool_error(login_mode):
+    """Hätte das Werkzeug eine gemerkte Sitzung (hier von Hand untergeschoben), lehnt die Instanz die Konsole ab; das Werkzeug meldet den festen Satz und führt nichts aus."""
+    login_mode.client.session_token = auth.create_session(ADMIN, remember=True)
+    text, is_error = call(login_mode.server, "sql", query="SELECT 1 AS n")
+    assert is_error
+    assert text == "Die SQL-Konsole steht in einer Sitzung mit „Angemeldet bleiben“ nicht zur Verfügung – bitte am PC neu anmelden."
+    page, is_error = call(login_mode.server, "page", path="/about")                 # die Seiten der Instanz liest dieselbe Sitzung weiter
+    assert not is_error and "Status 200" in page
+
+
 def test_automatic_login_needs_no_credentials(server_port, auto_login):
     server = mcp.Server(env=instance_env(server_port))
     text, is_error = call(server, "sql", query="SELECT COUNT(*) AS n FROM Contacts")
