@@ -245,6 +245,17 @@ im Container, gilt zusätzlich eine Speichergrenze von 768 MB. Je Serverprozess 
 30 MB werden nicht gelesen. Die Lesungen stehen in der Datenbank (Tabelle `DocumentReadings`) und gehören zur Datensicherung.
 Im Demo-Modus ist das Lesen abgeschaltet. Regeln: `docs/regeln/belege.md`.
 
+## PDF-Kontoauszüge und Belegdatum
+
+Eine PDF liest die App nie im Serverprozess selbst: Der Import der Seite *Buchungen* und das Datum beim Upload der Seite *Belege*
+starten dafür je Datei einen kurzlebigen Python-Kindprozess (derselbe Interpreter und dieselben Pakete). Er hat ein hartes
+Zeitlimit von 120 Sekunden; unter Linux, also auch im Container, gilt zusätzlich eine Speichergrenze von 4 GiB Adressraum (ein
+Auszug über 200 Seiten braucht rund 0,8 GiB). Je Serverprozess liest höchstens ein Kind zurzeit; weitere Uploads warten darauf
+(die Wartezeit zählt in ihre 120 Sekunden). Dateien bis 200 MB werden gelesen. Das Kind erbt nur eine feste Liste von
+Umgebungsvariablen (`PATH`, `HOME`, `LANG`, `TZ`, `PYTHONPATH` …, siehe `docs/regeln/sicherheit.md`), nicht die Zugangsdaten und
+Einstellungen der App; startet Python damit nicht, steht der Grund im Server-Log. Scheitert das Lesen einer Datei, erscheint auf
+der Seite *Buchungen* ein fester Satz, nichts wird importiert, und der Grund steht im Server-Log. Regeln: `docs/regeln/import.md`.
+
 ## Diagnose-Schnittstelle (MCP, nur lesend)
 
 Mit `tools/mcp_ubuchhaltung.py` lässt sich eine laufende Instanz (z. B. der Docker-Container im LAN) von einem MCP-fähigen

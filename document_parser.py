@@ -6,12 +6,15 @@ Document Parser for receipts and bank statements
 Supports PDF parsing with text extraction and OCR fallback
 """
 import errno
+import logging
 import os
 import re
 import json
 import secrets
 import shutil
 import stat
+import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -25,8 +28,12 @@ except ImportError:
     PDFPLUMBER_AVAILABLE = False
 from pathlib import Path
 
-from importers import pdftext
+import childproc
+from importers import pdftext, wire
 from money import parse_amount
+
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+_log = logging.getLogger(__name__)
 
 # ── SQL-Log-Rotation ─────────────────────────────────────────────────────────
 # Audit-Logs (sql_operations.log/.sql) werden ab dieser Größe rotiert und
@@ -228,6 +235,97 @@ class DocumentExists(FileExistsError):
 
     Der Text ist Klartext für den Nutzer: Er nennt nur den Dateinamen des Uploads, nie einen Serverpfad – anders als die
     ``FileExistsError`` des Betriebssystems, deren Text einen Pfad trägt. Nur diesen Text gibt der Upload weiter."""
+
+
+# ── Lesen im Kindprozess ─────────────────────────────────────────────────────
+# Eine hochgeladene PDF liest nie der Serverprozess: ``parse_document_isolated`` startet ``python -m importers.worker`` über ``childproc.run`` (hartes
+# Zeitlimit, Speichergrenze, begrenzt gelesene Ausgabe, knappe Umgebung). Jede Grenze wird bei jedem Aufruf gelesen – die Tests verkleinern sie.
+# Es liest höchstens EIN Kind zugleich je Serverprozess (``_read_lock``): Parallele Uploads belegten sonst je bis zu ``STATEMENT_MEMORY_LIMIT`` Adressraum
+# und ``STATEMENT_READ_TIMEOUT`` Sekunden. Ein zweiter Aufruf wartet auf den ersten, und seine Wartezeit zählt in sein eigenes Zeitlimit.
+# Gemessen (ein Auszug aus 200 Seiten mit 4400 Buchungen, ``make_pdf``): 12 s, 785 MiB Adressraum, 0,6 MB Ergebnis; 200 Seiten reiner Text: 16 s, 1,9 GiB, 0,9 MB.
+STATEMENT_READ_TIMEOUT = 120                       # Sekunden, hart: das Zehnfache des Auszugs von 200 Seiten
+STATEMENT_MEMORY_LIMIT = 4 * 1024 ** 3             # Adressraum des Kindes (POSIX): mehr als das Fünffache des Auszugs von 200 Seiten
+STATEMENT_MAX_FILE_BYTES = 200 * 1024 * 1024       # größte Datei, wie die Upload-Grenze (``server.app.MAX_UPLOAD_BODY``)
+STATEMENT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024      # größtes Ergebnis: mehr als das Dreißigfache des größten gemessenen (höchstens 64 MiB)
+STDERR_LOG_CHARS = 500
+_NEUTRAL_NAME = 'dokument.pdf'                     # der Name, wenn der gegebene keiner ist (leer, ``.``, ``..``)
+_read_lock = threading.Lock()                      # höchstens ein lesendes Kind des Auszug-Workers je Serverprozess
+
+
+class StatementReadError(Exception):
+    """Das Lesen einer PDF im Kindprozess ist gescheitert. ``reason`` ist eine feste Kennung, nie ein Text des Kindes: ``time`` (Zeitlimit überschritten),
+    ``memory_or_crash`` (nicht gestartet, mit Fehlercode oder von einem Signal beendet – auch bei erschöpftem Speicher), ``output`` (Ausgabe zu groß oder
+    nicht das Ergebnis des Parsers), ``too_large`` (die Datei ist größer als ``STATEMENT_MAX_FILE_BYTES``). Ein Fehlschlag ist nie ein leerer Auszug
+    und nie ein allgemeines Dokument: Wer liest, bekommt diese Ausnahme."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _plain_name(name):
+    """Der Name, unter dem das Kind die Datei ablegt: nur der Name (``\\`` gilt als Trenner), ohne NUL, nie leer, ``.`` oder ``..``."""
+    plain = os.path.basename(str(name or '').replace('\\', '/')).replace('\0', '_')
+    return plain if plain not in ('', '.', '..') else _NEUTRAL_NAME
+
+
+def _log_child_stderr(returncode, stderr):
+    detail = (stderr or b'')[:STDERR_LOG_CHARS * 4].decode('utf-8', 'replace').strip()[:STDERR_LOG_CHARS]
+    if detail:
+        _log.warning('Kontoauszug-Leser: Code %s, stderr: %s', returncode, detail)
+
+
+def parse_document_isolated(name, data, timeout=None, command=None):
+    """Dasselbe wie ``DocumentParser().parse_document(<Datei namens name mit dem Inhalt data>)`` – das Ergebnis ist Wert für Wert und Typ für Typ dasselbe –,
+    aber im Kindprozess: Die Importer und pdfplumber laufen nie im Serverprozess. ``name`` ist der Dateiname, an dem die Importer die Bank miterkennen (nur der
+    Name, ein Pfad wird abgeschnitten); ``timeout``: Sekunden, hart (Standard ``STATEMENT_READ_TIMEOUT``); ``command``: ein anderer Befehl statt des
+    Workers (Tests, wie bei ``receipt_reading.isolated.read_isolated``).
+
+    Es liest höchstens EIN Kind zugleich je Serverprozess: Ein Aufruf, der das Lesen eines anderen vorfindet, wartet auf dessen Ende. ``timeout`` gilt für den
+    ganzen Aufruf – die Wartezeit zählt mit, dem Kind bleibt, was übrig ist; ist es verbraucht, bevor die Sperre frei wird, endet der Aufruf mit ``time``, ohne
+    dass ein Kind startet. Die Sperre ist in jedem Ausgang wieder frei.
+
+    Das Kind bekommt keinen Pfad des Servers, sondern die Bytes (über stdin) und einen leeren, privaten Ordner als temporäres Verzeichnis, den dieser Aufruf in
+    jedem Ausgang entfernt – auch wenn das Kind beendet wurde und sein eigenes Aufräumen nicht mehr lief. Scheitert das Lesen, wirft die Funktion
+    :class:`StatementReadError` mit der Kennung (``time``, ``memory_or_crash``, ``output``, ``too_large``): nie den Text des Kindes, nie ein Ergebnis, das ein
+    Fehlschlag wäre. Was das Kind auf stderr schreibt, steht höchstens gekürzt im Log des Servers."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError('Die Datei besteht aus Bytes.')
+    if len(data) > STATEMENT_MAX_FILE_BYTES:
+        raise StatementReadError('too_large')
+    timeout = STATEMENT_READ_TIMEOUT if timeout is None else timeout
+    deadline = time.monotonic() + timeout                 # ein ``timeout`` ohne Zahl scheitert hier, bevor etwas geschieht
+    head = json.dumps({'name': _plain_name(name), 'timeout': timeout, 'memory': STATEMENT_MEMORY_LIMIT}).encode('ascii') + b'\n'
+    if not _read_lock.acquire(timeout=min(max(0.0, deadline - time.monotonic()), threading.TIMEOUT_MAX)):
+        raise StatementReadError('time')                  # zu lange auf das Lesen eines anderen gewartet: es startet kein Kind
+    try:
+        remaining = deadline - time.monotonic()           # was von der Zeit des Aufrufs nach dem Warten übrig ist
+        if remaining <= 0:
+            raise StatementReadError('time')
+        scratch = tempfile.mkdtemp(prefix='ub-kind-')
+        try:
+            done = childproc.run(command or [sys.executable, '-m', 'importers.worker'], (head, data), remaining, max_output=STATEMENT_MAX_OUTPUT_BYTES,
+                                 cwd=_ROOT, env={**childproc.child_env(), 'TMPDIR': scratch, 'TEMP': scratch, 'TMP': scratch})
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    finally:
+        _read_lock.release()
+    if done.status == childproc.TIME:
+        raise StatementReadError('time')
+    if done.status == childproc.OUTPUT:
+        raise StatementReadError('output')
+    if done.status in (childproc.EXIT, childproc.START):
+        _log_child_stderr(done.returncode, done.stderr)
+        raise StatementReadError('memory_or_crash')
+    try:
+        result = wire.loads(done.stdout)
+        if result is not None and not isinstance(result, dict):
+            raise ValueError('kein Ergebnis')
+    except ValueError:
+        _log_child_stderr(done.returncode, done.stderr)
+        raise StatementReadError('output') from None
+    _log_child_stderr(done.returncode, done.stderr)        # was die Importer ausgeben (``print``), steht wie im Serverprozess im Log
+    return result
 
 
 # ── Zwischenablage der Import-Vorschau ───────────────────────────────────────
@@ -577,6 +675,8 @@ class DocumentParser:
                                     r'\s+', '', iban_m.group(1).upper())
                     result['transactions'].extend(txns)
 
+        except MemoryError:
+            raise                  # kein halb gelesener Auszug (siehe ``pdftext.extract_text``)
         except Exception as e:
             print(f"Error parsing DKB statement {filepath}: {e}")
             import traceback
@@ -874,6 +974,9 @@ class DocumentParser:
         Kontoauszüge liefern ``iban``/``document_date``/``transactions``
         (plus ``warnings`` je Bewegung aus der Plausibilitätsprüfung), alles
         andere das bisherige generische Dict.
+
+        Eine hochgeladene Datei liest der Serverprozess damit nie selbst: Er ruft ``parse_document_isolated``, und im Kindprozess
+        (``importers.worker``) läuft diese Methode.
         """
         import importers
 
@@ -894,9 +997,14 @@ class DocumentParser:
         """
         Parse document and organize into correct directory structure
         Returns: (new_filepath, parsed_data)
+
+        Gelesen wird im Kindprozess (``parse_document_isolated``): Scheitert das, wirft die Methode ``StatementReadError``, und nichts wird abgelegt. Im
+        Serverprozess läuft nur das Ablegen (``organize_file``).
         """
-        parsed = self.parse_document(filepath)
-        
+        with open(filepath, 'rb') as handle:
+            data = handle.read(STATEMENT_MAX_FILE_BYTES + 1)
+        parsed = parse_document_isolated(os.path.basename(filepath), data)
+
         if not parsed:
             return filepath, {}
         

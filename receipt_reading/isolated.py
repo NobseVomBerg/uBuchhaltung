@@ -3,11 +3,11 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Eine Belegdatei im Kindprozess lesen: hartes Zeitlimit, begrenzter Speicher, nie eine Ausnahme.
 
-:func:`read_isolated` startet ``python -m receipt_reading.worker`` (siehe dort das Protokoll), schickt ihm den Namen, die
-Angaben der eigenen Firmen und die Bytes der Datei und prüft, was zurückkommt, streng als :class:`receipt_reading.Reading`
-(:meth:`~receipt_reading.Reading.from_dict`). Was schiefgeht, ist eine Lesung mit Status und Befund, nie eine Ausnahme und nie ein
-Text des Kindprozesses: ``too_large`` (Datei zu groß, ohne Prozess; oder Zeitlimit: Befund ``time``) und ``failed`` (Befund
-``reader_crashed``: nicht gestartet oder mit Fehlercode beendet; ``reader_output``: Ausgabe zu groß oder keine Lesung).
+:func:`read_isolated` startet ``python -m receipt_reading.worker`` (siehe dort das Protokoll) über den gemeinsamen Läufer ``childproc.run`` (hartes
+Zeitlimit, begrenzt gelesene Ausgabe, knappe Umgebung), schickt ihm den Namen, die Angaben der eigenen Firmen und die Bytes der Datei und prüft, was
+zurückkommt, streng als :class:`receipt_reading.Reading` (:meth:`~receipt_reading.Reading.from_dict`). Was schiefgeht, ist eine Lesung mit Status und
+Befund, nie eine Ausnahme und nie ein Text des Kindprozesses: ``too_large`` (Datei zu groß, ohne Prozess; oder Zeitlimit: Befund ``time``) und
+``failed`` (Befund ``reader_crashed``: nicht gestartet oder mit Fehlercode beendet; ``reader_output``: Ausgabe zu groß oder keine Lesung).
 Was der Prozess auf stderr schreibt, steht höchstens gekürzt im Log des Servers.
 
 Ohne ``-I``: Der Prozess braucht die Benutzer-Pakete (pdfplumber). Gearbeitet wird im Projektordner (``cwd``), damit
@@ -16,10 +16,10 @@ Ohne ``-I``: Der Prozess braucht die Benutzer-Pakete (pdfplumber). Gearbeitet wi
 import json
 import logging
 import os
-import subprocess
 import sys
 from typing import Optional
 
+import childproc
 import receipt_reading as package
 from . import Reading
 
@@ -33,7 +33,7 @@ def _failed(note: str) -> Reading:
     return Reading(status='failed', notes=[note])
 
 
-def _log_stderr(returncode: int, stderr: Optional[bytes]) -> None:
+def _log_stderr(returncode: Optional[int], stderr: Optional[bytes]) -> None:
     detail = (stderr or b'')[:STDERR_LOG_CHARS * 4].decode('utf-8', 'replace').strip()[:STDERR_LOG_CHARS]
     _log.warning('Belegleser: Code %s, stderr: %s', returncode, detail)
 
@@ -42,18 +42,16 @@ def _run(name, data: bytes, own, timeout: float, command: Optional[list]) -> Rea
     if len(data) > package.MAX_READ_BYTES:
         return Reading(status='too_large')
     head = json.dumps({'name': str(name or ''), 'own': [list(own[0]), list(own[1])], 'timeout': timeout}).encode('ascii') + b'\n'
-    try:
-        done = subprocess.run(command or [sys.executable, '-m', 'receipt_reading.worker'], input=head + data,
-                              capture_output=True, timeout=timeout, cwd=_ROOT)
-    except subprocess.TimeoutExpired:
+    done = childproc.run(command or [sys.executable, '-m', 'receipt_reading.worker'], (head, data), timeout,
+                         max_output=MAX_OUTPUT_BYTES, cwd=_ROOT)
+    if done.status == childproc.TIME:
         return Reading(status='too_large', notes=['time'])
-    except OSError as error:
-        _log.warning('Belegleser nicht gestartet: %s', type(error).__name__)
+    if done.status == childproc.START:
         return _failed('reader_crashed')
-    if done.returncode != 0:
+    if done.status == childproc.EXIT:
         _log_stderr(done.returncode, done.stderr)
         return _failed('reader_crashed')
-    if len(done.stdout) > MAX_OUTPUT_BYTES:
+    if done.status == childproc.OUTPUT:
         return _failed('reader_output')
     try:
         return Reading.from_dict(json.loads(done.stdout.decode('utf-8')))

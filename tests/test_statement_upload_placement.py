@@ -11,7 +11,8 @@ bleibt die Ablehnung (``DocumentExists``). Ein Link als Ordner oder Ziel wird ni
 Die Antwort nennt je Datei den Pfad relativ zu ``Documents/`` (``scan.pdf``, ``../Belege/<Jahr>/Konten/<Bank>/<Name>``), gebildet aus den Teilen der Ablage:
 Ist ``Belege/`` ein Link auf einen anderen Ort, steht dessen Lage nie darin.
 
-Der Parser ist ersetzt (``DocumentParser.parse_document`` liefert ein festes Ergebnis): Geprüft wird die Ablage, nicht das Lesen.
+Der Parser ist ersetzt (``document_parser.parse_document_isolated``, der Einstieg des Servers in den Kindprozess, liefert ein festes Ergebnis): Geprüft wird die
+Ablage, nicht das Lesen. Das Lesen im Kindprozess prüft ``tests/test_statement_read_isolated.py``.
 
 Alle Namen und Inhalte sind erfundene Testwerte.
 """
@@ -23,6 +24,7 @@ import stat
 
 import pytest
 
+import document_parser
 import userctx
 from document_parser import DocumentExists, DocumentParser
 from server import upload_handler
@@ -40,8 +42,9 @@ KNOWN_SENTENCE = ("Datei 'auszug.pdf' existiert bereits mit unterschiedlichem In
 
 # ── Hilfen ───────────────────────────────────────────────────────────────────
 def parsed_as(monkeypatch, result):
-    """Der Parser liest die Datei nie, er liefert dieses feste Ergebnis (das Ablegen danach ist das echte)."""
-    monkeypatch.setattr(DocumentParser, 'parse_document', lambda self, filepath: dict(result))
+    """Der Parser liest die Datei nie, er liefert dieses feste Ergebnis (das Ablegen danach ist das echte). Ersetzt wird der Einstieg des Servers, nicht
+    ``DocumentParser.parse_document``: Das läuft im Kindprozess, dort greift kein Ersatz des Tests."""
+    monkeypatch.setattr(document_parser, 'parse_document_isolated', lambda name, data, timeout=None, command=None: dict(result))
 
 
 def path_in(*parts):

@@ -145,9 +145,8 @@ def scalar(db, sql, *args):
 
 
 def staging_is_empty():
-    """Das Lesen eines PDF legt seine Datei nur für diesen Aufruf in ``upload_tmp/receipts/`` ab."""
-    folder = os.path.join(admin_dir(), 'upload_tmp', 'receipts')
-    return not os.path.exists(folder) or os.listdir(folder) == []
+    """Das Lesen einer PDF legt nichts ab (ein Kindprozess bekommt die Bytes): Es gibt keinen Zwischenordner für Belege, auch keinen leeren."""
+    return not os.path.exists(os.path.join(admin_dir(), 'upload_tmp', 'receipts'))
 
 
 # ── Der Weg: Eintrag, Datei, Zähler ──────────────────────────────────────────
@@ -310,18 +309,18 @@ def test_a_file_that_cannot_be_read_as_a_statement_is_a_receipt_all_the_same(ser
 
 
 def test_reading_a_pdf_leaves_nothing_behind_and_logs_no_content_even_when_the_reader_fails(circle, monkeypatch, capsys):
+    """Ersetzt wird der Einstieg des Servers in den Kindprozess (``document_parser.parse_document_isolated``); im Kind griffe kein Ersatz."""
     import document_parser
 
-    def broken(self, filepath):
+    def broken(name, data, timeout=None, command=None):
         raise RuntimeError('geheimer Inhalt der Datei ' + SECRET)
-    monkeypatch.setattr(document_parser.DocumentParser, 'parse_document', broken)
+    monkeypatch.setattr(document_parser, 'parse_document_isolated', broken)
     userctx.set_user(installation.ADMIN)
     try:
         assert receipt_files.receipt_date('x.pdf', plain_pdf()) == (DAY, False, False)
-        folder = os.path.join(userctx.user_data_dir(), 'upload_tmp', 'receipts')
+        assert not os.path.exists(os.path.join(userctx.user_data_dir(), 'upload_tmp'))             # das Kind bekommt Bytes: keine Zwischendatei
     finally:
         userctx.clear()
-    assert os.listdir(folder) == []
     err = capsys.readouterr().err
     assert 'RuntimeError' in err and 'geheimer Inhalt' not in err and SECRET not in err      # nur der Name der Ausnahme
 
