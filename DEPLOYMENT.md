@@ -88,8 +88,9 @@ Die mobilen Seiten liegen unter `/m`, zum Beispiel `http://192.168.1.20:2824/m`.
 Einstellung; für eigene Namen gilt [Hostnamen und Reverse-Proxy](#hostnamen-und-reverse-proxy).
 
 - **Anmelden:** Die mobile Anmeldung bietet „Auf diesem Gerät angemeldet bleiben“ an. Mit Haken gilt die Sitzung 90 Tage ab
-  der letzten Nutzung, ohne Haken wie am PC 7 Tage und nur, bis der Browser geschlossen wird. Abmelden am Handy beendet die
-  Sitzung. **Verlorenes Gerät:** das Passwort ändern – das beendet alle Sitzungen des Benutzers.
+  der letzten Nutzung (SQL-Konsole, DB-Export und „Bestand leeren“ stehen in ihr nicht zur Verfügung), ohne Haken wie am PC
+  7 Tage und nur, bis der Browser geschlossen wird. Abmelden am Handy beendet die Sitzung. **Verlorenes Gerät:** das Passwort
+  ändern – das beendet alle Sitzungen des Benutzers.
 - **Automatische Anmeldung** (`auto_login`): Es gibt auch am Handy keine Anmeldeseite. Jedes Gerät im Netz, das die Adresse
   öffnet, arbeitet als dieser Benutzer – wie am PC.
 - **Ohne HTTPS** gehen Passwort, Sitzung und Belege unverschlüsselt durchs Netz. Im eigenen LAN ist das dieselbe Lage wie am
@@ -156,9 +157,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
 - Das Löschen eines Nutzers in der Benutzerverwaltung entfernt nur das Login; sein Datenverzeichnis bleibt erhalten und
   kann bei Bedarf von Hand entfernt werden.
 - Die **SQL-Konsole** und der **DB-Export** stehen auf der Seite *About* (ganz unten) und nur Administratoren zur
-  Verfügung; die Konsole arbeitet nur auf der eigenen Datenbank des angemeldeten Nutzers und läuft lesend, solange
-  „Schreiben erlauben“ nicht angekreuzt ist. Vor Änderungen eine Datensicherung anlegen. Regeln und Grenzen:
-  `docs/regeln/sicherheit.md`.
+  Verfügung – in einer Sitzung mit „Angemeldet bleiben“ weder sie noch „Bestand leeren“; die Konsole arbeitet nur auf der
+  eigenen Datenbank des angemeldeten Nutzers und läuft lesend, solange „Schreiben erlauben“ nicht angekreuzt ist. Vor
+  Änderungen eine Datensicherung anlegen. Regeln und Grenzen: `docs/regeln/sicherheit.md`.
 - Schema-Migrationen: Bestehende Datenbanken werden beim Start automatisch auf den aktuellen Stand gebracht. Davor legt die
   App `backup/JJJJMMTT_vor_<Version>_buch.db` im Datenordner des Nutzers an; ein Zurück auf eine ältere Version gibt es nur
   über diese Sicherung (Anleitung im README, Abschnitt „Gut zu wissen“). Eine Datenbank von einer neueren Version öffnet die
@@ -268,9 +269,9 @@ Minor Units** (Skalierung 4: `1190000` = 119,00 €). Gleich benannte Spalten be
   Positivliste (`_PAGE_ALLOWLIST` in `tools/mcp_ubuchhaltung.py`); Aktionen, PDF-Erzeugung, `/login` und `/logout` fehlen.
 - Außer der Anmeldung und der SQL-Konsole (`/execute_sql`) sendet er keine POSTs und nie die Freigabe zum Schreiben.
   Antworten der Instanz begrenzt er auf 16 MiB. Das Passwort steht nie in Ausgaben oder Logs.
-- **Restrisiko:** Die SQL-Konsole der Instanz bricht jede Anfrage nach 60 Sekunden ab, aber nicht jede aufwendige Abfrage
-  (etwa Kreuzprodukte großer Tabellen) wird vorher abgewiesen. Solche Abfragen belasten die Instanz und blockieren
-  Schreibzugriffe, bis sie enden.
+- **Restrisiko:** Die SQL-Konsole der Instanz hat eine Zeitgrenze je Anfrage (60 Sekunden), aber nicht jede aufwendige
+  Abfrage (etwa Kreuzprodukte großer Tabellen) wird vorher abgewiesen. Solche Abfragen belasten die Instanz und blockieren
+  Schreibzugriffe, bis sie enden oder die Zeitgrenze greift.
 
 **Voraussetzung:** ein Konto mit Administratorrechten (die SQL-Konsole steht nur Administratoren zur Verfügung). Bei
 automatischer Anmeldung braucht der Server keine Zugangsdaten; dort gilt die Hostnamen-Prüfung aus

@@ -10,7 +10,8 @@ Wiederherstellung, DATEV-Export, beide WISO-Importe und die Prüfung der Zahlung
 * die **Datenbank-Übersicht** (Tabelle und Zahl der Einträge) – für jeden angemeldeten Benutzer, alles maskiert, ohne Inline-Style,
 * die **SQL-Konsole** (HTML und Skript unverändert) ganz unten und
 * der **DB-Export** direkt darunter – beide nur dort, wo ``auth.sql_console_allowed()`` gilt: Wer die Konsole nicht benutzen darf,
-  sieht weder einen Kasten noch einen Ersatzsatz noch ein Skript. ``POST /db_export`` läuft ebenso nur für Berechtigte (403 mit festem
+  sieht weder einen Kasten noch einen Ersatzsatz noch ein Skript (einzige Ausnahme: der feste Hinweis für einen Administrator in einer Sitzung
+  mit „Angemeldet bleiben“, ``tests/test_remember_session.py``). ``POST /db_export`` läuft ebenso nur für Berechtigte (403 mit festem
   Satz, nichts geschrieben); das Ergebnis des Exports steht auf der About-Seite (``?export=ok&tables=…&rows=…`` bzw. ``?export=error``,
   streng gelesen, der Text fest, nur über ``appMsg``).
 

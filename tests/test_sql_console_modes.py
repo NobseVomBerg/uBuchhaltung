@@ -1001,6 +1001,114 @@ def test_the_log_text_helper_strips_comments_and_the_closing_semicolon_only():
     assert text("a/**/b") == "a b"
 
 
+#: Zeichen, die ``str.strip()`` am Rand entfernt, SQLite aber nicht als Leerraum kennt: Unicode-Leerraum, Zeilentrenner, andere Steuerzeichen
+NOT_SQLITE_SPACE = ["\u00a0", "\u3000", "\u2003", "\u2028", "\u2029", "\x85", "\x0b", "\x1c", "\x1f"]
+
+
+@pytest.mark.parametrize("char", NOT_SQLITE_SPACE, ids=[f"U+{ord(char):04X}" for char in NOT_SQLITE_SPACE])
+def test_the_log_text_helper_keeps_whitespace_that_sqlite_does_not_know_at_the_edge(char):
+    """Ein Bezeichner darf auf ein geschütztes Leerzeichen enden: ``str.strip()`` ließe es im Protokoll weg, das Nachspielen läse eine andere Spalte."""
+    text = handlers._console_log_text
+    assert text(f"UPDATE t SET v = w{char}") == f"UPDATE t SET v = w{char}"
+    assert text(f"UPDATE t SET v = w{char};") == f"UPDATE t SET v = w{char}"
+    assert text(f"UPDATE t SET v = w{char} ;  \n") == f"UPDATE t SET v = w{char}"
+    assert text(f"  {char}SELECT 1") == f"{char}SELECT 1"
+
+
+def test_the_log_text_helper_removes_exactly_the_whitespace_of_sqlite_at_the_edge():
+    text = handlers._console_log_text
+    assert handlers._SQLITE_SPACE == " \t\n\f\r"
+    for space in handlers._SQLITE_SPACE:
+        assert text(f"{space}SELECT 1{space};{space}") == "SELECT 1"
+        assert text(f"{space * 3}SELECT 1{space * 3}") == "SELECT 1"
+    assert text(" \t\n\f\r SELECT 1 \t\n\f\r ; \n") == "SELECT 1"
+
+
+def test_the_whitespace_of_the_console_and_of_the_log_helpers_is_the_whitespace_sqlite_knows():
+    """Gegen SQLite selbst: Zwischen zwei Wörtern gilt als Leerraum genau, was ``_SQLITE_SPACE`` nennt – und ``_SQL_WHITESPACE`` (die Zerlegung des Protokolls) ist
+    dieselbe Menge. Ein Seitenvorschub gehört dazu, ein senkrechter Tabulator nicht."""
+    from document_parser import _SQL_WHITESPACE
+    with contextlib.closing(sqlite3.connect(":memory:")) as con:
+        accepted = set()
+        for code in list(range(1, 0x21)) + [0x7f]:
+            try:
+                con.execute("SELECT" + chr(code) + "1")
+            except sqlite3.Error:
+                continue
+            accepted.add(chr(code))
+    assert accepted == set(handlers._SQLITE_SPACE) == {" ", "\t", "\n", "\f", "\r"}
+    assert {chr(code) for code in range(0x2100) if _SQL_WHITESPACE.fullmatch(chr(code))} == accepted
+    assert not _SQL_WHITESPACE.fullmatch("\x0b")
+
+
+# ── Teil 4b: Befehle trennen – am Rand nur der Leerraum von SQLite ───────────
+@pytest.mark.parametrize("char", NOT_SQLITE_SPACE, ids=[f"U+{ord(char):04X}" for char in NOT_SQLITE_SPACE])
+def test_the_split_keeps_whitespace_that_sqlite_does_not_know_at_the_edges_of_a_command(char):
+    """Ausgeführt wird, was eingegeben wurde: Am Rand eines Befehls fällt nur der Leerraum von SQLite weg, nie Unicode-Leerraum oder ein Steuerzeichen."""
+    split = handlers._console_statements
+    assert split(f"SELECT 1 AS w{char}") == [f"SELECT 1 AS w{char}"]                           # der letzte Befehl ohne Semikolon
+    assert split(f"SELECT 1;{char}SELECT 2") == ["SELECT 1;", f"{char}SELECT 2"]               # der Anfang eines späteren Befehls
+    assert split(f"{char}SELECT 1;") == [f"{char}SELECT 1;"]                                    # der Anfang des ersten
+    assert split(f"SELECT 1;{char};") == ["SELECT 1;", f"{char};"]                              # ein Befehl nur aus diesem Zeichen ist kein leerer Befehl
+
+
+def test_the_split_still_removes_the_whitespace_of_sqlite_at_the_edges_and_empty_commands():
+    split = handlers._console_statements
+    assert split(" \t\n\f\r SELECT 1 \t\n\f\r ; \n\f SELECT 2 \r") == ["SELECT 1 \t\n\f\r ;", "SELECT 2"]
+    assert split(" \t\n\f\r ;; \t ; \f") == []
+    for space in handlers._SQLITE_SPACE:
+        assert split(f"{space}SELECT 1{space}") == ["SELECT 1"] and split(f"{space}{space};{space}") == []
+
+
+def test_a_trailing_no_break_space_is_executed_as_typed_not_cut_off(mode_db):
+    """Der letzte Befehl ohne Semikolon: ``SELECT 1 AS w<NBSP>`` nennt die Spalte ``w<NBSP>`` – nicht ``w``."""
+    nbsp = "\xa0"
+    result = _run(mode_db, f"SELECT 1 AS w{nbsp}")
+    assert (result["errors"], result["success_count"], result["output"]) == ([], 1, f"w{nbsp}\n1")
+    written = _run(mode_db, f"CREATE TABLE Pad2 (v); INSERT INTO Pad2 VALUES (7); SELECT 2 AS q{nbsp}", write=True)
+    assert (written["errors"], written["success_count"], written["output"]) == ([], 3, f"q{nbsp}\n2")
+
+
+def test_a_leading_no_break_space_is_not_cut_off_either_but_refused_the_way_sqlite_refuses_it(mode_db):
+    """Ein Befehl, der mit einem geschützten Leerzeichen beginnt, ist für SQLite ein Bezeichner am Anfang: Syntaxfehler – nicht still ein anderer Befehl."""
+    result = _run(mode_db, "SELECT 1; \xa0SELECT 2")
+    assert (result["success_count"], result["total"], result["output"]) == (1, 2, "1\n1")
+    assert len(result["errors"]) == 1 and result["errors"][0].startswith("Befehl 2: ") and "syntax error" in result["errors"][0]
+
+
+def test_a_vertical_tab_at_the_end_is_an_error_of_sqlite_not_silently_removed(mode_db):
+    result = _run(mode_db, "SELECT 1\x0b")
+    assert (result["success_count"], result["output"]) == (0, "")
+    assert len(result["errors"]) == 1 and result["errors"][0].startswith("Befehl 1: ") and "unrecognized token" in result["errors"][0]
+
+
+def test_an_identifier_ending_in_a_no_break_space_replays_to_the_same_column(mode_db, as_anna):
+    """Das Nachspiel-Protokoll der Konsole: Der Befehl ``UPDATE … SET v = w<NBSP>`` meint die Spalte ``"w<NBSP>"`` (hier: 'richtig'), nicht die Spalte ``w`` ('falsch')."""
+    nbsp = "\u00a0"
+    sql = (f'CREATE TABLE Pad (v, w, "w{nbsp}"); INSERT INTO Pad VALUES (0, \'falsch\', \'richtig\'); '
+           f"UPDATE Pad SET v = w{nbsp}; SELECT 1")
+    assert _run(mode_db, sql, write=True)["errors"] == []
+    assert _query(mode_db, "SELECT v FROM Pad") == [("richtig",)]
+    assert nbsp in _logged_commands()[2]
+    with contextlib.closing(sqlite3.connect(":memory:")) as replay:
+        replay.executescript("\n".join(_logged_commands()))
+        assert replay.execute("SELECT v FROM Pad").fetchall() == [("richtig",)]
+
+
+def test_a_line_comment_between_two_tokens_replays_as_the_same_command(mode_db, as_anna, tmp_path):
+    """``a--c<LF>FROM``: Der Kommentar geht, das Zeilenende bleibt – sonst wäre aus den zwei Wörtern ``aFROM`` geworden."""
+    assert handlers._console_log_text("SELECT a--c\nFROM t") == "SELECT a\nFROM t"
+    assert handlers._console_log_text("SELECT a/*c*/FROM t") == "SELECT a FROM t"
+    copy = tmp_path / "vorher.db"
+    shutil.copyfile(mode_db.db_name, copy)
+    result = _run(mode_db, "INSERT INTO Probe (A, B) SELECT A, B--Kommentar\nFROM Probe WHERE B = 1", write=True)
+    assert (result["errors"], result["success_count"]) == ([], 1)
+    assert _logged_commands() == ["INSERT INTO Probe (A, B) SELECT A, B FROM Probe WHERE B = 1;"]
+    with contextlib.closing(sqlite3.connect(copy)) as replay:
+        replay.executescript(_replay_script())
+    assert installation.dump(str(copy)) == installation.dump(mode_db.db_name)
+
+
 # ── Teil 5: eine Anfrage zur Zeit ────────────────────────────────────────────
 def _parked(monkeypatch):
     """Hält die Anfrage, die gerade ein Ergebnis ausgibt, an, bis der Test sie freigibt. Liefert ``(started, release)``."""

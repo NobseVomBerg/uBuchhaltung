@@ -6,6 +6,8 @@ Geld-Grenzkonvertierung und SQL-Logging. Basis-Mixin fuer Database."""
 import sqlite3
 import os
 import json
+import re
+import itertools
 from contextlib import contextmanager
 from decimal import Decimal
 from money import to_minor, from_minor
@@ -110,6 +112,51 @@ def fk_explained(conn, table, row):
         raise ForeignKeyError(explain_fk_violation(conn, table, row)) from exc
 
 
+#: Was im Nachspiel-Protokoll (``sql_operations.sql``) nie roh in einem Textwert steht: jedes Steuerzeichen (Unicode-Kategorie ``Cc``: U+0000–U+001F und
+#: U+007F–U+009F), die Zeilen- und Absatztrenner U+2028/U+2029 und das BOM U+FEFF. Ein Werkzeug, das die Datei Zeile für Zeile liest, bricht an einem davon
+#: die Zeile um, schneidet bei NUL ab oder liest es anders.
+_LOG_LITERAL_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]+')
+_CHAR_ARGUMENTS = 50     # Argumente je ``char(…)``: SQLite erlaubt je nach Bauart 127
+_CONCAT_FLAT = 200       # so viele Teile hängen ohne Klammern aneinander; mehr fasst ``_concatenation`` zu je ``_CONCAT_GROUP`` in Klammern zusammen,
+_CONCAT_GROUP = 100      # denn SQLite begrenzt die Tiefe eines Ausdrucks (1000), und eine Kette ``a || b || …`` ist so tief, wie sie lang ist
+
+
+def _concatenation(parts):
+    """Die Teile (``'…'`` und ``char(…)``) als ein Ausdruck: ``a || b || c``; ab ``_CONCAT_FLAT`` Teilen in Gruppen geklammert, damit der Ausdruck flach bleibt."""
+    while len(parts) > _CONCAT_FLAT:
+        parts = ['(' + ' || '.join(parts[start:start + _CONCAT_GROUP]) + ')' for start in range(0, len(parts), _CONCAT_GROUP)]
+    return ' || '.join(parts)
+
+
+def log_sql_literal(param):
+    """Ein Parameter als SQL-Literal für das Nachspiel-Protokoll (``Database._log_sql``): ``NULL``, ein Text in Hochkommas (ein ``'`` darin verdoppelt), alles
+    andere über ``str``.
+
+    Die Steuerzeichen eines Textes (``_LOG_LITERAL_CONTROLS``) stehen nie roh im Literal, sondern als Verkettung mit ``char(…)`` – ``'a' || char(13,10) || 'b'``,
+    ein NUL als ``char(0)``: Der Eintrag bleibt EINE Zeile und spielt mit jedem Werkzeug (``executescript``, die Shell von SQLite, Zeile für Zeile) denselben Wert
+    zurück, auch als Typ ``text``. Ein Text ohne solche Zeichen sieht aus wie ein einfaches Literal; es gibt keine leeren Teile (``'' || char(10)``)."""
+    if param is None:
+        return 'NULL'
+    if not isinstance(param, str):
+        return str(param)
+    parts, position = [], 0
+    for run in _LOG_LITERAL_CONTROLS.finditer(param):
+        if run.start() > position:
+            parts.append("'" + param[position:run.start()].replace("'", "''") + "'")
+        codes = [str(ord(char)) for char in run.group()]
+        parts.extend(f"char({','.join(codes[start:start + _CHAR_ARGUMENTS])})" for start in range(0, len(codes), _CHAR_ARGUMENTS))
+        position = run.end()
+    if position < len(param) or not parts:
+        parts.append("'" + param[position:].replace("'", "''") + "'")
+    return _concatenation(parts)
+
+
+def _warn_replay_log(error):
+    """Die Warnung im Server-Log, wenn sich ein Eintrag nicht ins Replay-Log schreiben ließ (Platte voll, Rechte): Die Daten sind da längst festgeschrieben. Eine
+    Quelle für beide Wege (``Database._log_sql`` und ``Transaction``), damit der Wortlaut derselbe bleibt."""
+    print(f"WARNUNG: Replay-Log konnte nicht geschrieben werden: {error}")
+
+
 class Transaction:
     """Mehrere Schreibschritte in EINER Transaktion: alles oder nichts.
 
@@ -138,12 +185,13 @@ class Transaction:
         if exc_type is None:
             for entry in self.log:
                 try:
-                    self._db._log_sql(*entry)
+                    if self._db._log_sql(*entry) is False:
+                        break                     # Die Warnung steht schon im Server-Log; kein späterer Eintrag ohne den früheren.
                 except Exception as e:
                     # Die Daten sind festgeschrieben. Ein Fehler beim Protokollieren
                     # (Platte voll, Rechte) darf den Vorgang nicht als gescheitert
                     # melden – sonst speichert der Nutzer dieselbe Rechnung noch einmal.
-                    print(f"WARNUNG: Replay-Log konnte nicht geschrieben werden: {e}")
+                    _warn_replay_log(e)
                     break
         return False
 
@@ -151,6 +199,9 @@ class Transaction:
 class _CoreMixin:
     _initialized_dbs = set()
     _init_lock = threading.Lock()
+    _app_objects = None                              # ``{(Art, Name)}`` der Trigger und Sichten, die das Schema der App selbst anlegt (``_app_schema_objects``)
+    _app_objects_lock = threading.Lock()
+    _reference_numbers = itertools.count(1)
     _CONTACTS_QUERY = '''
         SELECT
             c.ID,                          -- 0  id
@@ -293,7 +344,13 @@ class _CoreMixin:
         return tuple(row)
     def _log_sql(self, sql_template, params, description):
         """Helper function to log SQL statements
-        
+
+        Die Werte stehen als Literale im Befehl (``log_sql_literal``): Der Eintrag im Nachspiel-Protokoll ist EINE Zeile.
+
+        Scheitert das Schreiben des Protokolls (Platte voll, Rechte), steht eine Warnung im Server-Log (``_warn_replay_log``), und die Methode endet ohne Fehler: Der
+        Aufrufer hat vorher festgeschrieben, ein Fehler hier darf den Vorgang nicht als gescheitert melden. Sie liefert dann ``False`` (sonst ``True``), damit ein
+        Aufrufer mit mehreren Einträgen nach dem ersten Fehlschlag aufhören kann.
+
         Args:
             sql_template: SQL template string (e.g., 'INSERT INTO Zahlung (...) VALUES (?, ?, ...)')
             params: Tuple of parameters
@@ -303,14 +360,6 @@ class _CoreMixin:
             from document_parser import DocumentParser
             parser = DocumentParser()
 
-            def _sql_literal(param):
-                if param is None:
-                    return 'NULL'
-                if isinstance(param, str):
-                    # SQL-konform: einfache Anführungszeichen verdoppeln
-                    return "'" + param.replace("'", "''") + "'"
-                return str(param)
-
             # Platzhalter ersetzen: Template an '?' splitten und Literale
             # einflechten – ein '?' INNERHALB eines Parameterwerts kann so
             # keine nachfolgenden Ersetzungen verschieben.
@@ -318,7 +367,7 @@ class _CoreMixin:
             if len(pieces) == len(params) + 1:
                 out = [pieces[0]]
                 for param, tail in zip(params, pieces[1:]):
-                    out.append(_sql_literal(param))
+                    out.append(log_sql_literal(param))
                     out.append(tail)
                 sql_statement = ''.join(out)
             else:
@@ -328,6 +377,10 @@ class _CoreMixin:
             parser.log_sql(sql_statement, params, description)
         except ImportError:
             pass  # Parser not available, skip logging
+        except Exception as e:
+            _warn_replay_log(e)
+            return False
+        return True
     def get_table_statistics(self):
         """Je Tabelle der Datenbank die Zahl ihrer Zeilen: ``[(Name, Anzahl)]``, nach Namen sortiert, ohne die internen Tabellen von SQLite.
 
@@ -390,6 +443,66 @@ class _CoreMixin:
             return sorted(found)
         finally:
             conn.close()
+
+    @classmethod
+    def _app_schema_objects(cls):
+        """Die Trigger und Sichten, die das Schema der App selbst anlegt, als Menge ``(Art, Name, Tabelle)`` – so, wie ``foreign_schema_objects`` sie nennt (``Art``:
+        ``'trigger'`` oder ``'view'``, wie in ``sqlite_master``).
+
+        Gelesen aus einer frisch eingerichteten Datenbank im Speicher (``initialize_database``, dieselbe Einrichtung wie bei jeder neuen Datenbank): Was das Schema künftig
+        anlegt, kommt von selbst dazu, es gibt keine Liste von Hand. Einmal je Prozess gebildet und gemerkt (Größenordnung Millisekunden); schlägt es fehl, wird nichts
+        gemerkt, und der Aufrufer sieht die Ausnahme."""
+        with _CoreMixin._app_objects_lock:
+            if _CoreMixin._app_objects is None:
+                _CoreMixin._app_objects = cls._read_app_schema_objects()
+            return _CoreMixin._app_objects
+
+    @classmethod
+    def _read_app_schema_objects(cls):
+        """Eine frische Datenbank im Speicher einrichten und ihre Trigger und Sichten lesen (``_app_schema_objects``). Die Einrichtung öffnet und schließt mehrere
+        Verbindungen nacheinander; ein benannter Speicher mit gemeinsamem Cache bleibt bestehen, solange ``keeper`` offen ist."""
+        uri = f'file:ub-app-schema-{next(_CoreMixin._reference_numbers)}?mode=memory&cache=shared'
+
+        class Reference(cls):
+            def _get_connection(self):
+                conn = sqlite3.connect(uri, uri=True)
+                conn.execute('PRAGMA foreign_keys = ON')
+                return conn
+
+        keeper = sqlite3.connect(uri, uri=True)
+        try:
+            reference = Reference.__new__(Reference)               # ohne ``__init__``: keine Datei, kein Eintrag in ``_initialized_dbs``
+            reference.db_name = uri
+            reference.initialize_database()
+            if not keeper.execute("SELECT 1 FROM sqlite_master WHERE type = 'table'").fetchone():
+                raise RuntimeError('die Referenzdatenbank im Speicher enthält keine Tabelle')
+            return frozenset((str(kind), str(name), str(table))
+                             for kind, name, table in keeper.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('trigger', 'view')"))
+        finally:
+            keeper.close()
+
+    def foreign_schema_objects(self):
+        """Die Trigger und Sichten dieser Datenbank, die das Schema der App nicht selbst anlegt: ``[(Art, Name, Tabelle)]``, nach Art, Name und Tabelle sortiert. Nur
+        lesend – die Prüfung ändert nichts und sperrt nichts.
+
+        ``Art`` ist ``'trigger'`` oder ``'view'`` wie in ``sqlite_master``; ``Tabelle`` bei einem Trigger die Tabelle, an der er hängt, bei einer Sicht ihr eigener Name.
+        Solche Objekte entstehen nicht über die Masken, sondern über die SQL-Konsole oder eine zurückgespielte Sicherung; ein Trigger kann jede spätere Buchung
+        verändern. Was die App selbst anlegt, bestimmt ``_app_schema_objects`` aus dem Schema, nie eine Liste von Hand; interne Objekte von SQLite (``sqlite_…``) zählen
+        nicht, ebenso wenig die Schattentabellen virtueller Tabellen – das sind Tabellen, keine Trigger und Sichten. Verglichen werden Art, Name und Tabelle.
+
+        Scheitert die Abfrage (oder die Einrichtung der Referenz), bleibt die Liste leer und der Fehler steht im Server-Log."""
+        try:
+            known = self._app_schema_objects()
+            conn = self._get_connection()
+            try:
+                rows = conn.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchall()
+            finally:
+                conn.close()
+        except Exception as error:
+            print(f"WARNUNG: Prüfung auf Trigger und Sichten, die nicht von der App stammen, nicht möglich ({type(error).__name__}: {error})")
+            return []
+        return sorted((str(kind), str(name), str(table)) for kind, name, table in rows
+                      if not str(name).startswith('sqlite_') and (str(kind), str(name), str(table)) not in known)
 
     @staticmethod
     def _sql_identifier(name):
