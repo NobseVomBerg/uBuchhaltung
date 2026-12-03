@@ -78,15 +78,15 @@ def python(code):
 
 # ── Auszüge als echte PDF ────────────────────────────────────────────────────
 
-def dkb_pdf(rows, opening='1.000,00', closing='1.179,50'):
+def dkb_pdf(rows, opening='1.000,00', closing='1.179,50', period='vom 05.01.2016 bis 04.02.2016'):
     """Ein Auszug im Aufbau der DKB: Belastung und Gutschrift stehen in zwei Spalten (x-Lage des Betrags), Wörter an eigenen Positionen.
-    ``rows``: ``(Tag, Art, Betrag als Text, 'S' (Belastung) oder 'H' (Gutschrift), Detailzeilen)``."""
+    ``rows``: ``(Tag, Art, Betrag als Text, 'S' (Belastung) oder 'H' (Gutschrift), Detailzeilen)``; ``period``: der Zeitraum in der Kopfzeile."""
     ops = ['BT', '/F1 10 Tf']
 
     def put(x, y, text):
         ops.extend([f'1 0 0 1 {x} {y} Tm', f'({escape_pdf_string(text)}) Tj'])
 
-    put(40, 800, 'Kontoauszug Nummer 002 / 2016 vom 05.01.2016 bis 04.02.2016')
+    put(40, 800, f'Kontoauszug Nummer 002 / 2016 {period}'.rstrip())
     put(40, 786, 'Kontonummer 1234567890 / IBAN DE89 3704 0044 0532 0130 00')
     put(40, 772, 'Bu.Tag Wert Vorgang Belastung Gutschrift')
     y = 560

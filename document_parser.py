@@ -607,14 +607,19 @@ class DocumentParser:
         Gutschrift) without S/H suffixes, so we must use the x-position
         of each amount word to determine debit vs credit.
 
-        Returns the same dict shape as ``parse_bank_statement_vbr``.
+        Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``warnings`` (keys of ``importers.plausibility``):
+        ``no_year`` – the header names no statement period, so the bookings carry the current year and must be checked;
+        ``parse_error`` – reading failed part-way, bookings may be missing. Nothing is guessed silently: a booking day
+        that does not exist stays ``None`` (see ``_parse_dkb_page``).
         """
         result: Dict = {
             'iban': None,
             'document_date': None,
             'transactions': [],
             'bank_code': 'DKB',
+            'warnings': [],
         }
+        year_known = True
 
         try:
             with pdfplumber.open(filepath) as pdf:
@@ -644,7 +649,11 @@ class DocumentParser:
                         pass
 
                 # Derive year range for DD.MM. -> full date conversion
-                year_from, year_to = self._dkb_year_range(full_text[:600])
+                years = self._dkb_year_range(full_text[:600])
+                year_known = years is not None
+                if not year_known:
+                    years = (datetime.now().year, datetime.now().year)      # reported below as ``no_year``, never silently
+                year_from, year_to = years
 
                 # ── Parse each page ───────────────────────────────
                 for page in pdf.pages:
@@ -696,13 +705,16 @@ class DocumentParser:
             print(f"Error parsing DKB statement {filepath}: {e}")
             import traceback
             traceback.print_exc()
+            result['warnings'].append('parse_error')              # what was read so far stays, but never without the finding
+        if not year_known and result['transactions']:                 # after the ``except``: also when reading broke off
+            result['warnings'].append('no_year')
 
         return result
 
     # ----------------------------------------------------------------
     @staticmethod
     def _dkb_year_range(header_text: str):
-        """Return (year_from, year_to) from the DKB header range line.
+        """Return (year_from, year_to) from the DKB header range line, ``None`` when the header names no period.
 
         Example header:
           ``Kontoauszug Nummer 004 / 2016 vom 07.03.2016 bis 01.04.2016``
@@ -712,7 +724,7 @@ class DocumentParser:
             header_text)
         if m:
             return int(m.group(1)), int(m.group(2))
-        return datetime.now().year, datetime.now().year
+        return None
 
     # ----------------------------------------------------------------
     def _parse_dkb_page(self, page, year_from: int, year_to: int) -> tuple:
@@ -959,15 +971,15 @@ class DocumentParser:
                 year = year_to
             try:
                 tx_date = datetime.strptime(
-                    f'{day_month}{year}', '%d.%m.%Y')
+                    f'{day_month}{year}', '%d.%m.%Y').strftime('%Y-%m-%d')
             except ValueError:
-                tx_date = datetime.now()
+                tx_date = None          # a day that does not exist (31.02., 29.02. in the wrong year): empty and reported (finding ``date``), never today
 
             reference = ('\n'.join(reference_lines)
                          if reference_lines else trans_type)
 
             transactions.append({
-                'date': tx_date.strftime('%Y-%m-%d'),
+                'date': tx_date,
                 'recipient': recipient if recipient else trans_type,
                 'reference': reference,
                 'amount': amount,

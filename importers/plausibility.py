@@ -36,7 +36,8 @@ Befunde am ganzen Beleg (``BankStatement.warnings``), die diese Prüfung setzt:
 
 Die Importmodule setzen daneben eigene Befunde (CAMT: ``split_mismatch``,
 ``skipped_status``, ``bad_entry``, ``foreign_currency``; Volksbank-PDF:
-``parse_error``, ``unparsed``, ``no_year``).
+``parse_error``, ``unparsed``, ``no_year``; DKB-PDF: ``parse_error``,
+``no_year``).
 """
 import re
 from datetime import datetime
