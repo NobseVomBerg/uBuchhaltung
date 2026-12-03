@@ -1,6 +1,12 @@
 # Prüft, ob für einen Pull Request die Zustimmung zum CLA (CLA.md) vorliegt, und
 # zeigt das Ergebnis als Status „CLA-Zustimmung“ am Pull Request an.
 #
+# Ereignisse: Start und Ende des Workflows „CLA-Anstoß“ (cla-trigger.yml), der bei
+# jedem neuen oder geänderten Pull Request läuft, und Kommentare an Pull Requests.
+# Beide laufen mit der Workflow-Datei des Standard-Branches im Kontext dieses
+# Repositorys. Welche Pull Requests zu einem Anstoß gehören, sucht das Skript über
+# die GitHub-API; aus dem Ereignis nimmt es nur den Kopf-Commit des Anstoß-Laufs.
+#
 # Sicherheit: Der Lauf hat Schreibrechte (Status, Kommentar) und läuft deshalb
 # NIE mit Code aus dem Pull Request. Ausgecheckt wird nur der Standard-Branch,
 # und davon nur das Prüfskript und der CLA-Text. Werte aus dem Pull Request
@@ -9,22 +15,24 @@
 name: CLA
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: ["CLA-Anstoß"]
+    types: [requested, completed]
   issue_comment:
     types: [created, edited, deleted]
 
 permissions: {}
 
 concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: cla-${{ github.event.workflow_run.head_sha || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
   zustimmung:
     name: Zustimmung prüfen
-    # Kommentare an Issues, die keine Pull Requests sind, gehen den Lauf nichts an.
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    # Kommentare an Issues, die keine Pull Requests sind, und Läufe, die nicht von
+    # einem Pull Request ausgingen, gehen den Lauf nichts an.
+    if: github.event.issue.pull_request || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
