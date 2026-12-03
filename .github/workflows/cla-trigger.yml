@@ -1,0 +1,22 @@
+# Tut nichts. Sein Start und sein Ende stoßen die CLA-Prüfung (cla.yml) an: Sie
+# läuft danach mit dem Stand des Standard-Branches und im Kontext dieses
+# Repositorys. Dieser Lauf selbst hat keine Rechte, checkt nichts aus und führt
+# nur den Shell-Befehl true aus. Sein Name steht in cla.yml unter workflow_run
+# und muss dort genau so stehen.
+name: CLA-Anstoß
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  anstoss:
+    name: Anstoß
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Nichts tun
+        run: "true"
