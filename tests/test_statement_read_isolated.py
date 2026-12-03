@@ -17,11 +17,18 @@ Geprüft wird hier:
 * **Wege:** Der Upload der Seite „Buchungen“ (``/upload_receipts``) und der Belege-Seite (``/receipts/upload``) lesen im Kindprozess; scheitert das, ist es dort
   „kein Datum“ mit angelegtem Beleg, hier ein Fehler dieser Datei mit festem Satz – ohne Ablage, ohne Vorschau –, und der Server antwortet danach normal weiter.
 * **Höchstens ein Kind zugleich** je Serverprozess (``document_parser._read_lock``): Ein zweiter Aufruf wartet auf den ersten und liefert danach sein eigenes Ergebnis;
-  seine Wartezeit zählt in sein Zeitlimit (reicht es nicht, endet er mit ``time`` und ohne Kind); nach jedem Ausgang ist die Sperre frei. Das gilt für beide Wege.
+  seine Wartezeit zählt in sein Zeitlimit (reicht es nicht, endet er mit ``busy`` und ohne Kind – eigener Grund, eigener Satz auf der Seite „Buchungen“); nach
+  jedem Ausgang ist die Sperre frei. Das gilt für beide Wege.
+* **Speicher:** Ein erschöpfter Speicher kommt nie als Ergebnis zurück – nicht als leeres Dokument, nicht als halber Auszug. Zwei Sicherungen, jede für sich
+  bewiesen: die Importer reichen einen ``MemoryError`` auch dann weiter, wenn pdfplumber ihn verpackt hat (``pdftext.out_of_memory``; ``MemoryError`` in
+  ``PDFPageInterpreter.process_page`` auf jeder Seite, im echten Worker und im Prozess der Tests, dazu ein Durchlauf über knappe Speichergrenzen), und der Worker
+  gibt kein Ergebnis zurück, wenn sein Adressraum die Grenze bis auf ``MEMORY_RESERVE`` erreicht hat (ein wirklich ausgeschöpfter Speicher mit verschlucktem
+  Fehler). Jede Seite wird nach dem Lesen freigegeben: Der Speicher hängt nicht von der Seitenzahl ab, und das Ergebnis bleibt dasselbe.
 
 Alle Namen, Beträge und Daten sind erfundene Testwerte; „heute“ ist ein festes Datum (``receipt_files._today``).
 """
 import ast
+import concurrent.futures
 import io
 import json
 import logging
@@ -40,13 +47,14 @@ import childproc
 import document_parser
 from document_parser import DocumentParser, StatementReadError, parse_document_isolated
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
-from importers import wire, worker
+from importers import pdftext, wire, worker
 from server import receipt_files
 from server.app import MAX_UPLOAD_BODY
 from tests.test_backup_download import admin_dir
+from tests.test_childproc import has_ended
 from tests.test_receipt_upload import created, files_in
 from tests.test_receipt_upload import upload as upload_receipts
-from server.upload_handler import RECEIPT_STATEMENT_HINT
+from server.upload_handler import RECEIPT_STATEMENT_HINT, STATEMENT_BUSY
 from tests.test_statement_import_guards import A_BOOKING, B_BOOKING, CLOSING_LINE, FOOT, OPENING_LINE, head, make_pdf, one_page
 from tests.test_statement_upload_preview import giro  # noqa: F401  (Fixture)
 from tests.test_statement_wire import same
@@ -55,9 +63,13 @@ from tests.test_upload_feedback import upload as upload_statements
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DAY = '2026-03-04'
 POSIX_ONLY = pytest.mark.skipif(os.name != 'posix', reason='RLIMIT_AS und Signale gibt es nur unter POSIX')
+LINUX_ONLY = pytest.mark.skipif(not os.path.exists('/proc/self/status'), reason='Der Spitzenverbrauch (VmPeak) steht unter /proc')
+
+MIB, GIB = 1024 ** 2, 1024 ** 3
 
 TIMEOUT_SENTENCE = 'Die Datei ließ sich nicht in der vorgesehenen Zeit lesen und wurde nicht importiert.'
 UNREADABLE_SENTENCE = 'Die Datei ließ sich nicht lesen und wurde nicht importiert.'
+BUSY_SENTENCE = 'Gerade wird eine andere Datei gelesen – bitte die Datei gleich noch einmal hochladen. Es wurde nichts importiert.'
 
 
 def python(code):
@@ -110,6 +122,45 @@ def many_bookings(pages, per_page):
     return make_pdf(out)
 
 
+def dkb_pages(pages, per_page=5):
+    """Ein DKB-Auszug über ``pages`` Seiten: Kopf und Fuß auf jeder Seite, die Salden am Ende der letzten; der Schlusssaldo stimmt."""
+    streams, total = [], 0
+    for page in range(pages):
+        ops = ['BT', '/F1 10 Tf']
+
+        def put(x, y, text, ops=ops):
+            ops.extend([f'1 0 0 1 {x} {y} Tm', f'({escape_pdf_string(text)}) Tj'])
+        put(40, 800, 'Kontoauszug Nummer 002 / 2016 vom 05.01.2016 bis 04.02.2016')
+        put(40, 786, 'Kontonummer 1234567890 / IBAN DE89 3704 0044 0532 0130 00')
+        put(40, 772, 'Bu.Tag Wert Vorgang Belastung Gutschrift')
+        y = 560
+        for number in range(per_page):
+            cents = 100 + (page * per_page + number) * 37 % 90000
+            total += cents
+            day = f'{1 + number % 27:02d}.01.'
+            put(30, y, day)
+            put(80, y, day)
+            put(130, y, 'Zahlungseingang')
+            put(520, y, f'{cents // 100},{cents % 100:02d}')
+            put(130, y - 14, f'Beispiel Kunde {page}-{number} GmbH')
+            put(130, y - 28, f'Rechnung {page * per_page + number}')
+            y -= 42
+        if page == pages - 1:
+            closing = 100000 + total
+            put(40, y - 10, 'ALTER KONTOSTAND 1.000,00 +')
+            put(40, y - 24, f'NEUER KONTOSTAND {closing // 100:,}'.replace(',', '.') + f',{closing % 100:02d} +')
+        put(40, 40, 'DEUTSCHE KREDITBANK AG IBAN: DE02 2005 0550 1015 8713 93 BIC: TESTDEFFXXX')
+        ops.append('ET')
+        streams.append(ops)
+    return build_multi_page_pdf(streams)
+
+
+def text_pages(pages, lines=8):
+    """Ein Dokument, das kein Auszug ist, über ``pages`` Seiten reinen Textes."""
+    return make_pdf([[f'Seite {page} Zeile {line} Mietvertrag ueber Raeume im Erdgeschoss und weitere Vereinbarungen' for line in range(lines)]
+                     for page in range(pages)])
+
+
 def generic_pdf(*lines):
     return make_pdf([list(lines)])
 
@@ -131,6 +182,8 @@ CASES = {
                               ('VBR', 1, ['no_year', 'balance'])),
     'VBR-ohne-Umsätze': (lambda: ('leer.pdf', make_pdf(one_page(OPENING_LINE, CLOSING_LINE))), ('VBR', 0, ['balance', 'no_transactions'])),
     'VBR-sechs-Seiten': (lambda: ('gross.pdf', many_bookings(6, 15)), ('VBR', 90, [])),
+    'DKB-drei-Seiten': (lambda: ('dkb.pdf', dkb_pages(3)), ('DKB', 15, [])),
+    'Dokument-vier-Seiten-Text': (lambda: ('vertrag.pdf', text_pages(4)), ('generic', 0, [])),
     'DKB-Belastung-und-Gutschrift': (lambda: ('dkb.pdf', dkb_pdf([('06.01.', 'Lastschrift', '120,50', 'S', ['Musterhaendler GmbH', 'Rechnung 4711']),
                                                                   ('07.01.', 'Zahlungseingang', '300,00', 'H', ['Beispiel Kunde GmbH', 'Zahlung Rechnung 12'])])),
                                      ('DKB', 2, [])),
@@ -241,6 +294,7 @@ def run_worker(monkeypatch):
     """``worker.main()`` im Prozess der Tests: stdin/stdout durch Puffer ersetzt, die Grenzen des Systems nie gesetzt (``childproc.resource`` fehlt – sonst
     begrenzte der Test seinen eigenen Prozess), Logging und Warnungen danach wie vorher. ``run.out`` ist, was auf stdout geschrieben wurde."""
     monkeypatch.setattr(childproc, 'resource', None)
+    monkeypatch.setattr(childproc, 'peak_memory', lambda: None)                  # der Spitzenwert des Prozesses der Tests sagt nichts über das Lesen
     monkeypatch.setattr(logging.root.manager, 'disable', logging.root.manager.disable)
 
     def run(stdin_bytes):
@@ -337,9 +391,48 @@ def test_the_limits_are_set_from_the_header_before_the_file_is_read(run_worker, 
 
 def test_the_limits_of_the_entry_are_constants_read_at_every_call():
     assert document_parser.STATEMENT_READ_TIMEOUT == 120
-    assert document_parser.STATEMENT_MEMORY_LIMIT == 4 * 1024 ** 3 and document_parser.STATEMENT_MEMORY_LIMIT >= 5 * 785 * 1024 * 1024    # fünffach über dem gemessenen Auszug
+    assert document_parser.STATEMENT_MEMORY_LIMIT == 512 * MIB                                      # 6,5-fach über dem gemessenen Auszug aus 200 Seiten (78 MiB)
+    assert 5 * 78 * MIB <= document_parser.STATEMENT_MEMORY_LIMIT <= 4 * GIB                        # mindestens fünffach, nie über 4 GiB
     assert document_parser.STATEMENT_MAX_FILE_BYTES == MAX_UPLOAD_BODY                              # wie die Upload-Grenze beider Wege
     assert 10 * 1024 * 1024 <= document_parser.STATEMENT_MAX_OUTPUT_BYTES <= 64 * 1024 * 1024
+
+
+def test_the_reserve_of_the_worker_is_far_above_a_failed_request_and_the_threshold_far_above_a_big_read():
+    """Gemessen: Eine gescheiterte Anforderung lässt den Spitzenwert höchstens 0,44 MiB unter der Grenze; ein Auszug aus 200 Seiten erreicht 78 MiB, ein Scan von
+    190 MB 246 MiB. Die Reserve fängt jede gescheiterte Anforderung bis 64 MiB, und die Schwelle (Grenze minus Reserve) liegt weit über dem,
+    was ein gewöhnlicher Lauf je braucht."""
+    assert worker.MEMORY_RESERVE == 64 * MIB and worker.EXIT_MEMORY == 3
+    assert worker.MEMORY_RESERVE >= 100 * 0.44 * MIB
+    assert document_parser.STATEMENT_MEMORY_LIMIT - worker.MEMORY_RESERVE >= 5 * 78 * MIB
+    assert document_parser.STATEMENT_MEMORY_LIMIT - worker.MEMORY_RESERVE >= 1.5 * 246 * MIB
+
+
+@pytest.mark.parametrize('physical, expected', [
+    pytest.param(None, 4 * GIB, id='nicht-bestimmbar'), pytest.param(64 * GIB, 4 * GIB, id='gross'), pytest.param(8 * GIB, 4 * GIB, id='Hälfte-gleich-Konstante'),
+    pytest.param(6 * GIB, 3 * GIB, id='Hälfte-darunter'), pytest.param(3 * GIB, 3 * GIB // 2, id='kleiner-Rechner'),
+    pytest.param(1 * GIB, childproc.MEMORY_LIMIT, id='nie-unter-dem-Standard-des-Läufers'), pytest.param(256 * MIB, childproc.MEMORY_LIMIT, id='sehr-klein'),
+    pytest.param(1, childproc.MEMORY_LIMIT, id='absurd-klein')])
+def test_the_memory_limit_of_a_call_is_the_constant_at_most_half_the_memory_of_the_machine_and_never_below_the_default_of_the_runner(physical, expected, monkeypatch):
+    monkeypatch.setattr(document_parser, 'STATEMENT_MEMORY_LIMIT', 4 * GIB)                         # eine Konstante über dem Standard des Läufers: die Rechnung wirkt
+    monkeypatch.setattr(childproc, 'physical_memory', lambda: physical)
+    assert document_parser._memory_limit() == expected
+
+
+def test_the_header_of_a_call_carries_the_memory_limit_of_that_call(monkeypatch):
+    echo = python('import json, sys\nhead = json.loads(sys.stdin.buffer.readline())\nsys.stdout.write(json.dumps({"memory": head["memory"]}))')
+    monkeypatch.setattr(document_parser, 'STATEMENT_MEMORY_LIMIT', 4 * GIB)
+    for physical, expected in ((3 * GIB, 3 * GIB // 2), (64 * GIB, 4 * GIB), (None, 4 * GIB)):                # bei jedem Aufruf neu: nach dem Arbeitsspeicher JETZT
+        monkeypatch.setattr(childproc, 'physical_memory', lambda physical=physical: physical)
+        assert parse_document_isolated('a.pdf', b'x', command=echo) == {'memory': expected}
+
+
+def test_the_shipped_limit_is_the_same_on_every_machine_because_it_is_below_the_default_of_the_runner(monkeypatch):
+    """Die Hälfte des Arbeitsspeichers wirkt erst, wenn die Konstante über ``childproc.MEMORY_LIMIT`` liegt; mit den ausgelieferten Werten ist die Grenze überall dieselbe
+    (wer die Konstante anhebt, sieht an diesem Test, dass die Rechnung dann greift)."""
+    assert document_parser.STATEMENT_MEMORY_LIMIT <= childproc.MEMORY_LIMIT
+    for physical in (None, 1, 256 * MIB, 1 * GIB, 64 * GIB):
+        monkeypatch.setattr(childproc, 'physical_memory', lambda physical=physical: physical)
+        assert document_parser._memory_limit() == document_parser.STATEMENT_MEMORY_LIMIT
 
 
 def test_a_child_that_runs_too_long_is_a_time_error_and_the_call_returns_soon():
@@ -364,6 +457,20 @@ def test_a_child_that_ends_with_an_error_is_a_failure_even_with_a_good_answer(co
     assert caught.value.reason == 'memory_or_crash'
 
 
+@POSIX_ONLY
+@LINUX_ONLY
+def test_a_grandchild_of_the_reading_child_neither_delays_the_result_nor_outlives_the_call():
+    """Das Kind startet einen Enkel, der die Rohre erbt, antwortet und endet: Der Aufruf liefert das Ergebnis sofort (nicht erst am Zeitlimit) und beendet den Enkel."""
+    code = ('import subprocess, sys\n'
+            'grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+            'sys.stdin.buffer.read()\n'
+            'sys.stdout.write(\'{"enkel": %d}\' % grandchild.pid)\n'
+            'sys.stdout.flush()')
+    started = time.perf_counter()
+    result = parse_document_isolated('a.pdf', b'x', timeout=60, command=python(code))
+    assert time.perf_counter() - started < 15 and has_ended(result['enkel'])
+
+
 def test_a_child_that_is_not_there_is_a_failure(tmp_path):
     with pytest.raises(StatementReadError) as caught:
         parse_document_isolated('a.pdf', b'%PDF-', command=[str(tmp_path / 'gibt-es-nicht.exe')])
@@ -382,62 +489,387 @@ def test_a_child_that_runs_out_of_memory_is_a_failure():
 
 
 @POSIX_ONLY
-def test_the_real_worker_with_too_little_memory_fails_and_never_answers_with_a_partial_result(monkeypatch):
-    """Die Speichergrenze steht in der Kopfzeile (``STATEMENT_MEMORY_LIMIT``, bei jedem Aufruf gelesen): Reicht der Speicher nicht, endet das Kind mit einem
-    Fehler – es liefert kein leeres allgemeines Dokument und keinen halb gelesenen Auszug (``MemoryError`` wird in den Importern nicht verschluckt)."""
+def test_a_worker_that_cannot_even_start_reading_for_lack_of_memory_is_a_failure(monkeypatch):
+    """Weit unter dem, was der Interpreter mit pdfplumber schon belegt, scheitert das Kind, bevor der Parser läuft: ein Fehler, kein Ergebnis. (Dass auch ein
+    Speicherfehler MITTEN im Lesen nie als Ergebnis ankommt, zeigen die Tests darunter.)"""
     name, data = CASES['VBR-über-den-Jahreswechsel'][0]()
     assert summary(parse_document_isolated(name, data)) == ('VBR', 2, [])                            # mit der Grenze der Anwendung gelingt es
-    monkeypatch.setattr(document_parser, 'STATEMENT_MEMORY_LIMIT', 16 * 1024 * 1024)                # weit unter dem, was der Interpreter mit pdfplumber schon belegt
+    monkeypatch.setattr(document_parser, 'STATEMENT_MEMORY_LIMIT', 16 * MIB)
     with pytest.raises(StatementReadError) as caught:
         parse_document_isolated(name, data)
     assert caught.value.reason == 'memory_or_crash'
 
 
-def memory_exhausted(*args, **kwargs):
-    raise MemoryError
+# ── Speicher: nie ein Ergebnis, das in Wahrheit ein Speicherfehler ist ───────
+# pdfplumber verpackt jede Ausnahme beim Lesen einer Seite in ``PdfminerException(e)``; ein ``except MemoryError`` in den Importern erreichte der Fehler nie, das
+# folgende ``except Exception`` machte aus ihm ein leeres allgemeines Dokument oder einen Auszug ohne Umsätze. Die Tests setzen deshalb dort an, wo der Fehler
+# wirklich entsteht: in ``pdfminer.pdfinterp.PDFPageInterpreter.process_page``.
+
+class Wrapper(Exception):
+    """Wie ``PdfminerException``: verpackt den Fehler als erstes Argument."""
 
 
-@pytest.mark.parametrize('reader', ['extract_text', 'vbr', 'dkb', 'parse_document'])
-def test_a_memory_error_while_reading_is_never_turned_into_a_result(reader, monkeypatch, tmp_path):
-    """Die Importer fangen einen Lesefehler der Datei ab (kaputte PDF: leerer Text, Auszug mit Befund). Ein erschöpfter Speicher ist keiner: Wer ihn verschluckte,
-    lieferte ein leeres allgemeines Dokument oder einen leeren Auszug – und die Speichergrenze des Kindes sähe aus wie eine gelesene Datei."""
-    import pdfplumber
-    from importers import pdftext
-    from importers.vbr import VbrImporter
-    path = tmp_path / 'x.pdf'
-    path.write_bytes(b'%PDF-1.4')
-    read = {'extract_text': lambda: pdftext.extract_text(str(path)),
-            'vbr': lambda: VbrImporter().parse(str(path), 'Volksbank ' + OPENING_LINE),
-            'dkb': lambda: DocumentParser.__new__(DocumentParser).parse_bank_statement_dkb(str(path)),
-            'parse_document': lambda: DocumentParser(data_dir=str(tmp_path), log_dir=str(tmp_path)).parse_document(str(path))}[reader]
-    monkeypatch.setattr(pdfplumber, 'open', memory_exhausted)
-    with pytest.raises(MemoryError):
-        read()
+def with_cause(inner):
+    try:
+        raise RuntimeError('verpackt') from inner
+    except RuntimeError as error:
+        return error
 
 
-def test_any_other_error_while_reading_is_a_result_as_before(monkeypatch, tmp_path, capsys):
-    import pdfplumber
-    from importers import pdftext
-    from importers.vbr import VbrImporter
-
-    def broken(*args, **kwargs):
-        raise OSError('kaputt')
-    monkeypatch.setattr(pdfplumber, 'open', broken)
-    assert pdftext.extract_text(str(tmp_path / 'x.pdf')) == ''
-    assert 'parse_error' in VbrImporter().parse(str(tmp_path / 'x.pdf'), 'Volksbank Kontoauszug Nr. 1/2025 ' + OPENING_LINE).warnings
-    assert DocumentParser.__new__(DocumentParser).parse_bank_statement_dkb(str(tmp_path / 'x.pdf'))['transactions'] == []
-    assert 'kaputt' in capsys.readouterr().out                                                         # wie bisher steht der Grund im Log
+def with_context(inner):
+    try:
+        try:
+            raise inner
+        except BaseException:
+            raise RuntimeError('beim Behandeln eines anderen Fehlers')
+    except RuntimeError as error:
+        return error
 
 
-def test_the_real_worker_ends_with_an_error_when_the_parser_runs_out_of_memory():
-    code = ('import sys, pdfplumber\n'
-            'def exhausted(*args, **kwargs):\n    raise MemoryError\n'
-            'pdfplumber.open = exhausted\n'
-            'from importers import worker\n'
-            'sys.exit(worker.main())')
+class SpecialMemoryError(MemoryError):
+    pass
+
+
+def a_loop_with_a_memory_error():
+    first, second = RuntimeError('a'), RuntimeError('b')
+    first.__cause__, second.__context__, second.args = second, first, (MemoryError(),)
+    return first
+
+
+def a_loop_without_one():
+    first, second = RuntimeError('a'), RuntimeError('b')
+    first.__cause__, second.__context__ = second, first
+    first.args = (first,)
+    return first
+
+
+def deep(levels, inner):
+    for _ in range(levels):
+        inner = Wrapper(inner)
+    return inner
+
+
+@pytest.mark.parametrize('error', [
+    MemoryError(), MemoryError('x'), SpecialMemoryError(), Wrapper(MemoryError()), Wrapper(None, MemoryError()), with_cause(MemoryError()),
+    with_context(MemoryError()), Wrapper(with_cause(Wrapper(MemoryError()))), with_cause(with_context(Wrapper(MemoryError()))), deep(30, MemoryError()),
+    a_loop_with_a_memory_error()],
+    ids=['pur', 'mit-Text', 'Unterklasse', 'als-Argument', 'als-zweites-Argument', 'als-Ursache', 'als-Kontext', 'dreifach-verpackt', 'gemischt-verkettet', 'dreißig-tief',
+         'Schleife-mit-Fehler'])
+def test_a_memory_error_is_found_wherever_it_is_wrapped(error):
+    assert pdftext.out_of_memory(error) is True
+
+
+@pytest.mark.parametrize('error', [
+    ValueError('x'), RuntimeError(), OSError(12, 'Cannot allocate memory'), Wrapper(ValueError()), Wrapper('MemoryError'), with_cause(KeyError('MemoryError')),
+    with_context(OSError()), KeyboardInterrupt(), Exception(), a_loop_without_one(), None, 'MemoryError', 5],
+    ids=['ValueError', 'RuntimeError', 'ENOMEM-ist-kein-MemoryError', 'verpackter-anderer-Fehler', 'Text-im-Argument', 'Name-im-Text', 'anderer-Kontext', 'Abbruch',
+         'leer', 'Schleife-ohne-Fehler', 'None', 'Text', 'Zahl'])
+def test_anything_else_is_not_a_memory_error(error):
+    assert pdftext.out_of_memory(error) is False
+
+
+def test_a_very_long_chain_ends_without_waiting_for_ever():
+    assert isinstance(pdftext.out_of_memory(deep(5000, ValueError())), bool)
+
+
+@pytest.fixture
+def at_page(monkeypatch):
+    """``at_page(n, error)``: Der ``n``-te Aufruf von ``PDFPageInterpreter.process_page`` im Prozess der Tests scheitert mit ``error`` (``n`` = 0: keiner). Ergebnis:
+    ein Zähler der Aufrufe (``calls``) und der Seiten, die zugleich offen waren (``open``, ``most_open``): Eine Seite ist offen, von ihrem Aufruf bis ``Page.close``."""
+    from pdfminer import pdfinterp
+    from pdfplumber import page as pdfplumber_page
+    original = pdfinterp.PDFPageInterpreter.process_page
+    original_close = pdfplumber_page.Page.close
+
+    def arm(n=0, error=MemoryError):
+        state = types.SimpleNamespace(calls=0, open=set(), most_open=0)
+
+        def process_page(self, page):
+            state.calls += 1
+            if state.calls == n:
+                raise error()
+            state.open.add(id(page))
+            state.most_open = max(state.most_open, len(state.open))
+            return original(self, page)
+
+        def close(self):
+            state.open.discard(id(self.page_obj))
+            return original_close(self)
+        monkeypatch.setattr(pdfinterp.PDFPageInterpreter, 'process_page', process_page)
+        monkeypatch.setattr(pdfplumber_page.Page, 'close', close)
+        return state
+    return arm
+
+
+READERS = {
+    'VBR': lambda: ('auszug.pdf', many_bookings(4, 6)),
+    'DKB': lambda: ('dkb.pdf', dkb_pages(3)),
+    'Dokument': lambda: ('vertrag.pdf', text_pages(4)),
+}
+
+
+@pytest.mark.parametrize('kind', READERS)
+def test_a_memory_error_on_any_page_never_becomes_a_result_in_any_reader(kind, at_page, tmp_path):
+    """Jeder Aufruf von ``process_page`` – der Text, die Seiten des VBR-Lesers, beide Durchgänge des DKB-Lesers – scheitert nacheinander mit ``MemoryError``:
+    Nie kommt ein Ergebnis zurück, und nach dem Fehler wird keine Seite mehr gelesen."""
+    name, data = READERS[kind]()
+    state = at_page()
+    expected = direct(tmp_path, name, data)
+    total = state.calls
+    assert total >= 4 and ('transactions' in expected) == (kind != 'Dokument')                         # ohne den Fehler gelingt das Lesen, und es sind mehrere Seiten
+    for n in range(1, total + 1):
+        state = at_page(n)
+        with pytest.raises(MemoryError):
+            direct(tmp_path, name, data)
+        assert state.calls == n                                                                           # der Fehler kam am gemeinten Aufruf, danach wurde nichts gelesen
+
+
+@pytest.mark.parametrize('error', [ValueError, RuntimeError, KeyError, OSError, ZeroDivisionError, RecursionError])
+@pytest.mark.parametrize('kind', READERS)
+def test_any_other_error_on_a_page_is_a_result_as_before(kind, error, at_page, tmp_path, capsys):
+    """Die Erkennung des Speichers fängt nichts anderes: Ein Lesefehler der Datei bleibt ein Befund (Auszug mit Warnung, leeres allgemeines Dokument) wie bisher."""
+    name, data = READERS[kind]()
+    state = at_page()
+    direct(tmp_path, name, data)
+    for n in (1, state.calls // 2 + 1, state.calls):
+        at_page(n, error)
+        result = direct(tmp_path, name, data)
+        assert isinstance(result, dict)
+    assert 'Error' in capsys.readouterr().out                                                             # wie bisher steht der Grund im Log
+
+
+def test_find_importer_passes_a_memory_error_on_and_goes_on_after_any_other_error(monkeypatch):
+    import importers
+
+    class Fails:
+        bank_code = 'XX'
+        error = None
+
+        @classmethod
+        def detect(cls, filename, text):
+            raise cls.error
+
+    class Finds:
+        bank_code = 'YY'
+
+        @classmethod
+        def detect(cls, filename, text):
+            return True
+    monkeypatch.setattr(importers, 'IMPORTERS', [Fails, Finds])
+    for error in (MemoryError(), Wrapper(MemoryError()), with_cause(MemoryError())):
+        Fails.error = error
+        with pytest.raises(MemoryError):
+            importers.find_importer('a.pdf', 'text')
+    for error in (ValueError('x'), Wrapper(KeyError('y'))):
+        Fails.error = error
+        assert importers.find_importer('a.pdf', 'text') is Finds                                           # wie bisher: ein defektes Modul stört die anderen nicht
+
+
+def failing_pages_child(at, error='MemoryError'):
+    """Ein Kind: der echte Worker, nur dass der ``at``-te Aufruf von ``PDFPageInterpreter.process_page`` mit ``error`` scheitert – so, wie es ein erschöpfter
+    Speicher mitten im Lesen tut (pdfplumber verpackt den Fehler)."""
+    return python('import sys\n'
+                  'from pdfminer import pdfinterp\n'
+                  'original = pdfinterp.PDFPageInterpreter.process_page\n'
+                  'calls = [0]\n'
+                  'def process_page(self, page):\n'
+                  '    calls[0] += 1\n'
+                  f'    if calls[0] == {at}:\n'
+                  f'        raise {error}\n'
+                  '    return original(self, page)\n'
+                  'pdfinterp.PDFPageInterpreter.process_page = process_page\n'
+                  'from importers import worker\n'
+                  'sys.exit(worker.main())')
+
+
+# (Dokument, Nummer des Aufrufs): VBR liest 4 Seiten als Text (1–4) und dann mit dem eigenen Leser (5–8); DKB 3 Seiten als Text (1–3), dann in zwei Durchgängen
+# (4–6, 7–9); das Dokument ohne Auszug nur als Text (1–4). Jedes Dokument: die erste Seite und eine spätere, auch im Leser der Bank.
+REAL_POINTS = [('VBR', 1), ('VBR', 5), ('VBR', 7), ('DKB', 1), ('DKB', 4), ('DKB', 8), ('Dokument', 1), ('Dokument', 3)]
+
+
+@pytest.mark.parametrize('kind, at', REAL_POINTS, ids=[f'{kind}-Aufruf-{at}' for kind, at in REAL_POINTS])
+def test_the_real_worker_never_answers_when_the_memory_runs_out_on_a_page(kind, at):
+    name, data = READERS[kind]()
+    assert ('transactions' in parse_document_isolated(name, data)) == (kind != 'Dokument')              # ohne den Fehler gelingt das Lesen
     with pytest.raises(StatementReadError) as caught:
-        parse_document_isolated('auszug.pdf', make_pdf(one_page(OPENING_LINE, *A_BOOKING, CLOSING_LINE)), command=python(code))
-    assert caught.value.reason == 'memory_or_crash'                                                    # kein leeres Dokument, kein halber Auszug
+        parse_document_isolated(name, data, command=failing_pages_child(at))
+    assert caught.value.reason == 'memory_or_crash'                                                       # nie ein Ergebnis, nie ein leeres Dokument
+
+
+def test_the_real_worker_still_answers_when_another_error_hits_a_page():
+    name, data = READERS['VBR']()
+    result = parse_document_isolated(name, data, command=failing_pages_child(6, 'ValueError'))             # wie bisher: ein Befund, nicht der Absturz des Kindes
+    assert 'parse_error' in result['warnings']
+
+
+def exhausting_child(at, *, helper, check):
+    """Wie ``failing_pages_child``, aber der Speicher wird WIRKLICH knapp: Beim ``at``-ten Aufruf füllt das Kind den Adressraum bis auf wenige Bytes und lässt dann
+    die Seite lesen – die erste Anforderung von pdfminer scheitert mit einem echten ``MemoryError`` (pdfplumber verpackt ihn; danach ist der Speicher wieder frei).
+    ``helper=False`` baut die Erkennung in den Lesern aus (``pdftext.out_of_memory``), ``check=False`` die Prüfung des Spitzenwerts im Worker: So zeigt jeder Lauf,
+    welche der beiden Sicherungen den Fehler fängt – und ohne beide kommt ein Ergebnis zurück, in dem die Seite fehlt."""
+    lines = ['import sys', 'from importers import pdftext, worker', 'from pdfminer import pdfinterp']
+    if not helper:
+        lines.append('pdftext.out_of_memory = lambda error: False')                                      # eine Bibliothek, die den Fehler verschluckt
+    if not check:
+        lines.append('worker.memory_exhausted = lambda limit, peak: False')
+    lines += ['original = pdfinterp.PDFPageInterpreter.process_page',
+              'calls = [0]',
+              'def process_page(self, page):',
+              '    calls[0] += 1',
+              f'    if calls[0] != {at}:',
+              '        return original(self, page)',
+              '    blocks = []',
+              '    try:',
+              '        for size in (1 << 20, 1 << 14, 1 << 8):',
+              '            try:',
+              '                while True:',
+              '                    blocks.append(bytearray(size))',
+              '            except MemoryError:',
+              '                pass',
+              '        return original(self, page)',
+              '    finally:',
+              '        blocks.clear()',
+              'pdfinterp.PDFPageInterpreter.process_page = process_page',
+              'sys.exit(worker.main())']
+    return python('\n'.join(lines))
+
+
+@POSIX_ONLY
+@LINUX_ONLY
+@pytest.mark.parametrize('helper, check, outcome', [
+    pytest.param(True, False, 'Fehler', id='nur-die-Erkennung-im-Lesen'),
+    pytest.param(False, True, 'Fehler', id='nur-die-Prüfung-des-Spitzenwerts'),
+    pytest.param(True, True, 'Fehler', id='beide'),
+    pytest.param(False, False, 'Ergebnis', id='keine-der-beiden-Kontrolle')])
+def test_with_a_really_exhausted_memory_each_safeguard_alone_keeps_the_worker_from_answering(helper, check, outcome, monkeypatch):
+    monkeypatch.setattr(document_parser, 'STATEMENT_MEMORY_LIMIT', 256 * MIB)
+    name, data = READERS['VBR']()
+    complete = parse_document_isolated(name, data)
+    command = exhausting_child(6, helper=helper, check=check)                                             # Aufruf 6: Seite 2 im eigenen Leser der Bank
+    if outcome == 'Fehler':
+        with pytest.raises(StatementReadError) as caught:
+            parse_document_isolated(name, data, command=command)
+        assert caught.value.reason == 'memory_or_crash'
+    else:
+        answer = parse_document_isolated(name, data, command=command)
+        assert isinstance(answer, dict) and answer != complete                                            # die Kontrolle: Ohne beide Sicherungen käme das Ergebnis an – mit fehlender Seite
+
+
+# ── Der Worker: Spitzenverbrauch ─────────────────────────────────────────────
+
+def test_a_run_counts_as_exhausted_from_the_reserve_below_the_limit_up():
+    limit = 512 * MIB
+    assert not worker.memory_exhausted(limit, limit - worker.MEMORY_RESERVE - 1)
+    assert worker.memory_exhausted(limit, limit - worker.MEMORY_RESERVE)
+    assert worker.memory_exhausted(limit, limit) and worker.memory_exhausted(limit, limit + 1)
+    assert not worker.memory_exhausted(limit, 0) and not worker.memory_exhausted(limit, 89 * MIB) and not worker.memory_exhausted(limit, 246 * MIB)
+    assert not worker.memory_exhausted(None, limit) and not worker.memory_exhausted(limit, None) and not worker.memory_exhausted(None, None)   # ohne Grenze oder Messung keine Prüfung
+
+
+def test_the_worker_gives_no_result_when_the_address_space_came_up_to_the_limit(run_worker, monkeypatch, capsys):
+    limit = 1000 * MIB
+    monkeypatch.setattr(childproc, 'limit_memory', lambda value=None: limit)
+    monkeypatch.setattr(DocumentParser, 'parse_document', lambda self, filepath: {'type': 'generic'})
+    good = wire.dumps({'type': 'generic'})
+    for peak, code in ((0, 0), (246 * MIB, 0), (limit - worker.MEMORY_RESERVE - 1, 0), (limit - worker.MEMORY_RESERVE, worker.EXIT_MEMORY), (limit, worker.EXIT_MEMORY)):
+        monkeypatch.setattr(childproc, 'peak_memory', lambda peak=peak: peak)
+        assert run_worker(head_line() + b'x') == code
+        assert run_worker.out.getvalue() == (good if code == 0 else b'')                                   # kein Byte eines Ergebnisses, das nicht vertrauenswürdig ist
+    err = capsys.readouterr().err
+    assert err.count('Speichergrenze erreicht') == 2 and 'MiB' in err and 'Traceback' not in err        # ein fester Hinweis für das Log
+
+
+def test_the_worker_does_not_check_without_a_limit_or_without_a_measurement(run_worker, monkeypatch):
+    monkeypatch.setattr(DocumentParser, 'parse_document', lambda self, filepath: {'type': 'generic'})
+    monkeypatch.setattr(childproc, 'peak_memory', lambda: 10 * GIB)
+    monkeypatch.setattr(childproc, 'limit_memory', lambda value=None: None)                                # Windows, oder das System lässt es nicht zu
+    assert run_worker(head_line() + b'x') == 0
+    monkeypatch.setattr(childproc, 'limit_memory', lambda value=None: 1000 * MIB)
+    monkeypatch.setattr(childproc, 'peak_memory', lambda: None)                                            # kein /proc
+    assert run_worker(head_line() + b'x') == 0
+
+
+def test_the_worker_measures_the_peak_after_encoding_the_result(run_worker, monkeypatch):
+    seen = []
+    monkeypatch.setattr(childproc, 'limit_memory', lambda value=None: 1000 * MIB)
+    monkeypatch.setattr(DocumentParser, 'parse_document', lambda self, filepath: seen.append('gelesen') or {})
+    monkeypatch.setattr(wire, 'dumps', lambda value: seen.append('kodiert') or b'{}')
+    monkeypatch.setattr(childproc, 'peak_memory', lambda: seen.append('gemessen') or 0)
+    assert run_worker(head_line() + b'x') == 0
+    assert seen == ['gelesen', 'kodiert', 'gemessen']                                                      # so spät wie möglich: nach dem Lesen und dem Kodieren
+
+
+# ── Knappe Speichergrenzen: das ganze Ergebnis oder ein Fehler ───────────────
+
+SWEEP_CHILD = python('import atexit, sys\n'
+                     'import childproc\n'
+                     'atexit.register(lambda: sys.stderr.write("PEAK %d\\n" % childproc.peak_memory()))\n'
+                     'from importers import worker\n'
+                     'worker.MEMORY_RESERVE = 0\n'                                                         # die Prüfung des Spitzenwerts ist hier aus: Dieser Test zeigt, dass der Fehler selbst nie als Ergebnis ankommt
+                     'sys.exit(worker.main())')
+
+
+def read_with_limit(folder, name, data, limit):
+    """Das Kind (``SWEEP_CHILD``) liest ``data`` mit dieser Speichergrenze: ``(Ergebnis des Läufers, größter Adressraum des Kindes oder None)``. Sein temporäres
+    Verzeichnis liegt in ``folder`` (ein Kind, das an der Grenze abstürzt, räumt es nicht selbst auf)."""
+    head = json.dumps({'name': name, 'timeout': 120, 'memory': int(limit)}).encode('ascii') + b'\n'
+    scratch = tempfile.mkdtemp(dir=folder)
+    done = childproc.run(SWEEP_CHILD, (head, data), 120, max_output=document_parser.STATEMENT_MAX_OUTPUT_BYTES, cwd=str(ROOT),
+                         env={**childproc.child_env(), 'TMPDIR': scratch, 'TEMP': scratch, 'TMP': scratch})
+    peak = [line for line in done.stderr.decode('utf-8', 'replace').splitlines() if line.startswith('PEAK ')]
+    return done, int(peak[-1].split()[1]) if peak else None
+
+
+@POSIX_ONLY
+@LINUX_ONLY
+def test_with_barely_enough_memory_the_child_gives_the_whole_result_or_an_error_and_never_something_in_between(tmp_path):
+    """Grenzen dicht unter und über dem, was das Lesen braucht (vom Spitzenwert eines freien Laufs aus): Das Kind scheitert an irgendeiner Stelle des Lesens – oft
+    mitten in einer Seite, die pdfplumber verpackt. Jeder Lauf endet entweder mit GENAU dem Ergebnis des freien Laufs oder mit einem Fehler; nie liefert er einen
+    Text, dem Seiten fehlen, oder ein leeres Dokument."""
+    name, data = 'vertrag.pdf', text_pages(20, 60)
+    full, peak = read_with_limit(tmp_path, name, data, 4 * GIB)
+    assert full.status == childproc.OK and peak is not None and wire.loads(full.stdout)['type'] == 'generic'
+    limits = [peak + MIB - step * MIB / 2 for step in range(12)]                                          # von 1 MiB über dem Spitzenwert in Halbmegabyte-Schritten abwärts
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        runs = list(pool.map(lambda limit: read_with_limit(tmp_path, name, data, limit)[0], limits))
+    outcomes = ['same' if run.status == childproc.OK and run.stdout == full.stdout else 'error' if run.status == childproc.EXIT else 'in between' for run in runs]
+    assert 'in between' not in outcomes, list(zip(limits, outcomes))
+    assert outcomes[0] == 'same' and 'error' in outcomes                                                  # die Grenzen umfassen den Bereich: genug Speicher, dann zu wenig
+
+
+# ── Jede Seite wird nach dem Lesen freigegeben ───────────────────────────────
+
+@pytest.mark.parametrize('kind', READERS)
+def test_every_reader_holds_one_page_at_most_while_it_goes_through_the_pages(kind, at_page, tmp_path):
+    """``Page.close`` gibt Layout und Zeichen der Seite frei: Ohne den Aufruf hielte pdfplumber jede gelesene Seite bis zum Ende des Dokuments (rund 9 MiB je Seite
+    Text). Eine Seite ist offen von ihrer ersten Auswertung bis ``close``; nie ist mehr als eine zugleich offen."""
+    name, data = READERS[kind]()
+    state = at_page()
+    direct(tmp_path, name, data)
+    assert state.calls >= 4 and state.most_open == 1
+
+
+@POSIX_ONLY
+@LINUX_ONLY
+def test_the_memory_of_the_child_does_not_grow_with_the_number_of_pages(tmp_path):
+    """Gemessen (200 Seiten Text: 78 MiB statt 1,9 GiB, 400 Seiten: 83 MiB): Vier Mal so viele Seiten brauchen kaum mehr Speicher; ohne ``close`` wüchse er um 9 MiB je Seite."""
+    peaks = {}
+    for pages in (8, 32):
+        done, peaks[pages] = read_with_limit(tmp_path, 'vertrag.pdf', text_pages(pages, 60), 4 * GIB)
+        assert done.status == childproc.OK and peaks[pages]
+    assert peaks[32] - peaks[8] < 16 * MIB, peaks
+
+
+@pytest.mark.parametrize('case', ['VBR-sechs-Seiten', 'VBR-Buchung-über-den-Seitenumbruch', 'DKB-drei-Seiten', 'DKB-Belastung-und-Gutschrift', 'DKB-Saldo-weicht-ab',
+                                  'Dokument-vier-Seiten-Text', 'Dokument-mit-Datum-IBAN-und-Umlauten'])
+def test_releasing_the_pages_does_not_change_a_result(case, monkeypatch, tmp_path):
+    """Dasselbe Lesen mit und ohne ``Page.close`` (dann hielte pdfplumber alles bis zum Ende): Wert für Wert und Typ für Typ gleich."""
+    from pdfplumber import page as pdfplumber_page
+    name, data = CASES[case][0]()
+    released = direct(tmp_path, name, data)
+    monkeypatch.setattr(pdfplumber_page.Page, 'close', lambda self: None)
+    kept = direct(tmp_path, name, data)
+    assert same(released, kept) and summary(released) == CASES[case][1]
 
 
 @pytest.mark.parametrize('code, reason', [
@@ -533,7 +965,7 @@ def test_the_child_is_started_without_dash_i_with_the_worker_of_the_importers(mo
     assert kwargs['max_output'] == document_parser.STATEMENT_MAX_OUTPUT_BYTES
     assert os.path.samefile(kwargs['cwd'], ROOT)
     head_text, _, body = b''.join(parts).partition(b'\n')
-    assert json.loads(head_text) == {'name': 'a.pdf', 'timeout': 120, 'memory': 4 * 1024 ** 3} and body == b'%PDF-'
+    assert json.loads(head_text) == {'name': 'a.pdf', 'timeout': 120, 'memory': 512 * MIB} and body == b'%PDF-'
 
 
 def test_the_child_inherits_no_secret_and_gets_a_private_temp_folder_that_is_gone_afterwards(monkeypatch):
@@ -778,7 +1210,7 @@ def test_many_calls_at_once_run_one_after_the_other(tmp_path, children):
 
 
 @pytest.mark.parametrize('how', ['timeout-argument', 'default-timeout'])
-def test_a_call_that_waits_longer_than_its_time_limit_ends_with_time_and_starts_no_child(how, tmp_path, children, monkeypatch):
+def test_a_call_that_waits_longer_than_its_time_limit_ends_with_busy_and_starts_no_child(how, tmp_path, children, monkeypatch):
     command, started, release = held_child(tmp_path)
     first = Call('a.pdf', b'x', command=command)
     first.start()
@@ -791,7 +1223,7 @@ def test_a_call_that_waits_longer_than_its_time_limit_ends_with_time_and_starts_
     begun = time.perf_counter()
     with pytest.raises(StatementReadError) as caught:
         parse_document_isolated('b.pdf', b'y', command=second_command, **keywords)
-    assert caught.value.reason == 'time' and 0.4 <= time.perf_counter() - begun < 10
+    assert caught.value.reason == 'busy' and 0.4 <= time.perf_counter() - begun < 10                  # nicht ``time``: Es lief kein Kind, die Datei wurde nicht gelesen
     assert not marker.exists() and children.calls == 1                                                 # es startete kein Kind
     assert document_parser._read_lock.locked()                                                         # die Sperre gehört dem ersten: Wer nicht zum Zug kam, gibt sie nicht frei
     release.touch()
@@ -834,7 +1266,7 @@ def test_a_call_whose_time_is_used_up_when_it_gets_the_lock_starts_no_child_and_
     monkeypatch.setattr(document_parser, '_read_lock', LateLock(real))
     with pytest.raises(StatementReadError) as caught:
         parse_document_isolated('a.pdf', b'x', timeout=0.2, command=python('import sys; sys.stdout.write("{}")'))
-    assert caught.value.reason == 'time' and children.calls == 0                                       # die Sperre kam zu spät: kein Kind
+    assert caught.value.reason == 'busy' and children.calls == 0                                       # die Sperre kam zu spät: kein Kind, die Datei wurde nicht gelesen
     assert not real.locked()
 
 
@@ -925,9 +1357,13 @@ def test_a_statement_import_and_a_receipt_upload_at_the_same_time_read_one_child
     assert children.calls == 2 and children.peak == 1 and not document_parser._read_lock.locked()
 
 
+def test_the_sentence_of_a_busy_read_is_the_fixed_one():
+    assert STATEMENT_BUSY == BUSY_SENTENCE and 'noch einmal hochladen' in BUSY_SENTENCE and 'nichts importiert' in BUSY_SENTENCE.lower()
+
+
 @pytest.mark.parametrize('route', ['Kontoauszug-Import', 'Beleg-Upload'])
-def test_an_upload_that_waits_too_long_for_another_read_ends_like_a_read_that_took_too_long(route, server_port, giro, receipt_circle, monkeypatch, children, tmp_path,
-                                                                                         capsys):
+def test_an_upload_that_waits_too_long_for_another_read_is_busy_and_not_a_read_that_took_too_long(route, server_port, giro, receipt_circle, monkeypatch, children,
+                                                                                               tmp_path, capsys):
     command, started, release = held_child(tmp_path)
     holder = Call('halter.pdf', b'x', timeout=60, command=command)
     holder.start()
@@ -935,12 +1371,13 @@ def test_an_upload_that_waits_too_long_for_another_read_ends_like_a_read_that_to
     monkeypatch.setattr(document_parser, 'STATEMENT_READ_TIMEOUT', 1.0)                                # der Upload hat für alles eine Sekunde: Warten und Lesen
     if route == 'Kontoauszug-Import':
         response = upload_statements(server_port, giro, ('auszug.pdf', statement_pdf()))
-        assert json.loads(response.text) == {'import_id': None, 'files': [], 'other_files': [{'filename': 'auszug.pdf', 'status': 'error', 'error': TIMEOUT_SENTENCE}]}
+        assert json.loads(response.text) == {'import_id': None, 'files': [], 'other_files': [{'filename': 'auszug.pdf', 'status': 'error', 'error': BUSY_SENTENCE}]}
+        assert TIMEOUT_SENTENCE not in response.text and UNREADABLE_SENTENCE not in response.text                       # ein eigener Satz: bitte noch einmal hochladen
         assert files_in(os.path.join(admin_dir(), 'Belege')) == [] and not os.path.exists(os.path.join(admin_dir(), 'pending_imports'))   # nichts abgelegt, keine Vorschau
     else:
         (entry,) = created(upload_receipts(server_port, receipt_circle, ('auszug.pdf', statement_pdf())))
         assert entry == {'filename': 'auszug.pdf', 'status': 'created', 'id': entry['id'], 'number': '26B001', 'date': DAY, 'dateRead': False}   # kein Datum, kein Auszug
-    assert children.calls == 1 and 'PDF nicht gelesen (time)' in capsys.readouterr().err               # nur das Kind des Halters lief; der Grund steht im Log
+    assert children.calls == 1 and 'PDF nicht gelesen (busy)' in capsys.readouterr().err               # nur das Kind des Halters lief; der Grund steht im Log
     release.touch()
     holder.join(30)
     monkeypatch.setattr(document_parser, 'STATEMENT_READ_TIMEOUT', 120)                                # danach geht es wieder
@@ -974,3 +1411,91 @@ def test_only_the_parser_packages_read_a_pdf_the_server_and_the_rest_of_the_app_
                 if name in reading_calls:
                     found.append((path.name, name))
     assert found == [], found
+
+
+# ── Jedes breite ``except`` auf dem Leseweg reicht einen Speicherfehler weiter ─
+
+#: Breite Handler, die den Helfer nicht rufen – ``(Datei, Funktion)`` und warum ein erschöpfter Speicher dort kein Ergebnis wird. Jeder Eintrag muss noch einen
+#: solchen Handler haben (nichts bleibt veraltet stehen).
+OTHER_BROAD_HANDLERS = {
+    ('document_parser.py', 'compress_rotated_log'): 'komprimiert eine Log-Datei und liest keine PDF; scheitert es, bleibt die Datei unkomprimiert',
+    ('document_parser.py', '_write_json_exclusive'): 'räumt die halbe Datei weg und reicht den Fehler mit ``raise`` weiter',
+    ('document_parser.py', 'rewrite_pending_import'): 'räumt die Teildatei weg und reicht den Fehler mit ``raise`` weiter',
+    ('document_parser.py', 'organize_file'): 'reicht jeden Fehler außer dem Wechsel des Laufwerks (``EXDEV``) mit ``raise`` weiter und liest keine PDF',
+    ('importers/wire.py', 'loads'): 'läuft im Server beim Lesen der Antwort des Kindes: Das Kind hat geantwortet, ein Fehler dort heißt „Ergebnis nicht lesbar“',
+}
+
+BROAD = {None, 'Exception', 'BaseException', 'PdfminerException'}                # fängt auch einen verpackten ``MemoryError`` (``None``: das bloße ``except``)
+
+
+def handler_types(node):
+    if node is None:
+        return {None}
+    if isinstance(node, ast.Tuple):
+        return set().union(*(handler_types(item) for item in node.elts))
+    if isinstance(node, ast.Name):
+        return {node.id}
+    return {node.attr} if isinstance(node, ast.Attribute) else set()
+
+
+def broad_handlers(path):
+    """``(umgebende Funktion, Handler)`` für jedes ``except`` in ``path``, das ``Exception``, ``BaseException``, ``PdfminerException`` oder alles fängt (auch in einem
+    Tupel)."""
+    found = []
+
+    def walk(node, function):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ExceptHandler) and handler_types(child.type) & BROAD:
+                found.append((function, child))
+            walk(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function)
+    walk(ast.parse(path.read_text(encoding='utf-8')), '<Modul>')
+    return found
+
+
+def passes_a_memory_error_on(handler):
+    """Ruft der Handler ``out_of_memory`` mit dem eigenen Fehler und wirft dann ``MemoryError``?"""
+    asked = raised = False
+    for node in ast.walk(handler):
+        if isinstance(node, ast.Call) and (getattr(node.func, 'attr', None) == 'out_of_memory' or getattr(node.func, 'id', None) == 'out_of_memory'):
+            asked = asked or any(isinstance(arg, ast.Name) and arg.id == handler.name for arg in node.args)
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Name) and node.exc.id == 'MemoryError':
+            raised = True
+    return bool(handler.name) and asked and raised
+
+
+def test_every_broad_except_on_the_reading_path_passes_a_memory_error_on_or_is_listed_with_a_reason():
+    """Auf dem Leseweg (``document_parser.py`` und ``importers/``) fängt jedes ``except Exception`` – auch das bloße ``except`` – einen von pdfplumber verpackten
+    ``MemoryError`` mit. Jedes ruft darum zuerst ``pdftext.out_of_memory(fehler)`` und wirft ``MemoryError``; wer es nicht tut, steht mit Begründung in
+    ``OTHER_BROAD_HANDLERS`` (er liest keine PDF oder reicht den Fehler selbst weiter). Ein neuer Handler ohne beides macht den Test rot."""
+    paths = [ROOT / 'document_parser.py', *sorted((ROOT / 'importers').glob('*.py'))]
+    assert len(paths) >= 8
+    passing, listed, missing = set(), set(), []
+    for path in paths:
+        relative = path.relative_to(ROOT).as_posix()
+        for function, handler in broad_handlers(path):
+            if passes_a_memory_error_on(handler):
+                passing.add((relative, function))
+            elif (relative, function) in OTHER_BROAD_HANDLERS:
+                listed.add((relative, function))
+            else:
+                missing.append((relative, function, handler.lineno))
+    assert missing == [], f'{missing}: Ein breites except ohne pdftext.out_of_memory(...) und ohne Eintrag in OTHER_BROAD_HANDLERS'
+    assert listed == set(OTHER_BROAD_HANDLERS), set(OTHER_BROAD_HANDLERS) - listed                          # kein veralteter Eintrag
+    assert passing == {('importers/pdftext.py', 'extract_text'), ('importers/vbr.py', 'parse'), ('importers/__init__.py', 'find_importer'),
+                       ('document_parser.py', 'parse_bank_statement_dkb')}                                  # die Leser, die das Dokument wirklich öffnen, und die Erkennung
+    assert all(reason for reason in OTHER_BROAD_HANDLERS.values())
+
+
+def test_the_guard_for_broad_handlers_sees_every_kind_of_handler(tmp_path):
+    source = ('def a():\n    try:\n        pass\n    except Exception as e:\n        pass\n'
+              'def b():\n    try:\n        pass\n    except:\n        pass\n'
+              'def c():\n    try:\n        pass\n    except (ValueError, BaseException):\n        pass\n'
+              'def d():\n    try:\n        pass\n    except pdfminer.pdfparser.PdfminerException:\n        pass\n'
+              'def e():\n    try:\n        pass\n    except (OSError, ValueError):\n        pass\n'
+              'class K:\n    def f(self):\n        try:\n            pass\n        except Exception as error:\n'
+              '            if pdftext.out_of_memory(error):\n                raise MemoryError from error\n'
+              'def g():\n    try:\n        pass\n    except Exception as error:\n        if out_of_memory(other):\n            raise MemoryError from error\n')
+    path = tmp_path / 'm.py'
+    path.write_text(source, encoding='utf-8')
+    found = [(function, passes_a_memory_error_on(handler)) for function, handler in broad_handlers(path)]
+    assert found == [('a', False), ('b', False), ('c', False), ('d', False), ('f', True), ('g', False)]    # e: nur schmale Typen; g: fragt nach einem anderen Fehler

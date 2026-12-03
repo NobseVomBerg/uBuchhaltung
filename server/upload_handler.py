@@ -18,8 +18,8 @@ vorhandene Datei überschrieben, nie folgt die Ablage einem Link. Der Zwischenor
 Prozessende räumt ``receipt_files.sweep_staging`` auf.
 
 Gelesen wird eine PDF nie im Serverprozess, sondern in einem Kindprozess (``DocumentParser.process_and_organize`` → ``document_parser.parse_document_isolated``):
-Scheitert das Lesen (Zeitlimit, Speicher, Absturz), ist das ein Fehler dieser Datei mit festem Satz (``STATEMENT_TIMEOUT``, ``STATEMENT_UNREADABLE``) –
-nichts wird abgelegt, nichts kommt in die Vorschau. Das Ablegen, die Vorschau und alles Schreiben bleiben im Serverprozess.
+Scheitert das Lesen (Zeitlimit, besetzt, Speicher, Absturz), ist das ein Fehler dieser Datei mit festem Satz (``STATEMENT_TIMEOUT``, ``STATEMENT_BUSY``,
+``STATEMENT_UNREADABLE``) – nichts wird abgelegt, nichts kommt in die Vorschau. Das Ablegen, die Vorschau und alles Schreiben bleiben im Serverprozess.
 """
 import errno
 import os
@@ -46,7 +46,9 @@ except ImportError:
 UPLOAD_FAILED = 'Die Datei konnte nicht verarbeitet werden – Einzelheiten stehen im Server-Log.'
 # Das Lesen einer PDF im Kindprozess ist gescheitert (``StatementReadError``): die Antwort nennt nur diese Sätze, nie den Grund des Kindes.
 STATEMENT_TIMEOUT = 'Die Datei ließ sich nicht in der vorgesehenen Zeit lesen und wurde nicht importiert.'
+STATEMENT_BUSY = 'Gerade wird eine andere Datei gelesen – bitte die Datei gleich noch einmal hochladen. Es wurde nichts importiert.'
 STATEMENT_UNREADABLE = 'Die Datei ließ sich nicht lesen und wurde nicht importiert.'
+STATEMENT_SENTENCES = {'time': STATEMENT_TIMEOUT, 'busy': STATEMENT_BUSY}       # jede andere Kennung: ``STATEMENT_UNREADABLE``
 
 # Kontoauszug-Upload der Buchungen-Seite (``POST /upload_receipts``) und Bestätigung des Imports (``POST /confirm_transactions``):
 # im Demo-Modus abgeschaltet – die Besucher teilen ein Verzeichnis, keine Datei eines Besuchers kommt auf den Server
@@ -244,7 +246,7 @@ def handle_file_upload(request_handler, db):
             print(f'Kontoauszug-Import: PDF nicht gelesen ({e.reason})', file=sys.stderr)       # nur die Kennung, nie der Text des Kindes
             other_files.append({
                 'filename': filename, 'status': 'error',
-                'error': STATEMENT_TIMEOUT if e.reason == 'time' else STATEMENT_UNREADABLE
+                'error': STATEMENT_SENTENCES.get(e.reason, STATEMENT_UNREADABLE)
             })
         except Exception:
             traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort

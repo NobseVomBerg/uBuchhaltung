@@ -4,16 +4,18 @@
 """Der gemeinsame Läufer für Kindprozesse (``childproc``): Zeitlimit, begrenzte Ausgabe, knappe Umgebung, kein Rest.
 
 Beide Wege, auf denen der Server eine hochgeladene PDF liest (Belegerkennung und Kontoauszüge), starten ihr Kind über ``childproc.run``. Geprüft wird hier der
-Läufer selbst mit kleinen Python-Kindern (``python -c``): Das Zeitlimit beendet das Kind – unter POSIX samt dem, was es selbst gestartet hat –, ein Kind, das
-endlos schreibt, füllt den Speicher nicht (gehalten werden höchstens ``max_output`` Bytes), das Kind erbt nur die Positivliste der Umgebung, und in jedem Ausgang
-ist es eingesammelt und kein Faden des Läufers läuft weiter. Dazu die Grenzen, die ein Kind sich selbst setzt (``limit_memory``, ``limit_cpu``), und die Kopfzeile
-der Worker (``read_header``, ``is_timeout``).
+Läufer selbst mit kleinen Python-Kindern (``python -c``): Das Zeitlimit beendet das Kind – unter POSIX samt dem, was es selbst gestartet hat –, auch ein Kind,
+das früh und gut endet, lässt keinen Enkel zurück, der die Rohre hielte (der Aufruf endet sofort mit der Antwort des Kindes), ein Kind, das endlos schreibt,
+füllt den Speicher nicht (gehalten werden höchstens ``max_output`` Bytes), das Kind erbt nur die Positivliste der Umgebung, und in jedem Ausgang ist es
+eingesammelt und kein Faden des Läufers läuft weiter. Dazu die Grenzen, die ein Kind sich selbst setzt (``limit_memory``, ``limit_cpu``), ihre Messung
+(``peak_memory``, ``physical_memory``) und die Kopfzeile der Worker (``read_header``, ``is_timeout``).
 
 Alle Namen und Inhalte sind erfundene Testwerte; kein Test wartet auf eine Uhr länger als ein paar Sekunden.
 """
 import json
 import logging
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -24,7 +26,9 @@ import pytest
 import childproc
 from childproc import EXIT, OK, OUTPUT, START, TIME, Result, run
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 POSIX_ONLY = pytest.mark.skipif(os.name != 'posix', reason='Prozessgruppen und Signale gibt es nur unter POSIX')
+LINUX_ONLY = pytest.mark.skipif(not os.path.exists('/proc/self/status'), reason='Zustand und Speicher eines Prozesses stehen unter /proc')
 
 
 def python(code):
@@ -85,6 +89,48 @@ def test_what_the_child_started_ends_with_it_and_does_not_hold_the_call():
     done = run(python(code), (), 4, max_output=100)
     assert (done.status, done.stdout) == (TIME, b'gestartet\n')
     assert time.perf_counter() - started < 4 + childproc.JOIN_TIMEOUT - 1          # das Zeitlimit und nichts davon, was die Fäden sonst noch abwarten
+
+
+def has_ended(pid, seconds=15):
+    """Der Prozess ist beendet: weg, oder nur noch ein Zombie, den sein neuer Elternprozess (nach dem Ende des Kindes ``init``) noch nicht eingesammelt hat."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            with open(f'/proc/{pid}/stat', 'rb') as handle:
+                ended = handle.read().rpartition(b')')[2].split()[0] == b'Z'
+        except FileNotFoundError:
+            return True
+        if ended or time.monotonic() > deadline:
+            return ended
+        time.sleep(0.05)
+
+
+GRANDCHILD = ('import subprocess, sys\n'
+              'grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'     # erbt stdout und stderr: hält die Rohre offen
+              'sys.stdout.write(str(grandchild.pid)); sys.stdout.flush()\n')
+
+
+@POSIX_ONLY
+@LINUX_ONLY
+@pytest.mark.parametrize('ending, status, returncode', [('', OK, 0), ('sys.exit(3)', EXIT, 3)])
+def test_a_grandchild_outliving_a_child_that_has_ended_is_ended_and_the_call_does_not_wait_for_it(ending, status, returncode):
+    """Das Kind startet einen Enkel, der die Rohre erbt und lange schläft, und endet sofort – gut oder mit Fehlercode. Ohne das Ende der Prozessgruppe auch dann
+    hielte der Enkel stdout offen: Der Läufer wartete bis zum Zeitlimit und meldete ``TIME`` statt dessen, was das Kind geantwortet hat."""
+    started = time.perf_counter()
+    done = run(python(GRANDCHILD + ending), (), 60, max_output=100)
+    assert time.perf_counter() - started < 15                                      # nicht das Zeitlimit von 60 Sekunden, nicht der Schlaf des Enkels
+    assert (done.status, done.returncode) == (status, returncode) and done.stdout.isdigit()      # die Antwort des Kindes: die Nummer des Enkels
+    assert has_ended(int(done.stdout))
+
+
+@POSIX_ONLY
+def test_a_process_group_that_cannot_be_signalled_still_ends_the_child(monkeypatch):
+    def refused(pid, sig):
+        raise PermissionError(1, 'Operation not permitted')
+    monkeypatch.setattr(os, 'killpg', refused)
+    started = time.perf_counter()
+    done = run(python('import time; time.sleep(60)'), (), 1, max_output=100)
+    assert done.status == TIME and done.returncode < 0 and time.perf_counter() - started < 15      # das Kind selbst endet durch ein Signal
 
 
 def test_the_time_limit_counts_from_the_start_and_a_small_one_is_a_time_out():
@@ -226,14 +272,73 @@ def test_the_memory_limit_is_the_default_or_the_value_given_and_never_above_the_
     assert childproc.MEMORY_LIMIT == 768 * 1024 * 1024 and childproc.CPU_MARGIN == 5
     fake = FakeResource()
     monkeypatch.setattr(childproc, 'resource', fake)
-    childproc.limit_memory()
-    childproc.limit_memory(4 * 1024 ** 3)
+    assert childproc.limit_memory() == childproc.MEMORY_LIMIT                       # der gesetzte Wert kommt zurück
+    assert childproc.limit_memory(4 * 1024 ** 3) == 4 * 1024 ** 3
     childproc.limit_cpu(120)
     assert fake.calls == [(9, (childproc.MEMORY_LIMIT,) * 2), (9, (4 * 1024 ** 3,) * 2), (0, (125, 125))]
     lower = FakeResource(hard=100 * 1024 * 1024)
     monkeypatch.setattr(childproc, 'resource', lower)
-    childproc.limit_memory(4 * 1024 ** 3)
+    assert childproc.limit_memory(4 * 1024 ** 3) == 100 * 1024 * 1024               # nie über die harte Grenze: dieser Wert gilt
     assert lower.calls == [(9, (100 * 1024 * 1024,) * 2)]
+
+
+def test_no_memory_limit_is_reported_where_none_could_be_set(monkeypatch):
+    monkeypatch.setattr(childproc, 'resource', None)                                # Windows
+    assert childproc.limit_memory(1 << 30) is None
+
+    class Refusing(FakeResource):
+        def setrlimit(self, which, limits):
+            raise ValueError('not allowed')
+    monkeypatch.setattr(childproc, 'resource', Refusing())
+    assert childproc.limit_memory(1 << 30) is None                                  # das System lässt es nicht zu: nichts gesetzt
+
+
+@LINUX_ONLY
+def test_the_peak_memory_is_the_largest_address_space_the_process_had():
+    """In einem frischen Prozess gemessen: Der Prozess der Tests hat einen großen Spitzenwert, und ein Block darüber könnte ein kleiner Rechner verweigern."""
+    code = ('import childproc\n'
+            'before = childproc.peak_memory()\n'
+            'block = bytearray(300 * 1024 * 1024)\n'                                 # nur Adressraum, kaum Speicher
+            'grown = childproc.peak_memory()\n'
+            'del block\n'
+            'print(before, grown, childproc.peak_memory())')
+    done = subprocess.run(python(code), capture_output=True, text=True, cwd=ROOT, timeout=60, check=True)
+    before, grown, after = (int(part) for part in done.stdout.split())
+    assert before > 10 * 1024 * 1024
+    assert grown >= before + 250 * 1024 * 1024                                      # der Spitzenwert wächst mit dem Adressraum …
+    assert after >= grown                                                           # … und sinkt nie
+
+
+def test_the_peak_memory_is_none_where_it_cannot_be_read(monkeypatch, tmp_path):
+    import builtins
+    real_open = builtins.open
+    status = tmp_path / 'status'
+    for content, expected in ((b'Name: x\nVmSize: 100 kB\n', None), (b'VmPeak: viel kB\n', None), (b'VmPeak:\n', None), (b'Name: x\nVmPeak: 2048 kB\n', 2048 * 1024)):
+        status.write_bytes(content)
+        monkeypatch.setattr(builtins, 'open', lambda path, *args, **kwargs: real_open(status if path == '/proc/self/status' else path, *args, **kwargs))
+        assert childproc.peak_memory() == expected
+    monkeypatch.setattr(builtins, 'open', lambda path, *args, **kwargs: real_open(tmp_path / 'gibt-es-nicht', *args, **kwargs))
+    assert childproc.peak_memory() is None                                          # kein /proc (Windows, macOS)
+
+
+def test_the_physical_memory_is_pages_times_page_size_and_none_where_it_cannot_be_found(monkeypatch):
+    sizes = {'SC_PAGE_SIZE': 4096, 'SC_PHYS_PAGES': 1000}
+    monkeypatch.setattr(os, 'sysconf', lambda name: sizes[name], raising=False)
+    assert childproc.physical_memory() == 4096 * 1000
+
+    def unknown(name):
+        raise ValueError('configuration name is not defined')
+    monkeypatch.setattr(os, 'sysconf', unknown, raising=False)
+    assert childproc.physical_memory() is None
+    monkeypatch.setattr(os, 'sysconf', lambda name: -1, raising=False)
+    assert childproc.physical_memory() is None                                      # ein System, das keine Größe nennt
+    monkeypatch.delattr(os, 'sysconf', raising=False)                               # Windows: es gibt ``os.sysconf`` nicht
+    assert childproc.physical_memory() is None
+
+
+@POSIX_ONLY
+def test_the_physical_memory_of_this_machine_is_a_plausible_size():
+    assert childproc.physical_memory() > 64 * 1024 * 1024
 
 
 # ── Kopfzeile ────────────────────────────────────────────────────────────────

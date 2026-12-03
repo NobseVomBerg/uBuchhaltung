@@ -47,6 +47,8 @@ def find_importer(filename: str, text: str) -> Optional[Type[StatementImporter]]
             if importer.detect(filename or '', text or ''):
                 return importer
         except Exception as e:                      # defektes Modul darf den
+            if pdftext.out_of_memory(e):
+                raise MemoryError from e
             print(f"Importer {importer.bank_code} detect failed: {e}")
     return None
 

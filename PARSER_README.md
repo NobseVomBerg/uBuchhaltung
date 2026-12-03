@@ -21,7 +21,7 @@ Die Anwendung kennt nur die Abstraktionsschicht; die Eigenheiten einer Bank stec
 | Datei | Aufgabe |
 |---|---|
 | `base.py` | Datenmodell: `BankStatement` mit `StatementTransaction`-Zeilen, Basisklasse `StatementImporter` |
-| `pdftext.py` | Helfer für alle Module: Text, IBAN, Belegdatum, `find_balances()` |
+| `pdftext.py` | Helfer für alle Module: Text, IBAN, Belegdatum, `find_balances()`, `out_of_memory()` (erkennt einen auch verpackten `MemoryError`: Jeder breite `except` auf dem Leseweg ruft es und reicht ihn weiter) |
 | `plausibility.py` | Zentrale Inhaltsprüfung: `check_statement()`, `check_transaction()`, `check_balance()` |
 | `vbr.py`, `dkb.py` | Volksbank Rottweil und DKB als PDF (Registry `IMPORTERS`) |
 | `worker.py`, `wire.py` | Der Kindprozess, in dem PDFs gelesen werden (`python -m importers.worker`), und die Übergabe seines Ergebnisses an den Server (Typen bleiben erhalten) |
@@ -47,8 +47,9 @@ nicht über den Text läuft (CAMT, CSV), liest der Upload-Handler selbst (`serve
    vermerkt Auffälligkeiten. Eine PDF liest dabei nie der Serverprozess: `document_parser.parse_document_isolated` startet
    `python -m importers.worker` (Zeitlimit, Speichergrenze, begrenzte Ausgabe, knappe Umgebung: `childproc.py`) und bekommt das Ergebnis
    von `DocumentParser.parse_document` unverändert zurück; es liest höchstens ein Kind zugleich, weitere Aufrufe warten (die Wartezeit zählt
-   in ihr Zeitlimit); scheitert das Lesen, ist es ein Fehler dieser Datei. Dasselbe Lesen liefert
-   das Datum beim Upload der Seite *Belege*.
+   in ihr Zeitlimit; reicht sie nicht, ist der Grund `busy`); scheitert das Lesen, ist es ein Fehler dieser Datei – auch ein erschöpfter Speicher
+   kommt nie als Ergebnis zurück (`pdftext.out_of_memory` in den Lesern, Prüfung des Spitzenverbrauchs im Worker). Jede Seite wird nach dem Lesen
+   freigegeben (`page.close()`), der Speicher hängt nicht von der Seitenzahl ab. Dasselbe Lesen liefert das Datum beim Upload der Seite *Belege*.
 3. PDF-Auszüge legt `document_parser.py` (im Serverprozess) unter `<Datenordner>/Belege/<Jahr>/Konten/<Bank>/` ab; CAMT und CSV werden nur im
    Speicher gelesen.
 4. Die Vorschau (`server/import_preview.py`) zeigt neu, Duplikat und unvollständig; `POST /confirm_transactions` legt
