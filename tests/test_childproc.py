@@ -98,7 +98,7 @@ def has_ended(pid, seconds=15):
         try:
             with open(f'/proc/{pid}/stat', 'rb') as handle:
                 ended = handle.read().rpartition(b')')[2].split()[0] == b'Z'
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):         # weg – auch mitten im Lesen (dann ``ESRCH``)
             return True
         if ended or time.monotonic() > deadline:
             return ended
