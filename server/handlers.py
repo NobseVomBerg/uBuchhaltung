@@ -1576,9 +1576,12 @@ DB_EXPORT_REFUSED = 'Der DB-Export steht nur Administratoren zur Verfügung.'
 
 def handle_backup_create(db: Database, post_data):
     """Backup des Benutzer-Datenverzeichnisses erstellen ('db' oder 'all'). Eine Ablehnung des Moduls
-    (``BackupRefused``) nennt ihren Klartext, jeder andere Fehler ``BACKUP_FAILED`` – nie den Text der Ausnahme."""
+    (``BackupRefused``) nennt ihren Klartext, jeder andere Fehler ``BACKUP_FAILED`` – nie den Text der Ausnahme. Aus einer Sitzung mit
+    „Angemeldet bleiben“ ``(403, FUNCTION_REMEMBERED_TEXT)``, vor allem anderen."""
     import traceback
     from . import backup as backup_mod
+    if auth.remembered_request():
+        return 403, FUNCTION_REMEMBERED_TEXT
     scope = post_data.get('scope', ['all'])[0]
     if scope not in ('db', 'all'):
         scope = 'all'
@@ -1601,9 +1604,12 @@ def handle_backup_restore(db: Database, post_data):
     Das Wiederherstellen läuft allein (``dirlock.exclusive``, ``dirlock`` außen und ``backup._exclusive`` innen): Es beginnt erst, wenn
     keine andere Anfrage dieses Benutzers mehr läuft; ist das nach ``RESTORE_WAIT_SECONDS`` nicht der Fall, wird mit dem Klartext der
     Sperre abgelehnt (``DirBusy``, wie eine ``BackupRefused``) und am Datenverzeichnis nichts geändert. Ein unbekanntes Archiv wird
-    vor der Sperre abgelehnt; im Demo-Modus gelten die kürzere Wartezeit und die Abkühlzeit aus ``dirlock``."""
+    vor der Sperre abgelehnt; im Demo-Modus gelten die kürzere Wartezeit und die Abkühlzeit aus ``dirlock``. Aus einer Sitzung mit
+    „Angemeldet bleiben“ ``(403, FUNCTION_REMEMBERED_TEXT)``, vor allem anderen – auch vor dem Nachsehen, ob es das Archiv gibt."""
     import traceback
     from . import backup as backup_mod
+    if auth.remembered_request():
+        return 403, FUNCTION_REMEMBERED_TEXT
     archive = post_data.get('archive', [''])[0]
     mode = post_data.get('mode', ['overwrite'])[0]
     if not archive:
@@ -1629,13 +1635,16 @@ def handle_backup_restore(db: Database, post_data):
 
 def handle_backup_delete(post_data):
     """Eine Sicherung löschen (``POST /backup/delete``, Formularfeld ``file``) – nur, was ``backup.downloadable_backups`` für den
-    angemeldeten Benutzer nennt (``backup.delete_backup``). Im Demo-Modus ``(403, BACKUP_DELETE_DEMO_REFUSED)``; sonst eine Weiterleitung
+    angemeldeten Benutzer nennt (``backup.delete_backup``). Im Demo-Modus ``(403, BACKUP_DELETE_DEMO_REFUSED)``, aus einer Sitzung mit „Angemeldet
+    bleiben“ ``(403, FUNCTION_REMEMBERED_TEXT)`` – vor jedem Nachsehen im Ordner ``backup/``; sonst eine Weiterleitung
     auf die Seite Daten, ``msg=`` nennt bei Erfolg nur den Namen (aus der Liste, nicht aus der Anfrage; die Seite setzt „Sicherung gelöscht: “ davor), sonst
     der Klartext einer ``BackupRefused`` oder ``backup.DELETE_FAILED`` – nie ein Pfad, nie der Text einer Ausnahme."""
     import traceback
     from . import backup as backup_mod
     if demo.is_active():
         return 403, BACKUP_DELETE_DEMO_REFUSED
+    if auth.remembered_request():
+        return 403, FUNCTION_REMEMBERED_TEXT
     names = post_data.get('file', [])
     try:
         if len(names) != 1:
@@ -1664,8 +1673,9 @@ _LEFTOVERS_COUNT_MAX = 999_999_999            # so groß darf die Zahl der Zwisc
 def handle_backup_leftovers(db: Database, post_data):
     """Die angehakten Reste einer abgebrochenen Wiederherstellung entfernen (``POST /backup/leftovers/remove``, ``backup.remove_restore_leftovers``).
 
-    Vor jedem Schreiben, in dieser Reihenfolge: Demo-Modus → ``(403, LEFTOVERS_DEMO_REFUSED)``; Feld ``confirm_word`` nicht genau
-    ``ENTFERNEN`` (Leerraum außen zählt nicht) → Weiterleitung mit ``LEFTOVERS_WORD_MISSING``. Felder: ``folder`` (mehrfach: Ordnernamen
+    Vor jedem Schreiben, in dieser Reihenfolge: Demo-Modus → ``(403, LEFTOVERS_DEMO_REFUSED)``; Sitzung mit „Angemeldet bleiben“ →
+    ``(403, FUNCTION_REMEMBERED_TEXT)``; Feld ``confirm_word`` nicht genau ``ENTFERNEN`` (Leerraum außen zählt nicht) → Weiterleitung mit
+    ``LEFTOVERS_WORD_MISSING``. Felder: ``folder`` (mehrfach: Ordnernamen
     ``replaced_*`` aus der Liste der Seite), ``temp_files`` (genau ``1``: die Kopien ``*.restore_tmp``) und ``temp_count`` (die Zahl der Kopien,
     die die Seite zeigte, über ``_form_int``): Mit ``temp_files`` muss die frisch gebildete Liste genau so viele nennen, sonst wird nichts entfernt
     (``backup.LEFTOVERS_CHANGED``). Was sich nicht in der frisch gebildeten Liste findet, wird ignoriert.
@@ -1677,6 +1687,8 @@ def handle_backup_leftovers(db: Database, post_data):
     from . import backup as backup_mod
     if demo.is_active():
         return 403, LEFTOVERS_DEMO_REFUSED
+    if auth.remembered_request():
+        return 403, FUNCTION_REMEMBERED_TEXT
     words = post_data.get('confirm_word', [])
     if len(words) != 1 or words[0].strip() != LEFTOVERS_CONFIRM_WORD:
         return 303, f"/miscellaneous?leftovers=error&msg={quote(LEFTOVERS_WORD_MISSING, safe='')}"

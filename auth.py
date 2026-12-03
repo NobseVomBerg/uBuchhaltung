@@ -414,12 +414,21 @@ def admin_exists(db_path=None):
         return False
 
 
+def remembered_request():
+    """Kommt die Anfrage aus einer Sitzung mit „Angemeldet bleiben“ (``Sessions.Remember``, 90 Tage am Handy, ``userctx.remembered_session``)? Für jeden Benutzer, auch
+    für Nicht-Administratoren: Die Benutzerverwaltung und die Sicherungen sind so einer Sitzung zu (``server/app.py``, ``server/handlers.py``), die SQL-Konsole und die
+    Werkzeuge des Administrators dazu (``sql_console_allowed``, ``admin_tools_allowed``). Die automatische Anmeldung hat keine Sitzung und gilt als gewöhnlich; ohne
+    eingerichtete Anmeldung (Werkzeuge, Tests vor der Einrichtung) lautet die Antwort Nein."""
+    import userctx
+    return bool(userctx.auth_enabled() and userctx.remembered_session())
+
+
 def sql_console_allowed(db_path=None):
     """Darf der aktuelle Nutzer die SQL-Konsole verwenden?
 
-    Nur Administratoren in einer gewöhnlichen Anmeldung: Eine Sitzung mit „Angemeldet bleiben“ (90 Tage, ``userctx.remembered_session``) lässt die Konsole nie
-    zu, auch einem Administrator nicht – er meldet sich am PC neu an (``sql_console_remembered``). Die automatische Anmeldung hat keine Sitzung und gilt als
-    gewöhnlich. Solange die Installation nicht eingerichtet ist (Werkzeuge, Tests ohne Einrichtung), gibt es keine Einschränkung.
+    Nur Administratoren in einer gewöhnlichen Anmeldung: Eine Sitzung mit „Angemeldet bleiben“ (``remembered_request``) lässt die Konsole nie zu, auch einem
+    Administrator nicht – er meldet sich am PC neu an (``sql_console_remembered``). Die automatische Anmeldung hat keine Sitzung und gilt als gewöhnlich. Solange
+    die Installation nicht eingerichtet ist (Werkzeuge, Tests ohne Einrichtung), gibt es keine Einschränkung.
 
     Dieselbe Frage entscheidet über den DB-Export und das Leeren des Bestands (``admin_tools_allowed``).
     """
@@ -427,14 +436,14 @@ def sql_console_allowed(db_path=None):
     if not userctx.auth_enabled():
         return True
     user = userctx.get_user()
-    return bool(user and is_admin(user, db_path)) and not userctx.remembered_session()
+    return bool(user and is_admin(user, db_path)) and not remembered_request()
 
 
 def sql_console_remembered(db_path=None):
     """Bleibt dem aktuellen Nutzer die SQL-Konsole nur verschlossen, weil seine Sitzung „Angemeldet bleiben“ ist – er wäre sonst berechtigt (Administrator)? Damit
     unterscheiden die About-Seite und die Antwort von ``POST /execute_sql`` den Hinweis auf die gemerkte Sitzung von der Ablehnung eines Nutzers ohne das Recht."""
     import userctx
-    if not userctx.auth_enabled() or not userctx.remembered_session():
+    if not remembered_request():
         return False
     user = userctx.get_user()
     return bool(user and is_admin(user, db_path))
@@ -443,7 +452,7 @@ def sql_console_remembered(db_path=None):
 def admin_tools_allowed(db_path=None):
     """Darf der aktuelle Nutzer die Werkzeuge des Administrators benutzen – SQL-Konsole, DB-Export und „Bestand leeren“? Dieselbe Prüfung wie ``sql_console_allowed``
     (sie ruft diese auf; ``sql_console_allowed`` bleibt der Name dort, wo es um die Konsole selbst geht): nur Administratoren in einer gewöhnlichen Anmeldung.
-    DB-Export und „Bestand leeren“ fragen hier, damit der Name sagt, was die Prüfung steuert."""
+    DB-Export und „Bestand leeren“ fragen hier, damit der Name sagt, was die Prüfung steuert. Beide bauen auf ``remembered_request`` auf."""
     return sql_console_allowed(db_path)
 
 

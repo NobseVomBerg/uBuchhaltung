@@ -111,9 +111,7 @@ def _rotate_if_needed(path):
 # ── SQL-Protokoll: Zerlegung und Maske ───────────────────────────────────────
 _SQL_OPENER = re.compile(r"['\"`\[]|--|/\*")
 _SQL_WHITESPACE = re.compile(r'[ \t\n\f\r]+')                      # der Leerraum der SQLite-Zerlegung: nicht ``str.split`` (kein NBSP) und kein ``\v`` (für SQLite ein ungültiges Zeichen)
-_LOG_ODD = re.compile(r'[^\x20-\x7e]')                           # alles außer druckbarem ASCII: nur dort kann ein Zeichen maskiert werden müssen
-_LOG_MASKED = ('Cc', 'Cf')                                       # Steuer- und Formatzeichen (Richtungs- und Nullbreite-Zeichen, BOM) …
-_LOG_MASKED_EXTRA = '\u2028\u2029'                               # … dazu alles, was ``str.splitlines`` als Zeilenende trennt
+_log_mask = None                                                 # (Muster, Übersetzungstabelle) der maskierten Zeichen: beim ersten Bedarf gebaut (``_log_mask_tables``)
 _LOG_ESCAPES = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
 
@@ -159,18 +157,41 @@ def sql_pieces(sql):
     return pieces
 
 
+def _log_mask_tables():
+    """Das Muster und die Übersetzungstabelle der Zeichen, die das lesbare Protokoll maskiert: jedes Steuerzeichen (Unicode-Kategorie ``Cc``), jedes Formatzeichen
+    (``Cf``: Richtungsumschalter, Nullbreite-Zeichen, BOM) und die Zeilen- und Absatztrenner U+2028/U+2029 – so, wie die Unicode-Daten dieses Python sie kennen.
+    Gebaut wird beim ersten Text, der überhaupt ein nicht druckbares Zeichen trägt (ein Durchlauf über alle Codepunkte, rund 0,1 s), einmal je Prozess; danach
+    arbeiten ein Muster und eine Tabelle in C, und nur ein getroffenes Zeichen kostet einen Aufruf."""
+    global _log_mask
+    if _log_mask is None:
+        codes = [code for code in range(0x110000) if unicodedata.category(chr(code)) in ('Cc', 'Cf') or code in (0x2028, 0x2029)]
+        table = {code: _LOG_ESCAPES.get(chr(code)) or (f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
+                 for code in codes}
+        runs = []
+        for code in codes:
+            if runs and runs[-1][1] == code - 1:
+                runs[-1][1] = code
+            else:
+                runs.append([code, code])
+        pattern = re.compile('[' + ''.join(f'\\U{first:08x}' + (f'-\\U{last:08x}' if last > first else '') for first, last in runs) + ']')
+        _log_mask = (pattern, table)
+    return _log_mask
+
+
 def _mask_log_text(text):
     """``text`` für eine Zeile des lesbaren Protokolls: Zeilenumbruch, Wagenrücklauf, Tabulator und jedes andere Steuerzeichen (auch Zeilentrenner wie
     U+2028) und jedes Formatzeichen (Unicode-Kategorie ``Cf``: Richtungsumschalter, Nullbreite-Zeichen, BOM) stehen sichtbar als ``\\n``, ``\\r``, ``\\t``,
     ``\\xNN``, ``\\uNNNN`` bzw. ``\\UNNNNNNNN`` da – ein Wert kann so keine Zeile und keinen Eintrag vortäuschen und im Protokoll nichts umordnen oder
-    verstecken."""
-    def escaped(match):
-        char = match.group()
-        if unicodedata.category(char) not in _LOG_MASKED and char not in _LOG_MASKED_EXTRA:
-            return char
-        code = ord(char)
-        return _LOG_ESCAPES.get(char) or (f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
-    return _LOG_ODD.sub(escaped, str(text))
+    verstecken.
+
+    Gewöhnlicher Text läuft ohne Umweg durch: ``str.isprintable`` ist für jedes dieser Zeichen falsch (Kategorien ``Cc``, ``Cf``, ``Zl``, ``Zp``), ein druckbarer Text
+    – auch mit Umlauten und Emojis – hat also nichts zu maskieren und kommt unverändert zurück. Nur sonst sucht das Muster (``_log_mask_tables``) die Zeichen, und
+    allein sie werden ersetzt; alle anderen, auch geschützte Leerzeichen, bleiben."""
+    text = str(text)
+    if text.isprintable():
+        return text
+    pattern, table = _log_mask_tables()
+    return pattern.sub(lambda match: table[ord(match.group())], text)
 
 
 def _compact_pieces(sql):
@@ -313,9 +334,9 @@ class DocumentParser:
         Eintrag belegt genau die Zeilen des Formats, kein Wert täuscht einen Kopf oder Eintrag vor, ein Umbruch im Wert bleibt sichtbar.
         ``sql_operations.sql`` (zum Nachspielen): ein Befehl samt ``;``; Zeichenketten, Bezeichner in Anführungszeichen und Kommentare
         bleiben Byte für Byte (``_replay_text``): Der Befehl steht da, wie ``log_sql`` ihn bekommt. Die Schreibwege der Datenbankschicht
-        (``Database._log_sql``) setzen jedes Steuerzeichen eines Werts als ``char(…)`` ein (``db.core.log_sql_literal``), ihre Einträge sind einzeilig;
-        ein Literal mit Zeilenumbruch, das ein Aufrufer selbst schreibt (ein Befehl der SQL-Konsole), verteilt den Eintrag auf mehrere Zeilen und wird
-        beim Nachspielen derselbe. Ohne Zeilenübersetzung geschrieben (``newline=''``), sonst änderte Windows jeden Zeilenumbruch im Wert."""
+        (``Database._log_sql``) setzen einen Text mit Steuerzeichen als ``CAST(X'<UTF-8 als Hex>' AS TEXT)`` ein (``db.core.log_sql_literal``), ihre Einträge
+        sind einzeilig; ein Literal mit Zeilenumbruch, das ein Aufrufer selbst schreibt (ein Befehl der SQL-Konsole), verteilt den Eintrag auf mehrere Zeilen und
+        wird beim Nachspielen derselbe. Ohne Zeilenübersetzung geschrieben (``newline=''``), sonst änderte Windows jeden Zeilenumbruch im Wert."""
         # Detailed log with timestamps and descriptions
         log_file = os.path.join(self.log_dir, "sql_operations.log")
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')

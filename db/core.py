@@ -115,40 +115,25 @@ def fk_explained(conn, table, row):
 #: Was im Nachspiel-Protokoll (``sql_operations.sql``) nie roh in einem Textwert steht: jedes Steuerzeichen (Unicode-Kategorie ``Cc``: U+0000–U+001F und
 #: U+007F–U+009F), die Zeilen- und Absatztrenner U+2028/U+2029 und das BOM U+FEFF. Ein Werkzeug, das die Datei Zeile für Zeile liest, bricht an einem davon
 #: die Zeile um, schneidet bei NUL ab oder liest es anders.
-_LOG_LITERAL_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]+')
-_CHAR_ARGUMENTS = 50     # Argumente je ``char(…)``: SQLite erlaubt je nach Bauart 127
-_CONCAT_FLAT = 200       # so viele Teile hängen ohne Klammern aneinander; mehr fasst ``_concatenation`` zu je ``_CONCAT_GROUP`` in Klammern zusammen,
-_CONCAT_GROUP = 100      # denn SQLite begrenzt die Tiefe eines Ausdrucks (1000), und eine Kette ``a || b || …`` ist so tief, wie sie lang ist
-
-
-def _concatenation(parts):
-    """Die Teile (``'…'`` und ``char(…)``) als ein Ausdruck: ``a || b || c``; ab ``_CONCAT_FLAT`` Teilen in Gruppen geklammert, damit der Ausdruck flach bleibt."""
-    while len(parts) > _CONCAT_FLAT:
-        parts = ['(' + ' || '.join(parts[start:start + _CONCAT_GROUP]) + ')' for start in range(0, len(parts), _CONCAT_GROUP)]
-    return ' || '.join(parts)
+_LOG_LITERAL_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]')
 
 
 def log_sql_literal(param):
     """Ein Parameter als SQL-Literal für das Nachspiel-Protokoll (``Database._log_sql``): ``NULL``, ein Text in Hochkommas (ein ``'`` darin verdoppelt), alles
     andere über ``str``.
 
-    Die Steuerzeichen eines Textes (``_LOG_LITERAL_CONTROLS``) stehen nie roh im Literal, sondern als Verkettung mit ``char(…)`` – ``'a' || char(13,10) || 'b'``,
-    ein NUL als ``char(0)``: Der Eintrag bleibt EINE Zeile und spielt mit jedem Werkzeug (``executescript``, die Shell von SQLite, Zeile für Zeile) denselben Wert
-    zurück, auch als Typ ``text``. Ein Text ohne solche Zeichen sieht aus wie ein einfaches Literal; es gibt keine leeren Teile (``'' || char(10)``)."""
+    Enthält ein Text ein Steuerzeichen (``_LOG_LITERAL_CONTROLS``), steht er nie roh im Literal, sondern als ``CAST(X'<UTF-8 als Hex>' AS TEXT)`` – ``CAST(X'610a62' AS
+    TEXT)`` für ``'a<LF>b'``, auch mit NUL: Der Eintrag bleibt EINE Zeile und spielt mit jedem Werkzeug (``executescript``, die Shell von SQLite, Zeile für Zeile)
+    denselben Wert zurück, auch als Typ ``text`` (die Spalte wendet ihre Affinität an wie auf einen gebundenen Text). Zeit und Größe wachsen linear mit dem Wert – das
+    Doppelte an Bytes –, es gibt keine Grenze für Argumente oder die Tiefe eines Ausdrucks; die Datenbank hat die Kodierung UTF-8. Ein Text ohne solches Zeichen sieht
+    aus wie ein einfaches Literal."""
     if param is None:
         return 'NULL'
     if not isinstance(param, str):
         return str(param)
-    parts, position = [], 0
-    for run in _LOG_LITERAL_CONTROLS.finditer(param):
-        if run.start() > position:
-            parts.append("'" + param[position:run.start()].replace("'", "''") + "'")
-        codes = [str(ord(char)) for char in run.group()]
-        parts.extend(f"char({','.join(codes[start:start + _CHAR_ARGUMENTS])})" for start in range(0, len(codes), _CHAR_ARGUMENTS))
-        position = run.end()
-    if position < len(param) or not parts:
-        parts.append("'" + param[position:].replace("'", "''") + "'")
-    return _concatenation(parts)
+    if _LOG_LITERAL_CONTROLS.search(param):
+        return "CAST(X'" + param.encode('utf-8').hex() + "' AS TEXT)"
+    return "'" + param.replace("'", "''") + "'"
 
 
 def _warn_replay_log(error):
@@ -487,8 +472,9 @@ class _CoreMixin:
 
         ``Art`` ist ``'trigger'`` oder ``'view'`` wie in ``sqlite_master``; ``Tabelle`` bei einem Trigger die Tabelle, an der er hängt, bei einer Sicht ihr eigener Name.
         Solche Objekte entstehen nicht über die Masken, sondern über die SQL-Konsole oder eine zurückgespielte Sicherung; ein Trigger kann jede spätere Buchung
-        verändern. Was die App selbst anlegt, bestimmt ``_app_schema_objects`` aus dem Schema, nie eine Liste von Hand; interne Objekte von SQLite (``sqlite_…``) zählen
-        nicht, ebenso wenig die Schattentabellen virtueller Tabellen – das sind Tabellen, keine Trigger und Sichten. Verglichen werden Art, Name und Tabelle.
+        verändern. Was die App selbst anlegt, bestimmt ``_app_schema_objects`` aus dem Schema, nie eine Liste von Hand. SQLite legt selbst weder Trigger noch Sichten an: auch ein
+        Objekt, dessen Name mit ``sqlite_`` beginnt, steht in der Liste. Die Schattentabellen virtueller Tabellen sind Tabellen und kommen nicht vor. Verglichen werden
+        Art, Name und Tabelle.
 
         Scheitert die Abfrage (oder die Einrichtung der Referenz), bleibt die Liste leer und der Fehler steht im Server-Log."""
         try:
@@ -501,8 +487,7 @@ class _CoreMixin:
         except Exception as error:
             print(f"WARNUNG: Prüfung auf Trigger und Sichten, die nicht von der App stammen, nicht möglich ({type(error).__name__}: {error})")
             return []
-        return sorted((str(kind), str(name), str(table)) for kind, name, table in rows
-                      if not str(name).startswith('sqlite_') and (str(kind), str(name), str(table)) not in known)
+        return sorted((str(kind), str(name), str(table)) for kind, name, table in rows if (str(kind), str(name), str(table)) not in known)
 
     @staticmethod
     def _sql_identifier(name):
