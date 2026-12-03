@@ -619,6 +619,7 @@ class DocumentParser:
             'bank_code': 'DKB',
             'warnings': [],
         }
+        year_known = True
 
         try:
             with pdfplumber.open(filepath) as pdf:
@@ -697,8 +698,6 @@ class DocumentParser:
                                     r'\s+', '', iban_m.group(1).upper())
                     result['transactions'].extend(txns)
                     page.close()
-                if not year_known and result['transactions']:
-                    result['warnings'].append('no_year')
 
         except Exception as e:
             if pdftext.out_of_memory(e):
@@ -707,6 +706,8 @@ class DocumentParser:
             import traceback
             traceback.print_exc()
             result['warnings'].append('parse_error')              # what was read so far stays, but never without the finding
+        if not year_known and result['transactions']:                 # after the ``except``: also when reading broke off
+            result['warnings'].append('no_year')
 
         return result
 
