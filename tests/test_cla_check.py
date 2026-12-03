@@ -7,10 +7,12 @@ Sieben Teile:
   1. Fassung und Erklärung (``cla_version``, ``consent_sentences``, ``has_consent``),
   2. wer zustimmen muss und das Ergebnis (``required_signers``, ``find_consents``, ``evaluate``),
   3. der Nachweis-Kommentar (``record_body``, ``recorded_ids``),
-  4. der Ablauf (``run``) gegen eine falsche GitHub-API, die als ``opener`` in den echten Client gesteckt wird,
+  4. der Ablauf (``run``) gegen eine falsche GitHub-API, die als ``opener`` in den echten Client gesteckt wird –
+     für ``issue_comment``, ``pull_request_target`` und ``workflow_run`` (dort sucht das Skript die Pull Requests
+     zum Kopf-Commit des Laufs selbst über die API),
   5. die Netzschicht (``GitHub``; der Standard-Opener gegen Server auf 127.0.0.1),
   6. ``main`` und ein echter Start des Skripts als Kindprozess,
-  7. Stimmigkeit der Projektdateien (CLA.md, CONTRIBUTING.md, PR-Vorlage, Workflow) – als Text, ohne YAML-Parser.
+  7. Stimmigkeit der Projektdateien (CLA.md, CONTRIBUTING.md, PR-Vorlage, die beiden Workflows) – als Text, ohne YAML-Parser.
 
 ``tools/`` ist kein Paket, das Modul wird per Dateipfad geladen. Konten, Kennungen, Namen und Kommentare
 sind erfundene Testwerte.
@@ -40,6 +42,7 @@ CLA_PATH = os.path.join(ROOT, "CLA.md")
 CONTRIBUTING_PATH = os.path.join(ROOT, "CONTRIBUTING.md")
 TEMPLATE_PATH = os.path.join(ROOT, ".github", "pull_request_template.md")
 WORKFLOW_PATH = os.path.join(ROOT, ".github", "workflows", "cla.yml")
+TRIGGER_PATH = os.path.join(ROOT, ".github", "workflows", "cla-trigger.yml")
 
 
 def _load_module():
@@ -123,16 +126,29 @@ def comment_event(number=7, is_pull_request=True):
                            "owner": {"id": INHABER["id"], "login": INHABER["login"]}}}
 
 
+def run_event(head_sha=HEAD_SHA, origin="pull_request", **extra):
+    """Ereignis ``workflow_run``: Lauf des Anstoß-Workflows. Zweig, Titel und Repository des Laufs tragen absichtlich
+    feindliche Werte, ``pull_requests`` ist leer wie bei Pull Requests aus Forks; ``extra`` ersetzt Felder des Laufs."""
+    return {"action": "completed",
+            "workflow_run": {"event": origin, "head_sha": head_sha, "name": "CLA-Anstoß",
+                             "head_branch": "::set-env name=X::y", "display_title": "::add-mask::Titel",
+                             "head_repository": {"full_name": "fremd/gabel"}, "pull_requests": [], **extra},
+            "repository": {"full_name": REPO, "default_branch": "main",
+                           "owner": {"id": INHABER["id"], "login": INHABER["login"]}}}
+
+
 class FakeApi:
     """Falsche GitHub-API; als ``opener`` im echten ``cla.GitHub``. Beantwortet die Aufrufe aus Testdaten
     und merkt sich alles, was die Prüfung schreibt. Ein angelegter Kommentar erscheint danach in der
-    Kommentarliste (als Bot-Konto), wie bei GitHub."""
+    Kommentarliste (als Bot-Konto), wie bei GitHub.
 
-    def __init__(self, pr, commits=(), comments=(), number=7):
-        self.pr = pr
-        self.commit_list = list(commits)
-        self.comment_list = list(comments)
-        self.number = number
+    Weitere Pull Requests macht ``add_pull`` bekannt. Die Liste der Pull Requests besteht aus allen bekannten,
+    oder aus ``listing``, wenn sie von den einzelnen Antworten abweichen soll. Anders als GitHub (Standard:
+    offen) liefert sie ohne ``state=open`` auch geschlossene – ein weggelassener Filter fiele sonst nicht auf."""
+
+    def __init__(self, pr, commits=(), comments=(), number=7, listing=None):
+        self.pulls = {number: (pr, list(commits), list(comments))}      # Nummer -> (Pull Request, Commits, Kommentare)
+        self.listing = listing
         self.calls = []                    # (Methode, Pfad samt Query)
         self.statuses = []                 # (SHA, Nutzlast)
         self.posted = []                   # Texte der angelegten Kommentare
@@ -140,6 +156,11 @@ class FakeApi:
 
     def github(self):
         return cla.GitHub(TOKEN, REPO, API, opener=self)
+
+    def add_pull(self, pr, commits=(), comments=()):
+        """Einen weiteren Pull Request bekannt machen; seine Nummer steht in ``pr``."""
+        self.pulls[pr["number"]] = (pr, list(commits), list(comments))
+        return self
 
     @staticmethod
     def _ok(value, status=200):
@@ -161,20 +182,30 @@ class FakeApi:
         route, _, query = path.partition("?")
         base = f"/repos/{REPO}"
         payload = json.loads(data.decode("utf-8")) if data else None
-        if method == "GET" and route == f"{base}/pulls/{self.number}":
-            return self._ok(self.pr)
-        if method == "GET" and route == f"{base}/pulls/{self.number}/commits":
-            return self._ok(self._page(self.commit_list, query))
-        if method == "GET" and route == f"{base}/issues/{self.number}/comments":
-            return self._ok(self._page(self.comment_list, query))
+        if method == "GET" and route == f"{base}/pulls":
+            items = list(self.listing) if self.listing is not None else [pr for pr, _, _ in self.pulls.values()]
+            if "state=open" in query.split("&"):
+                items = [item for item in items if item.get("state", "open") == "open"]
+            return self._ok(self._page(items, query))
+        found = re.fullmatch(rf"{re.escape(base)}/(pulls|issues)/([0-9]+)(/commits|/comments)?", route)
+        known = self.pulls.get(int(found.group(2))) if found else None
+        if known is not None:
+            pr, commits, comments = known
+            what = (method, found.group(1), found.group(3))
+            if what == ("GET", "pulls", None):
+                return self._ok(pr)
+            if what == ("GET", "pulls", "/commits"):
+                return self._ok(self._page(commits, query))
+            if what == ("GET", "issues", "/comments"):
+                return self._ok(self._page(comments, query))
+            if what == ("POST", "issues", "/comments"):
+                self.posted.append(payload["body"])
+                created = make_comment(9000 + len(self.posted), ACTIONS_BOT, payload["body"])
+                comments.append(created)
+                return self._ok(created, 201)
         if method == "POST" and route.startswith(f"{base}/statuses/"):
             self.statuses.append((route.rsplit("/", 1)[1], payload))
             return self._ok({"id": 1}, 201)
-        if method == "POST" and route == f"{base}/issues/{self.number}/comments":
-            self.posted.append(payload["body"])
-            created = make_comment(9000 + len(self.posted), ACTIONS_BOT, payload["body"])
-            self.comment_list.append(created)
-            return self._ok(created, 201)
         return 404, {}, b'{"message": "Not Found"}'
 
 
@@ -858,6 +889,186 @@ def test_output_and_writes_contain_no_text_from_the_pull_request(capsys):
     assert len(api.posted) == 1 and "`mitwirkende-b`" in api.posted[0]
 
 
+# Teil 4, Fortsetzung – ``workflow_run``: Das Ereignis nennt nur den Kopf-Commit des Anstoß-Laufs; die offenen
+# Pull Requests mit diesem Kopf sucht das Skript über die API.
+LIST_OPEN = ("GET", f"/repos/{REPO}/pulls?per_page=100&page=1&state=open")
+
+
+def fetched(api):
+    """Nummern der Pull Requests, die die Prüfung einzeln abgerufen hat, in der Reihenfolge der Abrufe."""
+    prefix = f"/repos/{REPO}/pulls/"
+    return [int(path[len(prefix):]) for method, path in api.calls
+            if method == "GET" and path.startswith(prefix) and path[len(prefix):].isdigit()]
+
+
+def test_a_workflow_run_checks_the_open_pull_request_that_has_its_commit_as_head(capsys):
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, f"Hallo\n{DE}")])
+    assert run_check(api, event=run_event()) == 0
+    assert api.calls == [LIST_OPEN,                                    # die Suche ist der einzige zusätzliche Aufruf
+                         ("GET", f"/repos/{REPO}/pulls/7"),
+                         ("GET", f"/repos/{REPO}/pulls/7/commits?per_page=100&page=1"),
+                         ("GET", f"/repos/{REPO}/issues/7/comments?per_page=100&page=1"),
+                         ("POST", f"/repos/{REPO}/statuses/{HEAD_SHA}"),
+                         ("POST", f"/repos/{REPO}/issues/7/comments")]
+    assert api.statuses == [(HEAD_SHA, {"state": "success", "description": "Zustimmung zu Version 1.0 liegt vor.",
+                                        "context": "CLA-Zustimmung",
+                                        "target_url": f"https://github.com/{REPO}/pull/7#issuecomment-10"})]
+    assert len(api.posted) == 1 and api.posted[0].startswith(cla.record_marker(10) + "\n")
+    assert "`mitwirkende-a` (GitHub-ID 1002)" in api.posted[0] and f"`{CLA_SHA}`" in api.posted[0]
+    assert "Pull Request #7: success – Zustimmung zu Version 1.0 liegt vor." in capsys.readouterr().out
+
+
+def test_a_workflow_run_without_a_consent_fails_the_status_and_points_to_the_cla():
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, B, DE)])
+    assert run_check(api, event=run_event()) == 0
+    assert api.statuses == [(HEAD_SHA, {"state": "failure", "description": "Zustimmung zu Version 1.0 fehlt: mitwirkende-a",
+                                        "context": "CLA-Zustimmung",
+                                        "target_url": f"https://github.com/{REPO}/blob/main/CLA.md"})]
+    assert api.posted == []
+
+
+def test_the_second_run_of_the_trigger_sets_the_status_again_but_records_nothing_more():
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=run_event()) == 0                       # Start des Anstoß-Laufs
+    assert run_check(api, event=run_event()) == 0                       # sein Ende
+    assert len(api.posted) == 1 and len(api.statuses) == 2
+
+
+def test_the_status_goes_to_the_head_the_api_names_for_the_pull_request_not_to_the_value_of_the_event():
+    moved = "c" * 40                                                    # der Pull Request hat inzwischen einen neuen Kopf
+    api = FakeApi(make_pull(A, sha=moved), [make_commit(A)], [make_comment(10, A, DE)], listing=[make_pull(A)])
+    assert run_check(api, event=run_event()) == 0
+    assert [sha for sha, _ in api.statuses] == [moved]
+    assert api.calls[-2][1] == f"/repos/{REPO}/statuses/{moved}"
+
+
+def test_a_workflow_run_whose_commit_heads_no_open_pull_request_does_nothing(capsys):
+    other = FakeApi(make_pull(A, sha="b" * 40), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(other, event=run_event()) == 0
+    assert other.calls == [LIST_OPEN] and other.statuses == [] and other.posted == []
+    assert "nichts zu prüfen" in capsys.readouterr().out
+    empty = FakeApi(make_pull(A), listing=[])
+    assert run_check(empty, event=run_event()) == 0
+    assert empty.calls == [LIST_OPEN] and empty.statuses == [] and empty.posted == []
+
+
+def test_a_workflow_run_checks_every_open_pull_request_with_that_commit():
+    api = FakeApi(make_pull(B, number=8), [make_commit(B)], [], number=8)       # GitHub nennt den neueren zuerst
+    api.add_pull(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=run_event()) == 0
+    assert fetched(api) == [7, 8]                                               # geprüft wird nach Nummer
+    assert [(sha, payload["state"]) for sha, payload in api.statuses] == [(HEAD_SHA, "success"), (HEAD_SHA, "failure")]
+    assert api.statuses[1][1]["description"] == "Zustimmung zu Version 1.0 fehlt: mitwirkende-b"
+    assert ("POST", f"/repos/{REPO}/issues/7/comments") in api.calls            # der Nachweis geht an den Pull Request,
+    assert ("POST", f"/repos/{REPO}/issues/8/comments") not in api.calls        # dessen Kommentar die Zustimmung trägt
+    assert len(api.posted) == 1 and "`mitwirkende-a`" in api.posted[0]
+
+
+def test_the_list_of_pull_requests_in_the_event_is_not_used():
+    foreign = [{"number": 99, "head": {"sha": HEAD_SHA}}]
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=run_event(pull_requests=foreign)) == 0
+    assert fetched(api) == [7]                                                  # die 99 aus dem Ereignis fasst niemand an
+    assert ("GET", f"/repos/{REPO}/pulls/99") not in api.calls
+    unnamed = FakeApi(make_pull(A, sha="b" * 40), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(unnamed, event=run_event(pull_requests=[{"number": 7, "head": {"sha": HEAD_SHA}}])) == 0
+    assert unnamed.calls == [LIST_OPEN] and unnamed.statuses == []              # auch die Nennung der 7 ändert nichts
+
+
+def test_a_closed_pull_request_with_the_same_commit_is_not_checked():
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    api.add_pull(make_pull(B, number=9, state="closed"), [make_commit(B)], [])
+    assert run_check(api, event=run_event()) == 0
+    assert api.calls[0] == LIST_OPEN and fetched(api) == [7] and len(api.statuses) == 1
+    closed = FakeApi(make_pull(A, state="closed"), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(closed, event=run_event()) == 0
+    assert closed.calls == [LIST_OPEN] and closed.statuses == []
+
+
+@pytest.mark.parametrize("sha", ["a" * 39, "a" * 41, "A" * 40, "a" * 39 + "g", "a" * 40 + "\n", "\n" + "a" * 40, "",
+                                 "::set-env name=X::y", None, 7, ["a" * 40], {"sha": "a" * 40}], ids=repr)
+def test_a_workflow_run_with_an_unusable_head_commit_fails_before_any_call_without_naming_it(sha):
+    api = FakeApi(make_pull(A))
+    with pytest.raises(cla.ClaError) as caught:
+        run_check(api, event=run_event(head_sha=sha))
+    assert api.calls == []
+    message = str(caught.value)
+    assert "Kopf-Commit" in message
+    if isinstance(sha, str) and sha.strip():
+        assert sha.strip() not in message
+
+
+@pytest.mark.parametrize("origin", ["push", "schedule", "workflow_dispatch", "pull_request_target", "", None, 7], ids=repr)
+def test_a_workflow_run_that_did_not_start_from_a_pull_request_has_nothing_to_check(origin, capsys):
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=run_event(origin=origin)) == 0
+    assert api.calls == []
+    assert "keinem Pull Request" in capsys.readouterr().out
+    assert run_check(FakeApi(make_pull(A)), event=run_event(head_sha=None, origin=origin)) == 0     # nicht einmal ein Fehler
+
+
+def test_a_workflow_run_stops_before_any_call_when_the_cla_or_the_owner_is_missing():
+    api = FakeApi(make_pull(A))
+    with pytest.raises(cla.ClaError):
+        run_check(api, event=run_event(), cla_text="# CLA ohne Fassung\n")
+    event = run_event()
+    del event["repository"]["owner"]
+    with pytest.raises(cla.ClaError):
+        run_check(api, event=event)
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("match_first", [True, False], ids=["Treffer auf der ersten Seite", "Treffer nach der Grenze"])
+def test_more_open_pull_requests_than_the_pages_hold_is_an_error_not_a_silent_miss(match_first):
+    limit = cla.MAX_PULL_PAGES * cla.PAGE_SIZE
+    others = [make_pull(B, sha=f"{n:040x}", number=100 + n) for n in range(limit)]
+    wanted = make_pull(A)
+    api = FakeApi(wanted, [make_commit(A)], [make_comment(10, A, DE)],
+                  listing=[wanted, *others] if match_first else [*others, wanted])
+    with pytest.raises(cla.ClaError) as caught:
+        run_check(api, event=run_event())
+    assert "offene Pull Requests" in str(caught.value)
+    assert len(api.calls) == cla.MAX_PULL_PAGES and api.statuses == [] and api.posted == []
+
+
+def test_just_below_the_limit_of_pages_the_pull_request_is_found():
+    limit = cla.MAX_PULL_PAGES * cla.PAGE_SIZE
+    others = [make_pull(B, sha=f"{n:040x}", number=100 + n) for n in range(limit - 2)]
+    wanted = make_pull(A)
+    api = FakeApi(wanted, [make_commit(A)], [make_comment(10, A, DE)], listing=[*others, wanted])
+    assert run_check(api, event=run_event()) == 0
+    assert fetched(api) == [7] and len(api.statuses) == 1
+
+
+@pytest.mark.parametrize("make_event", [pr_event, comment_event], ids=["pull_request_target", "issue_comment"])
+def test_an_event_that_names_the_pull_request_needs_no_search(make_event):
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=make_event()) == 0
+    assert api.calls[0] == ("GET", f"/repos/{REPO}/pulls/7")
+    assert not any(path.startswith(f"/repos/{REPO}/pulls?") for _, path in api.calls)
+    assert api.statuses[0][1]["state"] == "success"
+
+
+def test_a_workflow_run_leaks_no_text_from_the_event_or_the_list_of_pull_requests(capsys):
+    hostile = "::stop-commands::GEHEIM\n::set-env name=X::y"
+    author = account(1002, "mitwirkende-a\n::warning::x")
+    pr = make_pull(author, title=hostile)
+    pr["head"]["ref"] = hostile
+    api = FakeApi(pr, [make_commit(author), make_commit(B)],
+                  [make_comment(3, B, f"{hostile}\n{DE}\n{hostile}"), make_comment(4, author, hostile)])
+    assert run_check(api, event=run_event(display_title=hostile)) == 0
+    out, err = capsys.readouterr()
+    shown = out + err
+    for text in ("GEHEIM", "set-env", "add-mask", "stop-commands", "::warning", "gabel", "\n::"):
+        assert text not in shown
+    assert not any(line.lstrip().startswith("::") for line in shown.splitlines())
+    assert "Pull Request #7: failure" in out
+    written = json.dumps(api.statuses) + "".join(api.posted)
+    for text in ("GEHEIM", "set-env", "add-mask", "gabel", "::"):
+        assert text not in written
+    assert len(api.posted) == 1 and "`mitwirkende-b`" in api.posted[0]
+
+
 # ── Teil 5: Netzschicht ──────────────────────────────────────────────────────
 @pytest.mark.parametrize("repo", ["a/b/c", "../x", "a b/c", "x", "", "a/.", "./b", "a/..", "a//b", "a/b\n", "a/b?x=1", None, 5],
                          ids=repr)
@@ -988,6 +1199,57 @@ def test_commits_stop_after_three_pages():
     assert len(github.commits(7)) == 300 and len(recorder.calls) == 3
 
 
+def pulls_page(numbers, matching=()):
+    """Eine Seite offener Pull Requests; ``matching`` nennt die Nummern, deren Kopf ``HEAD_SHA`` ist (die übrigen haben einen fremden)."""
+    return ok([{"number": n, "head": {"sha": HEAD_SHA if n in matching else "b" * 40}} for n in numbers])
+
+
+def test_open_pull_requests_are_read_page_by_page_and_picked_by_their_head_commit():
+    github, recorder = client(pulls_page(range(300, 200, -1), matching={250}), pulls_page(range(200, 195, -1), matching={199}))
+    assert github.open_pulls_with_head(HEAD_SHA) == [199, 250]
+    assert [call[1] for call in recorder.calls] == [
+        f"{API}/repos/{REPO}/pulls?per_page=100&page={page}&state=open" for page in (1, 2)]
+
+
+def test_the_open_pull_requests_with_the_head_come_sorted_and_without_doubles():
+    github, _ = client(pulls_page([9, 3, 9, 5], matching={9, 3}))
+    assert github.open_pulls_with_head(HEAD_SHA) == [3, 9]
+    github, _ = client(pulls_page([4, 5]))
+    assert github.open_pulls_with_head(HEAD_SHA) == []
+
+
+def test_nine_full_pages_of_open_pull_requests_and_a_part_are_fine_ten_full_ones_are_too_many():
+    github, recorder = client(*[pulls_page(range(100)) for _ in range(9)], pulls_page(range(7), matching={3}))
+    assert github.open_pulls_with_head(HEAD_SHA) == [3] and len(recorder.calls) == 10
+    github, recorder = client(*[pulls_page(range(100)) for _ in range(15)])
+    with pytest.raises(cla.ClaError) as caught:
+        github.open_pulls_with_head(HEAD_SHA)
+    assert "1000 offene Pull Requests" in str(caught.value) and len(recorder.calls) == 10
+
+
+@pytest.mark.parametrize("sha", ["a" * 39, "a" * 41, "A" * 40, "a" * 39 + "g", "a" * 40 + "\n", "", None, 7], ids=repr)
+def test_an_invalid_head_commit_is_refused_without_a_call_when_searching_pull_requests(sha):
+    github, recorder = client()
+    with pytest.raises(cla.ClaError):
+        github.open_pulls_with_head(sha)
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("items", [[1], ["x"], [None], [{"number": 7}], [{"number": 7, "head": None}],
+                                   [{"number": 7, "head": "x"}], [{"number": 7, "head": {"sha": HEAD_SHA}}, 5]], ids=repr)
+def test_a_pull_request_without_a_head_in_the_list_fails(items):
+    github, _ = client(ok(items))
+    with pytest.raises(cla.ClaError):
+        github.open_pulls_with_head(HEAD_SHA)
+
+
+@pytest.mark.parametrize("number", [0, -1, True, "7", 7.0, None], ids=repr)
+def test_a_matching_pull_request_without_a_usable_number_fails(number):
+    github, _ = client(ok([{"number": number, "head": {"sha": HEAD_SHA}}]))
+    with pytest.raises(cla.ClaError):
+        github.open_pulls_with_head(HEAD_SHA)
+
+
 @pytest.mark.parametrize("status", [301, 302, 400, 401, 403, 404, 422, 429, 500, 503])
 def test_an_http_error_names_method_path_and_status_but_nothing_else(status):
     body = b'{"message": "Bad credentials GEHEIM-ANTWORT", "documentation_url": "https://boese.example"}'
@@ -1020,6 +1282,7 @@ def test_an_answer_that_is_no_json_fails_without_quoting_it(body):
 
 def test_an_answer_of_the_wrong_type_fails():
     for call, wrong in ((lambda g: g.pull(7), []), (lambda g: g.commits(7), {}), (lambda g: g.comments(7), {"id": 1}),
+                        (lambda g: g.open_pulls_with_head(HEAD_SHA), {"number": 7}),
                         (lambda g: g.set_status(HEAD_SHA, "success", "x", None), [1]),
                         (lambda g: g.add_comment(7, "x"), "Text")):
         github, _ = client(ok(wrong))
@@ -1181,6 +1444,16 @@ def test_main_runs_the_whole_check(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_main_checks_the_pull_requests_of_a_workflow_run(tmp_path, monkeypatch, capsys):
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    env, created = main_setup(tmp_path, monkeypatch, api, event=run_event())
+    assert cla.main(env) == 0
+    assert created == [(TOKEN, REPO, API)]
+    assert api.calls[0] == LIST_OPEN
+    assert api.statuses[0][1]["state"] == "success" and len(api.posted) == 1
+    assert capsys.readouterr().err == ""
+
+
 def test_main_passes_a_configured_api_address_on(tmp_path, monkeypatch):
     env, created = main_setup(tmp_path, monkeypatch, FakeApi(make_pull(A)),
                               GITHUB_API_URL="https://ghe.beispiel.example/api/v3")
@@ -1265,6 +1538,16 @@ def test_the_script_starts_like_the_workflow_starts_it(tmp_path):
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert "keinem Pull Request" in done.stdout.decode("utf-8")
     assert b"Traceback" not in done.stderr
+
+
+def test_the_script_leaves_a_workflow_run_of_another_origin_alone_without_touching_the_network(tmp_path):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps(run_event(origin="push")), encoding="utf-8")
+    env = clean_environment(GITHUB_EVENT_PATH=str(event), GITHUB_REPOSITORY=REPO, GITHUB_TOKEN=TOKEN)
+    done = subprocess.run([sys.executable, TOOL_PATH], cwd=tmp_path, env=env, capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert "keinem Pull Request" in done.stdout.decode("utf-8")
+    assert b"Traceback" not in done.stderr and done.stderr == b""
 
 
 def test_the_script_refuses_to_run_without_its_environment(tmp_path):
@@ -1360,6 +1643,21 @@ def header_comment(text):
     return "\n".join(lines)
 
 
+def section_keys(text, section):
+    """Schlüssel der ersten Stufe unter dem obersten Schlüssel ``section`` (``on``, ``jobs``) in der Reihenfolge der Datei."""
+    lines = text.splitlines()
+    keys = []
+    for line in lines[lines.index(f"{section}:") + 1:]:
+        if line.startswith("#"):
+            continue
+        if line.strip() and not line.startswith(" "):
+            break
+        match = re.fullmatch(r"  ([A-Za-z0-9_-]+):\s*", line)
+        if match:
+            keys.append(match.group(1))
+    return keys
+
+
 UNSAFE_WORKFLOW = """\
 jobs:
   beispiel:
@@ -1385,13 +1683,27 @@ def test_the_workflow_readers_see_what_they_are_meant_to_catch():
     assert ["${{" in run for run in runs] == [True, True, False]
     assert job_permissions(UNSAFE_WORKFLOW) == [{"contents": "read", "id-token": "write"}]
     assert yaml_values(UNSAFE_WORKFLOW, "runs-on") == []
+    assert section_keys("on:\n  a:\n    b: 1\n# Hinweis\n  c:\njobs:\n  d:\n", "on") == ["a", "c"]
 
 
-def test_the_workflow_runs_on_the_two_events_without_rights_at_the_top():
+def test_the_workflow_runs_after_the_trigger_workflow_and_on_comments_without_rights_at_the_top():
     workflow = read(WORKFLOW_PATH)
-    for event in ("pull_request_target", "issue_comment"):
-        assert re.search(rf"(?m)^\s+{event}:\s*$", workflow), event
+    assert section_keys(workflow, "on") == ["workflow_run", "issue_comment"]
+    assert yaml_values(workflow, "workflows") == ['["CLA-Anstoß"]']
+    assert yaml_values(workflow, "types") == ["[requested, completed]", "[created, edited, deleted]"]
+    assert "pull_request_target" not in workflow
     assert re.findall(r"(?m)^permissions:.*$", workflow) == ["permissions: {}"]
+
+
+def test_the_workflow_waits_for_the_trigger_workflow_by_its_name():
+    names = re.findall(r"(?m)^name:\s*(\S.*?)\s*$", read(TRIGGER_PATH))
+    assert names == ["CLA-Anstoß"]
+    assert [json.loads(value) for value in yaml_values(read(WORKFLOW_PATH), "workflows")] == [names]
+
+
+def test_the_job_runs_for_comments_on_pull_requests_and_for_runs_that_started_from_a_pull_request():
+    assert yaml_values(read(WORKFLOW_PATH), "if") == [
+        "github.event.issue.pull_request || github.event.workflow_run.event == 'pull_request'"]
 
 
 def test_the_job_has_exactly_the_rights_it_needs():
@@ -1401,8 +1713,32 @@ def test_the_job_has_exactly_the_rights_it_needs():
 
 def test_the_workflow_never_touches_the_head_of_the_pull_request():
     workflow = read(WORKFLOW_PATH)
-    assert "github.event.pull_request.head" not in workflow
-    assert "github.head_ref" not in workflow
+    for text in ("github.event.pull_request.head", "github.head_ref", "github.event.workflow_run.head_branch",
+                 "github.event.workflow_run.head_repository", "github.event.workflow_run.display_title",
+                 "github.event.workflow_run.pull_requests"):
+        assert text not in workflow, text
+
+
+def test_data_of_the_triggering_run_reaches_only_the_concurrency_group_and_the_condition():
+    code = [line.strip() for line in read(WORKFLOW_PATH).splitlines() if not line.lstrip().startswith("#")]
+    assert [line for line in code if "github.event.workflow_run" in line] == [
+        "group: cla-${{ github.event.workflow_run.head_sha || github.event.issue.number }}",
+        "if: github.event.issue.pull_request || github.event.workflow_run.event == 'pull_request'"]
+
+
+def test_the_trigger_workflow_does_nothing_and_has_no_rights():
+    trigger = read(TRIGGER_PATH)
+    assert section_keys(trigger, "on") == ["pull_request"]
+    assert yaml_values(trigger, "types") == ["[opened, reopened, synchronize]"]
+    assert section_keys(trigger, "jobs") == ["anstoss"]
+    assert re.findall(r"(?m)^permissions:.*$", trigger) == ["permissions: {}"]               # oben ...
+    assert re.findall(r"(?m)^ {4}permissions:.*$", trigger) == ["    permissions: {}"]         # ... und im Job
+    assert yaml_values(trigger, "permissions") == ["{}", "{}"]                               # keine Rechte, auch nicht gelesen
+    assert yaml_values(trigger, "uses") == []                                                # kein Checkout, keine Action
+    assert "${{" not in trigger
+    assert yaml_values(trigger, "run") == ['"true"']                                         # genau eine Shell-Zeile
+    assert yaml_values(trigger, "runs-on") == ["ubuntu-latest"]
+    assert yaml_values(trigger, "timeout-minutes") == ["2"]
 
 
 def test_no_expression_reaches_a_shell_line():
