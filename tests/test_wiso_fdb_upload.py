@@ -561,13 +561,20 @@ def test_an_empty_file_is_400(server_port, auto_login):
 
 
 def test_not_enough_free_space_is_507_before_anything_is_read(server_port, auto_login, monkeypatch):
-    asked = []
+    waiting = upload_json(upload_request(server_port, auto_login.csrf, b'wartet'))['upload']     # ein wartender Upload
+    asked, called = [], []
+    real_begin, real_store = wiso_upload.begin, wiso_upload.store
     monkeypatch.setattr(wiso_upload, 'enough_space', lambda length: asked.append(length) or False)
+    monkeypatch.setattr(wiso_upload, 'begin', lambda **kwargs: called.append('begin') or real_begin(**kwargs))
+    monkeypatch.setattr(wiso_upload, 'store', lambda *args: called.append('store') or real_store(*args))
     status, resp, body = exchange(server_port, '/wiso/fdb-upload?slot=client',
                                   headers_of(server_port, auto_login.csrf, **{'Content-Length': '123456'}))
     assert status == 507 and json.loads(body) == {'success': False,
                                                   'error': 'Nicht genug freier Speicherplatz für den Upload.'}
-    assert asked == [123456] and folders() == []
+    assert asked == [123456]
+    assert called == []                                             # weder ``begin`` noch ``store``: nichts angelegt, nichts gelesen …
+    assert folders() == [waiting]                                   # … und der wartende Upload ist nicht weggeräumt (``begin`` räumt auf)
+    assert read(os.path.join(admin_root(), waiting, 'DB1.FDB')) == b'wartet'
     assert_closed(resp)
 
 
@@ -853,7 +860,7 @@ def test_an_unreadable_file_names_no_server_path_anywhere(db, tmp_path):
     assert location == f'/miscellaneous?wiso_fdb=error&msg={quote(handlers.WISO_FDB_UNREADABLE)}'
     assert json.loads(stored)['unreadable'] is True and db.wiso_import_stock()['bookings'] == 0
     _no_path([location, stored], token)
-    assert json.loads(stored)['errors'][0].startswith('DB1.FDB: DB1.FDB: keine Firebird-Datei')
+    assert json.loads(stored)['errors'] == ['DB1.FDB: keine Firebird-Datei']      # je Datei eine Zeile, ihr Name genau einmal
     _no_path([PageMiscellaneous(db)], token)
 
 

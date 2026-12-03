@@ -16,7 +16,9 @@ Datenbankdatei der App:
      automatisch unter die Sperre),
   2. gesperrte Funktionen (``fts3_tokenizer``, ``load_extension``),
   3. alles andere bleibt im Schreibmodus erlaubt: DML, DDL, ``WITH``, EXPLAIN, ANALYZE … (nicht mehr BEGIN,
-     COMMIT, ROLLBACK und SAVEPOINT: Alle Befehle laufen dort in der einen Transaktion der Anfrage).
+     COMMIT, ROLLBACK und SAVEPOINT: Alle Befehle laufen dort in der einen Transaktion der Anfrage),
+  4. kein Serverpfad aus einem lesbaren PRAGMA (``database_list`` steht auf keiner Liste) und keine Schreibzugriffe
+     auf Schattentabellen virtueller Tabellen (``SQLITE_DBCONFIG_DEFENSIVE``, ab Python 3.12).
 
 Die Sperren dieser Datei gelten in beiden Modi und laufen deshalb für beide (``BOTH_MODES``): Im Lesemodus
 (Standard) lehnt die Konsole sie wie alles Schreibende ab und läuft mit dem nächsten Befehl weiter, im Schreibmodus
@@ -30,8 +32,10 @@ stehen in tests/test_sql_console_limits.py.
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -105,6 +109,10 @@ requires_fts3_tokenizer = pytest.mark.skipif(
     reason="diese SQLite-Version kennt fts3_tokenizer() nicht – ohne die Funktion fragt SQLite "
            "den Authorizer nie danach")
 requires_fts5 = pytest.mark.skipif(not _has_module("fts5"), reason="diese SQLite-Version hat kein FTS5")
+requires_fts4 = pytest.mark.skipif(not _has_module("fts4"), reason="diese SQLite-Version hat kein FTS4")
+requires_setconfig = pytest.mark.skipif(
+    not (hasattr(sqlite3.Connection, "setconfig") and hasattr(sqlite3, "SQLITE_DBCONFIG_DEFENSIVE")),
+    reason="Connection.setconfig und SQLITE_DBCONFIG_DEFENSIVE gibt es erst ab Python 3.12")
 requires_drop_column = pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 35),
                                           reason="ALTER TABLE … DROP COLUMN gibt es erst ab SQLite 3.35")
 
@@ -357,6 +365,67 @@ def test_every_pragma_sqlite_knows_but_the_lists_do_not_is_denied(console_db, na
     assert _state(console_db) == before
 
 
+# ── Teil 1: PRAGMAs – kein Serverpfad ────────────────────────────────────────
+# ``database_list`` nennt die Datei der Datenbank samt Ordner auf dem Server – auch als Tabellenfunktion ``pragma_database_list``.
+@BOTH_MODES
+@pytest.mark.parametrize("sql", [
+    pytest.param("PRAGMA database_list", id="PRAGMA"),
+    pytest.param("PRAGMA DATABASE_LIST", id="Grossbuchstaben"),
+    pytest.param("pragma Database_List", id="gemischt"),
+    pytest.param("PRAGMA main.database_list", id="mit-Schema"),
+    pytest.param('PRAGMA "database_list"', id="in-Anfuehrungszeichen"),
+    pytest.param("PRAGMA [database_list]", id="in-eckigen-Klammern"),
+    pytest.param("PRAGMA database_list = 1", id="mit-Wert"),
+    pytest.param("PRAGMA database_list(1)", id="mit-Klammer"),
+    pytest.param("/* x */ PRAGMA database_list", id="Blockkommentar-davor"),
+    pytest.param("EXPLAIN PRAGMA database_list", id="EXPLAIN-davor"),
+    pytest.param("SELECT * FROM pragma_database_list", id="Tabellenfunktion"),
+    pytest.param("SELECT file FROM pragma_database_list", id="Tabellenfunktion-nur-die-Datei"),
+    pytest.param("SELECT * FROM PRAGMA_DATABASE_LIST", id="Tabellenfunktion-gross"),
+    pytest.param("SELECT * FROM pragma_database_list()", id="Tabellenfunktion-mit-leerer-Klammer"),
+    pytest.param("SELECT * FROM main.pragma_database_list", id="Tabellenfunktion-mit-Schema"),
+    pytest.param('SELECT * FROM "pragma_database_list"', id="Tabellenfunktion-in-Anfuehrungszeichen"),
+    pytest.param("SELECT 1 WHERE EXISTS (SELECT file FROM pragma_database_list)", id="Unterabfrage"),
+    pytest.param("WITH c AS (SELECT file FROM pragma_database_list) SELECT * FROM c", id="CTE"),
+    pytest.param("SELECT name, (SELECT file FROM pragma_database_list LIMIT 1) FROM pragma_database_list", id="verschachtelt"),
+])
+def test_database_list_is_denied_in_every_spelling(console_db, sql, write):
+    before = _state(console_db)
+    result = _run(console_db, sql, write)
+    assert result == denied(write)
+    assert os.path.dirname(console_db.db_name) not in json.dumps(result, ensure_ascii=False)
+    assert _state(console_db) == before
+
+
+@BOTH_MODES
+def test_a_view_over_database_list_stays_denied_when_queried(console_db, write):
+    created = _run(console_db, "CREATE VIEW Dateien AS SELECT file FROM pragma_database_list", write=True)
+    assert (created["success_count"], created["errors"]) == (1, [])            # die Sicht entsteht, ihre Abfrage bleibt gesperrt
+    assert _run(console_db, "SELECT * FROM Dateien", write) == denied(write)
+
+
+def test_database_list_is_on_neither_list():
+    assert "database_list" not in handlers._CONSOLE_PRAGMAS_READ | handlers._CONSOLE_PRAGMAS_WITH_ARG
+    assert handlers._console_authorizer(sqlite3.SQLITE_PRAGMA, "database_list", None, None, None) == sqlite3.SQLITE_DENY
+    assert handlers._console_authorizer(sqlite3.SQLITE_PRAGMA, "Database_List", "x", None, None) == sqlite3.SQLITE_DENY
+
+
+@BOTH_MODES
+def test_no_pragma_of_the_lists_prints_a_path_of_the_server(console_db, write):
+    """Wer ein PRAGMA aufnimmt, das einen Pfad ausgibt (wie ``database_list`` die Datei der Datenbank), macht diesen Test rot: Weder der Ordner
+    der Datenbank noch der Temp-Ordner steht in der Ausgabe – ohne Argument, mit seinem Argument und als Tabellenfunktion."""
+    forbidden = {os.path.dirname(console_db.db_name), tempfile.gettempdir()}
+    for name in READ_PRAGMAS + ARG_PRAGMAS:
+        forms = [f"PRAGMA {name}"]
+        if name in ARG_FOR:
+            forms.append(f"PRAGMA {name}({ARG_FOR[name]})")
+        if _has_table_function(name):
+            forms.append(f"SELECT * FROM pragma_{name}")
+        for sql in forms:
+            output = _run(console_db, sql, write)["output"]
+            assert not any(folder in output for folder in forbidden), sql
+
+
 def test_sqlite_lists_the_pragmas_the_completeness_test_runs_over():
     """Wächter: Ist die Liste leer oder fehlen Kernnamen, liefe der Vollständigkeitstest über
     nichts – dann soll er lauter scheitern als still übersprungen werden."""
@@ -372,7 +441,7 @@ def test_the_pragma_lists_are_exactly_the_reviewed_ones():
         "user_version", "schema_version", "application_id", "data_version", "journal_mode", "synchronous",
         "locking_mode", "page_size", "page_count", "max_page_count", "freelist_count", "encoding",
         "auto_vacuum", "cache_size", "busy_timeout", "secure_delete", "temp_store", "recursive_triggers",
-        "database_list", "collation_list", "compile_options", "function_list", "module_list", "pragma_list",
+        "collation_list", "compile_options", "function_list", "module_list", "pragma_list",
     }
     assert handlers._CONSOLE_PRAGMAS_WITH_ARG == {
         "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
@@ -640,6 +709,79 @@ def test_fts5_tables_can_be_created_and_queried(console_db):
                               "SELECT Body FROM Volltext WHERE Volltext MATCH 'welt'", write=True)
     assert (result["success_count"], result["errors"]) == (3, [])
     assert result["output"] == "Body\nhallo welt"
+
+
+# ── Teil 2: Schattentabellen virtueller Tabellen ─────────────────────────────
+# Das Modul schreibt seine Schattentabellen selbst (CREATE, INSERT, DROP der virtuellen Tabelle laufen); ein Befehl der Konsole darf es nicht –
+# SQLITE_DBCONFIG_DEFENSIVE auf der Verbindung der Konsole, in beiden Modi.
+@requires_fts4
+@requires_setconfig
+def test_a_shadow_table_of_a_virtual_table_cannot_be_written(console_db):
+    made = _run(console_db, "CREATE VIRTUAL TABLE Suche USING fts4(Inhalt); INSERT INTO Suche VALUES ('hallo welt')", write=True)
+    assert (made["success_count"], made["errors"]) == (2, [])                  # das Modul schreibt seine Schattentabellen selbst
+    shadows = [name for (name,) in _query(console_db, "SELECT name FROM sqlite_master WHERE name LIKE 'Suche\\_%' ESCAPE '\\'")]
+    assert {"Suche_content", "Suche_segdir", "Suche_segments"} <= set(shadows)
+    before = _state(console_db)
+
+    for sql in ("UPDATE Suche_content SET c0Inhalt = 'verfaelscht'", "DELETE FROM Suche_segdir",
+                "INSERT INTO Suche_segments (blockid, block) VALUES (99, x'00')", "UPDATE Suche_segdir SET root = x'00ffffffff0f41414141'"):
+        result = _run(console_db, sql, write=True)
+        assert result["success_count"] == 0 and result["rolled_back"] is True, sql
+        assert re.fullmatch(r"Befehl 1: table Suche_\w+ may not be modified", result["errors"][0]), (sql, result["errors"])
+    dropped = _run(console_db, "DROP TABLE Suche_segdir", write=True)
+    assert re.fullmatch(r"Befehl 1: table Suche_segdir may not be dropped", dropped["errors"][0]), dropped["errors"]
+    assert _state(console_db) == before
+
+    found = _run(console_db, "SELECT Inhalt FROM Suche WHERE Suche MATCH 'welt'")      # die virtuelle Tabelle arbeitet weiter
+    assert (found["errors"], found["output"]) == ([], "Inhalt\nhallo welt")
+    more = _run(console_db, "INSERT INTO Suche VALUES ('guten tag'); DROP TABLE Suche", write=True)
+    assert (more["errors"], more["success_count"]) == ([], 2)                  # auch Anlegen, Beschreiben und Löschen über das Modul bleiben erlaubt
+
+
+@requires_fts4
+@requires_setconfig
+def test_a_shadow_table_cannot_be_written_in_reading_mode_either(console_db):
+    """Im Lesemodus lehnt der Authorizer jedes Schreiben ab – SQLite prüft die Schattentabelle aber vorher und nennt seinen eigenen Grund."""
+    _run(console_db, "CREATE VIRTUAL TABLE Suche USING fts4(Inhalt)", write=True)
+    result = _run(console_db, "DELETE FROM Suche_segdir")
+    assert (result["success_count"], result["errors"]) == (0, ["Befehl 1: table Suche_segdir may not be modified"])
+
+
+class _KnowsNoSetconfig:
+    """Eine Verbindung, deren Python ``setconfig`` nicht kennt (vor 3.12): ``hasattr`` ist falsch, alles andere gibt sie an die echte weiter."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def __getattr__(self, name):
+        if name == "setconfig":
+            raise AttributeError(name)
+        return getattr(self._connection, name)
+
+
+@BOTH_MODES
+def test_the_console_runs_where_python_does_not_know_setconfig(console_db, monkeypatch, write):
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: _KnowsNoSetconfig(real_connect(*args, **kwargs)))
+    result = _run(console_db, "INSERT INTO Probe VALUES ('z', 3); SELECT COUNT(*) FROM Probe" if write else "SELECT COUNT(*) FROM Probe", write)
+    assert result["errors"] == []
+    assert result["output"] == f"COUNT(*)\n{3 if write else 2}"
+
+
+@requires_setconfig
+@BOTH_MODES
+def test_the_connection_of_the_console_runs_with_the_defensive_setting_in_both_modes(console_db, monkeypatch, write):
+    seen = []
+
+    class Probing(sqlite3.Connection):
+        def close(self):
+            seen.append(self.getconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE))
+            super().close()
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: real_connect(*args, factory=Probing, **kwargs))
+    assert _run(console_db, "SELECT 1", write)["errors"] == []
+    assert seen == [True]                                                      # genau eine Verbindung, mit gesetztem Schutz
 
 
 @BOTH_MODES

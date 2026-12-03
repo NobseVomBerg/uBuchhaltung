@@ -62,7 +62,7 @@ from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_grou
 from decimal import Decimal
 
 try:
-    from document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import
+    from document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import, sql_pieces
     PARSER_AVAILABLE = True
 except ImportError:
     PARSER_AVAILABLE = False
@@ -2226,10 +2226,12 @@ def handle_wiso_fdb_import(db: Database, post_data):
 
         with_assets = flag('with_assets')
         with_invoices = flag('with_invoices')
+        # Erst markieren, dann die Dateien nennen: Ab dem Marker schreibt kein Upload mehr in den Ordner (``wiso_upload.store`` lehnt
+        # ab), der Import liest also genau die Dateien, die ``files`` ihm nennt – beide Schritte (Buchungen, Zahlungen) dieselben.
+        wiso_upload.mark_importing(token)
         client, standard = wiso_upload.files(token)
         if client is None:
             return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_UPLOAD_MISSING)}'
-        wiso_upload.mark_importing(token)
 
         try:
             result = _without_upload_path(
@@ -2316,12 +2318,13 @@ _CONSOLE_PRAGMAS_WITH_ARG = frozenset({
     'index_xinfo', 'foreign_key_list', 'foreign_key_check', 'integrity_check',
     'quick_check', 'foreign_keys', 'defer_foreign_keys', 'case_sensitive_like',
 })
+# database_list fehlt mit Absicht: Es nennt den Serverpfad der Datenbankdatei (auch als Tabellenfunktion pragma_database_list).
 _CONSOLE_PRAGMAS_READ = frozenset({
     'user_version', 'schema_version', 'application_id', 'data_version',
     'journal_mode', 'synchronous', 'locking_mode', 'page_size', 'page_count',
     'max_page_count', 'freelist_count', 'encoding', 'auto_vacuum', 'cache_size',
     'busy_timeout', 'secure_delete', 'temp_store', 'recursive_triggers',
-    'database_list', 'collation_list', 'compile_options', 'function_list',
+    'collation_list', 'compile_options', 'function_list',
     'module_list', 'pragma_list',
 })
 
@@ -2329,11 +2332,12 @@ _CONSOLE_PRAGMAS_READ = frozenset({
 # Datenbank und einen Thread bis zum Neustart; zeroblob(1000000000) oder eine riesige
 # Ausgabe könnten den Prozess per Speichermangel beenden. Als Modulkonstanten, damit
 # Tests sie klein setzen können (handle_execute_sql liest sie bei jedem Aufruf).
-_CONSOLE_TIME_LIMIT_S = 60              # alle Befehle einer Anfrage zusammen, inkl. Lesen der Ergebnisse
+_CONSOLE_TIME_LIMIT_S = 60              # alle Befehle einer Anfrage zusammen, inkl. Lesen der Ergebnisse (Fortschrittshandler und Wächter)
+_CONSOLE_PROGRESS_STEPS = 1000          # der Fortschrittshandler läuft alle n VM-Schritte (Zeit- und Plattenprüfung)
 _CONSOLE_MAX_VALUE_BYTES = 2_000_000    # größter einzelner Wert (SQLITE_LIMIT_LENGTH, ab Python 3.11)
 _CONSOLE_MAX_COLUMNS = 250              # Spalten je Ergebnis/Tabelle (SQLITE_LIMIT_COLUMN, ab Python 3.11)
 _CONSOLE_MAX_OUTPUT_ROWS = 200_000      # Zeilen der Ausgabe je Anfrage (Kopfzeilen mitgezählt)
-_CONSOLE_MAX_OUTPUT_BYTES = 20_000_000  # UTF-8-Bytes der Ausgabe je Anfrage
+_CONSOLE_MAX_OUTPUT_BYTES = 20_000_000  # Bytes der Ausgabe je Anfrage, wie die JSON-Antwort sie trägt (_console_json_size)
 # Seit 2.3.11: Grenzen der Eingabe (_console_statements prüft sie, bevor etwas läuft), der Fehlerliste und der Platte.
 _CONSOLE_MAX_SQL_BYTES = 10_000_000     # UTF-8-Bytes der Eingabe (die Anfrage selbst endet ohnehin bei MAX_FORM_BODY)
 _CONSOLE_MAX_STATEMENTS = 200_000       # Befehle je Anfrage
@@ -2341,9 +2345,9 @@ _CONSOLE_MAX_SPLIT_TRIES = 2_000        # je Befehl geprüfte Semikolons: sonst 
 _CONSOLE_MAX_SPLIT_SCAN = 500_000_000   # … und so viele Zeichen darf das Trennen insgesamt erneut lesen (Semikolons in Texten)
 _CONSOLE_MAX_ERRORS = 100               # Einträge in "errors"; weitere fasst eine Zeile „… n weitere Fehler“ zusammen
 _CONSOLE_MAX_GROWTH_BYTES = 1_000_000_000   # Schreibmodus: so viel darf die Datenbankdatei wachsen (PRAGMA max_page_count)
-_CONSOLE_MIN_FREE_BYTES = 256_000_000   # freier Platz im Datenordner und im Temp-Ordner: sinkt er darunter, bricht die Anfrage ab
+_CONSOLE_MIN_FREE_BYTES = 256_000_000   # freier Platz im Datenordner und in den Temp-Ordnern: sinkt er darunter, bricht die Anfrage ab
 _CONSOLE_MAX_DISK_BYTES = 1_000_000_000  # … ebenso, wenn der freie Platz seit Beginn der Anfrage um mehr gesunken ist
-_CONSOLE_DISK_CHECK_EVERY = 100         # der Platz wird bei jedem n-ten Aufruf des Fortschrittshandlers geprüft (je 10000 Schritte)
+_CONSOLE_DISK_CHECK_INTERVAL_S = 0.25   # der Platz wird im Fortschrittshandler gemessen, wenn seit der letzten Messung so viele Sekunden vergangen sind
 
 # Meldungen der Konsole. Sie stehen fest hier (nie Pfade oder Daten der Anfrage), Tests prüfen den Wortlaut.
 CONSOLE_READONLY = 'nicht erlaubt – die Konsole läuft nur lesend; zum Ändern „Schreiben erlauben“ ankreuzen'
@@ -2357,6 +2361,8 @@ CONSOLE_BUSY = 'Es läuft bereits eine Anfrage der SQL-Konsole – bitte warten.
 CONSOLE_LOCKED = ('Die Datenbank ist gerade gesperrt (ein anderer Vorgang schreibt) – nichts wurde ausgeführt. '
                   'Bitte gleich noch einmal versuchen.')
 CONSOLE_LOG_WARNING = 'Die Änderungen sind gespeichert, ließen sich aber nicht ins SQL-Protokoll schreiben.'
+# Jede Ausnahme, die kein sqlite3.Error ist (ein Fehler im Programm): derselbe Satz wie ``server.app.INTERNAL_ERROR_TEXT``, der volle Fehler steht im Server-Log.
+CONSOLE_INTERNAL_ERROR = 'Interner Fehler – Einzelheiten stehen im Server-Log.'
 
 # Eine Anfrage der Konsole zur Zeit (je Prozess): Jede läuft bis zu 60 s, hält im Schreibmodus die Schreibsperre der
 # Datenbank und belegt eine Verbindung samt Speicher – mehrere übereinander könnten den Server lahmlegen.
@@ -2482,31 +2488,17 @@ def _console_statements(sql):
 def _console_log_text(command):
     """Der Befehl, wie ihn das SQL-Protokoll ablegt: ohne Kommentare und ohne das abschließende Semikolon.
 
-    ``DocumentParser.log_sql`` schreibt Befehle einzeilig ins Protokoll (sql_operations.sql); ein ``--``-Kommentar
-    verschluckte dabei den Rest des Befehls, und ein Nachspielen des Protokolls änderte mehr, als die Konsole geändert hat.
-    Zeichenketten und Bezeichner in Anführungszeichen bleiben unberührt."""
-    kept, closing, i = [], None, 0
-    while i < len(command):
-        char = command[i]
-        if closing:
-            kept.append(char)
-            if char == closing:
-                closing = None
-        elif char in '\'"`[':
-            kept.append(char)
-            closing = ']' if char == '[' else char
-        elif command.startswith('--', i):
-            end = command.find('\n', i)
-            i = len(command) if end == -1 else end
-            continue
-        elif command.startswith('/*', i):
-            end = command.find('*/', i + 2)
-            kept.append(' ')
-            i = len(command) if end == -1 else end + 2
-            continue
+    Ein Eintrag der Konsole in sql_operations.sql trägt so nur, was der Befehl ausführt – ein Zeilenkommentar vor dem Rest des Befehls
+    verschluckte beim Nachspielen sonst Zeilen, die er nicht meint. Zeichenketten und Bezeichner in Anführungszeichen bleiben unberührt
+    (Zerlegung: ``document_parser.sql_pieces``, dieselbe wie in ``DocumentParser.log_sql``)."""
+    kept = []
+    for kind, text in sql_pieces(command):
+        if kind != 'comment':
+            kept.append(text)
+        elif text.startswith('--'):
+            kept.append('\n' if text.endswith('\n') else '')        # das Zeilenende bleibt, der Kommentar davor geht
         else:
-            kept.append(char)
-        i += 1
+            kept.append(' ')
     return ''.join(kept).strip().rstrip(';').rstrip()
 
 
@@ -2526,14 +2518,35 @@ def _console_write_log(commands):
     return True
 
 
+#: Was SQLite nach ``SQLITE_TMPDIR`` und ``TMPDIR`` für seine Temp-Dateien probiert, in seiner Reihenfolge (``unixTempFileDir`` in os_unix.c)
+_SQLITE_TMP_FALLBACKS = ('/var/tmp', '/usr/tmp', '/tmp', '.')
+
+
+def _console_sqlite_tmpdir():
+    """Der Ordner, in dem SQLite seine Temp-Dateien anlegt (Auslagerung großer Sortierungen und Zwischenergebnisse): der erste vorhandene,
+    beschreibbare aus ``SQLITE_TMPDIR``, ``TMPDIR`` und ``_SQLITE_TMP_FALLBACKS`` – in der Reihenfolge von SQLite, nicht der von
+    ``tempfile.gettempdir`` (dort geht ``/tmp`` vor ``/var/tmp``). SQLite liest die beiden Variablen beim Start des Prozesses; die App ändert sie
+    nie. ``None``, wenn keiner passt – und unter Windows: Dort nimmt SQLite den Temp-Ordner des Systems, den in der Regel ``tempfile.gettempdir``
+    nennt."""
+    if os.name == 'nt':
+        return None
+    for folder in (os.environ.get('SQLITE_TMPDIR'), os.environ.get('TMPDIR'), *_SQLITE_TMP_FALLBACKS):
+        if folder and os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK):
+            return os.path.abspath(folder)
+    return None
+
+
 def _console_disk_folders(db):
-    """Die Ordner, deren freien Platz die Konsole im Auge behält: der der Datenbank (Journal, Wachstum) und der Temp-Ordner
-    (Zwischenergebnisse großer Abfragen)."""
+    """Die Ordner, deren freien Platz die Konsole im Auge behält: der der Datenbank (Journal, Wachstum), der Temp-Ordner von Python und der,
+    in dem SQLite seine Temp-Dateien wirklich anlegt (Zwischenergebnisse großer Abfragen) – derselbe Ordner steht nur einmal da."""
     folders = [os.path.dirname(os.path.abspath(db.db_name))]
     try:
         folders.append(tempfile.gettempdir())
     except Exception:                                   # kein brauchbarer Temp-Ordner: ein Fehler beim Messen bricht nichts ab
         pass
+    sqlite_tmp = _console_sqlite_tmpdir()
+    if sqlite_tmp and sqlite_tmp not in folders:
+        folders.append(sqlite_tmp)
     return folders
 
 
@@ -2569,6 +2582,14 @@ def _console_cell(value):
     if isinstance(value, (bytes, bytearray, memoryview)):
         return f'<BLOB {len(value)} Bytes>'
     return str(value)
+
+
+def _console_json_size(text):
+    """Die Bytes, die ``text`` in der JSON-Antwort belegt (ohne Anführungszeichen) – mit denselben Einstellungen, mit denen ``handle_execute_sql``
+    sie schreibt (``ensure_ascii=False``, UTF-8): ein Steuerzeichen als ``\\u00XX`` (6 Bytes), ``"``, ``\\`` und der Zeilenumbruch als zwei. Stück
+    für Stück, damit eine sehr breite Zeile (Wertgrenze × Spaltenzahl) nicht noch einmal als Ganzes im Speicher steht."""
+    step = 1_000_000
+    return sum(len(json.dumps(text[start:start + step], ensure_ascii=False).encode('utf-8')) - 2 for start in range(0, len(text), step))
 
 
 def _console_result_lines(cursor):
@@ -2613,12 +2634,42 @@ def _console_error_text(error, write):
     return text
 
 
+class _ConsoleWatchdog:
+    """Das Zeitlimit einer Anfrage neben dem Fortschrittshandler: Nach ``seconds`` unterbricht ein Timer die Verbindung (``Connection.interrupt``),
+    auch mitten in einem Befehl, zu dem der Handler nicht kommt – eine teure Funktion je Zeile gibt ihm zwischen zwei Prüfungen keine Gelegenheit.
+    ``state['abort']`` steht dann auf ``'time'``, bevor der Befehl scheitert: Der Abbruch erkennt sich an seinem Grund, nicht am Fehlertext.
+
+    Als Block um die Befehle einer Anfrage (``with``). Beim Verlassen ist der Timer gestoppt (``cancel``) und beendet (``join``): Ein Aufruf, der gerade
+    abläuft, ist danach fertig, und keiner folgt. COMMIT, ROLLBACK und das Schließen der Verbindung laufen so ungestört, und kein verspäteter Aufruf
+    trifft eine Verbindung, die schon für anderes benutzt wird."""
+
+    def __init__(self, conn, seconds, state):
+        self._conn = conn
+        self._state = state
+        self._timer = threading.Timer(seconds, self._expired)
+        self._timer.daemon = True                       # hält einen Prozess, der endet, nicht bis zum Ablauf auf
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._timer.cancel()
+        self._timer.join()
+        return False
+
+    def _expired(self):
+        self._state['abort'] = 'time'
+        self._conn.interrupt()
+
+
 def _run_console(db, commands, write):
     """Führt die Befehle einer Anfrage aus; liefert ``(Antwort als dict, schreibende Befehle)``.
 
     Lesemodus: jeder Befehl für sich, ein Fehler stoppt die folgenden nicht. Schreibmodus: alles in EINER Transaktion; der
     erste Fehler, ein Abbruch durch Zeit- oder Plattengrenze und ein scheiterndes COMMIT nehmen alles zurück. Die
-    schreibenden Befehle (nach dem Urteil des Authorizers) gibt es nur bei festgeschriebener Transaktion zurück."""
+    schreibenden Befehle (nach dem Urteil des Authorizers) gibt es nur bei festgeschriebener Transaktion zurück. Eine Ausnahme, die kein
+    ``sqlite3.Error`` ist, beendet die Anfrage wie ein Fehler (mit Rollback), die Antwort nennt nur ``CONSOLE_INTERNAL_ERROR``."""
     total = len(commands)
     authorizer = _ConsoleAuthorizer(write)
     output_lines = []
@@ -2640,6 +2691,10 @@ def _run_console(db, commands, write):
             # Python holt eine Ergebniszeile ganz, bevor die Ausgabegrenze prüfen kann: Erst
             # Wertgröße × Spaltenzahl begrenzt, was eine einzelne Zeile an Speicher belegt.
             conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, _CONSOLE_MAX_COLUMNS)
+        if hasattr(conn, 'setconfig') and hasattr(sqlite3, 'SQLITE_DBCONFIG_DEFENSIVE'):      # ab Python 3.12
+            # In beiden Modi: Schattentabellen virtueller Tabellen (FTS …) lassen sich nicht beschreiben. Ihr Inhalt gehört dem Modul; ein von
+            # Hand verfälschter ließe es später falsch lesen.
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
         if write:
             # Vor dem Authorizer, der diese PRAGMAs und BEGIN dem Nutzer sperrt. foreign_keys wirkt nur außerhalb einer
             # Transaktion, also vor BEGIN. PRAGMAs nehmen keine Parameter; der Wert ist eine selbst errechnete ganze Zahl.
@@ -2660,61 +2715,65 @@ def _run_console(db, commands, write):
             conn.execute('PRAGMA query_only = ON')
         conn.set_authorizer(authorizer)
 
-        deadline = time.monotonic() + _CONSOLE_TIME_LIMIT_S
+        started = time.monotonic()
+        deadline = started + _CONSOLE_TIME_LIMIT_S
         folders = _console_disk_folders(db)
         free_at_start = _console_free_space(folders)
-        state = {'calls': 0, 'abort': None}
+        state = {'abort': None, 'measured': started}
 
         def progress():
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if now > deadline:
                 state['abort'] = 'time'
                 return 1
-            state['calls'] += 1
-            if state['calls'] % _CONSOLE_DISK_CHECK_EVERY == 0 and _console_disk_exceeded(folders, free_at_start):
-                state['abort'] = 'disk'
-                return 1
+            if now - state['measured'] >= _CONSOLE_DISK_CHECK_INTERVAL_S:
+                state['measured'] = now
+                if _console_disk_exceeded(folders, free_at_start):
+                    state['abort'] = 'disk'
+                    return 1
             return 0
 
-        conn.set_progress_handler(progress, 10000)
+        conn.set_progress_handler(progress, _CONSOLE_PROGRESS_STEPS)
 
-        for i, command in enumerate(commands, 1):
-            if time.monotonic() > deadline:
-                aborted = ('time', i)
-                break
-            authorizer.wrote = False
-            cursor = conn.cursor()
-            try:
-                cursor.execute(command)
-                # Das Ergebnis jedes Befehls mit Spalten (SELECT, WITH, PRAGMA, EXPLAIN, RETURNING) ausgeben – bis zu den
-                # Ausgabegrenzen, danach nur noch ausführen
-                if cursor.description is not None and not output_truncated:
-                    for line in _console_result_lines(cursor):
-                        size = len(line.encode('utf-8')) + 1        # + Zeilenumbruch
-                        if (len(output_lines) >= _CONSOLE_MAX_OUTPUT_ROWS
-                                or output_bytes + size > _CONSOLE_MAX_OUTPUT_BYTES):
-                            output_truncated = True
-                            break
-                        output_lines.append(line)
-                        output_bytes += size
-                success_count += 1                  # erst nach dem Lesen: ein Fehler in einer späteren Zeile zählt nicht als Erfolg
-            except sqlite3.Error as e:
-                if state['abort'] and isinstance(e, sqlite3.OperationalError) and 'interrupted' in str(e):
-                    # Vom Fortschrittshandler abgebrochen. Dass er es war, steht in ``state``: Der Text allein träfe
-                    # auch „no such table: interrupted“.
-                    aborted = (state['abort'], i)
+        with _ConsoleWatchdog(conn, _CONSOLE_TIME_LIMIT_S, state):
+            for i, command in enumerate(commands, 1):
+                if time.monotonic() > deadline:
+                    aborted = ('time', i)
                     break
-                text = f'Befehl {i}: {_console_error_text(e, write)}'
-                if write:
-                    failure = text
-                    break
-                error_count += 1
-                if len(errors) < _CONSOLE_MAX_ERRORS:
-                    errors.append(text)
-                continue
-            finally:
-                cursor.close()                  # beendet auch ein halb gelesenes Ergebnis (RETURNING) vor dem COMMIT
-            if authorizer.wrote:
-                written.append(command)
+                authorizer.wrote = False
+                cursor = conn.cursor()
+                try:
+                    cursor.execute(command)
+                    # Das Ergebnis jedes Befehls mit Spalten (SELECT, WITH, PRAGMA, EXPLAIN, RETURNING) ausgeben – bis zu den
+                    # Ausgabegrenzen, danach nur noch ausführen
+                    if cursor.description is not None and not output_truncated:
+                        for line in _console_result_lines(cursor):
+                            size = _console_json_size(line) + 2     # + Zeilenumbruch (in JSON ``\n``)
+                            if (len(output_lines) >= _CONSOLE_MAX_OUTPUT_ROWS
+                                    or output_bytes + size > _CONSOLE_MAX_OUTPUT_BYTES):
+                                output_truncated = True
+                                break
+                            output_lines.append(line)
+                            output_bytes += size
+                    success_count += 1                  # erst nach dem Lesen: ein Fehler in einer späteren Zeile zählt nicht als Erfolg
+                except sqlite3.Error as e:
+                    if state['abort'] and isinstance(e, sqlite3.OperationalError) and 'interrupted' in str(e):
+                        # Vom Fortschrittshandler oder vom Wächter abgebrochen. Dass einer es war, steht in ``state``: Der Text
+                        # allein träfe auch „no such table: interrupted“.
+                        aborted = (state['abort'], i)
+                        break
+                    text = f'Befehl {i}: {_console_error_text(e, write)}'
+                    if write:
+                        failure = text
+                        break
+                    error_count += 1
+                    if len(errors) < _CONSOLE_MAX_ERRORS:
+                        errors.append(text)
+                    continue
+                finally:
+                    cursor.close()                  # beendet auch ein halb gelesenes Ergebnis (RETURNING) vor dem COMMIT
+                if authorizer.wrote:
+                    written.append(command)
 
         if aborted:
             reason, number = aborted
@@ -2747,8 +2806,12 @@ def _run_console(db, commands, write):
             result['rolled_back'] = False
         return result, written
 
-    except Exception as e:
+    except sqlite3.Error as e:                          # die Meldung von SQLite ist die Antwort auf das SQL des Administrators
         return _console_undone(conn, write, total, [str(e)]), []
+    except Exception:
+        import traceback
+        traceback.print_exc()                           # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return _console_undone(conn, write, total, [CONSOLE_INTERNAL_ERROR]), []
     finally:
         conn.close()
 
