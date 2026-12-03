@@ -2226,10 +2226,12 @@ def handle_wiso_fdb_import(db: Database, post_data):
 
         with_assets = flag('with_assets')
         with_invoices = flag('with_invoices')
+        # Erst markieren, dann die Dateien nennen: Ab dem Marker schreibt kein Upload mehr in den Ordner (``wiso_upload.store`` lehnt
+        # ab), der Import liest also genau die Dateien, die ``files`` ihm nennt – beide Schritte (Buchungen, Zahlungen) dieselben.
+        wiso_upload.mark_importing(token)
         client, standard = wiso_upload.files(token)
         if client is None:
             return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_UPLOAD_MISSING)}'
-        wiso_upload.mark_importing(token)
 
         try:
             result = _without_upload_path(

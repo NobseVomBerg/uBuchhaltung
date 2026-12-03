@@ -223,18 +223,40 @@
   (`secrets.token_hex(16)`, gegen `[0-9a-f]{32}` geprüft, Ordner direkt unter der Wurzel, kein Link) ist die einzige Eingabe, die
   einen Pfad bestimmt. Vor dem ersten gelesenen Byte: Token, Demo-Modus, Slot, Kennung, Länge, freier Platz. Schreiben in
   `*.part`, nach voller Länge umbenennen.
-- **Freier Platz auch beim Schreiben:** `store` prüft vor dem ersten Byte und nach jeweils `SPACE_CHECK_EVERY` = 16 MB, ob der freie
-  Platz für den Rest der Datei plus `FREE_SPACE_MARGIN` (64 MB) reicht – sonst `UploadNoSpace`: Teildatei weg (eine frühere Datei im
-  Ordner bleibt), ein in dieser Anfrage angelegter Ordner weg, Antwort 507 mit demselben Satz wie die Prüfung vor dem Lesen
-  (`NO_SPACE_TEXT`), Verbindung zu (`_refuse_body`); der Rest des Bodys wird weder geschrieben noch als nächste Anfrage gelesen. Sonst
-  bestünden mehrere gleichzeitige Uploads die Prüfung am Anfang jeder für sich und füllten die Platte zusammen.
+- **Freier Platz für ALLE laufenden Uploads zusammen:** Jeder `store` meldet vor dem ersten Byte an, wie viel er noch schreiben will
+  (`pending_bytes`, je Prozess unter einem Lock); der Betrag sinkt mit jedem geschriebenen Stück, und in jedem Ausgang – Erfolg,
+  Abbruch, Fehler – ist der Rest abgemeldet. Jede Prüfung verlangt, dass der freie Platz für den eigenen Rest, die Reste aller anderen
+  laufenden Uploads und `FREE_SPACE_MARGIN` (64 MB) reicht: die Prüfung der Route vor dem Lesen des Bodys (`enough_space(Länge)`)
+  ebenso wie die von `store` – vor dem ersten Byte (Anmelden und Prüfen in einem Zug), nach jeweils `SPACE_CHECK_EVERY` = 16 MB und
+  je gelesenem Stück, wenn seit dem letzten Prüfpunkt mehr als `MARKER_REFRESH_AFTER` = 60 Sekunden (`time.monotonic`) vergangen
+  sind. Reicht der Platz nicht, endet der Upload mit `UploadNoSpace`: Teildatei weg (eine frühere Datei im Ordner bleibt), ein in
+  dieser Anfrage angelegter Ordner weg, Antwort 507 mit demselben Satz wie die Prüfung vor dem Lesen (`NO_SPACE_TEXT`), Verbindung zu
+  (`_refuse_body`); der Rest des Bodys wird weder geschrieben noch als nächste Anfrage gelesen.
 - **Je Benutzer höchstens EIN wartender Upload** (`begin` und `sweep` räumen alle anderen Ordner weg) – nie aber einen Ordner mit
-  frischem Marker: `.importing` (ein Import läuft, höchstens `STALE_AFTER` = 6 Stunden alt) oder `.uploading` (eine Datei kommt gerade
-  an, höchstens `UPLOAD_STALE_AFTER` = 1 Stunde alt; ein älterer stammt von einem Prozessabbruch). `store` setzt `.uploading` vor dem
-  ersten Byte (ohne einem Link zu folgen: `O_NOFOLLOW`), frischt es mit jeder Platzprüfung auf und entfernt es am Ende – auch bei
-  Abbruch und Fehler. Ein Marker ist nie eine Datei des Imports: `files` kennt nur `DB1.FDB` und `DB0.FDB`. Läuft in einem Ordner ein
-  Import, schreibt `store` nichts hinein (`UploadFailed`); der Import räumt seinen Ordner trotzdem ab, ein gleichzeitiger Upload
-  derselben Kennung endet dann mit einem Fehler.
+  frischem Marker: `.importing` (ein Import läuft, höchstens `STALE_AFTER` = 6 Stunden alt) oder mindestens einem Marker
+  `.uploading-<32 Hex-Zeichen>` (eine Datei kommt gerade an, höchstens `UPLOAD_STALE_AFTER` = 1 Stunde alt; ein älterer stammt von
+  einem Prozessabbruch). Als Marker zählt nur eine reguläre Datei (`lstat`), ein Link oder Ordner dieses Namens nicht.
+  - Jeder `store` legt seinen eigenen Marker an (`O_CREAT | O_EXCL | O_NOFOLLOW`, Name aus `secrets.token_hex(16)`), frischt ihn mit
+    jedem Prüfpunkt auf und entfernt nur ihn – auch bei Abbruch und Fehler. Zwei `store` in einem Ordner schützen ihn, bis der
+    zweite endet.
+  - `begin()` legt nur den Ordner an. `begin(uploading=True)` (so ruft die Route es auf) legt `.uploading-<Kennung>` im selben Zug mit
+    dem Ordner an: Er ist geschützt, bis `store` seinen eigenen Marker trägt. Der Marker entfällt mit dem Ende des ersten `store`
+    dieser Kennung (in jedem Ausgang); kommt kein `store`, schützt er den Ordner höchstens `UPLOAD_STALE_AFTER`.
+  - Ein Marker ist nie eine Datei des Imports: `files` kennt nur `DB1.FDB` und `DB0.FDB`. `discard` und `sweep` räumen veraltete mit
+    dem Ordner ab.
+- **Ein Lock je Prozess** (`_folders`; der Server ist EIN Prozess) umschließt jede Entscheidung über Ordner und Marker: das Räumen
+  in `sweep` (Entscheiden und Entfernen), das Anlegen von Ordner und Marker in `begin`, das Setzen und Auffrischen der Marker (auch
+  `.importing`), bei `store` die letzte Prüfung samt `os.replace`, und `discard`. Kein Thread setzt so einen Marker zwischen
+  Entscheiden und Räumen eines anderen.
+- **`_touch` fasst nur eine eigene reguläre Datei als Marker an:** Es öffnet mit `O_NOFOLLOW | O_NONBLOCK` (ein Link wird nie
+  verfolgt, ein FIFO lässt den Aufruf nicht hängen), prüft per `fstat` auf eine reguläre Datei mit `st_nlink == 1` (ein harter Link
+  auf eine fremde Datei bleibt unverändert) – sonst `OSError` – und setzt die Zeit über den Deskriptor (`os.utime`); in einen Marker
+  wird nie geschrieben. Das gilt für das Auffrischen der Marker der Uploads wie für `.importing` (`mark_importing`).
+- **Import und Upload derselben Kennung:** `handle_wiso_fdb_import` markiert den Ordner zuerst (`mark_importing`) und fragt dann
+  `files` nach den Dateien. Läuft in einem Ordner ein Import, schreibt `store` nichts hinein (`UploadFailed`): geprüft vor dem ersten
+  Byte, an jedem Prüfpunkt und – unter dem Lock – unmittelbar vor `os.replace`. Beide Schritte des Imports (Buchungen, Zahlungen)
+  lesen so dieselben Bytes. Der Import räumt seinen Ordner trotzdem ab; ein gleichzeitiger Upload derselben Kennung endet dann mit
+  einem Fehler.
 - **Feste Sätze:** `UploadIncomplete` und `UploadFailed` tragen nie den Text ihrer Ursache oder einen Pfad (`raise … from`); die Route
   schreibt die volle Ausnahme ins Server-Log und antwortet fest: 400 „Ungültige Anfrage.“, 500 „Die Datei konnte nicht gespeichert
   werden – Einzelheiten stehen im Server-Log.“, 507 `NO_SPACE_TEXT`. Ebenso die Fehlerliste des Imports: Lässt sich eine Datei nicht
