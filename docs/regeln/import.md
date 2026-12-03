@@ -222,7 +222,25 @@
 - Ablage `<Datenordner>/upload_tmp/wiso_fdb/<Kennung>/` mit FESTEN Namen (Browser-Dateiname nie verwendet). Kennung
   (`secrets.token_hex(16)`, gegen `[0-9a-f]{32}` geprüft, Ordner direkt unter der Wurzel, kein Link) ist die einzige Eingabe, die
   einen Pfad bestimmt. Vor dem ersten gelesenen Byte: Token, Demo-Modus, Slot, Kennung, Länge, freier Platz. Schreiben in
-  `*.part`, nach voller Länge umbenennen. Je Benutzer höchstens EIN wartender Upload (`begin`; Marker `.importing`).
+  `*.part`, nach voller Länge umbenennen.
+- **Freier Platz auch beim Schreiben:** `store` prüft vor dem ersten Byte und nach jeweils `SPACE_CHECK_EVERY` = 16 MB, ob der freie
+  Platz für den Rest der Datei plus `FREE_SPACE_MARGIN` (64 MB) reicht – sonst `UploadNoSpace`: Teildatei weg (eine frühere Datei im
+  Ordner bleibt), ein in dieser Anfrage angelegter Ordner weg, Antwort 507 mit demselben Satz wie die Prüfung vor dem Lesen
+  (`NO_SPACE_TEXT`), Verbindung zu (`_refuse_body`); der Rest des Bodys wird weder geschrieben noch als nächste Anfrage gelesen. Sonst
+  bestünden mehrere gleichzeitige Uploads die Prüfung am Anfang jeder für sich und füllten die Platte zusammen.
+- **Je Benutzer höchstens EIN wartender Upload** (`begin` und `sweep` räumen alle anderen Ordner weg) – nie aber einen Ordner mit
+  frischem Marker: `.importing` (ein Import läuft, höchstens `STALE_AFTER` = 6 Stunden alt) oder `.uploading` (eine Datei kommt gerade
+  an, höchstens `UPLOAD_STALE_AFTER` = 1 Stunde alt; ein älterer stammt von einem Prozessabbruch). `store` setzt `.uploading` vor dem
+  ersten Byte (ohne einem Link zu folgen: `O_NOFOLLOW`), frischt es mit jeder Platzprüfung auf und entfernt es am Ende – auch bei
+  Abbruch und Fehler. Ein Marker ist nie eine Datei des Imports: `files` kennt nur `DB1.FDB` und `DB0.FDB`. Läuft in einem Ordner ein
+  Import, schreibt `store` nichts hinein (`UploadFailed`); der Import räumt seinen Ordner trotzdem ab, ein gleichzeitiger Upload
+  derselben Kennung endet dann mit einem Fehler.
+- **Feste Sätze:** `UploadIncomplete` und `UploadFailed` tragen nie den Text ihrer Ursache oder einen Pfad (`raise … from`); die Route
+  schreibt die volle Ausnahme ins Server-Log und antwortet fest: 400 „Ungültige Anfrage.“, 500 „Die Datei konnte nicht gespeichert
+  werden – Einzelheiten stehen im Server-Log.“, 507 `NO_SPACE_TEXT`. Ebenso die Fehlerliste des Imports: Lässt sich eine Datei nicht
+  lesen, steht in `errors` EINE Zeile `<Dateiname>: <Grund>` (`DB1.FDB: keine Firebird-Datei` – der Name einmal, kein Pfad); den Grund
+  nennt nur `OdsError`, jede andere Ausnahme gibt `FILE_UNREADABLE` (für Kunden und Zahlungen `CUSTOMER_FAILED`, `PAYMENT_FAILED`; nur
+  `ContactRefused` nennt seinen Klartext). `tests/test_wiso_fdb_upload.py`, `tests/test_wiso_fdb_upload_hardening.py`
 - **`handle_wiso_fdb_import` löscht den Zwischenordner in jedem Fall** (`finally: discard`), und **kein Serverpfad geht in
   Antwort, Weiterleitung oder `wiso_fdb_result.json`** (`_without_upload_path`) – nicht aufweichen. `result['unreadable']` ist
   ein Fehler der Seite. `WisoDatabase.check` bricht vor dem Schreiben ab, wenn Tabellen/Spalten abweichen.

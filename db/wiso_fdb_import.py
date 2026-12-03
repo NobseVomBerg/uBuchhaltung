@@ -27,8 +27,11 @@ bleibt (verwaiste Zeilen). Er ist für einen leeren Bestand und für EINE WISO-D
 gedacht (:meth:`WisoFdbImportMixin.wiso_import_stock`).
 """
 import datetime
+import os
+import traceback
 from collections import namedtuple
 
+from db.contacts import ContactRefused
 from db.core import coa_id
 from db.datev_keys import percent
 from db.matching import (
@@ -54,6 +57,29 @@ MAX_LIQUID_SUBACCOUNTS = 50
 #: So viele verwaiste Zeilen (Sätze eines früheren Imports, deren Quelle nicht mehr in der WISO-Datenbank steht)
 #: nennt das Ergebnis einzeln (``orphaned_rows``); ``orphaned_rows_count`` zählt alle.
 MAX_ORPHANED_ROWS = 50
+
+#: Die festen Sätze der Fehlerliste ``errors`` und der ``payment_warnings`` des Ergebnisses: Eine Zeile nennt nie den Text einer
+#: Ausnahme oder einen Pfad (der volle Fehler steht im Server-Log). Klartext kommt nur aus eigenen Klassen (``OdsError``,
+#: ``ContactRefused``).
+FILE_UNREADABLE = 'Die Datei ließ sich nicht lesen – Einzelheiten stehen im Server-Log.'
+CUSTOMER_FAILED = 'Der Kunde ließ sich nicht übernehmen – Einzelheiten stehen im Server-Log.'
+PAYMENT_FAILED = 'Die Zahlung ließ sich nicht zuordnen – Einzelheiten stehen im Server-Log.'
+
+
+def _unreadable_line(path, exc):
+    """Die Zeile der Fehlerliste zu einer Datei, die sich nicht lesen ließ: ``<Dateiname>: <Grund>`` – der Name genau einmal, nie
+    der Pfad. Den Grund nennt nur ``OdsError`` mit seinem eigenen Text (``importers/wiso_fdb/ods.py`` beginnt ihn selbst mit dem
+    Pfad der Datei, ``<Pfad>: keine Firebird-Datei``); jede andere Ausnahme – ``OSError`` mit Pfad, Lese- und Dekodierfehler –
+    bekommt ``FILE_UNREADABLE``. Aufzurufen aus dem ``except``-Zweig: Der volle Fehler geht ins Server-Log."""
+    from importers.wiso_fdb import OdsError
+
+    name = os.path.basename(path)
+    if isinstance(exc, OdsError):
+        reason = str(exc).removeprefix(path + ': ')
+        return f'{name}: {reason}'
+    traceback.print_exc()
+    return f'{name}: {FILE_UNREADABLE}'
+
 
 #: Die Durchgänge, in denen ein Satz mit unbekannter Quellgruppe seine verwaiste Zeile sucht, in dieser Reihenfolge:
 #: ``(Beleg-Nr., Text, umgekehrter Betrag)``. **Immer** nötig sind gleiches Datum, Konto und Gegenkonto (leer = leer) und
@@ -284,6 +310,12 @@ class WisoFdbImportMixin:
             Grenzen des Lesers: Hält die Datei Daten außerhalb der Grenzen einer WISO-Datenbank (``importers.wiso_fdb.ods.OdsLimit``: Satz,
             Blob, Seitengröße), ist nichts gelesen und nichts geschrieben; das Ergebnis trägt ``unreadable`` und ``too_large``.
 
+            Fehlerliste: Lässt sich die Datei nicht lesen, steht in ``errors`` EINE Zeile ``<Dateiname>: <Grund>`` (der Name einmal, nie
+            der Pfad) und das Ergebnis trägt ``unreadable``. Den Grund nennt nur ``OdsError`` mit seinem Text; jede andere Ausnahme gibt
+            ``FILE_UNREADABLE`` (ebenso ``CUSTOMER_FAILED`` für einen Kunden, der sich nicht übernehmen lässt, und ``PAYMENT_FAILED``
+            für eine Zahlung, die sich nicht zuordnen lässt – nur ``ContactRefused`` nennt seinen Klartext): nie der Text einer
+            Ausnahme, der volle Fehler steht im Server-Log.
+
             Neu angelegte Sätze (seit 2.3.2): Legt WISO die Buchungen eines Zeitraums neu an (nach einem
             DATEV-Export oder einer Korrektur), stehen sie mit **neuer** ``ACCOUNTINGID`` und sonst gleichem Inhalt in
             der Datenbank; die alte Quellgruppe gibt es dort nicht mehr. Der Import liest immer die **ganze** Datenbank:
@@ -398,7 +430,7 @@ class WisoFdbImportMixin:
         except OdsLimit:
             return self._wiso_beyond_limits(result)
         except Exception as exc:                       # defekte/fremde Datei
-            result['errors'].append(f'{path}: {exc}')
+            result['errors'].append(_unreadable_line(path, exc))
             result['unreadable'] = True                # nichts gelesen, nichts geschrieben
             return result
 
@@ -471,7 +503,7 @@ class WisoFdbImportMixin:
         try:
             wiso = WisoDatabase(path, standard_chart_path)
         except Exception as exc:
-            result['errors'].append(f'{path}: {exc}')
+            result['errors'].append(_unreadable_line(path, exc))
             return result
         with wiso:
             self._link_wiso_invoice_payments(wiso.read(self._liquid_skr_accounts()),
@@ -1341,9 +1373,14 @@ class WisoFdbImportMixin:
                     country=customer.country,
                     company_name=customer.company_name, tax_id=customer.vat_id,
                     first_name=customer.first_name, last_name=customer.last_name)
-            except Exception as exc:                # z. B. doppeltes Kürzel
+            except ContactRefused as refusal:       # doppelte Nummer oder Kürzel: der Klartext der eigenen Klasse
                 result['errors'].append(
-                    f'Kunde {number} ({customer.display_name}): {exc}')
+                    f'Kunde {number} ({customer.display_name}): {refusal}')
+                continue
+            except Exception:
+                traceback.print_exc()
+                result['errors'].append(
+                    f'Kunde {number} ({customer.display_name}): {CUSTOMER_FAILED}')
                 continue
             if contact_id:
                 known[number] = contact_id
@@ -1501,8 +1538,9 @@ class WisoFdbImportMixin:
             try:
                 self.link_invoice_to_transaction(invoice_id, target,
                                                  booking.amount)
-            except Exception as exc:           # bereits verknüpft o. Ä.
-                result['payment_warnings'].append(f'Rechnung {number}: {exc}')
+            except Exception:                  # bereits verknüpft o. Ä.
+                traceback.print_exc()
+                result['payment_warnings'].append(f'Rechnung {number}: {PAYMENT_FAILED}')
                 continue
             already.add((invoice_id, target))
             result['payments_linked'] += 1
