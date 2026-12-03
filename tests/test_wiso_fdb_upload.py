@@ -853,7 +853,7 @@ def test_an_unreadable_file_names_no_server_path_anywhere(db, tmp_path):
     assert location == f'/miscellaneous?wiso_fdb=error&msg={quote(handlers.WISO_FDB_UNREADABLE)}'
     assert json.loads(stored)['unreadable'] is True and db.wiso_import_stock()['bookings'] == 0
     _no_path([location, stored], token)
-    assert json.loads(stored)['errors'][0].startswith('DB1.FDB: DB1.FDB: keine Firebird-Datei')
+    assert json.loads(stored)['errors'] == ['DB1.FDB: keine Firebird-Datei']      # je Datei eine Zeile, ihr Name genau einmal
     _no_path([PageMiscellaneous(db)], token)
 
 
