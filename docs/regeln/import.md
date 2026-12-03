@@ -54,27 +54,42 @@
   in einem eigenen Temp-Ordner ab (Name = der bereinigte Basisname, an dem die Importer die Bank miterkennen; ein Pfad, `.`, `..`, NUL oder ein Name über 255 Zeichen ist keine Anfrage, Code 2), ruft
   `DocumentParser.parse_document` und schreibt GENAU dessen Ergebnis als ein JSON-Objekt auf stdout; den Temp-Ordner entfernt es am Ende. Als Erstes nach der Kopfzeile setzt es unter POSIX `RLIMIT_AS`
   (`memory`) und `RLIMIT_CPU` (Zeitlimit + 5 s; `childproc.limit_memory`/`limit_cpu`, dieselben wie beim Worker der Belegerkennung); unter Windows gibt es `resource` nicht, dort schützt allein das Zeitlimit.
+  **Nach dem Lesen prüft das Kind seinen Spitzenverbrauch** (`childproc.peak_memory`, Linux `VmPeak`): Hat der Adressraum die gesetzte Grenze bis auf `importers.worker.MEMORY_RESERVE` = 64 MiB erreicht, gilt das
+  Ergebnis als nicht vertrauenswürdig – kein Ergebnis auf stdout, Rückgabecode 3 (`EXIT_MEMORY`), der Server meldet `memory_or_crash`. Scheitert eine Anforderung von höchstens dieser Größe, liegt der Spitzenwert über
+  „Grenze minus Reserve“, wo auch immer der Fehler danach verschluckt wird; gemessen bleibt er bei einer gescheiterten Anforderung 0,02 bis 0,44 MiB unter der Grenze, ein gewöhnlicher großer Lauf (640 Seiten 89 MiB,
+  ein Scan von 190 MB 246 MiB) liegt weit unter der Schwelle von 448 MiB. Wo es keine Grenze oder keine Messung gibt (Windows, kein `/proc`), entfällt die Prüfung.
   Der Läufer legt dem Kind außerdem einen leeren, privaten Ordner als temporäres Verzeichnis an (`TMPDIR`/`TEMP`/`TMP`) und entfernt ihn in jedem Ausgang – auch wenn das Kind beendet wurde.
 - **Treue:** Was zurückkommt, ist Wert für Wert und Typ für Typ das Ergebnis von `parse_document` im selben Prozess (`importers/wire.py`): `None`, `bool`, `int`, `float`, `str`, `list`, `dict` mit Textschlüsseln
-  tragen sich selbst, dazu ausdrücklich `datetime` (ohne Zeitzone), `date`, `Decimal` und die nicht endlichen `float`; kein `default=str`. Ein Typ, den die Kodierung nicht kennt, beendet das Kind mit einem Fehler
-  (nie ein still veränderter Wert); der Dekodierer lehnt alles ab, was die Kodierung nicht schreibt. Die Regeln der Importer, die Saldoprüfung und die Ablage sind dieselben: Das Ablegen (`organize_file`), die
+  tragen sich selbst, dazu ausdrücklich `datetime` (ohne Zeitzone), `date`, `Decimal` und die nicht endlichen `float`; kein `default=str`. Ein Text kommt Zeichen für Zeichen unverändert an: Ein Text mit
+  Surrogaten (einzelne Hälften eines Paars) steht als eigene Typangabe da, denn im JSON-Text wären zwei benachbarte Einzelsurrogate EIN Zeichen; ein Schlüssel mit Surrogat ist ein Fehler. Ein Typ, den die Kodierung nicht
+  kennt, beendet das Kind mit einem Fehler (nie ein still veränderter Wert); der Dekodierer lehnt alles ab, was die Kodierung nicht schreibt. Die Regeln der Importer, die Saldoprüfung und die Ablage sind dieselben: Das Ablegen (`organize_file`), die
   Vorschau und alles Schreiben bleiben im Serverprozess. `tests/test_statement_wire.py`, `tests/test_statement_read_isolated.py` (Ergebnis gleich für beide Banken, Warnungen, Saldo-Abweichung, mehrseitig,
   Dokument ohne Auszug, kaputte Datei), `tests/test_statement_upload_preview.py` (Vorschau und Ablage Wert für Wert).
-- **Grenzen** (Modulkonstanten in `document_parser`, bei jedem Aufruf gelesen – die Tests verkleinern sie): `STATEMENT_READ_TIMEOUT` = 120 s (hart), `STATEMENT_MEMORY_LIMIT` = 4 GiB Adressraum,
-  `STATEMENT_MAX_FILE_BYTES` = 200 MiB (wie `MAX_UPLOAD_BODY`), `STATEMENT_MAX_OUTPUT_BYTES` = 32 MiB (höchstens 64 MiB). Gemessen im selben Prozess (`make_pdf`): ein Auszug über 200 Seiten mit 4400 Buchungen
-  12 s, 785 MiB Adressraum, 0,6 MB Ergebnis (50 Seiten: 2 s, 233 MiB); 200 Seiten reiner Text 16 s, 1,9 GiB, 0,9 MB. Die Grenzen liegen mindestens beim Fünffachen des Auszugs; der Adressraum wächst
-  mit der Seitenzahl.
-- **Höchstens EIN lesendes Kind zugleich je Serverprozess** (`document_parser._read_lock`; für beide Wege, Import der Seite *Buchungen* und Beleg-Upload): Parallele Uploads belegten sonst je bis zu 4 GiB und 120 s. Ein zweiter Aufruf wartet auf das
+- **Grenzen** (Modulkonstanten in `document_parser`, bei jedem Aufruf gelesen – die Tests verkleinern sie): `STATEMENT_READ_TIMEOUT` = 120 s (hart), `STATEMENT_MEMORY_LIMIT` = 512 MiB Adressraum,
+  `STATEMENT_MAX_FILE_BYTES` = 200 MiB (wie `MAX_UPLOAD_BODY`), `STATEMENT_MAX_OUTPUT_BYTES` = 32 MiB (höchstens 64 MiB). **Die Leser geben jede Seite nach dem Lesen frei** (`page.close()`, bei VBR, DKB und
+  dem Text): Der Adressraum hängt nicht von der Seitenzahl ab (ohne die Freigabe hielte pdfplumber jede Seite bis zum Ende, rund 9 MiB je Seite Text); das Ergebnis ist dasselbe (`tests/test_statement_read_isolated.py`,
+  `test_releasing_the_pages_does_not_change_a_result`). Gemessen am echten Worker (`make_pdf`, Zeit und größter Adressraum): Auszug über 200 Seiten mit 4400 Buchungen 9 s, 73 MiB; dicht (15 Buchungen je Seite) 200, 400
+  und 640 Seiten 17, 34 und 55 s, 74, 80 und 89 MiB; DKB über 200 Seiten 11 s, 71 MiB; 200 Seiten reiner Text 12 s, 78 MiB (400 Seiten: 25 s, 83 MiB); ein Scan von 190 MB 0,5 s, 246 MiB; eine einzelne Seite mit 100 000 Zeichen 270 MiB (rund 2 KiB je Zeichen; eine gewöhnliche Seite hat wenige Tausend); das Ergebnis bis 1,9 MB
+  (640 Seiten). Der Interpreter mit seinen Paketen belegt allein rund 63 MiB. Die Speichergrenze liegt beim 6,5-fachen des Auszugs über 200 Seiten (78 MiB) – mindestens fünffach, höchstens 4 GiB –, das Zeitlimit beim mindestens Siebenfachen.
+  **Die Grenze eines Aufrufs** ist `min(STATEMENT_MEMORY_LIMIT, max(childproc.MEMORY_LIMIT, Hälfte des Arbeitsspeichers))` (`document_parser._memory_limit`, der Arbeitsspeicher über `os.sysconf`; lässt er sich
+  nicht bestimmen, gilt die Konstante). Mit den ausgelieferten Werten (512 MiB; Standard des Läufers 768 MiB) ist sie auf jedem Rechner dieselbe; die Hälfte des Arbeitsspeichers wirkt erst, wenn die Konstante über
+  `childproc.MEMORY_LIMIT` liegt.
+- **Höchstens EIN lesendes Kind zugleich je Serverprozess** (`document_parser._read_lock`; für beide Wege, Import der Seite *Buchungen* und Beleg-Upload): Parallele Uploads belegten sonst je bis zu `STATEMENT_MEMORY_LIMIT` und 120 s. Ein zweiter Aufruf wartet auf das
   Ende des ersten und liest danach, mit seinem eigenen Ergebnis. **Die Wartezeit zählt in das Zeitlimit des Aufrufs** (`timeout`, Standard `STATEMENT_READ_TIMEOUT`): Dem Kind bleibt, was übrig ist; reicht die Zeit nicht, bis die Sperre frei wird (oder ist sie danach verbraucht), endet der
-  Aufruf mit `time` und ohne dass ein Kind startet – auf der Seite *Buchungen* mit `STATEMENT_TIMEOUT`, beim Beleg-Upload als „kein Datum, kein Auszug“. Wer nicht zum Zug kam, gibt die Sperre nicht frei, und in jedem Ausgang (auch bei einer Ausnahme im Aufruf) ist sie wieder frei. Die Sperre der
+  Aufruf mit `busy` (nicht `time`: Es lief kein Kind, die Datei wurde nicht gelesen) – auf der Seite *Buchungen* mit `STATEMENT_BUSY`, beim Beleg-Upload als „kein Datum, kein Auszug“ mit dem Grund `busy` im Log. Wer nicht zum Zug kam, gibt die Sperre nicht frei, und in jedem Ausgang (auch bei einer Ausnahme im Aufruf) ist sie wieder frei. Die Sperre der
   Belegerkennung (`receipt_reader._read_lock`) wartet nicht, sie antwortet sofort mit `busy`; beide sind getrennt. `tests/test_statement_read_isolated.py` (Abschnitt *Höchstens ein lesendes Kind zugleich*).
-- **Ein Fehlschlag ist nie ein Ergebnis:** `parse_document_isolated` wirft `StatementReadError` mit fester Kennung – `time` (Zeitlimit), `memory_or_crash` (nicht gestartet, Fehlercode, Signal, erschöpfter Speicher),
-  `output` (Ausgabe zu groß oder nicht das Ergebnis des Parsers), `too_large` (Datei über der Grenze) –, nie einen leeren Auszug, nie ein allgemeines Dokument und nie den Text des Kindes (stderr steht höchstens
-  gekürzt im Server-Log, auch bei einem gelungenen Lesen). Deshalb geben `pdftext.extract_text`, `VbrImporter.parse` und `DocumentParser.parse_bank_statement_dkb` einen `MemoryError` weiter, statt ihn wie
-  einen Lesefehler der Datei zu behandeln (`tests/test_statement_read_isolated.py`).
+- **Ein Fehlschlag ist nie ein Ergebnis:** `parse_document_isolated` wirft `StatementReadError` mit fester Kennung – `time` (Zeitlimit), `busy` (die Zeit war beim Warten auf das Lesen eines anderen Aufrufs verbraucht),
+  `memory_or_crash` (nicht gestartet, Fehlercode, Signal, erschöpfter Speicher, Spitzenverbrauch an der Grenze), `output` (Ausgabe zu groß oder nicht das Ergebnis des Parsers), `too_large` (Datei über der Grenze) –,
+  nie einen leeren Auszug, nie ein allgemeines Dokument und nie den Text des Kindes (stderr steht höchstens gekürzt im Server-Log, auch bei einem gelungenen Lesen).
+- **Ein erschöpfter Speicher kommt nie als Ergebnis zurück – zwei Sicherungen, jede für sich getestet:** (1) Die Leser (`pdftext.extract_text`, `VbrImporter.parse`, `DocumentParser.parse_bank_statement_dkb`) und
+  `importers.find_importer` geben einen `MemoryError` weiter, statt ihn wie einen Lesefehler der Datei zu behandeln – auch wenn pdfplumber ihn verpackt hat (`PdfminerException(e)`): `pdftext.out_of_memory(fehler)` prüft
+  den Fehler, sein erstes Argument, `__cause__` und `__context__` über die ganze Kette. **Jedes `except Exception` (und bloße `except`) auf dem Leseweg ruft sie zuerst und wirft `MemoryError`**; wo ein breiter Handler es nicht
+  tut, steht er mit Begründung in der Ausnahmeliste des Wächters (`test_every_broad_except_on_the_reading_path…`), sonst ist der Test rot. (2) Der Worker prüft unabhängig davon seinen Spitzenverbrauch (siehe *Protokoll*).
+  `tests/test_statement_read_isolated.py`: `MemoryError` in `PDFPageInterpreter.process_page` auf jeder Seite (im Prozess der Tests und im echten Worker, für beide Banken und ein Dokument ohne Auszug), ein wirklich
+  ausgeschöpfter Speicher je Sicherung allein, ein Durchlauf über knappe Speichergrenzen (entweder das ganze Ergebnis oder ein Fehler).
 - **Seite *Buchungen*:** Ein Fehlschlag ist ein Fehler DIESER Datei (`other_files`, `status: error`) mit einem festen Satz – bei `time` `STATEMENT_TIMEOUT` („Die Datei ließ sich nicht in der vorgesehenen Zeit lesen und
-  wurde nicht importiert.“), sonst `STATEMENT_UNREADABLE` („Die Datei ließ sich nicht lesen und wurde nicht importiert.“). Nichts wird abgelegt, nichts kommt in die Vorschau; die übrigen Dateien des Uploads und die
-  nächsten Anfragen laufen normal weiter. Der Grund steht nur im Server-Log.
+  wurde nicht importiert.“), bei `busy` `STATEMENT_BUSY` („Gerade wird eine andere Datei gelesen – bitte die Datei gleich noch einmal hochladen. Es wurde nichts importiert.“), sonst `STATEMENT_UNREADABLE` („Die Datei
+  ließ sich nicht lesen und wurde nicht importiert.“). Nichts wird abgelegt, nichts kommt in die Vorschau; die übrigen Dateien des Uploads und die nächsten Anfragen laufen normal weiter. Der Grund steht nur im Server-Log.
 
 ### DKB-CSV (`importers/dkb_csv.py`)
 

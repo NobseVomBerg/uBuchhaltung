@@ -9,6 +9,7 @@ Belegdaten (``document_parser.parse_document_isolated``) starten dafür einen Ki
 Elternseite – :func:`run` startet einen Befehl mit Eingabe und gibt ein :class:`Result` zurück, nie einen Text des Kindes:
 
 * hartes Zeitlimit (``timeout``, Sekunden, auch für das Schreiben der Eingabe): danach wird das Kind – unter POSIX seine ganze Prozessgruppe – beendet;
+  endet das Kind früher, wird unter POSIX in jedem Fall die Prozessgruppe beendet: Was es gestartet hat und die Rohre hält, überlebt nie;
 * stdout wird begrenzt gelesen: Gehalten werden höchstens ``max_output`` Bytes, kommt mehr, wird das Kind beendet (``OUTPUT``) – nie unbegrenzt gepuffert;
   stderr hält höchstens ``STDERR_KEEP`` Bytes (der Rest wird gelesen und verworfen);
 * knappe Umgebung (:func:`child_env`): nur die Positivliste ``ENV_NAMES`` aus der Umgebung des Servers – Zugangsdaten für E-Mail, Schlüssel und die
@@ -16,8 +17,9 @@ Elternseite – :func:`run` startet einen Befehl mit Eingabe und gibt ein :class
 * in jedem Ausgang ist das Kind beendet und eingesammelt (kein Zombie), und keiner der drei Lese- und Schreibfäden läuft weiter.
 
 Kindseite – :func:`limit_memory` und :func:`limit_cpu` setzen unter POSIX ``RLIMIT_AS`` und ``RLIMIT_CPU`` (unter Windows gibt es das Modul ``resource``
-nicht: dort schützt allein das Zeitlimit der Elternseite); :func:`read_header` und :func:`is_timeout` lesen die Kopfzeile, mit der jeder Worker seine
-Anfrage bekommt (eine JSON-Zeile, danach die Bytes der Datei bis zum Ende von stdin).
+nicht: dort schützt allein das Zeitlimit der Elternseite); :func:`peak_memory` nennt den größten Adressraum des Prozesses (Linux), mit dem ein Worker prüft, ob
+die Grenze erreicht wurde; :func:`read_header` und :func:`is_timeout` lesen die Kopfzeile, mit der jeder Worker seine Anfrage bekommt (eine JSON-Zeile, danach
+die Bytes der Datei bis zum Ende von stdin). :func:`physical_memory` nennt den Arbeitsspeicher des Rechners, wo sich das bestimmen lässt.
 """
 import collections
 import json
@@ -41,6 +43,7 @@ MAX_TIMEOUT = 3600
 STDERR_KEEP = 16 * 1024                  # so viel von stderr hält der Läufer (der Rest wird gelesen und verworfen)
 READ_CHUNK = 64 * 1024
 JOIN_TIMEOUT = 5                         # so lange wartet der Läufer am Ende auf jeden seiner Fäden
+POLL_INTERVAL = 0.05                     # so oft sieht der Läufer nach, ob das Kind beendet ist, solange ein Rohr noch offen ist
 
 #: Die Umgebung eines Kindes: genau diese Variablen, soweit der Server sie hat – was Python und seine Benutzer-Pakete zum Start brauchen.
 #: PATH, HOME/USERPROFILE/APPDATA/LOCALAPPDATA (der Ordner der Benutzer-Pakete), SYSTEMROOT (ohne startet Python unter Windows nicht), TEMP/TMP/TMPDIR
@@ -68,17 +71,20 @@ def child_env(source=None):
 
 
 def _kill(process):
-    """Das Kind beenden, unter POSIX mit seiner ganzen Prozessgruppe; nichts, wenn es schon eingesammelt ist."""
-    if process.poll() is not None:
-        return
+    """Das Kind beenden – unter POSIX seine ganze Prozessgruppe, IMMER, auch wenn das Kind selbst schon beendet ist: Ein Enkel, den es gestartet hat, hielte sonst
+    die Rohre offen (und liefe weiter). Gibt es die Gruppe nicht mehr, ist nichts zu tun. Solange ein Mitglied der Gruppe lebt, wird ihre Nummer nicht neu
+    vergeben; eine Gruppe ohne Mitglied findet ``killpg`` nicht. Unter Windows gibt es keine Gruppe: Dort endet nur das Kind selbst."""
     try:
         if _NEW_GROUP:
             os.killpg(process.pid, signal.SIGKILL)
-        else:
+        elif process.poll() is None:
             process.kill()
+    except ProcessLookupError:
+        pass
     except OSError:
         try:
-            process.kill()
+            if process.poll() is None:
+                process.kill()
         except OSError:
             pass
 
@@ -147,10 +153,15 @@ def run(command, parts, timeout, *, max_output, cwd=None, env=None, max_stderr=S
     try:
         for thread in threads:
             thread.start()
-        threads[1].join(max(0.0, deadline - time.monotonic()))         # stdout am Ende: das Kind ist fertig (oder hat zu viel geschrieben)
-        if threads[1].is_alive():
-            timed_out = True
-        else:
+        while threads[1].is_alive():                                   # stdout am Ende: das Kind ist fertig (oder hat zu viel geschrieben)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                timed_out = True
+                break
+            threads[1].join(min(left, POLL_INTERVAL))
+            if threads[1].is_alive() and process.poll() is not None:
+                break                                                  # das Kind ist beendet, aber ein Enkel hält das Rohr: ``_kill`` unten beendet ihn
+        if not timed_out:
             try:
                 process.wait(timeout=max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
@@ -179,22 +190,46 @@ def run(command, parts, timeout, *, max_output, cwd=None, env=None, max_stderr=S
 
 
 # ── Kindseite ────────────────────────────────────────────────────────────────
-def _limit(which: int, value: int) -> None:
+def _limit(which: int, value: int):
     """Die Grenze ``which`` auf ``value`` setzen, nie über die bestehende harte Grenze hinaus; wo das System sie nicht erlaubt,
-    bleibt es bei der vorhandenen."""
+    bleibt es bei der vorhandenen. Liefert den Wert, der gesetzt ist – ``None``, wenn nichts gesetzt wurde."""
     try:
         hard = resource.getrlimit(which)[1]
         if hard != resource.RLIM_INFINITY:
             value = min(value, hard)
         resource.setrlimit(which, (value, value))
     except (ValueError, OSError):
+        return None
+    return value
+
+
+def limit_memory(limit=None):
+    """Den Adressraum des Prozesses auf ``limit`` Bytes begrenzen (Vorgabe: ``MEMORY_LIMIT``). Liefert die gesetzte Grenze in Bytes – ``None`` unter Windows
+    und wo das System sie nicht zulässt."""
+    if resource is None:
+        return None
+    return _limit(resource.RLIMIT_AS, MEMORY_LIMIT if limit is None else limit)
+
+
+def peak_memory():
+    """Der größte Adressraum, den dieser Prozess je hatte, in Bytes (Linux: ``VmPeak`` aus ``/proc/self/status``) – ``None``, wo es das nicht gibt."""
+    try:
+        with open('/proc/self/status', 'rb') as handle:
+            for line in handle:
+                if line.startswith(b'VmPeak:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
         pass
+    return None
 
 
-def limit_memory(limit=None) -> None:
-    """Den Adressraum des Prozesses auf ``limit`` Bytes begrenzen (Vorgabe: ``MEMORY_LIMIT``). Unter Windows ohne Wirkung."""
-    if resource is not None:
-        _limit(resource.RLIMIT_AS, MEMORY_LIMIT if limit is None else limit)
+def physical_memory():
+    """Der Arbeitsspeicher des Rechners in Bytes (``os.sysconf``) – ``None``, wo er sich nicht bestimmen lässt (Windows, manche Systeme)."""
+    try:
+        page_size, pages = os.sysconf('SC_PAGE_SIZE'), os.sysconf('SC_PHYS_PAGES')
+    except (AttributeError, ValueError, OSError):
+        return None
+    return page_size * pages if page_size > 0 and pages > 0 else None
 
 
 def limit_cpu(timeout: float) -> None:

@@ -305,8 +305,8 @@ def _iso_date(value):
 
 def _read_pdf(content):
     """``(als Kontoauszug erkannt, Datum oder None)``. Gelesen wird im Kindprozess (``document_parser.parse_document_isolated``, Name ``READ_NAME``); die
-    PDF wird dafür nirgends abgelegt. Scheitert das Lesen (Zeit, Speicher, Absturz, Ausgabe), ist es „kein Datum, kein Auszug“ mit einer Logzeile, die nur den
-    Grund nennt. Vorher räumt ``sweep_staging`` die Reste der Zwischenablage ab (auch den Altbestand unter ``upload_tmp/receipts/``)."""
+    PDF wird dafür nirgends abgelegt. Scheitert das Lesen (Zeit, besetzt, Speicher, Absturz, Ausgabe), ist es „kein Datum, kein Auszug“ mit einer Logzeile, die nur
+    den Grund nennt. Vorher räumt ``sweep_staging`` die Reste der Zwischenablage ab (auch den Altbestand unter ``upload_tmp/receipts/``)."""
     import document_parser
     sweep_staging()
     try:

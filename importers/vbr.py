@@ -278,17 +278,19 @@ class VbrImporter(StatementImporter):
         problems: List[str] = []
         try:
             with pdfplumber.open(filepath) as pdf:
-                bodies = [page_body(page.extract_text() or '')
-                          for page in pdf.pages]
+                bodies = []
+                for page in pdf.pages:
+                    bodies.append(page_body(page.extract_text() or ''))
+                    page.close()                    # die Seite ist gelesen: Der Speicher wächst nicht mit der Seitenzahl
             # Die bereinigten Seitenrümpfe werden zu EINEM Text verkettet und
             # dann gelesen: nur so findet eine Buchung, die über den
             # Seitenumbruch läuft, ihre Detailzeilen wieder.
             for raw in parse_text('\n'.join(b for b in bodies if b), year,
                                   latest=statement.document_date, problems=problems):
                 statement.transactions.append(StatementTransaction.from_dict(raw))
-        except MemoryError:
-            raise                  # kein halb gelesener Auszug (siehe ``pdftext.extract_text``)
         except Exception as e:
+            if pdftext.out_of_memory(e):
+                raise MemoryError from e          # kein halb gelesener Auszug (siehe ``pdftext.out_of_memory``)
             print(f"Error parsing transactions from {filepath}: {e}")
             statement.warnings.append('parse_error')
         for key in problems:
