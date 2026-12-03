@@ -137,7 +137,7 @@ class QueryError(Exception):
 _READ_PRAGMAS = frozenset({
     "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
     "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check", "user_version",
-    "journal_mode", "page_count", "page_size", "freelist_count", "compile_options", "database_list",
+    "journal_mode", "page_count", "page_size", "freelist_count", "compile_options",
 })
 _PRAGMA_FUNCTION = re.compile(r"pragma_(\w+)", re.IGNORECASE)
 # Die Konsole bricht erst nach 60 s ab: Eine Endlosabfrage hielte die Datenbank bis dahin für alle

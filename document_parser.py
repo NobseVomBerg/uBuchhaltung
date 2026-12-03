@@ -107,6 +107,93 @@ def _rotate_if_needed(path):
     threading.Thread(target=compress_rotated_log, args=(rotated,), daemon=True).start()
 
 
+# ── SQL-Protokoll: Zerlegung und Maske ───────────────────────────────────────
+_SQL_OPENER = re.compile(r"['\"`\[]|--|/\*")
+_SQL_WHITESPACE = re.compile(r'[ \t\n\v\f\r]+')                  # der Leerraum der SQLite-Zerlegung (nicht ``str.split``: kein NBSP)
+_LOG_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')   # Steuerzeichen und alles, was ``str.splitlines`` als Zeilenende trennt
+_LOG_ESCAPES = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
+
+
+def sql_pieces(sql):
+    """Der SQL-Text als Liste von Stücken ``(Art, Text)``; aneinandergehängt ergeben sie den Text. Arten: ``'quoted'`` (Zeichenkette oder
+    Bezeichner in Anführungszeichen: ``'…'``, ``"…"``, ```…```, ``[…]``; ein verdoppeltes Zeichen steht darin), ``'comment'`` (``--`` bis
+    einschließlich Zeilenende, ``/* … */``) und ``'code'`` (alles andere). Wer einen Befehl umformt – Kommentare entfernen, Leerraum
+    zusammenfassen –, fasst nur ``'code'`` an: Der Inhalt der anderen Stücke gehört zum Wert oder zum Kommentar. Ein nicht geschlossenes
+    Stück reicht bis zum Ende."""
+    pieces, code, position = [], 0, 0
+    while True:
+        opener = _SQL_OPENER.search(sql, position)
+        if opener is None:
+            break
+        start = opener.start()
+        char = sql[start]
+        if char == '-':
+            end = sql.find('\n', start)
+            end, kind = (len(sql) if end == -1 else end + 1), 'comment'
+        elif char == '/':
+            end = sql.find('*/', start + 2)
+            end, kind = (len(sql) if end == -1 else end + 2), 'comment'
+        elif char == '[':
+            end = sql.find(']', start + 1)
+            end, kind = (len(sql) if end == -1 else end + 1), 'quoted'
+        else:
+            end, kind = start + 1, 'quoted'
+            while True:
+                end = sql.find(char, end)
+                if end == -1:
+                    end = len(sql)
+                    break
+                end += 1
+                if not sql.startswith(char, end):
+                    break
+                end += 1
+        if start > code:
+            pieces.append(('code', sql[code:start]))
+        pieces.append((kind, sql[start:end]))
+        code = position = end
+    if code < len(sql):
+        pieces.append(('code', sql[code:]))
+    return pieces
+
+
+def _mask_log_text(text):
+    """``text`` für eine Zeile des lesbaren Protokolls: Zeilenumbruch, Wagenrücklauf, Tabulator und jedes andere Steuerzeichen (auch Zeilentrenner wie
+    U+2028) stehen sichtbar als ``\\n``, ``\\r``, ``\\t``, ``\\xNN`` bzw. ``\\uNNNN`` da – ein Wert kann so keine Zeile und keinen Eintrag vortäuschen."""
+    def escaped(match):
+        char = match.group()
+        return _LOG_ESCAPES.get(char) or (f'\\x{ord(char):02x}' if ord(char) < 0x100 else f'\\u{ord(char):04x}')
+    return _LOG_CONTROL.sub(escaped, str(text))
+
+
+def _compact_pieces(sql):
+    """Die Stücke von ``sql`` (``sql_pieces``) mit zusammengefasstem Leerraum: Nur in ``'code'`` wird Leerraum zu einem Leerzeichen und fällt an den
+    Enden des Befehls weg. Zeichenketten, Bezeichner in Anführungszeichen und Kommentare bleiben Byte für Byte."""
+    pieces = [(kind, _SQL_WHITESPACE.sub(' ', text) if kind == 'code' else text) for kind, text in sql_pieces(sql)]
+    if pieces and pieces[0][0] == 'code':
+        pieces[0] = ('code', pieces[0][1].lstrip(' '))
+    if pieces and pieces[-1][0] == 'code':
+        pieces[-1] = ('code', pieces[-1][1].rstrip(' '))
+    return pieces
+
+
+def _readable_text(sql):
+    """Der Befehl für das lesbare Protokoll: Leerraum wie im Nachspiel-Protokoll zusammengefasst (eine mehrzeilige, eingerückte Vorlage steht in
+    einer Zeile), dann maskiert (``_mask_log_text``). Ein Zeilenumbruch in einer Zeichenkette oder einem Kommentar bleibt, wo er ist, und steht
+    sichtbar als ``\\n`` da."""
+    return _mask_log_text(''.join(text for _, text in _compact_pieces(sql)))
+
+
+def _replay_text(sql):
+    """Der Befehl für das Nachspiel-Protokoll: Leerraum außerhalb von Zeichenketten, Bezeichnern in Anführungszeichen und Kommentaren wird zu einem
+    Leerzeichen und fällt an den Enden weg. Deren Inhalt bleibt Byte für Byte, damit ein Nachspielen dieselben Werte schreibt. Ein Zeilenkommentar am
+    Ende behält sein Zeilenende – sonst verschluckte er das ``;`` dahinter."""
+    pieces = _compact_pieces(sql)
+    replay = ''.join(text for _, text in pieces)
+    if pieces and pieces[-1][0] == 'comment' and pieces[-1][1].startswith('--') and not replay.endswith('\n'):
+        replay += '\n'
+    return replay
+
+
 class DocumentExists(FileExistsError):
     """Ein Beleg gleichen Namens mit anderem Inhalt liegt schon in der Ablage.
 
@@ -211,7 +298,14 @@ class DocumentParser:
         os.makedirs(log_dir, exist_ok=True)
     
     def log_sql(self, sql_statement: str, parameters: tuple, description: str = ""):
-        """Log SQL statements to file for audit trail"""
+        """Log SQL statements to file for audit trail.
+
+        ``sql_operations.log`` (lesbar): Der Befehl steht mit zusammengefasstem Leerraum da (``_readable_text``; eine mehrzeilige Vorlage in
+        einer Zeile), Zeilenumbrüche und andere Steuerzeichen in Beschreibung, Befehl und Parametern maskiert (``_mask_log_text``): Ein Eintrag belegt
+        genau die Zeilen des Formats, kein Wert täuscht einen Kopf oder Eintrag vor, ein Umbruch im Wert bleibt sichtbar.
+        ``sql_operations.sql`` (zum Nachspielen): ein Befehl samt ``;``; Zeichenketten, Bezeichner in Anführungszeichen und Kommentare
+        bleiben Byte für Byte (``_replay_text``) – ein Wert mit Zeilenumbruch verteilt den Eintrag auf mehrere Zeilen, wird aber beim
+        Nachspielen derselbe. Ohne Zeilenübersetzung geschrieben (``newline=''``), sonst änderte Windows jeden Zeilenumbruch im Wert."""
         # Detailed log with timestamps and descriptions
         log_file = os.path.join(self.log_dir, "sql_operations.log")
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -221,18 +315,16 @@ class DocumentParser:
             f.write(f"\n{'='*80}\n")
             f.write(f"Timestamp: {timestamp}\n")
             if description:
-                f.write(f"Description: {description}\n")
-            f.write(f"SQL: {sql_statement}\n")
-            f.write(f"Parameters: {parameters}\n")
+                f.write(f"Description: {_mask_log_text(description)}\n")
+            f.write(f"SQL: {_readable_text(sql_statement)}\n")
+            f.write(f"Parameters: {_mask_log_text(parameters)}\n")
             f.write(f"{'='*80}\n")
-        
-        # Compact SQL-only log (one statement per line)
+
+        # Compact SQL-only log (one statement per entry)
         sql_only_file = os.path.join(self.log_dir, "sql_operations.sql")
         _rotate_if_needed(sql_only_file)
-        # Clean up SQL statement: remove leading/trailing whitespace and normalize to single line
-        clean_sql = ' '.join(sql_statement.split())
-        with open(sql_only_file, 'a', encoding='utf-8') as f:
-            f.write(f"{clean_sql};\n")
+        with open(sql_only_file, 'a', encoding='utf-8', newline='') as f:
+            f.write(f"{_replay_text(sql_statement)};\n")
     
     def save_parsed_data(self, filename: str, parsed_data: Dict) -> str:
         """Gelesene Umsätze als Vorschau ablegen (``pending_imports/<Kennung>.json``) und die Kennung liefern.

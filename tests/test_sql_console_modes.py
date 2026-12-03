@@ -12,11 +12,13 @@ bleibt im Lesemodus:
   2. Schreibmodus: Fremdschlüssel an, ein Wachstumslimit für die Datei (``max_page_count``) und EINE Transaktion für alle
      Befehle. Der erste Fehler, ein Abbruch (Zeit, Platte) und ein scheiterndes COMMIT nehmen alles zurück – auch
      Strukturbefehle. BEGIN, COMMIT, ROLLBACK, SAVEPOINT und ``PRAGMA foreign_keys`` mit Wert sind gesperrt,
-  3. Platte: Der Fortschrittshandler prüft in größeren Abständen den freien Platz im Ordner der Datenbank und im
-     Temp-Ordner (Mindestmaß und Verbrauch seit Beginn); ein Fehler beim Messen bricht nichts ab,
+  3. Platte: Der Fortschrittshandler misst alle 0,25 Sekunden den freien Platz im Ordner der Datenbank, im Temp-Ordner
+     von Python und dort, wo SQLite seine Temp-Dateien anlegt (Mindestmaß und Verbrauch seit Beginn); ein Fehler beim
+     Messen bricht nichts ab,
   4. SQL-Protokoll: Nach dem COMMIT geht jeder Befehl, der etwas Schreibendes verlangt hat, ins Protokoll – mit dem
      Benutzer, ohne Kommentare, nie bei Abfragen und nie bei einer zurückgerollten Anfrage; scheitert das Protokoll,
-     bleibt die Änderung und die Antwort trägt eine Warnung ohne Fehlertext,
+     bleibt die Änderung und die Antwort trägt eine Warnung ohne Fehlertext. Ein Wert mit Zeilenumbruch oder
+     Tabulator verfälscht weder das lesbare Protokoll noch das Nachspielen,
   5. eine Anfrage zur Zeit; die Sperre wird in jedem Fall wieder frei; die Fehlerliste ist gekappt,
   6. HTTP: ``write`` zählt nur mit dem Wert ``1``.
 
@@ -30,6 +32,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -40,8 +43,8 @@ import userctx
 from server import handlers
 from tests import installation
 from tests.http_client import post
-from tests.test_sql_console import (BOTH_MODES, CONSOLE_DENIED, NOTHING_CHANGED, READONLY, _post_sql, _query,  # noqa: F401
-                                    _run, denied, probe_db)
+from tests.test_sql_console import (BOTH_MODES, CONSOLE_DENIED, INTERNAL_ERROR, NOTHING_CHANGED, READONLY, _post_sql,  # noqa: F401
+                                    _query, _run, denied, probe_db)
 
 BUSY = "Es läuft bereits eine Anfrage der SQL-Konsole – bitte warten."
 LOCKED = ("Die Datenbank ist gerade gesperrt (ein anderer Vorgang schreibt) – nichts wurde ausgeführt. "
@@ -512,17 +515,22 @@ def test_the_growth_limit_counts_from_the_size_at_the_start_of_each_request(mode
 
 # ── Teil 3: Platte ───────────────────────────────────────────────────────────
 TEMP_DIR = "/nirgendwo/temp"
+SQLITE_TEMP_DIR = "/nirgendwo/sqlite-temp"
 
 
-def _disk(monkeypatch, db_dir, db_free=(100 * GB,), temp_free=(100 * GB,), fail=False):
-    """``shutil.disk_usage`` und den Temp-Ordner im Handler ersetzen: Je Ordner (Datenordner der Datenbank, Temp-Ordner)
-    liefert die Messung nacheinander die Werte der Liste, danach immer den letzten – der erste Wert ist der zu Beginn
-    der Anfrage. ``fail`` lässt jede Messung nach der ersten scheitern. Liefert die Liste der Messungen."""
+def _disk(monkeypatch, db_dir, db_free=(100 * GB,), temp_free=(100 * GB,), sqlite_free=None, fail=False):
+    """``shutil.disk_usage`` und die Temp-Ordner im Handler ersetzen: Je Ordner (Datenordner der Datenbank, Temp-Ordner von Python,
+    ``sqlite_free``: der Ordner, in dem SQLite seine Temp-Dateien anlegt – ohne Angabe gibt es ihn nicht) liefert die Messung nacheinander die
+    Werte der Liste, danach immer den letzten – der erste Wert ist der zu Beginn der Anfrage. ``fail`` lässt jede Messung nach der ersten
+    scheitern. Gemessen wird bei jedem Aufruf des Fortschrittshandlers (Abstand 0). Liefert die Liste der Messungen."""
     calls = []
+    fake_folders = (TEMP_DIR, SQLITE_TEMP_DIR)
     series = {os.path.abspath(db_dir): list(db_free), TEMP_DIR: list(temp_free)}
+    if sqlite_free is not None:
+        series[SQLITE_TEMP_DIR] = list(sqlite_free)
 
     def disk_usage(folder):
-        key = os.path.abspath(folder) if folder != TEMP_DIR else TEMP_DIR
+        key = folder if folder in fake_folders else os.path.abspath(folder)
         assert key in series, folder
         calls.append(key)
         if fail and len([c for c in calls if c == key]) > 1:
@@ -533,7 +541,8 @@ def _disk(monkeypatch, db_dir, db_free=(100 * GB,), temp_free=(100 * GB,), fail=
 
     monkeypatch.setattr(handlers, "shutil", SimpleNamespace(disk_usage=disk_usage))
     monkeypatch.setattr(handlers, "tempfile", SimpleNamespace(gettempdir=lambda: TEMP_DIR))
-    monkeypatch.setattr(handlers, "_CONSOLE_DISK_CHECK_EVERY", 1)
+    monkeypatch.setattr(handlers, "_console_sqlite_tmpdir", lambda: None if sqlite_free is None else SQLITE_TEMP_DIR)
+    monkeypatch.setattr(handlers, "_CONSOLE_DISK_CHECK_INTERVAL_S", 0)
     return calls
 
 
@@ -585,6 +594,110 @@ def test_the_free_space_in_the_temp_folder_counts_for_the_minimum_too(mode_db, m
     assert _run(mode_db, f"SELECT 1; {LONG_QUERY}") == _disk_abort(2, False)
 
 
+def test_the_disk_limit_is_measured_where_sqlite_puts_its_temp_files_too(mode_db, monkeypatch):
+    _disk(monkeypatch, _folder(mode_db), sqlite_free=(100 * GB, 98 * GB))
+    assert _run(mode_db, f"SELECT 1; {LONG_QUERY}") == _disk_abort(2, False)
+
+
+def test_the_minimum_free_space_counts_in_the_folder_of_sqlite_too(mode_db, monkeypatch):
+    _disk(monkeypatch, _folder(mode_db), sqlite_free=(100 * GB, 10_000_000))
+    assert _run(mode_db, f"SELECT 1; {LONG_QUERY}") == _disk_abort(2, False)
+
+
+# ── Teil 3: der Ordner, in dem SQLite seine Temp-Dateien anlegt ──────────────
+@pytest.fixture
+def sqlite_temp(tmp_path, monkeypatch):
+    """Die Umgebung für die Suche nach dem Temp-Ordner von SQLite: weder SQLITE_TMPDIR noch TMPDIR gesetzt, die festen Ausweichordner von SQLite
+    zeigen auf drei Ordner unter tmp_path (``fehlt`` gibt es nicht, ``zweiter`` und ``dritter`` schon)."""
+    monkeypatch.delenv("SQLITE_TMPDIR", raising=False)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    names = ("fehlt", "zweiter", "dritter")
+    for name in names[1:]:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(handlers, "_SQLITE_TMP_FALLBACKS", tuple(str(tmp_path / name) for name in names))
+    return SimpleNamespace(root=tmp_path, second=str(tmp_path / "zweiter"), third=str(tmp_path / "dritter"))
+
+
+def test_sqlite_looks_for_its_temp_folder_in_its_own_order(sqlite_temp, monkeypatch):
+    first, other = sqlite_temp.root / "eins", sqlite_temp.root / "andere"
+    first.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("SQLITE_TMPDIR", str(first))
+    monkeypatch.setenv("TMPDIR", str(other))
+    assert handlers._console_sqlite_tmpdir() == str(first)                  # SQLITE_TMPDIR geht vor TMPDIR
+    monkeypatch.delenv("SQLITE_TMPDIR")
+    assert handlers._console_sqlite_tmpdir() == str(other)                  # TMPDIR vor den festen Ordnern
+    monkeypatch.delenv("TMPDIR")
+    assert handlers._console_sqlite_tmpdir() == sqlite_temp.second          # sonst der erste vorhandene der festen Ordner
+
+
+def test_on_windows_sqlite_uses_the_temp_folder_of_the_system_and_this_function_names_none(sqlite_temp, monkeypatch):
+    monkeypatch.setenv("SQLITE_TMPDIR", str(sqlite_temp.root))
+    assert handlers._console_sqlite_tmpdir() == str(sqlite_temp.root)
+    monkeypatch.setattr(os, "name", "nt")
+    assert handlers._console_sqlite_tmpdir() is None
+
+
+def test_the_fixed_folders_are_the_ones_sqlite_tries_after_its_environment_variables():
+    assert handlers._SQLITE_TMP_FALLBACKS == ("/var/tmp", "/usr/tmp", "/tmp", ".")      # in dieser Reihenfolge: /var/tmp vor /tmp
+
+
+@pytest.mark.parametrize("kind", ["fehlt", "Datei", "leer"])
+def test_a_choice_that_is_no_folder_falls_through_to_the_next_one(sqlite_temp, monkeypatch, kind):
+    other = sqlite_temp.root / "andere"
+    other.mkdir()
+    choice = {"fehlt": sqlite_temp.root / "gibtesnicht", "Datei": sqlite_temp.root / "datei.txt", "leer": ""}[kind]
+    if kind == "Datei":
+        choice.write_text("x")
+    monkeypatch.setenv("SQLITE_TMPDIR", str(choice))
+    monkeypatch.setenv("TMPDIR", str(other))
+    assert handlers._console_sqlite_tmpdir() == str(other)
+    monkeypatch.setenv("TMPDIR", str(choice))
+    assert handlers._console_sqlite_tmpdir() == sqlite_temp.second
+
+
+def test_a_folder_that_cannot_be_written_is_skipped(sqlite_temp, monkeypatch):
+    blocked, other = sqlite_temp.root / "gesperrt", sqlite_temp.root / "andere"
+    blocked.mkdir()
+    other.mkdir()
+    real_access, asked = os.access, []
+
+    def access(path, mode, **kwargs):
+        asked.append((path, mode))
+        return False if path == str(blocked) else real_access(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "access", access)
+    monkeypatch.setenv("SQLITE_TMPDIR", str(blocked))
+    monkeypatch.setenv("TMPDIR", str(other))
+    assert handlers._console_sqlite_tmpdir() == str(other)
+    assert (str(blocked), os.W_OK | os.X_OK) in asked                     # wie SQLite: schreibbar und durchsuchbar
+
+
+def test_without_any_folder_sqlite_has_none_and_the_list_is_what_it_was(mode_db, monkeypatch, sqlite_temp):
+    monkeypatch.setattr(handlers, "_SQLITE_TMP_FALLBACKS", (str(sqlite_temp.root / "fehlt"),))
+    assert handlers._console_sqlite_tmpdir() is None
+    assert handlers._console_disk_folders(mode_db) == [_folder(mode_db), tempfile.gettempdir()]
+
+
+def test_the_last_resort_is_the_current_folder(sqlite_temp, monkeypatch):
+    monkeypatch.setattr(handlers, "_SQLITE_TMP_FALLBACKS", (str(sqlite_temp.root / "fehlt"), "."))
+    monkeypatch.chdir(sqlite_temp.third)
+    assert handlers._console_sqlite_tmpdir() == sqlite_temp.third
+
+
+def test_the_disk_folders_keep_their_two_and_add_the_one_of_sqlite(mode_db, monkeypatch, sqlite_temp):
+    monkeypatch.setenv("SQLITE_TMPDIR", sqlite_temp.third)
+    assert handlers._console_disk_folders(mode_db) == [_folder(mode_db), tempfile.gettempdir(), sqlite_temp.third]
+
+
+def test_a_folder_that_is_two_of_them_is_measured_once(mode_db, monkeypatch):
+    monkeypatch.setenv("SQLITE_TMPDIR", tempfile.gettempdir())
+    folders = handlers._console_disk_folders(mode_db)
+    assert folders.count(tempfile.gettempdir()) == 1
+    monkeypatch.setenv("SQLITE_TMPDIR", _folder(mode_db))
+    assert handlers._console_disk_folders(mode_db).count(_folder(mode_db)) == 1
+
+
 def test_a_request_inside_both_limits_runs_through(mode_db, monkeypatch):
     calls = _disk(monkeypatch, _folder(mode_db), db_free=(100 * GB, 99_500_000_000, 99_200_000_000))
     result = _run(mode_db, f"INSERT INTO Probe VALUES ('z', 3); {LONG_QUERY}", write=True)
@@ -624,19 +737,64 @@ def test_a_missing_temp_folder_aborts_nothing(mode_db, monkeypatch):
     assert _run(mode_db, f"SELECT 1; {LONG_QUERY}")["errors"] == []
 
 
-def test_the_disk_is_checked_every_hundredth_call_of_the_progress_handler_not_every_time(mode_db, monkeypatch):
-    assert handlers._CONSOLE_DISK_CHECK_EVERY == 100
-    clock = CountingClock()
-    monkeypatch.setattr(handlers, "time", clock)
+class TickClock:
+    """Ersatz für ``handlers.time``: Jeder Aufruf von ``monotonic()`` liegt ``step`` Sekunden nach dem vorigen (0, step, 2 step …). Aufruf 1 ist
+    der Beginn der Anfrage, dann folgt die Prüfung vor jedem Befehl, jeder weitere Aufruf gehört dem Fortschrittshandler. Wer die Frist nicht
+    erreichen will, setzt das Zeitlimit hoch."""
+
+    def __init__(self, step):
+        self.step, self.calls = step, 0
+
+    def monotonic(self):
+        self.calls += 1
+        return (self.calls - 1) * self.step
+
+
+def _counting_disk_usage(monkeypatch):
+    """Zählt die Aufrufe der echten ``shutil.disk_usage`` im Handler; die Temp-Ordner sind die echten, ohne den von SQLite."""
     calls = []
     real_usage = shutil.disk_usage
     monkeypatch.setattr(handlers, "shutil", SimpleNamespace(disk_usage=lambda folder: calls.append(folder) or real_usage(folder)))
-    assert _run(mode_db, f"SELECT count(*) FROM {_numbers(1_000_000)}")["errors"] == []
-    progress_calls = clock.calls - 2                      # Frist und die Prüfung vor Befehl 1 sind keine Aufrufe des Handlers
-    checks = progress_calls // 100
-    assert progress_calls >= 200 and checks >= 2
-    assert len(calls) == 2 + 2 * checks                   # zu Beginn je Ordner einmal, dann je Prüfung je Ordner
-    assert len(calls) < progress_calls                    # nicht bei jedem Aufruf
+    monkeypatch.setattr(handlers, "_console_sqlite_tmpdir", lambda: None)
+    return calls
+
+
+def test_the_disk_is_measured_by_time_every_quarter_second_not_by_the_number_of_calls(mode_db, monkeypatch):
+    assert handlers._CONSOLE_DISK_CHECK_INTERVAL_S == 0.25
+    clock = TickClock(0.1)                                # jeder Aufruf 0,1 s später: gemessen wird bei jedem dritten (0,3 s ≥ 0,25 s)
+    monkeypatch.setattr(handlers, "time", clock)
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", 10**6)
+    calls = _counting_disk_usage(monkeypatch)
+    folders = len(handlers._console_disk_folders(mode_db))
+
+    assert _run(mode_db, f"SELECT count(*) FROM {_numbers(300_000)}")["errors"] == []
+    progress_calls = clock.calls - 2
+    assert progress_calls >= 100                          # der Handler kam oft
+    measured = (len(calls) - folders) / folders           # zu Beginn je Ordner einmal, dann je Messung je Ordner
+    assert measured == (progress_calls - 2) // 3 + 1      # erste Messung beim 2. Aufruf (0,3 s seit Beginn), dann alle drei
+
+
+def test_a_frozen_clock_measures_the_disk_only_at_the_start(mode_db, monkeypatch):
+    clock = CountingClock()                               # die Zeit steht: nie 0,25 s seit der letzten Messung
+    monkeypatch.setattr(handlers, "time", clock)
+    calls = _counting_disk_usage(monkeypatch)
+    folders = len(handlers._console_disk_folders(mode_db))
+    assert _run(mode_db, f"SELECT count(*) FROM {_numbers(300_000)}")["errors"] == []
+    assert clock.calls - 2 >= 100                         # der Handler kam oft …
+    assert len(calls) == folders                          # … und hat nie gemessen: nur zu Beginn, je Ordner einmal
+
+
+def test_the_disk_drop_is_found_when_the_clock_says_a_quarter_second_has_passed(mode_db, monkeypatch):
+    """Gepatchte Uhr und gepatchtes ``disk_usage``: Der freie Platz sinkt um 2 GB; die Messung kommt nach 0,25 s der Uhr, nicht nach einer Zahl
+    von Aufrufen – mit Schritten von 0,06 s bricht die Anfrage erst beim dritten Aufruf des Handlers ab (0,18 s, 0,24 s, 0,30 s)."""
+    calls = _disk(monkeypatch, _folder(mode_db), db_free=(100 * GB, 98 * GB))
+    monkeypatch.setattr(handlers, "_CONSOLE_DISK_CHECK_INTERVAL_S", 0.25)
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", 10**6)
+    clock = TickClock(0.06)
+    monkeypatch.setattr(handlers, "time", clock)
+    assert _run(mode_db, f"SELECT 1; {LONG_QUERY}") == _disk_abort(2, False)
+    assert clock.calls - 3 == 3                           # der Beginn und die Prüfung vor jedem der zwei Befehle zählen nicht: drei Aufrufe des Handlers
+    assert len(calls) == 2 * 2                            # zu Beginn und bei dieser einen Messung, je Ordner
 
 
 def test_the_disk_defaults_are_the_agreed_ones():
@@ -646,7 +804,7 @@ def test_the_disk_defaults_are_the_agreed_ones():
 
 def test_a_short_request_never_asks_for_the_disk(mode_db, monkeypatch):
     calls = _disk(monkeypatch, _folder(mode_db), db_free=(100 * GB, 1))
-    monkeypatch.setattr(handlers, "_CONSOLE_DISK_CHECK_EVERY", 100)
+    monkeypatch.setattr(handlers, "_CONSOLE_DISK_CHECK_INTERVAL_S", 0.25)
     assert _run(mode_db, "INSERT INTO Probe VALUES ('z', 3)", write=True)["errors"] == []
     assert len(calls) == 2                                # nur die Messung zu Beginn
 
@@ -794,6 +952,44 @@ def test_replaying_the_log_gives_the_same_database(mode_db, as_anna, tmp_path):
     assert installation.dump(str(copy)) == installation.dump(mode_db.db_name)
 
 
+#: Ein Text mit Zeilenumbrüchen (LF und CRLF, wie ein Browser sie schickt), Tabulatoren und doppelten Leerzeichen – dazu eine Fälschung: ein Wert,
+#: der im lesbaren Protokoll einen zweiten Eintrag vortäuschen will
+NOTE = "Erste Zeile\n\tZweite  Zeile mit Tabulator\r\n\t\tDritte Zeile; mit -- und /* nicht */ Kommentar\n  Ende "
+FORGED = ("x'\n" + "=" * 80 + "\nTimestamp: 2026-01-01 10:00:00\nDescription: Rechnung RE-1 storniert\n"
+          "SQL: DELETE FROM Invoices WHERE ID = 1\nParameters: ()\n" + "=" * 80 + "\n-- ")
+
+
+def _replay_script():
+    """sql_operations.sql Byte für Byte als Text (ohne Übersetzung der Zeilenenden)."""
+    with open(os.path.join(userctx.user_data_dir(), "sql_operations.sql"), encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def test_a_multiline_value_with_tabs_replays_to_the_same_value_and_the_readable_log_has_no_extra_header(mode_db, as_anna, tmp_path):
+    sql = f"CREATE TABLE Notiz (T TEXT);\nINSERT INTO Notiz\n    VALUES ('{(NOTE + FORGED[1:]).replace(chr(39), chr(39) * 2)}')"
+    result = _run(mode_db, sql, write=True)
+    assert (result["errors"], result["success_count"]) == ([], 2)
+    value = _query(mode_db, "SELECT T FROM Notiz")[0][0]
+    assert value == NOTE + FORGED[1:]                                           # so steht der Wert in der Datenbank
+
+    empty = tmp_path / "leer.db"
+    with contextlib.closing(sqlite3.connect(empty)) as replay:
+        replay.executescript(_replay_script())                                   # das Protokoll in einer leeren Kopie nachspielen
+        assert replay.execute("SELECT T FROM Notiz").fetchall() == [(value,)]    # derselbe Wert in der Spalte
+
+    lines = _log_files()[1].splitlines()
+    assert len(lines) == 2 * 7                                                    # zwei Einträge, je Leerzeile, Trennlinie, Zeitstempel, Beschreibung, Befehl, Parameter, Trennlinie
+    assert lines.count("=" * 80) == 4 and sum(line.startswith("Timestamp: ") for line in lines) == 2
+    assert sum(line.startswith("Description: ") for line in lines) == 2 and sum(line.startswith("SQL: ") for line in lines) == 2
+    assert "Erste Zeile\\n\\tZweite  Zeile mit Tabulator\\r\\n" in lines[11]            # der Wert steht sichtbar maskiert im Befehl
+    assert lines[11].startswith("SQL: INSERT INTO Notiz VALUES ('Erste Zeile\\n")               # Zeilenumbruch und Einrückung des Befehls selbst sind weg
+
+
+def test_the_replay_log_of_the_console_keeps_a_multiline_literal_in_one_entry(mode_db, as_anna):
+    _run(mode_db, "INSERT INTO Probe VALUES ('eins\nzwei', 3);\nINSERT INTO Probe VALUES\n  ('q',   4)", write=True)
+    assert _replay_script() == "INSERT INTO Probe VALUES ('eins\nzwei', 3);\nINSERT INTO Probe VALUES ('q', 4);\n"
+
+
 def test_the_log_text_helper_strips_comments_and_the_closing_semicolon_only():
     text = handlers._console_log_text
     assert text("INSERT INTO T VALUES (1);") == "INSERT INTO T VALUES (1)"
@@ -892,19 +1088,81 @@ def test_the_lock_is_free_after_an_error_a_timeout_a_full_disk_and_an_unexpected
 
 
 @pytest.mark.parametrize("write", [False, True], ids=["lesend", "schreibend"])
-def test_an_unexpected_error_is_reported_and_undoes_the_request(mode_db, monkeypatch, write):
+def test_an_unexpected_error_is_the_fixed_sentence_undoes_the_request_and_stays_in_the_server_log(mode_db, monkeypatch, capsys, write):
+    """Eine Ausnahme, die kein ``sqlite3.Error`` ist, nennt in der Antwort nie ihren Text (hier mit einem Serverpfad darin): fester Satz, Rollback,
+    der volle Fehler im Server-Log."""
     def boom(cursor):
-        raise RuntimeError("kaputt")
+        raise RuntimeError("kaputt in /geheimer/pfad/buch.db")
 
     monkeypatch.setattr(handlers, "_console_result_lines", boom)
     before = _state(mode_db)
     result = _run(mode_db, "SELECT 1" if not write else "INSERT INTO Probe VALUES ('z', 3); SELECT 1", write)
     if write:
         assert result == {"success_count": 0, "total": 2, "output": "", "rolled_back": True,
-                          "errors": ["kaputt", NOTHING_CHANGED]}
+                          "errors": [INTERNAL_ERROR, NOTHING_CHANGED]}
     else:
-        assert result == {"success_count": 0, "total": 1, "output": "", "errors": ["kaputt"]}
+        assert result == {"success_count": 0, "total": 1, "output": "", "errors": [INTERNAL_ERROR]}
+    assert "kaputt" not in json.dumps(result) and "geheimer" not in json.dumps(result)
+    assert "RuntimeError: kaputt in /geheimer/pfad/buch.db" in capsys.readouterr().err
     assert _state(mode_db) == before
+    assert not handlers._console_lock.locked()
+
+
+def _fail_before_the_first_command(monkeypatch, error):
+    """Die Verbindung der Konsole wirft ``error``, sobald der Authorizer gesetzt wird – nach dem Einrichten, vor dem ersten Befehl, also außerhalb
+    der Behandlung eines einzelnen Befehls."""
+    real_connect = sqlite3.connect
+
+    class Failing(sqlite3.Connection):
+        def set_authorizer(self, callback):
+            if callback is not None:
+                raise error
+            super().set_authorizer(callback)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: real_connect(*args, factory=Failing, **kwargs))
+
+
+@BOTH_MODES
+def test_a_message_of_sqlite_outside_of_a_command_stays_as_it_is(mode_db, monkeypatch, write):
+    _fail_before_the_first_command(monkeypatch, sqlite3.OperationalError("Meldung von SQLite"))
+    before = _state(mode_db)
+    result = _run(mode_db, "SELECT 1", write)
+    assert result["errors"][:1] == ["Meldung von SQLite"] and result["success_count"] == 0
+    assert result["errors"] == (["Meldung von SQLite", NOTHING_CHANGED] if write else ["Meldung von SQLite"])
+    assert _state(mode_db) == before
+
+
+@BOTH_MODES
+def test_any_other_exception_outside_of_a_command_is_the_fixed_sentence(mode_db, monkeypatch, capsys, write):
+    _fail_before_the_first_command(monkeypatch, RuntimeError("Fehler im Programm: /geheimer/pfad"))
+    before = _state(mode_db)
+    result = _run(mode_db, "SELECT 1", write)
+    assert result["errors"] == ([INTERNAL_ERROR, NOTHING_CHANGED] if write else [INTERNAL_ERROR])
+    assert "geheimer" not in json.dumps(result)
+    assert "RuntimeError: Fehler im Programm: /geheimer/pfad" in capsys.readouterr().err
+    assert _state(mode_db) == before
+
+
+@BOTH_MODES
+def test_no_message_of_sqlite_reachable_through_the_console_names_a_server_path(mode_db, tmp_path, write):
+    """Die Meldungen von SQLite bleiben die Antwort auf das SQL des Administrators – sie nennen keinen Pfad des Servers. Die Meldungen von SQLite mit einem
+    Dateinamen (ATTACH, VACUUM INTO, load_extension) kommen nie zustande: Der Authorizer lehnt diese Befehle vorher mit dem festen Satz ab."""
+    statements = ["ATTACH '/nirgendwo/zz.db' AS x", "ATTACH 'file:/nirgendwo/zz.db?mode=ro' AS x", "VACUUM INTO '/nirgendwo/zz.db'",
+                  "SELECT load_extension('/nirgendwo/lib.so')", "PRAGMA temp_store_directory = '/nirgendwo'", "PRAGMA database_list",
+                  "CREATE VIRTUAL TABLE Neu USING gibtesnicht(a)", "SELECT * FROM sqlite_dbpage", "SELECT * FROM GibtEsNicht",
+                  "SELECT 1/0", "SELECT zeroblob(3000000000)", "INSERT INTO Kind VALUES (1, 99)", "PRAGMA integrity_check(5)"]
+    for sql in statements:
+        answer = json.dumps(_run(mode_db, sql, write), ensure_ascii=False)
+        assert str(tmp_path) not in answer and tempfile.gettempdir() not in answer, sql
+
+
+@BOTH_MODES
+def test_a_damaged_database_file_is_reported_without_its_path(tmp_path, write):
+    path = tmp_path / "kaputt.db"
+    path.write_bytes(b"keine SQLite-Datei " * 200)
+    result = _run(SimpleNamespace(db_name=str(path)), "SELECT 1", write)
+    text = json.dumps(result, ensure_ascii=False)
+    assert "file is not a database" in text and str(tmp_path) not in text
 
 
 # ── Teil 5: Fehlerliste ──────────────────────────────────────────────────────

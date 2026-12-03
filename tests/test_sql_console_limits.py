@@ -8,13 +8,17 @@ Neustart; ein riesiger Wert oder eine riesige Ausgabe könnte den Prozess per Sp
 beenden. Deshalb gelten je Anfrage:
 
   1. ein Zeitlimit für alle Befehle zusammen, auch beim Lesen der Ergebnisse: Fortschrittshandler
-     alle 10000 Schritte plus Prüfung vor jedem Befehl. Bei Überschreitung ist die Anfrage beendet
+     alle 1000 Schritte plus Prüfung vor jedem Befehl, dazu ein Wächter (ein Timer mit
+     ``Connection.interrupt``), der auch eine Anfrage beendet, in der eine teure Funktion je Zeile den
+     Handler nicht zum Zug kommen lässt. Bei Überschreitung ist die Anfrage beendet
      (``success_count`` 0, ein Fehler, keine Ausgabe); im Schreibmodus ist alles zurückgerollt, auch
-     Strukturbefehle (``rolled_back``, dazu der Satz „Nichts wurde geändert …“), danach hält nichts
-     mehr eine Sperre. Ein Fehlertext mit „interrupted“ gilt nur bei wirklich abgelaufener Frist als Abbruch,
+     Strukturbefehle (``rolled_back``, dazu der Satz „Nichts wurde geändert …“), nichts ist protokolliert,
+     danach hält nichts mehr eine Sperre und kein verspäteter Aufruf trifft die Verbindung. Ein Fehlertext
+     mit „interrupted“ gilt nur bei wirklich abgelaufener Frist als Abbruch,
   2. Größengrenzen für einzelne Werte (``SQLITE_LIMIT_LENGTH``) und Spalten
      (``SQLITE_LIMIT_COLUMN``), beide nur mit ``Connection.setlimit`` (ab Python 3.11),
-  3. Ausgabegrenzen für Zeilen (Kopfzeilen zählen mit) und UTF-8-Bytes über alle Ergebnisse der Anfrage;
+  3. Ausgabegrenzen für Zeilen (Kopfzeilen zählen mit) und Bytes über alle Ergebnisse der Anfrage – gezählt
+     wird, was die JSON-Antwort trägt (ein Steuerzeichen als ``\\u00XX``, der Zeilenumbruch als ``\\n``);
      danach wird nicht weiter gelesen und eine Hinweiszeile angehängt, die Befehle laufen und
      werden festgeschrieben.
 
@@ -23,22 +27,26 @@ Befehle, die schreiben, laufen mit ``write=True`` (Schreibmodus); alles andere i
 Die Grenzen sind Modulkonstanten, die ``handle_execute_sql`` bei jedem Aufruf liest – die Tests
 setzen sie klein. Zeitabläufe laufen über künstliche Uhren (``handlers.time`` wird durch ein
 Objekt mit ``monotonic()`` ersetzt); nur der Durchlauf mit echter Uhr und der HTTP-Test warten
-ein Limit von einer Sekunde ab. „Endlos“ heißt hier 100 Millionen Zeilen: Ohne Zeitlimit liefe
+ein Limit von einer Sekunde ab, die Tests des Wächters ein Limit von Bruchteilen einer Sekunde (der
+Timer des Wächters läuft immer mit echter Zeit). „Endlos“ heißt hier 100 Millionen Zeilen: Ohne Zeitlimit liefe
 das rund zehn Sekunden – ein kaputtes Limit lässt einen Test scheitern, statt die Suite aufzuhalten.
 """
 import contextlib
 import json
+import os
 import sqlite3
+import threading
 import time
 import tracemalloc
 from types import SimpleNamespace
 
 import pytest
 
+import userctx
 from server import handlers
 from server.pages import PageAbout
 from tests.http_client import get
-from tests.test_sql_console import (CONSOLE_DENIED, NOTHING_CHANGED, _post_sql, _query, _run,  # noqa: F401
+from tests.test_sql_console import (CONSOLE_DENIED, INTERNAL_ERROR, NOTHING_CHANGED, _post_sql, _query, _run,  # noqa: F401
                                     denied, probe_db)                 # (probe_db: Fixture)
 
 NOTE_START = "… Ausgabe gekürzt (mehr als "
@@ -287,6 +295,158 @@ def test_commands_after_the_abort_do_not_run(probe_db, step_clock):
     assert result == _timeout_result(1, 3, 20, write=True)
     assert _query(probe_db, "SELECT name FROM sqlite_master WHERE name = 'Danach'") == []
     assert _probe(probe_db) == PROBE_ROWS
+
+
+# ── Teil 1: der Wächter ──────────────────────────────────────────────────────
+# Eine teure Funktion je Zeile: 40 Zeilen zu je rund 50 ms in einer eingebauten Funktion (``instr`` sucht 50001 Zeichen in 100000; das ``x - x``
+# hindert SQLite, den Ausdruck einmal vorab zu rechnen). Ohne Wächter liefe das rund zwei Sekunden durch – in so wenigen VM-Schritten
+# (rund 500), dass auch der Fortschrittshandler (alle 1000) nie zum Zug kommt.
+SLOW_ROWS = ("SELECT count(instr(printf('%.*c', 100000 + x - x, 'a'), printf('%.*c', 50000, 'a') || 'b')) "
+             f"FROM {_numbers(40)}")
+WATCHDOG_LIMIT = 0.3
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    """Was die Konsole mit ihrer Verbindung tut: ``interrupts`` (Zeitpunkt jedes ``Connection.interrupt``) und ``steps`` (die Schrittzahl jedes
+    ``set_progress_handler``)."""
+    record = SimpleNamespace(interrupts=[], steps=[])
+
+    class Recording(sqlite3.Connection):
+        def interrupt(self):
+            record.interrupts.append(time.perf_counter())
+            super().interrupt()
+
+        def set_progress_handler(self, handler, n):
+            record.steps.append(n)
+            super().set_progress_handler(handler, n)
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: real_connect(*args, factory=Recording, **kwargs))
+    return record
+
+
+def _running_timers():
+    """Die Timer der Wächter, die noch laufen (nur ihre: andere Timer des Prozesses, auch die der Tests selbst, zählen nicht)."""
+    return [thread for thread in threading.enumerate()
+            if isinstance(thread, threading.Timer) and isinstance(getattr(thread.function, "__self__", None), handlers._ConsoleWatchdog)]
+
+
+def _assert_nothing_logged():
+    folder = userctx.user_data_dir()
+    assert not any(os.path.exists(os.path.join(folder, name)) for name in ("sql_operations.log", "sql_operations.sql"))
+
+
+@pytest.mark.parametrize("write", [False, True], ids=["lesend", "schreibend"])
+def test_a_slow_function_per_row_is_cut_off_by_the_watchdog_near_the_limit(probe_db, monkeypatch, seen, write):
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", WATCHDOG_LIMIT)
+    first = "INSERT INTO Probe VALUES ('z', 3)" if write else "SELECT 1"
+    start = time.perf_counter()
+    result = _run(probe_db, f"{first}; {SLOW_ROWS}", write)
+    elapsed = time.perf_counter() - start
+
+    assert result == _timeout_result(2, 2, WATCHDOG_LIMIT, write)           # derselbe feste Satz und dasselbe Verhalten wie beim Handler
+    assert WATCHDOG_LIMIT - 0.05 <= elapsed < 1.5                          # nahe am Limit, nicht erst nach allen 40 Zeilen
+    assert len(seen.interrupts) == 1                                       # der Wächter war es, nicht der Handler
+    assert _probe(probe_db) == PROBE_ROWS                                  # im Schreibmodus ist nichts geschrieben …
+    _assert_nothing_logged()                                               # … und nichts protokolliert
+    _assert_not_locked(probe_db)
+
+
+def test_the_next_request_runs_normally_after_the_watchdog_cut_one_off(probe_db, monkeypatch, seen):
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", WATCHDOG_LIMIT)
+    assert _run(probe_db, SLOW_ROWS, write=True) == _timeout_result(1, 1, WATCHDOG_LIMIT, write=True)
+    assert len(seen.interrupts) == 1 and not _running_timers()
+
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", 60)
+    done = _run(probe_db, "INSERT INTO Probe VALUES ('n', 4); SELECT A FROM Probe ORDER BY B", write=True)
+    assert done == {"success_count": 2, "total": 2, "errors": [], "output": "A\nx\ny\nn", "rolled_back": False}
+    time.sleep(WATCHDOG_LIMIT + 0.1)                                       # länger als das Limit der ersten Anfrage
+    assert len(seen.interrupts) == 1                                       # kein verspäteter Aufruf
+    _assert_not_locked(probe_db)
+
+
+@pytest.mark.parametrize("write", [False, True], ids=["lesend", "schreibend"])
+def test_a_request_that_ends_in_time_leaves_no_timer_and_no_late_interrupt(probe_db, monkeypatch, seen, write):
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", 0.2)
+    assert _run(probe_db, "SELECT 1", write)["errors"] == []
+    assert _run(probe_db, "SELECT A FROM Probe; SELEKT 1", write)["success_count"] == (0 if write else 1)     # ein Fehler im Befehl lässt ihn auch nicht stehen
+    assert not _running_timers()
+    time.sleep(0.4)                                                        # länger als das Limit: ein vergessener Timer träfe jetzt eine geschlossene Verbindung
+    assert seen.interrupts == []
+
+
+@pytest.mark.parametrize("write", [False, True], ids=["lesend", "schreibend"])
+def test_the_watchdog_is_stopped_after_an_unexpected_error_too(probe_db, monkeypatch, seen, write):
+    def boom(cursor):
+        raise RuntimeError("kaputt")
+
+    monkeypatch.setattr(handlers, "_CONSOLE_TIME_LIMIT_S", 0.2)
+    monkeypatch.setattr(handlers, "_console_result_lines", boom)
+    assert _run(probe_db, "SELECT 1", write)["errors"][0] == INTERNAL_ERROR
+    assert not _running_timers()
+    time.sleep(0.4)
+    assert seen.interrupts == []
+
+
+def test_the_watchdog_is_stopped_when_the_deadline_check_ends_the_request_first(probe_db, monkeypatch, seen):
+    monkeypatch.setattr(handlers, "time", ScriptedClock(0, 0, 100))
+    assert _run(probe_db, "SELECT 1; SELECT 2") == _timeout_result(2, 2, 60)
+    assert not _running_timers() and seen.interrupts == []
+
+
+def test_the_progress_handler_runs_every_thousand_steps_and_goes_when_the_request_ends(probe_db, seen):
+    assert handlers._CONSOLE_PROGRESS_STEPS == 1000
+    _run(probe_db, "SELECT 1")
+    _run(probe_db, "INSERT INTO Probe VALUES ('z', 3)", write=True)
+    assert seen.steps == [1000, 1000, 0]                                   # lesend: nur gesetzt (die Verbindung schließt); schreibend: gesetzt, vor dem COMMIT abgelegt
+
+
+class _FakeConnection:
+    def __init__(self):
+        self.interrupted = threading.Event()
+        self.calls = 0
+
+    def interrupt(self):
+        self.calls += 1
+        self.interrupted.set()
+
+
+def test_the_watchdog_interrupts_after_the_time_and_names_the_reason_first():
+    connection, state = _FakeConnection(), {"abort": None}
+    with handlers._ConsoleWatchdog(connection, 0.05, state):
+        assert connection.interrupted.wait(5)
+        assert state["abort"] == "time"
+    assert connection.calls == 1
+
+
+def test_the_watchdog_never_interrupts_after_its_block():
+    connection, state = _FakeConnection(), {"abort": None}
+    with handlers._ConsoleWatchdog(connection, 0.05, state):
+        pass
+    time.sleep(0.2)
+    assert connection.calls == 0 and state["abort"] is None
+    assert not _running_timers()
+
+
+def test_leaving_the_block_waits_for_an_interrupt_in_progress_and_none_follows():
+    """Der Timer läuft gerade ab, der Block endet im selben Augenblick: ``__exit__`` wartet, bis der Aufruf fertig ist – danach kommt keiner mehr."""
+    inside, release, trace = threading.Event(), threading.Event(), []
+
+    class Slow:
+        def interrupt(self):
+            trace.append("start")
+            inside.set()
+            release.wait(5)
+            trace.append("ende")
+
+    watchdog = handlers._ConsoleWatchdog(Slow(), 0.01, {"abort": None})
+    watchdog.__enter__()
+    assert inside.wait(5)                                                  # abgelaufen und mitten im Aufruf
+    threading.Timer(0.1, release.set).start()
+    watchdog.__exit__(None, None, None)
+    assert trace == ["start", "ende"]                                      # ``__exit__`` hat auf den Aufruf gewartet
+    assert not _running_timers()
 
 
 # ── Teil 1: ohne Überschreitung bleibt alles wie vorher ──────────────────────
@@ -553,6 +713,7 @@ def test_every_table_of_the_app_can_be_read_in_full_width(probe_db):
 
 def test_the_limits_are_not_loosened():
     assert 0 < handlers._CONSOLE_TIME_LIMIT_S <= 60
+    assert 0 < handlers._CONSOLE_PROGRESS_STEPS <= 1000
     assert 0 < handlers._CONSOLE_MAX_VALUE_BYTES <= 2_000_000
     assert 0 < handlers._CONSOLE_MAX_COLUMNS <= 250
     assert 0 < handlers._CONSOLE_MAX_OUTPUT_ROWS <= 200_000
@@ -583,19 +744,19 @@ def test_the_row_limit_counts_headers_and_spans_several_selects(probe_db, monkey
     assert (result["success_count"], result["total"]) == (3, 3)
 
 
-# Zeilen 'x' (Kopf), 'ä' (2 Bytes), '€' (3), '😀' (4) – dazu je ein Zeilenumbruch: 2, 3, 4, 5 Bytes
+# Zeilen 'x' (Kopf), 'ä' (2 Bytes), '€' (3), '😀' (4) – dazu je ein Zeilenumbruch, in der JSON-Antwort ``\\n`` (2 Bytes): 3, 4, 5, 6 Bytes
 MULTIBYTE = "SELECT x FROM (SELECT 'ä' AS x UNION ALL SELECT '€' UNION ALL SELECT '😀')"
 
 
 @pytest.mark.parametrize("limit, kept", [
-    pytest.param(14, ["x", "ä", "€", "😀"], id="genau-die-Summe"),
-    pytest.param(13, ["x", "ä", "€"], id="ein-Byte-zu-wenig"),
-    pytest.param(9, ["x", "ä", "€"], id="bis-zum-Euro-Zeichen"),
-    pytest.param(8, ["x", "ä"], id="ein-Byte-weniger-als-bis-zum-Euro-Zeichen"),
-    pytest.param(4, ["x"], id="nur-der-Kopf"),
-    pytest.param(1, [], id="nicht-mal-der-Kopf"),
+    pytest.param(18, ["x", "ä", "€", "😀"], id="genau-die-Summe"),
+    pytest.param(17, ["x", "ä", "€"], id="ein-Byte-zu-wenig"),
+    pytest.param(12, ["x", "ä", "€"], id="bis-zum-Euro-Zeichen"),
+    pytest.param(11, ["x", "ä"], id="ein-Byte-weniger-als-bis-zum-Euro-Zeichen"),
+    pytest.param(3, ["x"], id="nur-der-Kopf"),
+    pytest.param(2, [], id="nicht-mal-der-Kopf"),
 ])
-def test_the_byte_limit_counts_utf8_bytes_and_newlines_exactly(probe_db, monkeypatch, limit, kept):
+def test_the_byte_limit_counts_utf8_bytes_and_the_json_newline_exactly(probe_db, monkeypatch, limit, kept):
     monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", limit)
     result = _run(probe_db, MULTIBYTE)
     lines = result["output"].split("\n") if result["output"] else []
@@ -608,8 +769,64 @@ def test_the_byte_limit_counts_utf8_bytes_and_newlines_exactly(probe_db, monkeyp
     assert (result["success_count"], result["errors"]) == (1, [])
 
 
+# Was die JSON-Antwort für ein Zeichen trägt: ein Steuerzeichen sechs Bytes (``\\u0001``), ``"``, ``\\`` und der Tabulator zwei – nicht eines
+ESCAPED = "SELECT x FROM (SELECT char(1) AS x UNION ALL SELECT '\"' UNION ALL SELECT '\\' UNION ALL SELECT char(9))"
+# Länge in der Antwort plus der Zeilenumbruch (2): Kopf „x“ 3, dann 8, 4, 4, 4 – zusammen 3, 11, 15, 19, 23
+
+
+@pytest.mark.parametrize("limit, kept", [
+    pytest.param(23, ["x", "\x01", '"', "\\", "\t"], id="genau-die-Summe"),
+    pytest.param(22, ["x", "\x01", '"', "\\"], id="ein-Byte-zu-wenig"),
+    pytest.param(19, ["x", "\x01", '"', "\\"], id="bis-zum-Rueckstrich"),
+    pytest.param(18, ["x", "\x01", '"'], id="ein-Byte-weniger-als-bis-zum-Rueckstrich"),
+    pytest.param(11, ["x", "\x01"], id="bis-zum-Steuerzeichen"),
+    pytest.param(10, ["x"], id="ein-Byte-weniger-als-bis-zum-Steuerzeichen"),
+    pytest.param(2, [], id="nicht-mal-der-Kopf"),
+])
+def test_the_byte_limit_counts_what_the_json_answer_carries_for_control_characters_and_quotes(probe_db, monkeypatch, limit, kept):
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", limit)
+    result = _run(probe_db, ESCAPED)
+    lines = result["output"].split("\n") if result["output"] else []
+    if len(kept) == 5:
+        assert lines == kept                                        # nichts gekürzt, keine Hinweiszeile
+    else:
+        assert lines[:-1] == kept and lines[-1].startswith(NOTE_START)
+    assert (result["success_count"], result["errors"]) == (1, [])
+
+
+def test_a_response_of_control_characters_stays_within_the_byte_limit(probe_db, monkeypatch):
+    """Zehn Steuerzeichen je Zeile: roh 10 Bytes, in der Antwort 60. Gezählt wird das, was gesendet wird – die Ausgabe in der Antwort bleibt
+    unter der Grenze."""
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", 1000)
+    result = _run(probe_db, f"SELECT printf('%.*c', 10, char(1)) AS v FROM {_numbers(200)}")
+    lines = result["output"].split("\n")
+    assert lines[-1].startswith(NOTE_START)
+    assert len(lines) == 1 + 16 + 1                                 # Kopf (3 Bytes) und 16 Zeilen zu 62 Bytes = 995; die 17. brächte 1057
+    sent = json.dumps("\n".join(lines[:-1]), ensure_ascii=False).encode("utf-8")
+    assert len(sent) - 2 <= 1000                                    # ohne die Anführungszeichen des JSON-Textes
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("", id="leer"),
+    pytest.param("abc;def", id="ASCII"),
+    pytest.param("Käse für 5 € – 😀", id="Umlaute-und-mehr-als-ein-Byte"),
+    pytest.param("".join(chr(code) for code in range(0x20)), id="alle-Steuerzeichen"),
+    pytest.param("a\"b\\c\nd\te\rf\x08g\x0ch", id="Anfuehrungszeichen-Rueckstrich-und-Kurzformen"),
+    pytest.param("\x7f\x80\x85\u2028\u2029\ufeff", id="nicht-maskiert-in-JSON"),
+    pytest.param("x" * 2_500_000, id="ueber-mehrere-Stuecke"),
+    pytest.param("\x01" * 1_000_001, id="Steuerzeichen-ueber-die-Stueckgrenze"),
+    pytest.param("ä" * 1_000_000 + "\"", id="Zeichen-am-Ende-des-Stuecks"),
+])
+def test_json_size_is_what_the_answer_carries(text):
+    """``_console_json_size`` ist die Länge des Wertes, wie ``json.dumps`` mit den Einstellungen der Antwort ihn schreibt (UTF-8, ohne die zwei
+    Anführungszeichen) – nie weniger als roh."""
+    answer = json.dumps({"output": text}, ensure_ascii=False).encode("utf-8")
+    assert handlers._console_json_size(text) == len(answer) - len(b'{"output": ""}')
+    assert handlers._console_json_size(text) >= len(text.encode("utf-8"))
+
+
 def test_the_byte_limit_spans_several_selects(probe_db, monkeypatch):
-    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", 6)    # „1\n1\n2\n“ = 6 Bytes
+    monkeypatch.setattr(handlers, "_CONSOLE_MAX_OUTPUT_BYTES", 9)    # „1“, „1“, „2“ zu je 1 + 2 Bytes
     result = _run(probe_db, "SELECT 1; SELECT 2; SELECT 3")
     lines = result["output"].split("\n")
     assert lines[:3] == ["1", "1", "2"]
