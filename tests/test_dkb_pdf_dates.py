@@ -98,11 +98,11 @@ def test_a_reading_that_breaks_off_keeps_what_was_read_and_says_so(tmp_path, mon
     """Scheitert das Lesen auf der zweiten Seite, bleiben die Buchungen der ersten – aber nie ohne den Befund ``parse_error``."""
     real, calls = DocumentParser._parse_dkb_page, []
 
-    def breaking(self, page, year_from, year_to):
+    def breaking(self, page, *args):
         calls.append(1)
         if len(calls) == 2:
             raise RuntimeError('Seite nicht lesbar')
-        return real(self, page, year_from, year_to)
+        return real(self, page, *args)
     monkeypatch.setattr(DocumentParser, '_parse_dkb_page', breaking)
     result = read(tmp_path, dkb_pages(3))
     assert len(result['transactions']) == 5 and len(calls) == 2
@@ -113,11 +113,11 @@ def test_a_reading_that_breaks_off_still_reports_the_missing_year(tmp_path, monk
     """Kein Zeitraum im Kopf UND Abbruch auf der zweiten Seite: Die Buchungen der ersten tragen das laufende Jahr – der Auszug sagt beides."""
     real, calls = DocumentParser._parse_dkb_page, []
 
-    def breaking(self, page, year_from, year_to):
+    def breaking(self, page, *args):
         calls.append(1)
         if len(calls) == 2:
             raise RuntimeError('Seite nicht lesbar')
-        return real(self, page, year_from, year_to)
+        return real(self, page, *args)
     monkeypatch.setattr(DocumentParser, '_parse_dkb_page', breaking)
     monkeypatch.setattr(DocumentParser, '_dkb_year_range', staticmethod(lambda header: None))
     result = read(tmp_path, dkb_pages(3))
