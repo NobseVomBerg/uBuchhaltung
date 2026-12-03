@@ -423,27 +423,35 @@ def rewrite_pending_import(path, data):
 
 # ── DKB statement (PDF): technical fields behind recipient and purpose ──────────────────────────────────────────────────────
 # A booking's detail lines end with technical fields (``IBAN: … BIC: …``, ``EREF+…``, ``SVWZ+…``); everything from the first field on
-# is cut off. A field name only counts where it stands for itself – never inside a word (a name beginning with "Bic…", a purpose
-# containing "…bica…" or "…i Ban…") –, and IBAN and BIC without a colon only in front of a value of their form. In doubt the text stays.
+# is cut off. A name that could be part of ordinary text only counts where it stands for itself – never inside a word (a name
+# beginning with "Bic…", a purpose containing "…bica…", "…i Ban…" or "…ref:") –: IBAN only in front of a value of its form, BIC with a
+# colon or in front of a value of its form, a key with a colon (``EREF:``) and the bare ``REF`` only at the start of a word. A key
+# with its plus sign (``EREF+``, ``SVWZ+``) is a field also glued to the text before it – then with its letters unbroken, so that
+# the end of one word and the start of the next never add up to a key. In doubt the text stays.
 _DKB_WORD_START = r'(?<![A-Za-zÄÖÜäöüß0-9])'
 
 
-def _dkb_field(letters: str, tail: str):
-    """Pattern for the field name ``letters`` (case-insensitive, its letters possibly spaced out by the PDF) followed by ``tail``."""
-    return re.compile(_DKB_WORD_START + '(?i:' + r'\s*'.join(letters) + ')' + tail)
+def _dkb_name(letters: str) -> str:
+    """The field name ``letters``, case-insensitive, its letters possibly spaced out by the PDF."""
+    return '(?i:' + r'\s*'.join(letters) + ')'
+
+
+def _dkb_key(letters: str, marks: str = '[+:]'):
+    """A key of the transfer data: at the start of a word followed by one of ``marks``, or – letters unbroken – directly by ``+``."""
+    return re.compile(_DKB_WORD_START + _dkb_name(letters) + r'\s*' + marks + '|(?i:' + letters + r')\+')
 
 
 _DKB_FIELDS = (
-    _dkb_field('IBAN', r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                               # only in front of an IBAN
-    _dkb_field('BIC', r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),                   # with a colon, or in front of a BIC
-    _dkb_field('MREF', r'\s*[+:]'),
-    _dkb_field('EREF', r'\s*[+:]'),
-    _dkb_field('CRED', r'\s*[+:]'),
-    _dkb_field('KREF', r'\s*[+:]'),
-    _dkb_field('SVWZ', r'\s*\+'),
-    re.compile(_DKB_WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+'),
+    re.compile(_DKB_WORD_START + _dkb_name('IBAN') + r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                   # only in front of an IBAN
+    re.compile(_DKB_WORD_START + _dkb_name('BIC') + r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),       # with a colon, or in front of a BIC
+    _dkb_key('MREF'),
+    _dkb_key('EREF'),
+    _dkb_key('CRED'),
+    _dkb_key('KREF'),
+    _dkb_key('SVWZ', r'\+'),
+    re.compile(_DKB_WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+|(?i:ABW[AE])\+'),
 )
-_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (_dkb_field('REF', r'\s*[+:]'),)
+_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (re.compile(_DKB_WORD_START + _dkb_name('REF') + r'\s*[+:]'),)
 
 
 def _dkb_cut_fields(text: str, fields=_DKB_FIELDS) -> str:
@@ -792,10 +800,10 @@ class DocumentParser:
                 amount_by_top[round(w['top'])] = w
 
         # ── 2. Map bu-tag date words to y-positions ───────────────
-        bu_tag_tops: list = []
+        bu_tag_tops: list = []          # (top, text) of every date word in the left column, in reading order
         for w in words:
             if re.match(r'^\d{2}\.\d{2}\.$', w['text']) and w['x0'] < 60:
-                bu_tag_tops.append(round(w['top']))
+                bu_tag_tops.append((round(w['top']), w['text']))
 
         # ── 3. Strip footer / boilerplate ─────────────────────────
         text = re.sub(
@@ -814,6 +822,16 @@ class DocumentParser:
         first_real_tx_found = False
         i = 0
         bu_tag_idx = 0  # index into bu_tag_tops
+
+        def own_top(day):
+            """The y position of the line's own date word – the next one in the left column, if it names ``day``. Only then the
+            index moves on: a line that merely looks like a booking header (a detail line "01.01. 31.01. …", a date word outside
+            the left column) never takes the date word, and with it the column, of the booking after it."""
+            nonlocal bu_tag_idx
+            if bu_tag_idx < len(bu_tag_tops) and bu_tag_tops[bu_tag_idx][1] == day:
+                bu_tag_idx += 1
+                return bu_tag_tops[bu_tag_idx - 1][0]
+            return None
 
         while i < len(lines):
             line = lines[i].strip()
@@ -852,9 +870,7 @@ class DocumentParser:
                 # No valid amount → continuation from previous page
                 if not first_real_tx_found:
                     continuation_lines.append(rest_of_line)
-                    # Advance bu_tag_idx for this date entry
-                    if bu_tag_idx < len(bu_tag_tops):
-                        bu_tag_idx += 1
+                    own_top(bu_tag)          # its date word is used up
                     # Collect subsequent non-date detail lines
                     j = i + 1
                     while j < len(lines):
@@ -873,10 +889,9 @@ class DocumentParser:
                         j += 1
                     i = j
                     continue
-                # A booking header without a readable amount after the first booking: it is no booking – but it has its date
-                # word, so the index moves on (the following bookings keep their own column), and the statement says so.
-                if bu_tag_idx < len(bu_tag_tops):
-                    bu_tag_idx += 1
+                # A booking header without a readable amount after the first booking: it is no booking – but its date word is
+                # used up (the following bookings keep their own column), and the statement says so.
+                own_top(bu_tag)
                 if problems is not None and 'unparsed' not in problems:
                     problems.append('unparsed')
                 i += 1
@@ -889,10 +904,7 @@ class DocumentParser:
 
             # ── Determine debit/credit via y-position ─────────────
             # Find the bu-tag y that corresponds to this line
-            y_top = None
-            if bu_tag_idx < len(bu_tag_tops):
-                y_top = bu_tag_tops[bu_tag_idx]
-                bu_tag_idx += 1
+            y_top = own_top(bu_tag)
 
             if y_top is not None and y_top in credit_tops:
                 amount = amount_val       # credit → positive
