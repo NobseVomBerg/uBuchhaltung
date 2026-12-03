@@ -89,7 +89,7 @@
   - **Nie eine zweite Antwort:** Sind die Köpfe einer Antwort schon hinaus (`_head_sent`; ein `100 Continue` zählt nicht), geht nur die Verbindung zu. Köpfe, die im Puffer standen, ohne hinauszugehen (eine Ausnahme zwischen `send_response` und `end_headers`), werden verworfen: Auf der Leitung steht genau eine Antwort mit genau einem Cache-Control. Was die Verbindung selbst betrifft – Zeitüberschreitung und Abbruch (`TimeoutError`, `ConnectionError`) oder eine Antwort, die sich nicht zustellen ließ (`wfile.failed`) –, beantwortet `_answer_failures` nie: `handle_one_request` schließt sie.
   - Eine unerwartete Ausnahme beim Öffnen der Datenbank (`_open_db`; `SchemaTooNewError` und `MigrationBackupError` behalten ihre Seiten) endet als 500 mit festem Satz (`OPEN_FAILED_PAGE`, JSON-Routen `OPEN_FAILED_TEXT`). Der Body wird vor der Antwort weggelesen (`_drain_body`; ein Body über `MAX_DRAIN_BODY` bleibt ungelesen, und die Antwort trägt `Connection: close`) – dass er nie als nächste Anfrage gilt, sichert `_settle_body` nach der Antwort. `/receipts/file` öffnet die Datenbank mit `_open_db(general=False)` und behält seinen Klartext-Satz (`receipt_files.OPEN_FAILED`). `tests/test_stock_number_check.py`
 - **Meldungen auf *Daten* (`msg=`):** Sicherung, Wiederherstellung, DATEV-Export, WISO-Import geben nur den Klartext einer `BackupRefused` weiter, sonst festen Satz (`BACKUP_FAILED`, `RESTORE_FAILED`, `DATEV_FAILED`, `WISO_IMPORT_FAILED`); Bestand leeren nur `ResetRefused`, Sperrtext oder `RESET_FAILED` (`sicherung.md`). Die Seite bekommt `msg` vom Server als JSON im Skriptblock `miscMsg` (`script_json`, höchstens `MSG_MAX_LENGTH` = 2000), zeigt es nur über `textContent`/`appMsg` (`tests/test_misc_messages.py`).
-- **Beleg-Upload** (`server/upload_handler.py`): je Datei nur Klartext eigener Klassen (`CamtError`, `DkbCsvError`, `document_parser.DocumentExists`), sonst `UPLOAD_FAILED`; Ergebnis je Datei als Text, Neuladen nur ohne Warnung (`tests/test_upload_feedback.py`).
+- **Beleg-Upload** (`server/upload_handler.py`): je Datei nur Klartext eigener Klassen (`CamtError`, `DkbCsvError`, `document_parser.DocumentExists`), sonst `UPLOAD_FAILED`; Ergebnis je Datei als Text, Neuladen nur ohne Warnung (`tests/test_upload_feedback.py`). Scheitert das Lesen einer PDF im Kindprozess (`document_parser.StatementReadError`), nennt die Antwort nur `STATEMENT_TIMEOUT` oder `STATEMENT_UNREADABLE` – nie den Grund oder den Text des Kindes (`import.md`).
 
 ## Ausgabe und Maskierung
 
@@ -107,6 +107,23 @@
 
 - Nur Bilddateien der Positivliste `export/pdf_core.LOGO_CONTENT_TYPES` (PNG, JPG, GIF, WEBP – kein SVG), an vier Stellen: Upload (`handle_logo_upload`: Endung UND Kennbytes, höchstens 5 MB, an `Content-Length` vor dem Lesen), Auslieferung (`/data/logos/`, `/seed_data/private/`: sonst 404), PDF-Einbettung (`resolve_logo_path`), Hinweis im Kontaktformular (`logo_on_server`).
 - `resolve_logo_path` nimmt vom gespeicherten Wert nur den Dateinamen und sucht ihn im `logos`-Verzeichnis des Benutzers (`realpath`; daneben nur `seed_data/private`): ein frei eingetragener Serverpfad ergibt kein Logo.
+
+## Kindprozesse (`childproc.py`)
+
+Eine hochgeladene PDF liest nie der Serverprozess, sondern ein Kindprozess: die Belegerkennung (`receipt_reading.isolated`, `belege.md`) und das Lesen von Kontoauszügen und dem Datum eines Belegs (`document_parser.parse_document_isolated`, `import.md`).
+Beide starten ihr Kind über EINEN Läufer, `childproc.run` – nicht aufweichen (`tests/test_childproc.py`):
+
+- **Hartes Zeitlimit für den ganzen Lauf** (Start, Schreiben der Eingabe, Lesen): Danach wird das Kind – unter POSIX seine ganze Prozessgruppe (`start_new_session`, `killpg`) – beendet. Ein Kind, das nichts liest oder nie endet, hält den Aufruf nie länger als das Limit.
+- **Begrenzt gelesene Ausgabe:** Von stdout hält der Läufer höchstens `max_output` Bytes; kommt mehr, wird das Kind beendet und der Lauf endet mit `OUTPUT` – nie unbegrenzt gepuffert, auch ein Kind, das endlos schreibt, füllt den Speicher nicht. stderr hält höchstens `STDERR_KEEP` = 16 KiB, der Rest wird gelesen und
+  verworfen. Was ein Kind schreibt, steht in keiner Antwort, höchstens gekürzt im Server-Log.
+- **Knappe Umgebung** (`childproc.child_env`, Liste `ENV_NAMES`): Das Kind bekommt nur diese Variablen, soweit der Server sie hat: `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `SYSTEMROOT`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `PYTHONPATH`, `PYTHONHOME`,
+  `PYTHONUSERBASE` – was Python und seine Benutzer-Pakete (pdfplumber) zum Start brauchen: der Ordner der Benutzer-Pakete, `SYSTEMROOT` (ohne startet Python unter Windows nicht), temporäre Dateien, der Zeichensatz der Dateinamen, die Ortszeit wie im Server (`datetime.now()`), die Suchpfade des Interpreters. Zugangsdaten
+  für E-Mail, Schlüssel und die Einstellungen der App erbt das Kind nie. `VIRTUAL_ENV` fehlt mit Absicht: Python findet eine virtuelle Umgebung über `sys.executable`. Eine neue Variable braucht eine Begründung hier und in `test_the_list_of_the_environment_is_fixed`.
+- **Kein Rest:** In jedem Ausgang ist das Kind beendet und eingesammelt (kein Zombie), und die drei Fäden des Läufers (Eingabe, stdout, stderr) laufen nicht weiter. Das temporäre Verzeichnis eines Kindes, das Dateien schreibt (`importers.worker`), legt der Aufrufer an (`TMPDIR`/`TEMP`/`TMP` des Kindes) und entfernt es in jedem Ausgang.
+- **Die Grenzen des Kindes stehen an einer Stelle:** `childproc.limit_memory` (`RLIMIT_AS`) und `limit_cpu` (`RLIMIT_CPU` = Zeitlimit + `CPU_MARGIN` = 5 s), nie über die harte Grenze des Systems; beide Worker rufen sie, bevor sie die Datei lesen. Unter Windows gibt es `resource` nicht: dort gilt allein das Zeitlimit.
+- **Höchstens ein lesendes Kind des Auszug-Workers zugleich je Serverprozess** (`document_parser._read_lock`, `import.md`): Weitere Aufrufe warten höchstens bis zu ihrem eigenen Zeitlimit und enden sonst mit `time`, ohne ein Kind zu starten. Der Läufer selbst (`childproc.run`) kennt keine Obergrenze;
+  sie liegt am Aufrufer.
+- **Kein Schalter, der die Isolation abschaltet:** Tests ersetzen den Einstieg (`document_parser.parse_document_isolated`, `receipt_reading.isolated.read_isolated`) oder geben einen eigenen Befehl (`command=`).
 
 ## E-Mail-Versand (`email_sender.py`)
 

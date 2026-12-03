@@ -286,6 +286,8 @@ class VbrImporter(StatementImporter):
             for raw in parse_text('\n'.join(b for b in bodies if b), year,
                                   latest=statement.document_date, problems=problems):
                 statement.transactions.append(StatementTransaction.from_dict(raw))
+        except MemoryError:
+            raise                  # kein halb gelesener Auszug (siehe ``pdftext.extract_text``)
         except Exception as e:
             print(f"Error parsing transactions from {filepath}: {e}")
             statement.warnings.append('parse_error')

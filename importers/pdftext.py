@@ -51,6 +51,8 @@ def extract_text(filepath: str) -> str:
         with pdfplumber.open(filepath) as pdf:
             for page in pdf.pages:
                 text += page.extract_text() or ""
+    except MemoryError:
+        raise                  # erschöpfter Speicher ist kein Lesefehler der Datei: kein Teiltext, kein leeres Dokument (das Kind endet mit Fehlercode)
     except Exception as e:
         print(f"Error extracting text from {filepath}: {e}")
     return text

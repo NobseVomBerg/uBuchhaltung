@@ -24,6 +24,7 @@ Die Anwendung kennt nur die Abstraktionsschicht; die Eigenheiten einer Bank stec
 | `pdftext.py` | Helfer für alle Module: Text, IBAN, Belegdatum, `find_balances()` |
 | `plausibility.py` | Zentrale Inhaltsprüfung: `check_statement()`, `check_transaction()`, `check_balance()` |
 | `vbr.py`, `dkb.py` | Volksbank Rottweil und DKB als PDF (Registry `IMPORTERS`) |
+| `worker.py`, `wire.py` | Der Kindprozess, in dem PDFs gelesen werden (`python -m importers.worker`), und die Übergabe seines Ergebnisses an den Server (Typen bleiben erhalten) |
 | `camt.py` | CAMT.053 (XML oder ZIP), nur im Speicher: `parse_upload()`, `parse_xml()` |
 | `dkb_csv.py` | DKB-Umsatzliste als CSV, nur im Speicher: `parse_csv()` |
 | `safe_xml.py` | XML aus Uploads sicher lesen (`parse_untrusted_xml`); gemeinsam mit der Belegerkennung |
@@ -43,8 +44,12 @@ nicht über den Text läuft (CAMT, CSV), liest der Upload-Handler selbst (`serve
 
 1. Upload auf der Seite *Buchungen* (`POST /upload_receipts`): PDF, CAMT.053 (`.xml`, `.zip`) oder CSV (DKB-Umsatzliste).
 2. Das zuständige Modul erkennt den Beleg selbst und liefert IBAN (Kontozuordnung) und Umsätze; die Plausibilitätsprüfung
-   vermerkt Auffälligkeiten.
-3. PDF-Auszüge legt `document_parser.py` unter `<Datenordner>/Belege/<Jahr>/Konten/<Bank>/` ab; CAMT und CSV werden nur im
+   vermerkt Auffälligkeiten. Eine PDF liest dabei nie der Serverprozess: `document_parser.parse_document_isolated` startet
+   `python -m importers.worker` (Zeitlimit, Speichergrenze, begrenzte Ausgabe, knappe Umgebung: `childproc.py`) und bekommt das Ergebnis
+   von `DocumentParser.parse_document` unverändert zurück; es liest höchstens ein Kind zugleich, weitere Aufrufe warten (die Wartezeit zählt
+   in ihr Zeitlimit); scheitert das Lesen, ist es ein Fehler dieser Datei. Dasselbe Lesen liefert
+   das Datum beim Upload der Seite *Belege*.
+3. PDF-Auszüge legt `document_parser.py` (im Serverprozess) unter `<Datenordner>/Belege/<Jahr>/Konten/<Bank>/` ab; CAMT und CSV werden nur im
    Speicher gelesen.
 4. Die Vorschau (`server/import_preview.py`) zeigt neu, Duplikat und unvollständig; `POST /confirm_transactions` legt
    `BookingType='bank'` an. Duplikate, Auswahl einzelner Umsätze und die Grenzen: `docs/regeln/import.md`.
@@ -258,7 +263,7 @@ Kindprozess mit hartem Zeitlimit; verknüpft wird nichts ohne Klick. Schutzregel
 | `pdf_embedded.py` | eingebettetes XML einer ZUGFeRD-/Factur-X-PDF finden, nur begrenzt entpackt |
 | `pdf_text.py` | Text einer gewöhnlichen PDF (die ersten fünf und letzten drei Seiten) |
 | `text_rules.py` | Textregeln: Datum, Rechnungsnummer, Absender, USt-IdNr., Brutto, Netto, Steuer, Währung, Art |
-| `isolated.py`, `worker.py` | Lesen im Kindprozess (`python -m receipt_reading.worker`) |
+| `isolated.py`, `worker.py` | Lesen im Kindprozess (`python -m receipt_reading.worker`); der Läufer und die Grenzen des Kindes liegen in `childproc.py` (gemeinsam mit dem Worker der Kontoauszüge) |
 | `importers/safe_xml.py` | XML sicher lesen (gemeinsam mit CAMT) |
 
 * **Reihenfolge:** zuerst die E-Rechnung (hochgeladenes XML oder das eingebettete `factur-x.xml`, `zugferd-invoice.xml`,

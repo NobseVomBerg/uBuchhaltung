@@ -12,16 +12,21 @@ Die Belege-Seite hat ihren eigenen Weg (``handle_receipt_upload``, ``POST /recei
 auch ein Kontoauszug –, ohne Import-Vorschau.
 
 Eine hochgeladene Datei landet nie direkt am Ziel: Sie liegt zuerst allein in einem neuen Zwischenordner
-(``upload_tmp/statements/<32 Hex-Zeichen>/``), dort liest sie der Parser, und von dort zieht sie an ihren Platz – ein Kontoauszug mit Datum
+(``upload_tmp/statements/<32 Hex-Zeichen>/``), von dort liest sie der Parser, und von dort zieht sie an ihren Platz – ein Kontoauszug mit Datum
 nach ``Belege/<Jahr>/Konten/<Bank>/`` (``DocumentParser.organize_file``), alles andere nach ``Documents/`` (``_to_documents``). Nie wird eine
 vorhandene Datei überschrieben, nie folgt die Ablage einem Link. Der Zwischenordner entfällt nach jeder Datei (``finally``); Reste nach einem
 Prozessende räumt ``receipt_files.sweep_staging`` auf.
+
+Gelesen wird eine PDF nie im Serverprozess, sondern in einem Kindprozess (``DocumentParser.process_and_organize`` → ``document_parser.parse_document_isolated``):
+Scheitert das Lesen (Zeitlimit, Speicher, Absturz), ist das ein Fehler dieser Datei mit festem Satz (``STATEMENT_TIMEOUT``, ``STATEMENT_UNREADABLE``) –
+nichts wird abgelegt, nichts kommt in die Vorschau. Das Ablegen, die Vorschau und alles Schreiben bleiben im Serverprozess.
 """
 import errno
 import os
 import json
 import secrets
 import shutil
+import sys
 import traceback
 
 import userctx
@@ -31,7 +36,7 @@ from .import_preview import build_import_preview
 from .multipart import parse_multipart
 
 try:
-    from document_parser import DocumentExists, DocumentParser
+    from document_parser import DocumentExists, DocumentParser, StatementReadError
     PARSER_AVAILABLE = True
 except ImportError:
     PARSER_AVAILABLE = False
@@ -39,6 +44,9 @@ except ImportError:
 # Was die Antwort je Datei sagt, wenn das Ablegen scheitert: ein fester Satz. Der Text einer Systemausnahme nennt Serverpfade –
 # er steht nur im Server-Log. Klartext tragen allein eigene Klassen (``CamtError``, ``DkbCsvError``, ``DocumentExists``).
 UPLOAD_FAILED = 'Die Datei konnte nicht verarbeitet werden – Einzelheiten stehen im Server-Log.'
+# Das Lesen einer PDF im Kindprozess ist gescheitert (``StatementReadError``): die Antwort nennt nur diese Sätze, nie den Grund des Kindes.
+STATEMENT_TIMEOUT = 'Die Datei ließ sich nicht in der vorgesehenen Zeit lesen und wurde nicht importiert.'
+STATEMENT_UNREADABLE = 'Die Datei ließ sich nicht lesen und wurde nicht importiert.'
 
 # Kontoauszug-Upload der Buchungen-Seite (``POST /upload_receipts``) und Bestätigung des Imports (``POST /confirm_transactions``):
 # im Demo-Modus abgeschaltet – die Besucher teilen ein Verzeichnis, keine Datei eines Besuchers kommt auf den Server
@@ -231,6 +239,12 @@ def handle_file_upload(request_handler, db):
         except DocumentExists as e:
             other_files.append({
                 'filename': filename, 'status': 'warning', 'error': str(e)
+            })
+        except StatementReadError as e:
+            print(f'Kontoauszug-Import: PDF nicht gelesen ({e.reason})', file=sys.stderr)       # nur die Kennung, nie der Text des Kindes
+            other_files.append({
+                'filename': filename, 'status': 'error',
+                'error': STATEMENT_TIMEOUT if e.reason == 'time' else STATEMENT_UNREADABLE
             })
         except Exception:
             traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort

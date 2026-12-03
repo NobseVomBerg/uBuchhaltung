@@ -3,10 +3,11 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Aufräumen der Zwischenablage unter ``upload_tmp/`` (``receipt_files.sweep_staging``).
 
-Das Lesen eines PDF (``upload_tmp/receipts/<32 Hex-Zeichen>.pdf``) und der Import der Seite „Buchungen“ (``upload_tmp/statements/<32 Hex-Zeichen>/``)
-legen ihre Dateien nur für die Dauer einer Anfrage ab und räumen selbst auf. Nach einem Prozessende bleibt etwas liegen: ``sweep_staging`` entfernt es,
-wenn es älter ist als ``STAGING_MAX_AGE`` (eine Stunde – das Lesen dauert Sekunden), und nur Namen dieser Form. Ein Link wird selbst entfernt, nie verfolgt.
-Der Zwischenordner des WISO-Uploads (``upload_tmp/wiso_fdb``) gehört ``wiso_upload.sweep``. Aufgerufen wird beim Lesen eines PDF und beim Import.
+Der Import der Seite „Buchungen“ legt jede Datei nur für die Dauer einer Anfrage in einen eigenen Zwischenordner (``upload_tmp/statements/<32 Hex-Zeichen>/``)
+und räumt selbst auf. Das Lesen einer PDF für das Datum eines Belegs legt nichts mehr ab (ein Kindprozess bekommt die Bytes, ``document_parser.parse_document_isolated``);
+``upload_tmp/receipts/<32 Hex-Zeichen>.pdf`` ist Altbestand, der nur noch aufgeräumt wird. Nach einem Prozessende bleibt etwas liegen: ``sweep_staging`` entfernt es,
+wenn es älter ist als ``STAGING_MAX_AGE`` (eine Stunde), und nur Namen dieser Form. Ein Link wird selbst entfernt, nie verfolgt.
+Der Zwischenordner des WISO-Uploads (``upload_tmp/wiso_fdb``) gehört ``wiso_upload.sweep``. Aufgerufen wird beim Lesen einer PDF und beim Import.
 
 Alle Namen und Inhalte sind erfundene Testwerte.
 """
@@ -15,8 +16,8 @@ import time
 
 import pytest
 
+import document_parser
 import userctx
-from document_parser import DocumentParser
 from server import receipt_files
 from tests.test_receipt_file import admin_dir
 from tests.test_statement_upload_placement import GENERIC, parsed_as
@@ -140,7 +141,7 @@ def test_a_fresh_link_stays_too_the_age_of_the_link_counts_not_the_one_of_its_ta
 
 
 def test_reading_a_pdf_sweeps_the_staging_folder_first(monkeypatch):
-    monkeypatch.setattr(DocumentParser, 'parse_document', lambda self, filepath: {})
+    monkeypatch.setattr(document_parser, 'parse_document_isolated', lambda name, data, timeout=None, command=None: {})       # der Einstieg des Servers; im Kind griffe kein Ersatz
     now = time.time()                                                                           # erst im Test, nie beim Import
     old = place_file(f'upload_tmp/receipts/{HEX}.pdf', 0)
     os.utime(old, (now - 2 * HOUR, now - 2 * HOUR))
@@ -168,3 +169,15 @@ def test_an_upload_of_the_statement_import_sweeps_the_staging_folders_first(serv
     os.utime(old_file, (now - 2 * HOUR, now - 2 * HOUR))
     assert other_files(upload(server_port, auto_login, ('x.pdf', b'x')))[0]['status'] == 'organized'
     assert not os.path.exists(old) and not os.path.exists(old_file) and os.path.exists(fresh)
+
+
+def test_reading_a_pdf_stages_nothing_the_folder_of_the_old_stock_is_never_written_to():
+    """Das Kind bekommt die Bytes: Das Lesen legt weder eine Zwischendatei noch einen Ordner an – ohne Altbestand entsteht auch ``upload_tmp`` nicht."""
+    assert receipt_files.receipt_date('beleg.pdf', b'%PDF-1.4')[1:] == (False, False)          # echt im Kindprozess gelesen
+    assert not os.path.exists(os.path.join(user_dir(), 'upload_tmp'))
+    now = time.time()                                                                           # erst im Test, nie beim Import
+    old = place_file(f'upload_tmp/receipts/{HEX}.pdf', 0)
+    os.utime(old, (now - 60, now - 60))                                                         # frisch: Das Aufräumen lässt sie stehen
+    before = sorted(os.listdir(os.path.dirname(old)))
+    assert receipt_files.receipt_date('beleg.pdf', b'%PDF-1.4')[1:] == (False, False)
+    assert sorted(os.listdir(os.path.dirname(old))) == before == [os.path.basename(old)]        # nichts Neues im alten Ordner, die frische Datei bleibt
