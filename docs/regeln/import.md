@@ -45,10 +45,13 @@
 - DKB-PDF (`DocumentParser.parse_bank_statement_dkb`): Jahr nur aus dem Zeitraum im Kopf (`_dkb_year_range`, sonst `None`: Die Buchungen
   tragen dann das laufende Jahr, und der Auszug trägt `no_year`); nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`),
   nie das heutige; bricht das Lesen mitten im Auszug ab, bleibt das Gelesene mit dem Befund `parse_error`
-  (`tests/test_dkb_pdf_dates.py`). Die Spalte (Belastung oder Gutschrift) gehört zur Zeile über ihr Datumswort: Ein Buchungskopf ohne
-  lesbaren Betrag zählt den Zeiger trotzdem weiter und ergibt `unparsed` – ebenso Zeilen vor der ersten Buchung des Auszugs. Empfänger und
-  Zweck enden am ersten technischen Feld (`_dkb_cut_fields`: `IBAN`, `BIC`, `EREF+` …); ein Feldname zählt nur, wo er für sich steht, nie
-  mitten in einem Wort, `IBAN` und `BIC` ohne Doppelpunkt nur vor einem Wert ihrer Form – im Zweifel bleibt der Text
+  (`tests/test_dkb_pdf_dates.py`). Die Spalte (Belastung oder Gutschrift) liest der Leser an der Lage des Datumsworts in der
+  Datumsspalte ab: Eine Zeile verbraucht das nächste Datumswort nur, wenn es ihren Buchungstag nennt (`own_top`). Ein Buchungskopf ohne
+  lesbaren Betrag verbraucht seines also, eine Detailzeile, die nur wie ein Kopf aussieht, keines – beide ergeben `unparsed`, ebenso Zeilen
+  vor der ersten Buchung des Auszugs. Empfänger und Zweck enden am ersten technischen Feld (`_dkb_cut_fields`): `IBAN` nur am Wortanfang
+  und vor einem Wert seiner Form, `BIC` am Wortanfang mit Doppelpunkt oder vor einem Wert seiner Form, ein Schlüssel mit Doppelpunkt
+  (`EREF:`) und das bloße `REF` nur am Wortanfang, ein Schlüssel mit Pluszeichen (`EREF+`, `SVWZ+`) auch an den Text geklebt – nie
+  mitten in einem Wort und nie aus dem Ende eines Worts und dem Anfang des nächsten. Im Zweifel bleibt der Text
   (`tests/test_dkb_pdf_bookings.py`).
 
 ### PDF im Kindprozess lesen – nicht aufweichen
