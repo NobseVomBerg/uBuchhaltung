@@ -8,8 +8,9 @@ Sieben Teile:
   2. wer zustimmen muss und das Ergebnis (``required_signers``, ``find_consents``, ``evaluate``),
   3. der Nachweis-Kommentar (``record_body``, ``recorded_ids``),
   4. der Ablauf (``run``) gegen eine falsche GitHub-API, die als ``opener`` in den echten Client gesteckt wird –
-     für ``issue_comment``, ``pull_request_target`` und ``workflow_run`` (dort sucht das Skript die Pull Requests
-     zum Kopf-Commit des Laufs selbst über die API),
+     für ``issue_comment``, ``pull_request_target`` und ``workflow_run``. Auf allen Wegen sucht das Skript die offenen
+     Pull Requests zum Kopf-Commit selbst über die API und schreibt je Commit genau einen Status: das schlechteste
+     Ergebnis dieser Pull Requests,
   5. die Netzschicht (``GitHub``; der Standard-Opener gegen Server auf 127.0.0.1),
   6. ``main`` und ein echter Start des Skripts als Kindprozess,
   7. Stimmigkeit der Projektdateien (CLA.md, CONTRIBUTING.md, PR-Vorlage, die beiden Workflows) – als Text, ohne YAML-Parser.
@@ -957,8 +958,8 @@ def test_a_workflow_run_checks_every_open_pull_request_with_that_commit():
     api.add_pull(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
     assert run_check(api, event=run_event()) == 0
     assert fetched(api) == [7, 8]                                               # geprüft wird nach Nummer
-    assert [(sha, payload["state"]) for sha, payload in api.statuses] == [(HEAD_SHA, "success"), (HEAD_SHA, "failure")]
-    assert api.statuses[1][1]["description"] == "Zustimmung zu Version 1.0 fehlt: mitwirkende-b"
+    assert [(sha, payload["state"]) for sha, payload in api.statuses] == [(HEAD_SHA, "failure")]    # ein Status am Commit
+    assert api.statuses[0][1]["description"] == "PR #8: Zustimmung zu Version 1.0 fehlt: mitwirkende-b"
     assert ("POST", f"/repos/{REPO}/issues/7/comments") in api.calls            # der Nachweis geht an den Pull Request,
     assert ("POST", f"/repos/{REPO}/issues/8/comments") not in api.calls        # dessen Kommentar die Zustimmung trägt
     assert len(api.posted) == 1 and "`mitwirkende-a`" in api.posted[0]
@@ -1041,12 +1042,29 @@ def test_just_below_the_limit_of_pages_the_pull_request_is_found():
 
 
 @pytest.mark.parametrize("make_event", [pr_event, comment_event], ids=["pull_request_target", "issue_comment"])
-def test_an_event_that_names_the_pull_request_needs_no_search(make_event):
+def test_an_event_that_names_the_pull_request_reads_it_and_searches_its_head_once(make_event):
     api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
     assert run_check(api, event=make_event()) == 0
-    assert api.calls[0] == ("GET", f"/repos/{REPO}/pulls/7")
-    assert not any(path.startswith(f"/repos/{REPO}/pulls?") for _, path in api.calls)
-    assert api.statuses[0][1]["state"] == "success"
+    assert api.calls == [("GET", f"/repos/{REPO}/pulls/7"),                      # der Pull Request des Ereignisses, einmal gelesen
+                         LIST_OPEN,                                              # die Suche ist der einzige zusätzliche Aufruf
+                         ("GET", f"/repos/{REPO}/pulls/7/commits?per_page=100&page=1"),
+                         ("GET", f"/repos/{REPO}/issues/7/comments?per_page=100&page=1"),
+                         ("POST", f"/repos/{REPO}/statuses/{HEAD_SHA}"),
+                         ("POST", f"/repos/{REPO}/issues/7/comments")]
+    assert api.statuses == [(HEAD_SHA, {"state": "success", "description": "Zustimmung zu Version 1.0 liegt vor.",
+                                        "context": "CLA-Zustimmung",
+                                        "target_url": f"https://github.com/{REPO}/pull/7#issuecomment-10"})]
+
+
+@pytest.mark.parametrize("make_event", [pr_event, comment_event, run_event], ids=["pull_request_target", "issue_comment", "workflow_run"])
+def test_a_group_of_one_pull_request_sets_one_status_without_prefix_in_five_calls(make_event):
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, B, DE)])
+    assert run_check(api, event=make_event()) == 0
+    assert len(api.calls) == 5 and len([1 for method, _ in api.calls if method == "GET"]) == 4       # kein Nachweis: nur der Status schreibt
+    assert api.statuses == [(HEAD_SHA, {"state": "failure", "description": "Zustimmung zu Version 1.0 fehlt: mitwirkende-a",
+                                        "context": "CLA-Zustimmung",
+                                        "target_url": f"https://github.com/{REPO}/blob/main/CLA.md"})]
+    assert api.posted == []
 
 
 def test_a_workflow_run_leaks_no_text_from_the_event_or_the_list_of_pull_requests(capsys):
@@ -1067,6 +1085,213 @@ def test_a_workflow_run_leaks_no_text_from_the_event_or_the_list_of_pull_request
     for text in ("GEHEIM", "set-env", "add-mask", "gabel", "::"):
         assert text not in written
     assert len(api.posted) == 1 and "`mitwirkende-b`" in api.posted[0]
+
+
+# Teil 4, Fortsetzung – mehrere offene Pull Requests mit demselben Kopf-Commit: Ein Status hängt am Commit, nicht am Pull
+# Request. Die Prüfung wertet die ganze Gruppe aus und schreibt genau EINEN Status, das schlechteste Ergebnis – auf allen
+# Wegen: Ein Kommentar am einen Pull Request setzt nie „success“ für den Commit, an dem der andere noch fehlt.
+FALLBACK_URL = f"https://github.com/{REPO}/blob/main/CLA.md"
+GROUP_EVENTS = ["Kommentar am zugestimmten", "Kommentar am anderen", "pull_request_target am anderen", "workflow_run"]
+
+
+def group_event(where, given, other):
+    """Das Ereignis zum Fall ``where``; ``given`` ist der Pull Request mit Zustimmung, ``other`` der zweite."""
+    return {"Kommentar am zugestimmten": comment_event(given), "Kommentar am anderen": comment_event(other),
+            "pull_request_target am anderen": pr_event(other), "workflow_run": run_event()}[where]
+
+
+def shared_head(missing):
+    """Zwei offene Pull Requests (7 und 8) mit demselben Kopf-Commit: Der Eröffner von ``missing`` (``mitwirkende-b``)
+    hat nicht zugestimmt, der des anderen (``mitwirkende-a``, Kommentar 10) schon."""
+    given = 8 if missing == 7 else 7
+    api = FakeApi(make_pull(A, number=given), [make_commit(A)], [make_comment(10, A, DE)], number=given)
+    return api.add_pull(make_pull(B, number=missing), [make_commit(B)], [])
+
+
+@pytest.mark.parametrize("missing", [7, 8], ids=["Zustimmung fehlt an 7", "Zustimmung fehlt an 8"])
+@pytest.mark.parametrize("where", GROUP_EVENTS)
+def test_two_pull_requests_with_one_head_get_one_status_and_it_is_the_worse_result(where, missing, capsys):
+    given = 8 if missing == 7 else 7
+    api = shared_head(missing)
+    assert run_check(api, event=group_event(where, given, missing)) == 0
+    assert api.statuses == [(HEAD_SHA, {"state": "failure", "context": "CLA-Zustimmung", "target_url": FALLBACK_URL,
+                                        "description": f"PR #{missing}: Zustimmung zu Version 1.0 fehlt: mitwirkende-b"})]
+    assert len(api.posted) == 1 and "`mitwirkende-a`" in api.posted[0]           # die Zustimmung des einen ist festgehalten ...
+    assert ("POST", f"/repos/{REPO}/issues/{given}/comments") in api.calls       # ... an seinem Pull Request
+    assert ("POST", f"/repos/{REPO}/issues/{missing}/comments") not in api.calls
+    status_call = api.calls.index(("POST", f"/repos/{REPO}/statuses/{HEAD_SHA}"))
+    assert status_call < api.calls.index(("POST", f"/repos/{REPO}/issues/{given}/comments"))   # erst der Status, dann der Nachweis
+    out = capsys.readouterr().out
+    assert f"Pull Request #{given}: success" in out and f"Pull Request #{missing}: failure" in out     # je Pull Request eine Zeile
+    assert f"Status am Commit {HEAD_SHA[:12]}: failure (maßgeblich Pull Request #{missing}, geprüft: 2)" in out
+    assert HEAD_SHA not in out                                                   # nur die gekürzte Prüfsumme
+
+
+@pytest.mark.parametrize("smaller", ["Zustimmung", "Inhaber"],
+                         ids=["7 hat zugestimmt, 8 gehört dem Inhaber", "7 gehört dem Inhaber, 8 hat zugestimmt"])
+@pytest.mark.parametrize("where", GROUP_EVENTS)
+def test_when_every_pull_request_with_the_head_is_fine_the_status_comes_from_the_smallest_number(where, smaller):
+    owned, consented = (8, 7) if smaller == "Zustimmung" else (7, 8)
+    api = FakeApi(make_pull(INHABER, number=owned), [make_commit(INHABER)], [], number=owned)
+    api.add_pull(make_pull(A, number=consented), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=group_event(where, consented, owned)) == 0
+    expected = ({"description": "Zustimmung zu Version 1.0 liegt vor.", "target_url": f"https://github.com/{REPO}/pull/7#issuecomment-10"}
+                if smaller == "Zustimmung"
+                else {"description": "Nicht erforderlich (Projektinhaber oder Bot).", "target_url": FALLBACK_URL})
+    assert api.statuses == [(HEAD_SHA, {"state": "success", "context": "CLA-Zustimmung", **expected})]      # ohne Präfix
+
+
+def pull_in_state(number, state):
+    """``(Pull Request, Commits, Kommentare)`` so, dass ``evaluate`` ``state`` liefert; 7 gehört ``mitwirkende-a``, 8 ``-b``."""
+    author = {7: A, 8: B}[number]
+    return make_pull(author, number=number), [make_commit(author)], ([make_comment(100 + number, author, DE)] if state == "success" else [])
+
+
+@pytest.mark.parametrize("state_8", cla.STATE_ORDER)
+@pytest.mark.parametrize("state_7", cla.STATE_ORDER)
+@pytest.mark.parametrize("where", ["Kommentar an 8", "workflow_run"])
+def test_the_worse_state_wins_for_every_pair_of_states_and_a_tie_goes_to_the_smaller_number(where, state_7, state_8):
+    api = FakeApi(*pull_in_state(7, state_7))
+    api.add_pull(*pull_in_state(8, state_8))
+    assert run_check(api, event=comment_event(8) if where == "Kommentar an 8" else run_event()) == 0
+    states = {7: state_7, 8: state_8}
+    expected = "failure" if "failure" in states.values() else "success"
+    decisive = min(number for number, state in states.items() if state == expected)
+    if expected == "failure":
+        description, target = (f"PR #{decisive}: Zustimmung zu Version 1.0 fehlt: mitwirkende-{'a' if decisive == 7 else 'b'}",
+                               FALLBACK_URL)
+    else:
+        description, target = "Zustimmung zu Version 1.0 liegt vor.", f"https://github.com/{REPO}/pull/7#issuecomment-{100 + decisive}"
+    assert api.statuses == [(HEAD_SHA, {"state": expected, "description": description, "context": "CLA-Zustimmung",
+                                        "target_url": target})]
+
+
+def test_the_order_of_severity_names_exactly_the_states_that_evaluate_can_return():
+    function = next(node for node in ast.walk(ast.parse(read(TOOL_PATH)))
+                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
+    assigned = {node.value.value for node in ast.walk(function)
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                and any(isinstance(target, ast.Name) and target.id == "state" for target in node.targets)}
+    assert assigned == {"failure", "success"} == set(cla.STATE_ORDER) and len(cla.STATE_ORDER) == 2
+    assert cla.STATE_ORDER[-1] == "success"                                     # „success“ steht hinter jedem anderen Zustand
+    reached = {evaluate(*case).state for case in [
+        (make_pull(A, commits=300), [make_commit(A) for _ in range(250)], []),   # mehr Commits, als GitHub auflistet
+        (make_pull(A), [make_commit(None)], []),                                 # Commit ohne Konto
+        (make_pull(A), [make_commit(A)], []),                                    # Zustimmung fehlt
+        (make_pull(INHABER), [make_commit(INHABER)], []),                        # niemand muss zustimmen
+        (make_pull(A), [make_commit(A)], [make_comment(5, A, DE)])]}             # Zustimmung liegt vor
+    assert reached == set(cla.STATE_ORDER)
+
+
+@pytest.mark.parametrize("make_event", [pr_event, comment_event], ids=["pull_request_target", "issue_comment"])
+def test_the_pull_request_of_the_event_is_checked_even_when_it_is_closed(make_event):
+    api = FakeApi(make_pull(A, state="closed"), [make_commit(A)], [make_comment(10, A, DE)])
+    assert run_check(api, event=make_event()) == 0
+    assert api.calls[:2] == [("GET", f"/repos/{REPO}/pulls/7"), LIST_OPEN] and fetched(api) == [7]       # die Suche findet ihn nicht
+    assert api.statuses == [(HEAD_SHA, {"state": "success", "description": "Zustimmung zu Version 1.0 liegt vor.",
+                                        "context": "CLA-Zustimmung",
+                                        "target_url": f"https://github.com/{REPO}/pull/7#issuecomment-10"})]
+    assert len(api.posted) == 1
+
+
+@pytest.mark.parametrize("make_event", [pr_event, comment_event], ids=["pull_request_target", "issue_comment"])
+def test_a_closed_pull_request_of_the_event_still_counts_in_the_group_with_the_open_ones(make_event):
+    api = FakeApi(make_pull(A, state="closed"), [make_commit(A)], [])               # 7: geschlossen, ohne Zustimmung
+    api.add_pull(make_pull(B, number=8), [make_commit(B)], [make_comment(11, B, DE)])      # 8: offen, mit Zustimmung
+    assert run_check(api, event=make_event()) == 0
+    assert fetched(api) == [7, 8]
+    assert api.statuses == [(HEAD_SHA, {"state": "failure", "context": "CLA-Zustimmung", "target_url": FALLBACK_URL,
+                                        "description": "PR #7: Zustimmung zu Version 1.0 fehlt: mitwirkende-a"})]
+    assert len(api.posted) == 1 and "`mitwirkende-b`" in api.posted[0]
+    assert ("POST", f"/repos/{REPO}/issues/8/comments") in api.calls
+
+
+@pytest.mark.parametrize("survivor", ["success", "failure"])
+@pytest.mark.parametrize("where", ["Kommentar", "workflow_run"])
+def test_a_found_pull_request_with_a_new_head_by_now_is_not_checked_and_its_commit_gets_no_status(where, survivor):
+    moved = "c" * 40
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)] if survivor == "success" else [],
+                  listing=[make_pull(A), make_pull(B, number=8)])                    # die Liste zeigt beide mit dem alten Kopf ...
+    api.add_pull(make_pull(B, number=8, sha=moved), [make_commit(B)],               # ... beim frischen Lesen hat 8 einen neuen
+                 [make_comment(11, B, DE)] if survivor == "failure" else [])
+    assert run_check(api, event=comment_event() if where == "Kommentar" else run_event()) == 0
+    assert fetched(api) == [7, 8]
+    assert not any(path.startswith((f"/repos/{REPO}/pulls/8/", f"/repos/{REPO}/issues/8/")) for _, path in api.calls)
+    # was bleibt, ist ein Pull Request allein: Zustand, Beschreibung und Ziel wie sonst, auch ohne Präfix bei „failure“
+    expected = ({"state": "success", "description": "Zustimmung zu Version 1.0 liegt vor.",
+                 "target_url": f"https://github.com/{REPO}/pull/7#issuecomment-10"} if survivor == "success"
+                else {"state": "failure", "description": "Zustimmung zu Version 1.0 fehlt: mitwirkende-a", "target_url": FALLBACK_URL})
+    assert api.statuses == [(HEAD_SHA, {"context": "CLA-Zustimmung", **expected})]
+    assert len(api.posted) == (1 if survivor == "success" else 0)                    # auch ein Nachweis nur für 7, nie für 8
+
+
+@pytest.mark.parametrize("fresh_8", ["alt", "neu"])
+@pytest.mark.parametrize("fresh_7", ["alt", "neu"])
+def test_a_workflow_run_never_mixes_pull_requests_whose_heads_differ_by_now(fresh_7, fresh_8):
+    fresh = {7: HEAD_SHA if fresh_7 == "alt" else "c" * 40, 8: HEAD_SHA if fresh_8 == "alt" else "d" * 40}
+    api = FakeApi(make_pull(A, sha=fresh[7]), [make_commit(A)], [make_comment(10, A, DE)],
+                  listing=[make_pull(A), make_pull(B, number=8)])                    # die Liste kennt beide noch mit HEAD_SHA
+    api.add_pull(make_pull(B, number=8, sha=fresh[8]), [make_commit(B)], [])
+    assert run_check(api, event=run_event()) == 0
+    assert len(api.statuses) == 1
+    sha = api.statuses[0][0]
+    evaluated = [int(found.group(1)) for _, path in api.calls
+                 if (found := re.fullmatch(rf"/repos/{re.escape(REPO)}/pulls/([0-9]+)/commits\?.*", path))]
+    assert evaluated and all(fresh[number] == sha for number in evaluated)          # in den Status fließt nur ein, was zu seinem Commit gehört
+
+
+@pytest.mark.parametrize("head", [{"sha": "a" * 39}, {"sha": "A" * 40}, {"sha": "a" * 40 + "\n"}, {"sha": None}, {"sha": 7},
+                                  {}, None, "x"], ids=repr)
+@pytest.mark.parametrize("where", ["Kommentar", "workflow_run"])
+def test_a_pull_request_with_an_unusable_head_stops_the_run_before_any_status(where, head):
+    broken = make_pull(A)
+    broken["head"] = head
+    api = FakeApi(broken, [make_commit(A)], [make_comment(10, A, DE)], listing=[make_pull(A)])
+    with pytest.raises(cla.ClaError):
+        run_check(api, event=comment_event() if where == "Kommentar" else run_event())
+    assert api.calls == ([("GET", f"/repos/{REPO}/pulls/7")] if where == "Kommentar" else [LIST_OPEN, ("GET", f"/repos/{REPO}/pulls/7")])
+    assert api.statuses == [] and api.posted == []
+
+
+def test_the_description_with_the_prefix_stays_within_the_limit_of_github():
+    names = [account(2001 + number, letter * 39) for number, letter in enumerate("xyz")]
+    long_pull = (make_pull(names[0], number=8), [make_commit(name) for name in names], [])
+    assert len(evaluate(*long_pull).description) == cla.DESCRIPTION_LIMIT           # schon ohne Präfix an der Grenze
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    api.add_pull(*long_pull)
+    assert run_check(api, event=run_event()) == 0
+    description = api.statuses[0][1]["description"]
+    assert description.startswith("PR #8: Zustimmung zu Version 1.0 fehlt: ") and description.endswith("…")
+    assert len(description) == cla.DESCRIPTION_LIMIT
+
+
+def test_the_status_of_a_group_names_the_number_of_a_pull_request_never_text_from_it(capsys):
+    hostile = "::stop-commands::GEHEIM\n::set-env name=X::y"
+    author = account(1003, "mitwirkende-b\n::warning::x")
+    api = FakeApi(make_pull(A, title=hostile), [make_commit(A)], [make_comment(10, A, DE)])
+    bad = make_pull(author, number=8, title=hostile)
+    bad["head"]["ref"] = hostile
+    api.add_pull(bad, [make_commit(author)], [make_comment(11, author, hostile)])
+    assert run_check(api, event=run_event(display_title=hostile)) == 0
+    assert [payload["description"] for _, payload in api.statuses] == [
+        "PR #8: Zustimmung zu Version 1.0 fehlt: mitwirkende-b???warning??x"]
+    out, err = capsys.readouterr()
+    shown = out + err + json.dumps(api.statuses) + "".join(api.posted)
+    for text in ("GEHEIM", "set-env", "stop-commands", "add-mask", "\n::"):
+        assert text not in shown
+    assert not any(line.lstrip().startswith("::") for line in (out + err).splitlines())
+
+
+def test_each_pull_request_of_the_group_gets_its_own_note_by_number_and_a_second_run_adds_none():
+    api = FakeApi(make_pull(A), [make_commit(A)], [make_comment(10, A, DE)])
+    api.add_pull(make_pull(A, number=8), [make_commit(A)], [make_comment(11, A, EN)])
+    assert run_check(api, event=comment_event(8)) == 0
+    assert fetched(api) == [8, 7]                                                   # der Pull Request des Ereignisses zuerst ...
+    assert [path for method, path in api.calls if method == "POST" and path.endswith("/comments")] == [
+        f"/repos/{REPO}/issues/7/comments", f"/repos/{REPO}/issues/8/comments"]     # ... die Nachweise nach Nummer
+    assert api.posted[0].startswith(cla.record_marker(10)) and api.posted[1].startswith(cla.record_marker(11))
+    assert run_check(api, event=run_event()) == 0
+    assert len(api.posted) == 2 and len(api.statuses) == 2                          # je Lauf ein Status, kein Nachweis doppelt
 
 
 # ── Teil 5: Netzschicht ──────────────────────────────────────────────────────
@@ -1486,6 +1711,32 @@ def test_main_returns_one_when_the_api_fails(tmp_path, monkeypatch, capsys):
     assert cla.main(env) == 1
     err = capsys.readouterr().err
     assert "403" in err and TOKEN not in err and api.statuses == []
+
+
+@pytest.mark.parametrize("make_event", [pr_event, comment_event, run_event], ids=["pull_request_target", "issue_comment", "workflow_run"])
+def test_main_returns_one_without_a_status_when_the_open_pull_requests_cannot_be_read_completely(
+        tmp_path, monkeypatch, capsys, make_event):
+    wanted = make_pull(A)
+    others = [make_pull(B, sha=f"{n:040x}", number=100 + n) for n in range(cla.MAX_PULL_PAGES * cla.PAGE_SIZE)]
+    api = FakeApi(wanted, [make_commit(A)], [make_comment(10, A, DE)], listing=[wanted, *others])
+    env, _ = main_setup(tmp_path, monkeypatch, api, event=make_event())
+    assert cla.main(env) == 1
+    assert "offene Pull Requests" in capsys.readouterr().err
+    assert len([1 for _, path in api.calls if path.startswith(f"/repos/{REPO}/pulls?")]) == cla.MAX_PULL_PAGES
+    assert api.statuses == [] and api.posted == []
+
+
+@pytest.mark.parametrize("what", ["pulls/{n}", "pulls/{n}/commits", "issues/{n}/comments"])
+@pytest.mark.parametrize("broken", [7, 8])
+@pytest.mark.parametrize("make_event", [comment_event, run_event], ids=["issue_comment", "workflow_run"])
+def test_main_returns_one_and_writes_no_status_when_a_pull_request_of_the_group_cannot_be_read(
+        tmp_path, monkeypatch, capsys, make_event, broken, what):
+    api = shared_head(missing=broken)                     # der andere hat zugestimmt: ein „success“ wäre hier nicht belegt
+    api.failing[("GET", f"/repos/{REPO}/{what.format(n=broken)}")] = 500
+    env, _ = main_setup(tmp_path, monkeypatch, api, event=make_event())
+    assert cla.main(env) == 1
+    assert "500" in capsys.readouterr().err
+    assert api.statuses == [] and api.posted == []
 
 
 @pytest.mark.parametrize("content", [b"{kaputt", b"\xff\xfe", b"[1, 2]"], ids=["kein JSON", "kein UTF-8", "kein Objekt"])

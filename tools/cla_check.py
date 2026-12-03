@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Prüft für einen Pull Request, ob die Zustimmung zum CLA (CLA.md) vorliegt – nur Standardbibliothek.
+"""Prüft für Pull Requests, ob die Zustimmung zum CLA (CLA.md) vorliegt – nur Standardbibliothek.
 
 Aufruf: ``python3 tools/cla_check.py`` aus ``.github/workflows/cla.yml`` (Ereignisse ``workflow_run`` und
 ``issue_comment``). ``workflow_run`` meldet Start und Ende des Workflows „CLA-Anstoß“ (``cla-trigger.yml``), der bei
@@ -14,22 +14,36 @@ jedem neuen oder geänderten Pull Request läuft; ein Ereignis ``pull_request_ta
 * sucht je Person einen eigenen Kommentar im Pull Request, der den Satz aus CLA.md Ziffer 2 mit der
   aktuellen Fassung in einer eigenen Zeile trägt (``has_consent``; Zitate und Sätze mit Zusatz in
   derselben Zeile zählen nicht);
-* setzt am letzten Commit des Pull Requests den Status ``CLA-Zustimmung``;
+* setzt am Kopf-Commit den Status ``CLA-Zustimmung``: das schlechteste Ergebnis aller offenen Pull Requests, die ihn als
+  Kopf haben (``STATE_ORDER``);
 * hält jede gefundene Zustimmung in einem eigenen Kommentar fest (``record_body``): der Nachweis
   bleibt, wenn der Kommentar später geändert oder gelöscht wird.
 
-Welcher Pull Request gemeint ist, nennt das Ereignis bei ``issue_comment`` (und ``pull_request_target``) als Nummer. Ein
-``workflow_run``-Ereignis nennt nur den Kopf-Commit des auslösenden Laufs (``head_sha``, genau 40 Hex-Zeichen): Das Skript
-sucht über die API die OFFENEN Pull Requests dieses Repositorys, deren Kopf genau dieser Commit ist
-(``GitHub.open_pulls_with_head``), und prüft jeden von ihnen wie bei einem Kommentar. Die Liste ``pull_requests`` im
-Ereignis benutzt es nie – bei Pull Requests aus Forks ist sie leer. Ging der auslösende Lauf nicht von einem Pull Request
-aus (``workflow_run.event`` ist nicht ``pull_request``) oder trägt kein offener Pull Request diesen Kopf, gibt es nichts
-zu prüfen (Ende mit 0).
+Welcher Pull Request gemeint ist, nennt das Ereignis bei ``issue_comment`` (und ``pull_request_target``) als Nummer: Das
+Skript liest ihn über die API und nimmt seinen Kopf-Commit. Ein ``workflow_run``-Ereignis nennt nur den Kopf-Commit des
+auslösenden Laufs (``head_sha``, genau 40 Hex-Zeichen). Mit dem Kopf-Commit sucht das Skript über die API die OFFENEN Pull
+Requests dieses Repositorys, deren Kopf genau dieser Commit ist (``GitHub.open_pulls_with_head``). Die Liste
+``pull_requests`` im Ereignis benutzt es nie – bei Pull Requests aus Forks ist sie leer. Ging der auslösende Lauf nicht
+von einem Pull Request aus (``workflow_run.event`` ist nicht ``pull_request``) oder trägt kein offener Pull Request diesen
+Kopf, gibt es nichts zu prüfen (Ende mit 0).
+
+Ein Status hängt am Commit, nicht am Pull Request. Haben mehrere Pull Requests denselben Kopf, bilden sie eine Gruppe: bei
+einem Kommentar der Pull Request des Ereignisses (auch wenn er geschlossen ist) und jeder weitere offene mit diesem Kopf,
+bei ``workflow_run`` alle offenen mit dem Kopf des Laufs. Das Skript liest und wertet jeden Pull Request der Gruppe aus
+(``evaluate``) und schreibt danach GENAU EINEN Status: den Zustand mit der höchsten Schwere (``STATE_ORDER``: „failure“ vor
+„success“), bei gleichem Zustand den des Pull Requests mit der kleinsten Nummer; Beschreibung und Ziel sind die dieses Pull
+Requests. Besteht die Gruppe aus mehreren Pull Requests und ist das Ergebnis nicht „success“, beginnt die Beschreibung mit
+``PR #<Nummer>: `` (nur die Zahl). Der Status geht an den Kopf, den die API frisch für den ersten Pull Request der Gruppe
+nennt (bei einem Kommentar der des Ereignisses, bei ``workflow_run`` der mit der kleinsten Nummer), nie an den Wert aus
+dem Ereignis. Nennt die API für einen weiteren Pull Request einen anderen Kopf, wurde er inzwischen gepusht: Er gehört
+nicht zur Gruppe, wird in diesem Lauf nicht geprüft und sein Commit nicht beschrieben; sein nächster Anstoß prüft ihn.
+Die Zustimmungen hält das Skript danach je Pull Request fest.
 
 Die Zustimmung gilt für den ganzen Pull Request, auch für spätere Commits – sie nennt keinen Commit.
 Der Lauf endet mit 0, auch wenn die Zustimmung fehlt: Das Ergebnis trägt der Status. Als Pflicht-Check
 gehört deshalb der Status ``CLA-Zustimmung`` ins Ruleset, nicht der Lauf. Mit 1 endet er nur, wenn die
-Prüfung gar nicht laufen konnte (fehlende Angaben, Fehler der GitHub-API).
+Prüfung gar nicht laufen konnte (fehlende Angaben, Fehler der GitHub-API); er schreibt dann keinen Status, auch nicht,
+wenn nur das Lesen eines Pull Requests der Gruppe scheitert.
 
 Sicherheit – der Lauf hat Schreibrechte:
 
@@ -52,8 +66,8 @@ Sicherheit – der Lauf hat Schreibrechte:
 Grenzen: GitHub liefert zu einem Pull Request höchstens 250 Commits; hat er mehr, besteht die Prüfung
 nicht (``unseen_commits``). ``Co-authored-by`` kennt die API nicht; nur der Autor eines Commits wird einem Konto zugeordnet.
 Es zählen Kommentare der Unterhaltung des Pull Requests, keine Review-Kommentare an Codezeilen. Die Suche nach den
-Pull Requests eines ``workflow_run`` liest höchstens ``MAX_PULL_PAGES`` Seiten mit offenen Pull Requests; gibt es mehr,
-endet der Lauf mit 1, statt einen Pull Request zu übersehen.
+Pull Requests mit einem Kopf-Commit liest höchstens ``MAX_PULL_PAGES`` Seiten mit offenen Pull Requests; gibt es mehr,
+endet der Lauf mit 1 und ohne Status, statt einen Pull Request zu übersehen – bei einem Kommentar wie bei ``workflow_run``.
 
 Umgebung (in GitHub Actions gesetzt): ``GITHUB_EVENT_PATH``, ``GITHUB_REPOSITORY``, ``GITHUB_TOKEN``,
 optional ``GITHUB_API_URL`` (Standard https://api.github.com) und ``GITHUB_SERVER_URL`` (Standard
@@ -85,6 +99,7 @@ MAX_COMMITS = 250
 MAX_COMMENT_PAGES = 50
 MAX_PULL_PAGES = 10               # offene Pull Requests des Repositorys, die Suche nach dem Kopf-Commit
 DESCRIPTION_LIMIT = 140           # längere Statusbeschreibungen lehnt GitHub ab
+STATE_ORDER = ("failure", "success")   # die Zustände von ``evaluate``, der schwerste zuerst; „success“ immer zuletzt
 CLA_PATH = Path(__file__).resolve().parent.parent / "CLA.md"
 
 # Alle Muster werden mit fullmatch angewendet (``$`` ließe einen Zeilenumbruch am Ende durch) und
@@ -578,26 +593,83 @@ def cla_url(event, env):
     return f"{server}/{repo}/blob/{branch}/CLA.md"
 
 
-def check_pull_request(number, github, owner_id, version, cla_sha256, fallback_url):
-    """Prüfung eines Pull Requests, alles frisch über die API: erst der Status, dann der Nachweis je Zustimmung."""
-    pr = github.pull(number)
+@dataclass
+class Checked:
+    """Ein Pull Request der Gruppe, frisch gelesen und ausgewertet; geschrieben ist dazu noch nichts."""
+    number: int
+    pr: dict
+    commits: list
+    comments: list
+    result: Result
+
+
+def _head_sha(pr):
     head = pr.get("head") if isinstance(pr, dict) else None
     sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        raise ClaError("Der Pull Request in der Antwort von GitHub hat keinen gültigen Kopf-Commit.")
+    return sha
+
+
+def _evaluate_pull(number, pr, github, owner_id, version):
     commits = github.commits(number)
     comments = github.comments(number)
-
     result = evaluate(pr, commits, comments, owner_id, version)
-    github.set_status(sha, result.state, result.description, result.target_url or fallback_url)
     _info(f"Pull Request #{number}: {result.state} – {result.description}")
+    return Checked(number, pr, commits, comments, result)
 
-    signers, _ = required_signers(pr, commits, owner_id)
-    done = recorded_ids(comments, [comment["id"] for comment in result.consents.values()])
-    for account_id, login in signers:
-        comment = result.consents.get(account_id)
-        if comment is None or comment["id"] in done:
+
+def read_group(github, first, pr, others, owner_id, version):
+    """Die Pull Requests mit demselben Kopf-Commit, gelesen und ausgewertet: ``(Kopf-Commit, [Checked, …])`` nach Nummer.
+
+    ``first`` und ``others`` sind Nummern; ``pr`` ist die schon gelesene Antwort zu ``first`` (``None``: hier lesen). Der Kopf
+    von ``first`` gilt für die Gruppe. Nennt die API für einen der ``others`` einen anderen Kopf, wurde er inzwischen
+    gepusht: Er gehört nicht zur Gruppe und bleibt in diesem Lauf ungeprüft. Schreibt nichts.
+    """
+    if pr is None:
+        pr = github.pull(first)
+    head = _head_sha(pr)
+    group = [_evaluate_pull(first, pr, github, owner_id, version)]
+    for number in others:
+        other = github.pull(number)
+        if _head_sha(other) != head:
+            _info(f"Pull Request #{number}: Der Kopf-Commit hat sich geändert – nicht geprüft.")
             continue
-        github.add_comment(number, record_body(login, account_id, comment, version, cla_sha256))
-        _info(f"Zustimmung von {safe_login(login)} (GitHub-ID {account_id}) festgehalten.")
+        group.append(_evaluate_pull(number, other, github, owner_id, version))
+    return head, sorted(group, key=lambda item: item.number)
+
+
+def decisive(group):
+    """Der Pull Request, dessen Ergebnis den Status der Gruppe bestimmt: der schwerste Zustand, bei Gleichstand die kleinste Nummer."""
+    return min(group, key=lambda item: (STATE_ORDER.index(item.result.state), item.number))
+
+
+def set_group_status(github, head, group, fallback_url):
+    """Genau ein Status am Kopf-Commit: das Ergebnis des maßgeblichen Pull Requests der Gruppe (``decisive``).
+
+    Bei mehreren Pull Requests und einem Ergebnis, das nicht „success“ ist, beginnt die Beschreibung mit
+    ``PR #<Nummer>: `` – nur die Zahl, nie Text aus dem Pull Request.
+    """
+    item = decisive(group)
+    result = item.result
+    description = result.description
+    if len(group) > 1 and result.state != "success":
+        description = _clip(f"PR #{item.number}: {description}")
+    github.set_status(head, result.state, description, result.target_url or fallback_url)
+    _info(f"Status am Commit {head[:12]}: {result.state} (maßgeblich Pull Request #{item.number}, geprüft: {len(group)})")
+
+
+def record_consents(github, group, owner_id, version, cla_sha256):
+    """Jede gefundene Zustimmung an ihrem Pull Request festhalten, wo ein Bot-Konto sie noch nicht festgehalten hat."""
+    for item in group:
+        signers, _ = required_signers(item.pr, item.commits, owner_id)
+        done = recorded_ids(item.comments, [comment["id"] for comment in item.result.consents.values()])
+        for account_id, login in signers:
+            comment = item.result.consents.get(account_id)
+            if comment is None or comment["id"] in done:
+                continue
+            github.add_comment(item.number, record_body(login, account_id, comment, version, cla_sha256))
+            _info(f"Zustimmung von {safe_login(login)} (GitHub-ID {account_id}) festgehalten.")
 
 
 def run(event, env, github, cla_text):
@@ -615,11 +687,20 @@ def run(event, env, github, cla_text):
     owner_id = _owner_id(event)
     fallback_url = cla_url(event, env)
 
-    numbers = [number] if head_sha is None else github.open_pulls_with_head(head_sha)
-    if not numbers:
-        _info("Kein offener Pull Request hat den Kopf-Commit des Laufs – nichts zu prüfen.")
-    for pull_number in numbers:
-        check_pull_request(pull_number, github, owner_id, version, cla_sha256, fallback_url)
+    if head_sha is None:
+        first = number
+        pr = github.pull(number)
+        others = [other for other in github.open_pulls_with_head(_head_sha(pr)) if other != number]
+    else:
+        pr = None
+        found = github.open_pulls_with_head(head_sha)
+        if not found:
+            _info("Kein offener Pull Request hat den Kopf-Commit des Laufs – nichts zu prüfen.")
+            return 0
+        first, others = found[0], found[1:]
+    head, group = read_group(github, first, pr, others, owner_id, version)
+    set_group_status(github, head, group, fallback_url)
+    record_consents(github, group, owner_id, version, cla_sha256)
     return 0
 
 
