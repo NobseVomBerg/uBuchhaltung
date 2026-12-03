@@ -110,7 +110,6 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 - Fahrtenbuch: Fahrzeuge sind Freitext an der Fahrt – eine Fahrzeug-Stammliste (mit Einstellung für die Lückenprüfung) wäre eine Schemaänderung
 - Beträge: Anlagenformular (`purchase_price`/`sale_price`), die übrigen Betragsfelder der Formulare (`_finite_number` nutzt `float()` und nimmt auch Ziffern anderer Schriften und `1_000`) und die Saldosuche der PDF-Auszüge (`importers/pdftext.py`) lesen noch nicht über `money.parse_amount`
 - Kontaktformular: Bei einer abgelehnten Eingabe (doppelte Nummer oder Kürzel, ungültige Angabe) gehen die Eingaben verloren – das Formular öffnet leer bzw. neu geladen
-- SQL-Protokoll: `log_sql` fasst Leerraum auch innerhalb von Zeichenketten zusammen – ein Text mit Zeilenumbruch oder doppelten Leerzeichen steht im Protokoll anders als in der Datenbank (auch bei der SQL-Konsole)
 - WISO-Datenbank-Import: Eine Änderung innerhalb einer weiter bestehenden Buchungsgruppe (anderer Betrag, entfallene Teilbuchung) bemerkt der Re-Import nicht
 - WISO-Datenbank-Import: In WISO gelöschte oder neu angelegte Buchungen, Altbestand auf dem Basiskonto eines Unterkontos, Zeilen aus 2.0.x auf 1000–1099 und ein neu gerechneter AfA-Plan unter neuer Gruppe lassen sich nur von Hand bereinigen – ein Werkzeug mit Probelauf und Sicherung fehlt
 - Eigene Firma als Person hat keine Felder für DATEV-Berater- und Mandantennummer (nur das Firmenformular führt sie); der WISO-Import übernimmt sie dann nicht (nur ein Hinweis)
