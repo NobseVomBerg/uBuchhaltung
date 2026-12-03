@@ -139,6 +139,16 @@ def auto_login_active():
     return bool(getattr(_local, "auto", False))
 
 
+def set_remembered_session(value):
+    """Kennzeichnet den aktuellen Request als Anfrage einer Sitzung mit „Angemeldet bleiben“ (``Sessions.Remember``, 90 Tage). Der Türsteher setzt es je Anfrage
+    zusammen mit dem Benutzer; ohne Sitzung (automatische Anmeldung, Werkzeuge, Tests) bleibt es falsch."""
+    _local.remembered = bool(value)
+
+
+def remembered_session():
+    return bool(getattr(_local, "remembered", False))
+
+
 def set_csrf_token(token):
     """CSRF-Token des aktuellen Requests (für das Einbetten in Seiten)."""
     _local.csrf = token or ''
@@ -153,6 +163,7 @@ def clear():
     _local.user = None
     _local.csrf = ''
     _local.auto = False
+    _local.remembered = False
 
 
 def user_data_dir():

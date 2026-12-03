@@ -362,6 +362,8 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - **Reste einer abgebrochenen Wiederherstellung** zeigt die Seite an; entfernt werden sie nur auf Wunsch, einzeln angehakt und mit Bestätigungswort.
 - **Werte, die keine Zahlen sind:** Steht in einer Zahlenspalte Text (möglich nach einer zurückgespielten Sicherung oder über die SQL-Konsole), nennt die
   Seite Tabelle, Spalte und Zahl der Zeilen. Die App meldet das nur; berichtigt wird von Hand.
+- **Trigger und Sichten, die nicht von der App stammen,** nennt die Seite ebenfalls (möglich über die SQL-Konsole oder eine zurückgespielte Sicherung);
+  auch das wird nur gemeldet.
 - **Bestand leeren** (nur Administratoren, für die Anfangszeit): löscht Buchungen, Bankbewegungen, Anlagen, Rechnungen, Angebote, Belege,
   Kontakte, Arbeitszeiten, Fahrten und das SQL-Protokoll, setzt die Nummernkreise auf 0 und räumt den Datenordner leer – auch
   Kontoauszüge und Fassungen; es bleiben nur Datenbank, Logos und Sicherungen. Gedacht vor einem Neuaufbau, etwa einem erneuten
@@ -388,6 +390,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 ### About (`/about`)
 - Version, „Projekt in Zahlen“ und Datenbank-Übersicht. Ganz unten, nur für Administratoren: **SQL-Konsole** (auf die eigene Datenbank beschränkt, ohne den
   Haken „Schreiben erlauben“ nur lesend; Hilfen wie „Zeitbereich löschen“) und **DB-Export** (`db-export.sql` im Datenordner des Benutzers).
+  In einer Sitzung mit „Angemeldet bleiben“ stehen SQL-Konsole, DB-Export, „Bestand leeren“, die Benutzerverwaltung und die Sicherungen nicht zur Verfügung.
 
 ---
 

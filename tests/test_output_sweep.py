@@ -21,8 +21,9 @@ echten Server (Port 0) ab:
 * ``test_numbers_a_page_prints_stay_escaped``: Zahlen, die eine Seite ohne Umrechnung ausgibt (Kilometerstände, Kunde und Pause einer Arbeitszeit, Konten
   und Kontakte einer Buchung, Steuersatz, Kontenrahmen, Privatanteil, Artikel). Die Spalte nimmt in SQLite jeden Wert, etwa nach einer Sicherung oder über
   die SQL-Konsole.
-* Zwei Stellen erreicht der Durchlauf nicht: ``data-date`` der Zeile einer Arbeitszeit (ein Datum mit Nutzlast fände die Seite nie) und die Tabelle der
-  Lücken im Ergebnis der Lückenprüfung (der Demo-Bestand hat keine Lücke) – dafür gibt es je einen Test mit einer Nutzlast.
+* Drei Stellen erreicht der Durchlauf nicht: ``data-date`` der Zeile einer Arbeitszeit (ein Datum mit Nutzlast fände die Seite nie), die Tabelle der
+  Lücken im Ergebnis der Lückenprüfung (der Demo-Bestand hat keine Lücke) und der Kasten „Trigger und Sichten, die nicht von der App stammen“ auf *Daten* (das
+  Schema legt keinen Trigger und keine Sicht an, der Demo-Bestand also auch keine) – dafür gibt es je einen Test mit einer Nutzlast.
 * ``test_json_answers_carry_the_json_type``: Die Antworten der JSON-Routen sind JSON, mit ``nosniff``.
 * ``test_every_get_page_is_in_the_sweep``: Jede GET-Route von ``server/app.py`` steht in ``PAGES`` oder mit Grund in ``NOT_HTML`` – eine neue Seite fällt
   hier auf. Der Wächter liest jeden Zweig von ``_dispatch_get`` (``ast``: ``==``, ``in``, ``startswith``); ein Zweig, dessen Adresse er nicht erkennt, macht
@@ -582,6 +583,29 @@ def test_the_result_of_the_logbook_check_escapes_every_value():
     assert _shown_columns(page, tags) == {'vehicle', 'year', 'prev_date', 'prev_end_km', 'next_date', 'next_start_km'}      # der Rest steht prozentkodiert in der Adresse
     (link,) = [attributes for attributes in Dom(page).all('a') if attributes.get('href', '').startswith('/trips/edit?')]
     assert '<' not in link['href'] and '"' not in link['href'] and "'" not in link['href']
+
+
+def test_the_names_of_foreign_triggers_and_views_are_escaped(world, server_port):
+    """Der Kasten „Trigger und Sichten, die nicht von der App stammen“ (``/miscellaneous``) nennt Namen, die frei wählbar sind – über die SQL-Konsole oder eine Sicherung:
+    Trigger, Sicht und die Tabelle des Triggers tragen hier die Nutzlast (direkt per ``sqlite3`` angelegt). Der Kasten zeigt sie maskiert, und die Prüfung findet nichts Rohes."""
+    tags = dict(world.tags)
+    quoted = {}
+    for number, kind in ((9001, 'trigger'), (9002, 'view'), (9003, 'table')):
+        tags[f'xq{number}'] = f'sqlite_master.{kind}'
+        quoted[kind] = '"' + PAYLOAD.format(n=number).replace('"', '""') + '"'
+    with contextlib.closing(sqlite3.connect(world.db_file)) as con:
+        con.execute(f'CREATE TABLE {quoted["table"]} (a)')
+        con.execute(f'CREATE TRIGGER {quoted["trigger"]} AFTER INSERT ON {quoted["table"]} BEGIN SELECT 1; END')
+        con.execute(f'CREATE VIEW {quoted["view"]} AS SELECT 1 AS x')
+        con.commit()
+    world.tags = tags
+    problems, shown = set(), set()
+    for variant in ('', f'?{PERIOD_ALL}&{MESSAGES}', '?check_payments=1'):
+        found, columns = _check(server_port, world, '/miscellaneous' + variant)
+        problems |= found
+        shown |= columns
+    assert not problems, 'Die Seite gibt Namen roh aus:\n' + '\n'.join(sorted(problems))
+    assert {'sqlite_master.trigger', 'sqlite_master.view', 'sqlite_master.table'} <= shown, f'der Kasten zeigt die Namen nicht: {sorted(shown)}'
 
 
 # ── JSON ─────────────────────────────────────────────────────────────────────

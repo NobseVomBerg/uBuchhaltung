@@ -395,6 +395,14 @@ def _about_stats():
 #: Meldung der About-Seite, wenn der DB-Export gescheitert ist (``/about?export=error``): fest, der volle Fehler steht im Server-Log.
 DB_EXPORT_FAILED_TEXT = 'Der DB-Export ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
 
+#: Der Satz für einen Administrator in einer Sitzung mit „Angemeldet bleiben“: Die SQL-Konsole steht ihr nicht zur Verfügung (``auth.sql_console_remembered``).
+#: Er steht fest hier, als Hinweis auf der About-Seite (``_about_console_remembered``) und als Antwort von ``POST /execute_sql`` (403).
+CONSOLE_REMEMBERED_TEXT = 'Die SQL-Konsole steht in einer Sitzung mit „Angemeldet bleiben“ nicht zur Verfügung – bitte am PC neu anmelden.'
+
+#: Derselbe Satz für die übrigen Werkzeuge des Administrators (``auth.admin_tools_remembered``): als Antwort von ``POST /db_export`` und ``POST /data/reset`` (403) und
+#: als Hinweis im Kasten „Bestand leeren“ auf *Daten*. Der Satz steht nur hier.
+FUNCTION_REMEMBERED_TEXT = 'Diese Funktion steht in einer Sitzung mit „Angemeldet bleiben“ nicht zur Verfügung – bitte am PC neu anmelden.'
+
 
 def _digits(query, name):
     """Der Wert des Query-Parameters ``name`` als Zahl: genau ein Wert aus 1 bis 18 ASCII-Ziffern, sonst ``None``."""
@@ -431,11 +439,11 @@ def _about_database_overview(db):
 def _about_sql_console():
     """Der Kasten „SQL-Befehle ausführen“ samt der Vorlage „Zeitbereich löschen“ und seinem Skript – HTML und Skript wie bis dahin auf der
     Seite Sonstiges (gleiche IDs, gleiche Funktionen), nur ohne den Platz im Raster dort. Er geht an ``POST /execute_sql``
-    (``handlers.handle_execute_sql``); die Seite zeigt ihn nur, wo ``auth.sql_console_allowed()`` gilt."""
+    (``handlers.handle_execute_sql``); die Seite zeigt ihn nur, wo ``auth.sql_console_allowed()`` gilt (anderswo ``_about_console_remembered`` bzw. nichts)."""
     s = '<div class="rectRounded">'
     s += '''
         <h2>SQL-Befehle ausführen</h2>
-        Gib hier SQL-Befehle ein (mehrere Befehle durch Semikolon getrennt). Eine Anfrage läuft höchstens 60 Sekunden, sehr große Ausgaben werden gekürzt:<br>
+        Gib hier SQL-Befehle ein (mehrere Befehle durch Semikolon getrennt). Zeitgrenze je Anfrage: 60 Sekunden, sehr große Ausgaben werden gekürzt:<br>
         <textarea id="sql_input" rows="15" cols="100" class="textareaSql" placeholder="SELECT * FROM ChartOfAccounts WHERE AccountNumber = 6805;"></textarea>
         <div class="rowWithObjects">
             <label><input type="checkbox" id="sql_write" autocomplete="off">&nbsp;Schreiben erlauben</label>
@@ -544,6 +552,12 @@ def _about_sql_console():
     return s
 
 
+def _about_console_remembered():
+    """Der Hinweis statt der SQL-Konsole für einen Administrator in einer Sitzung mit „Angemeldet bleiben“ (``CONSOLE_REMEMBERED_TEXT``): ein Kasten mit dem festen
+    Satz – ohne Eingabefeld, Knopf und Skript. Vorhandene Klassen."""
+    return f'<div class="rectRounded"><p class="hint">{_html.escape(CONSOLE_REMEMBERED_TEXT, quote=True)}</p></div>'
+
+
 def _about_db_export(query):
     """Der Kasten „DB-Export“ (``POST /db_export``) – er hängt an der SQL-Konsole und steht nur, wo sie steht. ``query``: die Query der Adresse; nennt
     sie das Ergebnis eines Exports (``export_message``), meldet ein Skript es nach dem Laden über ``appMsg`` (der Text als JSON in den Skriptblock)."""
@@ -571,7 +585,8 @@ def PageAbout(db=None, query=None):
 
     Mit ``db`` (der Server übergibt sie immer) folgen auf „Projekt in Zahlen“ die Datenbank-Übersicht – für jeden angemeldeten Benutzer –
     und, nur für die, die die SQL-Konsole benutzen dürfen (``auth.sql_console_allowed``), ganz unten die SQL-Konsole und der DB-Export;
-    wer sie nicht benutzen darf, sieht weder die Kästen noch ihre Skripte. Ohne ``db`` bleibt die Seite, wie sie war.
+    wer sie nicht benutzen darf, sieht weder die Kästen noch ihre Skripte. Einzige Ausnahme: Ein Administrator in einer Sitzung mit „Angemeldet bleiben“
+    (``auth.sql_console_remembered``) sieht an ihrer Stelle den festen Hinweis ``CONSOLE_REMEMBERED_TEXT``. Ohne ``db`` bleibt die Seite, wie sie war.
     ``query``: die Query der Adresse (``parse_qs``); sie trägt nur das Ergebnis eines DB-Exports (``export_message``)."""
     from version import APP_VERSION
     s = Header1('about')
@@ -607,6 +622,8 @@ Kommerzielle Lizenz ohne AGPL-Pflichten: <span id="licenseContact"><noscript>E-M
         s+= _about_database_overview(db)
         if _auth.sql_console_allowed():
             s+= '<br><br><div class="grid1Col gridMiddle">' + _about_sql_console() + _about_db_export(query or {}) + '</div>'
+        elif _auth.sql_console_remembered():
+            s+= '<br><br><div class="grid1Col gridMiddle">' + _about_console_remembered() + '</div>'
     s+= Footer()
     return s
 
