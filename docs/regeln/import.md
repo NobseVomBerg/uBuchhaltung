@@ -42,6 +42,10 @@
   = `unparsed`; Saldozeilen und Strichzeilen (U+2500–U+257F) gehören zu keiner Buchung. `daterange` meldet auch ein Datum mehr
   als 31 Tage NACH dem Belegdatum (`MAX_DAYS_AFTER_DOCUMENT`). Ein als Auszug erkanntes PDF ohne Umsätze ist eine Warnung, kein
   Beleg. Texte fest in `FILE_WARN_LABELS`.
+- DKB-PDF (`DocumentParser.parse_bank_statement_dkb`): Jahr nur aus dem Zeitraum im Kopf (`_dkb_year_range`, sonst `None`: Die Buchungen
+  tragen dann das laufende Jahr, und der Auszug trägt `no_year`); nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`),
+  nie das heutige; bricht das Lesen mitten im Auszug ab, bleibt das Gelesene mit dem Befund `parse_error`
+  (`tests/test_dkb_pdf_dates.py`).
 
 ### PDF im Kindprozess lesen – nicht aufweichen
 
