@@ -9,24 +9,26 @@ Steuerzeichen in Beschreibung, Befehl und Parametern stehen sichtbar maskiert da
 
 ``sql_operations.sql`` ist zum Nachspielen: ein Befehl samt ``;`` je Eintrag. Leerraum außerhalb von Zeichenketten, Bezeichnern in
 Anführungszeichen und Kommentaren wird zu einem Leerzeichen; deren Inhalt bleibt Byte für Byte, sodass das Nachspielen dieselben Werte
-schreibt – auch bei mehrzeiligen Formularwerten (``Database._log_sql``) und bei Tabulatoren. Ein Wert mit Zeilenumbruch verteilt seinen
-Eintrag auf mehrere Zeilen.
+schreibt – auch bei mehrzeiligen Formularwerten (``Database._log_sql``) und bei Tabulatoren. Ein Literal mit Zeilenumbruch, das ``log_sql`` selbst
+bekommt (so schreibt die SQL-Konsole), verteilt seinen Eintrag auf mehrere Zeilen.
 
 Wer die beiden Dateien liest: Rotation und Komprimierung arbeiten auf Bytes (tests/test_log_rotation.py), ``stock_reset`` löscht nach dem
 Dateinamen (tests/test_stock_reset.py), die Tests der Schreibwege lesen die Datei mit ``splitlines`` und suchen ihre einzeiligen Befehle
 (sie enthalten keinen Zeilenumbruch in einem Wert). Das SQL-Protokoll der SQL-Konsole steht in tests/test_sql_console_modes.py. Alle Namen
 und Werte sind erfunden.
 
-Die Schreibwege der Datenbankschicht (``Database._log_sql``) setzen jedes Steuerzeichen eines Textwerts als ``char(…)`` in den Befehl
-(``db.core.log_sql_literal``): Jeder Eintrag in ``sql_operations.sql`` ist EINE Zeile und spielt mit jedem Werkzeug – ``executescript``, Zeile für
-Zeile – dieselben Werte zurück, auch als Typ ``text``. Im lesbaren Protokoll stehen auch Formatzeichen (Richtungsumschalter, Nullbreite-Zeichen, BOM)
-sichtbar maskiert. Scheitert das Schreiben des Protokolls nach dem Commit, bleibt die Buchung geschrieben (Warnung im Server-Log).
+Die Schreibwege der Datenbankschicht (``Database._log_sql``) setzen einen Textwert mit Steuerzeichen als ``CAST(X'<UTF-8 als Hex>' AS TEXT)`` in den
+Befehl (``db.core.log_sql_literal``): Jeder Eintrag in ``sql_operations.sql`` ist EINE Zeile und spielt mit jedem Werkzeug – ``executescript``, Zeile für
+Zeile – dieselben Werte zurück, auch als Typ ``text`` und in Spalten jeder Affinität; Zeit und Größe wachsen linear mit dem Wert. Im lesbaren Protokoll
+stehen auch Formatzeichen (Richtungsumschalter, Nullbreite-Zeichen, BOM) sichtbar maskiert; gewöhnlicher Text mit Umlauten braucht dafür keinen Aufruf je
+Zeichen. Scheitert das Schreiben des Protokolls nach dem Commit, bleibt die Buchung geschrieben (Warnung im Server-Log).
 """
 import contextlib
 import os
 import random
 import re
 import sqlite3
+import time
 import unicodedata
 
 import pytest
@@ -34,6 +36,7 @@ import pytest
 import userctx
 from db import Database
 from db.core import _LOG_LITERAL_CONTROLS, log_sql_literal
+import document_parser
 from document_parser import DocumentParser, _mask_log_text, _readable_text, _replay_text, sql_pieces
 
 SEPARATOR = "=" * 80
@@ -320,32 +323,38 @@ def test_a_multiline_form_value_makes_one_entry_in_the_readable_log(tmp_db):
     lines = _entries(userctx.user_data_dir())
     assert len(lines) == 7 and lines.count(SEPARATOR) == 2
     assert sum(line.startswith("Timestamp: ") for line in lines) == 1
-    assert lines[4].startswith("SQL: INSERT INTO Articles (Name, Unit, UnitPrice, TaxRate, Description, Active) VALUES ('Beratung', 'Std.', 900000, 19, '")
-    assert "Rechnung RE-1 storniert" in lines[4]
-    assert "'Erste Zeile' || char(10,9) || 'Zweite  Zeile mit Tabulator' || char(13,10,9,9) || 'Dritte Zeile;" in lines[4]       # die Umbrüche stehen als char(…) da
+    assert lines[4].startswith("SQL: INSERT INTO Articles (Name, Unit, UnitPrice, TaxRate, Description, Active) VALUES ('Beratung', 'Std.', 900000, 19, CAST(X'")
+    assert "Rechnung RE-1 storniert" in lines[5]                                   # der Wert steht lesbar in der Zeile der Parameter (Umbrüche maskiert)
+    assert "Erste Zeile\\n\\tZweite  Zeile mit Tabulator\\r\\n\\t\\tDritte Zeile; mit -- und /* nicht */ Kommentar" in lines[5]
+    assert re.search(r"CAST\(X'[0-9a-f]+' AS TEXT\)", lines[4]) and "\\n" not in lines[4]       # im Befehl steht er als ein einziges, einzeiliges Literal
+
+
 
 
 # ── Werte als Literale: Steuerzeichen stehen nie roh im Befehl ───────────────
-#: (Wert, Literal): Steuerzeichen stehen als ``char(…)`` da, alles andere wie in einem einfachen Literal
+#: (Wert, Literal): Ein Text mit Steuerzeichen steht als ``CAST(X'<UTF-8 als Hex>' AS TEXT)`` da, alles andere wie in einem einfachen Literal
 LITERALS = [
     pytest.param("", "''", id="leer"),
     pytest.param("Beratung", "'Beratung'", id="ohne-Steuerzeichen"),
     pytest.param("O'Reilly", "'O''Reilly'", id="Hochkomma-verdoppelt"),
-    pytest.param("a\nb", "'a' || char(10) || 'b'", id="Zeilenumbruch"),
-    pytest.param("a\r\nb", "'a' || char(13,10) || 'b'", id="CRLF-in-einem-char"),
-    pytest.param("a\tb", "'a' || char(9) || 'b'", id="Tabulator"),
-    pytest.param("a\x00b", "'a' || char(0) || 'b'", id="NUL"),
-    pytest.param("\n", "char(10)", id="nur-ein-Steuerzeichen"),
-    pytest.param("\n\r\x00", "char(10,13,0)", id="nur-Steuerzeichen"),
-    pytest.param("\nab", "char(10) || 'ab'", id="Steuerzeichen-am-Anfang"),
-    pytest.param("ab\n", "'ab' || char(10)", id="Steuerzeichen-am-Ende"),
-    pytest.param("'\n'", "'''' || char(10) || ''''", id="Hochkomma-neben-Steuerzeichen"),
-    pytest.param("a\nb\nc", "'a' || char(10) || 'b' || char(10) || 'c'", id="mehrere-Umbrueche"),
-    pytest.param("a\x7fb\x85c\x9fd", "'a' || char(127) || 'b' || char(133) || 'c' || char(159) || 'd'", id="Steuerzeichen-ab-0x7f"),
-    pytest.param("a\u2028b\u2029c", "'a' || char(8232) || 'b' || char(8233) || 'c'", id="Zeilen-und-Absatztrenner"),
-    pytest.param("a\ufeffb", "'a' || char(65279) || 'b'", id="BOM"),
-    pytest.param("a\u00a0b\u3000c", "'a\u00a0b\u3000c'", id="Unicode-Leerraum-bleibt"),
-    pytest.param("a\u202eb\u200bc", "'a\u202eb\u200bc'", id="Formatzeichen-bleiben-im-Nachspiel-Protokoll"),
+    pytest.param("a\nb", "CAST(X'610a62' AS TEXT)", id="Zeilenumbruch"),
+    pytest.param("a\r\nb", "CAST(X'610d0a62' AS TEXT)", id="CRLF"),
+    pytest.param("a\tb", "CAST(X'610962' AS TEXT)", id="Tabulator"),
+    pytest.param("a\x00b", "CAST(X'610062' AS TEXT)", id="NUL"),
+    pytest.param("\n", "CAST(X'0a' AS TEXT)", id="nur-ein-Steuerzeichen"),
+    pytest.param("\n\r\x00", "CAST(X'0a0d00' AS TEXT)", id="nur-Steuerzeichen"),
+    pytest.param("\nab", "CAST(X'0a6162' AS TEXT)", id="Steuerzeichen-am-Anfang"),
+    pytest.param("ab\n", "CAST(X'61620a' AS TEXT)", id="Steuerzeichen-am-Ende"),
+    pytest.param("'\n'", "CAST(X'270a27' AS TEXT)", id="Hochkomma-neben-Steuerzeichen"),
+    pytest.param("a\nb\nc", "CAST(X'610a620a63' AS TEXT)", id="mehrere-Umbrueche"),
+    pytest.param("a\x7fb\x85c\x9fd", "CAST(X'617f62c28563c29f64' AS TEXT)", id="Steuerzeichen-ab-0x7f"),
+    pytest.param("a\N{LINE SEPARATOR}b\N{PARAGRAPH SEPARATOR}c", "CAST(X'61e280a862e280a963' AS TEXT)", id="Zeilen-und-Absatztrenner"),
+    pytest.param("a\N{ZERO WIDTH NO-BREAK SPACE}b", "CAST(X'61efbbbf62' AS TEXT)", id="BOM"),
+    pytest.param("\U0001f600\n\U00010400", "CAST(X'f09f98800af0909080' AS TEXT)", id="ausserhalb-der-BMP-mit-Umbruch"),
+    pytest.param("Käse\n€", "CAST(X'4bc3a473650ae282ac' AS TEXT)", id="Umlaute-und-Umbruch"),
+    pytest.param("a\N{NO-BREAK SPACE}b\N{IDEOGRAPHIC SPACE}c", "'a\N{NO-BREAK SPACE}b\N{IDEOGRAPHIC SPACE}c'", id="Unicode-Leerraum-bleibt"),
+    pytest.param("a\N{RIGHT-TO-LEFT OVERRIDE}b\N{ZERO WIDTH SPACE}c", "'a\N{RIGHT-TO-LEFT OVERRIDE}b\N{ZERO WIDTH SPACE}c'",
+                 id="Formatzeichen-bleiben-im-Nachspiel-Protokoll"),
     pytest.param("Käse für 5 € 😀", "'Käse für 5 € 😀'", id="Umlaute-und-mehr"),
 ]
 
@@ -357,7 +366,7 @@ def _evaluated(literal):
 
 
 @pytest.mark.parametrize("value, literal", LITERALS)
-def test_a_text_literal_carries_control_characters_as_char_calls(value, literal):
+def test_a_text_literal_carries_control_characters_as_a_cast_of_its_bytes(value, literal):
     assert log_sql_literal(value) == literal
     assert len(log_sql_literal(value).splitlines()) == 1
 
@@ -384,25 +393,76 @@ def test_other_parameters_are_unchanged(value, literal):
     assert log_sql_literal(value) == literal
 
 
-def test_a_long_run_of_control_characters_is_split_over_several_char_calls():
-    """Ein ``char(…)`` nimmt nicht beliebig viele Argumente (SQLite: je nach Bauart 127): Ein langer Lauf von Steuerzeichen steht in Stücken da."""
-    value = "x" + "\n" * 120 + "y"
-    literal = log_sql_literal(value)
-    assert literal.count("char(") == 3 and literal.count("||") == 4                       # 50 + 50 + 20 Zeichen, dazu ``'x'`` und ``'y'``
-    assert max(call.count(",") + 1 for call in re.findall(r"char\(([^)]*)\)", literal)) == 50
-    assert _evaluated(literal) == ("text", value.encode().hex().upper())
+def test_the_cast_form_has_no_limit_for_arguments_or_depth():
+    """Keine Grenze für die Zahl der Steuerzeichen oder der Teile: Der Wert ist immer EIN ``CAST`` – ohne ``||``, ohne Klammern darum. SQLite begrenzt die Argumente einer
+    Funktion (``char``: je nach Bauart 127) und die Tiefe eines Ausdrucks (1000); ein einzelnes Blob-Literal kennt beides nicht."""
+    for value in ("\n" * 200, "x" + "\n" * 5000 + "y", "Zeile\n" * 20_000, "a\n" * 20_000):
+        literal = log_sql_literal(value)
+        assert literal.startswith("CAST(X'") and literal.endswith("' AS TEXT)")
+        assert "||" not in literal and literal.count("(") == 1 and literal.count(")") == 1
+        assert _evaluated(literal) == ("text", value.encode("utf-8").hex().upper())
 
 
-@pytest.mark.parametrize("lines", [101, 300, 20_000], ids=["gerade-ueber-der-Grenze", "mehrere-hundert", "sehr-lang"])
-def test_a_value_with_very_many_line_breaks_stays_within_the_expression_depth_of_sqlite(lines):
-    """Eine Kette ``a || b || …`` ist so tief, wie sie lang ist, und SQLite begrenzt die Tiefe eines Ausdrucks auf 1000 – ein Text mit tausend Zeilen
-    brächte das Nachspielen zum Scheitern. Lange Verkettungen sind deshalb geklammert."""
-    value = "\n".join(f"Zeile {number}" for number in range(lines))
-    literal = log_sql_literal(value)
-    assert len(literal.splitlines()) == 1
-    if lines > 100:
-        assert "(" in literal.replace("char(", "")                                       # geklammert
-    assert _evaluated(literal) == ("text", value.encode("utf-8").hex().upper())
+#: Werte für die Probe über die Affinitäten der Spalten: Steuerzeichen am Anfang, in der Mitte und am Ende, NUL, nur Steuerzeichen, leerer Text, Text, der wie eine Zahl
+#: aussieht (mit Leerraum, Exponent, Vorzeichen), Zeichen außerhalb der BMP, dazu die Trenner und das BOM, die ``str.splitlines`` und manche Werkzeuge kennen
+AFFINITY_VALUES = ["", "x", "a\nb", "a\x00b", "\x00", "\n", "\n\r\t", "\n\x00\x1f", "12", "12\n", "\n12", " 12 \n", "1e3\n", "0x10\n", "-7\r\n", "12\x00", "3.5\n",
+                   "+5\x0c", "00012\n", "1 2\n", "1\n2", "😀\n😀", "\U0001d173\n", "\n\U00010400", "\N{LINE SEPARATOR}", "5\N{PARAGRAPH SEPARATOR}",
+                   "\N{ZERO WIDTH NO-BREAK SPACE}", "\x85", "\x7f", "it's\n", "\N{ARABIC-INDIC DIGIT ONE}\n"]
+AFFINITY_TABLE = "CREATE TABLE T (A TEXT, B NUMERIC, C, D INTEGER, E REAL)"             # C ohne deklarierten Typ: keine Affinität
+AFFINITY_STATE = "SELECT typeof(A), hex(A), typeof(B), hex(B), typeof(C), hex(C), typeof(D), hex(D), typeof(E), hex(E) FROM T ORDER BY rowid"
+
+
+def test_a_replayed_text_has_the_same_value_and_type_in_columns_of_every_affinity(tmp_db):
+    """Was ``Database._log_sql`` schreibt, spielt in Spalten mit TEXT-, NUMERIC-, INTEGER-, REAL- und ohne Affinität denselben Wert mit demselben Typ zurück wie der gebundene
+    Parameter – auch ein Text, der wie eine Zahl aussieht (die Spalte wendet ihre Affinität auf beide gleich an), NUL, leerer Text und Zeichen außerhalb der BMP –, als
+    Skript (``executescript``) wie Zeile für Zeile."""
+    insert = "INSERT INTO T (A, B, C, D, E) VALUES (?, ?, ?, ?, ?)"
+    with contextlib.closing(sqlite3.connect(":memory:")) as live:
+        live.execute(AFFINITY_TABLE)
+        for value in AFFINITY_VALUES:
+            live.execute(insert, (value,) * 5)
+            assert tmp_db._log_sql(insert, (value,) * 5, "Affinität") is True
+        expected = live.execute(AFFINITY_STATE).fetchall()
+    assert {"text", "integer", "real"} <= {row[2] for row in expected}                    # die Probe ist nicht leer: die NUMERIC-Spalte wandelt manche Texte um
+    assert {row[0] for row in expected} == {row[4] for row in expected} == {"text"}      # TEXT und ohne Affinität: jeder Wert bleibt Text
+
+    script = _read(userctx.user_data_dir(), "sql_operations.sql")
+    lines = script.splitlines()
+    assert len(lines) == len(AFFINITY_VALUES) == script.count("\n")                       # genau eine Zeile je Eintrag
+    with contextlib.closing(sqlite3.connect(":memory:")) as by_script:
+        by_script.execute(AFFINITY_TABLE)
+        by_script.executescript(script)
+        assert by_script.execute(AFFINITY_STATE).fetchall() == expected
+    with contextlib.closing(sqlite3.connect(":memory:")) as by_line:
+        by_line.execute(AFFINITY_TABLE)
+        for line in lines:
+            by_line.execute(line)
+        assert by_line.execute(AFFINITY_STATE).fetchall() == expected
+
+
+def test_a_large_value_is_logged_in_linear_time_and_size(tmp_db):
+    """Ein Wert von 2 MB mit einem Umbruch je zweitem Zeichen (ein langer Text aus einem Formular): gemessen rund 0,1 s und das Doppelte an Bytes im Nachspiel-Protokoll. Hart
+    geprüft wird die Größe, großzügig die Zeit – ein Mehrfaches der gemessenen. (Eine Verkettung mit ``char(…)`` brauchte dafür Sekunden und das Zehnfache an Bytes.)"""
+    value = "a\n" * 1_000_000
+    size = len(value.encode("utf-8"))
+    assert size == 2_000_000
+    folder = userctx.user_data_dir()
+    start = time.perf_counter()
+    assert tmp_db._log_sql("INSERT INTO T (A) VALUES (?)", (value,), "Groß") is True
+    elapsed = time.perf_counter() - start
+    sql_size = os.path.getsize(os.path.join(folder, "sql_operations.sql"))
+    log_size = os.path.getsize(os.path.join(folder, "sql_operations.log"))
+    assert sql_size <= 2.1 * size, f"{sql_size} Bytes im Nachspiel-Protokoll für {size} Bytes Wert"
+    assert log_size <= 5 * size, f"{log_size} Bytes im lesbaren Protokoll für {size} Bytes Wert"
+    assert elapsed < 2.0, f"{elapsed:.2f} s für {size} Bytes Wert"
+
+    script = _read(folder, "sql_operations.sql")
+    assert len(script.splitlines()) == 1
+    with contextlib.closing(_new_table()) as replay:
+        start = time.perf_counter()
+        replay.executescript(script)
+        assert replay.execute("SELECT A = ?, typeof(A) FROM T", (value,)).fetchone() == (1, "text")
+    assert time.perf_counter() - start < 5.0
 
 
 def test_the_control_characters_of_the_literal_are_cc_and_the_two_separators_and_the_bom():
@@ -518,8 +578,7 @@ def test_a_multiline_form_value_is_one_line_in_the_replay_log(tmp_db):
     tmp_db.insert_article("Beratung", "Std.", 90, 19, MULTILINE)
     script = _read(userctx.user_data_dir(), "sql_operations.sql")
     assert script == ("INSERT INTO Articles (Name, Unit, UnitPrice, TaxRate, Description, Active) VALUES ('Beratung', 'Std.', 900000, 19, "
-                      "'Erste Zeile' || char(10,9) || 'Zweite  Zeile mit Tabulator' || char(13,10,9,9) || 'Dritte Zeile; mit -- und /* nicht */ Kommentar' "
-                      "|| char(10,10) || '  Ende ', 1);\n")
+                      f"CAST(X'{MULTILINE.encode('utf-8').hex()}' AS TEXT), 1);\n")
 
 
 def test_a_value_with_a_nul_character_replays_in_every_way(tmp_db):
@@ -569,6 +628,104 @@ def test_every_control_and_format_character_is_masked_and_every_other_one_stays(
     others = "".join(chr(code) for code in list(range(0x10000)) + list(range(0x10000, 0x110000, 5)) if not 0xD800 <= code <= 0xDFFF
                      and not (unicodedata.category(chr(code)) in ("Cc", "Cf") or code in (0x2028, 0x2029)))
     assert _mask_log_text(others) == others
+
+
+def _best_of(function, repetitions=3):
+    """Die kürzeste Dauer von ``repetitions`` Läufen (Sekunden): ein Ausreißer – ein Zeitschlitz, den der Rechner anderweitig vergibt – zählt nicht."""
+    best = None
+    for _ in range(repetitions):
+        start = time.perf_counter()
+        function()
+        elapsed = time.perf_counter() - start
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def test_ordinary_text_with_umlauts_is_masked_in_a_flash():
+    """Ein druckbarer Text braucht keine Maske – auch mit Umlauten und Emojis nicht: ``_mask_log_text`` ruft für kein Zeichen Python auf. Fünf Millionen Zeichen: gemessen wenige
+    Millisekunden. Die Grenze ist großzügig; ein Aufruf je Nicht-ASCII-Zeichen brauchte rund eine Sekunde."""
+    for text in ("äöüß€" * 1_000_000, "Rechnung für Müller & Söhne – Beratung 19 % USt. " * 100_000, "😀ä" * 2_500_000, "abcde" * 1_000_000):
+        assert _best_of(lambda: _mask_log_text(text)) < 0.3, len(text)
+        assert _mask_log_text(text) == text
+
+
+def test_a_text_with_a_few_control_characters_is_masked_without_a_call_per_character():
+    text = "äöüß€" * 1_000_000 + "\n" + "ä" * 10
+    assert _best_of(lambda: _mask_log_text(text)) < 1.0                                    # gemessen rund 0,06 s
+    assert _mask_log_text(text) == "äöüß€" * 1_000_000 + "\\n" + "ä" * 10
+
+
+def test_a_text_of_nothing_but_control_characters_is_masked_in_reasonable_time():
+    assert _best_of(lambda: _mask_log_text("a\n" * 1_000_000)) < 3.0                       # gemessen rund 0,1 s
+    assert _mask_log_text("a\n" * 3) == "a\\na\\na\\n"
+
+
+def test_the_pattern_and_table_of_the_mask_are_built_once_per_process():
+    first = document_parser._log_mask_tables()
+    assert document_parser._log_mask_tables() is first
+    start = time.perf_counter()
+    for _ in range(2000):
+        assert _mask_log_text("a\nb") == "a\\nb"
+    assert time.perf_counter() - start < 2.0                                               # bei jedem Aufruf neu gebaut brauchte es Minuten
+
+
+def test_ordinary_text_builds_neither_pattern_nor_table(monkeypatch):
+    """Der Schnellweg ist keine Frage der Messung: Ein druckbarer Text – mit Umlauten, Euro-Zeichen und Emojis – kommt zurück, ohne dass Muster und Tabelle gebaut werden; erst der erste Text
+    mit einem Steuerzeichen baut sie."""
+    monkeypatch.setattr(document_parser, '_log_mask', None)
+    for text in ('', 'abc', 'Rechnung für Müller & Söhne – Beratung 19 % USt.', '😀ä€'):
+        assert _mask_log_text(text) == text
+    assert document_parser._log_mask is None
+    assert _mask_log_text('a\nb') == 'a\\nb' and document_parser._log_mask is not None
+
+
+def test_only_the_characters_that_are_found_cost_a_table_lookup(monkeypatch):
+    """Ein Text mit wenigen Steuerzeichen kostet nicht ein Nachschlagen je Zeichen: Die Tabelle wird für genau die getroffenen Zeichen gefragt."""
+    pattern, table = document_parser._log_mask_tables()
+    lookups = []
+
+    class Counting(dict):
+        def __getitem__(self, key):
+            lookups.append(key)
+            return super().__getitem__(key)
+
+        def get(self, key, default=None):
+            lookups.append(key)
+            return super().get(key, default)
+
+    monkeypatch.setattr(document_parser, '_log_mask', (pattern, Counting(table)))
+    backslash = chr(92)
+    text = 'äöüß€' * 20_000 + '\n' + 'x' * 5000 + chr(0x202e) + 'ä' * 10
+    assert _mask_log_text(text) == 'äöüß€' * 20_000 + backslash + 'n' + 'x' * 5000 + backslash + 'u202e' + 'ä' * 10
+    assert lookups == [10, 0x202e]
+
+
+def test_isprintable_is_false_for_every_character_the_mask_replaces():
+    """Warum der Vorweg-Test genügt: Für jedes maskierte Zeichen ist ``str.isprintable`` falsch – ein druckbarer Text hat nichts zu maskieren und kommt unverändert zurück."""
+    masked = [chr(code) for code in range(0x110000) if unicodedata.category(chr(code)) in ("Cc", "Cf") or code in (0x2028, 0x2029)]
+    assert len(masked) > 200 and not any(char.isprintable() for char in masked)
+
+
+def _reference_mask(text):
+    """Die Maske zeichenweise nach ihrer Beschreibung – langsam, aber ohne Muster, Tabelle und Vorweg-Test."""
+    shown = []
+    for char in text:
+        code = ord(char)
+        if unicodedata.category(char) in ("Cc", "Cf") or code in (0x2028, 0x2029):
+            shown.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(char)
+                         or (f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"))
+        else:
+            shown.append(char)
+    return "".join(shown)
+
+
+def test_the_mask_equals_its_description_applied_character_by_character():
+    rng = random.Random(5)
+    for _ in range(400):
+        text = _random_value(rng) + _random_value(rng)
+        assert _mask_log_text(text) == _reference_mask(text), ascii(text)
+    for text in ("", "plain", "Käse", "\N{NO-BREAK SPACE}", "\N{IDEOGRAPHIC SPACE}x\n", "😀\N{ZERO WIDTH JOINER}😀"):
+        assert _mask_log_text(text) == _reference_mask(text)
 
 
 # ── Ein Fehler beim Protokollieren nach dem Commit ───────────────────────────

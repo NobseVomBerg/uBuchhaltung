@@ -390,7 +390,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 ### About (`/about`)
 - Version, „Projekt in Zahlen“ und Datenbank-Übersicht. Ganz unten, nur für Administratoren: **SQL-Konsole** (auf die eigene Datenbank beschränkt, ohne den
   Haken „Schreiben erlauben“ nur lesend; Hilfen wie „Zeitbereich löschen“) und **DB-Export** (`db-export.sql` im Datenordner des Benutzers).
-  In einer Sitzung mit „Angemeldet bleiben“ stehen SQL-Konsole, DB-Export und „Bestand leeren“ nicht zur Verfügung.
+  In einer Sitzung mit „Angemeldet bleiben“ stehen SQL-Konsole, DB-Export, „Bestand leeren“, die Benutzerverwaltung und die Sicherungen nicht zur Verfügung.
 
 ---
 

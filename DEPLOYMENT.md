@@ -149,15 +149,18 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
   Sicherung der App benutzen; eine laufende Datenbank nicht einfach kopieren).
 - *Daten → Datensicherung* legt Archive an und bietet sie samt den Kopien der Datenbank vor einer Programm-Umstellung zum
   Herunterladen an; die Wiederherstellung steht auf derselben Seite. Auf einen Datenordner gehört nur ein Serverprozess.
+  In einer Sitzung mit „Angemeldet bleiben“ (mobile Anmeldung) stehen die Sicherungen für keinen Benutzer zur Verfügung – Anlegen,
+  Herunterladen, Wiederherstellen und Löschen gehen nur in einer gewöhnlichen Anmeldung (am PC oder am Handy ohne den Haken).
   Bleibt nach einem Absturz mitten im Wiederherstellen ein Ordner `backup/replaced_…` zurück, enthält er den Stand von
   davor – von dort zurückkopieren und den Ordner erst danach löschen. Regeln: `docs/regeln/sicherung.md`.
 - Ist ein Ordner im Datenverzeichnis nur ein Link auf einen anderen Ort (z. B. Belege auf einem NAS), ersetzt „vorher
   löschen“ bei der Wiederherstellung den Link durch einen normalen Ordner; das Linkziel bleibt unberührt. Als eigenes
   Volume eingebundene Ordner bleiben eingebunden.
 - Das Löschen eines Nutzers in der Benutzerverwaltung entfernt nur das Login; sein Datenverzeichnis bleibt erhalten und
-  kann bei Bedarf von Hand entfernt werden.
+  kann bei Bedarf von Hand entfernt werden. Die Benutzerverwaltung ändert nur, wer sich ohne „Angemeldet bleiben“ angemeldet hat – in
+  einer Sitzung mit dem Haken ist sie nur lesbar (auch das eigene Passwort und die automatische Anmeldung lassen sich dort nicht ändern).
 - Die **SQL-Konsole** und der **DB-Export** stehen auf der Seite *About* (ganz unten) und nur Administratoren zur
-  Verfügung – in einer Sitzung mit „Angemeldet bleiben“ weder sie noch „Bestand leeren“; die Konsole arbeitet nur auf der
+  Verfügung – in einer Sitzung mit „Angemeldet bleiben“ (mobile Anmeldung) weder sie noch „Bestand leeren“, die Benutzerverwaltung und die Sicherungen; die Konsole arbeitet nur auf der
   eigenen Datenbank des angemeldeten Nutzers und läuft lesend, solange „Schreiben erlauben“ nicht angekreuzt ist. Vor
   Änderungen eine Datensicherung anlegen. Regeln und Grenzen: `docs/regeln/sicherheit.md`.
 - Schema-Migrationen: Bestehende Datenbanken werden beim Start automatisch auf den aktuellen Stand gebracht. Davor legt die

@@ -11,7 +11,8 @@
 
 * Die SQL-Konsole steht einer gemerkten Sitzung nicht offen, auch einem Administrator nicht (``auth.sql_console_allowed``): Der Türsteher stellt das Merkmal
   der Sitzung je Anfrage im Request-Kontext bereit (``userctx.remembered_session``); ``POST /execute_sql`` antwortet 403 mit einem festen Satz, die
-  About-Seite zeigt ihn statt der Konsole. Alles andere – Seiten, Rechte, Nicht-Administratoren, automatische Anmeldung – bleibt, wie es war.
+  About-Seite zeigt ihn statt der Konsole. Dasselbe gilt für DB-Export und „Bestand leeren“ (mit einem eigenen Satz). Die Benutzerverwaltung und die Sicherungen sind einer gemerkten Sitzung
+  ebenfalls zu (``tests/test_remember_locks.py``); alles andere – Seiten, Rechte, Nicht-Administratoren, automatische Anmeldung – bleibt, wie es war.
 
 Die Uhr der Sitzungen (``auth._now``) wird festgehalten; Namen und Passwörter sind erfundene Testwerte.
 """
@@ -452,9 +453,36 @@ def test_a_renewal_that_meets_an_ended_session_reports_no_new_lifetime(auth_db, 
             return getattr(self._con, name)
 
     monkeypatch.setattr(auth, '_conn', lambda db_path=None: Ending(real(db_path)))
-    assert use(token, auth_db, now=BASE + 2 * DAY) == ('alice', None)
+    assert auth.use_session(token, auth_db, now=BASE + 2 * DAY) == ('alice', None, True)       # für diese Anfrage bleibt sie eine gemerkte
     monkeypatch.undo()
     assert row_of(token, auth_db) is None
+
+
+def test_a_renewal_that_finds_the_database_busy_keeps_the_session_remembered(auth_db, monkeypatch):
+    """Lässt sich die Verlängerung gerade nicht schreiben (Datenbank belegt), gilt die Sitzung bis zu ihrem bisherigen Ablauf weiter – und zwar als gemerkte,
+    sonst stünde einer gemerkten Sitzung für diese Anfrage die SQL-Konsole offen. Die Zeile bleibt, wie sie war; die nächste Anfrage verlängert."""
+    token = remembered(auth_db)
+    real = auth._conn
+
+    class Busy:
+        """Verbindung, deren UPDATE an einer gesperrten Datenbank scheitert."""
+        def __init__(self, con):
+            self._con = con
+
+        def execute(self, sql, *args):
+            if sql.startswith('UPDATE Sessions'):
+                raise sqlite3.OperationalError('database is locked')
+            return self._con.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    monkeypatch.setattr(auth, '_conn', lambda db_path=None: Busy(real(db_path)))
+    assert auth.use_session(token, auth_db, now=BASE + 2 * DAY) == ('alice', None, True)
+    assert row_of(token, auth_db) == (BASE + TTL, 1)
+    monkeypatch.undo()
+    assert auth.use_session(token, auth_db, now=BASE + 2 * DAY) == ('alice', TTL, True)
+    assert row_of(token, auth_db) == (BASE + 2 * DAY + TTL, 1)
 
 
 # ── 21. Keep-Alive ─────────────────────────────────────────────────────────────────────
@@ -662,7 +690,7 @@ def test_the_about_page_of_a_non_administrator_stays_as_it_was(server_port, peop
 def test_the_other_pages_and_rights_of_a_remembered_session_stay_open(server_port, people):
     for path in ('/about', '/miscellaneous', '/users', '/masterdata', '/m', '/m/worktime'):
         assert get(server_port, path, headers=people.admin_kept.headers).status == 200, path
-    assert 'Benutzer' in get(server_port, '/users', headers=people.admin_kept.headers).text           # die Benutzerverwaltung des Administrators bleibt
+    assert 'Benutzer' in get(server_port, '/users', headers=people.admin_kept.headers).text           # die Liste der Benutzer bleibt lesbar (die Formulare nicht: test_remember_locks.py)
 
 
 # ── DB-Export und „Bestand leeren“: dieselbe Sperre, ein eigener Satz für die gemerkte Sitzung ──
@@ -739,11 +767,11 @@ def test_the_reset_box_for_each_kind_of_session(server_port, people):
     assert box, 'kein Kasten mit dem Hinweis'
     assert box.group(1).strip() == f'<p class="hint">{FUNCTION_SENTENCE}</p>'                              # Titel und Satz, nichts sonst
     assert '/data/reset' not in page and 'confirm_word' not in page and 'Gelöscht werden' not in page      # kein Formular, kein Feld, kein Skript des Kastens
-    assert page.count(FUNCTION_SENTENCE) == 1
 
     for who in (people.bob_plain, people.bob_kept):                                                         # Nicht-Administratoren: wie bisher gar nichts
         other = get(server_port, '/miscellaneous', headers=who.headers).text
-        assert 'Bestand leeren' not in other and '/data/reset' not in other and FUNCTION_SENTENCE not in other
+        assert 'Bestand leeren' not in other and '/data/reset' not in other
+    assert FUNCTION_SENTENCE not in get(server_port, '/miscellaneous', headers=people.bob_plain.headers).text      # die Kästen der Sicherungen zeigen ihn nur der gemerkten Sitzung
 
 
 def test_the_reset_hint_is_masked_like_every_text_put_into_a_page(tmp_db, monkeypatch):
@@ -820,7 +848,7 @@ def test_the_flag_does_not_leak_between_the_requests_of_one_connection(server_po
         assert SENTENCE in conn.get('/about', kept.headers).text
         assert conn.get('/login').status == 200                              # eine Anfrage ohne Sitzung dazwischen
         assert attempt(conn, ordinary) == 200 and attempt(conn, kept) == 403
-        assert 'Benutzer' in conn.get('/users', kept.headers).text            # die Rechte der gemerkten Sitzung sind sonst dieselben
+        assert 'Benutzer' in conn.get('/users', kept.headers).text            # die Seiten der gemerkten Sitzung sind sonst dieselben
 
 
 def test_the_flag_of_a_connection_with_the_phone_session_does_not_reach_a_later_non_administrator(server_port, people):

@@ -8,14 +8,19 @@ Nur für Administratoren. Erlaubt das Anlegen, Löschen,
 Zurücksetzen des Passworts und Umschalten des Admin-Status von Benutzern sowie
 das Ein-/Ausschalten der automatischen Anmeldung.
 Verwendet ausschließlich vorhandene Style-Klassen.
+
+In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) bleibt die Liste der Benutzer lesbar; statt der Formulare steht der feste Satz
+``pages.FUNCTION_REMEMBERED_TEXT`` da – die Routen unter ``/users/`` lehnen so eine Sitzung ab (``server/app.py``).
 """
 import html as _html
+import auth
 from .pages import Header1, Header2, Header3, Footer
 
 
 def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_login_user=None):
     """users: Liste (Username, IsAdmin, CreatedAt). current_user: angemeldeter Admin.
     auto_login_user: Administrator, der automatisch angemeldet wird (oder None)."""
+    locked = auth.remembered_request()
     s = Header1('masterdata')
     s += Header2('<a href="/masterdata">Stammdaten</a> -> <span id="ActivePage">🔑 Benutzer</span>')
     s += Header3()
@@ -31,11 +36,15 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
     s += '<div class="rectRounded">'
     s += '<h2>👥 Benutzerverwaltung</h2>'
     s += '<table>'
-    s += '<tr><th>Benutzer</th><th>Admin</th><th>Angelegt</th><th>Aktionen</th></tr>'
+    s += '<tr><th>Benutzer</th><th>Admin</th><th>Angelegt</th>' + ('' if locked else '<th>Aktionen</th>') + '</tr>'
     for username, is_admin, created in users:
         u = _html.escape(username)
-        is_self = (username == current_user)
         admin_badge = '✓' if is_admin else '–'
+        if locked:
+            s += (f'<tr><td>{u}</td><td style="text-align:center">{admin_badge}</td>'
+                  f'<td>{_html.escape(str(created or ""))}</td></tr>')
+            continue
+        is_self = (username == current_user)
         # Aktionen je Zeile (eigene kleine Formulare mit CSRF-Token)
         actions = (
             f'<form method="POST" action="/users/reset-password" class="rowWithObjects" style="display:inline-flex">'
@@ -66,6 +75,13 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
               f'<td>{_html.escape(str(created or ""))}</td><td>{actions}</td></tr>')
     s += '</table>'
     s += '</div>'
+
+    if locked:
+        from .pages import FUNCTION_REMEMBERED_TEXT
+        s += f'<div class="rectRounded"><p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p></div>'
+        s += '</div>'
+        s += Footer()
+        return s
 
     # ── Automatische Anmeldung ───────────────────────────────────────────────
     c = _html.escape(csrf)

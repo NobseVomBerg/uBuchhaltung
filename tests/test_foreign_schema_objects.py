@@ -8,7 +8,8 @@ Sicherung. Die Seite *Daten* zeigt sie, sperrt aber nichts:
 
 * **Die Funktion:** ``[(Art, Name, Tabelle)]`` aller Trigger und Sichten in ``sqlite_master``, die das Schema der App nicht selbst anlegt, sortiert; nur lesend.
   Was die App anlegt, kommt aus dem Schema selbst – einer frisch eingerichteten Datenbank im Speicher, einmal je Prozess gebildet –, nie aus einer Liste von Hand
-  (der Test baut das Schema um und sieht, dass die Referenz mitgeht). Interne Objekte von SQLite und die Schattentabellen virtueller Tabellen zählen nicht.
+  (der Test baut das Schema um und sieht, dass die Referenz mitgeht). Ein Objekt mit dem Namen ``sqlite_…`` zählt wie jedes andere (SQLite hat keine internen
+  Trigger oder Sichten); die Schattentabellen virtueller Tabellen sind Tabellen und kommen nicht vor.
   Scheitert die Abfrage oder die Einrichtung der Referenz, bleibt die Liste leer, und der Fehler steht im Server-Log.
 * **Der Kasten:** Er steht auf *Daten* nur bei Funden – auch im Demo-Modus –, nennt Art und Namen, nie den SQL-Text eines Objekts, hat keinen Knopf, und jeder Name
   steht maskiert da (``tests/test_output_sweep.py`` prüft ihn mit der Nutzlast des Durchlaufs).
@@ -137,35 +138,23 @@ def test_the_kind_counts_even_when_name_and_table_are_the_same(tmp_path, monkeyp
     assert db.foreign_schema_objects() == [('trigger', 'dup', 'dup')]
 
 
-def test_internal_objects_of_sqlite_do_not_count(tmp_db, monkeypatch):
-    """Objekte mit dem Präfix ``sqlite_`` gehören SQLite selbst – ein Trigger oder eine Sicht dieses Namens lässt sich nicht anlegen, aber eine Zeile der Tabelle
-    ``sqlite_master`` kann so heißen (hier vorgetäuscht): Sie steht nicht in der Liste, die anderen schon."""
-    _execute(tmp_db, 'CREATE VIEW Sicht AS SELECT 1 AS x')
-    real = Database._get_connection
-
-    class WithInternalRows:
-        def __init__(self, conn):
-            self._conn = conn
-
-        def execute(self, sql, *args):
-            cursor = self._conn.execute(sql, *args)
-            if 'FROM sqlite_master' in sql and 'trigger' in sql:
-                rows = cursor.fetchall() + [('trigger', 'sqlite_intern', 'Articles'), ('view', 'sqlite_sicht', 'sqlite_sicht')]
-                return SimpleCursor(rows)
-            return cursor
-
-        def close(self):
-            self._conn.close()
-
-    class SimpleCursor:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def fetchall(self):
-            return self._rows
-
-    monkeypatch.setattr(Database, '_get_connection', lambda self: WithInternalRows(real(self)))
-    assert tmp_db.foreign_schema_objects() == [('view', 'Sicht', 'Sicht')]
+def test_a_trigger_or_view_named_like_an_internal_object_is_listed_like_any_other(tmp_db):
+    """SQLite hat keine internen Trigger und Sichten: Ein Objekt, dessen Name mit ``sqlite_`` beginnt, ist keines von SQLite. Per ``CREATE`` lässt sich so ein Name nicht
+    anlegen, eine vorbereitete Datei oder Sicherung kann ihn aber tragen – hier mit ``PRAGMA writable_schema`` nachgebaut. Der Trigger ist wirksam, und beide stehen in der Liste."""
+    _execute(tmp_db, "CREATE TRIGGER evil AFTER INSERT ON Bookings BEGIN UPDATE Bookings SET Text = 'manipuliert' WHERE ID = NEW.ID; END",
+             'CREATE VIEW sicht AS SELECT 1 AS x')
+    with pytest.raises(sqlite3.OperationalError, match='reserved for internal use'):
+        _execute(tmp_db, 'CREATE TRIGGER sqlite_direkt AFTER INSERT ON Bookings BEGIN SELECT 1; END')
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute('PRAGMA writable_schema = ON')
+        con.execute("UPDATE sqlite_master SET name = 'sqlite_evil', sql = replace(sql, 'TRIGGER evil', 'TRIGGER sqlite_evil') WHERE type = 'trigger' AND name = 'evil'")
+        con.execute("UPDATE sqlite_master SET name = 'sqlite_sicht', tbl_name = 'sqlite_sicht', sql = replace(sql, 'VIEW sicht', 'VIEW sqlite_sicht') "
+                    "WHERE type = 'view' AND name = 'sicht'")
+        con.commit()
+    assert tmp_db.foreign_schema_objects() == [('trigger', 'sqlite_evil', 'Bookings'), ('view', 'sqlite_sicht', 'sqlite_sicht')]
+    booking = tmp_db.insert_booking('2026-01-02', 10, text='echt')
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        assert con.execute('SELECT Text FROM Bookings WHERE ID = ?', (booking,)).fetchone() == ('manipuliert',)         # er läuft wie jeder andere Trigger
 
 
 def test_the_shadow_tables_of_a_virtual_table_do_not_count(tmp_db):

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from http.cookies import SimpleCookie
 import contextlib
 import datetime
+import html
 import ipaddress
 import json
 import socket
@@ -821,15 +822,22 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             parts.append("Secure")
         return "; ".join(parts)
 
-    def _require_admin(self):
+    def _require_admin(self, ordinary_session=False):
         """True, wenn der angemeldete Nutzer Administrator ist; sonst wird bereits
-        eine Antwort (404/403) gesendet."""
+        eine Antwort (404/403) gesendet.
+
+        ``ordinary_session``: Die Aktion verlangt zusätzlich eine gewöhnliche Anmeldung. Aus einer Sitzung mit „Angemeldet bleiben“
+        (``auth.remembered_request``) antwortet die Route dann 403 mit ``pages.FUNCTION_REMEMBERED_TEXT`` – in der Form der Ablehnung
+        für Nicht-Administratoren, bevor etwas gelesen oder geschrieben wird. Ein Nicht-Administrator bekommt weiter seine Ablehnung."""
         if not userctx.auth_enabled():
             self.respond(404, "Seite nicht gefunden.")
             return False
         user = userctx.get_user()
         if not (user and auth.is_admin(user)):
             self.respond(403, "<h1>403</h1><p>Kein Zugriff – Administratorrechte erforderlich.</p>")
+            return False
+        if ordinary_session and auth.remembered_request():
+            self.respond(403, f"<h1>403</h1><p>{html.escape(pages.FUNCTION_REMEMBERED_TEXT, quote=True)}</p>")
             return False
         return True
 
@@ -1120,11 +1128,17 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         fremder oder ungültiger Name ist immer dieselbe Antwort (404, ohne Pfad). Die Route läuft vor dem Öffnen der Datenbank
         (``do_GET``): Sicherungen lassen sich auch holen, wenn sich die Datenbank nicht öffnen lässt.
 
+        Aus einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) gibt es nie eine Datei, für keinen Benutzer: 403 mit
+        ``pages.FUNCTION_REMEMBERED_TEXT`` als Klartext, vor jedem Nachsehen im Ordner ``backup/``.
+
         Nach den Köpfen darf nichts mehr in den allgemeinen 500-Zweig fallen – er schriebe eine zweite Antwort in den laufenden
         Body: Ein Fehler beim Senden endet mit geschlossener Verbindung, der Client sieht eine unvollständige Antwort."""
         plain = "text/plain; charset=utf-8"
         if not request_is_same_origin(self.headers):
             self.respond(403, backup.DOWNLOAD_FOREIGN, content_type=plain)
+            return
+        if auth.remembered_request():
+            self.respond(403, pages.FUNCTION_REMEMBERED_TEXT, content_type=plain)       # nie eine Datei, und nichts wird nachgesehen
             return
         names = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get('file', [])
         try:
@@ -2359,9 +2373,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         try:
             if self._post_action_routes(db, post_data):
                 return
-            # ── Benutzerverwaltung (nur Admin) ────────────────────────────
+            # ── Benutzerverwaltung (nur Admin in einer gewöhnlichen Anmeldung, nie aus einer Sitzung mit „Angemeldet bleiben“) ──
             if self.path == "/users/auto-login":
-                if not self._require_admin():
+                if not self._require_admin(ordinary_session=True):
                     return
                 location, login_as = handlers.handle_user_auto_login(post_data, userctx.get_user())
                 headers = {"Location": location}
@@ -2371,7 +2385,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(303, "", headers=headers)
             elif self.path in ("/users/create", "/users/delete",
                                "/users/reset-password", "/users/toggle-admin"):
-                if not self._require_admin():
+                if not self._require_admin(ordinary_session=True):
                     return
                 handler = {
                     "/users/create": handlers.handle_user_create,
@@ -2457,11 +2471,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._respond_form_result(handlers.handle_update_asset_category(db, post_data))
             # ── Datensicherung / Wiederherstellung ────────────────────────
             elif self.path == "/backup/create":
-                status_code, location = handlers.handle_backup_create(db, post_data)
-                self.respond(status_code, "", headers={"Location": location})
+                self._respond_form_result(handlers.handle_backup_create(db, post_data))
             elif self.path == "/backup/restore":
-                status_code, location = handlers.handle_backup_restore(db, post_data)
-                self.respond(status_code, "", headers={"Location": location})
+                self._respond_form_result(handlers.handle_backup_restore(db, post_data))
             # ─────────────────────────────────────────────────────────────
             # ──────────────────────────────────────────────────────────────
             # ── Legacy POST Redirects (Compatibility) ─────────────────────
