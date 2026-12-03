@@ -3,12 +3,16 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
 Seite „Daten“ (Adresse ``/miscellaneous``) – Datensicherung, vorhandene Sicherungen, Wiederherstellung, Bestand leeren (nur Administratoren,
-nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen; ganz oben, nur bei Funden, der Kasten „Werte, die keine Zahlen sind“ (``_numbers_box``). Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
+nicht im Demo-Modus), DATEV-Export, WISO-Importe und die Prüfung der Zahlungszuordnungen; ganz oben, nur bei Funden, die Kästen „Werte, die keine Zahlen sind“ (``_numbers_box``) und „Trigger und Sichten, die nicht von der App stammen“ (``_foreign_objects_box``). Die Datenbank-Übersicht, die SQL-Konsole und der DB-Export stehen auf der About-Seite (``pages.PageAbout``).
+
+In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) zeigen die Kästen der Sicherungen – Datensicherung samt Liste, Wiederherstellung, Reste, Bestand
+leeren – statt der Formulare und Verweise den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT``; die Kästen mit Befunden bleiben, wie sie sind.
 """
 import html as _html
 import re
 from datetime import datetime as _datetime
 from urllib.parse import quote as _quote
+import auth as _auth
 import demo as _demo
 from db import Database
 from db.tax_rates import FIXED_TAX_BPS
@@ -366,6 +370,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     # DB-Export stehen auf der About-Seite, siehe ``pages.PageAbout``); darüber, nur bei Funden, der Kasten der Zahlenspalten
     s += '\t<div class="grid1Col gridMiddle">'
     s += _numbers_box(db)
+    s += _foreign_objects_box(db)
     # ── DATEV Export ──────────────────────────────────────────────────────────
     s += '\t\t<div class="rectRounded">'
     import datetime
@@ -938,12 +943,19 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
 
     # ── Datensicherung ────────────────────────────────────────────────────────
     from server.backup import downloadable_backups as _downloadable_backups, list_backups as _list_backups
-    _backups = _list_backups(_userctx.user_data_dir())
+    from server.pages import FUNCTION_REMEMBERED_TEXT as _REMEMBERED_TEXT
+    # In einer Sitzung mit „Angemeldet bleiben“ sind die Wege der Sicherungen zu (``auth.remembered_request``: ``POST /backup/…`` und der Download): Statt der
+    # Formulare, Verweise und Skripte der Kästen „Datensicherung“ und „Wiederherstellung“ steht dort der feste Satz; der Ordner ``backup/`` wird nicht gelesen
+    _remembered = _auth.remembered_request()
+    _backups = [] if _remembered else _list_backups(_userctx.user_data_dir())
 
     # Zwei Spalten breit: Die Liste der Sicherungen (Name, Art, Datum, Größe, Herunterladen, Löschen) bricht in einer einzelnen Spalte
     # jeden Dateinamen mitten im Wort um; mit der Wiederherstellung daneben ist die letzte Zeile des Rasters voll
     s += '\t<div class="rectRounded box2">'
-    s += '''
+    if _remembered:
+        s += f'<h2>&#x1F4BE; Datensicherung</h2><p class="hint">{_html.escape(_REMEMBERED_TEXT, quote=True)}</p>'
+    else:
+        s += '''
         <h2>&#x1F4BE; Datensicherung</h2>
         <p>Sichert die Daten des angemeldeten Benutzers als Archiv in den Ordner <code>backup/</code> des Datenordners
         (7-Zip, ohne 7-Zip als <code>.zip</code>). Die Datenbank wird dabei als konsistenter Snapshot gesichert.
@@ -956,36 +968,36 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             </div>
         </form>
         '''
-    # Vorhandene Sicherungen zum Herunterladen und Löschen: Archive und Kopien vor einer Programm-Umstellung (Positivliste in
-    # ``backup.downloadable_backups``, dieselbe für beide Wege). Jeder Wert aus dem Dateisystem wird maskiert; der Link trägt den Namen
-    # prozentkodiert, der Knopf „Löschen“ den Namen als JSON (``appConfirmPost`` schickt ihn im Formularfeld ``file``). Im Demo-Modus
-    # teilen alle Besucher ein Verzeichnis: Dort gibt es den Knopf nicht (``POST /backup/delete`` ist 403).
-    _entries = _downloadable_backups(_userctx.user_data_dir())
-    _can_delete = not _demo.is_active()
-    if _entries:
-        s += ('<h3>Vorhandene Sicherungen</h3><table class="backupTable"><tr><th>Datei</th><th>Art</th><th>Angelegt</th>'
-              '<th class="num">Größe</th><th></th></tr>')
-        for _entry in _entries:
-            _kind = 'Sicherung' if _entry.kind == 'archive' else f'vor Umstellung auf {_entry.version} (nur Datenbank)'
-            _link = _html.escape('/backup/download?file=' + _quote(_entry.name, safe=''), quote=True)
-            _delete = ''
-            if _can_delete:
-                _note = '' if _entry.kind == 'archive' else ' Über sie führt der Weg zurück auf die Version vor der Umstellung.'
-                _question = _html.escape(_script_json(f'Sicherung {_entry.name} wirklich löschen?{_note}'), quote=True)
-                _file = _html.escape(_script_json(_entry.name), quote=True)
-                _delete = (' <button type="button" class="coloredButton btn-sm bg-red" '
-                           f'onclick="appConfirmPost(\'/backup/delete\', {_question}, {{file: {_file}}})">Löschen</button>')
-            s += (f'<tr><td>{_html.escape(_entry.name)}</td><td>{_html.escape(_kind)}</td>'
-                  f'<td>{_html.escape(_date_label(_entry.mtime))}</td>'
-                  f'<td class="num">{_html.escape(_size_label(_entry.size))}</td>'
-                  f'<td><a href="{_link}">Herunterladen</a>{_delete}</td></tr>')
-        s += '</table>'
-        if any(_entry.kind == 'migration' for _entry in _entries):
-            s += ('<p class="hint">Sicherungen vor einer Programm-Umstellung stehen nicht im Formular der Wiederherstellung; '
-                  'zurückspielen wie im README beschrieben.</p>')
-    else:
-        s += '<p class="muted">Noch keine Sicherungen vorhanden.</p>'
-    s += '''
+        # Vorhandene Sicherungen zum Herunterladen und Löschen: Archive und Kopien vor einer Programm-Umstellung (Positivliste in
+        # ``backup.downloadable_backups``, dieselbe für beide Wege). Jeder Wert aus dem Dateisystem wird maskiert; der Link trägt den Namen
+        # prozentkodiert, der Knopf „Löschen“ den Namen als JSON (``appConfirmPost`` schickt ihn im Formularfeld ``file``). Im Demo-Modus
+        # teilen alle Besucher ein Verzeichnis: Dort gibt es den Knopf nicht (``POST /backup/delete`` ist 403).
+        _entries = _downloadable_backups(_userctx.user_data_dir())
+        _can_delete = not _demo.is_active()
+        if _entries:
+            s += ('<h3>Vorhandene Sicherungen</h3><table class="backupTable"><tr><th>Datei</th><th>Art</th><th>Angelegt</th>'
+                  '<th class="num">Größe</th><th></th></tr>')
+            for _entry in _entries:
+                _kind = 'Sicherung' if _entry.kind == 'archive' else f'vor Umstellung auf {_entry.version} (nur Datenbank)'
+                _link = _html.escape('/backup/download?file=' + _quote(_entry.name, safe=''), quote=True)
+                _delete = ''
+                if _can_delete:
+                    _note = '' if _entry.kind == 'archive' else ' Über sie führt der Weg zurück auf die Version vor der Umstellung.'
+                    _question = _html.escape(_script_json(f'Sicherung {_entry.name} wirklich löschen?{_note}'), quote=True)
+                    _file = _html.escape(_script_json(_entry.name), quote=True)
+                    _delete = (' <button type="button" class="coloredButton btn-sm bg-red" '
+                               f'onclick="appConfirmPost(\'/backup/delete\', {_question}, {{file: {_file}}})">Löschen</button>')
+                s += (f'<tr><td>{_html.escape(_entry.name)}</td><td>{_html.escape(_kind)}</td>'
+                      f'<td>{_html.escape(_date_label(_entry.mtime))}</td>'
+                      f'<td class="num">{_html.escape(_size_label(_entry.size))}</td>'
+                      f'<td><a href="{_link}">Herunterladen</a>{_delete}</td></tr>')
+            s += '</table>'
+            if any(_entry.kind == 'migration' for _entry in _entries):
+                s += ('<p class="hint">Sicherungen vor einer Programm-Umstellung stehen nicht im Formular der Wiederherstellung; '
+                      'zurückspielen wie im README beschrieben.</p>')
+        else:
+            s += '<p class="muted">Noch keine Sicherungen vorhanden.</p>'
+        s += '''
         <script>
         (function() {
             const p = new URLSearchParams(window.location.search);
@@ -1016,7 +1028,9 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s += '\t<div class="grid1Col gridMiddle">'
     s += '\t<div class="rectRounded">'
     s += '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
-    if _backups:
+    if _remembered:
+        s += f'<p class="hint">{_html.escape(_REMEMBERED_TEXT, quote=True)}</p>'
+    elif _backups:
         _opts = ''.join(f'<option value="{_html.escape(b)}">{_html.escape(b)}</option>' for b in _backups)
         s += f'''
         <p>Stellt ein Archiv aus <code>backup/</code> im Benutzerverzeichnis wieder her.
@@ -1034,7 +1048,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         '''
     else:
         s += '<p class="muted">Noch keine Backups vorhanden.</p>'
-    s += '''
+    if not _remembered:
+        s += '''
         <script>
         (function() {
             const p = new URLSearchParams(window.location.search);
@@ -1125,6 +1140,35 @@ def _numbers_box(db):
     '''
 
 
+#: Der Kasten „Trigger und Sichten, die nicht von der App stammen“ (``_foreign_objects_box``, nur bei Funden): Titel, Zeile je Objekt (``foreign_line``) und Hinweis stehen
+#: nur hier. Genannt werden Art und Namen – nie der SQL-Text eines Objekts.
+FOREIGN_TITLE = 'Trigger und Sichten, die nicht von der App stammen'
+FOREIGN_HINT = ('Diese Objekte wurden außerhalb der Masken angelegt, etwa über die SQL-Konsole oder mit einer zurückgespielten Sicherung. Ein Trigger kann '
+                'jede spätere Buchung verändern. Prüfen und entfernen lässt sich das über die SQL-Konsole (Administrator).')
+
+
+def foreign_line(kind, name, table):
+    """Die Zeile eines Objekts (``Database.foreign_schema_objects``): ``Trigger <Name> an Tabelle <Tabelle>`` bzw. ``Sicht <Name>``."""
+    return f'Trigger {name} an Tabelle {table}' if kind == 'trigger' else f'Sicht {name}'
+
+
+def _foreign_objects_box(db):
+    """Der Kasten „Trigger und Sichten, die nicht von der App stammen“: nur, wenn ``Database.foreign_schema_objects`` etwas findet – auch im Demo-Modus (die Prüfung
+    ändert nichts). Er nennt Art und Namen und den Hinweis; ein Knopf oder eine Aktion gehört nicht dazu: Geprüft und entfernt wird über die SQL-Konsole. Die Namen sind
+    frei wählbar und stehen maskiert da."""
+    found = db.foreign_schema_objects()
+    if not found:
+        return ''
+    items = ''.join(f'<li>{_html.escape(foreign_line(kind, name, table), quote=True)}</li>' for kind, name, table in found)
+    return f'''
+    <div class="rectRounded">
+        <h2>{_html.escape(FOREIGN_TITLE)}</h2>
+        <ul>{items}</ul>
+        <p class="hint">{_html.escape(FOREIGN_HINT)}</p>
+    </div>
+    '''
+
+
 def PageNonNumeric(findings):
     """Die feste Seite, wenn eine Anfrage scheitert und der Bestand Werte enthält, die keine Zahlen sind (``server/app.py``, nur auf dem Fehlerweg):
     Überschrift, ein Satz, die Funde wie im Kasten der Seite *Daten* (``findings`` aus ``Database.non_numeric_values``), derselbe Hinweis und ein
@@ -1146,28 +1190,44 @@ def _leftovers_box(user_dir, db):
     Reste gibt, und nie im Demo-Modus. Je Ordner ``replaced_*`` stehen Name, Datum, Größe und ein Kästchen da, dazu die Zahl der Kopien
     ``*.restore_tmp`` mit einem Kästchen und – als verstecktes Feld ``temp_count`` – dieser Zahl: Weicht sie beim Entfernen von der frisch gebildeten
     Liste ab, wird nichts entfernt. Entfernt wird nur Angehaktes, mit dem Bestätigungswort und einer Rückfrage. Gezeigt werden nur
-    Ordnernamen und Zahlen – nie ein Pfad; jeder Wert ist maskiert. Die Meldung der Weiterleitung steht im Skript der Wiederherstellung."""
+    Ordnernamen und Zahlen – nie ein Pfad; jeder Wert ist maskiert. Die Meldung der Weiterleitung steht im Skript der Wiederherstellung.
+
+    Einzige Ausnahme: In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) zeigt der Kasten, was da liegt (Ordner, Datum, Größe, die Zahl der
+    Kopien), aber ohne Kästchen, Formular, Feld und Knopf – statt ihrer steht der feste Satz ``pages.FUNCTION_REMEMBERED_TEXT``; die Route ist zu."""
     from server import backup as _backup
-    from server.pages import script_json
+    from server.pages import FUNCTION_REMEMBERED_TEXT, script_json
     if _demo.is_active():
         return ''
     found = _backup.restore_leftovers(user_dir, lambda: _backup.referenced_paths(user_dir, db.stored_file_paths()))
     if not found.folders and not found.temp_files:
         return ''
+    remembered = _auth.remembered_request()
     table = ''
     if found.folders:
         rows = ''.join(
             f'<tr><td>{_html.escape(entry.name)}</td><td>{_html.escape(_date_label(entry.mtime))}</td>'
             f'<td class="num">{_html.escape(_size_label(entry.size))}</td>'
-            f'<td><input type="checkbox" name="folder" value="{_html.escape(entry.name, quote=True)}"></td></tr>'
+            + ('' if remembered else f'<td><input type="checkbox" name="folder" value="{_html.escape(entry.name, quote=True)}"></td>') + '</tr>'
             for entry in found.folders)
-        table = f'<table class="backupTable"><tr><th>Ordner</th><th>Angelegt</th><th class="num">Größe</th><th></th></tr>{rows}</table>'
+        table = (f'<table class="backupTable"><tr><th>Ordner</th><th>Angelegt</th><th class="num">Größe</th>{"" if remembered else "<th></th>"}</tr>'
+                 f'{rows}</table>')
     copies = ''
     if found.temp_files:
         count = len(found.temp_files)
-        copies = ('<div class="rowWithObjects"><label><input type="checkbox" name="temp_files" value="1">'
-                  f'&nbsp;{count} {"Zwischendatei" if count == 1 else "Zwischendateien"} (<code>….restore_tmp</code>)</label>'
+        label = f'{count} {"Zwischendatei" if count == 1 else "Zwischendateien"} (<code>….restore_tmp</code>)'
+        copies = (f'<p>{label}</p>' if remembered else
+                  f'<div class="rowWithObjects"><label><input type="checkbox" name="temp_files" value="1">&nbsp;{label}</label>'
                   f'<input type="hidden" name="temp_count" value="{count}"></div>')
+    if remembered:
+        return f'''
+    <div class="rectRounded">
+        <h2>Reste abgebrochener Wiederherstellungen</h2>
+        <p class="hint">{_html.escape(LEFTOVERS_HINT)}</p>
+        {table}
+        {copies}
+        <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>
+    </div>
+    '''
     question = _html.escape(script_json(LEFTOVERS_QUESTION), quote=True)
     word = _html.escape(LEFTOVERS_CONFIRM_WORD)
     return f'''
@@ -1208,13 +1268,21 @@ RESET_QUESTION = 'Bestand wirklich leeren? Vorher entsteht eine Datensicherung, 
 
 def _reset_box(db):
     """Der Kasten „Bestand leeren“ (``POST /data/reset``, ``server/stock_reset.py``): nur für Administratoren
-    (``auth.sql_console_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
+    (``auth.admin_tools_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
     aus ``Database.reset_stock_preview``, maskiert) und was bleibt; Bestätigungswort Pflicht, Rückfrage vor dem Absenden. Die Meldung
-    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``."""
+    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``.
+
+    Einzige Ausnahme: Ein Administrator in einer Sitzung mit „Angemeldet bleiben“ (``auth.admin_tools_remembered``) sieht statt des Formulars den Titel
+    und den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT`` als Hinweis – ohne Formular, Feld, Knopf und Skript."""
     import auth
-    from server.pages import script_json
-    if _demo.is_active() or not auth.sql_console_allowed():
+    from server.pages import FUNCTION_REMEMBERED_TEXT, script_json
+    if _demo.is_active():
         return ''
+    if not auth.admin_tools_allowed():
+        if not auth.admin_tools_remembered():
+            return ''
+        return ('\n    <div class="rectRounded">\n        <h2>&#x1F9F9; Bestand leeren</h2>\n'
+                f'        <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>\n    </div>\n    ')
     counts = db.reset_stock_preview()
     goes = ', '.join(f'{_html.escape(label)} ({_html.escape(str(int(counts[key])))})' for label, key in RESET_GOES)
     question = _html.escape(script_json(RESET_QUESTION), quote=True)

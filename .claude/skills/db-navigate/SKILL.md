@@ -17,7 +17,7 @@ NIE alle Module gleichzeitig laden.
 
 | Modul | Inhalt |
 |-------|--------|
-| `core.py` | `_CoreMixin`: Verbindung, Init-Guard, `transaction`, `_minor_opt`/`_euro_row` (Geld-Grenze), `_log_sql`, `get_table_statistics`, `non_numeric_values` (Bestandsprüfung Zahlenspalten, `NUMBER_TYPES`), `export_to_sql`; freie Fn `coa_id`; Klassen-Attribute (`_initialized_dbs`, `_init_lock`, `_CONTACTS_QUERY`) |
+| `core.py` | `_CoreMixin`: Verbindung, Init-Guard, `transaction`, `_minor_opt`/`_euro_row` (Geld-Grenze), `_log_sql` (liefert `True`/`False`, scheitert nie nach dem Commit), `get_table_statistics`, `non_numeric_values` (Bestandsprüfung Zahlenspalten, `NUMBER_TYPES`), `foreign_schema_objects` (Trigger und Sichten, die nicht von der App stammen; `_app_schema_objects`), `export_to_sql`; freie Fn `coa_id`, `log_sql_literal` (Literal fürs Nachspiel-Protokoll; ein Wert mit Steuerzeichen als `CAST(X'…' AS TEXT)`); Klassen-Attribute (`_initialized_dbs`, `_init_lock`, `_CONTACTS_QUERY`) |
 | `schema.py` | **alle CREATE TABLE** (`initialize_database`), `_create_extended_schema`, `_ensure_*_schema` (Tabellen und Indizes in der Transaktion der Umstellung), `ensure_kasse_exists` (legt nichts an, wenn ein Konto „Kasse“ heißt), Migrationen, `SchemaTooNewError`, `MigrationBackupError` |
 | `seed.py` | Seed-/Testdaten, SKR-Konten, Steuerschlüssel, `load_test_seed_data`, `is_first_run`, `missing_standard_accounts`, `add_missing_standard_accounts` |
 | `datev_keys.py` | BU-Schlüssel des DATEV-Stapels, rein, ohne Datenbank: `derive_key`, `key_rate`, `parse_key`/`checked_key`, `booking_kind`, `is_receivable_row`, `is_vat_row` |

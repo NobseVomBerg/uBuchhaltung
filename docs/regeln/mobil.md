@@ -47,6 +47,7 @@ der Gerätetest: `docs/aufgaben.md`.
 - Die Spalte `Remember` ergänzt `init_auth_db` idempotent; Sitzungen aus dem Bestand gelten als nicht gemerkt.
 - Verlorenes Handy: Passwort ändern beendet alle Sitzungen des Benutzers, auch die gemerkten (`set_password`); Abmelden am Handy
   löscht die Sitzung auf dem Server.
+- Die SQL-Konsole, der DB-Export und „Bestand leeren“ stehen einer gemerkten Sitzung nicht offen, auch einem Administrator nicht (`sicherheit.md`: `auth.sql_console_allowed` und `auth.admin_tools_allowed`, Merkmal im Request-Kontext je Anfrage); ebenso die Benutzerverwaltung (jede schreibende Aktion unter `/users/`, auch das eigene Passwort und die automatische Anmeldung) und – für jeden Benutzer – die Sicherungen (anlegen, herunterladen, wiederherstellen, löschen, Reste entfernen): immer `auth.remembered_request`, dazu der feste Satz `pages.FUNCTION_REMEMBERED_TEXT` statt der Formulare und Verweise. Passwort ändern, Benutzer verwalten und sichern geschieht in einer gewöhnlichen Anmeldung (am PC); alle anderen Seiten und Rechte der Sitzung bleiben, auch Abmelden.
 - Grenze: Über HTTP gehen Passwort und Cookie unverschlüsselt durchs Netz, wie am PC; mit langer Sitzung zählt das mehr. HTTPS ist
   die Empfehlung (`DEPLOYMENT.md`).
 - Tests: `tests/test_remember_session.py`.
