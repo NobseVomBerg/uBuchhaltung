@@ -1455,7 +1455,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         Byte; eine Ablehnung schließt die Verbindung (``_refuse_body``). ``client`` ohne Kennung legt einen neuen Ordner an
         (und räumt dabei den eines älteren Uploads weg), mit gültiger Kennung ersetzt er die Datei in deren Ordner;
         ``standard`` braucht eine gültige Kennung, in deren Ordner ``DB1.FDB`` schon liegt. Scheitert der Upload, bleibt kein
-        in dieser Anfrage angelegter Ordner zurück. Meldungen nennen nie einen Pfad (Einzelheiten stehen im Server-Log)."""
+        in dieser Anfrage angelegter Ordner zurück. Der freie Platz wird auch beim Schreiben geprüft (``wiso_upload.store``): Geht er
+        aus, kommt dieselbe 507 wie vor dem Lesen, die Teildatei ist weg, der Rest des Bodys bleibt ungelesen und die Verbindung geht
+        zu (``_refuse_body``). Meldungen nennen nie einen Pfad oder den Text einer Ausnahme (Einzelheiten stehen im Server-Log)."""
         if not self._check_csrf():
             return
         if demo.is_active():
@@ -1481,17 +1483,21 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self._refuse_body(400, 'Die Datei ist leer.', as_json=True)
             return
         if not wiso_upload.enough_space(length):
-            self._refuse_body(507, 'Nicht genug freier Speicherplatz für den Upload.', as_json=True)
+            self._refuse_body(507, wiso_upload.NO_SPACE_TEXT, as_json=True)
             return
 
         created = folder is None
         try:
             if created:
-                token = wiso_upload.begin()
+                token = wiso_upload.begin(uploading=True)     # der Ordner trägt den Marker schon, bis ``store`` seinen eigenen setzt
             elif slot == 'client':
                 wiso_upload.sweep(keep=token)
             wiso_upload.store(token, slot, self.rfile, length)
+        except wiso_upload.UploadNoSpace:
+            status_code, text = 507, wiso_upload.NO_SPACE_TEXT
         except wiso_upload.UploadIncomplete:
+            import traceback
+            traceback.print_exc()                   # die Ursache (z. B. ein Abbruch der Verbindung) hängt an der Ausnahme: nur ins Server-Log
             status_code, text = 400, 'Ungültige Anfrage.'
         except wiso_upload.UploadFailed:
             import traceback

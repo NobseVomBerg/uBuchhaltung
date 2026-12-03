@@ -101,8 +101,6 @@ def admin_env(port, password=PASSWORD):
                  id="pragma_table_info"),
     pytest.param("SELECT * FROM pragma_foreign_key_check", "SELECT * FROM pragma_foreign_key_check",
                  id="pragma_foreign_key_check"),
-    pytest.param("SELECT * FROM pragma_database_list", "SELECT * FROM pragma_database_list",
-                 id="pragma_database_list"),
     pytest.param("SELECT * FROM PRAGMA_Quick_Check", "SELECT * FROM PRAGMA_Quick_Check", id="Groß-Kleinschreibung"),
     pytest.param("SELECT 'without' AS w, 'Withdrawal' AS x", "SELECT 'without' AS w, 'Withdrawal' AS x",
                  id="Wörter-mit-with-als-Anfang"),
@@ -151,6 +149,7 @@ def test_check_select_rejects_everything_else(query):
     pytest.param("SELECT * FROM pragma_table_info('A'), pragma_shrink_memory", "shrink_memory",
                  id="erlaubte-und-verbotene-zusammen"),
     pytest.param("SELECT * FROM pragma_pragma_list", "pragma_list", id="pragma_pragma_list"),
+    pytest.param("SELECT file FROM pragma_database_list", "database_list", id="pragma_database_list-nennt-einen-Serverpfad"),
 ])
 def test_check_select_refuses_pragma_functions_that_are_not_read_only(query, name):
     with pytest.raises(mcp.ReadOnlyViolation, match=f"PRAGMA-Funktion nicht freigegeben: pragma_{name}$"):
@@ -161,7 +160,7 @@ def test_the_read_pragmas_are_exactly_the_reviewed_ones():
     assert mcp._READ_PRAGMAS == {
         "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
         "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check", "user_version",
-        "journal_mode", "page_count", "page_size", "freelist_count", "compile_options", "database_list"}
+        "journal_mode", "page_count", "page_size", "freelist_count", "compile_options"}
 
 
 @pytest.mark.parametrize("query", [

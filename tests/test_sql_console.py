@@ -46,6 +46,8 @@ CONSOLE_DENIED = ("nicht erlaubt – ATTACH, DETACH, VACUUM sowie verändernde o
                   "eigenen Transaktion)")
 NOTHING_CHANGED = ("Nichts wurde geändert – im Schreibmodus laufen alle Befehle einer Anfrage in "
                    "einer Transaktion.")
+#: Was die Antwort bei jeder Ausnahme nennt, die kein ``sqlite3.Error`` ist (ein Fehler im Programm): der volle Fehler steht im Server-Log.
+INTERNAL_ERROR = "Interner Fehler – Einzelheiten stehen im Server-Log."
 ADMIN_ONLY = "Die SQL-Konsole steht nur Administratoren zur Verfügung."
 NOTICE = "nur Administratoren zur Verfügung"                     # der frühere Hinweis statt der Konsole: gibt es nicht mehr
 EXPORT_HINT = "Ein kleinerer Export lässt sich im SQL-Konsolenbereich einfügen"
@@ -110,6 +112,11 @@ def probe_db(tmp_db):
         con.execute("INSERT INTO Probe VALUES ('x', 1), ('y', 2)")
         con.commit()
     return tmp_db
+
+
+def test_the_internal_error_sentence_is_the_one_of_the_app():
+    from server import app
+    assert handlers.CONSOLE_INTERNAL_ERROR == app.INTERNAL_ERROR_TEXT == INTERNAL_ERROR
 
 
 # ── Teil 1: Handler und Authorizer ───────────────────────────────────────────
