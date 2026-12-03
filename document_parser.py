@@ -421,6 +421,37 @@ def rewrite_pending_import(path, data):
         raise
 
 
+# ── DKB statement (PDF): technical fields behind recipient and purpose ──────────────────────────────────────────────────────
+# A booking's detail lines end with technical fields (``IBAN: … BIC: …``, ``EREF+…``, ``SVWZ+…``); everything from the first field on
+# is cut off. A field name only counts where it stands for itself – never inside a word (a name beginning with "Bic…", a purpose
+# containing "…bica…" or "…i Ban…") –, and IBAN and BIC without a colon only in front of a value of their form. In doubt the text stays.
+_DKB_WORD_START = r'(?<![A-Za-zÄÖÜäöüß0-9])'
+
+
+def _dkb_field(letters: str, tail: str):
+    """Pattern for the field name ``letters`` (case-insensitive, its letters possibly spaced out by the PDF) followed by ``tail``."""
+    return re.compile(_DKB_WORD_START + '(?i:' + r'\s*'.join(letters) + ')' + tail)
+
+
+_DKB_FIELDS = (
+    _dkb_field('IBAN', r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                               # only in front of an IBAN
+    _dkb_field('BIC', r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),                   # with a colon, or in front of a BIC
+    _dkb_field('MREF', r'\s*[+:]'),
+    _dkb_field('EREF', r'\s*[+:]'),
+    _dkb_field('CRED', r'\s*[+:]'),
+    _dkb_field('KREF', r'\s*[+:]'),
+    _dkb_field('SVWZ', r'\s*\+'),
+    re.compile(_DKB_WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+'),
+)
+_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (_dkb_field('REF', r'\s*[+:]'),)
+
+
+def _dkb_cut_fields(text: str, fields=_DKB_FIELDS) -> str:
+    """``text`` up to the first technical field (see above); unchanged when there is none."""
+    starts = [found.start() for found in (pattern.search(text) for pattern in fields) if found]
+    return text[:min(starts)] if starts else text
+
+
 class DocumentParser:
     def __init__(self, data_dir=None, log_dir=None):
         # Ohne explizite Pfade richtet sich die Ablage nach dem aktuellen Nutzer:
@@ -609,8 +640,9 @@ class DocumentParser:
 
         Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``warnings`` (keys of ``importers.plausibility``):
         ``no_year`` – the header names no statement period, so the bookings carry the current year and must be checked;
-        ``parse_error`` – reading failed part-way, bookings may be missing. Nothing is guessed silently: a booking day
-        that does not exist stays ``None`` (see ``_parse_dkb_page``).
+        ``parse_error`` – reading failed part-way, bookings may be missing; ``unparsed`` – a line that looks like a booking
+        header carries no readable amount. Nothing is guessed silently: a booking day that does not exist stays ``None``
+        (see ``_parse_dkb_page``).
         """
         result: Dict = {
             'iban': None,
@@ -620,6 +652,7 @@ class DocumentParser:
             'warnings': [],
         }
         year_known = True
+        problems: list = []
 
         try:
             with pdfplumber.open(filepath) as pdf:
@@ -658,25 +691,14 @@ class DocumentParser:
                 # ── Parse each page ───────────────────────────────
                 for page in pdf.pages:
                     txns, continuation = self._parse_dkb_page(
-                        page, year_from, year_to)
+                        page, year_from, year_to, problems)
+                    if continuation and not result['transactions'] and 'unparsed' not in problems:
+                        problems.append('unparsed')      # lines before the first booking of the statement: there is no booking they could continue
                     # Merge continuation from page-spanning transaction
                     if continuation and result['transactions']:
                         last_tx = result['transactions'][-1]
                         cont_text = '\n'.join(continuation)
-                        # Clean continuation (same SEPA markers)
-                        for pat in (
-                            r'I\s*B\s*A\s*N\s*:?.*',
-                            r'B\s*I\s*C\s*:?.*',
-                            r'M\s*R\s*E\s*F\s*[+:].*',
-                            r'E\s*R\s*E\s*F\s*[+:].*',
-                            r'C\s*R\s*E\s*D\s*[+:].*',
-                            r'K\s*R\s*E\s*F\s*[+:].*',
-                            r'S\s*V\s*W\s*Z\s*\+.*',
-                            r'A\s*B\s*W[AE]\s*\+.*',
-                        ):
-                            cont_text = re.sub(
-                                pat, '', cont_text,
-                                flags=re.I | re.DOTALL)
+                        cont_text = _dkb_cut_fields(cont_text)          # same technical fields as in ``_parse_dkb_page``
                         cont_clean = '\n'.join(
                             ln.strip() for ln in cont_text.split('\n')
                             if ln.strip())
@@ -708,6 +730,7 @@ class DocumentParser:
             result['warnings'].append('parse_error')              # what was read so far stays, but never without the finding
         if not year_known and result['transactions']:                 # after the ``except``: also when reading broke off
             result['warnings'].append('no_year')
+        result['warnings'].extend(problems)
 
         return result
 
@@ -727,8 +750,11 @@ class DocumentParser:
         return None
 
     # ----------------------------------------------------------------
-    def _parse_dkb_page(self, page, year_from: int, year_to: int) -> tuple:
+    def _parse_dkb_page(self, page, year_from: int, year_to: int, problems: Optional[list] = None) -> tuple:
         """Parse a single DKB PDF page into transaction dicts.
+
+        ``problems`` (optional list): gets ``'unparsed'`` (once) when a line that looks like a booking header carries no
+        readable amount after the first booking of the page – it would vanish silently otherwise.
 
         Returns (transactions, continuation_lines).
         continuation_lines: raw text lines overflowing from the
@@ -847,6 +873,12 @@ class DocumentParser:
                         j += 1
                     i = j
                     continue
+                # A booking header without a readable amount after the first booking: it is no booking – but it has its date
+                # word, so the index moves on (the following bookings keep their own column), and the statement says so.
+                if bu_tag_idx < len(bu_tag_tops):
+                    bu_tag_idx += 1
+                if problems is not None and 'unparsed' not in problems:
+                    problems.append('unparsed')
                 i += 1
                 continue
 
@@ -917,34 +949,7 @@ class DocumentParser:
                 foreign_iban = re.sub(r'\s+', '', iban_m.group(1).upper())
 
             # ── Clean detail text (remove IBAN/BIC/REF fields) ────
-            cleaned = '\n'.join(all_detail_lines)
-            cleaned = re.sub(
-                r'I\s*B\s*A\s*N\s*:?.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'B\s*I\s*C\s*:?.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'M\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'E\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'C\s*R\s*E\s*D\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'K\s*R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'R\s*E\s*F\s*[+:].*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'A\s*B\s*W[AE]\s*\+.*', '', cleaned,
-                flags=re.I | re.DOTALL)
-            cleaned = re.sub(
-                r'S\s*V\s*W\s*Z\s*\+.*', '', cleaned,
-                flags=re.I | re.DOTALL)
+            cleaned = _dkb_cut_fields('\n'.join(all_detail_lines), _DKB_FIELDS_OF_A_BOOKING)
 
             cleaned_lines = [
                 ln.strip() for ln in cleaned.split('\n')
