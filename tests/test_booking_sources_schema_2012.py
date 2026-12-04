@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Die Migration auf 2.12.0 (Schema 2012): die Angaben der Quelle zu einem Buchungssatz (``BookingSources``) und ihre DB-Schicht.
 
-Neu ist die Tabelle ``BookingSources`` (``Booking_ID`` Primärschlüssel, ``Stamp``, ``RowId``, ``StackText``): Ein Import aus einer Datenbank legt hier Zeitpunkt, Satznummer und
+Neu ist die Tabelle ``BookingSources`` (``Booking_ID`` Primärschlüssel, ``Stamp``, ``SourceRow``, ``StackText``): Ein Import aus einer Datenbank legt hier Zeitpunkt, Satznummer und
 Stapeltext der Quelle ab. Keine vorhandene Tabelle ändert sich, ``Bookings`` bleibt bei 24 Spalten. Geprüft wird:
 
 * Eine frische und eine migrierte Datenbank haben dieselbe Tabelle, dieselben Tabellen und Indizes – auch aus 2.11.x bis 2.0.x und 1.x.
@@ -30,7 +30,7 @@ from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010, to_state_2011)
 
 NEW_TABLE = 'BookingSources'
-COLUMNS = [('Booking_ID', 'INTEGER', 0, None, 1), ('Stamp', 'TEXT', 0, None, 0), ('RowId', 'INTEGER', 0, None, 0), ('StackText', 'TEXT', 0, None, 0)]
+COLUMNS = [('Booking_ID', 'INTEGER', 0, None, 1), ('Stamp', 'TEXT', 0, None, 0), ('SourceRow', 'INTEGER', 0, None, 0), ('StackText', 'TEXT', 0, None, 0)]
 STAMP = '2026-03-10 08:15:00'
 
 
@@ -226,7 +226,7 @@ def test_the_table_is_not_a_reference_the_move_check_knows(db):
 def test_deleting_a_booking_deletes_its_row_and_nobody_else_s(db):
     first, second = _book(db, '2026-03-10', -20.0, 'D-1'), _book(db, '2026-03-11', -30.0, 'D-2')
     for booking in (first, second):
-        execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?, ?, ?, ?)', (booking, STAMP, booking, 'Porto '))
+        execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, ?, ?)', (booking, STAMP, booking, 'Porto '))
 
     db.delete_transaction(first)
 
@@ -236,7 +236,7 @@ def test_deleting_a_booking_deletes_its_row_and_nobody_else_s(db):
 
 def test_a_booking_with_a_row_in_the_table_can_be_deleted_by_the_app(db):
     booking = _book(db, '2026-03-10', -20.0, 'D-3')
-    execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?, ?, ?, ?)', (booking, STAMP, 1, 'Porto'))
+    execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, ?, ?)', (booking, STAMP, 1, 'Porto'))
 
     db.delete_transaction(booking)
 
@@ -247,7 +247,7 @@ def test_a_booking_with_a_row_in_the_table_can_be_deleted_by_the_app(db):
 # ── get_booking_sources ──────────────────────────────────────────────────────
 
 def _source(db, booking, stamp=STAMP, row_id=7, text='Porto '):
-    execute(db, 'INSERT OR REPLACE INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?, ?, ?, ?)', (booking, stamp, row_id, text))
+    execute(db, 'INSERT OR REPLACE INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, ?, ?)', (booking, stamp, row_id, text))
 
 
 def test_only_the_rows_of_the_period_are_read(db):

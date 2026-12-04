@@ -936,10 +936,10 @@ class WisoFdbImportMixin:
         datev_key_sql = 'UPDATE Bookings SET DatevKey = ? WHERE ID = ? AND (DatevKey IS NULL OR DatevKey = 0)'
         # Die Angaben der Quelle zum Satz (Zeitpunkt, Satznummer, Stapeltext) in die Nebentabelle; ein zweiter Lauf mit derselben Datei schreibt nichts
         # (``WHERE EXISTS``: Beim Nachspielen des Replay-Logs kann der Satz fehlen – sein INSERT steht nicht im Log –, dann geschieht nichts)
-        source_sql = ('INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) '
+        source_sql = ('INSERT INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) '
                       'SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM Bookings WHERE ID = ?) '
-                      'ON CONFLICT(Booking_ID) DO UPDATE SET Stamp = excluded.Stamp, RowId = excluded.RowId, StackText = excluded.StackText '
-                      'WHERE Stamp IS NOT excluded.Stamp OR RowId IS NOT excluded.RowId OR StackText IS NOT excluded.StackText')
+                      'ON CONFLICT(Booking_ID) DO UPDATE SET Stamp = excluded.Stamp, SourceRow = excluded.SourceRow, StackText = excluded.StackText '
+                      'WHERE Stamp IS NOT excluded.Stamp OR SourceRow IS NOT excluded.SourceRow OR StackText IS NOT excluded.StackText')
         # Eine verwaiste Zeile, die WISO unter neuer Quellgruppe neu angelegt hat, bekommt die neue Gruppe – nur diese Spalte
         regroup_sql = 'UPDATE Bookings SET SourceGroup = ? WHERE ID = ?'
         with self.transaction() as tx:

@@ -351,14 +351,14 @@ class AccountsMixin:
                 if isinstance(percent, int) and not isinstance(percent, bool) and 1 <= percent <= 100}
 
     def get_booking_sources(self, date_from: str, date_to: str) -> dict:
-        """``{Booking_ID: (Stamp, RowId, StackText)}`` der Sätze im Zeitraum, zu denen ein Import Angaben der Quelle gespeichert hat
+        """``{Booking_ID: (Stamp, SourceRow, StackText)}`` der Sätze im Zeitraum, zu denen ein Import Angaben der Quelle gespeichert hat
         (``BookingSources``) – für den DATEV-Export (``sort_for_stack``, ``export_to_datev(sources=…)``). Streng gelesen: ``Stamp`` nur als
-        Text der Form ``JJJJ-MM-TT hh:mm:ss``, ``RowId`` nur als ganze Zahl (kein Wahrheitswert), ``StackText`` nur als Text bis 2000 Zeichen;
+        Text der Form ``JJJJ-MM-TT hh:mm:ss``, ``SourceRow`` nur als ganze Zahl (kein Wahrheitswert), ``StackText`` nur als Text bis 2000 Zeichen;
         jeder andere Wert ist ``None``."""
         conn = self._get_connection()
         try:
             rows = conn.execute(
-                """SELECT s.Booking_ID, s.Stamp, s.RowId, s.StackText FROM BookingSources s
+                """SELECT s.Booking_ID, s.Stamp, s.SourceRow, s.StackText FROM BookingSources s
                    JOIN Bookings b ON b.ID = s.Booking_ID
                    WHERE b.DateBooking >= ? AND b.DateBooking <= ?""", (date_from, date_to)).fetchall()
         finally:

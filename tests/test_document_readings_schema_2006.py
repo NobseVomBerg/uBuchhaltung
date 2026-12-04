@@ -245,6 +245,7 @@ def test_existing_rows_stay_untouched_and_the_new_table_is_empty(stock):
     after.pop('TaxRates')                                                             # seit 2.8.0 angelegt und vorbelegt: test_tax_rates_schema_2008.py
     assert after.pop('BankTransactionDetails') == [] and after.pop('BookingExports') == []        # seit 2.10.0 angelegt, leer: test_schema_2010.py
     assert after.pop('Settings') == []                                                # seit 2.11.0 angelegt, leer: test_settings_schema_2011.py
+    assert after.pop('BookingSources') == []                                          # seit 2.12.0 angelegt, leer: test_booking_sources_schema_2012.py
     assert all(row[-3:] == (None, None, None) for row in after['Invoices'])           # seit 2.10.0 drei Spalten am Ende, leer (test_schema_2010.py)
     after['Invoices'] = [row[:-3] for row in after['Invoices']]
     assert after == before                                                            # jede Zeile jeder Tabelle
