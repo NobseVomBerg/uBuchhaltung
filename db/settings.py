@@ -15,8 +15,11 @@ das Replay-Log folgt nach dem Commit."""
 #: Die gewählte Ansicht des Dashboards (die Nummer der Ansicht als Text).
 SETTING_DASHBOARD_VIEW = 'dashboard_view'
 
+#: Der Text im Vorlauf-Feld „Exportiert von“ des DATEV-Stapels; ohne Eintrag ``uBuchhaltung``.
+SETTING_DATEV_EXPORTED_BY = 'datev_exported_by'
+
 #: Die Namen, die es gibt (Positivliste).
-SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW})
+SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW, SETTING_DATEV_EXPORTED_BY})
 
 #: So viele Zeichen hat ein Wert höchstens.
 SETTING_VALUE_MAX = 200

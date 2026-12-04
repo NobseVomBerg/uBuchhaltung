@@ -307,3 +307,24 @@ def consultant_no(value):
 def client_no(value):
     """Die Mandantennummer (eine Zahl von 1 bis 99999, ohne führende Null) als Text – sonst ``None``."""
     return _number(value, *CLIENT_NO_RANGE)
+
+
+EXPORTED_BY_MAX = 25
+EXPORTED_BY_DEFAULT = 'uBuchhaltung'
+
+
+def exported_by(value):
+    """Der Text für das Vorlauf-Feld „Exportiert von“ ohne Rand: ein Text von 1 bis 25 druckbaren Zeichen ohne ``"`` und ``;``,
+    der nicht mit ``=``, ``+``, ``-`` oder ``@`` beginnt (eine Tabellenkalkulation läse ihn als Formel) und sich in Latin-1 schreiben
+    lässt – sonst ``None``. Latin-1 statt cp1252: Die Zeichen, die cp1252 auf 0x80 bis 0x9F legt (etwa das Eurozeichen), läse ein
+    Programm, das die Datei als Latin-1 öffnet, als Steuerzeichen."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not (1 <= len(text) <= EXPORTED_BY_MAX) or not text.isprintable() or '"' in text or ';' in text or text[0] in '=+-@':
+        return None
+    try:
+        text.encode('latin-1')
+    except UnicodeEncodeError:
+        return None
+    return text

@@ -51,6 +51,7 @@
 - Vorlauf: Berater- und Mandantennummer der eigenen Firma (`CompanyDetails.DatevConsultantNo`/`DatevClientNo`, ASCII-Ziffern ohne führende
   Null: Berater 1001–9999999, Mandant 1–99999; `Database.get_datev_numbers`), sonst Platzhalter und Hinweis auf *Daten*. Jeder Wert im Stapel
   ist streng geprüft – ein per SQL-Konsole gesetzter anderer Wert gilt als nicht vorhanden, nie roh ausgegeben.
+  Das Feld „Exportiert von“ steht in der Einstellung `datev_exported_by` (streng geprüft, `datev_keys.exported_by`: 1–25 druckbare Zeichen ohne `"` und `;`, nicht mit `=`, `+`, `-` oder `@` am Anfang, Latin-1; sonst `uBuchhaltung`); das Formular des Exports speichert sie, ein leeres Feld löscht sie.
 - Zeitraum über den Jahreswechsel wird abgelehnt (`DATEV_YEAR_REFUSED`, `handle_datev_export`).
 - **Überträge zwischen eigenen Konten werden gezählt, nicht gepaart** (`db/matching.py`: `transfer_legs`, rein `settle_transfers`,
   `Database.check_transfers`, O(n log n)):

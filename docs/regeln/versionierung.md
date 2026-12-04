@@ -33,7 +33,7 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
   jeder ältere Stand beginnt damit, sonst wanderten die neuen Spalten in die Mitte von `Invoices`.
 - 2011 (`SETTINGS_SCHEMA`): nur `Settings` (`Name TEXT PRIMARY KEY`, `Value TEXT NOT NULL`: die Einstellungen eines Benutzers, ohne CHECK – Namen und Werte prüft `db/settings.py`;
   `_ensure_settings_schema`, in der Transaktion der Umstellung, ohne eigenen Schritt in `_run_migrations`). Keine vorhandene Tabelle ändert sich, der Bestand bekommt keine Zeile (ohne Eintrag gilt der Standard der
-  Einstellung). Zugriff nur über `Database.get_setting`/`set_setting`: Namen aus der Positivliste `SETTING_NAMES` (`dashboard_view` = die gewählte Ansicht des Dashboards), Wert ein Text von 1 bis 200 Zeichen
+  Einstellung). Zugriff nur über `Database.get_setting`/`set_setting`: Namen aus der Positivliste `SETTING_NAMES` (`dashboard_view` = die gewählte Ansicht des Dashboards, `datev_exported_by` = der Text im Vorlauf-Feld „Exportiert von“ des DATEV-Stapels), Wert ein Text von 1 bis 200 Zeichen
   ohne Steuerzeichen; gelesen streng (jeder andere gespeicherte Wert gilt als nicht gesetzt, nie als Fehler), geschrieben in EINER Transaktion, das Replay-Log nach dem Commit.
   `tests/test_settings_schema_2011.py`, `tests/entry_form_world.to_state_2010` – jeder ältere Stand beginnt damit.
 - 2012 (`BOOKING_SOURCES_SCHEMA`): nur `BookingSources` (`Booking_ID INTEGER PRIMARY KEY`, `Stamp`, `SourceRow`, `StackText`: was die Quelle eines Imports aus einer Datenbank über den Satz weiß – Zeitpunkt, Satznummer, Text im Stapel; ohne CHECK;
