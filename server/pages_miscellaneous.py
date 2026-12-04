@@ -400,7 +400,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     transfer_note = _html.escape(DATEV_TRANSFER_NOTE, quote=True)
     s += f'''
         <h2>DATEV Export</h2>
-        <p>Exportiert Buchungen als <strong>DATEV Buchungsstapel-CSV</strong> (EXTF 700, Encoding CP1252).<br>
+        <p>Exportiert Buchungen als <strong>DATEV Buchungsstapel-CSV</strong> (EXTF 510, Encoding CP1252).<br>
         Das <em>Steuerdatum</em> der exportierten Buchungen wird auf das <strong>heutige Datum</strong> gesetzt.</p>
         <p class="hint">{transfer_note}</p>
         <form method="POST" action="/datev/export">

@@ -66,7 +66,7 @@ import userctx
 from export import einvoice_model, pdfa
 from export.pdf_quote import generate_quote_pdf
 from server import handlers
-from tests.datev_helpers import check_of, datev_post, is_confirm_redirect, message_of
+from tests.datev_helpers import check_of, datev_post, is_confirm_redirect, message_of, spelling_until_2_11_27
 
 USER = 'anna'
 
@@ -692,12 +692,13 @@ class Scenario:
             result = handlers.handle_datev_export(self.db, datev_post(*YEAR, confirm_export='1', confirmed_check=check_of(first)))
         if not isinstance(result[0], bytes):
             return {'confirmation': confirmation, 'refused': plain(list(result))}
-        lines = [line for line in result[0].decode('cp1252').split('\r\n') if line]
+        stack = spelling_until_2_11_27(result[0])     # der Schnappschuss ist älter als die Schreibweise von 2.11.28
+        lines = [line for line in stack.decode('cp1252').split('\r\n') if line]
         rows = []
         for line in lines[2:]:
             fields = next(csv.reader([line], delimiter=';', quotechar='"'))
             rows.append(' | '.join(f'{index}={value}' for index, value in enumerate(fields) if value))
-        return {'confirmation': confirmation, 'filename': result[1], 'sha256': hashlib.sha256(result[0]).hexdigest(), 'bytes': len(result[0]),
+        return {'confirmation': confirmation, 'filename': result[1], 'sha256': hashlib.sha256(stack).hexdigest(), 'bytes': len(stack),
                 'header': lines[0], 'rows': rows}
 
 

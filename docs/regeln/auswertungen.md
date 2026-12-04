@@ -4,6 +4,19 @@
 
 - Nachbildung des WISO-Stapels (an einem Bestand gemessen, keine Zusicherung, dass die Kanzlei ihn annimmt). Die BU-Schlüssel sind nicht
   gegen einen echten Stapel geprüft (`docs/aufgaben.md`) – nicht als richtig voraussetzen.
+- **Ziel (Entscheidung des Owners): Aus einem Bestand, der aus der WISO-Datenbank stammt, entsteht der Stapel Zeichen für Zeichen so, wie
+  WISO ihn schreibt.** Der Bestand bleibt dabei, wie die Datenbank ihn führt; was im Stapel anders aussieht, macht der Export. Deshalb
+  folgt auch die Schreibweise dem gemessenen Stapel: Versionsnummer 510 im Vorlauf, welche leeren Felder in Anführungszeichen stehen
+  (`_TEXT_COLS`) und welche eine `0` tragen (`_ROW_DEFAULTS`: Spalte 100 ja, Spalte 105 nein).
+- **Zahlung mit Privatanteil – nur im Stapel** (`export_to_datev(private_share=…)`, `_private_share_plan`): Eine Gruppe der Quelle
+  (`Bookings.SourceGroup`) aus genau zwei Sätzen – im Stapel und im ganzen Bestand (`get_source_group_sizes`) – am selben Tag mit derselben Beleg-Nr. – „Aufwand an Zahlungskonto“ (`purpose_first`,
+  Ausgabe, Konto mit genau 50 % `PrivateSharePercent`, Betrag Z) und „Privatkonto 2100–2199 an Wertabgabe 4600–4699“ (`transfer`, die
+  Hälfte von Z) – steht in drei Zeilen: Aufwand mit Z/2 (kaufmännisch), Wertabgabe mit der Hälfte ihres Betrags (kaufmännisch), danach
+  „Privatkonto an Zahlungskonto“ über den Rest von Z, Schlüssel 0, Text und Belegfeld des Aufwands. Die dritte Zeile hat keinen Satz: jede
+  ID steht einmal in `mark_datev_export`. Jede andere Gestalt und jeder andere Anteil bleibt ungeteilt und wird gezählt
+  (`DATEV_UNSPLIT_HINT`). **Der Stapel weicht hier mit Absicht von EÜR, Voranmeldung und Summen- und Saldenliste ab** (die lesen den
+  Bestand: ganzer Aufwand, halbe Wertabgabe). Grenzen: nur für 50 % und nur mit Privatkonto 2100 und Wertabgabe 4640 belegt; wann WISO selbst aufteilt,
+  ist nicht bestimmt – der Export teilt jede Gruppe dieser Gestalt auf.
 - Soll/Haben-Kennzeichen bezieht sich auf das Feld „Konto“ und folgt der Form (`soll_side`).
 - **Merkmal „exportiert“** (`BookingExports`): `handle_datev_export` ruft `Database.mark_datev_export` – setzt wie bisher das Steuerdatum auf heute und legt
   für jeden Satz **im Stapel** (nicht die weggelassenen und nicht die außerhalb des Zeitraums) eine Zeile an, in EINER Transaktion. Nur der erste Export zählt:
@@ -179,7 +192,9 @@
   `/susa/csv`. Je Konto Anfangssaldo, Soll/Haben im Monat und aufgelaufen seit 1. Januar, Endsaldo (`1.234,56 S`/`H`).
 - **Dieselben Zeilen wie der Export für das Steuerbüro:** `accounts.LEDGER_ROWS_WHERE` = `WHERE` von `fetch_bookings_range` (alle Sätze außer
   Bankbewegungen bis Monatsende; Vorjahre bilden den Anfangssaldo); Form und Soll-Seite aus `matching.ledger_form`/`coa_in_soll` wie
-  `export_to_datev` (Export Byte für Byte unverändert, SHA-256-Schnappschüsse in `tests/test_susa.py`: Code ändern, nie den Schnappschuss);
+  `export_to_datev` (SHA-256-Schnappschüsse des Exports in `tests/test_susa.py`: Code ändern, nie den Schnappschuss; verglichen wird der
+  Stapel in der Schreibweise bis 2.11.27, `tests/datev_helpers.spelling_until_2_11_27`); die Aufteilung der Zahlung mit Privatanteil
+  gibt es nur im Stapel (oben);
   Art aus `datev_keys.booking_kind`, Wartekonten aus `get_waiting_account_numbers`; es fehlen die Eingangs-Sätze gepaarter Überträge
   (`settle_transfers(…).omitted`) und gedeckte Bankbewegungen ohne Satz (`.covered`). Ein Test hält für JEDE Zeile der Testwelt und des
   Demobestands fest, dass die Liste dieselbe Seite bucht wie die Exportzeile.

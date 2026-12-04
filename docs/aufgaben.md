@@ -58,6 +58,7 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 
 ## Fehler & Technik
 - DKB-CSV (`importers/dkb_csv.py`): nur an erfundenen Beispielen geprüft – an echten Dateien (neues und altes Format) gegenprüfen: Spaltennamen, Kodierung, Beträge ohne Nachkommastellen, vorgemerkte Umsätze, Vorspann
+- DATEV-Export: `_fmt_amount` rundet einen Betrag mit Bruchteilen eines Cents über `float` statt kaufmännisch (0,125 steht als 0,12 im Stapel); die Hinweise ohne Rückfrage (`DatevStack.hint`: Sätze ohne BU-Schlüssel, ungeteilte Sätze auf einem Konto mit Privatanteil) zeigt die Oberfläche nicht
 - DATEV-Export vor der ersten Weitergabe gegen einen echten Buchungsstapel prüfen; ob die Kanzlei ihn annimmt, ist offen. Nicht nachgebildet: Neuableitung alter Jahre, Schlüssel für innergemeinschaftlichen Erwerb, § 13b und steuerfreie Umsätze in der Ableitung, Steuerzeilen, Generalumkehr; die Buchungsmaske zeigt und ändert den Schlüssel nicht
 - Split-Summe (`is_bank_effective`, `find_unbalanced_splits`) kennt 1460 nur im Spiegel mit bekannter Lesart: „X an 1460“ als einziges Kind gilt bei Kasse ≠ 1460 als unausgeglichen (DATEV-Export gesperrt), bei Kasse = 1460 gilt „X an 1460“ plus „1460 an Bank“ als unausgeglichen – Regel je Zahlung neu fassen
 - Dashboard zählt eine Umbuchung Anlage ↔ Erfolgskonto, der die Maske eine Kasse als Konto eingetragen hat, als Kassenbewegung (EÜR stimmt)

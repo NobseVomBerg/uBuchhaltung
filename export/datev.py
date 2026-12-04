@@ -4,12 +4,14 @@
 """
 DATEV Buchungsstapel – Import/Export-Modul
 
-Unterstützte DATEV-Version: EXTF 700, Kategorie 21 (Buchungsstapel)
+Vorlauf: EXTF, Versionsnummer 510, Kategorie 21 (Buchungsstapel), Formatversion 12
 Encoding: Windows-1252 (CP1252) – Standard für DATEV-Dateien
 Zeilenumbruch: CRLF
 
 Der Stapel ist dem nachgebildet, den WISO Mein Büro schreibt – gemessen an einem Datenbestand, keine Vorgabe von
-DATEV und keine Zusicherung, dass die Kanzlei ihn so annimmt (siehe ``db/datev_keys.py``).
+DATEV und keine Zusicherung, dass die Kanzlei ihn so annimmt (siehe ``db/datev_keys.py``). Das gilt Zeichen für Zeichen:
+Welche leeren Felder in Anführungszeichen stehen und welche Felder eine ``0`` tragen, folgt dem gemessenen Stapel
+(``_TEXT_COLS``, ``_ROW_DEFAULTS``), ebenso die Versionsnummer im Vorlauf.
 
 Spaltenbelegung (0-basiert, 124 Spalten gesamt):
   0  Umsatz (ohne S/H)        – Betrag als dt. Dezimalzahl, kein Vorzeichen
@@ -30,7 +32,8 @@ Spaltenbelegung (0-basiert, 124 Spalten gesamt):
  14  Postensperre             – 0
  18  Zinssperre               – 0
  40  EU-Steuersatz            – der Steuersatz ("19,00") an einer Umsatzsteuer-Zeile, sonst leer
-105  Skontosperre             – 0
+100  Erlöskonto (Anzahlungen) – 0
+105  Skontosperre             – leer
 113  Festschreibung           – 0
 114  Leistungsdatum           – DDMMYYYY, nur an der Forderung einer Rechnung (Leistungsdatum der Rechnung, bei einem
                                 Leistungszeitraum dessen Ende, sonst Buchungsdatum)
@@ -51,12 +54,21 @@ Steuersatz (19, 7, 16, 5 %; in den befristeten Sätzen von Juli bis Dezember 202
 einem Satz. Die Rechnungskette (Forderung, „Wartekonto an Erlöskonto“, Gegenbuchung einer Stornorechnung) trägt
 keinen Schlüssel, aber in Spalte 40 den Satz; ein Spiegel trägt keinen. Die Umbuchung „Aufwand an Anlagekonto“ (AfA) ist
 von der Art Vorsteuer und trägt nur deshalb keinen Schlüssel, weil sie keinen Steuersatz hat.
+
+Zahlung mit Privatanteil (``private_share``, nur der Stapel – der Bestand bleibt, wie die Quelle ihn führt): Eine aus der
+WISO-Datenbank übernommene Gruppe (``Bookings.SourceGroup``) aus genau zwei Sätzen – „Aufwand an Zahlungskonto“ über die
+ganze Zahlung Z auf einem Konto mit 50 % Privatanteil und „Privatkonto an Wertabgabe“ über die Hälfte – steht im Stapel
+in drei Zeilen: der Aufwand mit Z/2 (kaufmännisch gerundet), die Wertabgabe mit der Hälfte ihres Betrags (kaufmännisch
+gerundet) und eine dritte Zeile „Privatkonto an Zahlungskonto“ über den Rest von Z, ohne Schlüssel, mit Text und Belegfeld
+des Aufwands. Gemessen an 41 Zahlungen aus vier Jahren, nur für 50 % und nur mit dem Privatkonto 2100 und der Wertabgabe 4640;
+jede andere Gestalt und jeder andere Anteil bleibt ungeteilt und wird gezählt (``private_unsplit``). Wann WISO selbst aufteilt, ist nicht bestimmt (``_private_share_plan``).
 """
 import datetime
 import unicodedata
 
 from db import datev_keys
-from db.matching import coa_in_soll, ledger_form
+from db.matching import FORM_PURPOSE_FIRST, FORM_TRANSFER, coa_in_soll, ledger_form
+from money import FACTOR, to_minor
 
 # ─── Spaltenindizes ───────────────────────────────────────────────────────────
 _C_AMOUNT      = 0
@@ -80,8 +92,15 @@ _C_STEUERSATZ  = 118
 _C_LAND        = 119
 
 #: Spalten der Buchungszeile (``SELECT * FROM Bookings``), die der Export über die Pflichtspalten hinaus liest
+_ROW_SOURCE_GROUP = 21
 _ROW_ENTRY_FORM = 22
 _ROW_DATEV_KEY = 23
+
+#: Der einzige Privatanteil am Konto (``ChartOfAccounts.PrivateSharePercent``), für den die Aufteilung im Stapel belegt ist
+PRIVATE_SHARE_SPLIT_PERCENT = 50
+#: Privatkonten und Konten der unentgeltlichen Wertabgaben (SKR04), an denen der Export den zweiten Satz der Gruppe erkennt
+PRIVATE_ACCOUNT_RANGE = (2100, 2199)
+LEVY_ACCOUNT_RANGE = (4600, 4699)
 
 #: Berater- und Mandantennummer im Vorlauf, solange die eigene Firma keine hinterlegt hat
 PLACEHOLDER_CONSULTANT_NO = '70000'
@@ -91,17 +110,23 @@ TOTAL_COLS = 124
 
 # Spalten mit Text-Typ: gequotet wenn leer → ""; gequotet wenn gefüllt → "Wert"
 # Alle übrigen Spalten: numerisch/roh – leer bleibt leer (kein Anführungszeichen)
+# Die Menge folgt dem gemessenen Stapel: Geschäftspartnerbank (16), Sachverhalt (17), Sachverhalt und Funktionsergänzung L+L
+# (42, 43), BU 49 Funktionsergänzung (46), Sachverhalt L+L Anzahlungen (98), KOST-Datum (103), Beteiligtennummer (107),
+# Postensperre bis (110) und BVV-Position (121) stehen leer OHNE Anführungszeichen; Forderungsart (90), Fälligkeit (116) und
+# Generalumkehr (117) leer MIT.
 _TEXT_COLS = frozenset([
     1, 2, 5, 8, 10, 11, 13,
-    15, 16, 17, 19,
+    15, 19,
     *range(20, 36),   # Beleginfo Art/Inhalt 1-8
     36, 37,           # KOST1, KOST2
-    39, 41, 42, 43, 46,
+    39, 41,
     *range(47, 87),   # Zusatzinformation Art/Inhalt 1-20
-    94, 95, 97, 98,
-    101, 102, 103, 104,
-    106, 107, 108, 109, 110, 111,
-    119, 120, 121, 122,
+    90,
+    94, 95, 97,
+    101, 102, 104,
+    106, 108, 109, 111,
+    116, 117,
+    119, 120, 122,
 ])
 
 # Standardwerte (unverändert für alle exportierten Zeilen)
@@ -110,7 +135,7 @@ _ROW_DEFAULTS = {
     12:  '0,00',  # Skonto
     14:  '0',     # Postensperre
     18:  '0',     # Zinssperre
-    105: '0',     # Skontosperre
+    100: '0',     # Erlöskonto (Anzahlungen)
     113: '0',     # Festschreibung
 }
 
@@ -118,6 +143,91 @@ _ROW_DEFAULTS = {
 def _fmt_amount(value) -> str:
     """float → deutsches Dezimalformat ohne Vorzeichen, z.B. '27,20'."""
     return f"{abs(float(value or 0)):.2f}".replace('.', ',')
+
+
+def _cents(amount):
+    """Betrag ohne Vorzeichen in ganzen Cent – oder ``None``, wenn er kein Geldwert ist oder Bruchteile eines Cents trägt."""
+    try:
+        minor = abs(to_minor(amount))
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    step = FACTOR // 100
+    return minor // step if minor % step == 0 else None
+
+
+def _fmt_cents(cents: int) -> str:
+    """Ganze Cent → deutsches Dezimalformat, z.B. 2720 → '27,20' (dieselbe Schreibweise wie ``_fmt_amount``)."""
+    return f'{cents // 100},{cents % 100:02d}'
+
+
+def _account_in(number, bounds) -> bool:
+    """Liegt die Kontonummer (Zahl oder Ziffernfolge) im Bereich ``bounds`` (beide Grenzen eingeschlossen)?"""
+    try:
+        return bounds[0] <= int(str(number)) <= bounds[1]
+    except (TypeError, ValueError):
+        return False
+
+
+def _source_group(row) -> str:
+    """Die Gruppe der Quelle eines Satzes ohne Rand (wie ``db/bookings.py`` sie liest) – leer, wenn es keine gibt."""
+    group = row[_ROW_SOURCE_GROUP] if len(row) > _ROW_SOURCE_GROUP else None
+    return str(group).strip() if group is not None else ''
+
+
+def _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, unsplit=None, group_sizes=None):
+    """Welche Sätze der Stapel als Zahlung mit Privatanteil aufteilt: ``{Satz-ID: (Betrag der Zeile in Cent, ID des anderen Satzes,
+    Rest)}`` – ``Rest`` ist am Aufwand der Betrag der dritten Zeile in Cent, an der Wertabgabe ``None``.
+
+    Aufgeteilt wird nur die gemessene Gestalt (Modul-Docstring): eine Gruppe der Quelle (``SourceGroup``) aus genau zwei
+    Sätzen, am selben Tag und mit derselben Beleg-Nr. Gezählt wird die Gruppe im Stapel und, wenn ``group_sizes`` sie nennt
+    (``{Gruppe: Sätze im ganzen Bestand}``, ``db.get_source_group_sizes``), auch dort: Hat die Gruppe im Bestand einen dritten
+    Satz, der im Stapel fehlt (anderer Zeitraum, weggelassener Übertrag), bleibt sie ungeteilt. Die zwei Sätze –
+
+    * der Aufwand: Form ``purpose_first``, Ausgabe, im Feld „Konto“ ein Konto mit genau ``PRIVATE_SHARE_SPLIT_PERCENT`` Privatanteil,
+      im Gegenkonto ein Zahlungskonto, Betrag Z in ganzen Cent und mindestens 0,02 (sonst bliebe für die dritte Zeile nichts);
+    * die Wertabgabe: Form ``transfer``, positiv, „Privatkonto an Wertabgabe“ (``PRIVATE_ACCOUNT_RANGE``, ``LEVY_ACCOUNT_RANGE``),
+      Betrag in ganzen Cent und die Hälfte von Z (auf- oder abgerundet).
+
+    Der Aufwand steht dann mit Z/2 kaufmännisch gerundet im Stapel, die Wertabgabe mit der Hälfte ihres Betrags kaufmännisch
+    gerundet; den Rest von Z trägt die dritte Zeile, die ``export_to_datev`` anfügt. Jeder andere Satz, der ein Konto mit
+    Privatanteil berührt, bleibt, wie er ist; seine ID kommt nach ``unsplit``. Der Bestand wird nie geändert.
+
+    Grenze: WISO teilt nicht jede solche Zahlung auf (in seinen Textexporten fehlt die Aufteilung in einzelnen Monaten); woran
+    es das festmacht, steht nicht an den Buchungssätzen. Der Export teilt jede Gruppe dieser Gestalt auf.
+    """
+    plan = {}
+    shares = {coa_id: percent for coa_id, percent in (private_share or {}).items() if percent}
+    if not shares:
+        return plan
+    liquid = set(liquid_coa_ids or ())
+    groups = {}
+    touching = []
+    for row in bookings:
+        if row[11] is None:
+            continue
+        if row[8] in shares or row[9] in shares:
+            touching.append(row[0])
+        group = _source_group(row)
+        if group and len(row) > _ROW_ENTRY_FORM:
+            groups.setdefault(group, []).append(row)
+    for group, rows in groups.items():
+        if len(rows) != 2 or (group_sizes is not None and group_sizes.get(group) != 2):
+            continue
+        for cost, levy in ((rows[0], rows[1]), (rows[1], rows[0])):
+            total, half = _cents(cost[11]), _cents(levy[11])
+            if (shares.get(cost[8]) == PRIVATE_SHARE_SPLIT_PERCENT
+                    and cost[_ROW_ENTRY_FORM] == FORM_PURPOSE_FIRST and levy[_ROW_ENTRY_FORM] == FORM_TRANSFER
+                    and cost[9] in liquid and cost[1] == levy[1] and (cost[16] or '') == (levy[16] or '')
+                    and total is not None and half is not None and total >= 2
+                    and float(cost[11]) < 0 < float(levy[11]) and abs(2 * half - total) <= 1
+                    and _account_in(coa_id_to_number.get(levy[8]), PRIVATE_ACCOUNT_RANGE)
+                    and _account_in(coa_id_to_number.get(levy[9]), LEVY_ACCOUNT_RANGE)):
+                plan[cost[0]] = ((total + 1) // 2, levy[0], total - (total + 1) // 2)
+                plan[levy[0]] = ((half + 1) // 2, cost[0], None)
+                break
+    if unsplit is not None:
+        unsplit.extend(booking_id for booking_id in touching if booking_id not in plan)
+    return plan
 
 
 def _fmt_ddmm(date_str: str) -> str:
@@ -204,7 +314,7 @@ def _make_meta_row(date_from: str, date_to: str, consultant_no=None, client_no=N
     d_from = date_from.replace('-', '')        # YYYYMMDD
     d_to   = date_to.replace('-', '')
     parts = [
-        '"EXTF"', '700', '21', '"Buchungsstapel"', '12',
+        '"EXTF"', '510', '21', '"Buchungsstapel"', '12',
         ts, '', '""', '"uBuchhaltung"', '""',
         consultant, client, wj_start, '4',
         d_from, d_to, '""', '""', '1', '0', '0', '"EUR"',
@@ -259,7 +369,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                     liquid_coa_ids=None, *,
                     waiting_numbers=(), invoices=None,
                     consultant_no=None, client_no=None,
-                    rates_without_key=None) -> tuple:
+                    rates_without_key=None,
+                    private_share=None, private_unsplit=None, source_group_sizes=None) -> tuple:
     """
     Buchungen nach DATEV Buchungsstapel-Format exportieren.
 
@@ -268,8 +379,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               4=Account_ID, 5=ForeignBankAccount, 6=RecipientClient,
                               7=Contact_ID, 8=COA_ID, 9=CounterCOA_ID, 10=Category_ID,
                               11=Amount, 12=Currency, 13=TaxRate, 14=TaxAmount,
-                              15=Text, 16=DocumentNumber, 22=EntryForm (optional),
-                              23=DatevKey (optional)
+                              15=Text, 16=DocumentNumber, 21=SourceGroup (optional),
+                              22=EntryForm (optional), 23=DatevKey (optional)
     :param coa_id_to_number:  Dict {coa_id (int): account_number (int/str)}
     :param date_from:         'YYYY-MM-DD' – Anfang des Buchungszeitraums
     :param date_to:           'YYYY-MM-DD' – Ende des Buchungszeitraums
@@ -290,12 +401,23 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               in Spalte 40 (Umsatzsteuer) oder gar nicht im Stapel (Vorsteuer). Die Zahl entsteht hier, weil nur diese Schleife Art, Schlüssel
                               und Satz jeder Zeile kennt – eine zweite Lesart im Aufrufer könnte von ihr abweichen. Ohne die Liste (``None``, der Standard) und mit
                               ihr ist der Stapel Byte für Byte derselbe: Sie wird nur gefüllt.
+    :param private_share:     ``{coa_id: Privatanteil in Prozent}`` der Konten mit Privatanteil (``db.get_private_share_percents()``).
+                              Nur damit teilt der Stapel die Zahlung mit Privatanteil in drei Zeilen (Modul-Docstring,
+                              ``_private_share_plan``); die dritte Zeile hat keinen eigenen Satz – jede ID steht einmal in der
+                              Rückgabe. Ohne die Angabe (``None``, der Standard) gibt es keine Aufteilung.
+    :param private_unsplit:   eine Liste, in die der Export die IDs der Sätze legt, die ein Konto mit Privatanteil berühren und
+                              ungeteilt im Stapel stehen. Sie wird nur gefüllt.
+    :param source_group_sizes: ``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` (``db.get_source_group_sizes()``): Nur
+                              eine Gruppe, die auch dort genau zwei Sätze hat, wird aufgeteilt. Ohne die Angabe zählt allein der Stapel.
     :returns:                 (csv_bytes in CP1252, list_of_exported_booking_ids)
     """
+    bookings = list(bookings)
     lines = [_make_meta_row(date_from, date_to, consultant_no, client_no), DATEV_COL_HEADER]
     exported_ids = []
     waiting = tuple(waiting_numbers or ())
     invoices = invoices or {}
+    split = _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, private_unsplit, source_group_sizes)
+    split_rows = {}      # Satz-ID → (Spalten der Zeile, Feld „Konto“) der schon geschriebenen Hälfte einer aufgeteilten Zahlung
 
     for row in bookings:
         booking_id      = row[0]
@@ -342,7 +464,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
         for k, v in _ROW_DEFAULTS.items():
             cols[k] = v
 
-        cols[_C_AMOUNT]      = _fmt_amount(amount_f)
+        part = split.get(booking_id)
+        cols[_C_AMOUNT]      = _fmt_cents(part[0]) if part else _fmt_amount(amount_f)
         cols[_C_SH]          = sh
         cols[_C_WKZ]         = currency
         cols[_C_KONTO]       = konto
@@ -363,6 +486,21 @@ def export_to_datev(bookings, coa_id_to_number: dict,
 
         lines.append(_build_row(cols))
         exported_ids.append(booking_id)
+
+        # Zahlung mit Privatanteil: Stehen Aufwand und Wertabgabe im Stapel, folgt die dritte Zeile „Privatkonto an Zahlungskonto“
+        # über den Rest der Zahlung – die Zeile des Aufwands mit anderem Betrag und Konto, ohne Schlüssel und ohne Steuersatz.
+        if part:
+            split_rows[booking_id] = (cols, konto)
+            partner = split_rows.get(part[1])
+            if partner:
+                is_cost = part[2] is not None
+                (cost_cols, _konto), (_cols, private_konto) = ((cols, konto), partner) if is_cost else (partner, (cols, konto))
+                rest = list(cost_cols)
+                rest[_C_AMOUNT] = _fmt_cents(part[2] if is_cost else split[part[1]][2])
+                rest[_C_KONTO] = private_konto
+                rest[_C_BU] = '0'
+                rest[_C_EU_RATE] = rest[_C_LEISTUNG] = rest[_C_LAND] = None
+                lines.append(_build_row(rest))
 
     csv_text = '\r\n'.join(lines) + '\r\n'
     return csv_text.encode('cp1252', errors='replace'), exported_ids
