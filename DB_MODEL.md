@@ -22,7 +22,7 @@ uBuchhaltung verwaltet die Buchführung kleiner Unternehmen (SKR03/SKR04, ausgel
 | Bereich | Tabellen |
 |---|---|
 | Stammdaten | `ChartOfAccounts`, `Accounts`, `Contacts`, `ContactAddresses`, `CompanyDetails`, `PersonDetails`, `ContactTypeLinks`, `PersonRoles`, `Articles`, `Categories`, `AssetCategories`, `TaxKeys`, `TaxRates` |
-| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `Documents`, `DocumentReadings`, `BookingDocuments` |
+| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `Documents`, `DocumentReadings`, `BookingDocuments` |
 | Rechnungswesen | `NumberRanges`, `Invoices` (Rechnungen **und** Angebote, `DocumentType`), `InvoiceItems`, `InvoicePayments`, `InvoiceCorrections`, `InvoiceDocumentVersions` |
 | Zeiterfassung | `WorkTimes`, `Trips` |
 | Anlagen | `Assets`, `AssetDepreciations` |
@@ -68,7 +68,7 @@ nimmt in SQLite auch Text, auch leeren; ob so ein Wert im Bestand steht, meldet 
 | Name | TEXT | | Kontobezeichnung |
 | Description | TEXT | | Zusatz |
 | IsStandard | INTEGER | DEFAULT 0 | 1 = Standardkonto, 0 = eigene Ergänzung |
-| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt, aber in keiner Auswertung (EÜR, Dashboard, DATEV-Export, Abgleich) berücksichtigt |
+| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt und vom Import aus der Datenbank gesetzt, wo keiner steht; wirkt nur im DATEV-Export (Zahlung mit Privatanteil in drei Zeilen, nur bei 50 %), in keiner Auswertung (EÜR, Dashboard, Abgleich) |
 | ShowInMenu | INTEGER | DEFAULT 1 | 0 = im Auswahlmenü ausgeblendet |
 
 Ein Konto, das in Buchungen, Anlagen, Steuersätzen oder Rechnungspositionen steht, lässt sich nicht löschen (`Database.coa_is_referenced`).
@@ -270,7 +270,7 @@ Zentrale Tabelle für Bankbewegungen (`BookingType='bank'`) und Buchungssätze (
 | AutoMirror | 20 | INTEGER | DEFAULT 0 | 1 = die App hat den Satz als Spiegel der Bankbewegung angelegt (wird beim Bearbeiten der Bankzeile mitgezogen) |
 | SourceGroup | 21 | TEXT | | Klammer aus dem Quellsystem (WISO `ACCOUNTINGID`) |
 | EntryForm | 22 | TEXT | | Form des Satzes (unten); Bankzeilen NULL |
-| DatevKey | 23 | INTEGER | | BU-Schlüssel, den die Quelle mitgebracht hat (1–9999, NULL = keiner, 0 wird nie gespeichert); der Export gibt ihn unverändert aus, sonst leitet er ab. Nur Importe schreiben ihn; er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern |
+| DatevKey | 23 | INTEGER | | BU-Schlüssel, den die Quelle mitgebracht hat (1–9999, NULL = keiner; 0 = die Quelle nennt ausdrücklich keinen, nur der Import aus der Datenbank schreibt sie); der Export gibt ihn unverändert aus, schreibt bei 0 eine 0 und leitet sonst ab. Nur Importe schreiben ihn; er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern |
 
 Indizes: `idx_bookings_type` (BookingType), `idx_bookings_parent` (ParentBooking_ID), `idx_bookings_group` (BookingGroup_ID), `idx_bookings_date` (DateBooking),
 `idx_bookings_sourcegroup` (SourceGroup; der Re-Import des WISO-Datenbankimports sucht darüber). Zusatzangaben zu einer Zeile stehen in eigenen Tabellen (9c, 9d): `Bookings` wird positionsbasiert gelesen und bleibt bei 24 Spalten.
@@ -351,6 +351,21 @@ Eine Zeile je Buchungssatz, der in einem Buchungsstapel stand – die Marke „e
 
 `Database.mark_datev_export` setzt das Steuerdatum und die Marke in EINER Transaktion (`DateTax` wie `update_bookings_date_tax_batch`, die Marke nur beim ersten Mal); es ruft `handle_datev_export` für die Sätze, die im Stapel stehen.
 `Database.exported_booking_ids` nennt, welche Sätze eine Marke tragen: Das Zurückholen einer Rechnung fragt nach, wenn ihre Forderung eine trägt (`docs/regeln/rechnungen.md`). Die Tabelle ist nur die Marke: Sie sperrt nichts.
+
+### 9e. BookingSources (Angaben der Quelle zu einem Satz)
+
+Höchstens eine Zeile je Buchungssatz, den ein Import aus der Datenbank des bisherigen Programms angelegt, übernommen oder wiedererkannt hat. Keine Zeile heißt: keine Angaben der Quelle (der ganze übrige
+Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht nicht in `BOOKING_REFERENCES` – sie verhindert weder das Löschen noch den Umzug eines Satzes.
+
+| Spalte | Typ | Constraints | Beschreibung |
+|--------|-----|-------------|--------------|
+| Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
+| Stamp | TEXT | | Zeitpunkt des Satzes in der Quelle, `JJJJ-MM-TT hh:mm:ss` |
+| SourceRow | INTEGER | | Satznummer in der Quelle |
+| StackText | TEXT | | Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit) |
+
+Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze); ein zweiter Lauf mit derselben Datei schreibt nichts. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)
+vom DATEV-Export: `sort_for_stack` ordnet danach innerhalb eines Tages, `StackText` ersetzt den Text des Satzes, solange er zu ihm passt (`docs/regeln/auswertungen.md`).
 
 ### 10. BookingDocuments (n:m)
 
@@ -676,7 +691,7 @@ Der Stapel (EXTF 700) bildet nach, was ein Buchhaltungsprogramm für Steuerbüro
 der Form des Satzes. **BU-Schlüssel** (Spalte 8):
 
 ```
-1. Bookings.DatevKey gesetzt (Import, 1–9999)  → unverändert ausgeben
+1. Bookings.DatevKey gesetzt (Import, 1–9999)  → unverändert ausgeben;  0 (die Quelle nennt keinen) → 0, nicht ableiten
 2. sonst ableiten nach Art des Zweckkontos und Satz:
      Erlöskonto (4000–4999 und 6884–6892) → Umsatzsteuer 101 (19 %) / 102 (7 %) / 5 (16 %) / 4 (5 %)
      anderes Zweckkonto → Vorsteuer 401 / 402 / 7 / 6;  Debitor, Spiegel, kein/anderer Satz → 0

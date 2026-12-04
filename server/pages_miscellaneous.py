@@ -91,6 +91,14 @@ def _fdb_rows_table(rows):
     return s + '</table>'
 
 
+def _account_numbers(value, limit=30):
+    """Kontonummern aus dem Ergebnis des Imports als Text („6805, 6815“, höchstens ``limit``); alles, was keine Liste ganzer Zahlen ist, bleibt leer."""
+    if not isinstance(value, (list, tuple)):
+        return ''
+    numbers = [str(number) for number in value if isinstance(number, int) and not isinstance(number, bool)]
+    return ', '.join(numbers[:limit]) + (', …' if len(numbers) > limit else '')
+
+
 def _result_count(value):
     """Zähler aus einer gespeicherten Ergebnisdatei: eine ganze Zahl ab 1, sonst 0 (die Datei
     liegt im Datenordner und kann von Hand verändert sein)."""
@@ -335,6 +343,17 @@ def _import_notices(result):
     if mismatches:
         s += (f'<p>\u2139\ufe0f {mismatches} Buchungen tragen in der App einen anderen Steuersatz als in WISO &ndash; '
               'ihr DATEV-Schlüssel wurde nicht übernommen, der Export leitet ihn aus dem Satz der App ab.</p>')
+    no_key = _result_count(result.get('datev_no_key_marked'))
+    if no_key:
+        s += f'<p>\u2139\ufe0f {no_key} Sätze ohne BU-Schlüssel der Quelle gekennzeichnet.</p>'
+    shares_set = _result_count(result.get('private_shares_set'))
+    if shares_set:
+        s += (f'<p>\u2139\ufe0f Privatanteil an {shares_set} Konten übernommen '
+              f'({_html.escape(_account_numbers(result.get("private_share_accounts")))}).</p>')
+    share_conflicts = _result_count(result.get('private_share_conflicts'))
+    if share_conflicts:
+        s += (f'<p>\u2139\ufe0f Privatanteil an {share_conflicts} Konten weicht von der Quelle ab und bleibt '
+              f'({_html.escape(_account_numbers(result.get("private_share_conflict_accounts")))}).</p>')
     if _result_count(result.get('datev_numbers_set')):
         s += ('<p>\u2139\ufe0f Berater- und Mandantennummer für den DATEV-Export stehen jetzt in den Stammdaten der '
               'eigenen Firma (aus der WISO-Datenbank).</p>')

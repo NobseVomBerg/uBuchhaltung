@@ -105,13 +105,37 @@ def test_a_stored_key_beats_every_form_even_a_mirror(form):
     assert _bu(_row(1, EXPENSE, BANK, -119.0, 0.19, form, 490), liquid={6}) == '490'
 
 
-@pytest.mark.parametrize('stored', [0, '0', '', None, -1, 10000, 123456, 'abc', '401;1', '401"', '40\n1', 401.5, True,
+@pytest.mark.parametrize('stored', ['0', '', None, -1, 10000, 123456, 'abc', '401;1', '401"', '40\n1', 401.5, True,
                                     False, '0401', ' ', '-401', float('nan')])
 def test_anything_but_a_whole_number_from_1_to_9999_counts_as_no_stored_key(stored):
     """Ein per SQL-Konsole gesetzter anderer Wert wird wie „nicht vorhanden“ behandelt – nie roh ausgegeben: Der
     Export leitet den Schlüssel ab, und die Zeile hat genau 124 Felder."""
     fields = _one(_row(1, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', stored))
     assert fields[_C_BU] == '401'
+
+
+def _counted(row):
+    """(BU-Feld, IDs der Sätze mit Steuersatz, aber ohne Schlüssel) aus dem Export der einen Zeile."""
+    ids = []
+    csv_bytes, _exported = datev.export_to_datev([row], NUMBERS, '2026-07-01', '2026-07-31', waiting_numbers=WAITING, rates_without_key=ids)
+    return _parse(csv_bytes)[1][row[16]][_C_BU], ids
+
+
+def test_the_whole_number_0_is_the_mark_of_a_source_without_a_key_and_is_not_derived():
+    """``NULL`` leitet ab (401); die ganze Zahl 0 heißt „die Quelle nennt keinen“: BU 0 ohne Ableitung, gezählt als Satz mit Steuersatz ohne Schlüssel."""
+    assert _counted(_row(1, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', None)) == ('401', [])
+    assert _counted(_row(2, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', 0)) == ('0', [2])
+    assert _counted(_row(3, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', 401)) == ('401', [])
+
+
+@pytest.mark.parametrize('mark', [0.0, False, '0', ''])
+def test_only_the_whole_number_0_is_the_mark(mark):
+    assert _counted(_row(1, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', mark)) == ('401', [])
+
+
+def test_the_mark_without_a_tax_rate_is_written_as_0_and_not_counted():
+    assert _counted(_row(1, EXPENSE, BANK, -10.0, 0.0, 'purpose_first', 0)) == ('0', [])
+    assert _counted(_row(2, EXPENSE, BANK, -10.0, None, 'purpose_first', 0)) == ('0', [])
 
 
 def test_a_stored_key_may_be_stored_as_text_or_a_whole_float():

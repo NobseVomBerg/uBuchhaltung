@@ -427,7 +427,8 @@ def test_backfill_writes_the_account_the_form_and_the_negated_amount_into_the_sq
     statement = ' '.join(' '.join(new).split())
     assert len(new) == 1 and statement.startswith('UPDATE Bookings SET COA_ID = COALESCE(COA_ID, ')
     assert "EntryForm = COALESCE('purpose_first', EntryForm)" in statement
-    assert f'Amount = COALESCE({minor("-50.00")}, Amount) WHERE ID = {entry};' in statement
+    assert f'Amount = COALESCE({minor("-50.00")}, Amount), DatevKey = CASE WHEN DatevKey = 0 AND ' in statement     # seit 2.12.0 fällt das Kennzeichen „kein Schlüssel“ mit
+    assert statement.endswith(f'THEN NULL ELSE DatevKey END WHERE ID = {entry};')
 
 
 def test_backfill_that_changes_no_account_writes_nothing_into_the_sql_log(db):

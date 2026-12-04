@@ -21,6 +21,8 @@ from db import receipt_proposal
 # wegräumt (BookingDocuments, InvoicePayments), umbiegt (Assets, AssetDepreciations), was mit ihr per ``ON DELETE CASCADE``
 # geht (BankTransactionDetails, BookingExports) oder woran es sonst scheiterte (eine Kindbuchung, ``ParentBooking_ID``).
 # ``_booking_attachments_exist`` fragt danach; ``tests/test_invoice_reissue.py`` hält die Liste gegen das Schema.
+# ``BookingSources`` (Angaben der Quelle zu einem Satz) steht bewusst nicht darin: Eine Zeile dort darf weder das Löschen noch den Umzug eines Satzes verhindern – sie fällt mit dem Satz
+# weg (``ON DELETE CASCADE``).
 BOOKING_REFERENCES = (
     ('BookingDocuments', 'Booking_ID'),
     ('InvoicePayments', 'BookingID'),
@@ -447,6 +449,8 @@ class BookingsMixin:
             amount = new_amount if new_amount != old[4] else None
             if amount is not None and old[5]:
                 negated_tax = -old[5]
+        # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
+        # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
         sql_template = '''
             UPDATE Bookings SET
                 COA_ID     = COALESCE(COA_ID, ?),
@@ -457,11 +461,13 @@ class BookingsMixin:
                                         OR DocumentNumber = ''
                                       THEN ? ELSE DocumentNumber END,
                 EntryForm  = COALESCE(?, EntryForm),
-                Amount     = COALESCE(?, Amount)
+                Amount     = COALESCE(?, Amount),
+                DatevKey   = CASE WHEN DatevKey = 0 AND ((COA_ID IS NULL AND ? IS NOT NULL) OR (TaxRate IS NULL AND ? IS NOT NULL))
+                                  THEN NULL ELSE DatevKey END
             WHERE ID = ?
         '''
         params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
-                  document_number, form, amount, booking_id)
+                  document_number, form, amount, coa_id, tax_rate, booking_id)
         cursor.execute(sql_template, params)
         conn.commit()
         conn.close()

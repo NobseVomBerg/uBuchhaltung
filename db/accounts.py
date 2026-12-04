@@ -5,9 +5,12 @@
 import sqlite3
 import os
 import json
+import re
 from decimal import Decimal
 from money import to_minor, from_minor
 from .core import DeleteRefused, coa_id, reference_texts
+
+_SOURCE_STAMP = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')   # Form von ``BookingSources.Stamp``
 
 # Sinnvolle DATEV-Standardkontenrahmen für die Auswahl in der SKR-Verwaltung
 # (Rahmen-Nr. → Anzeigename). Andere Werte werden beim Anlegen abgelehnt.
@@ -346,6 +349,30 @@ class AccountsMixin:
             conn.close()
         return {coa_id: percent for coa_id, percent in rows
                 if isinstance(percent, int) and not isinstance(percent, bool) and 1 <= percent <= 100}
+
+    def get_booking_sources(self, date_from: str, date_to: str) -> dict:
+        """``{Booking_ID: (Stamp, SourceRow, StackText)}`` der Sätze im Zeitraum, zu denen ein Import Angaben der Quelle gespeichert hat
+        (``BookingSources``) – für den DATEV-Export (``sort_for_stack``, ``export_to_datev(sources=…)``). Streng gelesen: ``Stamp`` nur als
+        Text der Form ``JJJJ-MM-TT hh:mm:ss``, ``SourceRow`` nur als ganze Zahl (kein Wahrheitswert), ``StackText`` nur als Text bis 2000 Zeichen;
+        jeder andere Wert ist ``None``."""
+        conn = self._get_connection()
+        try:
+            rows = conn.execute(
+                """SELECT s.Booking_ID, s.Stamp, s.SourceRow, s.StackText FROM BookingSources s
+                   JOIN Bookings b ON b.ID = s.Booking_ID
+                   WHERE b.DateBooking >= ? AND b.DateBooking <= ?""", (date_from, date_to)).fetchall()
+        finally:
+            conn.close()
+        result = {}
+        for booking_id, stamp, row_id, stack_text in rows:
+            if not (isinstance(stamp, str) and _SOURCE_STAMP.fullmatch(stamp)):
+                stamp = None
+            if not isinstance(row_id, int) or isinstance(row_id, bool):
+                row_id = None
+            if not (isinstance(stack_text, str) and len(stack_text) <= 2000):
+                stack_text = None
+            result[booking_id] = (stamp, row_id, stack_text)
+        return result
 
     def get_source_group_sizes(self, date_from: str, date_to: str) -> dict:
         """``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` für jede Gruppe (``Bookings.SourceGroup``, ohne Rand gelesen), die

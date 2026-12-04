@@ -123,6 +123,9 @@ KNOWN_EQUIVALENTS = {
 #: WISO bricht Verwendungszwecke hart um; für die Anzeige wird daraus eine Zeile.
 _WHITESPACE = re.compile(r'\s+')
 
+#: Der Zeitpunkt eines Satzes (``ACCOUNTING_DATE``) als Text, wie ihn die Quelle führt
+_STAMP = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
+
 #: Kennt WISO einen Kunden nur als Sammelposten („(alle)“, „(diverse Kunden)“),
 #: trägt er eine nicht-positive Id. Solche Einträge sind keine Kunden.
 FIRST_REAL_CUSTOMER_ID = 1
@@ -143,11 +146,30 @@ COUNTRIES = {'D': 'DE', 'A': 'AT', 'CH': 'CH', 'F': 'FR', 'I': 'IT',
 DEFAULT_UNIT = 'C62'
 
 
-def _clean(text) -> str:
-    """Auf eine Zeile bringen. Nicht aufgelöste Blobs gelten als leer."""
+def _flat(text) -> str:
+    """Jeden Leerraum (auch Zeilenwechsel) zu EINEM Leerzeichen, Ränder bleiben. Nicht aufgelöste Blobs gelten als leer."""
     if not isinstance(text, str):
         return ''
-    return _WHITESPACE.sub(' ', text.replace('\x00', '')).strip()
+    return _WHITESPACE.sub(' ', text.replace('\x00', ''))
+
+
+def _clean(text) -> str:
+    """Auf eine Zeile bringen. Nicht aufgelöste Blobs gelten als leer."""
+    return _flat(text).strip()
+
+
+def _stack_text(text) -> Optional[str]:
+    """Der Text, wie die Quelle ihn in den Stapel schreibt: Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit (``_stack_text(t).rstrip() == _clean(t)``).
+    ``None``, wenn nichts als Leerraum bleibt."""
+    flat = _flat(text).lstrip()
+    return flat if flat.strip() else None
+
+
+def _percent(value) -> Optional[int]:
+    """Ein Privatanteil: nur eine ganze Zahl von 1 bis 100 (auch ``50.0``), alles andere (0, leer, Text, außerhalb) ist ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if 1 <= value <= 100 and value == int(value) else None
 
 
 def _stripped(value):
@@ -256,6 +278,8 @@ class WisoAccount:
     skr04: Optional[int] = None
     text: str = ''
     year: Optional[int] = None
+    #: Der Privatanteil des Kontos (``PRIVATEPERCENT`` der jüngsten Planzeile) in Prozent: nur eine ganze Zahl von 1 bis 100 zählt, alles andere (0, leer, Text, außerhalb) ist ``None``.
+    private_percent: Optional[int] = None
 
 
 @dataclass
@@ -309,6 +333,13 @@ class WisoBooking:
     #: Der BU-Schlüssel, den WISO am Satz gespeichert hat (``DATEVVATKEY``): eine ganze Zahl von 1 bis 9999. ``None``,
     #: wenn die Spalte fehlt, leer oder 0 ist oder etwas anderes trägt – die App leitet ihn dann beim Export ab.
     datev_key: Optional[int] = None
+    #: Der Zeitpunkt des Satzes in der Quelle (``ACCOUNTING_DATE``), nur als Text ``JJJJ-MM-TT hh:mm:ss``, sonst ``None``.
+    stamp: Optional[str] = None
+    #: Der Buchungstext, wie die Quelle ihn in den Stapel schreibt (``_stack_text``); ``None``, wenn er leer ist.
+    stack_text: Optional[str] = None
+    #: Die Quelle nennt ausdrücklich keinen BU-Schlüssel: Die Buchungstabelle hat die Spalte ``DATEVVATKEY`` (im Satzformat des Satzes) und der Wert des Satzes ist NULL. 0 und Werte außerhalb
+    #: 1–9999 zählen nicht; fehlt die Spalte, bleibt es ``False``.
+    key_absent: bool = False
 
 
 @dataclass
@@ -540,6 +571,7 @@ class WisoDatabase:
     #: Schön, wenn vorhanden – ihr Fehlen kostet nur einzelne Angaben.
     OPTIONAL = {
         T_BOOKINGS: ('DATEVVATKEY',),
+        T_CHART: ('PRIVATEPERCENT',),
         T_ASSETS: ('ID', 'INVNO', 'LABEL', 'PURCHASEDATE', 'SERVICELIFE'),
         T_DEPRECIATIONS: ('INVENTORYID', 'BOOKINGDATE', 'AMORT_AMOUNT'),
         T_ASSET_PAYMENTS: ('INVENTORYID', 'BOOKINGDATE', 'AMOUNTNET'),
@@ -628,7 +660,8 @@ class WisoDatabase:
                     continue
                 chart[number] = WisoAccount(
                     skr03=number, skr04=row.get('SKR04'),
-                    text=_clean(row.get('ACCOUNTTEXT')), year=year or None)
+                    text=_clean(row.get('ACCOUNTTEXT')), year=year or None,
+                    private_percent=_percent(row.get('PRIVATEPERCENT')))
         bases, labels = self._subaccounts()
         legacy = dict(chart)                       # WisoAccount wird ersetzt, nie verändert
         self._resolve_subaccounts(legacy, bases, labels)
@@ -653,7 +686,8 @@ class WisoDatabase:
                 continue
             chart[skr03] = WisoAccount(
                 skr03=skr03, skr04=skr04,
-                text=(known.text if known and known.text else text))
+                text=(known.text if known and known.text else text),
+                private_percent=known.private_percent if known else None)
 
     def _subaccounts(self):
         """Selbst angelegte Unterkonten aus ``FINT_ACCOUNTS``: ``(Basiskonten, Bezeichnungen)``,
@@ -725,7 +759,8 @@ class WisoDatabase:
             text = (labels.get(number) or (known.text if known else '')
                     or self._base_text(chart, bases, number))
             chart[number] = WisoAccount(skr03=number, skr04=skr04, text=text,
-                                        year=known.year if known else None)
+                                        year=known.year if known else None,
+                                        private_percent=known.private_percent if known else None)
 
     @staticmethod
     def _base_text(chart, bases, number):
@@ -767,7 +802,8 @@ class WisoDatabase:
             if base is not None and known(base):
                 chart[number] = WisoAccount(
                     skr03=number, skr04=chart[base].skr04,
-                    text=labels.get(number) or chart[base].text)
+                    text=labels.get(number) or chart[base].text,
+                    private_percent=chart[number].private_percent if number in chart else None)
 
     def _to_skr04(self, number, missing):
         """SKR03 auf SKR04 abbilden; Personenkonten bleiben, wie sie sind."""
@@ -881,6 +917,7 @@ class WisoDatabase:
                     key = (current, legacy)         # ein Zahlungskonto, das jetzt keines mehr ist
                     liquid_subaccounts[key] = liquid_subaccounts.get(key, 0) + 1
             group = row.get('ACCOUNTINGID')
+            stamp = row.get('ACCOUNTING_DATE')
             out.append(WisoBooking(
                 date=date,
                 amount=amount, account=account, counter_account=counter,
@@ -895,6 +932,9 @@ class WisoDatabase:
                 future_depreciation=future,
                 legacy_account=legacy_account, legacy_counter_account=legacy_counter,
                 datev_key=parse_key(row.get('DATEVVATKEY')),
+                stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
+                stack_text=_stack_text(row.get('ACCOUNTING_TEXT')),
+                key_absent='DATEVVATKEY' in row and row['DATEVVATKEY'] is None,
             ))
         self._liquid_subaccounts = [
             {'nummer': number, 'basis': basis, 'anzahl': count}

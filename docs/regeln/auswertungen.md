@@ -2,8 +2,9 @@
 
 ## DATEV-Export
 
-- Nachbildung des WISO-Stapels (an einem Bestand gemessen, keine Zusicherung, dass die Kanzlei ihn annimmt). Die BU-Schlüssel sind nicht
-  gegen einen echten Stapel geprüft (`docs/aufgaben.md`) – nicht als richtig voraussetzen.
+- Nachbildung des WISO-Stapels (an einem Bestand gemessen, keine Zusicherung, dass die Kanzlei ihn annimmt). Geprüft ist er gegen den echten
+  Stapel EINES Jahres; die abgeleiteten BU-Schlüssel (für Sätze, die in der App entstehen) sind damit nicht geprüft (`docs/aufgaben.md`) – nicht
+  als richtig voraussetzen.
 - **Ziel (Entscheidung des Owners): Aus einem Bestand, der aus der WISO-Datenbank stammt, entsteht der Stapel Zeichen für Zeichen so, wie
   WISO ihn schreibt.** Der Bestand bleibt dabei, wie die Datenbank ihn führt; was im Stapel anders aussieht, macht der Export. Deshalb
   folgt auch die Schreibweise dem gemessenen Stapel: Versionsnummer 510 im Vorlauf, welche leeren Felder in Anführungszeichen stehen
@@ -24,7 +25,9 @@
   einer Rechnung fragt nach (`rechnungen.md`), und ein exportierter Zahlungssatz zieht beim Umzug der Zahlungen nicht um (`_booking_attachments_exist`,
   `BOOKING_REFERENCES`; der Hinweis nennt den Grund `exported`). Der Stempel `DateTax` bleibt; Wirkungen und Ablösung des Stempels: `docs/aufgaben.md`.
 - **BU-Schlüssel als Daten am Satz** (`Bookings.DatevKey`, ganze Zahl 1–9999, Spalte 23; nur die Importe schreiben ihn): Der Export gibt
-  ihn unverändert aus (auch 490/100/121 ohne Satz); alles andere (0, über 9999, Text) gilt als keiner. Er fällt (NULL), wenn sich Konto,
+  ihn unverändert aus (auch 490/100/121 ohne Satz); die ganze Zahl **0** heißt „die Quelle nennt ausdrücklich keinen“: Der Export schreibt 0 und
+  leitet nicht ab (für `rates_without_key` zählt der Satz wie einer ohne Schlüssel; `datev_keys.is_no_key`); alles andere (über 9999, Text) gilt als
+  nicht gespeichert. Er fällt (NULL), wenn sich Konto,
   Gegenkonto oder Steuersatz ändern: `update_booking_fields`/`update_booking` über EINE Stelle (`_datev_key_stale`, im selben UPDATE),
   sofern der Aufrufer `datev_key` nicht selbst nennt; ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
   zurückgeschickter Wert lässt ihn stehen.
@@ -39,6 +42,12 @@
   der Satz an jeder Umsatzsteuer-Zeile mit Satz über 0. Leistungsdatum (114) nur an der Forderung – das Ende des Leistungszeitraums der Rechnung, sonst ihr Leistungsdatum (`get_datev_invoice_data`, `service_period`); Land (119) an der Kette (leer/D/Deutschland
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
 - Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
+- **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
+  (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `SourceRow`, aber nur wenn der Tag des `Stamp` das
+  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung
+  innerhalb des Tages einordnet, ist nicht bestimmt – sie stehen an der Stelle ihrer Sätze. Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
+  `StackText.rstrip()` gleich dem Text des Satzes ist (sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
+  Saldenliste und andere Aufrufer geben keine `sources`.
 - Vorlauf: Berater- und Mandantennummer der eigenen Firma (`CompanyDetails.DatevConsultantNo`/`DatevClientNo`, ASCII-Ziffern ohne führende
   Null: Berater 1001–9999999, Mandant 1–99999; `Database.get_datev_numbers`), sonst Platzhalter und Hinweis auf *Daten*. Jeder Wert im Stapel
   ist streng geprüft – ein per SQL-Konsole gesetzter anderer Wert gilt als nicht vorhanden, nie roh ausgegeben.

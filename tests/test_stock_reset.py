@@ -104,6 +104,8 @@ def build_stock(db, root):
     execute(db, 'INSERT INTO BankTransactionDetails (Booking_ID, ValueDate, EndToEndId) VALUES (?, ?, ?)',
             (bank_row, '2024-03-10', 'E2E-TEST-1'))
     execute(db, 'INSERT INTO BookingExports (Booking_ID, ExportedAt) VALUES (?, CURRENT_TIMESTAMP)', (entry,))
+    execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, ?, ?)',
+            (entry, '2024-03-10 08:15:00', 4711, 'Handbuchung Test '))
 
     receipt = _receipt(db, 'B24001', '2024-03-01', 'beleg.pdf', 'Belege/2024/B24001_beleg.pdf')
     statement = _receipt(db, 'K24001', '2024-03-31', 'auszug.pdf', 'Belege/2024/Konten/Testbank/auszug.pdf')

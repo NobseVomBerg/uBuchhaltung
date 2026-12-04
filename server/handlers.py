@@ -1782,7 +1782,7 @@ DATEV_YEAR_REFUSED = ('Der Zeitraum geht über den Jahreswechsel – der Stapel 
 DATEV_FAILED = 'Der DATEV-Export ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
 
 #: Hinweis zum Stapel, der KEINE Rückfrage auslöst und den Stapel nicht ändert (anders als die Hinweise von ``Database.check_transfers``): Buchungssätze mit einem
-#: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa). Nur die Zahl – nie Text oder Empfänger.
+#: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa, oder die Quelle nennt für den Satz ausdrücklich keinen). Nur die Zahl – nie Text oder Empfänger.
 DATEV_UNKEYED_RATES_HINT = ('{n} Buchungssätze tragen einen Steuersatz ohne BU-Schlüssel – der Satz steht nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel; '
                             'bitte mit dem Steuerbüro klären.')
 DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-Schlüssel – der Satz steht nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel; '
@@ -1990,6 +1990,8 @@ def handle_datev_export(db: Database, post_data: dict):
         bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted]
         if not bookings:
             return 303, f'/miscellaneous?datev_export=error&msg=Keine+Buchungen+im+Zeitraum+{date_from}+bis+{date_to}'
+        sources = db.get_booking_sources(date_from, date_to)
+        bookings = datev_module.sort_for_stack(bookings, sources)
 
         coa_map = db.get_coa_id_to_number_map()
         consultant_no, client_no = db.get_datev_numbers()
@@ -2002,7 +2004,8 @@ def handle_datev_export(db: Database, post_data: dict):
             consultant_no=consultant_no, client_no=client_no,
             rates_without_key=unkeyed,
             private_share=db.get_private_share_percents(), private_unsplit=unsplit,
-            source_group_sizes=db.get_source_group_sizes(date_from, date_to)
+            source_group_sizes=db.get_source_group_sizes(date_from, date_to),
+            sources=sources
         )
 
         # Steuerdatum der exportierten Buchungen auf heute setzen und sie als exportiert vermerken – nur die Sätze, die im Stapel stehen

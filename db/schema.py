@@ -125,6 +125,11 @@ DETAILS_SCHEMA = 2010
 #: gilt der Standard. Die Tabelle entsteht in ``_ensure_settings_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``: es ändert sich keine vorhandene Tabelle).
 SETTINGS_SCHEMA = 2011
 
+#: Ab dieser Schema-Zahl (Version 2.12.0) hält ein Import aus der Datenbank des bisherigen Programms am Satz, was die Quelle über ihn weiß und der Bestand nicht trägt (``BookingSources``: Zeitpunkt, Satznummer,
+#: Buchungstext wie im Stapel); der DATEV-Export ordnet und schreibt danach wie die Quelle. Keine vorhandene Tabelle ändert sich, der Bestand bekommt keine Zeile. Die Tabelle entsteht in
+#: ``_ensure_booking_sources_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
+BOOKING_SOURCES_SCHEMA = 2012
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -644,7 +649,8 @@ class SchemaMixin:
                 -- die Leser lesen Bookings positionsbasiert (SELECT *).
                 EntryForm TEXT,
                 -- BU-Schlüssel, den die Quelle der Buchung mitgebracht hat (2.3.0, Index 23): eine ganze Zahl
-                -- von 1 bis 9999. NULL = keiner (0 wird nie gespeichert), der DATEV-Export leitet ihn ab; er
+                -- von 1 bis 9999. NULL = keiner, der DATEV-Export leitet ihn ab; 0 = die Quelle nennt ausdrücklich keinen
+                -- (nur der Import aus der Datenbank schreibt sie), der Export schreibt 0 und leitet nicht ab; er
                 -- fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern.
                 DatevKey INTEGER,
                 FOREIGN KEY (Account_ID) REFERENCES Accounts(ID),
@@ -963,6 +969,7 @@ class SchemaMixin:
             self._ensure_tax_rates_schema(cursor)
             self._ensure_details_schema(cursor)
             self._ensure_settings_schema(cursor)
+            self._ensure_booking_sources_schema(cursor)
 
             # Schema-Version in der DB hinterlegen (MAJOR × 1000 + SCHEMA_STEP, siehe
             # version.py). Bei jeder Schema-Änderung SCHEMA_STEP dort erhöhen.
@@ -1145,6 +1152,22 @@ class SchemaMixin:
             CREATE TABLE IF NOT EXISTS Settings (
                 Name  TEXT PRIMARY KEY,
                 Value TEXT NOT NULL
+            )
+        """)
+
+    def _ensure_booking_sources_schema(self, cursor):
+        """Die Angaben der Quelle zu einem Buchungssatz (2.12.0, Schema 2012): ``BookingSources`` mit einer Zeile je Satz, den ein Import aus einer Datenbank angelegt oder wiedererkannt hat. Läuft bei der
+        Umstellung in deren Transaktion (nach den Schritten davor), bei einer frischen Datenbank gleich beim Anlegen.
+
+        Die Zeile hängt mit ``ON DELETE CASCADE`` an ``Bookings`` und steht nicht in ``BOOKING_REFERENCES``: Sie verhindert weder das Löschen noch den Umzug eines Satzes. Der Bestand bekommt keine
+        Zeile; es gibt keine CHECK-Regeln, gelesen wird streng (``get_booking_sources``)."""
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS BookingSources (
+                Booking_ID INTEGER PRIMARY KEY,                -- der Buchungssatz (Bookings.ID), den ein Import aus einer Datenbank angelegt oder wiedererkannt hat
+                Stamp      TEXT,                               -- Zeitpunkt des Satzes in der Quelle, 'JJJJ-MM-TT hh:mm:ss'
+                SourceRow      INTEGER,                            -- Satznummer in der Quelle
+                StackText  TEXT,                               -- Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit)
+                FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
             )
         """)
 

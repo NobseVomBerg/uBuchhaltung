@@ -118,7 +118,8 @@ def test_a_new_booking_gets_the_key_of_the_database(db, tmp_path):
     result = _import(db, path)
 
     assert result['imported'] == 4 and result['datev_keys_filled'] == 0
-    assert _keys(db) == {'K-1': 401, 'K-2': 490, 'K-3': None, 'K-4': None}
+    # K-3: die Spalte ist da und der Wert NULL – die Quelle nennt ausdrücklich keinen Schlüssel (0); K-4: eine 0 der Quelle ist kein Kennzeichen, nur NULL
+    assert _keys(db) == {'K-1': 401, 'K-2': 490, 'K-3': 0, 'K-4': None}
 
 
 def test_a_database_without_the_column_imports_without_keys(db, tmp_path):
@@ -181,8 +182,11 @@ def test_the_reimport_fills_a_key_in_the_replay_log(db, tmp_path):
     _import(db, wiso_database(tmp_path / 'old.fdb', ROWS))
     _import(db, wiso_database(tmp_path / 'new.fdb', _with_keys(401, None, None), key_column=True))
     with open(os.path.join(userctx.user_data_dir(), 'sql_operations.sql'), encoding='utf-8') as handle:
-        statements = [line for line in handle.read().splitlines() if line.startswith('UPDATE Bookings SET DatevKey')]
-    assert len(statements) == 1 and 'DatevKey IS NULL' in statements[0] and '401' in statements[0]
+        log = handle.read()
+    statements = [line for line in log.splitlines() if line.startswith('UPDATE Bookings SET DatevKey')]
+    assert len(statements) == 3 and all('DatevKey IS NULL' in line for line in statements)
+    assert sum('DatevKey = 401 ' in line for line in statements) == 1 and sum('DatevKey = 0 ' in line for line in statements) == 2
+    assert 'BookingSources' not in log                                      # die Angaben der Quelle stehen schon (Replay-Log dazu: test_booking_sources_import.py)
 
 
 def test_the_reimport_without_the_column_fills_nothing(db, tmp_path):
