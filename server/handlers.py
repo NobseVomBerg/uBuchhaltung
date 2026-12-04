@@ -1782,7 +1782,8 @@ DATEV_YEAR_REFUSED = ('Der Zeitraum geht über den Jahreswechsel – der Stapel 
 DATEV_FAILED = 'Der DATEV-Export ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
 
 #: Das Feld „Exportiert von“ des Formulars ist ungültig (``datev_keys.exported_by``): nichts wird exportiert oder gespeichert, die Meldung nennt nie den Wert.
-DATEV_EXPORTED_BY_INVALID = 'Exportiert von: höchstens 25 Zeichen, ohne Anführungszeichen und Semikolon.'
+DATEV_EXPORTED_BY_INVALID = ('Exportiert von: höchstens 25 Zeichen, ohne Anführungszeichen, Semikolon und Sonderzeichen wie das Eurozeichen, '
+                             'nicht mit =, +, - oder @ am Anfang.')
 
 #: Hinweis zum Stapel, der KEINE Rückfrage auslöst und den Stapel nicht ändert (anders als die Hinweise von ``Database.check_transfers``): Buchungssätze mit einem
 #: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa, oder die Quelle nennt für den Satz ausdrücklich keinen). Nur die Zahl – nie Text oder Empfänger.

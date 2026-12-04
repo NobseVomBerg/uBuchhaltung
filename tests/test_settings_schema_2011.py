@@ -334,8 +334,8 @@ def test_a_database_of_a_newer_version_is_not_opened(stock):
 
 # ── Die Namen ────────────────────────────────────────────────────────────────
 
-def test_there_is_one_setting_and_the_database_class_carries_the_mixin():
-    assert SETTING_NAMES == frozenset({'dashboard_view'}) and SETTING_DASHBOARD_VIEW == 'dashboard_view' and SETTING_VALUE_MAX == 200
+def test_there_are_two_settings_and_the_database_class_carries_the_mixin():
+    assert SETTING_NAMES == frozenset({'dashboard_view', 'datev_exported_by'}) and SETTING_DASHBOARD_VIEW == 'dashboard_view' and SETTING_VALUE_MAX == 200
     assert issubclass(Database, SettingsMixin)
     assert SETTING_NAME_UNKNOWN == 'Unbekannte Einstellung.' and SETTING_VALUE_INVALID == 'Ungültiger Wert für die Einstellung.'
 
