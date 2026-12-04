@@ -53,6 +53,7 @@ from server.pages import Header1
 from server.pages_bwa import reports_submenu
 from server.pages_susa import INVALID_PERIOD_ERROR, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
 from tests import susa_helpers as helpers
+from tests.datev_helpers import spelling_until_2_11_27
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get
 from tests.installation import dump, tree
@@ -67,6 +68,8 @@ WAITING = (4340, 4345, 4405)
 # ``demo_db_2026`` ist in 2.8.2 neu genommen (vorher ``c380d397…``): Die Zeilenzahl (348) bleibt, es weichen genau ZWEI Zeilen ab – die Umbuchungen „4340 an 4185“ der beiden
 # Zahlungen vom 14. und 30.01.2026 auf Rechnungen vom Dezember 2025 ohne Steuerausweis (25R057, 25R058) tragen das Gegenkonto 4184 statt 4185 (das Konto, das für das Datum der
 # Bankbewegung gilt); Betrag, Kennzeichen, Schlüssel und jedes andere Feld bleiben. ``demo_db_2025`` bleibt Byte für Byte.
+# Seit 2.11.28 schreibt der Export wie der gemessene Stapel (Versionsnummer 510, leere Felder, Feld 100 und 105): Die Prüfsummen bleiben, verglichen wird der Stapel
+# in der Schreibweise bis 2.11.27 (``datev_helpers.spelling_until_2_11_27``) – stimmen sie, hat sich nur diese Schreibweise geändert.
 EXPORT_SNAPSHOTS = {
     'world': ('2026-01-01', '2026-12-31', 48, '500717a1c49567ac23b0ff87de416fdf7b8ebad09569367705293d35c875f878'),
     'demo_db_2025': ('2025-01-01', '2025-12-31', 284, '57b445f366b8c8a63a6f32618299a15c46706dacfbb6ba919bcb6ed2155c35d9'),
@@ -596,7 +599,7 @@ def test_the_export_is_byte_for_byte_what_it_was_before_the_row_reading_moved_to
     db = request.getfixturevalue(case.rsplit('_20', 1)[0])
     csv_bytes, ids, _rows = export_of(db, date_from, date_to, monkeypatch)
     assert len(ids) == count
-    assert hashlib.sha256(csv_bytes).hexdigest() == digest, case
+    assert hashlib.sha256(spelling_until_2_11_27(csv_bytes)).hexdigest() == digest, case
 
 
 def test_the_ledger_rows_are_the_rows_the_export_reads(world):

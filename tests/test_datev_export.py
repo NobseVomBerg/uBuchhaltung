@@ -487,7 +487,7 @@ def _header(**kwargs):
 def test_the_header_carries_the_numbers_of_the_own_company():
     fields = _header(consultant_no='1234567', client_no='12345')
     assert (fields[10], fields[11]) == ('1234567', '12345')
-    assert fields[0:4] == ['"EXTF"', '700', '21', '"Buchungsstapel"'] and fields[13] == '4'
+    assert fields[0:4] == ['"EXTF"', '510', '21', '"Buchungsstapel"'] and fields[13] == '4'
     assert (fields[14], fields[15]) == ('20260701', '20260731')
 
 
@@ -532,7 +532,7 @@ def test_the_columns_that_stay_the_same_for_every_row():
     fields = _one(_row(1, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', date='2026-07-03'))
     assert fields[0] == '119,00' and fields[2] == 'EUR' and fields[_C_KONTO] == '6815'
     assert fields[_C_GEGENKONTO] == '1800' and fields[9] == '0307' and fields[13] == 'Satz 1'
-    assert [fields[i] for i in (4, 12, 14, 18, 105, 113)] == ['0,00', '0,00', '0', '0', '0', '0']
+    assert [fields[i] for i in (4, 12, 14, 18, 100, 113)] == ['0,00', '0,00', '0', '0', '0', '0'] and fields[105] == ''
 
 
 # ── Über den Handler (die Datenbank) ─────────────────────────────────────────

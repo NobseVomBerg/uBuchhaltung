@@ -335,6 +335,18 @@ class AccountsMixin:
         result = {row[0]: row[1] for row in cursor.fetchall()}
         conn.close()
         return result
+    def get_private_share_percents(self) -> dict:
+        """``{coa_id: Privatanteil in Prozent}`` der Konten mit einem Privatanteil von 1 bis 100 (``ChartOfAccounts.PrivateSharePercent``)
+        – für den DATEV-Export (``export_to_datev(private_share=…)``). Jeder andere Wert (0, NULL, Text, außerhalb 1–100) gilt als
+        kein Privatanteil."""
+        conn = self._get_connection()
+        try:
+            rows = conn.execute('SELECT ID, PrivateSharePercent FROM ChartOfAccounts WHERE PrivateSharePercent IS NOT NULL').fetchall()
+        finally:
+            conn.close()
+        return {coa_id: percent for coa_id, percent in rows
+                if isinstance(percent, int) and not isinstance(percent, bool) and 1 <= percent <= 100}
+
     def get_coa_id_by_account_number(self, account_number, framework: int = None):
         """COA-ID anhand der Kontonummer nachschlagen.
 
