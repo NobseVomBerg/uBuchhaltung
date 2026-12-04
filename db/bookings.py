@@ -449,6 +449,8 @@ class BookingsMixin:
             amount = new_amount if new_amount != old[4] else None
             if amount is not None and old[5]:
                 negated_tax = -old[5]
+        # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
+        # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
         sql_template = '''
             UPDATE Bookings SET
                 COA_ID     = COALESCE(COA_ID, ?),
@@ -460,8 +462,6 @@ class BookingsMixin:
                                       THEN ? ELSE DocumentNumber END,
                 EntryForm  = COALESCE(?, EntryForm),
                 Amount     = COALESCE(?, Amount),
-                -- das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle: Bekommt der Satz
-                -- hier sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab
                 DatevKey   = CASE WHEN DatevKey = 0 AND ((COA_ID IS NULL AND ? IS NOT NULL) OR (TaxRate IS NULL AND ? IS NOT NULL))
                                   THEN NULL ELSE DatevKey END
             WHERE ID = ?
