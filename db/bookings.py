@@ -459,11 +459,15 @@ class BookingsMixin:
                                         OR DocumentNumber = ''
                                       THEN ? ELSE DocumentNumber END,
                 EntryForm  = COALESCE(?, EntryForm),
-                Amount     = COALESCE(?, Amount)
+                Amount     = COALESCE(?, Amount),
+                -- das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle: Bekommt der Satz
+                -- hier sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab
+                DatevKey   = CASE WHEN DatevKey = 0 AND ((COA_ID IS NULL AND ? IS NOT NULL) OR (TaxRate IS NULL AND ? IS NOT NULL))
+                                  THEN NULL ELSE DatevKey END
             WHERE ID = ?
         '''
         params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
-                  document_number, form, amount, booking_id)
+                  document_number, form, amount, coa_id, tax_rate, booking_id)
         cursor.execute(sql_template, params)
         conn.commit()
         conn.close()

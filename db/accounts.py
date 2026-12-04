@@ -365,7 +365,7 @@ class AccountsMixin:
             conn.close()
         result = {}
         for booking_id, stamp, row_id, stack_text in rows:
-            if not (isinstance(stamp, str) and _SOURCE_STAMP.match(stamp)):
+            if not (isinstance(stamp, str) and _SOURCE_STAMP.fullmatch(stamp)):
                 stamp = None
             if not isinstance(row_id, int) or isinstance(row_id, bool):
                 row_id = None

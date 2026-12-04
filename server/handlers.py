@@ -1782,7 +1782,7 @@ DATEV_YEAR_REFUSED = ('Der Zeitraum geht über den Jahreswechsel – der Stapel 
 DATEV_FAILED = 'Der DATEV-Export ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
 
 #: Hinweis zum Stapel, der KEINE Rückfrage auslöst und den Stapel nicht ändert (anders als die Hinweise von ``Database.check_transfers``): Buchungssätze mit einem
-#: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa). Nur die Zahl – nie Text oder Empfänger.
+#: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa, oder die Quelle nennt für den Satz ausdrücklich keinen). Nur die Zahl – nie Text oder Empfänger.
 DATEV_UNKEYED_RATES_HINT = ('{n} Buchungssätze tragen einen Steuersatz ohne BU-Schlüssel – der Satz steht nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel; '
                             'bitte mit dem Steuerbüro klären.')
 DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-Schlüssel – der Satz steht nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel; '

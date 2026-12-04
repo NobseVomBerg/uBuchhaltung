@@ -932,7 +932,7 @@ class WisoDatabase:
                 future_depreciation=future,
                 legacy_account=legacy_account, legacy_counter_account=legacy_counter,
                 datev_key=parse_key(row.get('DATEVVATKEY')),
-                stamp=stamp if isinstance(stamp, str) and _STAMP.match(stamp) else None,
+                stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
                 stack_text=_stack_text(row.get('ACCOUNTING_TEXT')),
                 key_absent='DATEVVATKEY' in row and row['DATEVVATKEY'] is None,
             ))

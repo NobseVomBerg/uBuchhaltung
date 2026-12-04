@@ -1662,7 +1662,9 @@ def test_the_move_check_knows_every_reference_to_a_booking_the_schema_has(world)
                  if fk[2] == 'Bookings'}
     finally:
         conn.close()
-    assert found == set(BOOKING_REFERENCES)
+    # ``BookingSources`` (2.12.0) fehlt mit Absicht: Seine Zeile fällt mit dem Satz weg (ON DELETE CASCADE) und darf weder Umzug noch Löschen verhindern.
+    assert found - {('BookingSources', 'Booking_ID')} == set(BOOKING_REFERENCES)
+    assert ('BookingSources', 'Booking_ID') in found and ('BookingSources', 'Booking_ID') not in BOOKING_REFERENCES
 
 
 def test_a_mix_moves_what_it_can_and_names_the_rest(world, monkeypatch):

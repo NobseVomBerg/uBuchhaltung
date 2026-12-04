@@ -2,8 +2,9 @@
 
 ## DATEV-Export
 
-- Nachbildung des WISO-Stapels (an einem Bestand gemessen, keine Zusicherung, dass die Kanzlei ihn annimmt). Die BU-Schlüssel sind nicht
-  gegen einen echten Stapel geprüft (`docs/aufgaben.md`) – nicht als richtig voraussetzen.
+- Nachbildung des WISO-Stapels (an einem Bestand gemessen, keine Zusicherung, dass die Kanzlei ihn annimmt). Geprüft ist er gegen den echten
+  Stapel EINES Jahres; die abgeleiteten BU-Schlüssel (für Sätze, die in der App entstehen) sind damit nicht geprüft (`docs/aufgaben.md`) – nicht
+  als richtig voraussetzen.
 - **Ziel (Entscheidung des Owners): Aus einem Bestand, der aus der WISO-Datenbank stammt, entsteht der Stapel Zeichen für Zeichen so, wie
   WISO ihn schreibt.** Der Bestand bleibt dabei, wie die Datenbank ihn führt; was im Stapel anders aussieht, macht der Export. Deshalb
   folgt auch die Schreibweise dem gemessenen Stapel: Versionsnummer 510 im Vorlauf, welche leeren Felder in Anführungszeichen stehen
@@ -41,9 +42,10 @@
   der Satz an jeder Umsatzsteuer-Zeile mit Satz über 0. Leistungsdatum (114) nur an der Forderung – das Ende des Leistungszeitraums der Rechnung, sonst ihr Leistungsdatum (`get_datev_invoice_data`, `service_period`); Land (119) an der Kette (leer/D/Deutschland
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
 - Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
-- **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen; Schritt „Stapel wie die Quelle“): `sort_for_stack` ordnet stabil nach
-  (Datum, Zeitpunkt, Rang, Satznummer) – mit Quelle `Stamp` und `RowId`, aber nur wenn der Tag des `Stamp` das Buchungsdatum ist (sonst hat jemand es
-  geändert: Rang 1, `Datum 00:00:00`). Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
+- **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
+  (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `RowId`, aber nur wenn der Tag des `Stamp` das
+  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung
+  innerhalb des Tages einordnet, ist nicht bestimmt – sie stehen an der Stelle ihrer Sätze. Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
   `StackText.rstrip()` gleich dem Text des Satzes ist (sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
   Saldenliste und andere Aufrufer geben keine `sources`.
 - Vorlauf: Berater- und Mandantennummer der eigenen Firma (`CompanyDetails.DatevConsultantNo`/`DatevClientNo`, ASCII-Ziffern ohne führende

@@ -33,7 +33,7 @@ from collections import namedtuple
 
 from db.contacts import ContactRefused
 from db.core import coa_id
-from db.datev_keys import percent
+from db.datev_keys import is_no_key, percent
 from db.matching import (
     FORM_MIRROR_COA, FORM_MIRROR_LEGACY, LEGACY_CASH_NUMBERS, LEGACY_CASH_RANGE, MIRROR_FORMS,
     depreciation_effect,
@@ -930,9 +930,11 @@ class WisoFdbImportMixin:
         '''
         # Eine wiedererkannte Zeile einer bekannten Quellgruppe bekommt – nur, wenn sie noch keinen hat – den BU-Schlüssel
         # der Datenbank; sonst bleibt sie, wie sie ist
-        datev_key_sql = 'UPDATE Bookings SET DatevKey = ? WHERE ID = ? AND DatevKey IS NULL'
+        datev_key_sql = 'UPDATE Bookings SET DatevKey = ? WHERE ID = ? AND (DatevKey IS NULL OR DatevKey = 0)'
         # Die Angaben der Quelle zum Satz (Zeitpunkt, Satznummer, Stapeltext) in die Nebentabelle; ein zweiter Lauf mit derselben Datei schreibt nichts
-        source_sql = ('INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?,?,?,?) '
+        # (``WHERE EXISTS``: Beim Nachspielen des Replay-Logs kann der Satz fehlen – sein INSERT steht nicht im Log –, dann geschieht nichts)
+        source_sql = ('INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) '
+                      'SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM Bookings WHERE ID = ?) '
                       'ON CONFLICT(Booking_ID) DO UPDATE SET Stamp = excluded.Stamp, RowId = excluded.RowId, StackText = excluded.StackText '
                       'WHERE Stamp IS NOT excluded.Stamp OR RowId IS NOT excluded.RowId OR StackText IS NOT excluded.StackText')
         # Eine verwaiste Zeile, die WISO unter neuer Quellgruppe neu angelegt hat, bekommt die neue Gruppe – nur diese Spalte
@@ -1065,11 +1067,13 @@ class WisoFdbImportMixin:
             def fill_datev_key(booking, row_id, row_rate, row_key):
                 """Der BU-Schlüssel der Datenbank (oder das Kennzeichen 0 „die Quelle nennt keinen“, ``_source_key``) an die wiedererkannte
                 Zeile – nur ihre Spalte ``DatevKey``, nur wenn sie noch leer ist und denselben Steuersatz trägt wie der WISO-Satz
-                (``datev_keys_filled`` zählt einen Schlüssel, ``datev_no_key_marked`` die 0; ein zweiter Lauf findet nichts mehr). Trägt sie
+                (``datev_keys_filled`` zählt einen Schlüssel, ``datev_no_key_marked`` die 0; ein zweiter Lauf findet nichts mehr). Das
+                Kennzeichen 0 gilt dabei als leer: Nennt die Quelle später doch einen Schlüssel, ersetzt er die 0 – sonst bliebe der Satz
+                still ohne Schlüssel. Trägt sie
                 einen anderen Satz – der Nutzer hat ihn geändert –, bleibt sie ohne Schlüssel (``datev_key_rate_mismatches``, nur für einen
                 echten Schlüssel): Der Schlüssel gehört zum Satz, für den WISO ihn geschrieben hat."""
                 value = _source_key(booking)
-                if value is None or row_key is not None:
+                if value is None or (row_key is not None and not (is_no_key(row_key) and value != 0)):
                     return
                 if not _same_rate(row_rate, booking.tax_rate):
                     if value != 0:
@@ -1090,7 +1094,7 @@ class WisoFdbImportMixin:
                 Ohne eine der drei Angaben geschieht nichts; ein zweiter Lauf mit derselben Datei schreibt nichts (Bedingung des Upsert)."""
                 if booking.stamp is None and booking.source_id is None and booking.stack_text is None:
                     return
-                params = (row_id, booking.stamp, booking.source_id, booking.stack_text)
+                params = (row_id, booking.stamp, booking.source_id, booking.stack_text, row_id)
                 cursor.execute(source_sql, params)
                 if cursor.rowcount > 0:
                     result['sources_noted'] += 1

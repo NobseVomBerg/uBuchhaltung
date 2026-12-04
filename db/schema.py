@@ -649,7 +649,8 @@ class SchemaMixin:
                 -- die Leser lesen Bookings positionsbasiert (SELECT *).
                 EntryForm TEXT,
                 -- BU-Schlüssel, den die Quelle der Buchung mitgebracht hat (2.3.0, Index 23): eine ganze Zahl
-                -- von 1 bis 9999. NULL = keiner (0 wird nie gespeichert), der DATEV-Export leitet ihn ab; er
+                -- von 1 bis 9999. NULL = keiner, der DATEV-Export leitet ihn ab; 0 = die Quelle nennt ausdrücklich keinen
+                -- (nur der Import aus der Datenbank schreibt sie), der Export schreibt 0 und leitet nicht ab; er
                 -- fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern.
                 DatevKey INTEGER,
                 FOREIGN KEY (Account_ID) REFERENCES Accounts(ID),

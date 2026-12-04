@@ -387,7 +387,7 @@ def sort_for_stack(bookings, sources) -> list:
         if isinstance(stamp, str) and _STAMP_FORM.fullmatch(stamp) and stamp[:10] == day:
             row_id = source[1] if len(source) > 1 else None
             group = _source_group(row)
-            return (day, stamp, 0, int(group) if group.isascii() and group.isdigit() else 0,
+            return (day, stamp, 0, int(group) if group.isascii() and group.isdigit() and len(group) <= 18 else 0,
                     row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else 0)
         return (day, day + ' 00:00:00', 1, 0, 0)
     return sorted(bookings, key=order)
@@ -426,7 +426,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
     :param client_no:         beide gültig oder beide Platzhalter im Vorlauf.
     :param rates_without_key: eine Liste, in die der Export die IDs der Buchungen legt, die einen Steuersatz über 0 tragen, für den er keinen BU-Schlüssel
                               ableitet: Art Umsatz- oder Vorsteuer (nicht die Rechnungskette, die nie einen Schlüssel trägt), kein gespeicherter Schlüssel
-                              (``Bookings.DatevKey``) und ein Satz außerhalb der vier mit Schlüssel (19, 7, 16, 5 %; 5,5 % etwa). Der Satz steht dann nur
+                              (``Bookings.DatevKey``; auch das Kennzeichen 0 „die Quelle nennt keinen“) und der Export schreibt 0 – ein Satz außerhalb der vier mit Schlüssel
+                              (19, 7, 16, 5 %; 5,5 % etwa) oder ein Satz mit dem Kennzeichen 0. Der Satz steht dann nur
                               in Spalte 40 (Umsatzsteuer) oder gar nicht im Stapel (Vorsteuer). Die Zahl entsteht hier, weil nur diese Schleife Art, Schlüssel
                               und Satz jeder Zeile kennt – eine zweite Lesart im Aufrufer könnte von ihr abweichen. Ohne die Liste (``None``, der Standard) und mit
                               ihr ist der Stapel Byte für Byte derselbe: Sie wird nur gefüllt.

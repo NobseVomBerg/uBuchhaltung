@@ -100,23 +100,25 @@ def csv_export(*lines):
     return (CSV_HEADER + '\n'.join(rows) + '\n').encode('utf-8')
 
 
-def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, open_rows=()):
+def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, open_rows=(), private_percent=None):
     """Synthetische WISO-Datenbank: Kontenrahmen (SKR03 → SKR04) und Buchungssätze ``rows``.
 
     ``key_column``: Die Tabelle der Buchungen hat die Spalte ``DATEVVATKEY`` (BU-Schlüssel; ein Satz nennt ihn als
     ``DATEVVATKEY=401``). ``systems``: Sätze der Fibu-Schnittstellen (``SYS_FINACCSYSTEMS``: ``NAME``,
     ``CONSULTANT_NO``, ``CLIENT_NO``, dazu ``USERPASSWORD`` als Zugangsdaten, die der Leser nie anfasst); ohne die
     Angabe gibt es die Tabelle nicht. ``open_rows``: Sätze, die nur eine nicht abgeschlossene Transaktion angelegt hat
-    (WISO war beim Kopieren der Datei geöffnet): Der Leser liefert sie nicht."""
+    (WISO war beim Kopieren der Datei geöffnet): Der Leser liefert sie nicht. ``private_percent``: Der Kontenplan hat die Spalte
+    ``PRIVATEPERCENT`` (Privatanteil in Prozent, zwei Nachkommastellen); ``{Konto (SKR03): Wert}``, ein Konto ohne Eintrag trägt NULL."""
     builder = FdbBuilder(page_size=16384)
     chart = builder.table('BAS_FINACC_PLAN', [
         Column('ID', LONG, 4), Column('SKR04', LONG, 4), Column('BOOKINGYEAR', SHORT, 2),
-        Column('ACCOUNTTEXT', TEXT, 40)])
+        Column('ACCOUNTTEXT', TEXT, 40)] + ([Column('PRIVATEPERCENT', INT64, 8, scale=-2)] if private_percent is not None else []))
     for skr03, skr04, text in ((1000, 1600, 'Kasse'), (1200, 1800, 'Bank'),
                                (1360, 1460, 'Verrechnungskonto'),
                                (4980, 6850, 'Betriebsbedarf'), (8400, 4400, 'Erlöse 19 %'),
                                *extra_chart):
-        chart.add(ID=skr03, SKR04=skr04, BOOKINGYEAR=2026, ACCOUNTTEXT=text)
+        extra = {'PRIVATEPERCENT': private_percent.get(skr03)} if private_percent is not None else {}
+        chart.add(ID=skr03, SKR04=skr04, BOOKINGYEAR=2026, ACCOUNTTEXT=text, **extra)
     bookings = builder.table('MOV_FINACC_ACCRECORDS', [
         Column('ID', LONG, 4), Column('ACCOUNTINGID', LONG, 4), Column('ACCOUNTING_DATE', TIMESTAMP, 8),
         Column('AMOUNTNET', INT64, 8, scale=-2), Column('AMOUNTGROSS', INT64, 8, scale=-2),

@@ -68,7 +68,7 @@ nimmt in SQLite auch Text, auch leeren; ob so ein Wert im Bestand steht, meldet 
 | Name | TEXT | | Kontobezeichnung |
 | Description | TEXT | | Zusatz |
 | IsStandard | INTEGER | DEFAULT 0 | 1 = Standardkonto, 0 = eigene Ergänzung |
-| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt, aber in keiner Auswertung (EÜR, Dashboard, DATEV-Export, Abgleich) berücksichtigt |
+| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt und vom Import aus der Datenbank gesetzt, wo keiner steht; wirkt nur im DATEV-Export (Zahlung mit Privatanteil in drei Zeilen, nur bei 50 %), in keiner Auswertung (EÜR, Dashboard, Abgleich) |
 | ShowInMenu | INTEGER | DEFAULT 1 | 0 = im Auswahlmenü ausgeblendet |
 
 Ein Konto, das in Buchungen, Anlagen, Steuersätzen oder Rechnungspositionen steht, lässt sich nicht löschen (`Database.coa_is_referenced`).
@@ -270,7 +270,7 @@ Zentrale Tabelle für Bankbewegungen (`BookingType='bank'`) und Buchungssätze (
 | AutoMirror | 20 | INTEGER | DEFAULT 0 | 1 = die App hat den Satz als Spiegel der Bankbewegung angelegt (wird beim Bearbeiten der Bankzeile mitgezogen) |
 | SourceGroup | 21 | TEXT | | Klammer aus dem Quellsystem (WISO `ACCOUNTINGID`) |
 | EntryForm | 22 | TEXT | | Form des Satzes (unten); Bankzeilen NULL |
-| DatevKey | 23 | INTEGER | | BU-Schlüssel, den die Quelle mitgebracht hat (1–9999, NULL = keiner, 0 wird nie gespeichert); der Export gibt ihn unverändert aus, sonst leitet er ab. Nur Importe schreiben ihn; er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern |
+| DatevKey | 23 | INTEGER | | BU-Schlüssel, den die Quelle mitgebracht hat (1–9999, NULL = keiner; 0 = die Quelle nennt ausdrücklich keinen, nur der Import aus der Datenbank schreibt sie); der Export gibt ihn unverändert aus, schreibt bei 0 eine 0 und leitet sonst ab. Nur Importe schreiben ihn; er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern |
 
 Indizes: `idx_bookings_type` (BookingType), `idx_bookings_parent` (ParentBooking_ID), `idx_bookings_group` (BookingGroup_ID), `idx_bookings_date` (DateBooking),
 `idx_bookings_sourcegroup` (SourceGroup; der Re-Import des WISO-Datenbankimports sucht darüber). Zusatzangaben zu einer Zeile stehen in eigenen Tabellen (9c, 9d): `Bookings` wird positionsbasiert gelesen und bleibt bei 24 Spalten.
@@ -691,7 +691,7 @@ Der Stapel (EXTF 700) bildet nach, was ein Buchhaltungsprogramm für Steuerbüro
 der Form des Satzes. **BU-Schlüssel** (Spalte 8):
 
 ```
-1. Bookings.DatevKey gesetzt (Import, 1–9999)  → unverändert ausgeben
+1. Bookings.DatevKey gesetzt (Import, 1–9999)  → unverändert ausgeben;  0 (die Quelle nennt keinen) → 0, nicht ableiten
 2. sonst ableiten nach Art des Zweckkontos und Satz:
      Erlöskonto (4000–4999 und 6884–6892) → Umsatzsteuer 101 (19 %) / 102 (7 %) / 5 (16 %) / 4 (5 %)
      anderes Zweckkonto → Vorsteuer 401 / 402 / 7 / 6;  Debitor, Spiegel, kein/anderer Satz → 0
