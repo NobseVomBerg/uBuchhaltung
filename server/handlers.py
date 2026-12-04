@@ -1990,6 +1990,8 @@ def handle_datev_export(db: Database, post_data: dict):
         bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted]
         if not bookings:
             return 303, f'/miscellaneous?datev_export=error&msg=Keine+Buchungen+im+Zeitraum+{date_from}+bis+{date_to}'
+        sources = db.get_booking_sources(date_from, date_to)
+        bookings = datev_module.sort_for_stack(bookings, sources)
 
         coa_map = db.get_coa_id_to_number_map()
         consultant_no, client_no = db.get_datev_numbers()
@@ -2002,7 +2004,8 @@ def handle_datev_export(db: Database, post_data: dict):
             consultant_no=consultant_no, client_no=client_no,
             rates_without_key=unkeyed,
             private_share=db.get_private_share_percents(), private_unsplit=unsplit,
-            source_group_sizes=db.get_source_group_sizes(date_from, date_to)
+            source_group_sizes=db.get_source_group_sizes(date_from, date_to),
+            sources=sources
         )
 
         # Steuerdatum der exportierten Buchungen auf heute setzen und sie als exportiert vermerken – nur die Sätze, die im Stapel stehen

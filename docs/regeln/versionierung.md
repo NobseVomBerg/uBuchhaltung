@@ -36,3 +36,6 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
   Einstellung). Zugriff nur über `Database.get_setting`/`set_setting`: Namen aus der Positivliste `SETTING_NAMES` (`dashboard_view` = die gewählte Ansicht des Dashboards), Wert ein Text von 1 bis 200 Zeichen
   ohne Steuerzeichen; gelesen streng (jeder andere gespeicherte Wert gilt als nicht gesetzt, nie als Fehler), geschrieben in EINER Transaktion, das Replay-Log nach dem Commit.
   `tests/test_settings_schema_2011.py`, `tests/entry_form_world.to_state_2010` – jeder ältere Stand beginnt damit.
+- 2012 (`BOOKING_SOURCES_SCHEMA`): nur `BookingSources` (`Booking_ID INTEGER PRIMARY KEY`, `Stamp`, `RowId`, `StackText`: was die Quelle eines Imports aus einer Datenbank über den Satz weiß – Zeitpunkt, Satznummer, Text im Stapel; ohne CHECK;
+  `_ensure_booking_sources_schema`, in der Transaktion der Umstellung, ohne eigenen Schritt in `_run_migrations`), Fremdschlüssel auf `Bookings` mit `ON DELETE CASCADE`. Keine vorhandene Tabelle ändert sich, `Bookings` bleibt bei 24 Spalten, der Bestand
+  bekommt keine Zeile. **Nicht in `BOOKING_REFERENCES`:** Eine Zeile verhindert weder das Löschen noch den Umzug eines Satzes. `tests/test_booking_sources_schema_2012.py`, `tests/entry_form_world.to_state_2011` – jeder ältere Stand beginnt damit.

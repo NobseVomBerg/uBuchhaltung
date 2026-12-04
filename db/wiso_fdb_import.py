@@ -174,6 +174,14 @@ def _same_rate(stored, fresh) -> bool:
     return percent(stored) == percent(fresh)
 
 
+def _source_key(booking):
+    """Der Wert für ``Bookings.DatevKey`` eines Satzes: sein BU-Schlüssel; sonst 0, wenn die Quelle ausdrücklich keinen nennt (``WisoBooking.key_absent``: Spalte da, Wert NULL);
+    sonst ``None`` (der Export leitet ihn dann ab). Die 0 geht unter denselben Bedingungen an eine Zeile wie ein Schlüssel."""
+    if booking.datev_key is not None:
+        return booking.datev_key
+    return 0 if booking.key_absent else None
+
+
 def _matching_row(rows, counter_coa, text, locked=False, fallback=False):
     """Die Zeile des CSV-Imports, die zu einem WISO-Satz passt – oder ``None``.
 
@@ -345,7 +353,13 @@ class WisoFdbImportMixin:
             (``datev_keys_filled`` zählt es). **An eine vorhandene Zeile geht er nur, wenn sie denselben Steuersatz trägt wie
             der WISO-Satz** (Prozentzahl, kein Satz = 0 %; bei der Übernahme gilt der Satz, den die Zeile nach der Übernahme
             trägt): Sonst bleibt ``DatevKey`` leer – der Export leitet ihn aus dem Satz der App ab – und der Fall zählt in
-            ``datev_key_rate_mismatches``. ``datev_numbers_set`` ist 1, wenn Berater- und Mandantennummer aus
+            ``datev_key_rate_mismatches``. Nennt die Quelle ausdrücklich keinen Schlüssel (Spalte ``DATEVVATKEY`` da, Wert NULL), steht
+            in ``DatevKey`` die 0 (Export: kein Schlüssel, keine Ableitung) – unter denselben Bedingungen wie ein Schlüssel
+            (``datev_no_key_marked``; ``datev_key_rate_mismatches`` zählt nur echte Schlüssel). Zeitpunkt, Satznummer und Stapeltext der
+            Quelle kommen je Satz nach ``BookingSources`` (neue, übernommene und wiedererkannte Sätze; ``sources_noted``, ein zweiter Lauf
+            schreibt nichts); ``Bookings`` bleibt dabei, wie es ist. Der Privatanteil der Konten (``PRIVATEPERCENT``) geht nur an ein
+            Konto der App ohne Anteil (``private_shares_set``, ``private_share_accounts``); ein abweichender Anteil bleibt und zählt in
+            ``private_share_conflicts`` (``private_share_conflict_accounts``). ``datev_numbers_set`` ist 1, wenn Berater- und Mandantennummer aus
             ``SYS_FINACCSYSTEMS`` in die Stammdaten der eigenen Firma kamen (nur, wenn beide Felder dort leer waren, und erst
             nachdem die Buchungen geschrieben sind). Hat die WISO-Datenbank gültige Nummern, es gibt aber keine eigene Firma
             (als Unternehmen angelegt), steht in ``hints``, dass sie nicht übernommen wurden (ohne die Nummern selbst).
@@ -412,6 +426,9 @@ class WisoFdbImportMixin:
                   'regrouped_rows': 0, 'regrouped_text_differs': 0,
                   'orphaned_rows_count': 0, 'orphaned_rows': [],
                   'liquid_subaccounts': [], 'datev_keys_filled': 0, 'datev_key_rate_mismatches': 0,
+                  'datev_no_key_marked': 0, 'sources_noted': 0,
+                  'private_shares_set': 0, 'private_share_accounts': [],
+                  'private_share_conflicts': 0, 'private_share_conflict_accounts': [],
                   'datev_numbers_set': 0,
                   'assets': 0, 'depreciations': 0, 'depreciations_planned': 0,
                   'future_depreciations_skipped': 0, 'future_depreciations_kept': 0,
@@ -461,6 +478,7 @@ class WisoFdbImportMixin:
                 for number, count in sorted(data.unmapped_accounts.items(),
                                             key=lambda kv: -kv[1])}
             result['created_coa'] = self._create_missing_coa(data)
+            self._fill_private_shares(data.chart, result)
             result['negative_gross'] = data.negative_gross
             result['liquid_subaccounts'] = data.liquid_subaccounts[:MAX_LIQUID_SUBACCOUNTS]
             result['stock_range_accounts'] = self._stock_range_accounts(data.bookings)
@@ -545,6 +563,45 @@ class WisoFdbImportMixin:
         if changed:
             self._log_sql(sql, tuple(numbers), 'WISO-Datenbank-Import: DATEV-Berater- und Mandantennummer übernommen')
         return 1 if changed else 0
+
+    def _fill_private_shares(self, chart, result):
+        """Den Privatanteil der Konten der Quelle (``WisoAccount.private_percent``) an die SKR04-Konten der App – nur, wo das Konto keinen hat (NULL oder 0); ein vorhandener
+        Anteil wird nie überschrieben. Nennen mehrere Konten der Quelle für dieselbe SKR04-Nummer verschiedene Anteile, oder trägt das Konto der App einen anderen, wird nichts
+        geschrieben und die Nummer gezählt (``private_share_conflicts``, ``private_share_conflict_accounts``). ``private_shares_set`` zählt die gesetzten, ``private_share_accounts``
+        nennt ihre Nummern (sortiert). Eigene Transaktion (``BEGIN IMMEDIATE``), das Replay-Log nach dem Commit."""
+        wanted = {}
+        for account in chart.values():
+            if account.skr04 and account.private_percent:
+                wanted.setdefault(account.skr04, set()).add(account.private_percent)
+        if not wanted:
+            return
+        sql = ('UPDATE ChartOfAccounts SET PrivateSharePercent = ? WHERE Framework = ? AND AccountNumber = ? '
+               'AND COALESCE(PrivateSharePercent, 0) = 0')
+        conflicts = set()
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            cursor = tx.conn.cursor()
+            for number in sorted(wanted):
+                percents = wanted[number]
+                if len(percents) > 1:
+                    conflicts.add(number)
+                    continue
+                (percent_value,) = percents
+                row = cursor.execute('SELECT PrivateSharePercent FROM ChartOfAccounts WHERE Framework = ? AND AccountNumber = ?',
+                                     (SKR04, number)).fetchone()
+                if row is None:
+                    continue
+                if row[0] in (None, 0):
+                    params = (percent_value, SKR04, number)
+                    cursor.execute(sql, params)
+                    if cursor.rowcount > 0:
+                        result['private_shares_set'] += 1
+                        result['private_share_accounts'].append(number)
+                        tx.log.append((sql, params, 'WISO-Datenbank-Import: Privatanteil am Konto übernommen'))
+                elif row[0] != percent_value:
+                    conflicts.add(number)
+        result['private_share_conflicts'] = len(conflicts)
+        result['private_share_conflict_accounts'] = sorted(conflicts)
 
     def _own_company_exists(self):
         """Gibt es eine eigene Firma mit ``CompanyDetails`` (Kontakt ``own``, als Unternehmen angelegt)? Nur dort stehen
@@ -874,6 +931,10 @@ class WisoFdbImportMixin:
         # Eine wiedererkannte Zeile einer bekannten Quellgruppe bekommt – nur, wenn sie noch keinen hat – den BU-Schlüssel
         # der Datenbank; sonst bleibt sie, wie sie ist
         datev_key_sql = 'UPDATE Bookings SET DatevKey = ? WHERE ID = ? AND DatevKey IS NULL'
+        # Die Angaben der Quelle zum Satz (Zeitpunkt, Satznummer, Stapeltext) in die Nebentabelle; ein zweiter Lauf mit derselben Datei schreibt nichts
+        source_sql = ('INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?,?,?,?) '
+                      'ON CONFLICT(Booking_ID) DO UPDATE SET Stamp = excluded.Stamp, RowId = excluded.RowId, StackText = excluded.StackText '
+                      'WHERE Stamp IS NOT excluded.Stamp OR RowId IS NOT excluded.RowId OR StackText IS NOT excluded.StackText')
         # Eine verwaiste Zeile, die WISO unter neuer Quellgruppe neu angelegt hat, bekommt die neue Gruppe – nur diese Spalte
         regroup_sql = 'UPDATE Bookings SET SourceGroup = ? WHERE ID = ?'
         with self.transaction() as tx:
@@ -1002,20 +1063,39 @@ class WisoFdbImportMixin:
                     raise_rows[key] = link.asset_id
 
             def fill_datev_key(booking, row_id, row_rate, row_key):
-                """Der BU-Schlüssel der Datenbank an die wiedererkannte Zeile – nur ihre Spalte ``DatevKey``, nur wenn
-                sie noch leer ist und denselben Steuersatz trägt wie der WISO-Satz (``datev_keys_filled`` zählt es; ein
-                zweiter Lauf findet nichts mehr). Trägt sie einen anderen Satz – der Nutzer hat ihn geändert –, bleibt sie
-                ohne Schlüssel (``datev_key_rate_mismatches``): Der Schlüssel gehört zum Satz, für den WISO ihn geschrieben hat."""
-                if booking.datev_key is None or row_key is not None:
+                """Der BU-Schlüssel der Datenbank (oder das Kennzeichen 0 „die Quelle nennt keinen“, ``_source_key``) an die wiedererkannte
+                Zeile – nur ihre Spalte ``DatevKey``, nur wenn sie noch leer ist und denselben Steuersatz trägt wie der WISO-Satz
+                (``datev_keys_filled`` zählt einen Schlüssel, ``datev_no_key_marked`` die 0; ein zweiter Lauf findet nichts mehr). Trägt sie
+                einen anderen Satz – der Nutzer hat ihn geändert –, bleibt sie ohne Schlüssel (``datev_key_rate_mismatches``, nur für einen
+                echten Schlüssel): Der Schlüssel gehört zum Satz, für den WISO ihn geschrieben hat."""
+                value = _source_key(booking)
+                if value is None or row_key is not None:
                     return
                 if not _same_rate(row_rate, booking.tax_rate):
-                    result['datev_key_rate_mismatches'] += 1
+                    if value != 0:
+                        result['datev_key_rate_mismatches'] += 1
                     return
-                params = (booking.datev_key, row_id)
+                params = (value, row_id)
                 cursor.execute(datev_key_sql, params)
                 if cursor.rowcount > 0:
-                    result['datev_keys_filled'] += 1
-                    tx.log.append((datev_key_sql, params, 'WISO-Datenbank-Import: BU-Schlüssel nachgetragen'))
+                    if value == 0:
+                        result['datev_no_key_marked'] += 1
+                        tx.log.append((datev_key_sql, params, 'WISO-Datenbank-Import: Satz ohne BU-Schlüssel der Quelle gekennzeichnet'))
+                    else:
+                        result['datev_keys_filled'] += 1
+                        tx.log.append((datev_key_sql, params, 'WISO-Datenbank-Import: BU-Schlüssel nachgetragen'))
+
+            def note_source(booking, row_id, logged):
+                """Die Angaben der Quelle (Zeitpunkt, Satznummer, Stapeltext) zum Satz ``row_id`` in ``BookingSources`` – nur dort, ``Bookings`` bleibt, wie es ist.
+                Ohne eine der drei Angaben geschieht nichts; ein zweiter Lauf mit derselben Datei schreibt nichts (Bedingung des Upsert)."""
+                if booking.stamp is None and booking.source_id is None and booking.stack_text is None:
+                    return
+                params = (row_id, booking.stamp, booking.source_id, booking.stack_text)
+                cursor.execute(source_sql, params)
+                if cursor.rowcount > 0:
+                    result['sources_noted'] += 1
+                    if logged:
+                        tx.log.append((source_sql, params, 'WISO-Datenbank-Import: Angaben der Quelle zum Satz'))
 
             def claim(booking, row):
                 """Die Zeile in den Büchern ist die des Satzes: Ein Spiegel des Bestands wird gezählt, eine abweichende
@@ -1029,6 +1109,7 @@ class WisoFdbImportMixin:
                 elif stored and deviates(stored, booking.form):
                     note_conflict(row_id, booking.date, row_amount, row_text, stored, booking.form)
                 fill_datev_key(booking, row_id, row_rate, row_key)
+                note_source(booking, row_id, True)
                 return row_amount or 0, row_coa, row_counter, stored
 
             def recognize(booking, coa, counter_coa, amount, text):
@@ -1265,17 +1346,19 @@ class WisoFdbImportMixin:
                     # Der BU-Schlüssel geht nur an die Zeile, die nach dem UPDATE denselben Steuersatz trägt wie der
                     # WISO-Satz: Das UPDATE füllt den Satz nur, wenn Satz und Steuerbetrag der Zeile leer sind
                     key_value = None
-                    if booking.datev_key is not None and match.key is None:
+                    source_key = _source_key(booking)
+                    if source_key is not None and match.key is None:
                         row_rate = params_fill[2] if match.rate is None and match.tax_amount is None else match.rate
                         if _same_rate(row_rate, booking.tax_rate):
-                            key_value = booking.datev_key
-                        else:
+                            key_value = source_key
+                        elif source_key != 0:
                             result['datev_key_rate_mismatches'] += 1
                     params = (booking.group or None, *params_fill,
                               recipients.get(booking.invoice_id) or None, form_value, key_value, match.id)
                     cursor.execute(adopt_sql, params)
                     tx.log.append((adopt_sql, params, 'WISO-Datenbank-Import: '
                                                       'Buchung aus CSV-Import übernommen'))
+                    note_source(booking, match.id, True)
                     result['adopted'] += 1
                     if len(result['adopted_rows']) < MAX_ADOPTED_ROWS:
                         result['adopted_rows'].append(
@@ -1293,7 +1376,8 @@ class WisoFdbImportMixin:
                 ''', (booking.date, coa, counter_coa, amount, booking.tax_rate,
                       self._minor_opt(booking.tax_amount), booking.text,
                       booking.document_number or None, booking.group or None,
-                      recipients.get(booking.invoice_id) or None, booking.form or None, booking.datev_key))
+                      recipients.get(booking.invoice_id) or None, booking.form or None, _source_key(booking)))
+                note_source(booking, cursor.lastrowid, False)        # das INSERT steht nicht im Replay-Log, also auch dieser Befehl nicht
                 result['imported'] += 1
                 created_for.update(searched)
                 in_books(booking, year, link, (amount, coa, counter_coa, booking.form or None))

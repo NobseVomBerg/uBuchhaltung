@@ -21,6 +21,8 @@ from db import receipt_proposal
 # wegräumt (BookingDocuments, InvoicePayments), umbiegt (Assets, AssetDepreciations), was mit ihr per ``ON DELETE CASCADE``
 # geht (BankTransactionDetails, BookingExports) oder woran es sonst scheiterte (eine Kindbuchung, ``ParentBooking_ID``).
 # ``_booking_attachments_exist`` fragt danach; ``tests/test_invoice_reissue.py`` hält die Liste gegen das Schema.
+# ``BookingSources`` (Angaben der Quelle zu einem Satz) steht bewusst nicht darin: Eine Zeile dort darf weder das Löschen noch den Umzug eines Satzes verhindern – sie fällt mit dem Satz
+# weg (``ON DELETE CASCADE``).
 BOOKING_REFERENCES = (
     ('BookingDocuments', 'Booking_ID'),
     ('InvoicePayments', 'BookingID'),

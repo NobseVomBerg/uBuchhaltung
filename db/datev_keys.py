@@ -150,6 +150,13 @@ def parse_key(value):
     return number if 1 <= number <= MAX_KEY else None
 
 
+def is_no_key(value) -> bool:
+    """``True`` genau für die ganze Zahl 0 an ``Bookings.DatevKey``: Die Quelle nennt für den Satz ausdrücklich keinen BU-Schlüssel
+    (der Import kennzeichnet so einen Satz, ``db/wiso_fdb_import.py``). Der Export schreibt dann 0 und leitet nichts ab. Kein Wahrheitswert,
+    keine Kommazahl, kein Text."""
+    return type(value) is int and value == 0
+
+
 def checked_key(value):
     """Ein BU-Schlüssel zum Schreiben: ``None``, leer und 0 heißen „keiner“ (``None``), ein gültiger Schlüssel
     (``parse_key``) wird ``int``, alles andere ist ein ``ValueError``."""

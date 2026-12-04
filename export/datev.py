@@ -60,10 +60,11 @@ WISO-Datenbank übernommene Gruppe (``Bookings.SourceGroup``) aus genau zwei Sä
 ganze Zahlung Z auf einem Konto mit 50 % Privatanteil und „Privatkonto an Wertabgabe“ über die Hälfte – steht im Stapel
 in drei Zeilen: der Aufwand mit Z/2 (kaufmännisch gerundet), die Wertabgabe mit der Hälfte ihres Betrags (kaufmännisch
 gerundet) und eine dritte Zeile „Privatkonto an Zahlungskonto“ über den Rest von Z, ohne Schlüssel, mit Text und Belegfeld
-des Aufwands. Gemessen an 41 Zahlungen aus vier Jahren, nur für 50 % und nur mit dem Privatkonto 2100 und der Wertabgabe 4640;
+des Aufwands. Gemessen an 41 Zahlungen aus fünf Jahren, nur für 50 % und nur mit dem Privatkonto 2100 und der Wertabgabe 4640;
 jede andere Gestalt und jeder andere Anteil bleibt ungeteilt und wird gezählt (``private_unsplit``). Wann WISO selbst aufteilt, ist nicht bestimmt (``_private_share_plan``).
 """
 import datetime
+import re
 import unicodedata
 
 from db import datev_keys
@@ -364,13 +365,41 @@ DATEV_COL_HEADER = (
 
 
 # ─── Export ───────────────────────────────────────────────────────────────────
+_STAMP_FORM = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')
+
+
+def sort_for_stack(bookings, sources) -> list:
+    """Die Sätze in der Reihenfolge des Stapels der Quelle: stabil nach ``(Datum, Zeitpunkt, Rang, Gruppe, Satznummer)``. Hat ein Satz eine
+    Quelle (``sources``, ``db.get_booking_sources()``) mit einem ``Stamp`` ``JJJJ-MM-TT hh:mm:ss``, dessen Tag das Buchungsdatum des Satzes
+    ist (sonst hat jemand das Datum geändert, die Angabe gilt nicht), gilt ``Zeitpunkt = Stamp``, ``Rang = 0``, die Gruppe der Quelle
+    (``Bookings.SourceGroup`` als Zahl, sonst 0) und die Satznummer der Quelle; sonst ``Datum 00:00:00``, Rang 1, Gruppe und Satznummer 0.
+    Die Gruppe steht vor der Satznummer, damit die Sätze eines Vorgangs beieinander stehen (am gemessenen Stapel ordnen beide Fassungen
+    gleich). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung innerhalb des Tages einordnet, ist nicht bestimmt – sie
+    stehen hier an der Stelle ihrer Sätze. Ohne ``sources`` bleibt die Reihenfolge der Eingabe."""
+    bookings = list(bookings)
+    if not sources:
+        return bookings
+
+    def order(row):
+        day = str(row[1] or '')[:10]
+        source = sources.get(row[0])
+        stamp = source[0] if source else None
+        if isinstance(stamp, str) and _STAMP_FORM.fullmatch(stamp) and stamp[:10] == day:
+            row_id = source[1] if len(source) > 1 else None
+            group = _source_group(row)
+            return (day, stamp, 0, int(group) if group.isascii() and group.isdigit() else 0,
+                    row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else 0)
+        return (day, day + ' 00:00:00', 1, 0, 0)
+    return sorted(bookings, key=order)
+
+
 def export_to_datev(bookings, coa_id_to_number: dict,
                     date_from: str, date_to: str,
                     liquid_coa_ids=None, *,
                     waiting_numbers=(), invoices=None,
                     consultant_no=None, client_no=None,
                     rates_without_key=None,
-                    private_share=None, private_unsplit=None, source_group_sizes=None) -> tuple:
+                    private_share=None, private_unsplit=None, source_group_sizes=None, sources=None) -> tuple:
     """
     Buchungen nach DATEV Buchungsstapel-Format exportieren.
 
@@ -409,6 +438,10 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               ungeteilt im Stapel stehen. Sie wird nur gefüllt.
     :param source_group_sizes: ``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` (``db.get_source_group_sizes()``): Nur
                               eine Gruppe, die auch dort genau zwei Sätze hat, wird aufgeteilt. Ohne die Angabe zählt allein der Stapel.
+    :param sources:           ``{Satz-ID: (Stamp, RowId, StackText)}`` (``db.get_booking_sources()``): Hat ein Satz einen ``StackText``, für den
+                              ``StackText.rstrip()`` gleich dem Text des Satzes ist (sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
+                              er in Spalte 13 – so schreibt ihn die Quelle (Leerraum zu einem Leerzeichen, rechts mit Rand). Die Reihenfolge ordnet
+                              ``sort_for_stack``, nicht diese Funktion.
     :returns:                 (csv_bytes in CP1252, list_of_exported_booking_ids)
     """
     bookings = list(bookings)
@@ -416,6 +449,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
     exported_ids = []
     waiting = tuple(waiting_numbers or ())
     invoices = invoices or {}
+    sources = sources or {}
     split = _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, private_unsplit, source_group_sizes)
     split_rows = {}      # Satz-ID → (Spalten der Zeile, Feld „Konto“) der schon geschriebenen Hälfte einer aufgeteilten Zahlung
 
@@ -448,12 +482,13 @@ def export_to_datev(bookings, coa_id_to_number: dict,
         konto      = str(coa_id_to_number.get(coa_id, '')) if coa_id else ''
         gegenkonto = str(coa_id_to_number.get(counter_coa_id, '')) if counter_coa_id else ''
 
-        # BU-Schlüssel: der an der Buchung gespeicherte (nur 1 bis 9999; alles andere zählt als keiner), sonst
+        # BU-Schlüssel: der an der Buchung gespeicherte (1 bis 9999; 0 = die Quelle nennt keinen, dann 0 ohne Ableitung), sonst
         # nach der Art des Zweckkontos, dem Steuersatz und dem Buchungsdatum abgeleitet – nicht nach der
         # Richtung der Geldbewegung (db.datev_keys).
         stored_key = (datev_keys.parse_key(row[_ROW_DATEV_KEY]) if len(row) > _ROW_DATEV_KEY else None)
         kind = datev_keys.booking_kind(form, konto_number, gegen_number, is_inflow, waiting)
-        key = stored_key if stored_key is not None else datev_keys.derive_key(kind, tax_rate, date_booking)
+        no_key = len(row) > _ROW_DATEV_KEY and datev_keys.is_no_key(row[_ROW_DATEV_KEY])   # die Quelle nennt ausdrücklich keinen: 0, nicht ableiten
+        key = stored_key if stored_key is not None else (0 if no_key else datev_keys.derive_key(kind, tax_rate, date_booking))
         if (rates_without_key is not None and stored_key is None and key == 0 and datev_keys.percent(tax_rate) > 0
                 and kind in (datev_keys.KIND_VAT, datev_keys.KIND_INPUT)):
             rates_without_key.append(booking_id)
@@ -473,7 +508,9 @@ def export_to_datev(bookings, coa_id_to_number: dict,
         cols[_C_BU]          = str(key)
         cols[_C_BELEGDATUM]  = _fmt_ddmm(date_booking)
         cols[_C_BELEGFELD1]  = datev_keys.beleg_field(doc_number)
-        cols[_C_TEXT]        = _text_field(text)
+        source = sources.get(booking_id)
+        stack_text = source[2] if source and len(source) > 2 else None
+        cols[_C_TEXT]        = _text_field(stack_text if isinstance(stack_text, str) and stack_text.rstrip() == text else text)
         # Spalte 40: der Satz an einer Umsatzsteuer-Zeile – auch ohne Schlüssel (Rechnungskette)
         if datev_keys.is_vat_row(key, kind, tax_rate):
             cols[_C_EU_RATE] = _fmt_percent(tax_rate)

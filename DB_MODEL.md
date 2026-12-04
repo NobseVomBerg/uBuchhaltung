@@ -22,7 +22,7 @@ uBuchhaltung verwaltet die Buchführung kleiner Unternehmen (SKR03/SKR04, ausgel
 | Bereich | Tabellen |
 |---|---|
 | Stammdaten | `ChartOfAccounts`, `Accounts`, `Contacts`, `ContactAddresses`, `CompanyDetails`, `PersonDetails`, `ContactTypeLinks`, `PersonRoles`, `Articles`, `Categories`, `AssetCategories`, `TaxKeys`, `TaxRates` |
-| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `Documents`, `DocumentReadings`, `BookingDocuments` |
+| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `Documents`, `DocumentReadings`, `BookingDocuments` |
 | Rechnungswesen | `NumberRanges`, `Invoices` (Rechnungen **und** Angebote, `DocumentType`), `InvoiceItems`, `InvoicePayments`, `InvoiceCorrections`, `InvoiceDocumentVersions` |
 | Zeiterfassung | `WorkTimes`, `Trips` |
 | Anlagen | `Assets`, `AssetDepreciations` |
@@ -351,6 +351,21 @@ Eine Zeile je Buchungssatz, der in einem Buchungsstapel stand – die Marke „e
 
 `Database.mark_datev_export` setzt das Steuerdatum und die Marke in EINER Transaktion (`DateTax` wie `update_bookings_date_tax_batch`, die Marke nur beim ersten Mal); es ruft `handle_datev_export` für die Sätze, die im Stapel stehen.
 `Database.exported_booking_ids` nennt, welche Sätze eine Marke tragen: Das Zurückholen einer Rechnung fragt nach, wenn ihre Forderung eine trägt (`docs/regeln/rechnungen.md`). Die Tabelle ist nur die Marke: Sie sperrt nichts.
+
+### 9e. BookingSources (Angaben der Quelle zu einem Satz)
+
+Höchstens eine Zeile je Buchungssatz, den ein Import aus der Datenbank des bisherigen Programms angelegt, übernommen oder wiedererkannt hat. Keine Zeile heißt: keine Angaben der Quelle (der ganze übrige
+Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht nicht in `BOOKING_REFERENCES` – sie verhindert weder das Löschen noch den Umzug eines Satzes.
+
+| Spalte | Typ | Constraints | Beschreibung |
+|--------|-----|-------------|--------------|
+| Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
+| Stamp | TEXT | | Zeitpunkt des Satzes in der Quelle, `JJJJ-MM-TT hh:mm:ss` |
+| RowId | INTEGER | | Satznummer in der Quelle |
+| StackText | TEXT | | Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit) |
+
+Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze); ein zweiter Lauf mit derselben Datei schreibt nichts. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)
+vom DATEV-Export: `sort_for_stack` ordnet danach innerhalb eines Tages, `StackText` ersetzt den Text des Satzes, solange er zu ihm passt (`docs/regeln/auswertungen.md`).
 
 ### 10. BookingDocuments (n:m)
 
