@@ -226,10 +226,11 @@
 - `DATEVVATKEY` (leer, 0, außerhalb 1–9999 = kein Schlüssel) steht beim neuen Satz am Satz (`WisoBooking.datev_key`); CSV-Übernahme füllt
   ihn nur, wo er fehlt (`COALESCE`); Re-Import trägt ihn an der wiedererkannten Zeile bekannter Quellgruppe nach – **nur diese
   Spalte, nur wo leer, nur bei genauem Treffer** (`datev_keys_filled`) **und nur bei gleichem Steuersatz** (`_same_rate`). Sonst
-  bleibt `DatevKey` leer (Export leitet ab), Zähler `datev_key_rate_mismatches`. Gleichen sich Zeilen in Datum, Konten, Betrag,
+  bleibt `DatevKey`, wie es ist – leer (Export leitet ab) oder das Kennzeichen 0 (Export schreibt 0) –, Zähler `datev_key_rate_mismatches`. Gleichen sich Zeilen in Datum, Konten, Betrag,
   bekommt der Satz zuerst die Zeile mit seinem Steuersatz.
 - **Kennzeichen „die Quelle nennt keinen Schlüssel“ = `DatevKey` 0:** Hat die Buchungstabelle die Spalte `DATEVVATKEY` und ist der Wert des Satzes
-  NULL (0 und Werte außerhalb 1–9999 zählen nicht), schreibt der Import 0 (`WisoBooking.key_absent`, `_source_key`). Dieselben Bedingungen wie beim
+  NULL (0 und Werte außerhalb 1–9999 zählen nicht), schreibt der Import 0 (`WisoBooking.key_absent`, `_source_key`) – nur an einem Satz mit Quellgruppe
+  (nur den erkennt der nächste Lauf sicher wieder). Dieselben Bedingungen wie beim
   Schlüssel: nur wo `DatevKey` leer ist, nur bei genauem Treffer, nur bei gleichem Steuersatz (`datev_no_key_marked`; `datev_key_rate_mismatches`
   zählt nur echte Schlüssel). Fehlt die Spalte, bleibt der Satz unberührt. Die 0 gilt für einen echten Schlüssel als leer: Nennt die Quelle später
   einen, ersetzt er sie am wiedererkannten Satz (`datev_keys_filled`). Bekommt ein Satz mit 0 sein Konto oder seinen Steuersatz erst nachträglich

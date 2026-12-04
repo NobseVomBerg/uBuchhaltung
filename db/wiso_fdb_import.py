@@ -175,11 +175,14 @@ def _same_rate(stored, fresh) -> bool:
 
 
 def _source_key(booking):
-    """Der Wert für ``Bookings.DatevKey`` eines Satzes: sein BU-Schlüssel; sonst 0, wenn die Quelle ausdrücklich keinen nennt (``WisoBooking.key_absent``: Spalte da, Wert NULL);
-    sonst ``None`` (der Export leitet ihn dann ab). Die 0 geht unter denselben Bedingungen an eine Zeile wie ein Schlüssel."""
+    """Der Wert für ``Bookings.DatevKey`` eines Satzes: sein BU-Schlüssel; sonst 0, wenn die Quelle ausdrücklich keinen nennt (``WisoBooking.key_absent``: Spalte da, Wert NULL)
+    UND der Satz eine Gruppe der Quelle trägt; sonst ``None`` (der Export leitet ihn dann ab). Die 0 geht unter denselben Bedingungen an eine Zeile wie ein Schlüssel.
+
+    Ohne Gruppe keine 0: Nur einen Satz bekannter Gruppe erkennt der nächste Lauf sicher wieder (``fill_datev_key``) und kann die 0 durch einen später genannten Schlüssel
+    ersetzen – ein Satz ohne Gruppe liefe über die Übernahme, die eine 0 stehen ließe."""
     if booking.datev_key is not None:
         return booking.datev_key
-    return 0 if booking.key_absent else None
+    return 0 if booking.key_absent and booking.group else None
 
 
 def _matching_row(rows, counter_coa, text, locked=False, fallback=False):
@@ -352,8 +355,8 @@ class WisoFdbImportMixin:
             bekannten Quellgruppe nach – nur diese Spalte, nur wo sie leer ist, nur bei genauem Treffer
             (``datev_keys_filled`` zählt es). **An eine vorhandene Zeile geht er nur, wenn sie denselben Steuersatz trägt wie
             der WISO-Satz** (Prozentzahl, kein Satz = 0 %; bei der Übernahme gilt der Satz, den die Zeile nach der Übernahme
-            trägt): Sonst bleibt ``DatevKey`` leer – der Export leitet ihn aus dem Satz der App ab – und der Fall zählt in
-            ``datev_key_rate_mismatches``. Nennt die Quelle ausdrücklich keinen Schlüssel (Spalte ``DATEVVATKEY`` da, Wert NULL), steht
+            trägt): Sonst bleibt ``DatevKey``, wie es ist – leer (der Export leitet ihn aus dem Satz der App ab) oder das Kennzeichen 0 –, und der Fall
+            zählt in ``datev_key_rate_mismatches``. Nennt die Quelle ausdrücklich keinen Schlüssel (Spalte ``DATEVVATKEY`` da, Wert NULL), steht
             in ``DatevKey`` die 0 (Export: kein Schlüssel, keine Ableitung) – unter denselben Bedingungen wie ein Schlüssel
             (``datev_no_key_marked``; ``datev_key_rate_mismatches`` zählt nur echte Schlüssel). Zeitpunkt, Satznummer und Stapeltext der
             Quelle kommen je Satz nach ``BookingSources`` (neue, übernommene und wiedererkannte Sätze; ``sources_noted``, ein zweiter Lauf

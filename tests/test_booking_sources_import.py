@@ -13,6 +13,7 @@
 Alle Namen, Nummern und Beträge sind erfunden.
 """
 import csv as _csv
+import os
 import sqlite3
 from contextlib import closing
 
@@ -430,6 +431,43 @@ def test_a_real_key_stays_in_every_case(db, with_coa, with_rate):
     assert _stored_key(db, booking) == 401
 
 
+def _replay_lines():
+    path = os.path.join(userctx.user_data_dir(), 'sql_operations.sql')
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding='utf-8') as handle:
+        return handle.read().splitlines()
+
+
+def _state(database, booking):
+    return query(database, 'SELECT COA_ID, EntryForm, Amount, DatevKey FROM Bookings WHERE ID = ?', (booking,))
+
+
+def test_the_command_of_the_backfill_is_one_line_without_a_comment_and_replays_the_result(db, tmp_path):
+    second = Database(db_name=str(tmp_path / 'second.db'))
+    bank_account(second, 'Quellen-Bank', 1800)
+    first_id = _marked(db, 0, 'B-7', with_coa=False)
+    second_id = _marked(second, 0, 'B-7', with_coa=False)
+    assert first_id == second_id
+    start = _state(second, second_id)
+    assert start == _state(db, first_id) and start[0][0] is None and start[0][3] == 0       # beide im Ausgangszustand
+    lines_before = _replay_lines()
+
+    db.backfill_booking_fields(first_id, coa_id=coa(db, 6815))
+
+    after = _state(db, first_id)
+    assert after[0][0] == coa(db, 6815) and after[0][3] is None
+    written = _replay_lines()[len(lines_before):]
+    assert len(written) == 1, written                                    # eine einzige Zeile
+    statement = written[0]
+    assert statement.startswith('UPDATE Bookings SET ') and '--' not in statement
+
+    with closing(sqlite3.connect(second.db_name)) as con:
+        con.execute(statement)
+        con.commit()
+    assert _state(second, second_id) == after                            # Konto, Form, Betrag und DatevKey (NULL) wie in der ersten Datenbank
+
+
 def test_a_booking_without_a_key_stays_without_one(db):
     booking = _marked(db, None, 'B-6', with_rate=False)
 
@@ -621,3 +659,13 @@ def test_after_the_import_a_payment_with_a_private_share_is_three_rows_with_the_
     assert [f[13] for f in fields] == ['Zahlung ', 'Wertabgabe', 'Zahlung ']     # die dritte Zeile trägt den Text des Aufwands samt Leerzeichen
     assert fields[2][8] == '0'
     assert len(query(handler_db, 'SELECT Booking_ID FROM BookingExports')) == 2
+
+
+def test_a_record_without_a_group_of_the_source_never_gets_the_mark():
+    """Die 0 gibt es nur an einem Satz mit Quellgruppe: Nur den erkennt der nächste Lauf sicher wieder und kann die 0 durch einen später genannten Schlüssel ersetzen."""
+    from db.wiso_fdb_import import _source_key
+    from importers.wiso_fdb import WisoBooking
+    assert _source_key(WisoBooking(key_absent=True, group='7')) == 0
+    assert _source_key(WisoBooking(key_absent=True, group='')) is None
+    assert _source_key(WisoBooking(key_absent=False, group='7')) is None
+    assert _source_key(WisoBooking(datev_key=401, key_absent=True, group='')) == 401
