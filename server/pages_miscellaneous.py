@@ -15,6 +15,8 @@ from urllib.parse import quote as _quote
 import auth as _auth
 import demo as _demo
 from db import Database
+from db import datev_keys as _datev_keys
+from db.settings import SETTING_DATEV_EXPORTED_BY
 from db.tax_rates import FIXED_TAX_BPS
 from db.wiso_fdb_import import MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
 from money import fmt_eur
@@ -417,6 +419,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         form_from, form_to = asked_from, asked_to
         confirmation = _datev_confirmation(asked_from, asked_to, datev_check)
     transfer_note = _html.escape(DATEV_TRANSFER_NOTE, quote=True)
+    exported_by = _html.escape(_datev_keys.exported_by(db.get_setting(SETTING_DATEV_EXPORTED_BY)) or '', quote=True)
     s += f'''
         <h2>DATEV Export</h2>
         <p>Exportiert Buchungen als <strong>DATEV Buchungsstapel-CSV</strong> (EXTF 510, Encoding CP1252).<br>
@@ -426,6 +429,9 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             <div class="rowWithObjects">
                 <label>Von:&nbsp;<input type="date" name="date_from" value="{_html.escape(form_from, quote=True)}" required></label>
                 <label>Bis:&nbsp;<input type="date" name="date_to" value="{_html.escape(form_to, quote=True)}" required></label>
+            </div>
+            <div class="rowWithObjects">
+                <label>Exportiert von (Vorlauf):&nbsp;<input type="text" name="exported_by" value="{exported_by}" maxlength="25" placeholder="uBuchhaltung"></label>
             </div>
             {confirmation}
             <br>

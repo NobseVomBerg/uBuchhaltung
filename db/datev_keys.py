@@ -307,3 +307,22 @@ def consultant_no(value):
 def client_no(value):
     """Die Mandantennummer (eine Zahl von 1 bis 99999, ohne führende Null) als Text – sonst ``None``."""
     return _number(value, *CLIENT_NO_RANGE)
+
+
+EXPORTED_BY_MAX = 25
+EXPORTED_BY_DEFAULT = 'uBuchhaltung'
+
+
+def exported_by(value):
+    """Der Text für das Vorlauf-Feld „Exportiert von“ ohne Rand: ein Text von 1 bis 25 druckbaren Zeichen ohne ``"`` und ``;``,
+    der sich in cp1252 schreiben lässt – sonst ``None``."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not (1 <= len(text) <= EXPORTED_BY_MAX) or not text.isprintable() or '"' in text or ';' in text:
+        return None
+    try:
+        text.encode('cp1252')
+    except UnicodeEncodeError:
+        return None
+    return text

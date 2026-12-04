@@ -1781,6 +1781,9 @@ DATEV_YEAR_REFUSED = ('Der Zeitraum geht über den Jahreswechsel – der Stapel 
 #: Jeder unerwartete Fehler des DATEV-Exports: ein fester Satz, der volle Fehler steht im Server-Log (nie der Text der Ausnahme).
 DATEV_FAILED = 'Der DATEV-Export ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
 
+#: Das Feld „Exportiert von“ des Formulars ist ungültig (``datev_keys.exported_by``): nichts wird exportiert oder gespeichert, die Meldung nennt nie den Wert.
+DATEV_EXPORTED_BY_INVALID = 'Exportiert von: höchstens 25 Zeichen, ohne Anführungszeichen und Semikolon.'
+
 #: Hinweis zum Stapel, der KEINE Rückfrage auslöst und den Stapel nicht ändert (anders als die Hinweise von ``Database.check_transfers``): Buchungssätze mit einem
 #: Steuersatz über 0, für den der Export keinen BU-Schlüssel ableitet (``export_to_datev(rates_without_key=…)``: 5,5 % etwa, oder die Quelle nennt für den Satz ausdrücklich keinen). Nur die Zahl – nie Text oder Empfänger.
 DATEV_UNKEYED_RATES_HINT = ('{n} Buchungssätze tragen einen Steuersatz ohne BU-Schlüssel – der Satz steht nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel; '
@@ -1934,6 +1937,7 @@ def handle_datev_export(db: Database, post_data: dict):
     """
     import datetime
     import traceback
+    from db.settings import SETTING_DATEV_EXPORTED_BY
     from export import datev as datev_module
 
     try:
@@ -1950,6 +1954,19 @@ def handle_datev_export(db: Database, post_data: dict):
             return 303, '/miscellaneous?datev_export=error&msg=' + quote('Das Datum ‚von‘ liegt nach ‚bis‘')
         if date_from[:4] != date_to[:4]:
             return 303, '/miscellaneous?datev_export=error&msg=' + quote(DATEV_YEAR_REFUSED)
+
+        # Das Vorlauf-Feld „Exportiert von“: fehlt das Formularfeld, bleibt die Einstellung; ein ungültiger Wert bricht ab (nie mit dem Wert in der Meldung)
+        if 'exported_by' in post_data:
+            wanted = post_data['exported_by'][0].strip() if post_data['exported_by'] else ''
+            if not wanted:
+                if db.get_setting(SETTING_DATEV_EXPORTED_BY) is not None:
+                    db.set_setting(SETTING_DATEV_EXPORTED_BY, None)
+            else:
+                wanted = datev_keys.exported_by(wanted)
+                if wanted is None:
+                    return 303, '/miscellaneous?datev_export=error&msg=' + quote(DATEV_EXPORTED_BY_INVALID, safe='')
+                if wanted != db.get_setting(SETTING_DATEV_EXPORTED_BY):
+                    db.set_setting(SETTING_DATEV_EXPORTED_BY, wanted)
 
         # Unstimmige Splits blockieren den Export: ein Stapel, in dem die
         # Buchungssätze nicht die Bankbewegung ergeben, ist in sich falsch und
@@ -2005,7 +2022,8 @@ def handle_datev_export(db: Database, post_data: dict):
             rates_without_key=unkeyed,
             private_share=db.get_private_share_percents(), private_unsplit=unsplit,
             source_group_sizes=db.get_source_group_sizes(date_from, date_to),
-            sources=sources
+            sources=sources,
+            exported_by=db.get_setting(SETTING_DATEV_EXPORTED_BY)
         )
 
         # Steuerdatum der exportierten Buchungen auf heute setzen und sie als exportiert vermerken – nur die Sätze, die im Stapel stehen

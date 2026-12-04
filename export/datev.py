@@ -12,6 +12,7 @@ Der Stapel ist dem nachgebildet, den WISO Mein Büro schreibt – gemessen an ei
 DATEV und keine Zusicherung, dass die Kanzlei ihn so annimmt (siehe ``db/datev_keys.py``). Das gilt Zeichen für Zeichen:
 Welche leeren Felder in Anführungszeichen stehen und welche Felder eine ``0`` tragen, folgt dem gemessenen Stapel
 (``_TEXT_COLS``, ``_ROW_DEFAULTS``), ebenso die Versionsnummer im Vorlauf.
+Das Vorlauf-Feld 9 „Exportiert von“ trägt den Text der Einstellung ``datev_exported_by`` (streng geprüft, ``datev_keys.exported_by``), ohne sie ``uBuchhaltung``.
 
 Spaltenbelegung (0-basiert, 124 Spalten gesamt):
   0  Umsatz (ohne S/H)        – Betrag als dt. Dezimalzahl, kein Vorzeichen
@@ -298,7 +299,7 @@ def _build_row(cols: list) -> str:
 
 
 # ─── Kopfzeile (Zeile 1) ──────────────────────────────────────────────────────
-def _make_meta_row(date_from: str, date_to: str, consultant_no=None, client_no=None) -> str:
+def _make_meta_row(date_from: str, date_to: str, consultant_no=None, client_no=None, exported_by=None) -> str:
     """DATEV-Metadatenzeile (erste Zeile der Datei).
 
     Berater- und Mandantennummer stammen aus den Stammdaten der eigenen Firma; sie gelten nur beide und nur als
@@ -316,7 +317,7 @@ def _make_meta_row(date_from: str, date_to: str, consultant_no=None, client_no=N
     d_to   = date_to.replace('-', '')
     parts = [
         '"EXTF"', '510', '21', '"Buchungsstapel"', '12',
-        ts, '', '""', '"uBuchhaltung"', '""',
+        ts, '', '""', '"' + (datev_keys.exported_by(exported_by) or datev_keys.EXPORTED_BY_DEFAULT) + '"', '""',
         consultant, client, wj_start, '4',
         d_from, d_to, '""', '""', '1', '0', '0', '"EUR"',
         '', '""', '', '', '""', '0', '', '', '""',
@@ -399,7 +400,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                     waiting_numbers=(), invoices=None,
                     consultant_no=None, client_no=None,
                     rates_without_key=None,
-                    private_share=None, private_unsplit=None, source_group_sizes=None, sources=None) -> tuple:
+                    private_share=None, private_unsplit=None, source_group_sizes=None, sources=None, exported_by=None) -> tuple:
     """
     Buchungen nach DATEV Buchungsstapel-Format exportieren.
 
@@ -443,10 +444,12 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               ``StackText.rstrip()`` gleich dem Text des Satzes ist (sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
                               er in Spalte 13 – so schreibt ihn die Quelle (Leerraum zu einem Leerzeichen, rechts mit Rand). Die Reihenfolge ordnet
                               ``sort_for_stack``, nicht diese Funktion.
+    :param exported_by:       der Text für das Vorlauf-Feld „Exportiert von“ (Einstellung ``datev_exported_by``): streng geprüft
+                               (``datev_keys.exported_by``), jeder andere Wert gilt als nicht gesetzt (``uBuchhaltung``), nie roh im Stapel.
     :returns:                 (csv_bytes in CP1252, list_of_exported_booking_ids)
     """
     bookings = list(bookings)
-    lines = [_make_meta_row(date_from, date_to, consultant_no, client_no), DATEV_COL_HEADER]
+    lines = [_make_meta_row(date_from, date_to, consultant_no, client_no, exported_by), DATEV_COL_HEADER]
     exported_ids = []
     waiting = tuple(waiting_numbers or ())
     invoices = invoices or {}
