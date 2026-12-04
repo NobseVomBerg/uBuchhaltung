@@ -321,8 +321,8 @@
   Entscheiden und Räumen eines anderen.
 - **`_touch` fasst nur eine eigene reguläre Datei als Marker an:** Es öffnet mit `O_NOFOLLOW | O_NONBLOCK` (ein Link wird nie
   verfolgt, ein FIFO lässt den Aufruf nicht hängen), prüft per `fstat` auf eine reguläre Datei mit `st_nlink == 1` (ein harter Link
-  auf eine fremde Datei bleibt unverändert) – sonst `OSError` – und setzt die Zeit über den Deskriptor (`os.utime`); in einen Marker
-  wird nie geschrieben. Das gilt für das Auffrischen der Marker der Uploads wie für `.importing` (`mark_importing`).
+  auf eine fremde Datei bleibt unverändert) – sonst `OSError` – und setzt die Zeit über den Deskriptor (`os.utime`; unter Windows über das Handle der geöffneten Datei,
+  `_touch_handle`, nie über den Pfad); in einen Marker wird nie geschrieben. Das gilt für das Auffrischen der Marker der Uploads wie für `.importing` (`mark_importing`).
 - **Import und Upload derselben Kennung:** `handle_wiso_fdb_import` markiert den Ordner zuerst (`mark_importing`) und fragt dann
   `files` nach den Dateien. Läuft in einem Ordner ein Import, schreibt `store` nichts hinein (`UploadFailed`): geprüft vor dem ersten
   Byte, an jedem Prüfpunkt und – unter dem Lock – unmittelbar vor `os.replace`. Beide Schritte des Imports (Buchungen, Zahlungen)

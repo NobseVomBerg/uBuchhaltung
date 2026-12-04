@@ -144,7 +144,8 @@ def _touch(path):
     """Die Änderungszeit des Markers ``path`` auffrischen; gibt es ihn nicht, wird er angelegt. Nur eine eigene reguläre Datei gilt
     als Marker, sonst ``OSError`` – und nichts wird angefasst: Ein Link wird nie verfolgt (``O_NOFOLLOW``), ein FIFO oder Gerät lässt
     den Aufruf nicht hängen (``O_NONBLOCK``), und eine Datei mit einem zweiten Namen (``st_nlink`` ungleich 1: ein harter Link auf eine
-    fremde Datei) bleibt unverändert. Die Zeit setzt ``os.utime`` über den Deskriptor; es wird nichts geschrieben."""
+    fremde Datei) bleibt unverändert. Die Zeit wird über den Deskriptor gesetzt (``os.utime``, unter Windows ``_touch_handle``); es wird
+    nichts geschrieben."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | _NOFOLLOW | _NONBLOCK, 0o600)
     try:
         info = os.fstat(descriptor)
@@ -152,10 +153,29 @@ def _touch(path):
             raise OSError(errno.EINVAL, 'Der Marker ist keine eigene reguläre Datei.')
         if os.utime in os.supports_fd:
             os.utime(descriptor)
+        elif os.name == 'nt':
+            _touch_handle(descriptor)
         else:
             os.utime(path, follow_symlinks=False)
     finally:
         os.close(descriptor)
+
+
+def _touch_handle(descriptor):
+    """Unter Windows die Änderungszeit der geöffneten Datei auf jetzt setzen – über ihr Handle (``SetFileTime``), nie über den Pfad:
+    ``os.utime`` nimmt dort weder einen Deskriptor noch ``follow_symlinks=False``, und über den Pfad träfe die Zeit, was inzwischen
+    unter dem Namen liegt. Scheitert der Aufruf, ist es ein ``OSError``."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    ticks = int(time.time() * 10_000_000) + 116_444_736_000_000_000        # 100-ns-Schritte seit 1601-01-01 (FILETIME)
+    stamp = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.SetFileTime.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+                                     ctypes.POINTER(wintypes.FILETIME))
+    kernel32.SetFileTime.restype = wintypes.BOOL
+    if not kernel32.SetFileTime(msvcrt.get_osfhandle(descriptor), None, None, ctypes.byref(stamp)):
+        raise OSError(errno.EIO, 'Die Zeit des Markers ließ sich nicht setzen.')
 
 
 def _new_marker(folder, name=None):

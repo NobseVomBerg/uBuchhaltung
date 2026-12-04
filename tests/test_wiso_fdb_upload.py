@@ -1242,3 +1242,28 @@ def test_the_script_falls_back_to_submit_in_a_browser_without_request_submit(db,
 def test_the_script_sends_no_token_header_when_the_page_has_none(db, tmp_path):
     log = run_script(tmp_path, PageMiscellaneous(db), csrf=None, responses=[ok()])
     assert 'X-CSRF-Token' not in log['xhrs'][0]['headers'] and log['createdInputs'] == []
+
+
+# ── Der Marker wird über die geöffnete Datei aufgefrischt – auf jedem System ─────
+def test_touch_refreshes_the_time_of_an_old_marker_without_writing_into_it(tmp_path):
+    """``_touch`` setzt die Änderungszeit über den Deskriptor bzw. unter Windows über das Handle der geöffneten Datei – der Weg über den Pfad
+    (``follow_symlinks=False``) fehlt dort. Ein Marker von vor zwei Stunden ist danach frisch und weiter leer."""
+    marker = tmp_path / '.importing'
+    marker.write_bytes(b'')
+    old = time.time() - 7200
+    os.utime(marker, (old, old))
+    assert abs(os.lstat(marker).st_mtime - old) < 5
+
+    wiso_upload._touch(str(marker))
+
+    assert abs(os.lstat(marker).st_mtime - time.time()) < 30 and os.lstat(marker).st_size == 0
+
+
+def test_touch_creates_a_missing_marker_and_refuses_a_folder(tmp_path):
+    marker = tmp_path / '.importing'
+    wiso_upload._touch(str(marker))
+    assert marker.is_file() and marker.stat().st_size == 0
+    folder = tmp_path / 'ordner'
+    folder.mkdir()
+    with pytest.raises(OSError):
+        wiso_upload._touch(str(folder))
