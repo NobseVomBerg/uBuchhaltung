@@ -1165,7 +1165,7 @@ class SchemaMixin:
             CREATE TABLE IF NOT EXISTS BookingSources (
                 Booking_ID INTEGER PRIMARY KEY,                -- der Buchungssatz (Bookings.ID), den ein Import aus einer Datenbank angelegt oder wiedererkannt hat
                 Stamp      TEXT,                               -- Zeitpunkt des Satzes in der Quelle, 'JJJJ-MM-TT hh:mm:ss'
-                RowId      INTEGER,                            -- Satznummer in der Quelle
+                SourceRow      INTEGER,                            -- Satznummer in der Quelle
                 StackText  TEXT,                               -- Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit)
                 FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
             )

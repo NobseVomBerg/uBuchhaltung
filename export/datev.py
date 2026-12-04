@@ -439,7 +439,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               ungeteilt im Stapel stehen. Sie wird nur gefüllt.
     :param source_group_sizes: ``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` (``db.get_source_group_sizes()``): Nur
                               eine Gruppe, die auch dort genau zwei Sätze hat, wird aufgeteilt. Ohne die Angabe zählt allein der Stapel.
-    :param sources:           ``{Satz-ID: (Stamp, RowId, StackText)}`` (``db.get_booking_sources()``): Hat ein Satz einen ``StackText``, für den
+    :param sources:           ``{Satz-ID: (Stamp, SourceRow, StackText)}`` (``db.get_booking_sources()``): Hat ein Satz einen ``StackText``, für den
                               ``StackText.rstrip()`` gleich dem Text des Satzes ist (sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
                               er in Spalte 13 – so schreibt ihn die Quelle (Leerraum zu einem Leerzeichen, rechts mit Rand). Die Reihenfolge ordnet
                               ``sort_for_stack``, nicht diese Funktion.

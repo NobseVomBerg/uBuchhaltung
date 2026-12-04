@@ -361,7 +361,7 @@ Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der Buchung (`ON DE
 |--------|-----|-------------|--------------|
 | Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
 | Stamp | TEXT | | Zeitpunkt des Satzes in der Quelle, `JJJJ-MM-TT hh:mm:ss` |
-| RowId | INTEGER | | Satznummer in der Quelle |
+| SourceRow | INTEGER | | Satznummer in der Quelle |
 | StackText | TEXT | | Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit) |
 
 Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze); ein zweiter Lauf mit derselben Datei schreibt nichts. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)

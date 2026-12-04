@@ -56,7 +56,7 @@ def _import(db, path, **kwargs):
 def _sources(db):
     """``{Belegnummer: (Zeitpunkt, Satznummer, Stapeltext)}`` aller Zeilen von ``BookingSources``."""
     return {doc: (stamp, row_id, text) for doc, stamp, row_id, text in query(
-        db, 'SELECT b.DocumentNumber, s.Stamp, s.RowId, s.StackText FROM BookingSources s JOIN Bookings b ON b.ID = s.Booking_ID ORDER BY b.ID')}
+        db, 'SELECT b.DocumentNumber, s.Stamp, s.SourceRow, s.StackText FROM BookingSources s JOIN Bookings b ON b.ID = s.Booking_ID ORDER BY b.ID')}
 
 
 def _keys(db):
@@ -258,7 +258,7 @@ def test_a_stamp_set_by_sql_with_a_line_break_or_text_behind_it_is_read_as_none(
     booking = db.insert_booking('2026-01-02', -1.0, booking_type='entry', document_number='Z-9', text='Porto', coa_id=coa(db, 6815),
                                 counter_coa_id=coa(db, 1800), entry_form='purpose_first')
     for stamp in ('2026-01-02 10:30:15\n', '2026-01-02 10:30:15 x', '2026-01-02 10:30:15'):
-        execute(db, 'INSERT OR REPLACE INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?, ?, 4, ?)', (booking, stamp, 'Porto '))
+        execute(db, 'INSERT OR REPLACE INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, 4, ?)', (booking, stamp, 'Porto '))
         expected = stamp if stamp == STAMP else None
         assert db.get_booking_sources('2026-01-01', '2026-01-31') == {booking: (expected, 4, 'Porto ')}, repr(stamp)
 

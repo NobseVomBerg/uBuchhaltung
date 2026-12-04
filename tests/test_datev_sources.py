@@ -242,7 +242,7 @@ def _book(db, doc, text, amount=-10.0):
 
 
 def _note(db, booking_id, stamp, row_id, text):
-    execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, RowId, StackText) VALUES (?, ?, ?, ?)', (booking_id, stamp, row_id, text))
+    execute(db, 'INSERT INTO BookingSources (Booking_ID, Stamp, SourceRow, StackText) VALUES (?, ?, ?, ?)', (booking_id, stamp, row_id, text))
 
 
 def _handler_stack(db):

@@ -43,7 +43,7 @@
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
 - Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
 - **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
-  (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `RowId`, aber nur wenn der Tag des `Stamp` das
+  (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `SourceRow`, aber nur wenn der Tag des `Stamp` das
   Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung
   innerhalb des Tages einordnet, ist nicht bestimmt – sie stehen an der Stelle ihrer Sätze. Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
   `StackText.rstrip()` gleich dem Text des Satzes ist (sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
