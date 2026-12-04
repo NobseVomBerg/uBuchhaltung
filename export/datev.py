@@ -60,8 +60,8 @@ WISO-Datenbank übernommene Gruppe (``Bookings.SourceGroup``) aus genau zwei Sä
 ganze Zahlung Z auf einem Konto mit 50 % Privatanteil und „Privatkonto an Wertabgabe“ über die Hälfte – steht im Stapel
 in drei Zeilen: der Aufwand mit Z/2 (kaufmännisch gerundet), die Wertabgabe mit der Hälfte ihres Betrags (kaufmännisch
 gerundet) und eine dritte Zeile „Privatkonto an Zahlungskonto“ über den Rest von Z, ohne Schlüssel, mit Text und Belegfeld
-des Aufwands. Gemessen an 41 Zahlungen aus vier Jahren und nur für 50 %; jede andere Gestalt und jeder andere Anteil bleibt
-ungeteilt und wird gezählt (``private_unsplit``). Wann WISO selbst aufteilt, ist nicht bestimmt (``_private_share_plan``).
+des Aufwands. Gemessen an 41 Zahlungen aus vier Jahren, nur für 50 % und nur mit dem Privatkonto 2100 und der Wertabgabe 4640;
+jede andere Gestalt und jeder andere Anteil bleibt ungeteilt und wird gezählt (``private_unsplit``). Wann WISO selbst aufteilt, ist nicht bestimmt (``_private_share_plan``).
 """
 import datetime
 import unicodedata
@@ -168,12 +168,20 @@ def _account_in(number, bounds) -> bool:
         return False
 
 
-def _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, unsplit=None):
+def _source_group(row) -> str:
+    """Die Gruppe der Quelle eines Satzes ohne Rand (wie ``db/bookings.py`` sie liest) – leer, wenn es keine gibt."""
+    group = row[_ROW_SOURCE_GROUP] if len(row) > _ROW_SOURCE_GROUP else None
+    return str(group).strip() if group is not None else ''
+
+
+def _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, unsplit=None, group_sizes=None):
     """Welche Sätze der Stapel als Zahlung mit Privatanteil aufteilt: ``{Satz-ID: (Betrag der Zeile in Cent, ID des anderen Satzes,
     Rest)}`` – ``Rest`` ist am Aufwand der Betrag der dritten Zeile in Cent, an der Wertabgabe ``None``.
 
     Aufgeteilt wird nur die gemessene Gestalt (Modul-Docstring): eine Gruppe der Quelle (``SourceGroup``) aus genau zwei
-    Sätzen im Stapel, am selben Tag und mit derselben Beleg-Nr. –
+    Sätzen, am selben Tag und mit derselben Beleg-Nr. Gezählt wird die Gruppe im Stapel und, wenn ``group_sizes`` sie nennt
+    (``{Gruppe: Sätze im ganzen Bestand}``, ``db.get_source_group_sizes``), auch dort: Hat die Gruppe im Bestand einen dritten
+    Satz, der im Stapel fehlt (anderer Zeitraum, weggelassener Übertrag), bleibt sie ungeteilt. Die zwei Sätze –
 
     * der Aufwand: Form ``purpose_first``, Ausgabe, im Feld „Konto“ ein Konto mit genau ``PRIVATE_SHARE_SPLIT_PERCENT`` Privatanteil,
       im Gegenkonto ein Zahlungskonto, Betrag Z in ganzen Cent und mindestens 0,02 (sonst bliebe für die dritte Zeile nichts);
@@ -199,11 +207,11 @@ def _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_id
             continue
         if row[8] in shares or row[9] in shares:
             touching.append(row[0])
-        group = row[_ROW_SOURCE_GROUP] if len(row) > _ROW_SOURCE_GROUP else None
-        if group not in (None, ''):
+        group = _source_group(row)
+        if group and len(row) > _ROW_ENTRY_FORM:
             groups.setdefault(group, []).append(row)
-    for rows in groups.values():
-        if len(rows) != 2:
+    for group, rows in groups.items():
+        if len(rows) != 2 or (group_sizes is not None and group_sizes.get(group) != 2):
             continue
         for cost, levy in ((rows[0], rows[1]), (rows[1], rows[0])):
             total, half = _cents(cost[11]), _cents(levy[11])
@@ -362,7 +370,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                     waiting_numbers=(), invoices=None,
                     consultant_no=None, client_no=None,
                     rates_without_key=None,
-                    private_share=None, private_unsplit=None) -> tuple:
+                    private_share=None, private_unsplit=None, source_group_sizes=None) -> tuple:
     """
     Buchungen nach DATEV Buchungsstapel-Format exportieren.
 
@@ -399,6 +407,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               Rückgabe. Ohne die Angabe (``None``, der Standard) gibt es keine Aufteilung.
     :param private_unsplit:   eine Liste, in die der Export die IDs der Sätze legt, die ein Konto mit Privatanteil berühren und
                               ungeteilt im Stapel stehen. Sie wird nur gefüllt.
+    :param source_group_sizes: ``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` (``db.get_source_group_sizes()``): Nur
+                              eine Gruppe, die auch dort genau zwei Sätze hat, wird aufgeteilt. Ohne die Angabe zählt allein der Stapel.
     :returns:                 (csv_bytes in CP1252, list_of_exported_booking_ids)
     """
     bookings = list(bookings)
@@ -406,7 +416,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
     exported_ids = []
     waiting = tuple(waiting_numbers or ())
     invoices = invoices or {}
-    split = _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, private_unsplit)
+    split = _private_share_plan(bookings, coa_id_to_number, private_share, liquid_coa_ids, private_unsplit, source_group_sizes)
     split_rows = {}      # Satz-ID → (Spalten der Zeile, Feld „Konto“) der schon geschriebenen Hälfte einer aufgeteilten Zahlung
 
     for row in bookings:

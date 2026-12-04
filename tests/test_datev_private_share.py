@@ -162,6 +162,28 @@ def test_any_other_shape_stays_unsplit_and_is_counted(case, rows, share):
     assert unsplit == [1], case
 
 
+@pytest.mark.parametrize('sizes, lines', [({'G1': 2}, 3), ({'G1': 3}, 2), ({}, 2), (None, 3)])
+def test_a_group_with_a_third_row_outside_the_stack_stays_unsplit(sizes, lines):
+    """``source_group_sizes`` nennt die Sätze der Gruppe im ganzen Bestand: Nur mit genau zwei wird aufgeteilt; ohne die Angabe zählt der Stapel."""
+    unsplit = []
+    rows, ids = _stack([_cost(), _levy()], unsplit=unsplit, source_group_sizes=sizes)
+    assert len(rows) == lines and ids == [1, 2]
+    assert unsplit == ([] if lines == 3 else [1])
+
+
+def test_the_group_is_read_without_its_margin():
+    rows, _ids = _stack([_cost(group=' G1'), _levy(group='G1 ')], source_group_sizes={'G1': 2})
+    assert len(rows) == 3
+
+
+@pytest.mark.parametrize('length, lines', [(22, 2), (23, 3)])
+def test_short_rows_do_not_fail_and_are_split_only_with_a_stored_form(length, lines):
+    """Zeilen ohne die Spalte der Form (22 Spalten) bleiben ungeteilt; fehlt nur die Spalte des Schlüssels (23), trägt die Zeile ihre Form."""
+    unsplit = []
+    rows, ids = _stack([_cost()[:length], _levy()[:length]], unsplit=unsplit)
+    assert len(rows) == lines and ids == [1, 2] and unsplit == ([1] if lines == 2 else [])
+
+
 def test_a_split_group_leaves_private_unsplit_empty():
     unsplit = []
     _export([_cost(), _levy()], unsplit=unsplit)
@@ -211,6 +233,17 @@ def _book_payment(db, percent, z=-40.37, b=20.18):
     execute(db, 'UPDATE Bookings SET DatevKey = 101 WHERE ID = ?', (levy,))
     execute(db, 'UPDATE ChartOfAccounts SET PrivateSharePercent = ? WHERE ID = ?', (percent, cost_coa))
     return cost, levy
+
+
+def test_the_handler_leaves_a_group_unsplit_that_has_a_third_row_in_another_year(world):
+    db = world.db
+    _book_payment(db, 50)
+    other = db.insert_booking('2025-12-30', -1.00, coa_id=db.get_coa_id_by_account_number(6815), counter_coa_id=db.get_coa_id_by_account_number(1800),
+                              text='Nachtrag', document_number='P-1', entry_form='purpose_first')
+    execute(db, 'UPDATE Bookings SET SourceGroup = ? WHERE ID = ?', ('G1', other))
+    assert db.get_source_group_sizes('2026-01-01', '2026-12-31') == {'G1': 3}
+    result, lines = _handler_lines(db)
+    assert len(lines) == 2 and result.hint == handlers.DATEV_UNSPLIT_HINT_ONE
 
 
 def _handler_lines(db):

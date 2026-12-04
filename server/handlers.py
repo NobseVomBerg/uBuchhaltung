@@ -2001,7 +2001,8 @@ def handle_datev_export(db: Database, post_data: dict):
             invoices=db.get_datev_invoice_data(),
             consultant_no=consultant_no, client_no=client_no,
             rates_without_key=unkeyed,
-            private_share=db.get_private_share_percents(), private_unsplit=unsplit
+            private_share=db.get_private_share_percents(), private_unsplit=unsplit,
+            source_group_sizes=db.get_source_group_sizes(date_from, date_to)
         )
 
         # Steuerdatum der exportierten Buchungen auf heute setzen und sie als exportiert vermerken – nur die Sätze, die im Stapel stehen
