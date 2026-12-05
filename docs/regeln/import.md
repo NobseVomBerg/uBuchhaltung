@@ -348,6 +348,11 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
 
 ### Upload und Bedienung (*Daten* → „Import aus der Datenbank“)
 
+- **Das Ergebnis steht kurz da, der Rest eingeklappt:** Zu sehen sind die Meldung nach dem Lauf, die gelesene Datei, eine Zeile mit den Zählungen
+  der Bankbewegungen (`_fdb_bank_summary`) und – weil dann nichts importiert ist – eine unpassende Datenbank. Alles Weitere steht in zwei
+  eingeklappten Gruppen mit der Zahl ihrer Punkte (`_notice_groups`): „Bitte prüfen“ (in Warnfarbe, zuerst) und „Hinweise“. Jeder Punkt trägt seine
+  Art (`_import_notice_items`: `warn` oder `info`); ein neuer Punkt, der nachzusehen ist, gehört zu `warn` – kein Punkt entfällt, nur weil er
+  eingeklappt ist. Der Kasten des Textimports zeigt dieselben Texte offen. `tests/test_wiso_fdb_result_box.py`.
 - **Dateien kommen als Upload (`server/wiso_upload.py`), einen Serverpfad nimmt der Import nicht entgegen:** `DB1.FDB` (Pflicht),
   optional `DB0.FDB`, roher Body über `POST /wiso/fdb-upload?slot=client|standard[&upload=<Kennung>]`; das Formular nennt danach
   nur die Kennung (`upload`).
