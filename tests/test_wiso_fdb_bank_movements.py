@@ -126,8 +126,8 @@ def test_a_line_has_its_amount_with_sign_in_minor_units_and_its_account_day_and_
     bank = bank_tables(accounts=[account(1, 1200)], lines=[line(5, amount=-10.006, day='2026-01-05 13:14:15', text='Zeile eins\nZeile zwei ', recipient=' Empfänger ',
                                                                 recipient_account='DE00 0000 0000 0000 0000 99')])
     _accounts, (item,), _bookings = _read_bank(_wiso(tmp_path, bank=bank))
-    assert item == WisoBankLine(source_id=5, account=1800, date='2026-01-05', amount=-100100, euro=True, text='Zeile eins Zeile zwei', recipient='Empfänger',
-                                recipient_account='DE00000000000000000099', category='')
+    assert item == WisoBankLine(source_id=5, account=1800, account_iban=IBAN, date='2026-01-05', amount=-100100, euro=True, text='Zeile eins Zeile zwei',
+                                recipient='Empfänger', recipient_account='DE00000000000000000099', category='')
 
 
 def test_the_lines_come_in_the_order_of_their_numbers(tmp_path):
@@ -571,8 +571,8 @@ def test_the_name_of_a_created_account_comes_from_the_label_then_the_bank_then_t
 
 
 def test_a_name_that_is_taken_gets_the_number_in_brackets(tmp_db, tmp_path):
-    bank_account(tmp_db, 'Hauptkonto', 1810)
-    result = _import(tmp_db, _one_account(tmp_path, label='Hauptkonto'))
+    _insert_account(tmp_db, 'Hauptkonto', 1810)
+    result = _import(tmp_db, _one_account(tmp_path, label='Hauptkonto', iban=IBAN_2))
     assert result['bank_accounts_created'] == [1800] and _created(tmp_db)[0][0] == 'Hauptkonto (1800)'
 
 
@@ -1557,3 +1557,49 @@ def test_the_texts_of_the_page_name_no_brand_or_product():
     text = _fdb_bank_lines(FULL).lower()
     for word in ('wiso', 'datev', 'lexware', 'buhl', 'mein büro'):
         assert word not in text
+
+
+# ── Dieselbe Kontonummer, aber ein anderes Bankkonto: Die Nummer allein entscheidet nicht ─────────────────────────────────────────────────────
+def test_a_line_of_another_bank_account_with_the_same_number_gets_no_movement(tmp_db, tmp_path):
+    """Die App führt unter 1800 ein Bankkonto mit einer anderen IBAN als das Konto der Quelle: Die Umsätze der Quelle gehören nicht darauf."""
+    _insert_account(tmp_db, 'Konto der App', 1800, iban=IBAN_2)
+    result = _import(tmp_db, _one_account(tmp_path))
+    assert (result['bank_movements'], result['bank_lines_unassigned'], result['bank_accounts_unassigned']) == (0, 1, [1800])
+    assert _movements(tmp_db) == [] and result['bank_accounts_created'] == [] and result['bank_accounts_declined'] == []
+    assert query(tmp_db, "SELECT COUNT(*) FROM Bookings WHERE BookingType = 'entry' AND ParentBooking_ID IS NOT NULL") == [(0,)]
+
+
+@pytest.mark.parametrize('app_iban, source_iban', [(IBAN, IBAN), (IBAN, 'de00 0000-0000 0000 0000 01'), (None, IBAN), ('12345', IBAN), (IBAN_2, ''), (IBAN_2, '4711')],
+                         ids=['gleich', 'gleich-andere-Schreibweise', 'App-ohne', 'App-keine-IBAN', 'Quelle-ohne', 'Quelle-keine-IBAN'])
+def test_a_line_goes_to_the_account_of_its_number_when_the_ibans_agree_or_one_of_them_is_no_iban(tmp_db, tmp_path, app_iban, source_iban):
+    _insert_account(tmp_db, 'Konto der App', 1800, iban=app_iban)
+    result = _import(tmp_db, _one_account(tmp_path, iban=source_iban))
+    assert (result['bank_movements'], result['bank_entries_linked'], result['bank_lines_unassigned']) == (1, 1, 0)
+
+
+def test_of_two_accounts_of_the_source_with_one_number_only_the_lines_of_the_same_bank_account_are_taken(tmp_db, tmp_path):
+    """Zwei Konten der Quelle tragen dasselbe Sachkonto, die App führt eines davon: Nur dessen Umsätze werden Bewegungen."""
+    _insert_account(tmp_db, 'Konto der App', 1800, iban=IBAN)
+    bank = bank_tables(accounts=[account(1, 1200), account(2, 1200, label='Zweites Konto', iban=IBAN_2)],
+                       lines=[line(5, account_id=1), line(6, account_id=2), line(7, account_id=2)], payments=[(11, 5)])
+    result = _import(tmp_db, _wiso(tmp_path, [_bank_row()], bank))
+    assert (result['bank_movements'], result['bank_lines_unassigned'], result['bank_accounts_unassigned']) == (1, 2, [1800])
+    assert len(_movements(tmp_db)) == 1
+
+
+def test_an_account_is_declined_when_a_bank_account_of_the_app_carries_something_that_is_no_iban(tmp_db, tmp_path):
+    """Trägt ein Bankkonto der App keine IBAN in gültiger Form, lässt sich nicht sagen, ob es dasselbe ist: kein zweites Konto."""
+    _insert_account(tmp_db, 'Altes Konto', 1810, iban='12345')
+    result = _import(tmp_db, _one_account(tmp_path))
+    assert (result['bank_accounts_created'], result['bank_accounts_declined'], result['bank_movements']) == ([], [1800], 0)
+
+
+def test_new_entries_of_a_line_whose_movement_differs_are_counted_as_missing(db, tmp_path):
+    """Eine wiedererkannte Bewegung trägt einen anderen Betrag: Sie bleibt, und ein in der Quelle neu hinzugekommener Satz des Umsatzes bleibt frei – gezählt."""
+    _import(db, _wiso(tmp_path, [_bank_row()], _first_bank()))
+    (movement,) = _movement_ids(db)
+    execute(db, 'UPDATE Bookings SET Amount = Amount - 10000 WHERE ID = ?', (movement,))
+    rows = [_bank_row('B-1', 11, 10.0), _bank_row('B-9', 11, 5.0, text='Nachtrag', ACCOUNTINGID=709)]
+    again = _import(db, _wiso(tmp_path, rows, _first_bank(), name='zwei.fdb'))
+    assert (again['bank_movements_differ'], again['bank_movements_known'], again['bank_movements'], again['bank_entries_linked']) == (1, 0, 0, 0)
+    assert again['bank_entries_missing'] == again['imported'] == 1

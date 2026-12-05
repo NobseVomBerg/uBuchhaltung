@@ -72,8 +72,8 @@ _ENTRIES_ON_NUMBER_SQL = ("SELECT COUNT(*) FROM Bookings b WHERE b.BookingType =
                           "OR b.CounterCOA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?))")
 
 
-#: Freie Sätze mit einer leeren Kontoseite (``entry`` ohne Quellgruppe, ohne Zahlungskonto, kein automatischer Spiegel): der Bestand eines früheren
-#: Imports, der ein Konto nicht kannte – die Kandidaten der Übernahme (``_insert_wiso_bookings``).
+#: Sätze mit einer leeren Kontoseite (``entry`` ohne Quellgruppe, ohne Zahlungskonto, kein automatischer Spiegel – auch als Kind einer Bewegung): der
+#: Bestand eines früheren Imports, der ein Konto nicht kannte, oder von Hand; dieselbe Menge wie die Kandidaten der Übernahme (``_insert_wiso_bookings``).
 _OPEN_SIDE_SQL = ("SELECT COUNT(*) FROM Bookings WHERE BookingType = 'entry' AND COALESCE(SourceGroup, '') = '' AND Account_ID IS NULL "
                   "AND COALESCE(AutoMirror, 0) = 0 AND (COA_ID IS NULL OR CounterCOA_ID IS NULL)")
 #: Der feste Satz, mit dem der Import abbricht, wenn sich der Bestand zwischen Planen und Schreiben geändert hat
@@ -780,11 +780,11 @@ class WisoFdbImportMixin:
         zu denen die App kein Zahlungskonto hat, ``anlegbar`` der Teil davon, den der Import anlegen darf – nur, was sicher ist:
 
           * Kein Buchungssatz führt die Nummer als Konto oder Gegenkonto (wie beim Ändern der SKR-Nummer eines Zahlungskontos in den
-            Stammdaten), und es gibt keinen freien Satz mit einer leeren Kontoseite (ein früherer Import kannte das Konto nicht): Solche
+            Stammdaten), und es gibt keinen Satz mit einer leeren Kontoseite (``_OPEN_SIDE_SQL``: ein früherer Import kannte das Konto nicht): Solche
             Sätze stehen in der Lesart ohne dieses Zahlungskonto, ein neu gelesener derselben Buchung stünde in der Lesart mit ihm – der
             Import erkennte ihn nicht wieder und legte ihn doppelt an.
           * Es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit
-            dieser Nummer trägt eine IBAN in gültiger Form, jedes Bankkonto der App eine IBAN, und keine ist gleich (verglichen ohne
+            dieser Nummer trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich (verglichen ohne
             Leer- und Trennzeichen, Groß- und Kleinschreibung egal). Hat die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe
             Bankkonto stünde sonst zweimal da, seine Umsätze kämen ein zweites Mal in die Bücher.
         Was fehlt und nicht anlegbar ist, bleibt ohne Zahlungskonto (``bank_accounts_declined``); seine Umsätze zählt
@@ -801,7 +801,7 @@ class WisoFdbImportMixin:
         creatable, taken = {}, set(bank_ibans)
         for number in sorted(missing):
             source_ibans = {_iban_key(account.iban) for account in wanted[number]}
-            if bank_ibans and not (all(_valid_iban(iban) for iban in source_ibans) and all(bank_ibans)):
+            if bank_ibans and not all(_valid_iban(iban) for iban in source_ibans | set(bank_ibans)):
                 continue
             if {iban for iban in source_ibans if iban} & taken:          # dieselbe IBAN wie ein Bankkonto der App oder ein schon geplantes
                 continue
@@ -857,8 +857,9 @@ class WisoFdbImportMixin:
         Nicht übernommen wird – gezählt, nie still:
           * ein Umsatz ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro (``bank_lines_unusable``);
           * ein Umsatz auf einem Konto, das in der App eine Kasse ist (``bank_lines_cash``): Seine Sätze zählen dort schon eigenständig;
-          * ein Umsatz, dessen Konto in der App kein Zahlungskonto ist (mit einer als Zahl gespeicherten Nummer) oder dessen Nummer zwei
-            Zahlungskonten tragen (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
+          * ein Umsatz, dessen Konto in der App kein Zahlungskonto ist (mit einer als Zahl gespeicherten Nummer), dessen Nummer zwei
+            Zahlungskonten tragen oder dessen Konto in der Quelle eine andere IBAN trägt als das Zahlungskonto dieser Nummer – beide in
+            gültiger Form: Es ist ein anderes Bankkonto (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
           * ein Umsatz auf einem Konto, das Bankbewegungen anderer Herkunft trägt (Kontoauszüge, von Hand) und noch keine aus der
             Datenbank – und, auf jedem Konto, ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht
             (``bank_lines_blocked``, ``bank_accounts_blocked``): Dieselben Umsätze stünden sonst doppelt in den Büchern;
@@ -888,10 +889,10 @@ class WisoFdbImportMixin:
             tx.conn.execute('BEGIN IMMEDIATE')
             cursor = tx.conn.cursor()
             accounts = {}
-            for account_id, number, is_cash in cursor.execute('SELECT ID, SKRAccount, IsCash FROM Accounts').fetchall():
+            for account_id, number, is_cash, iban in cursor.execute('SELECT ID, SKRAccount, IsCash, Number FROM Accounts').fetchall():
                 # Nur eine als Zahl gespeicherte Nummer: So liest sie auch ``_liquid_skr_accounts`` – die Sätze sind in derselben Lesart gelesen
                 if isinstance(number, int) and not isinstance(number, bool):
-                    accounts.setdefault(number, []).append((account_id, bool(is_cash)))
+                    accounts.setdefault(number, []).append((account_id, bool(is_cash), _iban_key(iban)))
             known, own = {}, set()
             for line_id, booking_id, account_id, amount in cursor.execute(
                     f"SELECT s.SourceRow, b.ID, b.Account_ID, b.Amount FROM BookingSources s JOIN Bookings b ON b.ID = s.Booking_ID "
@@ -915,9 +916,14 @@ class WisoFdbImportMixin:
                     if line.account is not None:
                         unassigned.add(line.account)
                     continue
-                account_id, is_cash = targets[0]
+                account_id, is_cash, target_iban = targets[0]
                 if is_cash:
                     result['bank_lines_cash'] += 1
+                    continue
+                source_iban = _iban_key(line.account_iban)
+                if _valid_iban(target_iban) and _valid_iban(source_iban) and target_iban != source_iban:
+                    result['bank_lines_unassigned'] += 1         # dieselbe Nummer, aber ein anderes Bankkonto
+                    unassigned.add(line.account)
                     continue
                 if account_id in blocked:
                     result['bank_lines_blocked'] += 1

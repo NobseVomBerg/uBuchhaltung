@@ -517,6 +517,8 @@ class WisoBankLine:
     source_id: int
     #: Das eigene Konto des Umsatzes als SKR04-Nummer; ``None``, wenn die Quelle das Konto nicht führt oder es sich nicht umschlüsseln ließ.
     account: Optional[int] = None
+    #: Die IBAN dieses Kontos in der Quelle (ohne Leerzeichen), leer ohne Angabe: Zwei Konten der Quelle können dasselbe Sachkonto tragen.
+    account_iban: str = ''
     #: Buchungstag (ISO), wie die Quelle ihn führt; ``None``, wenn der Umsatz keinen trägt.
     date: Optional[str] = None
     #: Betrag mit Vorzeichen (Zugang positiv) in Minor Units, einmal kaufmännisch auf den Cent gerundet; ``None`` ohne Betrag, bei einem Wert,
@@ -1470,7 +1472,7 @@ class WisoDatabase:
         return self._bank
 
     def _read_bank_tables(self):
-        accounts, account_of = [], {}
+        accounts, account_of, iban_of = [], {}, {}
         for row in self.catalog.rows(T_BANK_ACCOUNTS):
             source_id, number = row.get('ID'), row.get('FINANCIALACCOUNT')
             if not isinstance(source_id, int) or isinstance(source_id, bool) or _positive_whole(number) is None:
@@ -1478,6 +1480,7 @@ class WisoDatabase:
             known = self.chart().get(_positive_whole(number))
             account = known.skr04 if known is not None and known.skr04 else None
             account_of[source_id] = account
+            iban_of[source_id] = _clean(row.get('IBAN')).replace(' ', '')
             accounts.append(WisoBankAccount(
                 source_id=source_id, account=account, label=_clean(row.get('LABEL')), bank_name=_clean(row.get('BANKNAME')),
                 iban=_clean(row.get('IBAN')).replace(' ', ''), bic=_clean(row.get('BIC')).replace(' ', '')))
@@ -1498,7 +1501,7 @@ class WisoDatabase:
             else:
                 amount = to_minor(round_to_cent(amount))
             lines.append(WisoBankLine(
-                source_id=source_id, account=account_of.get(row.get('BANKACCOUNT')),
+                source_id=source_id, account=account_of.get(row.get('BANKACCOUNT')), account_iban=iban_of.get(row.get('BANKACCOUNT'), ''),
                 date=day, amount=amount,
                 euro=str(row.get('CURRENCY') or '').strip() in EURO_MARKS,
                 text=_clean(row.get('PAYMENTTEXT')), recipient=_clean(row.get('RECIEVERNAME')),

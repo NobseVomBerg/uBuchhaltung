@@ -263,11 +263,11 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
   Import nicht an. **Angelegt wird nur, wenn alle Bedingungen gelten – nicht lockern** (`_creatable_bank_accounts`):
   - die App hat zu der Nummer kein Zahlungskonto (`SKRAccount`, auch als Text gespeichert);
   - es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit dieser Nummer
-    trägt eine IBAN in gültiger Form, jedes Bankkonto der App eine IBAN, und keine ist gleich (ohne Leer- und Trennzeichen verglichen; auch nicht
+    trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich (ohne Leer- und Trennzeichen verglichen; auch nicht
     mit einem im selben Lauf geplanten Konto). Führt die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe Bankkonto stünde sonst
     zweimal da, seine Umsätze doppelt;
-  - kein Buchungssatz führt die Nummer als Konto oder Gegenkonto (wie beim Ändern der SKR-Nummer in den Stammdaten), und es gibt keinen freien Satz
-    mit einer leeren Kontoseite (`_OPEN_SIDE_SQL`: ein früherer Import kannte das Konto nicht). Solche Sätze stehen in der Lesart ohne dieses
+  - kein Buchungssatz führt die Nummer als Konto oder Gegenkonto (wie beim Ändern der SKR-Nummer in den Stammdaten), und es gibt keinen Satz mit
+    einer leeren Kontoseite (`_OPEN_SIDE_SQL`, auch als Kind einer Bewegung: ein früherer Import kannte das Konto nicht). Solche Sätze stehen in der Lesart ohne dieses
     Zahlungskonto, der neu gelesene Satz derselben Buchung stünde in der Lesart mit ihm – der Import erkennte ihn nicht wieder und legte ihn
     doppelt an (Bestand aus einem früheren Import, auch aus dem Textexport).
   Name, Bank, IBAN, BIC aus der Quelle; das Sachkonto entsteht im Kontenrahmen mit (`_create_missing_coa`). Was fehlt und nicht anlegbar ist,
@@ -288,6 +288,8 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
   - Umsatz auf einem Konto, das in der App eine Kasse ist (`bank_lines_cash`) – Kassensätze zählen eigenständig;
   - Umsatz, dessen Konto in der App kein Zahlungskonto ist oder dessen Nummer zwei tragen (`bank_lines_unassigned`, `bank_accounts_unassigned`);
     Ziel ist nur ein Zahlungskonto, dessen Nummer als Zahl gespeichert ist – so liest sie auch `_liquid_skr_accounts`, mit dem die Sätze gelesen sind;
+    ebenso ein Umsatz, dessen Konto in der Quelle eine andere IBAN trägt als das Zahlungskonto dieser Nummer (beide in gültiger Form): Es ist ein
+    anderes Bankkonto, die Nummer allein entscheidet nicht;
   - Umsatz auf einem Konto mit Bankbewegungen anderer Herkunft (Kontoauszüge, von Hand) und noch keiner aus der Datenbank – und auf jedem Konto
     ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht (`bank_lines_blocked`, `bank_accounts_blocked`):
     **Dieselben Umsätze stünden sonst doppelt in den Büchern – nicht lockern.**
