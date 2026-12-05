@@ -376,7 +376,7 @@ def _counts(result):
 
 
 ZERO = {'bank_accounts_created': [], 'bank_movements': 0, 'bank_movements_open': 0, 'bank_movements_known': 0, 'bank_movements_differ': 0, 'bank_entries_linked': 0,
-        'bank_entries_missing': 0, 'bank_unbalanced': 0, 'bank_lines_cash': 0, 'bank_lines_unusable': 0, 'bank_lines_booked': 0, 'bank_lines_unassigned': 0,
+        'bank_entries_missing': 0, 'bank_unbalanced': 0, 'bank_lines_unusable': 0, 'bank_lines_booked': 0, 'bank_lines_unassigned': 0,
         'bank_accounts_unassigned': [], 'bank_lines_blocked': 0, 'bank_accounts_blocked': []}
 
 
@@ -436,7 +436,7 @@ def test_every_line_becomes_a_movement_and_its_entries_become_its_children(db, t
     result = _import(db, _two_lines(tmp_path))
 
     assert (result['bank_movements'], result['bank_entries_linked'], result['bank_movements_open'], result['bank_movements_known']) == (2, 2, 0, 0)
-    assert (result['bank_lines_cash'], result['bank_lines_unusable'], result['bank_lines_unassigned'], result['bank_lines_blocked']) == (0, 0, 0, 0)
+    assert (result['bank_lines_unusable'], result['bank_lines_unassigned'], result['bank_lines_blocked']) == (0, 0, 0) and 'bank_lines_cash' not in result
     account = _account_id(db)
     assert _movements(db) == [('2026-01-05', account, minor('-10.00'), 'Porto Januar', 'Post A', 'DE00000000000000000099', 'EUR', None),
                               ('2026-01-06', account, minor('-20.00'), 'Marken Januar', 'Post B', 'DE00000000000000000099', 'EUR', None)]
@@ -615,13 +615,14 @@ def test_the_account_is_created_before_the_entries_are_read_so_an_entry_to_it_is
 
 # ── Was nicht übernommen wird ────────────────────────────────────────────────────────────────────
 
-def test_a_line_on_a_cash_account_of_the_app_is_counted_and_its_entries_stay_free(db, tmp_path):
+def test_a_line_on_a_cash_account_of_the_app_becomes_a_movement_like_on_a_bank_account(db, tmp_path):
     assert query(db, 'SELECT IsCash FROM Accounts WHERE SKRAccount = 1600') == [(1,)]
     bank = bank_tables(accounts=[account(1, 1000)], lines=[line(5)], payments=[(11, 5)])
     result = _import(db, _wiso(tmp_path, [wiso_row(4980, 1000, 10.0, 'C-1', PAYMENTID=11)], bank))
 
-    assert (result['bank_lines_cash'], result['bank_movements'], result['bank_accounts_created']) == (1, 0, [])
-    assert _movements(db) == [] and _parents(db) == {'C-1': None}
+    assert (result['bank_movements'], result['bank_entries_linked'], result['bank_accounts_created']) == (1, 1, []) and 'bank_lines_cash' not in result
+    (movement,) = _movement_ids(db)
+    assert _movements(db)[0][1] == _account_id(db, 1600) and _parents(db) == {'C-1': movement}
 
 
 def test_a_line_on_an_account_that_is_no_payment_account_of_the_app_is_counted_with_the_sorted_numbers(db, tmp_path):
@@ -1479,7 +1480,7 @@ def test_the_count_of_unbalanced_movements_is_zero_when_the_entries_add_up_and_f
 
 # ══ C. Die Ergebnisseite ════════════════════════════════════════════════════════════════════════
 
-FULL = {'bank_accounts_created': [1800, 1810], 'bank_movements': 7, 'bank_entries_linked': 5, 'bank_movements_open': 2, 'bank_lines_cash': 3, 'bank_lines_unassigned': 4,
+FULL = {'bank_accounts_created': [1800, 1810], 'bank_movements': 7, 'bank_entries_linked': 5, 'bank_movements_open': 2, 'bank_lines_unassigned': 4,
         'bank_accounts_unassigned': [1500, 1505], 'bank_lines_blocked': 6, 'bank_accounts_blocked': [1810], 'bank_lines_unusable': 8, 'bank_accounts_declined': [1820, 1830],
         'bank_lines_booked': 9, 'bank_movements_differ': 10, 'bank_entries_missing': 11, 'bank_unbalanced': 12}
 
@@ -1488,11 +1489,11 @@ def test_the_page_names_every_count_of_the_step():
     html = _fdb_bank_lines(FULL)
     assert 'Zahlungskonto aus der Datenbank angelegt: 1800, 1810.' in html
     assert '7 Bankbewegungen aus den Kontoumsätzen der Datenbank angelegt, 5 Buchungssätze daran gehängt; 2 Bewegungen haben in der Datenbank keinen Buchungssatz und sind offen.' in html
-    assert '3 Kontoumsätze liegen auf einer Kasse' in html
+    assert 'liegen auf einer Kasse' not in html
     assert '4 Kontoumsätze nicht übernommen: Ihr Konto (1500, 1505) ist in der App kein eindeutiges Zahlungskonto' in html
-    assert '6 Kontoumsätze nicht übernommen: Auf dem Konto (1810) stehen schon Bankbewegungen anderer Herkunft' in html
+    assert '6 Kontoumsätze nicht übernommen: Auf dem Konto (1810) stehen schon Bewegungen anderer Herkunft (Kontoauszüge oder von Hand gebucht)' in html
     assert '8 Kontoumsätze ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro nicht übernommen' in html
-    assert 'Bankkonto der Datenbank nicht als Zahlungskonto angelegt (1820, 1830)' in html
+    assert 'Konto der Datenbank nicht als Zahlungskonto angelegt (1820, 1830)' in html and 'Ist es dasselbe Bankkonto, ' in html
     assert '9 Kontoumsätze nicht übernommen: Ihre Buchungssätze hängen schon an einer Bankbewegung' in html
     assert '10 Kontoumsätze treffen auf eine früher angelegte Bankbewegung mit anderem Konto oder Betrag' in html
     assert '11 Buchungssätze ließen sich nicht an ihre neue Bankbewegung hängen' in html
@@ -1501,8 +1502,8 @@ def test_the_page_names_every_count_of_the_step():
 
 
 @pytest.mark.parametrize('key, fragment', [('bank_accounts_created', 'Zahlungskonto aus der Datenbank'), ('bank_movements', 'Bankbewegungen aus den Kontoumsätzen'),
-                                           ('bank_lines_cash', 'liegen auf einer Kasse'), ('bank_lines_unassigned', 'kein eindeutiges Zahlungskonto'),
-                                           ('bank_lines_blocked', 'anderer Herkunft'), ('bank_lines_unusable', 'ohne Buchungstag'),
+                                           ('bank_lines_unassigned', 'kein eindeutiges Zahlungskonto'),
+                                           ('bank_lines_blocked', 'Bewegungen anderer Herkunft (Kontoauszüge oder von Hand gebucht)'), ('bank_lines_unusable', 'ohne Buchungstag'),
                                            ('bank_accounts_declined', 'nicht als Zahlungskonto angelegt (1820, 1830)'), ('bank_lines_booked', 'hängen schon an einer Bankbewegung'),
                                            ('bank_movements_differ', 'mit anderem Konto oder Betrag'), ('bank_entries_missing', 'ließen sich nicht an ihre neue Bankbewegung'),
                                            ('bank_unbalanced', 'ergeben die Buchungssätze nicht den Betrag')])
@@ -1517,7 +1518,11 @@ def test_the_page_says_nothing_without_a_count_or_with_zeros():
     assert _fdb_bank_lines({'bank_movements_open': 3, 'bank_entries_linked': 4}) == ''                       # sie hängen am Zähler der Bewegungen
 
 
-@pytest.mark.parametrize('key', ['bank_movements', 'bank_lines_cash', 'bank_lines_unassigned', 'bank_lines_blocked', 'bank_lines_unusable', 'bank_lines_booked',
+def test_the_removed_counter_of_cash_lines_gives_no_line():
+    assert _fdb_bank_lines({'bank_lines_cash': 3}) == '' and _fdb_bank_lines({**FULL, 'bank_lines_cash': 3}) == _fdb_bank_lines(FULL)
+
+
+@pytest.mark.parametrize('key', ['bank_movements', 'bank_lines_unassigned', 'bank_lines_blocked', 'bank_lines_unusable', 'bank_lines_booked',
                                  'bank_movements_differ', 'bank_entries_missing', 'bank_unbalanced'])
 @pytest.mark.parametrize('value', ['3', [3], -1, True, False, 0, None, 2.5, {}], ids=repr)
 def test_a_broken_count_gives_no_line_and_no_error(key, value):

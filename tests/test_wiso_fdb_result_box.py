@@ -57,7 +57,7 @@ def test_the_items_joined_are_the_text_the_other_box_shows():
     ('orphaned_rows_count', 'warn'), ('depreciation_conflicts', 'warn'), ('regrouped_rows', 'info'), ('legacy_stock_rows', 'info'),
     ('legacy_mirrors', 'info'), ('subaccount_rows', 'info'), ('future_depreciations_skipped', 'info'), ('future_depreciations_kept', 'info'),
     ('datev_keys_filled', 'info'), ('datev_key_rate_mismatches', 'info'), ('datev_no_key_marked', 'info'), ('private_shares_set', 'info'),
-    ('private_share_conflicts', 'info'), ('datev_numbers_set', 'info'), ('bank_movements', 'info'), ('bank_lines_cash', 'info'),
+    ('private_share_conflicts', 'info'), ('datev_numbers_set', 'info'), ('bank_movements', 'info'),
     ('bank_lines_unassigned', 'warn'), ('bank_lines_blocked', 'warn'), ('bank_lines_unusable', 'warn'), ('bank_lines_booked', 'info'),
     ('bank_movements_differ', 'warn'), ('bank_entries_missing', 'warn'), ('bank_unbalanced', 'warn')])
 def test_each_counter_gives_one_item_of_its_kind(key, kind):
@@ -108,14 +108,15 @@ def test_the_box_shows_the_file_and_the_counts_and_folds_the_rest(tmp_db):
     assert '⚠️' not in visible and 'ℹ️' not in visible and '<h3>' not in visible
 
     warnings, notes = _group(box, WARN_OPEN), _group(box, INFO_OPEN)
-    assert warnings.startswith(WARN_OPEN + '3)</summary>') and notes.startswith(INFO_OPEN + '5)</summary>')
+    assert warnings.startswith(WARN_OPEN + '3)</summary>') and notes.startswith(INFO_OPEN + '4)</summary>')
     assert box.index(WARN_OPEN) < box.index(INFO_OPEN)
     for fragment in ('Bei 1 neuen Bankbewegungen', 'Auffälligkeiten bei Rechnungen', 'Rechnung 1: &lt;i&gt;Hinweis&lt;/i&gt;', 'Anlage B'):
         assert fragment in warnings and fragment not in notes
-    for fragment in ('Zahlungskonto aus der Datenbank angelegt: 1800', '7 Bankbewegungen aus den Kontoumsätzen', '3 Kontoumsätze liegen auf einer Kasse',
+    for fragment in ('Zahlungskonto aus der Datenbank angelegt: 1800', '7 Bankbewegungen aus den Kontoumsätzen',
                      '4 vorausgeplante AfA-Sätze', 'Neu angelegte SKR-Konten'):
         assert fragment in notes and fragment not in warnings
     assert '<i>Hinweis</i>' not in box and '<details open' not in box
+    assert 'liegen auf einer Kasse' not in box                                   # der Schlüssel ``bank_lines_cash`` ist entfallen und wird nicht mehr gezeigt
     assert box.count('<details') == box.count('</details>') == 2
 
 
