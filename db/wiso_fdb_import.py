@@ -58,6 +58,54 @@ MAX_LIQUID_SUBACCOUNTS = 50
 #: nennt das Ergebnis einzeln (``orphaned_rows``); ``orphaned_rows_count`` zählt alle.
 MAX_ORPHANED_ROWS = 50
 
+#: Kontoumsätze der Quelle (``_insert_wiso_bank_movements``, ``_create_wiso_bank_accounts``): der SKR04-Bereich der Bankkonten – nur dort legt der
+#: Import ein fehlendes Zahlungskonto an –, die größte Länge eines Namens (Zahlungskonto, Bank, Kategorie) und die eines Textes an der Bewegung
+#: (Verwendungszweck, Empfänger).
+BANK_ACCOUNT_RANGE = (1800, 1899)
+MAX_ACCOUNT_NAME = 120
+MAX_BANK_TEXT = 2000
+#: Der Vermerk einer Bankbewegung, die der Import aus einem Kontoumsatz angelegt hat (Alias ``s`` auf ``BookingSources``): die Nummer des Umsatzes,
+#: weder Zeitpunkt noch Stapeltext. Ein Buchungssatz, den die App später zu einer Bewegung gemacht hat, trägt den Vermerk eines Satzes und zählt nicht.
+_OWN_MOVEMENT_MARK = 's.SourceRow IS NOT NULL AND s.Stamp IS NULL AND s.StackText IS NULL'
+_ENTRIES_ON_NUMBER_SQL = ("SELECT COUNT(*) FROM Bookings b WHERE b.BookingType = 'entry' "
+                          "AND (b.COA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?) "
+                          "OR b.CounterCOA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?))")
+
+
+#: Freie Sätze mit einer leeren Kontoseite (``entry`` ohne Quellgruppe, ohne Zahlungskonto, kein automatischer Spiegel): der Bestand eines früheren
+#: Imports, der ein Konto nicht kannte – die Kandidaten der Übernahme (``_insert_wiso_bookings``).
+_OPEN_SIDE_SQL = ("SELECT COUNT(*) FROM Bookings WHERE BookingType = 'entry' AND COALESCE(SourceGroup, '') = '' AND Account_ID IS NULL "
+                  "AND COALESCE(AutoMirror, 0) = 0 AND (COA_ID IS NULL OR CounterCOA_ID IS NULL)")
+#: Der feste Satz, mit dem der Import abbricht, wenn sich der Bestand zwischen Planen und Schreiben geändert hat
+STOCK_CHANGED = 'Der Bestand hat sich während des Imports geändert – bitte den Import wiederholen.'
+
+
+class StockChanged(RuntimeError):
+    """Der Bestand hat sich zwischen dem Planen und dem Schreiben eines Imports so geändert, dass der Plan nicht mehr gilt: Der Import bricht ab,
+    bevor er Buchungen schreibt (fester Text, kein Wert aus dem Bestand)."""
+
+
+def _skr_number(value):
+    """Eine SKR-Nummer aus ``Accounts.SKRAccount`` als ganze Zahl – auch, wenn sie als Text aus Ziffern gespeichert ist; sonst ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 9:
+        return int(value.strip()) or None
+    return None
+
+
+def _iban_key(value):
+    """Eine IBAN zum Vergleichen: nur ihre Buchstaben und Ziffern (ohne Leer- und Trennzeichen), groß – ``''`` für alles, was kein Text mit
+    Inhalt ist."""
+    return ''.join(char for char in value if char.isascii() and char.isalnum()).upper() if isinstance(value, str) else ''
+
+
+def _valid_iban(key):
+    """Hat ``key`` (aus ``_iban_key``) die Form einer IBAN: zwei Buchstaben, zwei Ziffern, insgesamt 15 bis 34 Zeichen?"""
+    return 15 <= len(key) <= 34 and key[:2].isalpha() and key[2:4].isdigit()
+
 #: Die festen Sätze der Fehlerliste ``errors`` und der ``payment_warnings`` des Ergebnisses: Eine Zeile nennt nie den Text einer
 #: Ausnahme oder einen Pfad (der volle Fehler steht im Server-Log). Klartext kommt nur aus eigenen Klassen (``OdsError``,
 #: ``ContactRefused``).
@@ -367,6 +415,11 @@ class WisoFdbImportMixin:
             nachdem die Buchungen geschrieben sind). Hat die WISO-Datenbank gültige Nummern, es gibt aber keine eigene Firma
             (als Unternehmen angelegt), steht in ``hints``, dass sie nicht übernommen wurden (ohne die Nummern selbst).
 
+            Kontoumsätze: Führt die Datenbank die Umsätze der Bankkonten selbst (``WisoDatabase.bank_lines``), entstehen daraus die
+            Bankbewegungen, und die Sätze hängen an ihnen – siehe :meth:`_insert_wiso_bank_movements` (``bank_movements`` …) und
+            :meth:`_plan_wiso_bank_accounts`/:meth:`_create_wiso_bank_accounts` (``bank_accounts_created``). Ohne diese Tabellen ändert sich am
+            Import nichts.
+
             Unterkonten: ``subaccount_rows`` zählt Sätze, die ein Import bis 2.2.4 schon auf das
             **Basiskonto** geschrieben hat (z. B. 6530), während der Leser dem Unterkonto heute seine
             eigene, von WISO gespeicherte SKR04-Nummer gibt (z. B. 6532). Der Re-Import erkennt sie
@@ -433,6 +486,12 @@ class WisoFdbImportMixin:
                   'private_shares_set': 0, 'private_share_accounts': [],
                   'private_share_conflicts': 0, 'private_share_conflict_accounts': [],
                   'datev_numbers_set': 0,
+                  'bank_accounts_created': [], 'bank_accounts_declined': [],
+                  'bank_movements': 0, 'bank_movements_open': 0, 'bank_movements_known': 0,
+                  'bank_movements_differ': 0, 'bank_entries_linked': 0, 'bank_entries_missing': 0, 'bank_unbalanced': 0,
+                  'bank_lines_cash': 0, 'bank_lines_unusable': 0, 'bank_lines_booked': 0,
+                  'bank_lines_unassigned': 0, 'bank_accounts_unassigned': [],
+                  'bank_lines_blocked': 0, 'bank_accounts_blocked': [],
                   'assets': 0, 'depreciations': 0, 'depreciations_planned': 0,
                   'future_depreciations_skipped': 0, 'future_depreciations_kept': 0,
                   'depreciation_conflicts': 0, 'depreciation_conflict_rows': [],
@@ -462,7 +521,10 @@ class WisoFdbImportMixin:
                     result['blocker'] = blocker
                     result['errors'] += blocker
                     return result
-                data = wiso.read(self._liquid_skr_accounts(), today=today)
+                # Die Bankkonten der Quelle VOR dem Lesen der Buchungen planen: Die Zahlungskonten bestimmen Vorzeichen und Form der Sätze.
+                # Angelegt werden sie erst, wenn alles gelesen ist – scheitert das Lesen, ist nichts geschrieben.
+                planned_accounts, result['bank_accounts_declined'] = self._plan_wiso_bank_accounts(wiso.bank_accounts(), wiso.bank_lines())
+                data = wiso.read(self._liquid_skr_accounts() | set(planned_accounts), today=today)
             except OdsLimit:
                 return self._wiso_beyond_limits(result)
             # Die Zahlen entstehen beim Lesen: erst jetzt, nachdem alle Tabellen gelesen sind
@@ -480,13 +542,19 @@ class WisoFdbImportMixin:
                          'bezeichnung': data.unmapped_labels.get(number, '')}
                 for number, count in sorted(data.unmapped_accounts.items(),
                                             key=lambda kv: -kv[1])}
-            result['created_coa'] = self._create_missing_coa(data)
+            result['created_coa'] = self._create_missing_coa(data, planned_accounts)
+            result['bank_accounts_created'] = self._create_wiso_bank_accounts(planned_accounts)
             self._fill_private_shares(data.chart, result)
             result['negative_gross'] = data.negative_gross
             result['liquid_subaccounts'] = data.liquid_subaccounts[:MAX_LIQUID_SUBACCOUNTS]
             result['stock_range_accounts'] = self._stock_range_accounts(data.bookings)
+            placed = {}
             booked_amounts = self._insert_wiso_bookings(
-                data.bookings, result, self._recipients_by_invoice(data), data.assets)
+                data.bookings, result, self._recipients_by_invoice(data), data.assets, placed)
+            self._insert_wiso_bank_movements(data, result, placed)
+            if data.bank_unreadable:
+                result['hints'].append('Die Kontoumsätze ließen sich nicht aus der Datenbank lesen – es wurden keine Bankbewegungen '
+                                       'übernommen.')
             # Die Stammdaten erst, wenn die Buchungen geschrieben sind: Scheitert der Import, bleiben sie, wie sie waren
             result['datev_numbers_set'] = self._fill_datev_numbers(data.datev_numbers)
             if data.datev_numbers and not result['datev_numbers_set'] and not self._own_company_exists():
@@ -641,8 +709,9 @@ class WisoFdbImportMixin:
         return [{'nummer': number, 'bezeichnung': names.get(number, ''), 'anzahl': count}
                 for number, count in sorted(counts.items())]
 
-    def _create_missing_coa(self, data):
-        """SKR04-Konten anlegen, die der eigene Kontenrahmen noch nicht kennt.
+    def _create_missing_coa(self, data, bank_accounts=()):
+        """SKR04-Konten anlegen, die der eigene Kontenrahmen noch nicht kennt – auch die Sachkonten der Bankkonten, die dieser Lauf als
+        Zahlungskonto anlegt (``bank_accounts``: ihre SKR04-Nummern), damit keines außerhalb des Kontenrahmens steht.
 
         Hier wird nichts geraten: Nummer **und** Bezeichnung stammen aus WISOs
         eigener Umschlüsselungstabelle. Ohne diesen Schritt verlören Buchungen
@@ -660,6 +729,7 @@ class WisoFdbImportMixin:
         used |= {number for asset in data.assets
                  for number in (asset.account, asset.depreciation_account)
                  if number is not None}
+        used |= set(bank_accounts)
 
         conn = self._get_connection()
         cursor = conn.cursor()
@@ -678,6 +748,231 @@ class WisoFdbImportMixin:
         conn.commit()
         conn.close()
         return created
+
+    def _plan_wiso_bank_accounts(self, accounts, lines):
+        """Welche Bankkonten der Quelle der App als Zahlungskonto fehlen: ``(geplant, abgelehnt)`` – ``geplant`` ist
+        ``{SKR04-Nummer: [WisoBankAccount, …]}`` (die Konten der Quelle mit dieser Nummer, das erste liefert die Stammdaten), ``abgelehnt`` die
+        Nummern, zu denen die App kein Zahlungskonto hat und der Import keines anlegt (sortiert). Rein lesend, VOR dem Lesen der Buchungen:
+        Vorzeichen und Form eines Satzes hängen davon ab, welche Konten Zahlungskonten sind, also liest der Import mit den Zahlungskonten der
+        App UND den geplanten Nummern. Angelegt werden sie erst nach dem Lesen (:meth:`_create_wiso_bank_accounts`).
+
+        Kandidat ist ein eigenes Konto der Quelle mit einem Sachkonto im Bereich der Banken (``BANK_ACCOUNT_RANGE``), auf dem die Quelle
+        mindestens einen Kontoumsatz führt; Kassen und andere Zahlungskonten legt der Import nicht an. Ob es sich anlegen lässt, entscheidet
+        :meth:`_creatable_bank_accounts`."""
+        used = {line.account for line in lines if line.account is not None}
+        wanted = {}
+        for account in accounts:
+            number = account.account
+            if number is not None and BANK_ACCOUNT_RANGE[0] <= number <= BANK_ACCOUNT_RANGE[1] and number in used:
+                wanted.setdefault(number, []).append(account)
+        if not wanted:
+            return {}, []
+        conn = self._get_connection()
+        try:
+            planned, missing = self._creatable_bank_accounts(conn, wanted)
+        finally:
+            conn.close()
+        return planned, sorted(missing - set(planned))
+
+    @staticmethod
+    def _creatable_bank_accounts(conn, wanted):
+        """``(anlegbar, fehlend)`` im Stand von ``conn``: ``fehlend`` sind die Nummern aus ``wanted`` (``{SKR04-Nummer: [WisoBankAccount, …]}``),
+        zu denen die App kein Zahlungskonto hat, ``anlegbar`` der Teil davon, den der Import anlegen darf – nur, was sicher ist:
+
+          * Kein Buchungssatz führt die Nummer als Konto oder Gegenkonto (wie beim Ändern der SKR-Nummer eines Zahlungskontos in den
+            Stammdaten), und es gibt keinen freien Satz mit einer leeren Kontoseite (ein früherer Import kannte das Konto nicht): Solche
+            Sätze stehen in der Lesart ohne dieses Zahlungskonto, ein neu gelesener derselben Buchung stünde in der Lesart mit ihm – der
+            Import erkennte ihn nicht wieder und legte ihn doppelt an.
+          * Es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit
+            dieser Nummer trägt eine IBAN in gültiger Form, jedes Bankkonto der App eine IBAN, und keine ist gleich (verglichen ohne
+            Leer- und Trennzeichen, Groß- und Kleinschreibung egal). Hat die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe
+            Bankkonto stünde sonst zweimal da, seine Umsätze kämen ein zweites Mal in die Bücher.
+        Was fehlt und nicht anlegbar ist, bleibt ohne Zahlungskonto (``bank_accounts_declined``); seine Umsätze zählt
+        :meth:`_insert_wiso_bank_movements` (``bank_lines_unassigned``)."""
+        numbers, bank_ibans = set(), []
+        for number, iban, is_cash in conn.execute('SELECT SKRAccount, Number, IsCash FROM Accounts').fetchall():
+            if _skr_number(number) is not None:
+                numbers.add(_skr_number(number))
+            if not is_cash:
+                bank_ibans.append(_iban_key(iban))
+        missing = {number for number in wanted if number not in numbers}
+        if conn.execute(_OPEN_SIDE_SQL).fetchone()[0]:
+            return {}, missing
+        creatable, taken = {}, set(bank_ibans)
+        for number in sorted(missing):
+            source_ibans = {_iban_key(account.iban) for account in wanted[number]}
+            if bank_ibans and not (all(_valid_iban(iban) for iban in source_ibans) and all(bank_ibans)):
+                continue
+            if {iban for iban in source_ibans if iban} & taken:          # dieselbe IBAN wie ein Bankkonto der App oder ein schon geplantes
+                continue
+            if conn.execute(_ENTRIES_ON_NUMBER_SQL, (number, number)).fetchone()[0]:
+                continue
+            creatable[number] = wanted[number]
+            taken |= source_ibans
+        return creatable, missing
+
+    def _create_wiso_bank_accounts(self, planned):
+        """Die geplanten Bankkonten (:meth:`_plan_wiso_bank_accounts`) als Zahlungskonten anlegen; liefert ihre SKR04-Nummern (sortiert).
+
+        EINE Transaktion (``BEGIN IMMEDIATE``), die dieselbe Prüfung im selben Stand wiederholt: Lässt sich eines der Konten jetzt nicht
+        mehr anlegen (der Bestand hat sich seit dem Planen geändert), bricht der Import mit ``StockChanged`` ab, bevor er Buchungen
+        schreibt – die Sätze sind schon mit diesen Zahlungskonten gelesen. Name, Bank, IBAN und BIC kommen aus der Quelle (IBAN und BIC nur in
+        gültiger Form); ein vergebener Name trägt die Kontonummer in Klammern, notfalls mit laufender Zahl. Nichts im Replay-Log (wie die
+        Konten des Kontenrahmens, ``_create_missing_coa``)."""
+        if not planned:
+            return []
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            if set(self._creatable_bank_accounts(tx.conn, planned)[0]) != set(planned):
+                raise StockChanged(STOCK_CHANGED)
+            names = {row[0] for row in tx.conn.execute('SELECT Name FROM Accounts').fetchall()}
+            for number in sorted(planned):
+                account = planned[number][0]
+                base = (account.label or account.bank_name or f'Bankkonto {number}')[:MAX_ACCOUNT_NAME - 16]
+                name, counter = base, 1
+                while name in names:
+                    name = f'{base} ({number})' if counter == 1 else f'{base} ({number}/{counter})'
+                    counter += 1
+                iban = _iban_key(account.iban) if _valid_iban(_iban_key(account.iban)) else None
+                bic = account.bic if account.bic.isascii() and account.bic.isalnum() and len(account.bic) in (8, 11) else None
+                tx.conn.execute('INSERT INTO Accounts (Name, Number, BIC, BankName, IsCash, SKRAccount, BusinessOnly) VALUES (?,?,?,?,0,?,1)',
+                                (name, iban, bic, account.bank_name[:MAX_ACCOUNT_NAME] or None, number))
+                names.add(name)
+        return sorted(planned)
+
+    def _insert_wiso_bank_movements(self, data, result, placed):
+        """Die Kontoumsätze der Quelle als Bankbewegungen anlegen und die Buchungssätze daran hängen – EINE Transaktion (``BEGIN IMMEDIATE``).
+
+        Je Umsatz (``WisoBankLine``) entsteht eine Bewegung (``BookingType = 'bank'``) auf dem Zahlungskonto der App, das seine SKR04-Nummer
+        trägt: Buchungstag, Betrag mit Vorzeichen, Text, Empfänger und dessen Konto, dazu die Kategorie des Umsatzes (``Categories``, nach
+        Namen; fehlt sie, wird sie angelegt). Ihre Nummer in der Quelle steht in ``BookingSources.SourceRow`` – bei einer Bewegung ist das
+        die Nummer des UMSATZES, bei einem Satz die des Satzes; der Vermerk einer Bewegung trägt weder ``Stamp`` noch ``StackText``. Ein
+        zweiter Lauf erkennt die Bewegung daran wieder und legt nichts doppelt an (``bank_movements_known``) – nur, wenn sie noch auf
+        demselben Konto steht und denselben Betrag trägt; sonst wird sie nicht angefasst und der Umsatz nicht angelegt
+        (``bank_movements_differ``). Die Sätze des Umsatzes (``WisoBooking.bank_line``, ihre Zeilen aus ``placed``) werden Kinder der
+        Bewegung, soweit sie frei sind (``ParentBooking_ID IS NULL``): an einer in diesem Lauf angelegten Bewegung alle, an einer
+        wiedererkannten nur die in diesem Lauf angelegten – eine von Hand gelöste Zuordnung kommt nicht zurück (``bank_entries_linked``).
+        Ein Umsatz ohne Satz wird eine offene Bewegung (``bank_movements_open``).
+
+        Nicht übernommen wird – gezählt, nie still:
+          * ein Umsatz ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro (``bank_lines_unusable``);
+          * ein Umsatz auf einem Konto, das in der App eine Kasse ist (``bank_lines_cash``): Seine Sätze zählen dort schon eigenständig;
+          * ein Umsatz, dessen Konto in der App kein Zahlungskonto ist (mit einer als Zahl gespeicherten Nummer) oder dessen Nummer zwei
+            Zahlungskonten tragen (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
+          * ein Umsatz auf einem Konto, das Bankbewegungen anderer Herkunft trägt (Kontoauszüge, von Hand) und noch keine aus der
+            Datenbank – und, auf jedem Konto, ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht
+            (``bank_lines_blocked``, ``bank_accounts_blocked``): Dieselben Umsätze stünden sonst doppelt in den Büchern;
+          * ein Umsatz, von dessen Sätzen einer schon an einer Bewegung hängt (``bank_lines_booked``): Er ist in den Büchern.
+        Die Sätze solcher Umsätze bleiben, wie sie sind. ``bank_entries_missing`` zählt Sätze eines neu angelegten Umsatzes, die der Import
+        nicht an ihn hängen konnte (in den Büchern nicht unter ihrer Nummer zu finden – etwa ein vom Nutzer geänderter Satz), und die
+        in diesem Lauf angelegten Sätze eines Umsatzes, dessen Bewegung abweicht (``bank_movements_differ``).
+        ``bank_unbalanced`` zählt die in diesem Lauf angelegten Bewegungen, deren Sätze nicht ihren Betrag ergeben
+        (``find_unbalanced_splits``, nach dem Commit gelesen) – der Wächter für eine Quelle, die Betrag oder Zuordnung anders führt.
+        Nichts davon steht im Replay-Log: Bewegungen entstehen wie neue Sätze nur durch den Import, und angehängt werden nur Sätze an
+        Bewegungen, die er selbst angelegt hat, oder Sätze dieses Laufs."""
+        if not data.bank_lines:
+            return
+        entries_of, wanted_of = {}, {}
+        for booking in data.bookings:
+            if booking.bank_line is None or booking.future_depreciation:
+                continue
+            wanted_of[booking.bank_line] = wanted_of.get(booking.bank_line, 0) + 1
+            row = placed.get(booking.source_id) if booking.source_id is not None else None
+            if row is not None:
+                entries_of.setdefault(booking.bank_line, []).append(row)
+        movement_sql = ("INSERT INTO Bookings (DateBooking, Account_ID, ForeignBankAccount, RecipientClient, Category_ID, Amount, Currency, "
+                        "Text, BookingType, AutoMirror) VALUES (?,?,?,?,?,?,'EUR',?,'bank',0)")
+        child_sql = "UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ? AND ParentBooking_ID IS NULL AND BookingType = 'entry'"
+        unassigned, blocked_numbers, fresh_ids = set(), set(), set()
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            cursor = tx.conn.cursor()
+            accounts = {}
+            for account_id, number, is_cash in cursor.execute('SELECT ID, SKRAccount, IsCash FROM Accounts').fetchall():
+                # Nur eine als Zahl gespeicherte Nummer: So liest sie auch ``_liquid_skr_accounts`` – die Sätze sind in derselben Lesart gelesen
+                if isinstance(number, int) and not isinstance(number, bool):
+                    accounts.setdefault(number, []).append((account_id, bool(is_cash)))
+            known, own = {}, set()
+            for line_id, booking_id, account_id, amount in cursor.execute(
+                    f"SELECT s.SourceRow, b.ID, b.Account_ID, b.Amount FROM BookingSources s JOIN Bookings b ON b.ID = s.Booking_ID "
+                    f"WHERE b.BookingType = 'bank' AND {_OWN_MOVEMENT_MARK}").fetchall():
+                known[line_id] = (booking_id, account_id, amount)
+                own.add(account_id)
+            other_accounts, other_rows = set(), set()
+            for account_id, day, amount in cursor.execute(
+                    f"SELECT b.Account_ID, b.DateBooking, b.Amount FROM Bookings b WHERE b.BookingType = 'bank' AND b.Account_ID IS NOT NULL "
+                    f"AND NOT EXISTS (SELECT 1 FROM BookingSources s WHERE s.Booking_ID = b.ID AND {_OWN_MOVEMENT_MARK})").fetchall():
+                other_accounts.add(account_id)
+                other_rows.add((account_id, day, amount))
+            blocked = other_accounts - own
+            parented = {row[0] for row in cursor.execute(
+                "SELECT ID FROM Bookings WHERE BookingType = 'entry' AND ParentBooking_ID IS NOT NULL").fetchall()}
+            categories = {name: category_id for category_id, name in cursor.execute('SELECT ID, Name FROM Categories').fetchall() if name}
+            for line in data.bank_lines:
+                targets = accounts.get(line.account, ()) if line.account is not None else ()
+                if len(targets) != 1:
+                    result['bank_lines_unassigned'] += 1
+                    if line.account is not None:
+                        unassigned.add(line.account)
+                    continue
+                account_id, is_cash = targets[0]
+                if is_cash:
+                    result['bank_lines_cash'] += 1
+                    continue
+                if account_id in blocked:
+                    result['bank_lines_blocked'] += 1
+                    blocked_numbers.add(line.account)
+                    continue
+                rows = entries_of.get(line.source_id, ())
+                movement, fresh = None, False
+                if line.source_id in known:
+                    movement, known_account, known_amount = known[line.source_id]
+                    if known_account != account_id or (line.amount is not None and known_amount != line.amount):
+                        result['bank_movements_differ'] += 1
+                        result['bank_entries_missing'] += sum(1 for _row_id, created in rows if created)     # neue Sätze bleiben frei
+                        continue
+                    result['bank_movements_known'] += 1
+                elif line.date is None or line.amount is None or not line.euro:
+                    result['bank_lines_unusable'] += 1
+                    continue
+                elif (account_id, line.date, line.amount) in other_rows:
+                    result['bank_lines_blocked'] += 1
+                    blocked_numbers.add(line.account)
+                    continue
+                elif any(row_id in parented for row_id, _created in rows):
+                    result['bank_lines_booked'] += 1
+                    continue
+                else:
+                    category_id = None
+                    if line.category:
+                        name = line.category[:MAX_ACCOUNT_NAME]
+                        category_id = categories.get(name)
+                        if category_id is None:
+                            cursor.execute('INSERT INTO Categories (Name) VALUES (?)', (name,))
+                            category_id = categories[name] = cursor.lastrowid
+                    recipient_account = line.recipient_account
+                    if not (recipient_account.isascii() and recipient_account.isalnum() and len(recipient_account) <= 34):
+                        recipient_account = None
+                    cursor.execute(movement_sql, (line.date, account_id, recipient_account, line.recipient[:MAX_BANK_TEXT] or None, category_id,
+                                                  line.amount, line.text[:MAX_BANK_TEXT]))
+                    movement, fresh = cursor.lastrowid, True
+                    fresh_ids.add(movement)
+                    cursor.execute('INSERT INTO BookingSources (Booking_ID, SourceRow) VALUES (?, ?)', (movement, line.source_id))
+                    result['bank_movements'] += 1
+                linked = 0
+                for row_id, created in rows:
+                    if fresh or created:
+                        cursor.execute(child_sql, (movement, row_id))
+                        linked += cursor.rowcount
+                result['bank_entries_linked'] += linked
+                if fresh:
+                    result['bank_entries_missing'] += wanted_of.get(line.source_id, 0) - linked
+                    if not linked:
+                        result['bank_movements_open'] += 1
+        result['bank_accounts_unassigned'] = sorted(unassigned)
+        result['bank_accounts_blocked'] = sorted(blocked_numbers)
+        if fresh_ids:
+            result['bank_unbalanced'] = sum(1 for row in self.find_unbalanced_splits('0001-01-01', '9999-12-31') if row[0] in fresh_ids)
 
     @staticmethod
     def _recipients_by_invoice(data):
@@ -740,8 +1035,12 @@ class WisoFdbImportMixin:
                                                 plans.get(app_id, {}) if app_id is not None else {})
         return links, excluded
 
-    def _insert_wiso_bookings(self, bookings, result, recipients=None, assets=()):
+    def _insert_wiso_bookings(self, bookings, result, recipients=None, assets=(), placed=None):
         """Buchungssätze schreiben; ``SourceGroup`` trägt die Split-Klammer.
+
+        ``placed`` (ein Dict, wird gefüllt): je Satz der Quelle (``WisoBooking.source_id``) die Zeile, in der er nach diesem Lauf in den
+        Büchern steht, als ``(ID, in diesem Lauf angelegt)`` – für :meth:`_insert_wiso_bank_movements`. Ein Satz, der nicht in die Bücher
+        kam (künftige AfA, in der App schon gebuchtes Jahr), fehlt darin.
 
         Returns die Planjahre, deren AfA-Satz danach in den Büchern steht, mit dem Betrag, den die Bücher
         dafür führen: ``{(INVENTORYID, Jahr): Betrag in Minor Units}`` – die Wirkung der angelegten,
@@ -1095,6 +1394,8 @@ class WisoFdbImportMixin:
             def note_source(booking, row_id, logged):
                 """Die Angaben der Quelle (Zeitpunkt, Satznummer, Stapeltext) zum Satz ``row_id`` in ``BookingSources`` – nur dort, ``Bookings`` bleibt, wie es ist.
                 Ohne eine der drei Angaben geschieht nichts; ein zweiter Lauf mit derselben Datei schreibt nichts (Bedingung des Upsert)."""
+                if placed is not None and booking.source_id is not None:
+                    placed[booking.source_id] = (row_id, not logged)       # ``logged`` ist genau dann falsch, wenn der Lauf die Zeile angelegt hat
                 if booking.stamp is None and booking.source_id is None and booking.stack_text is None:
                     return
                 params = (row_id, booking.stamp, booking.source_id, booking.stack_text, row_id)
@@ -1143,6 +1444,8 @@ class WisoFdbImportMixin:
                     if old is not None:
                         pool.remove(old)
                         result['subaccount_rows'] += 1
+                        if placed is not None and booking.source_id is not None:
+                            placed[booking.source_id] = (old[0], False)      # die Zeile des Satzes, schon vor diesem Lauf in den Büchern
                         return old[4] or 0, old[2], old[3], old[5]
                 return None
 

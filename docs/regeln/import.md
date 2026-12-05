@@ -246,6 +246,65 @@
   Lesefehler (`datev_numbers_unreadable`): Hinweis ohne Nummern/Fehlertext, nie ein Abbruch – außer einer Grenze des Lesers (`OdsLimit`,
   *Satzversionen*): Sie lehnt den ganzen Import ab.
 
+### Kontoumsätze der Datenbank (`_insert_wiso_bank_movements`)
+
+Führt die Datenbank die Umsätze der Bankkonten selbst (`MOV_BANKINGPAYMENTS`; ein Satz nennt seine Zahlung in `PAYMENTID`, die Zahlung ihren
+Umsatz in `MOV_PAYMENTS.BANKINGPAYMENTID`; eigene Konten mit Sachkonto in `BAS_CUSTOMERS_BANKACCOUNTS.FINANCIALACCOUNT`), entstehen daraus die
+Bankbewegungen – ohne Kontoauszüge. Die Auswertungen zählen Geld auf einem Bankkonto nur über Bankbewegungen (`buchungen.md`); ohne diesen
+Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, frei da und fielen aus Dashboard und EÜR.
+
+- **Nichts davon ist Pflicht:** Fehlt eine der drei Tabellen oder eine ihrer Spalten (`BANK_COLUMNS`; sie stehen nicht in `OPTIONAL`), gibt es keine
+  Umsätze, und der Import läuft und meldet genau wie ohne sie. Ein Lesefehler in diesen Tabellen bricht nichts ab (`bank_unreadable`: ein Hinweis
+  ohne Wert oder Fehlertext) – außer `OdsLimit`.
+- **Zahlungskonten zuerst:** Die Zahlungskonten bestimmen Vorzeichen und Form. `_plan_wiso_bank_accounts` plant vor `wiso.read` (rein lesend),
+  gelesen wird mit den Zahlungskonten der App und den geplanten Nummern, angelegt erst nach dem Lesen (`_create_wiso_bank_accounts`: eigene
+  Transaktion, dieselbe Prüfung im selben Stand, sonst `StockChanged` – Abbruch vor dem Schreiben der Buchungen). Kandidat ist ein eigenes Konto der
+  Quelle mit Sachkonto im Bereich der Banken (`BANK_ACCOUNT_RANGE` 1800–1899) und mindestens einem Umsatz; Kassen und andere Zahlungskonten legt der
+  Import nicht an. **Angelegt wird nur, wenn alle Bedingungen gelten – nicht lockern** (`_creatable_bank_accounts`):
+  - die App hat zu der Nummer kein Zahlungskonto (`SKRAccount`, auch als Text gespeichert);
+  - es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit dieser Nummer
+    trägt eine IBAN in gültiger Form, jedes Bankkonto der App eine IBAN, und keine ist gleich (ohne Leer- und Trennzeichen verglichen; auch nicht
+    mit einem im selben Lauf geplanten Konto). Führt die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe Bankkonto stünde sonst
+    zweimal da, seine Umsätze doppelt;
+  - kein Buchungssatz führt die Nummer als Konto oder Gegenkonto (wie beim Ändern der SKR-Nummer in den Stammdaten), und es gibt keinen freien Satz
+    mit einer leeren Kontoseite (`_OPEN_SIDE_SQL`: ein früherer Import kannte das Konto nicht). Solche Sätze stehen in der Lesart ohne dieses
+    Zahlungskonto, der neu gelesene Satz derselben Buchung stünde in der Lesart mit ihm – der Import erkennte ihn nicht wieder und legte ihn
+    doppelt an (Bestand aus einem früheren Import, auch aus dem Textexport).
+  Name, Bank, IBAN, BIC aus der Quelle; das Sachkonto entsteht im Kontenrahmen mit (`_create_missing_coa`). Was fehlt und nicht anlegbar ist,
+  nennt `bank_accounts_declined`; seine Umsätze bleiben ohne Bewegung (`bank_lines_unassigned`). Die Seite rät dann, beim vorhandenen Zahlungskonto
+  die Kontonummer einzutragen oder in einen leeren Bestand zu importieren – nie, ein zweites Konto anzulegen.
+- **Je Umsatz eine Bewegung** (`BookingType='bank'`) auf dem Zahlungskonto mit seiner SKR04-Nummer: Buchungstag, Betrag mit Vorzeichen, Text,
+  Empfänger und dessen Konto, Kategorie des Umsatzes (`Categories` nach Namen, fehlende wird angelegt). Der Tag ist der der Quelle, auch ein
+  unplausibler. Die Sätze des Umsatzes werden ihre Kinder, soweit sie frei sind; ein Umsatz, an den kein Satz gehängt wurde, ist eine offene Bewegung
+  (`bank_movements`, `bank_entries_linked`, `bank_movements_open`).
+- **Wiederholbar:** Die Nummer des Umsatzes steht in `BookingSources.SourceRow` der Bewegung (dort ist `SourceRow` bei einer Bewegung die Nummer des
+  Umsatzes, bei einem Satz die des Satzes; der Vermerk einer Bewegung trägt weder `Stamp` noch `StackText`, `_OWN_MOVEMENT_MARK`). Ein zweiter Lauf
+  legt nichts doppelt an (`bank_movements_known`) – wiedererkannt wird nur eine Bewegung auf demselben Konto mit demselben Betrag; sonst bleibt sie
+  unberührt und der Umsatz wird nicht angelegt (`bank_movements_differ`). An eine in diesem Lauf angelegte Bewegung gehen alle freien Sätze ihres
+  Umsatzes, an eine wiedererkannte nur die in diesem Lauf angelegten – **eine von Hand gelöste Zuordnung kommt nicht zurück**. Eine gelöschte
+  Bewegung entsteht beim nächsten Lauf neu (ihr Vermerk fiel mit ihr).
+- **Nicht übernommen, immer gezählt** (die Sätze bleiben dann frei, wie ohne diesen Schritt):
+  - Umsatz ohne Buchungstag, ohne Betrag oder nicht in Euro (`EURO_MARKS`; `bank_lines_unusable`);
+  - Umsatz auf einem Konto, das in der App eine Kasse ist (`bank_lines_cash`) – Kassensätze zählen eigenständig;
+  - Umsatz, dessen Konto in der App kein Zahlungskonto ist oder dessen Nummer zwei tragen (`bank_lines_unassigned`, `bank_accounts_unassigned`);
+    Ziel ist nur ein Zahlungskonto, dessen Nummer als Zahl gespeichert ist – so liest sie auch `_liquid_skr_accounts`, mit dem die Sätze gelesen sind;
+  - Umsatz auf einem Konto mit Bankbewegungen anderer Herkunft (Kontoauszüge, von Hand) und noch keiner aus der Datenbank – und auf jedem Konto
+    ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht (`bank_lines_blocked`, `bank_accounts_blocked`):
+    **Dieselben Umsätze stünden sonst doppelt in den Büchern – nicht lockern.**
+  - Umsatz, von dessen Sätzen einer schon an einer Bewegung hängt (`bank_lines_booked`): Er ist in den Büchern.
+- **Wächter, gezählt und auf der Seite gemeldet:** `bank_entries_missing` (Sätze eines neu angelegten Umsatzes, die sich nicht anhängen ließen,
+  und neue Sätze eines Umsatzes, dessen Bewegung abweicht),
+  `bank_unbalanced` (neu angelegte Bewegungen, deren Sätze nicht ihren Betrag ergeben, `find_unbalanced_splits` nach dem Commit) – führt eine Quelle
+  Betrag oder Zuordnung anders, fällt es hier auf.
+- **Betrag:** im Leser einmal kaufmännisch auf den Cent (`round_to_cent`) und in Minor Units; kein Betrag bei einem nicht endlichen Wert und ab
+  `money.MAX_PARSED_AMOUNT`.
+- **Replay-Log:** Der Schritt schreibt nichts hinein – Bewegungen entstehen wie neue Sätze nur durch den Import, angehängt werden nur Sätze an
+  Bewegungen, die er selbst angelegt hat, oder Sätze dieses Laufs.
+- Danach läuft wie nach jedem Import der automatische Abgleich (`link_bank_to_entries`): Er fasst nur Bewegungen ohne Kind und freie Sätze an.
+- Grenzen: Kontoauszüge und Datenbank für dasselbe Konto nicht mischen (nach dem ersten Lauf aus der Datenbank erkennt der Schutz einen nachträglich
+  importierten Auszug nur an gleichem Tag und Betrag); ein Zahlungskonto, das erst nach einem früheren Import von Hand angelegt wurde, lässt dessen
+  Sätze in der alten Lesart (`form_conflicts`) – dafür in einen leeren Bestand importieren.
+
 ### CSV und Datenbank nacheinander
 
 - `_insert_wiso_bookings` übernimmt eine CSV-Buchung (`entry` ohne `SourceGroup`, `AutoMirror`, `Account_ID`) nur, wenn Datum,

@@ -354,17 +354,18 @@ Eine Zeile je Buchungssatz, der in einem Buchungsstapel stand – die Marke „e
 
 ### 9e. BookingSources (Angaben der Quelle zu einem Satz)
 
-Höchstens eine Zeile je Buchungssatz, den ein Import aus der Datenbank des bisherigen Programms angelegt, übernommen oder wiedererkannt hat. Keine Zeile heißt: keine Angaben der Quelle (der ganze übrige
-Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht nicht in `BOOKING_REFERENCES` – sie verhindert weder das Löschen noch den Umzug eines Satzes.
+Höchstens eine Zeile je Buchungssatz, den ein Import aus der Datenbank des bisherigen Programms angelegt, übernommen oder wiedererkannt hat, und je Bankbewegung, die er aus einem Kontoumsatz der Quelle
+angelegt hat. Keine Zeile heißt: keine Angaben der Quelle (der ganze übrige Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht nicht in `BOOKING_REFERENCES` – sie verhindert weder das Löschen noch den Umzug eines Satzes.
 
 | Spalte | Typ | Constraints | Beschreibung |
 |--------|-----|-------------|--------------|
 | Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
 | Stamp | TEXT | | Zeitpunkt des Satzes in der Quelle, `JJJJ-MM-TT hh:mm:ss` |
-| SourceRow | INTEGER | | Satznummer in der Quelle |
+| SourceRow | INTEGER | | Nummer in der Quelle: bei einem Buchungssatz (`BookingType='entry'`) die des Satzes, bei einer Bankbewegung (`'bank'`) die des Kontoumsatzes – zwei Nummernkreise, immer mit `BookingType` lesen |
 | StackText | TEXT | | Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit) |
 
-Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze); ein zweiter Lauf mit derselben Datei schreibt nichts. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)
+Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze bzw. der Bankbewegungen); ein zweiter Lauf mit derselben Datei schreibt nichts. An der Nummer des Umsatzes erkennt der
+Import seine Bankbewegungen wieder (`_insert_wiso_bank_movements`); eine Bewegung trägt weder `Stamp` noch `StackText`. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)
 vom DATEV-Export: `sort_for_stack` ordnet danach innerhalb eines Tages, `StackText` ersetzt den Text des Satzes, solange er zu ihm passt (`docs/regeln/auswertungen.md`).
 
 ### 10. BookingDocuments (n:m)
