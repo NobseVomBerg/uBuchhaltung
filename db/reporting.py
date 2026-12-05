@@ -780,7 +780,8 @@ class ReportingMixin:
 
     def _euer_totals(self, cursor, scan: EuerScan) -> EuerTotals:
         """Das Aufsummieren von ``get_euer_data``: je Satz das Zweckkonto bestimmen (Form, ``purpose_first`` das Konto, sonst das Gegenkonto; bei
-        einer Umbuchung beide Seiten), den Saldo je Konto, die Umsatzsteuer aus Einnahmen (virtuelle Zeile 3806) und die Vorsteuer aus Ausgaben
+        einer Umbuchung beide Seiten), den Saldo je Konto, die Umsatzsteuer aus Einnahmen (virtuelle Zeile 3806; „Erlöskonto an Wartekonto“ zieht
+        seine Steuer dort ab) und die Vorsteuer aus Ausgaben
         (1401/1406, Konten der Stammdaten, sonst die virtuelle Zeile 1409) bilden – die Beträge wie bisher in den Akkumulatoren ``totals`` und
         ``ust_total``. ``vat_minor`` und ``input_tax_minor`` sind dieselben Summanden als ganze Zahl, ohne Rundung und ohne ``float``. Rein
         lesend."""
@@ -808,6 +809,7 @@ class ReportingMixin:
         report_accounts = self._report_tax_accounts(cursor)      # Vorsteuerkonten der Steuersätze (Stammdaten), je Satz
 
         neutral_coa_ids = self._get_neutral_coa_ids(cursor)
+        waiting_coa_ids = self._waiting_coa_ids(cursor)          # die Wartekonten, an denen auch Export und Summen- und Saldenliste die Rechnungskette erkennen
 
         # ── Zweck-Konto bestimmen und aggregieren ─────────────────────
         # Netto-Beträge pro Konto + virtuelle USt-Zeile (3806) + virtuelle Vorsteuerzeile (1409)
@@ -851,6 +853,12 @@ class ReportingMixin:
                 if counter_coa_id in income_coa_ids:
                     ust_total += tax_amount
                     vat_minor += tax_amount
+                elif coa_id in income_coa_ids and counter_coa_id in waiting_coa_ids:
+                    # Erlöskonto als Konto, Wartekonto als Gegenkonto – mit positivem Betrag die zurückgenommene Zahlungsumbuchung
+                    # („Erlöskonto an Wartekonto“). Die Steuer läuft mit dem Nettobetrag des Erlöskontos, gleich welches Vorzeichen:
+                    # wie die Summen- und Saldenliste sie auf der Seite des Erlöskontos bucht (``susa.tax_side``).
+                    ust_total -= tax_amount
+                    vat_minor -= tax_amount
                 _book_transfer(coa_id, -netto)
             else:
                 # Zahlung: Das Zweckkonto ist die nicht-liquide Seite. Fehlt die
@@ -903,7 +911,8 @@ class ReportingMixin:
         beim Schreiben bekommen hat (``Bookings.EntryForm``, ``db.matching``):
         - Geldkonto vorne (``liquid_first``) → CounterCOA_ID
         - Zweckkonto vorne (``purpose_first``) → COA_ID
-        - Umbuchung (``transfer``) → beide Seiten
+        - Umbuchung (``transfer``) → beide Seiten; die Umsatzsteuer folgt dem Erlöskonto im Gegenkonto, bei „Erlöskonto an
+          Wartekonto“ (die zurückgenommene Zahlungsumbuchung) geht sie mit dem Nettobetrag zurück
         - Spiegel (``mirror_*``, beide Seiten Geldkonten – Doppik) → ignoriert
 
         Die Form ist festgeschrieben: Ob ein Konto später Geldkonto wird oder aufhört, eines zu

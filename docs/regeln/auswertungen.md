@@ -178,6 +178,17 @@
   4. Sonst die rechnerische Zeile **1409 „Vorsteuer ohne Steuerkonto“** (`reporting.EUER_INPUT_TAX_UNASSIGNED`, ab 1 Cent, BWA-Gruppe
      „Gezahlte Vorsteuer“) – auch bei Steuerbetrag ohne Satz und bei 19/7 % mit gelöschtem 1406/1401.
 - Die Umsatzsteuer bleibt EINE virtuelle Zeile 3806 (das Umsatzsteuerkonto eines Eintrags wirkt nur in der Summen- und Saldenliste).
+- **Umsatzsteuer einer Umbuchung:** Sie folgt dem Erlöskonto im Gegenkonto („Wartekonto an Erlöskonto“: Nettobetrag auf das Erlöskonto, Steuer in
+  3806). Steht das Erlöskonto (4000–4999 ohne die Wartekonten) als **Konto** und ein Wartekonto (`OPEN_REVENUE_ACCOUNTS`) als **Gegenkonto**, läuft
+  die Steuer mit dem Nettobetrag des Erlöskontos, gleich welches Vorzeichen: Mit positivem Betrag ist das die zurückgenommene Zahlungsumbuchung
+  („Erlöskonto an Wartekonto“ – so schreibt eine Quelle die Rücknahme; die App selbst schreibt die Erstattung als „Wartekonto an Erlöskonto“ mit
+  negativem Betrag), sie zieht den Nettobetrag vom Erlöskonto UND ihre Steuer von 3806 ab (`_euer_totals`; `EuerTotals.vat_minor` trägt denselben
+  Summanden). So bucht sie die Summen- und Saldenliste auf der Seite des Erlöskontos (Probe (c)). Die Voranmeldung führt den Satz weiter unter
+  „Nicht zugeordnet“ (T4); die Abstimmung dort zeigt seine Steuer als Abweichung. `tests/test_euer_revenue_reversal.py` (dort auch: die Wartekonten
+  sind Bestandskonten der EÜR – sonst griffe der Zweig nicht).
+  **Grenzen** (nicht Teil dieser Regel, die Liste liest sie anders als die EÜR): „Erlöskonto an Debitor“ mit Steuer nimmt in der EÜR nur den
+  Nettobetrag vom Erlöskonto, die Steuer steht nirgends (die Liste bucht brutto); 6884–6892 gegen ein Wartekonto führt in der EÜR keine
+  Umsatzsteuer; zwei Erlöskonten und ein Erlöskonto gegen ein Aufwandskonto lesen sich wie bisher.
 - Gelesen wird der Stand der Stammdaten von heute (verschiebt Steuer früherer Zeiträume zwischen Sammelzeile und Konto; Summen bleiben).
 - Grenzen: Einordnung 6884–6892 (EÜR: Vorsteuer, Liste: Umsatzsteuer) gilt für jeden Satz; Zweckkonten, die kein Aufwand sind (Privat,
   Darlehen), führen ihre Steuer bei 19 % als Vorsteuer – die Voranmeldung nimmt Vorsteuer auf Privatkonten (`private_tax`) und Vorsteuer zu einem Satz außer 19 und 7 % (`input_other_rate`) aus Kz 66 heraus. Test:
