@@ -196,7 +196,7 @@ def _datev_confirmation(date_from, date_to, check):
             f'&nbsp;{_html.escape(DATEV_CONFIRM_LABEL)}</label></div>')
 
 
-def _import_notices(result):
+def _import_notice_items(result):
     """Hinweise zu Vorzeichen, Konten 1000–1099, unbekannten Steuerschlüsseln, älteren
     Überträgen, Unterkonten und AfA aus dem Ergebnis eines WISO-Imports (Text- und Datenbank-Import
     melden beide ``negative_gross``, ``stock_range_accounts``, ``legacy_stock_rows`` und
@@ -209,29 +209,39 @@ def _import_notices(result):
     'text'}``; ebenfalls nur vom Datenbank-Import: ``uncommitted_records``, ``unreadable_versions`` und ``unknown_tx_state`` –
     die Sätze der WISO-Datei, die nicht abgeschlossene Vorgänge betreffen) als HTML. Die Ergebnisdatei kann
     von Hand verändert sein: Was nicht passt, gilt als leer bzw. 0, und jeder Wert aus ihr wird
-    maskiert."""
-    s = ''
+    maskiert.
+
+    Ergebnis: eine Liste aus ``(Art, HTML)`` in der Reihenfolge der Seite – ``'warn'`` für alles, was nachzusehen ist, ``'info'`` für das, was der
+    Import nur mitteilt. Die Seite klappt beide Gruppen ein (``_notice_groups``)."""
+    items = []
     uncommitted = _result_count(result.get('uncommitted_records'))
     if uncommitted:
+        s = ''
         records = ('1 Satz aus einem nicht abgeschlossenen Vorgang' if uncommitted == 1
                    else f'{uncommitted} Sätze aus nicht abgeschlossenen Vorgängen')
         s += (f'<p>\u2139\ufe0f Die WISO-Datenbank enthielt {records} (WISO war beim Kopieren geöffnet oder wurde nicht '
               'sauber beendet). Übernommen wurde jeweils der letzte abgeschlossene Stand.</p>')
+        items.append(('info', s))
     unreadable = _result_count(result.get('unreadable_versions'))
     if unreadable:
+        s = ''
         records = ('1 Satz ließ sich nicht auf einen abgeschlossenen Stand zurückführen und fehlt' if unreadable == 1
                    else f'{unreadable} Sätze ließen sich nicht auf einen abgeschlossenen Stand zurückführen und fehlen')
         s += (f'<p class="warnColor">\u26a0\ufe0f {records} im Import – bitte WISO schließen, die Datei neu kopieren '
               'und den Import wiederholen.</p>')
+        items.append(('warn', s))
     unknown = _result_count(result.get('unknown_tx_state'))
     if unknown:
+        s = ''
         text = ('Bei 1 Satz ließ sich nicht feststellen, ob sein Vorgang abgeschlossen ist; er wurde übernommen, wie er '
                 'in der Datei steht.' if unknown == 1 else
                 f'Bei {unknown} Sätzen ließ sich nicht feststellen, ob ihr Vorgang abgeschlossen ist; sie wurden '
                 'übernommen, wie sie in der Datei stehen.')
         s += f'<p class="warnColor">\u26a0\ufe0f {text}</p>'
+        items.append(('warn', s))
     negative = _result_count(result.get('negative_gross'))
     if negative:
+        s = ''
         s += (f'<h3>\u26a0\ufe0f Negative Bruttobeträge &ndash; {negative} Sätze</h3>'
               '<p>Bei diesen Sätzen steht genau ein Zahlungskonto (Bank, Kasse oder '
               'Verrechnungskonto) auf einer Seite. Das Vorzeichen richtet sich dann nach der '
@@ -239,8 +249,10 @@ def _import_notices(result):
               'üblicherweise nicht negativ &ndash; Stornos und Erstattungen stehen dort mit '
               'vertauschten Konten. Diese Sätze fallen aus dem Muster (bearbeitete Datei, andere '
               'Programmversion) &ndash; bitte nachsehen.</p>')
+        items.append(('warn', s))
     accounts = [row for row in (result.get('stock_range_accounts') or []) if isinstance(row, dict)]
     if accounts:
+        s = ''
         s += (f'<h3>\u26a0\ufe0f Konten 1000&ndash;1099 &ndash; {len(accounts)}</h3>'
               '<p>Konten 1000&ndash;1099 sind im SKR04 Vorräte; ältere Versionen haben sie als '
               'Kasse gelesen &ndash; bitte prüfen, ob hier eine Kasse gemeint ist. Buchungen gegen '
@@ -251,8 +263,10 @@ def _import_notices(result):
                   f'<td>{_html.escape(str(row.get("bezeichnung", "")))}</td>'
                   f'<td>{_html.escape(str(row.get("anzahl", "")))}</td></tr>')
         s += '</table>'
+        items.append(('warn', s))
     tax_keys = _fdb_result_rows(result.get('unknown_tax_keys'))
     if tax_keys:
+        s = ''
         total = sum(_result_count(row.get('anzahl')) for row in tax_keys)
         s += (f'<h3>\u26a0\ufe0f Unbekannte Steuerschlüssel &ndash; {total} Zeilen</h3>'
               '<p>Diese Zeilen tragen einen Steuerschlüssel, den die App nicht kennt. Sie wurden '
@@ -262,8 +276,10 @@ def _import_notices(result):
             s += (f'<tr><td>{_html.escape(str(row.get("schluessel", "")), quote=True)}</td>'
                   f'<td>{_html.escape(str(_result_count(row.get("anzahl"))), quote=True)}</td></tr>')
         s += '</table>'
+        items.append(('warn', s))
     liquid = _fdb_result_rows(result.get('liquid_subaccounts'))
     if liquid:
+        s = ''
         s += (f'<h3>\u26a0\ufe0f Unterkonten von Zahlungskonten &ndash; {len(liquid)}</h3>'
               '<p>Diese Konten sind in WISO Unterkonten eines Bank-, Kassen- oder Verrechnungskontos, '
               'in der App aber kein Zahlungskonto. Buchungen darauf werden als Umbuchung gelesen und '
@@ -277,9 +293,11 @@ def _import_notices(result):
         s += '</table>'
         if len(liquid) >= MAX_LIQUID_SUBACCOUNTS:
             s += f'<p>Genannt werden die ersten {MAX_LIQUID_SUBACCOUNTS}.</p>'
+        items.append(('warn', s))
     conflicts = _fdb_result_rows(result.get('depreciation_conflict_rows'))
     conflict_count = _result_count(result.get('depreciation_conflicts')) or len(conflicts)
     if conflict_count:
+        s = ''
         s += (f'<h3>\u26a0\ufe0f AfA schon in der App gebucht &ndash; {conflict_count}</h3>'
               '<p>Für diese Jahre ist die AfA schon in der App gebucht; der AfA-Satz aus der '
               'WISO-Datenbank wurde nicht übernommen.</p>')
@@ -291,9 +309,11 @@ def _import_notices(result):
             s += '</table>'
             if conflict_count > len(conflicts):
                 s += f'<p>Genannt werden die ersten {len(conflicts)}.</p>'
+        items.append(('warn', s))
     orphans = _fdb_result_rows(result.get('orphaned_rows'))
     orphan_count = _result_count(result.get('orphaned_rows_count')) or len(orphans)
     if orphan_count:
+        s = ''
         s += (f'<h3>\u26a0\ufe0f Nicht mehr in WISO vorhandene Buchungen &ndash; {orphan_count}</h3>'
               f'<p>{orphan_count} Buchungen aus einem früheren Import stehen nicht mehr in der WISO-Datenbank '
               '(dort gelöscht oder mit anderem Inhalt neu angelegt). Sie zählen in den Auswertungen weiter mit '
@@ -302,30 +322,40 @@ def _import_notices(result):
             s += _orphaned_rows_table(orphans)
             if orphan_count > len(orphans):
                 s += f'<p>Genannt werden die ersten {len(orphans)}.</p>'
+        items.append(('warn', s))
     regrouped = _result_count(result.get('regrouped_rows'))
     if regrouped:
+        s = ''
         s += (f'<p>\u2139\ufe0f {regrouped} neu angelegte WISO-Buchungen wurden wiedererkannt und nicht doppelt '
               'angelegt')
         regrouped_text = _result_count(result.get('regrouped_text_differs'))
         if regrouped_text:
             s += f', davon {regrouped_text} mit geändertem Text (der Text der App bleibt)'
         s += '.</p>'
+        items.append(('info', s))
     stock_legacy = _result_count(result.get('legacy_stock_rows'))
     if stock_legacy:
+        s = ''
         s += (f'<p>\u2139\ufe0f {stock_legacy} Buchungen auf Konten 1000&ndash;1099 stammen aus einer '
               'älteren Version und sind nach deren Lesart gespeichert; ihre Form und ihr Betrag '
               'wurden nicht verändert, und sie wurden nicht erneut angelegt.</p>')
+        items.append(('info', s))
     legacy = _result_count(result.get('legacy_mirrors'))
     if legacy:
+        s = ''
         s += (f'<p>\u2139\ufe0f {legacy} ältere Überträge sind noch nach der alten Lesart '
               'gespeichert; ihre Form und ihr Betrag wurden nicht verändert.</p>')
+        items.append(('info', s))
     subaccounts = _result_count(result.get('subaccount_rows'))
     if subaccounts:
+        s = ''
         s += (f'<p>\u2139\ufe0f {subaccounts} Buchungen stehen aus einem älteren Import noch auf dem '
               'Basiskonto statt auf dem eigenen Unterkonto. Sie bleiben unverändert &ndash; für die '
               'getrennten Konten die Daten in eine frische Datenbank importieren.</p>')
+        items.append(('info', s))
     future = _result_count(result.get('future_depreciations_skipped'))
     if future:
+        s = ''
         s += (f'<p>\u2139\ufe0f {future} vorausgeplante AfA-Sätze mit einem Datum nach dem Importtag '
               'wurden nicht als Buchung übernommen.')
         planned = _result_count(result.get('depreciations_planned'))
@@ -333,91 +363,160 @@ def _import_notices(result):
             s += (f' {planned} Jahre stehen als geplant im AfA-Plan der Anlagen; die AfA ist im '
                   'jeweiligen Jahr in der App zu buchen.')
         s += '</p>'
+        items.append(('info', s))
     kept = _result_count(result.get('future_depreciations_kept'))
     if kept:
+        s = ''
         s += (f'<p>\u2139\ufe0f {kept} AfA-Buchungen mit einem Datum nach dem Importtag stammen aus einem '
               'früheren Import. Sie bleiben unverändert in den Büchern; ihre Jahre gelten als gebucht.</p>')
+        items.append(('info', s))
     keys_filled = _result_count(result.get('datev_keys_filled'))
     if keys_filled:
+        s = ''
         s += (f'<p>\u2139\ufe0f {keys_filled} schon importierte Buchungen haben den BU-Schlüssel aus der '
               'WISO-Datenbank bekommen (für den DATEV-Export); sonst blieb an ihnen nichts geändert.</p>')
+        items.append(('info', s))
     mismatches = _result_count(result.get('datev_key_rate_mismatches'))
     if mismatches:
+        s = ''
         s += (f'<p>\u2139\ufe0f {mismatches} Buchungen tragen in der App einen anderen Steuersatz als in WISO &ndash; '
               'ihr DATEV-Schlüssel wurde nicht übernommen, der Export leitet ihn aus dem Satz der App ab.</p>')
+        items.append(('info', s))
     no_key = _result_count(result.get('datev_no_key_marked'))
     if no_key:
+        s = ''
         s += f'<p>\u2139\ufe0f {no_key} Sätze ohne BU-Schlüssel der Quelle gekennzeichnet.</p>'
+        items.append(('info', s))
     shares_set = _result_count(result.get('private_shares_set'))
     if shares_set:
+        s = ''
         s += (f'<p>\u2139\ufe0f Privatanteil an {shares_set} Konten übernommen '
               f'({_html.escape(_account_numbers(result.get("private_share_accounts")))}).</p>')
+        items.append(('info', s))
     share_conflicts = _result_count(result.get('private_share_conflicts'))
     if share_conflicts:
+        s = ''
         s += (f'<p>\u2139\ufe0f Privatanteil an {share_conflicts} Konten weicht von der Quelle ab und bleibt '
               f'({_html.escape(_account_numbers(result.get("private_share_conflict_accounts")))}).</p>')
+        items.append(('info', s))
     if _result_count(result.get('datev_numbers_set')):
+        s = ''
         s += ('<p>\u2139\ufe0f Berater- und Mandantennummer für den DATEV-Export stehen jetzt in den Stammdaten der '
               'eigenen Firma (aus der WISO-Datenbank).</p>')
-    s += _fdb_bank_lines(result)
-    return s
+        items.append(('info', s))
+    return items + _fdb_bank_items(result)
 
 
-def _fdb_bank_lines(result):
+def _import_notices(result):
+    """Die Hinweise aus :func:`_import_notice_items` hintereinander als HTML (Kasten des Textimports)."""
+    return ''.join(html for _kind, html in _import_notice_items(result))
+
+
+def _fdb_bank_items(result):
     """Was der Import aus den Kontoumsätzen der Datenbank gemacht hat (``bank_…`` im Ergebnis): nur Zählungen und Kontonummern, jede Zeile nur,
-    wenn ihr Zähler über 0 liegt."""
-    s = ''
+    wenn ihr Zähler über 0 liegt – als Liste aus ``(Art, HTML)`` wie :func:`_import_notice_items`."""
+    items = []
     created = _account_numbers(result.get('bank_accounts_created'))
     if created:
+        s = ''
         s += f'<p>ℹ️ Zahlungskonto aus der Datenbank angelegt: {_html.escape(created)}.</p>'
+        items.append(('info', s))
     movements = _result_count(result.get('bank_movements'))
     if movements:
+        s = ''
         s += (f'<p>ℹ️ {movements} Bankbewegungen aus den Kontoumsätzen der Datenbank angelegt, '
               f'{_result_count(result.get("bank_entries_linked"))} Buchungssätze daran gehängt')
         opened = _result_count(result.get('bank_movements_open'))
         if opened:
             s += f'; {opened} Bewegungen haben in der Datenbank keinen Buchungssatz und sind offen'
         s += '.</p>'
+        items.append(('info', s))
     cash = _result_count(result.get('bank_lines_cash'))
     if cash:
+        s = ''
         s += (f'<p>ℹ️ {cash} Kontoumsätze liegen auf einer Kasse: Ihre Buchungssätze zählen dort eigenständig, '
               'eine Bankbewegung entstand nicht.</p>')
+        items.append(('info', s))
     unassigned = _result_count(result.get('bank_lines_unassigned'))
     if unassigned:
+        s = ''
         numbers = _account_numbers(result.get('bank_accounts_unassigned'))
         s += (f'<p>⚠️ {unassigned} Kontoumsätze nicht übernommen: Ihr Konto'
               f'{" (" + _html.escape(numbers) + ")" if numbers else ""} ist in der App kein eindeutiges Zahlungskonto. '
               'Die Buchungssätze dazu bleiben ohne Bankbewegung.</p>')
+        items.append(('warn', s))
     declined = _account_numbers(result.get('bank_accounts_declined'))
     if declined:
+        s = ''
         s += (f'<p>⚠️ Bankkonto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(declined)}): Die App führt schon ein '
               'Bankkonto, das dasselbe sein kann, oder Buchungssätze aus einem früheren Import. Ist es dasselbe Konto, beim vorhandenen '
               'Zahlungskonto diese Kontonummer eintragen &ndash; sonst in einen leeren Bestand importieren.</p>')
+        items.append(('warn', s))
     blocked = _result_count(result.get('bank_lines_blocked'))
     if blocked:
+        s = ''
         numbers = _account_numbers(result.get('bank_accounts_blocked'))
         s += (f'<p>⚠️ {blocked} Kontoumsätze nicht übernommen: Auf dem Konto'
               f'{" (" + _html.escape(numbers) + ")" if numbers else ""} stehen schon Bankbewegungen anderer Herkunft '
               '(Kontoauszüge) &ndash; dieselben Umsätze stünden sonst doppelt in den Büchern.</p>')
+        items.append(('warn', s))
     unusable = _result_count(result.get('bank_lines_unusable'))
     if unusable:
+        s = ''
         s += (f'<p>⚠️ {unusable} Kontoumsätze ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro '
               'nicht übernommen.</p>')
+        items.append(('warn', s))
     booked = _result_count(result.get('bank_lines_booked'))
     if booked:
+        s = ''
         s += (f'<p>ℹ️ {booked} Kontoumsätze nicht übernommen: Ihre Buchungssätze hängen schon an einer Bankbewegung.</p>')
+        items.append(('info', s))
     differ = _result_count(result.get('bank_movements_differ'))
     if differ:
+        s = ''
         s += (f'<p>⚠️ {differ} Kontoumsätze treffen auf eine früher angelegte Bankbewegung mit anderem Konto oder Betrag '
               '&ndash; sie blieb unverändert, der Umsatz wurde nicht übernommen.</p>')
+        items.append(('warn', s))
     missing = _result_count(result.get('bank_entries_missing'))
     if missing:
+        s = ''
         s += (f'<p>⚠️ {missing} Buchungssätze ließen sich nicht an ihre neue Bankbewegung hängen (in den Büchern nicht '
               'wiedergefunden oder schon zugeordnet) &ndash; bitte in der Buchungsliste prüfen.</p>')
+        items.append(('warn', s))
     unbalanced = _result_count(result.get('bank_unbalanced'))
     if unbalanced:
+        s = ''
         s += (f'<p>⚠️ Bei {unbalanced} neuen Bankbewegungen ergeben die Buchungssätze nicht den Betrag der Bewegung '
               '&ndash; bitte in der Buchungsliste prüfen.</p>')
+        items.append(('warn', s))
+    return items
+
+
+def _fdb_bank_lines(result):
+    """Die Zeilen aus :func:`_fdb_bank_items` hintereinander als HTML."""
+    return ''.join(html for _kind, html in _fdb_bank_items(result))
+
+
+def _fdb_bank_summary(result):
+    """Die eine Zeile zu den Bankbewegungen, die im Ergebnis des Imports immer zu sehen ist: nur die Zählungen; leer ohne neue Bewegungen."""
+    movements = _result_count(result.get('bank_movements'))
+    if not movements:
+        return ''
+    parts = [f'{movements} Bankbewegungen', f'{_result_count(result.get("bank_entries_linked"))} Buchungssätze daran']
+    opened = _result_count(result.get('bank_movements_open'))
+    if opened:
+        parts.append(f'{opened} offen')
+    return f'<p>{", ".join(parts)}.</p>'
+
+
+def _notice_groups(items):
+    """Die Hinweise eines Imports (Liste aus ``(Art, HTML)``) als zwei eingeklappte Gruppen: zuerst, was nachzusehen ist (``'warn'``, Überschrift in
+    Warnfarbe), dann, was der Import nur mitteilt (``'info'``). Die Überschrift nennt die Zahl der Punkte; eine leere Gruppe entfällt."""
+    s = ''
+    for kind, label, css in (('warn', '\u26a0\ufe0f Bitte prüfen', ' class="warnColor"'), ('info', '\u2139\ufe0f Hinweise', '')):
+        group = [html for item_kind, html in items if item_kind == kind]
+        if group:
+            s += f'<details><summary{css}>{label} ({len(group)})</summary>' + ''.join(group) + '</details>'
     return s
 
 
@@ -943,37 +1042,46 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         _hints = _fdb.get('hints') or []
         _missing = _fdb.get('missing_coa') or {}
         _created = _fdb.get('created_coa') or {}
+        # Was der Import zu melden hat, steht eingeklappt in zwei Gruppen (``_notice_groups``): Zu sehen sind die Datei, die Zeile zu den
+        # Bankbewegungen und – weil dann nichts importiert ist – eine unpassende Datenbank
+        _items = []
         if _fdb.get('file'):
             s += (f'<p>\U0001F4C4 Zuletzt gelesen: '
                   f'<code>{_html.escape(str(_fdb["file"]))}</code></p>')
+        s += _fdb_bank_summary(_fdb)
         if _fdb.get('adopted'):
-            s += (f'<p>✅ {_html.escape(str(_fdb["adopted"]))} Buchungssätze waren '
+            h = ''
+            h += (f'<p>✅ {_html.escape(str(_fdb["adopted"]))} Buchungssätze waren '
                   'schon aus dem CSV-Import da: Sie haben jetzt die WISO-Kennung; '
                   'leere Konten, Steuer und Empfänger wurden ergänzt, sie wurden aber nicht '
                   'doppelt angelegt.</p>')
             _adopted_rows = _fdb_result_rows(_fdb.get('adopted_rows'))
             if _adopted_rows:
-                s += ('<details><summary>Welche Buchungen das waren</summary>'
+                h += ('<details><summary>Welche Buchungen das waren</summary>'
                       + _fdb_rows_table(_adopted_rows))
                 if len(_adopted_rows) >= MAX_ADOPTED_ROWS:
-                    s += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
-                s += '</details>'
+                    h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
+                h += '</details>'
+            _items.append(('info', h))
         _possible_rows = _fdb_result_rows(_fdb.get('possible_duplicates'))
         if _possible_rows:
+            h = ''
             _possible_count = _fdb.get('possible_duplicates_count', len(_possible_rows))
-            s += ('<p>Diese Buchungen gleichen einem neu angelegten Satz in Datum, Konto und '
+            h += ('<p>Diese Buchungen gleichen einem neu angelegten Satz in Datum, Konto und '
                   'Betrag, aber nicht im Text bzw. Gegenkonto. Bitte prüfen und eine von beiden '
                   'löschen, falls es derselbe Vorgang ist.</p>'
                   f'<details><summary>Möglicherweise doppelt ({_html.escape(str(_possible_count))})'
                   '</summary>' + _fdb_rows_table(_possible_rows))
             if len(_possible_rows) >= MAX_ADOPTED_ROWS:
-                s += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
-            s += '</details>'
-        s += _import_notices(_fdb)
+                h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
+            h += '</details>'
+            _items.append(('warn', h))
+        _items += _import_notice_items(_fdb)
         _conflict_rows = _fdb_result_rows(_fdb.get('form_conflicts'))
         if _conflict_rows:
+            h = ''
             _conflict_count = _result_count(_fdb.get('form_conflicts_count')) or len(_conflict_rows)
-            s += ('<p>Diese schon importierten Sätze sind anders gespeichert, als dieser Import sie '
+            h += ('<p>Diese schon importierten Sätze sind anders gespeichert, als dieser Import sie '
                   'schreiben würde (z.&nbsp;B. weil ein Konto inzwischen ein Geldkonto ist oder nicht '
                   'mehr). Sie wurden <strong>nicht</strong> geändert &ndash; bitte prüfen.</p>'
                   f'<details><summary>Abweichende Form ({_html.escape(str(_conflict_count))})'
@@ -984,16 +1092,17 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                     _amount = fmt_eur(_row.get('amount'))
                 except Exception:                       # Ergebnisdatei von Hand verändert
                     _amount = str(_row.get('amount'))
-                s += (f'<tr><td>{_html.escape(str(_row.get("date") or ""))}</td>'
+                h += (f'<tr><td>{_html.escape(str(_row.get("date") or ""))}</td>'
                       f'<td>{_html.escape(_amount)}</td>'
                       f'<td>{_html.escape(str(_row.get("text") or ""))}</td>'
                       f'<td>{_html.escape(str(_row.get("id") or ""))}</td>'
                       f'<td>{_html.escape(str(_row.get("stored") or ""))}</td>'
                       f'<td>{_html.escape(str(_row.get("fresh") or ""))}</td></tr>')
-            s += '</table>'
+            h += '</table>'
             if len(_conflict_rows) >= MAX_ADOPTED_ROWS:
-                s += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
-            s += '</details>'
+                h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
+            h += '</details>'
+            _items.append(('warn', h))
         if _blocker:
             s += ('<h3>\u26a0\ufe0f Diese Datenbank passt nicht zum Importmodul</h3>'
                   '<p>Es wurde <strong>nichts</strong> importiert. Die folgenden '
@@ -1004,58 +1113,69 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 s += f'<li>{_html.escape(str(_b))}</li>'
             s += '</ul>'
         if _hints:
-            s += (f'<h3>\u2139\ufe0f Teilweise übersprungen &ndash; {len(_hints)} Hinweise</h3>'
+            h = ''
+            h += (f'<h3>\u2139\ufe0f Teilweise übersprungen &ndash; {len(_hints)} Hinweise</h3>'
                   '<p>Diese Teile fehlen in Ihrer WISO-Datenbank; der Rest wurde '
                   'importiert.</p><ul>')
             for _h in _hints:
-                s += f'<li>{_html.escape(str(_h))}</li>'
-            s += '</ul>'
+                h += f'<li>{_html.escape(str(_h))}</li>'
+            h += '</ul>'
+            _items.append(('info', h))
         _invoice_warnings = _fdb.get('invoice_warnings') or []
         if _invoice_warnings:
-            s += (f'<h3>⚠️ Auffälligkeiten bei Rechnungen '
+            h = ''
+            h += (f'<h3>⚠️ Auffälligkeiten bei Rechnungen '
                   f'&ndash; {len(_invoice_warnings)}</h3>'
                   '<p>Die Rechnungen sind übernommen; diese Punkte lohnen '
                   'einen Blick:</p><ul>')
             for _w in _invoice_warnings[:40]:
-                s += f'<li>{_html.escape(str(_w))}</li>'
+                h += f'<li>{_html.escape(str(_w))}</li>'
             if len(_invoice_warnings) > 40:
-                s += f'<li>… und {len(_invoice_warnings) - 40} weitere</li>'
-            s += '</ul>'
+                h += f'<li>… und {len(_invoice_warnings) - 40} weitere</li>'
+            h += '</ul>'
+            _items.append(('warn', h))
         _asset_warnings = _fdb.get('asset_warnings') or []
         if _asset_warnings:
-            s += (f'<h3>\u26a0\ufe0f Auff\u00e4lligkeiten im Anlagenverzeichnis '
+            h = ''
+            h += (f'<h3>\u26a0\ufe0f Auff\u00e4lligkeiten im Anlagenverzeichnis '
                   f'&ndash; {len(_asset_warnings)}</h3>'
                   '<p>Diese Anlageg\u00fcter sind in WISO in sich nicht stimmig oder lassen sich '
                   'nicht mit dem AfA-Plan der App abgleichen. Wo ein Wert gerechnet werden '
                   'musste, wurde der gerechnete \u00fcbernommen; nachsehen lohnt sich '
                   'trotzdem:</p><ul>')
             for _w in _asset_warnings:
-                s += f'<li>{_html.escape(str(_w))}</li>'
-            s += '</ul>'
+                h += f'<li>{_html.escape(str(_w))}</li>'
+            h += '</ul>'
+            _items.append(('warn', h))
         if _missing:
-            s += (f'<h3>\u26a0\ufe0f Konten ohne SKR04-Zuordnung &ndash; {len(_missing)}</h3>'
+            h = ''
+            h += (f'<h3>\u26a0\ufe0f Konten ohne SKR04-Zuordnung &ndash; {len(_missing)}</h3>'
                   '<p>WISO führt diese Konten intern in SKR03, nennt dafür aber keine '
                   'SKR04-Entsprechung. Die Buchungen sind importiert, aber auf dieser '
                   'Seite unkontiert. Bitte <a href="/masterdata/skr">im Kontenrahmen</a> '
                   'anlegen und den Buchungen zuweisen:</p>')
-            s += '<table><tr><th>SKR03</th><th>Bezeichnung in WISO</th><th>Buchungen</th></tr>'
+            h += '<table><tr><th>SKR03</th><th>Bezeichnung in WISO</th><th>Buchungen</th></tr>'
             for _nr, _info in _missing.items():
                 if isinstance(_info, dict):
                     _anz, _bez = _info.get('anzahl', ''), _info.get('bezeichnung', '')
                 else:
                     _anz, _bez = _info, ''
-                s += (f'<tr><td>{_html.escape(str(_nr))}</td>'
+                h += (f'<tr><td>{_html.escape(str(_nr))}</td>'
                       f'<td>{_html.escape(str(_bez))}</td>'
                       f'<td>{_html.escape(str(_anz))}</td></tr>')
-            s += '</table>'
+            h += '</table>'
+            _items.append(('warn', h))
         if _created:
-            s += (f'<h3>\u2705 Neu angelegte SKR-Konten &ndash; {len(_created)}</h3>'
+            h = ''
+            h += (f'<h3>\u2705 Neu angelegte SKR-Konten &ndash; {len(_created)}</h3>'
                   '<p>Nummer und Bezeichnung stammen aus WISOs eigener '
                   'Umschlüsselung.</p><table><tr><th>SKR04</th><th>Bezeichnung</th></tr>')
             for _nr, _name in _created.items():
-                s += (f'<tr><td>{_html.escape(str(_nr))}</td>'
+                h += (f'<tr><td>{_html.escape(str(_nr))}</td>'
                       f'<td>{_html.escape(str(_name))}</td></tr>')
-            s += '</table>'
+            h += '</table>'
+            _items.append(('info', h))
+        s += _notice_groups(_items)
     s += '\t</div>'
 
     # ── Datensicherung ────────────────────────────────────────────────────────
