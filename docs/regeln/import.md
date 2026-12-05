@@ -303,6 +303,14 @@
   sind. Reicht der Platz nicht, endet der Upload mit `UploadNoSpace`: Teildatei weg (eine frühere Datei im Ordner bleibt), ein in
   dieser Anfrage angelegter Ordner weg, Antwort 507 mit demselben Satz wie die Prüfung vor dem Lesen (`NO_SPACE_TEXT`), Verbindung zu
   (`_refuse_body`); der Rest des Bodys wird weder geschrieben noch als nächste Anfrage gelesen.
+- **Der Grund einer Ablehnung wird nachgefragt:** Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung, und
+  seine Antwort kommt im Browser nicht an – nur der Abbruch. Jede Upload-Anfrage der Seite trägt darum eine gewürfelte Kennung
+  (`attempt`, 32 Hex-Zeichen, kein Geheimnis). Die Route merkt den festen Satz jeder Ablehnung nach dem Token zu dieser Kennung
+  (`wiso_upload.note_failure`: je Benutzer höchstens `FAILURES_PER_USER` = 8, je `FAILURE_KEEP` = 300 Sekunden, nur im Speicher; nie
+  ein Ausnahmetext oder Pfad), und die Seite fragt ihn nach einem Abbruch auf einer eigenen Verbindung ab: `POST /wiso/fdb-upload-result`
+  (JSON `{"attempt"}`, `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS`, `handlers.handle_wiso_upload_result`; Antwort `reason`, liest nur, zeigt
+  nie den Versuch eines anderen Benutzers). Nicht gemerkt wird ein unvollständiger Body (`UploadIncomplete`): Kommt kein Satz zurück,
+  nennt die Seite den Abbruch der Verbindung. Der Body einer abgelehnten Anfrage wird dafür nicht weggelesen (`sicherheit.md`).
 - **Je Benutzer höchstens EIN wartender Upload** (`begin` und `sweep` räumen alle anderen Ordner weg) – nie aber einen Ordner mit
   frischem Marker: `.importing` (ein Import läuft, höchstens `STALE_AFTER` = 6 Stunden alt) oder mindestens einem Marker
   `.uploading-<32 Hex-Zeichen>` (eine Datei kommt gerade an, höchstens `UPLOAD_STALE_AFTER` = 1 Stunde alt; ein älterer stammt von

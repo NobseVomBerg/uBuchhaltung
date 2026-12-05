@@ -33,11 +33,12 @@ import pytest
 import auth
 import demo
 import userctx
+from server import app as server_app
 from server import handlers, wiso_upload
 from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
 from tests.entry_form_helpers import bank_account, execute, query, wiso_database, wiso_row
-from tests.http_client import KeepAlive, get, own_origin, post, send
+from tests.http_client import FOREIGN_ORIGIN, KeepAlive, get, own_origin, post, send
 from tests.installation import PASSWORD
 from tests.test_body_limits import assert_closed, exchange
 from tests.wiso_upload_helpers import upload_over_http, upload_request, uploaded
@@ -1058,7 +1059,7 @@ class XHR extends Target {
   open(method, url) { this.method = method; this.url = url; }
   setRequestHeader(name, value) { this.headers[name] = value; }
   send(body) { this.body = body; pending.push(this); }
-  toJSON() { return {method: this.method, url: this.url, headers: this.headers, body: this.body}; }
+  toJSON() { return {method: this.method, url: this.url, headers: this.headers, body: this.body, timeout: this.timeout}; }
 }
 const sandbox = {
   document: {
@@ -1085,6 +1086,8 @@ while (pending.length) {
   const answer = scenario.responses[step++];
   for (const [loaded, total] of answer.progress || []) { xhr.upload.fire('progress', {lengthComputable: true, loaded, total}); snapshot(); }
   if (answer.network) { xhr.fire('error', {}); }
+  else if (answer.timeout) { xhr.fire('timeout', {}); }
+  else if (answer.abort) { xhr.fire('abort', {}); }
   else { xhr.status = answer.status; xhr.responseText = answer.body; xhr.fire('load', {}); }
   snapshot();
 }
@@ -1094,6 +1097,17 @@ console.log(JSON.stringify(log));
 """
 
 TOKEN = 'ab' * 16
+LOST = ('Die Verbindung zum Server brach beim Upload ab. Einzelheiten stehen im Server-Log; '
+        'hinter einem Proxy kann auch dessen Größengrenze der Grund sein.')
+ASK = '/wiso/fdb-upload-result'
+
+
+def attempt_of(url, slot='client', token=None):
+    """Die Kennung des Versuchs aus der Adresse eines Uploads (32 Hex-Zeichen am Ende, nach Slot und ggf. Kennung des Ordners)."""
+    shape = f'/wiso/fdb-upload\\?slot={slot}' + (f'&upload={token}' if token else '') + '&attempt=([0-9a-f]{32})'
+    found = re.fullmatch(shape, url)
+    assert found, url
+    return found.group(1)
 
 
 def run_script(tmp_path, page, **scenario):
@@ -1121,7 +1135,7 @@ needs_node = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert 
 def test_the_script_uploads_the_client_file_and_then_submits_the_form(db, tmp_path):
     log = run_script(tmp_path, PageMiscellaneous(db), responses=[ok(progress=[[45, 100]])])
     (xhr,) = log['xhrs']
-    assert xhr['method'] == 'POST' and xhr['url'] == '/wiso/fdb-upload?slot=client'
+    assert xhr['method'] == 'POST' and attempt_of(xhr['url'])
     assert xhr['headers'] == {'Content-Type': 'application/octet-stream', 'X-CSRF-Token': 'tok'}
     assert xhr['body'] == {'name': 'mandant.fdb', 'size': 1000}                  # die Datei selbst, nicht ihr Inhalt als Text
     assert log['statuses'][0]['text'] == 'DB1.FDB wird hochgeladen … 45 %'
@@ -1139,8 +1153,8 @@ def test_the_script_uploads_the_standard_file_with_the_token_of_the_first(db, tm
     log = run_script(tmp_path, PageMiscellaneous(db), standard=2000,
                      responses=[ok(), ok(progress=[[1, 4]])])
     first, second = log['xhrs']
-    assert first['url'] == '/wiso/fdb-upload?slot=client'
-    assert second['url'] == f'/wiso/fdb-upload?slot=standard&upload={TOKEN}'
+    assert attempt_of(first['url'])
+    assert attempt_of(second['url'], 'standard', TOKEN)
     assert second['body'] == {'name': 'standard.fdb', 'size': 2000}
     assert any(s['text'] == 'DB0.FDB wird hochgeladen … 25 %' for s in log['statuses'])
     assert log['final']['uploadValue'] == TOKEN and log['requestSubmitCalls'] == 1
@@ -1178,13 +1192,89 @@ def test_the_script_names_the_status_when_the_answer_has_no_message(db, tmp_path
     assert log['final']['buttonDisabled'] is False and log['requestSubmitCalls'] == 0
 
 
+def reason_answer(reason, status=200):
+    return {'status': status, 'body': json.dumps({'success': True, 'reason': reason})}
+
+
 @needs_node
-def test_the_script_explains_a_network_error(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'network': True}])
-    assert log['final']['text'] == ('Der Upload wurde abgebrochen. Ist die Datei größer, als ein vorgeschalteter Proxy '
-                                    'erlaubt?')
+def test_after_an_abort_the_script_asks_the_server_and_shows_its_sentence(db, tmp_path):
+    sentence = 'Nicht genug freier Speicherplatz für den Upload.'
+    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'network': True}, reason_answer(sentence)])
+    upload, ask = log['xhrs']
+    assert len(log['xhrs']) == 2
+    assert ask['method'] == 'POST' and ask['url'] == ASK
+    assert ask['headers'] == {'Content-Type': 'application/json', 'X-CSRF-Token': 'tok'} and ask['timeout'] == 5000
+    assert json.loads(ask['body']) == {'attempt': attempt_of(upload['url'])}        # dieselbe Kennung wie in der Adresse des Uploads
+    assert log['final']['text'] == sentence
     assert log['final']['className'] == 'errorColor' and log['final']['buttonDisabled'] is False
+    assert log['requestSubmitCalls'] == 0 and log['final']['uploadValue'] == ''
+    assert [s for s in log['submits'] if s['pass'] != 'first'] == []
+
+
+@needs_node
+def test_an_abort_event_of_the_upload_asks_too(db, tmp_path):
+    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'abort': True}, reason_answer('Die Datei ist leer.')])
+    assert len(log['xhrs']) == 2 and log['xhrs'][1]['url'] == ASK
+    assert log['final']['text'] == 'Die Datei ist leer.' and log['final']['buttonDisabled'] is False
+
+
+UNKNOWN_REASON = [pytest.param(reason_answer(''), id='leerer-Grund'),
+                  pytest.param({'status': 500, 'body': json.dumps({'success': False, 'error': 'Interner Fehler'})}, id='Status-500'),
+                  pytest.param(reason_answer('Ein Satz', status=403), id='Status-403-mit-Grund'),
+                  pytest.param({'status': 200, 'body': 'kein JSON'}, id='kein-JSON'),
+                  pytest.param({'status': 200, 'body': json.dumps({'success': True})}, id='ohne-Grund'),
+                  pytest.param({'status': 200, 'body': json.dumps({'success': True, 'reason': 42})}, id='Grund-keine-Zahl-als-Text'),
+                  pytest.param({'status': 200, 'body': json.dumps({'success': True, 'reason': ['Satz']})}, id='Grund-Liste'),
+                  pytest.param({'status': 200, 'body': 'null'}, id='null'),
+                  pytest.param({'network': True}, id='Netzwerkfehler'),
+                  pytest.param({'timeout': True}, id='Zeitueberschreitung')]
+
+
+@needs_node
+@pytest.mark.parametrize('answer', UNKNOWN_REASON)
+def test_without_a_usable_reason_the_script_shows_the_fixed_sentence(db, tmp_path, answer):
+    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'network': True}, answer])
+    assert len(log['xhrs']) == 2                                                   # die Nachfrage wird nicht wiederholt
+    assert log['final']['text'] == LOST
+    assert log['final']['className'] == 'errorColor' and log['final']['buttonDisabled'] is False
+    assert log['requestSubmitCalls'] == 0 and log['final']['uploadValue'] == ''
+    assert 'Der Upload wurde abgebrochen' not in log['final']['text'] and 'Proxy erlaubt' not in log['final']['text']
+
+
+@needs_node
+def test_an_abort_of_the_standard_upload_asks_with_the_attempt_of_that_upload(db, tmp_path):
+    sentence = 'Im Zwischenordner ist nichts abgelegt.'
+    log = run_script(tmp_path, PageMiscellaneous(db), standard=2000,
+                     responses=[ok(), {'network': True}, reason_answer(sentence)])
+    first, second, ask = log['xhrs']
+    assert len(log['xhrs']) == 3 and ask['url'] == ASK
+    mine = attempt_of(second['url'], 'standard', TOKEN)
+    assert json.loads(ask['body']) == {'attempt': mine} and mine != attempt_of(first['url'])
+    assert log['final']['text'] == sentence and log['final']['buttonDisabled'] is False
     assert log['requestSubmitCalls'] == 0
+
+
+@needs_node
+def test_without_a_token_on_the_page_the_question_carries_no_token_header_either(db, tmp_path):
+    log = run_script(tmp_path, PageMiscellaneous(db), csrf=None, responses=[{'network': True}, reason_answer('Die Datei ist leer.')])
+    _, ask = log['xhrs']
+    assert ask['headers'] == {'Content-Type': 'application/json'} and 'X-CSRF-Token' not in ask['headers']
+    assert log['final']['text'] == 'Die Datei ist leer.'
+
+
+@needs_node
+def test_two_uploads_of_one_page_carry_different_attempts(db, tmp_path):
+    log = run_script(tmp_path, PageMiscellaneous(db), standard=2000, responses=[ok(), ok()])
+    first, second = log['xhrs']
+    assert attempt_of(first['url']) != attempt_of(second['url'], 'standard', TOKEN)
+
+
+def test_the_script_asks_on_its_own_connection_and_keeps_the_old_sentence_out(db):
+    script = _upload_script(PageMiscellaneous(db))
+    assert '/wiso/fdb-upload-result' in script and '&attempt=' in script and 'timeout = 5000' in script
+    assert 'Der Upload wurde abgebrochen' not in script and 'Proxy erlaubt' not in script
+    assert 'Die Verbindung zum Server brach beim Upload ab. Einzelheiten stehen im Server-Log; ' in script
+    assert 'hinter einem Proxy kann auch dessen Größengrenze der Grund sein.' in script
 
 
 @needs_node
@@ -1267,3 +1357,420 @@ def test_touch_creates_a_missing_marker_and_refuses_a_folder(tmp_path):
     folder.mkdir()
     with pytest.raises(OSError):
         wiso_upload._touch(str(folder))
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 7 – Der Grund eines gescheiterten Uploads zum Nachfragen (POST /wiso/fdb-upload-result)
+# ═════════════════════════════════════════════════════════════════════════════
+@pytest.fixture(autouse=True)
+def _no_failures_left_over(monkeypatch):
+    """``wiso_upload._failures`` ist Zustand des Moduls: Jeder Test beginnt und endet mit einem leeren Speicher."""
+    monkeypatch.setattr(wiso_upload, '_failures', {})
+
+
+INVALID = {'success': False, 'error': 'Ungültige Anfrage.'}
+SPACE = 'Nicht genug freier Speicherplatz für den Upload.'
+NOT_SAVED = 'Die Datei konnte nicht gespeichert werden – Einzelheiten stehen im Server-Log.'
+INTERNAL = 'Interner Fehler – Einzelheiten stehen im Server-Log.'
+
+
+def attempt(number=1):
+    """Eine gültige Kennung eines Versuchs (32 Hex-Zeichen, klein) – ohne Zufall, damit die Tests gleich ablaufen."""
+    return f'{number:032x}'
+
+
+def ask(port, csrf, payload, headers=None):
+    """``POST /wiso/fdb-upload-result`` wie das Skript der Seite: JSON, Herkunft und Token als Header."""
+    body = payload if isinstance(payload, (str, bytes)) else json.dumps(payload)
+    sent = {'Origin': own_origin(port), 'X-CSRF-Token': csrf, 'Content-Type': 'application/json', **(headers or {})}
+    return send(port, 'POST', ASK, sent, body)
+
+
+def reason_of(port, csrf, number=1):
+    answer = ask(port, csrf, {'attempt': attempt(number)})
+    assert answer.status == 200 and answer.headers['Content-Type'].startswith('application/json')
+    data = json.loads(answer.body)
+    assert data['success'] is True and set(data) == {'success', 'reason'}
+    return data['reason']
+
+
+def attempt_upload(port, csrf, body, number=1, slot='client', token=None, value=None):
+    """Ein Upload mit ``attempt`` am Ende der Adresse, wie ihn die Seite sendet (``value`` ersetzt die Kennung)."""
+    value = attempt(number) if value is None else value
+    query = f'?slot={slot}' + (f'&upload={token}' if token else '') + f'&attempt={value}'
+    return upload_request(port, csrf, body, query=query)
+
+
+def attempt_exchange(port, csrf, length, body=None, number=1, half_close=False, **extra):
+    """Ein Upload mit erklärter Länge ``length`` und einem Body, der kürzer sein darf (oder fehlt)."""
+    return exchange(port, f'/wiso/fdb-upload?slot=client&attempt={attempt(number)}',
+                    headers_of(port, csrf, **{'Content-Length': str(length)}, **extra), body, half_close=half_close)
+
+
+def test_the_route_is_a_post_only_json_route():
+    assert ASK in server_app._JSON_PATHS and ASK in server_app._POST_ONLY_JSON_PATHS and ASK in server_app._JSON_ANSWER_ROUTES
+    for other in (server_app._ACTION_PATHS, server_app._GENERATE_PATHS, server_app._SEARCH_PATHS, server_app._UPLOAD_PATHS):
+        assert ASK not in other
+
+
+# ── Jede Ablehnung nach dem Token merkt ihren Satz ───────────────────────────
+def test_in_demo_mode_the_refusal_is_remembered(server_port, monkeypatch):
+    site = demo_site(monkeypatch)
+    status, _, body = attempt_exchange(server_port, site.csrf, 5000000)
+    assert status == 403 and json.loads(body)['error'] == wiso_upload.DEMO_REFUSED
+    assert reason_of(server_port, site.csrf) == wiso_upload.DEMO_REFUSED
+
+
+@pytest.mark.parametrize('query', ['?slot=other', '?slot=', '?upload=' + 'a' * 32, '?slot=standard', '?slot=standard&upload=' + '0' * 32,
+                                   '?slot=client&upload=' + '0' * 32],
+                         ids=['Slot-unbekannt', 'Slot-leer', 'nur-Kennung', 'Standard-ohne-Kennung', 'Standard-Kennung-unbekannt',
+                              'Client-Kennung-unbekannt'])
+def test_an_invalid_slot_or_folder_is_remembered(server_port, auto_login, query):
+    answer = upload_request(server_port, auto_login.csrf, b'x', query=query + f'&attempt={attempt()}')
+    assert answer.status == 400 and upload_json(answer) == INVALID
+    assert reason_of(server_port, auto_login.csrf) == 'Ungültige Anfrage.'
+    assert folders() == []
+
+
+def test_an_empty_file_is_remembered(server_port, auto_login):
+    answer = attempt_upload(server_port, auto_login.csrf, b'')
+    assert answer.status == 400 and upload_json(answer)['error'] == 'Die Datei ist leer.'
+    assert reason_of(server_port, auto_login.csrf) == 'Die Datei ist leer.'
+
+
+def test_not_enough_space_before_reading_is_remembered(server_port, auto_login, monkeypatch):
+    monkeypatch.setattr(wiso_upload, 'enough_space', lambda length: False)
+    status, _, body = attempt_exchange(server_port, auto_login.csrf, 123456)
+    assert status == 507 and json.loads(body)['error'] == SPACE
+    assert reason_of(server_port, auto_login.csrf) == SPACE and wiso_upload.NO_SPACE_TEXT == SPACE
+
+
+def _small_chunks(monkeypatch, checkpoint):
+    """Ein Body von mehreren Stücken, der Prüfpunkt nach jedem – ``checkpoint`` ersetzt ihn (keine Datei mit vielen MB)."""
+    monkeypatch.setattr(wiso_upload, 'CHUNK', 10)
+    monkeypatch.setattr(wiso_upload, 'SPACE_CHECK_EVERY', 1)
+    monkeypatch.setattr(wiso_upload, '_checkpoint', checkpoint)
+
+
+def test_running_out_of_space_while_writing_is_remembered(server_port, auto_login, monkeypatch):
+    def checkpoint(folder, marker):
+        raise wiso_upload.UploadNoSpace(wiso_upload.NO_SPACE_TEXT)
+    _small_chunks(monkeypatch, checkpoint)
+    status, _, body = attempt_exchange(server_port, auto_login.csrf, 50, b'x' * 50)
+    assert status == 507 and json.loads(body)['error'] == SPACE
+    assert reason_of(server_port, auto_login.csrf) == SPACE
+    assert folders() == []
+
+
+def test_a_failure_while_writing_is_remembered_with_the_fixed_sentence(server_port, auto_login, monkeypatch, capsys):
+    def checkpoint(folder, marker):
+        raise wiso_upload.UploadFailed('Im Zwischenordner läuft ein Import. /geheim/pfad')
+    _small_chunks(monkeypatch, checkpoint)
+    status, _, body = attempt_exchange(server_port, auto_login.csrf, 50, b'x' * 50)
+    assert status == 500 and json.loads(body)['error'] == NOT_SAVED
+    reason = reason_of(server_port, auto_login.csrf)
+    assert reason == NOT_SAVED and 'geheim' not in reason and 'Import' not in reason       # nie der Text der Ausnahme
+    assert 'geheim' in capsys.readouterr().err
+
+
+def test_a_write_error_of_the_file_system_is_remembered_without_a_path(server_port, auto_login, monkeypatch, capsys):
+    def mkstemp(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device', '/geheim/upload_tmp/wiso_fdb/x')
+    monkeypatch.setattr(wiso_upload, 'tempfile', SimpleNamespace(mkstemp=mkstemp))
+    answer = attempt_upload(server_port, auto_login.csrf, b'abcde')
+    assert answer.status == 500 and upload_json(answer)['error'] == NOT_SAVED
+    reason = reason_of(server_port, auto_login.csrf)
+    assert reason == NOT_SAVED and 'geheim' not in reason and 'No space' not in reason and userctx.DATA_ROOT not in reason
+
+
+def test_an_unexpected_error_in_the_checkpoint_is_remembered_as_the_internal_error(server_port, auto_login, monkeypatch, capsys):
+    def checkpoint(folder, marker):
+        raise RuntimeError('unerwartet /geheim/pfad')
+    _small_chunks(monkeypatch, checkpoint)
+    status, _, body = attempt_exchange(server_port, auto_login.csrf, 50, b'x' * 50)
+    assert status == 500 and json.loads(body)['error'] == INTERNAL and server_app.INTERNAL_ERROR_TEXT == INTERNAL
+    reason = reason_of(server_port, auto_login.csrf)
+    assert reason == INTERNAL and 'unerwartet' not in reason and 'geheim' not in reason
+    assert 'unerwartet' in capsys.readouterr().err
+    assert folders() == []
+
+
+def test_an_unexpected_error_in_the_store_is_remembered_as_the_internal_error(server_port, auto_login, monkeypatch, capsys):
+    def store(*args, **kwargs):
+        raise RuntimeError('unerwartet')
+    monkeypatch.setattr(wiso_upload, 'store', store)
+    answer = attempt_upload(server_port, auto_login.csrf, b'abc')
+    assert answer.status == 500 and upload_json(answer)['error'] == INTERNAL
+    assert reason_of(server_port, auto_login.csrf) == INTERNAL
+
+
+def test_the_failure_of_the_standard_file_is_remembered_too(server_port, auto_login):
+    token = upload_json(attempt_upload(server_port, auto_login.csrf, b'client', 1))['upload']
+    answer = attempt_upload(server_port, auto_login.csrf, b'', 2, slot='standard', token=token)
+    assert answer.status == 400 and upload_json(answer)['error'] == 'Die Datei ist leer.'
+    assert reason_of(server_port, auto_login.csrf, 2) == 'Die Datei ist leer.'
+    assert reason_of(server_port, auto_login.csrf, 1) == ''                           # der erste Versuch gelang
+
+
+def test_each_attempt_has_its_own_sentence(server_port, auto_login, monkeypatch):
+    attempt_upload(server_port, auto_login.csrf, b'', 1)
+    monkeypatch.setattr(wiso_upload, 'enough_space', lambda length: False)
+    attempt_exchange(server_port, auto_login.csrf, 99, number=2)
+    assert reason_of(server_port, auto_login.csrf, 1) == 'Die Datei ist leer.'
+    assert reason_of(server_port, auto_login.csrf, 2) == SPACE
+    assert reason_of(server_port, auto_login.csrf, 3) == ''
+
+
+# ── Nichts gemerkt: Der Grund ist leer ───────────────────────────────────────
+def test_a_successful_upload_leaves_nothing_to_ask(server_port, auto_login):
+    answer = attempt_upload(server_port, auto_login.csrf, BYTES)
+    assert answer.status == 200 and upload_json(answer)['success'] is True
+    assert reason_of(server_port, auto_login.csrf) == '' and wiso_upload._failures == {}
+
+
+def test_an_incomplete_body_is_not_remembered(server_port, auto_login, capsys):
+    status, resp, body = attempt_exchange(server_port, auto_login.csrf, 100, b'nur zehn B', half_close=True)
+    assert status == 400 and json.loads(body)['error'] == 'Ungültige Anfrage.'
+    assert reason_of(server_port, auto_login.csrf) == '' and wiso_upload._failures == {}
+
+
+def test_a_cut_off_standard_upload_is_not_remembered(server_port, auto_login, capsys):
+    token = upload_json(attempt_upload(server_port, auto_login.csrf, b'client', 1))['upload']
+    status, _, _ = exchange(server_port, f'/wiso/fdb-upload?slot=standard&upload={token}&attempt={attempt(2)}',
+                            headers_of(server_port, auto_login.csrf, **{'Content-Length': '100'}), b'kurz', half_close=True)
+    assert status == 400
+    assert reason_of(server_port, auto_login.csrf, 2) == '' and wiso_upload._failures == {}
+
+
+def test_a_refusal_without_an_attempt_is_not_remembered(server_port, auto_login):
+    answer = upload_request(server_port, auto_login.csrf, b'')
+    assert answer.status == 400 and upload_json(answer)['error'] == 'Die Datei ist leer.'       # die Antwort selbst bleibt wie bisher
+    assert wiso_upload._failures == {}
+    assert reason_of(server_port, auto_login.csrf) == ''
+
+
+@pytest.mark.parametrize('value', ['a' * 31, 'a' * 33, 'A' * 32, '../' + 'a' * 29, '..%2f..%2f' + 'a' * 22, 'a' * 31 + '%2f', 'g' * 32,
+                                   'a' * 32 + '%0a', ''],
+                         ids=['31', '33', 'Grossbuchstaben', 'Aufwaerts', 'Pfad', 'Schraegstrich', 'kein-Hex', 'Zeilenwechsel', 'leer'])
+def test_an_attempt_of_the_wrong_form_is_not_remembered_and_the_answer_stays(server_port, auto_login, value):
+    answer = attempt_upload(server_port, auto_login.csrf, b'', value=value)
+    assert answer.status == 400 and upload_json(answer) == {'success': False, 'error': 'Die Datei ist leer.'}
+    assert wiso_upload._failures == {}
+
+
+@pytest.mark.parametrize('first', ['a' * 31, 'A' * 32, 'a' * 33])
+def test_an_attempt_of_the_wrong_form_is_not_remembered_after_a_valid_one_either(server_port, auto_login, first):
+    attempt_upload(server_port, auto_login.csrf, b'', 1)
+    attempt_upload(server_port, auto_login.csrf, b'', value=first)
+    assert list(wiso_upload._failures) == [(installation.ADMIN, attempt(1))]
+
+
+def test_a_missing_csrf_token_is_not_remembered(server_port, auto_login):
+    headers = headers_of(server_port, auto_login.csrf)
+    del headers['X-CSRF-Token']
+    answer = send(server_port, 'POST', f'/wiso/fdb-upload?slot=client&attempt={attempt()}', headers, b'')
+    assert answer.status == 403
+    assert wiso_upload._failures == {} and reason_of(server_port, auto_login.csrf) == ''
+
+
+def test_a_wrong_csrf_token_is_not_remembered(server_port, auto_login):
+    answer = attempt_upload(server_port, 'falsch', b'')
+    assert answer.status == 403 and wiso_upload._failures == {}
+
+
+@pytest.mark.parametrize('length', [None, 'abc', '-1'])
+def test_a_missing_or_unusable_length_is_not_remembered(server_port, auto_login, length):
+    headers = headers_of(server_port, auto_login.csrf, **({} if length is None else {'Content-Length': length}))
+    status, _, body = exchange(server_port, f'/wiso/fdb-upload?slot=client&attempt={attempt()}', headers)
+    assert status == 400 and json.loads(body)['error'] == 'Ungültige Anfrage.'
+    assert wiso_upload._failures == {} and reason_of(server_port, auto_login.csrf) == ''
+
+
+def test_a_body_over_the_limit_is_not_remembered(server_port, auto_login, monkeypatch):
+    monkeypatch.setattr(wiso_upload, 'MAX_WISO_DB_BODY', 1000)
+    status, _, body = attempt_exchange(server_port, auto_login.csrf, 1001)
+    assert status == 413 and json.loads(body)['error'].startswith('Die Anfrage ist zu groß (höchstens')
+    assert wiso_upload._failures == {} and reason_of(server_port, auto_login.csrf) == ''
+
+
+def test_asking_changes_nothing(server_port, auto_login):
+    attempt_upload(server_port, auto_login.csrf, b'', 1)
+    before = (dict(wiso_upload._failures), installation.tree(userctx.DATA_ROOT))
+    assert reason_of(server_port, auto_login.csrf) == reason_of(server_port, auto_login.csrf) == 'Die Datei ist leer.'
+    assert (dict(wiso_upload._failures), installation.tree(userctx.DATA_ROOT)) == before
+
+
+# ── Die Route selbst ─────────────────────────────────────────────────────────
+def test_a_get_on_the_result_route_is_405(server_port, auto_login):
+    answer = get(server_port, ASK)
+    assert answer.status == 405 and answer.headers['Allow'] == 'POST'
+    assert get(server_port, f'{ASK}?attempt={attempt()}').status == 405
+
+
+def test_the_result_route_needs_the_csrf_token(server_port, auto_login):
+    attempt_upload(server_port, auto_login.csrf, b'')
+    for headers in ({'X-CSRF-Token': ''}, {'X-CSRF-Token': 'falsch'}):
+        answer = ask(server_port, auto_login.csrf, {'attempt': attempt()}, headers)
+        assert answer.status == 403 and 'Die Datei ist leer' not in answer.text
+    sent = {'Origin': own_origin(server_port), 'Content-Type': 'application/json'}
+    answer = send(server_port, 'POST', ASK, sent, json.dumps({'attempt': attempt()}))
+    assert answer.status == 403 and 'Die Datei ist leer' not in answer.text
+
+
+def test_the_result_route_refuses_a_foreign_origin(server_port, auto_login):
+    attempt_upload(server_port, auto_login.csrf, b'')
+    for headers in ({'Origin': FOREIGN_ORIGIN}, {'Sec-Fetch-Site': 'cross-site'}):
+        answer = ask(server_port, auto_login.csrf, {'attempt': attempt()}, headers)
+        assert answer.status == 403 and 'Die Datei ist leer' not in answer.text
+
+
+@pytest.mark.parametrize('payload', [{}, {'attempt': None}, {'attempt': ''}, {'attempt': 'a' * 31}, {'attempt': 'a' * 33},
+                                     {'attempt': 'A' * 32}, {'attempt': '../' + 'a' * 29}, {'attempt': 'a' * 32 + '\n'}, {'attempt': 5},
+                                     {'attempt': 1.5}, {'attempt': True}, {'attempt': [attempt()]}, {'attempt': {'a': attempt()}},
+                                     {'Attempt': attempt()}, {'versuch': attempt()}],
+                         ids=['leer', 'null', 'Leerstring', '31', '33', 'Grossbuchstaben', 'Aufwaerts', 'Zeilenwechsel', 'Zahl', 'Kommazahl',
+                              'Wahrheitswert', 'Liste', 'Objekt', 'Name-gross', 'Name-fremd'])
+def test_an_attempt_that_is_not_32_hex_characters_is_400(server_port, auto_login, payload):
+    attempt_upload(server_port, auto_login.csrf, b'')
+    answer = ask(server_port, auto_login.csrf, payload)
+    assert answer.status == 400 and json.loads(answer.body) == INVALID
+    assert reason_of(server_port, auto_login.csrf) == 'Die Datei ist leer.'                 # der Server antwortet weiter
+
+
+@pytest.mark.parametrize('body', [b'{', b'', b'[]', b'[1, 2]', b'"text"', b'null', b'42', b'\xff\xfe\x00{}', ('[' * 100000 + ']' * 100000).encode()],
+                         ids=['kaputt', 'leer', 'leeres-Array', 'Array', 'Zeichenkette', 'null', 'Zahl', 'kein-UTF-8', 'tief'])
+def test_a_body_that_is_no_json_object_is_400(server_port, auto_login, body):
+    answer = ask(server_port, auto_login.csrf, body)
+    assert answer.status == 400 and json.loads(answer.body) == INVALID
+    assert get(server_port, '/about').status == 200
+
+
+def test_the_answer_never_repeats_the_attempt_and_is_json(server_port, auto_login):
+    answer = ask(server_port, auto_login.csrf, {'attempt': attempt(7)})
+    assert answer.status == 200 and answer.headers['Content-Type'].startswith('application/json')
+    assert json.loads(answer.body) == {'success': True, 'reason': ''} and attempt(7) not in answer.text
+
+
+# ── Die Bausteine: note_failure und failure ──────────────────────────────────
+@pytest.fixture
+def as_user():
+    """Der Benutzer der Anfrage für den Test (der Speicher ist je Benutzer); danach wieder ohne."""
+    def switch(name):
+        userctx.set_user(name)
+    yield switch
+    userctx.clear()
+
+
+def test_a_remembered_sentence_is_there_until_just_before_the_keep_time(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(), 'Satz', now=1000.0)
+    assert wiso_upload.failure(attempt(), now=1000.0) == 'Satz'
+    assert wiso_upload.failure(attempt(), now=1000.0 + wiso_upload.FAILURE_KEEP - 0.001) == 'Satz'
+    assert wiso_upload.failure(attempt(), now=1000.0 + wiso_upload.FAILURE_KEEP) == ''
+    assert wiso_upload.failure(attempt(), now=1000.0 + 10 * wiso_upload.FAILURE_KEEP) == ''
+
+
+def test_the_keep_time_is_five_minutes_and_the_limit_is_eight_attempts():
+    assert wiso_upload.FAILURE_KEEP == 300 and wiso_upload.FAILURES_PER_USER == 8
+
+
+def test_an_old_sentence_is_dropped_when_the_next_one_is_noted(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(1), 'alt', now=0.0)
+    wiso_upload.note_failure(attempt(2), 'neu', now=wiso_upload.FAILURE_KEEP)
+    assert list(wiso_upload._failures) == [('anna', attempt(2))]
+
+
+def test_a_sentence_just_inside_the_keep_time_stays_when_the_next_one_is_noted(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(1), 'alt', now=0.0)
+    wiso_upload.note_failure(attempt(2), 'neu', now=wiso_upload.FAILURE_KEEP - 0.5)
+    assert sorted(key[1] for key in wiso_upload._failures) == [attempt(1), attempt(2)]
+
+
+def test_the_same_attempt_twice_gives_the_new_sentence(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(), 'erst', now=0.0)
+    wiso_upload.note_failure(attempt(), 'dann', now=100.0)
+    assert wiso_upload.failure(attempt(), now=100.0) == 'dann' and len(wiso_upload._failures) == 1
+    assert wiso_upload.failure(attempt(), now=100.0 + wiso_upload.FAILURE_KEEP - 1) == 'dann'    # die Frist läuft ab dem neuen Satz
+
+
+def test_more_than_eight_attempts_of_a_user_drop_the_oldest(as_user):
+    as_user('anna')
+    for number in range(1, wiso_upload.FAILURES_PER_USER + 3):
+        wiso_upload.note_failure(attempt(number), f'Satz {number}', now=float(number))
+    now = float(wiso_upload.FAILURES_PER_USER + 3)
+    assert [wiso_upload.failure(attempt(number), now=now) for number in (1, 2)] == ['', '']
+    assert [wiso_upload.failure(attempt(number), now=now) for number in range(3, wiso_upload.FAILURES_PER_USER + 3)] == [
+        f'Satz {number}' for number in range(3, wiso_upload.FAILURES_PER_USER + 3)]
+    assert len(wiso_upload._failures) == wiso_upload.FAILURES_PER_USER
+
+
+def test_exactly_eight_attempts_all_stay(as_user):
+    as_user('anna')
+    for number in range(1, wiso_upload.FAILURES_PER_USER + 1):
+        wiso_upload.note_failure(attempt(number), f'Satz {number}', now=float(number))
+    assert len(wiso_upload._failures) == wiso_upload.FAILURES_PER_USER
+    assert wiso_upload.failure(attempt(1), now=10.0) == 'Satz 1'
+
+
+def test_noting_the_same_attempt_again_does_not_push_out_another(as_user):
+    as_user('anna')
+    for number in range(1, wiso_upload.FAILURES_PER_USER + 1):
+        wiso_upload.note_failure(attempt(number), f'Satz {number}', now=float(number))
+    wiso_upload.note_failure(attempt(1), 'wieder', now=20.0)
+    assert len(wiso_upload._failures) == wiso_upload.FAILURES_PER_USER
+    assert [wiso_upload.failure(attempt(number), now=21.0) for number in (1, 2)] == ['wieder', 'Satz 2']
+
+
+def test_the_attempts_of_another_user_stay_when_one_user_exceeds_the_limit(as_user):
+    as_user('berta')
+    wiso_upload.note_failure(attempt(100), 'Bertas Satz', now=0.0)
+    as_user('anna')
+    for number in range(1, 3 * wiso_upload.FAILURES_PER_USER):
+        wiso_upload.note_failure(attempt(number), 'Annas Satz', now=float(number))
+    assert len([key for key in wiso_upload._failures if key[0] == 'anna']) == wiso_upload.FAILURES_PER_USER
+    as_user('berta')
+    assert wiso_upload.failure(attempt(100), now=30.0) == 'Bertas Satz'
+
+
+def test_the_attempt_of_another_user_is_never_seen(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(), 'Annas Satz', now=0.0)
+    as_user('berta')
+    assert wiso_upload.failure(attempt(), now=1.0) == ''
+    wiso_upload.note_failure(attempt(), 'Bertas Satz', now=2.0)                     # dieselbe Kennung, anderer Benutzer: eigener Eintrag
+    assert wiso_upload.failure(attempt(), now=3.0) == 'Bertas Satz'
+    as_user('anna')
+    assert wiso_upload.failure(attempt(), now=3.0) == 'Annas Satz'
+    userctx.clear()
+    assert wiso_upload.failure(attempt(), now=3.0) == ''                            # ohne Benutzer ebenfalls nicht
+
+
+@pytest.mark.parametrize('value', ['', 'a' * 31, 'a' * 33, 'A' * 32, '../' + 'a' * 29, 'a' * 31 + '/', 'a' * 32 + '\n', 'g' * 32, None, 5, b'a' * 32,
+                                   ['a' * 32]],
+                         ids=['leer', '31', '33', 'gross', 'Aufwaerts', 'Schraegstrich', 'Zeilenwechsel', 'kein-Hex', 'None', 'Zahl', 'Bytes', 'Liste'])
+def test_an_attempt_of_the_wrong_form_is_neither_remembered_nor_found(as_user, value):
+    as_user('anna')
+    wiso_upload.note_failure(value, 'Satz', now=0.0)
+    assert wiso_upload._failures == {}
+    assert wiso_upload.failure(value, now=0.0) == ''
+
+
+def test_noting_with_a_wrong_form_does_not_clean_or_change_the_rest(as_user):
+    as_user('anna')
+    wiso_upload.note_failure(attempt(1), 'alt', now=0.0)
+    wiso_upload.note_failure('falsch', 'Satz', now=10 * wiso_upload.FAILURE_KEEP)
+    assert list(wiso_upload._failures) == [('anna', attempt(1))]
+
+
+def test_the_clock_is_the_monotonic_one_without_now(as_user, monkeypatch):
+    as_user('anna')
+    clock = [500.0]
+    monkeypatch.setattr(wiso_upload.time, 'monotonic', lambda: clock[0])
+    wiso_upload.note_failure(attempt(), 'Satz')
+    clock[0] += wiso_upload.FAILURE_KEEP - 1
+    assert wiso_upload.failure(attempt()) == 'Satz'
+    clock[0] += 1
+    assert wiso_upload.failure(attempt()) == ''

@@ -388,7 +388,8 @@ _GENERATE_PATHS = frozenset({
 
 # Rechnungen und Angebote per fetch: JSON hinein, JSON hinaus, siehe `_post_json_route`. Dazu das Verknüpfen von Belegen
 # und Buchungen (2.5.12), das Neuaufbauen einer Zahlungszuordnung (2.5.13), das Lesen eines Belegs (2.6.0), das Anlegen
-# eines Artikels aus einer Position (2.10.2) und das Verwerfen einer Import-Vorschau.
+# eines Artikels aus einer Position (2.10.2), das Verwerfen einer Import-Vorschau und die Nachfrage nach dem Grund eines gescheiterten
+# Uploads der WISO-Datenbank.
 _JSON_PATHS = frozenset({
     "/invoice/save",
     "/invoice/send-email",
@@ -405,6 +406,7 @@ _JSON_PATHS = frozenset({
     "/receipts/read",
     "/articles/quick-add",
     "/import/discard",
+    "/wiso/fdb-upload-result",
 })
 
 # Aktionen mit Seiteneffekt unter den JSON-Routen: GET ergibt 405 (wie bei `_ACTION_PATHS`/`_GENERATE_PATHS`).
@@ -414,7 +416,8 @@ _JSON_PATHS = frozenset({
 # auch der Probelauf ist ein POST (er nimmt kurz die Schreibsperre). Einen Beleg lesen (2.6.0): `handlers.handle_receipt_read` –
 # schreibt die Lesung in die Datenbank und startet einen Kindprozess. Einen Artikel aus einer Position anlegen (2.10.2):
 # `handlers.handle_article_quick_add` – legt nur an, ein vorhandener Artikel wird nie geändert. Eine Import-Vorschau verwerfen:
-# `handlers.handle_import_discard` – entfernt die Datei der Vorschau in `pending_imports/`.
+# `handlers.handle_import_discard` – entfernt die Datei der Vorschau in `pending_imports/`. Die Nachfrage nach einem gescheiterten Upload
+# (`handlers.handle_wiso_upload_result`) liest nur, steht aber hier: Sie antwortet nur auf eine Anfrage der eigenen Seite mit Token.
 _POST_ONLY_JSON_PATHS = frozenset({
     "/invoice/cancel",
     "/invoice/reissue",
@@ -424,6 +427,7 @@ _POST_ONLY_JSON_PATHS = frozenset({
     "/receipts/read",
     "/articles/quick-add",
     "/import/discard",
+    "/wiso/fdb-upload-result",
 })
 
 # Die Suchen der Belege und Buchungen (2.5.12), die Vorschläge zu einem Beleg (2.6.0, `handlers.handle_receipt_suggestions`), der Buchungsvorschlag
@@ -1460,7 +1464,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self.respond(500, INTERNAL_ERROR_PAGE if page is None else page)
 
     def _post_wiso_fdb_upload(self):
-        """POST /wiso/fdb-upload?slot=client|standard[&upload=<Kennung>]: die WISO-Datenbank (``DB1.FDB`` im Slot ``client``,
+        """POST /wiso/fdb-upload?slot=client|standard[&upload=<Kennung>][&attempt=<Versuch>]: die WISO-Datenbank (``DB1.FDB`` im Slot ``client``,
         ``DB0.FDB`` im Slot ``standard``) als roher Body in den Zwischenordner des Benutzers legen
         (``server/wiso_upload.py``). Antwort: JSON ``{"success": true, "upload": <Kennung>}``; der Import (``/wiso/fdb-import``)
         nennt dann nur die Kennung.
@@ -1472,13 +1476,24 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         ``standard`` braucht eine gültige Kennung, in deren Ordner ``DB1.FDB`` schon liegt. Scheitert der Upload, bleibt kein
         in dieser Anfrage angelegter Ordner zurück. Der freie Platz wird auch beim Schreiben geprüft (``wiso_upload.store``): Geht er
         aus, kommt dieselbe 507 wie vor dem Lesen, die Teildatei ist weg, der Rest des Bodys bleibt ungelesen und die Verbindung geht
-        zu (``_refuse_body``). Meldungen nennen nie einen Pfad oder den Text einer Ausnahme (Einzelheiten stehen im Server-Log)."""
+        zu (``_refuse_body``). Meldungen nennen nie einen Pfad oder den Text einer Ausnahme (Einzelheiten stehen im Server-Log).
+
+        Eine Ablehnung, während der Browser noch sendet, kommt dort nicht an: Der Server schließt die Verbindung, der Browser meldet nur
+        den Abbruch. Darum merkt die Route den Satz jeder Ablehnung nach dem Token zum Versuch der Seite (``attempt``, 32 Hex-Zeichen;
+        ``wiso_upload.note_failure``), und die Seite fragt ihn nach einem Abbruch ab (``POST /wiso/fdb-upload-result``). Nicht gemerkt
+        wird ein unvollständiger Body (``UploadIncomplete``): Dort ist die Verbindung selbst der Grund, das sagt die Seite."""
         if not self._check_csrf():
             return
-        if demo.is_active():
-            self._refuse_body(403, wiso_upload.DEMO_REFUSED, as_json=True)
-            return
         qs = self._query()
+        attempt = qs.get('attempt', [''])[0]
+
+        def refuse(status, text):
+            wiso_upload.note_failure(attempt, text)
+            self._refuse_body(status, text, as_json=True)
+
+        if demo.is_active():
+            refuse(403, wiso_upload.DEMO_REFUSED)
+            return
         slot = qs.get('slot', [''])[0]
         token = qs.get('upload', [''])[0]
         folder = wiso_upload.upload_dir(token)
@@ -1489,16 +1504,16 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         else:
             valid = False
         if not valid:
-            self._refuse_body(400, 'Ungültige Anfrage.', as_json=True)
+            refuse(400, 'Ungültige Anfrage.')
             return
         if not self._check_body_size(wiso_upload.MAX_WISO_DB_BODY, as_json=True):
             return
         length = self._declared_length()
         if length == 0:
-            self._refuse_body(400, 'Die Datei ist leer.', as_json=True)
+            refuse(400, 'Die Datei ist leer.')
             return
         if not wiso_upload.enough_space(length):
-            self._refuse_body(507, wiso_upload.NO_SPACE_TEXT, as_json=True)
+            refuse(507, wiso_upload.NO_SPACE_TEXT)
             return
 
         created = folder is None
@@ -1519,16 +1534,21 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             traceback.print_exc()
             status_code, text = 500, ('Die Datei konnte nicht gespeichert werden – '
                                       'Einzelheiten stehen im Server-Log.')
-        except BaseException:
+        except BaseException as exc:
             if created:
                 wiso_upload.discard(token)
+            if isinstance(exc, Exception) and not isinstance(exc, (TimeoutError, ConnectionError)):
+                wiso_upload.note_failure(attempt, INTERNAL_ERROR_TEXT)      # ``_answer_failures`` antwortet mit der 500
             raise
         else:
             self._respond_json(200, {'success': True, 'upload': token})
             return
         if created:
             wiso_upload.discard(token)
-        self._refuse_body(status_code, text, as_json=True)
+        if status_code == 400:                      # unvollständiger Body: die Verbindung ist der Grund, nichts zum Nachfragen
+            self._refuse_body(status_code, text, as_json=True)
+        else:
+            refuse(status_code, text)
 
     def _post_receipts_upload(self, db):
         """POST /receipts/upload: die Dateien der Belege-Seite (Multipart, Feld ``files``) als Belege ablegen
@@ -1560,8 +1580,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
     def _post_json_route(self, path, db):
         """POST-Routen der Rechnungen und Angebote, des Verknüpfens von Belegen, des Neuaufbaus einer Zahlungszuordnung, des Lesens
-        eines Belegs, des Anlegens eines Artikels aus einer Position und des Verwerfens einer Import-Vorschau, die JSON lesen und JSON
-        antworten (fetch).
+        eines Belegs, des Anlegens eines Artikels aus einer Position, des Verwerfens einer Import-Vorschau und der Nachfrage nach einem
+        gescheiterten Upload der WISO-Datenbank, die JSON lesen und JSON antworten (fetch, XMLHttpRequest).
 
         Ein unbrauchbarer Body – fehlende oder ungültige Content-Length, kein JSON-Objekt,
         fehlende Pflichtfelder (``handlers.InvalidRequest``) – wird mit 400 „Ungültige Anfrage.“
@@ -1585,13 +1605,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 response = json.dumps({'success': True} if status_code == 200
                                       else {'success': False, 'error': msg})
             elif path in ("/bookings/link-document", "/bookings/unlink-document", "/invoice/rebuild-payments",
-                          "/receipts/read", "/articles/quick-add", "/import/discard"):
+                          "/receipts/read", "/articles/quick-add", "/import/discard", "/wiso/fdb-upload-result"):
                 handler = {"/bookings/link-document": handlers.handle_booking_link_document,
                            "/bookings/unlink-document": handlers.handle_booking_unlink_document,
                            "/invoice/rebuild-payments": handlers.handle_invoice_rebuild_payments,
                            "/receipts/read": handlers.handle_receipt_read,
                            "/articles/quick-add": handlers.handle_article_quick_add,
-                           "/import/discard": handlers.handle_import_discard}[path]
+                           "/import/discard": handlers.handle_import_discard,
+                           "/wiso/fdb-upload-result": handlers.handle_wiso_upload_result}[path]
                 status_code, response = handler(db, post_body)
             else:                  # /invoice/status, /invoice/cancel, /invoice/reissue, /quote/status
                 handler = {"/invoice/status": handlers.handle_update_invoice_status,

@@ -517,6 +517,19 @@ def handle_import_discard(db: Database, post_body: bytes):
     return 200, json.dumps({'success': True})
 
 
+def handle_wiso_upload_result(db: Database, post_body: bytes):
+    """Nach einem abgebrochenen Upload der WISO-Datenbank fragt die Seite, ob der Server ihn abgelehnt hat (``POST /wiso/fdb-upload-result``,
+    JSON ``{"attempt": "<32 Hex-Zeichen>"}``): Lehnt er ab, während der Browser noch sendet, kommt seine Antwort dort nicht an. Antwort 200
+    mit ``reason`` – dem festen Satz der Ablehnung (``wiso_upload.failure``) oder ``''``, wenn der Server zu diesem Versuch des angemeldeten
+    Benutzers nichts gemerkt hat. Liest nur; eine Kennung in anderer Form oder kein JSON-Objekt ist ``InvalidRequest`` (400).
+
+    Returns tuple: (status_code, json_body)"""
+    attempt = _json_request(post_body).get('attempt')
+    if not wiso_upload.valid_token(attempt):
+        raise InvalidRequest('attempt ist keine gültige Kennung')
+    return 200, json.dumps({'success': True, 'reason': wiso_upload.failure(attempt)})
+
+
 SUGGEST_RECIPIENT_MAX = 2000
 SUGGEST_RECIPIENT_TOO_LONG = f'Der Empfänger ist zu lang (höchstens {SUGGEST_RECIPIENT_MAX} Zeichen).'
 

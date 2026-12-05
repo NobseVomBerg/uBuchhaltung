@@ -710,10 +710,45 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 button.disabled = false;
                 show(text, true);
             }
+            // Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung – seine Antwort kommt hier dann nicht an,
+            // nur der Abbruch. Jede Anfrage trägt darum eine gewürfelte Kennung (kein Geheimnis), unter der der Server den Satz
+            // seiner Ablehnung merkt; nach einem Abbruch fragt die Seite ihn auf einer eigenen Verbindung ab.
+            const LOST = 'Die Verbindung zum Server brach beim Upload ab. Einzelheiten stehen im Server-Log; '
+                         + 'hinter einem Proxy kann auch dessen Größengrenze der Grund sein.';
+            function newAttempt() {
+                let id = '';
+                for (let i = 0; i < 32; i++) id += Math.floor(Math.random() * 16).toString(16);
+                return id;
+            }
+            function explain(attempt) {
+                const ask = new XMLHttpRequest();
+                let told = false;
+                function tell(text) {
+                    if (told) return;
+                    told = true;
+                    fail(text || LOST);
+                }
+                function unknown() { tell(''); }
+                ask.open('POST', '/wiso/fdb-upload-result');
+                ask.setRequestHeader('Content-Type', 'application/json');
+                if (meta && meta.content) ask.setRequestHeader('X-CSRF-Token', meta.content);
+                ask.timeout = 5000;
+                ask.addEventListener('load', function() {
+                    let answer = null;
+                    try { answer = JSON.parse(ask.responseText); } catch (e) { answer = null; }
+                    tell(ask.status === 200 && answer && typeof answer.reason === 'string' ? answer.reason : '');
+                });
+                ask.addEventListener('error', unknown);
+                ask.addEventListener('abort', unknown);
+                ask.addEventListener('timeout', unknown);
+                ask.send(JSON.stringify({attempt: attempt}));
+            }
             function upload(file, slot, token, onDone) {
                 const name = slot === 'client' ? 'DB1.FDB' : 'DB0.FDB';
+                const attempt = newAttempt();
                 const xhr = new XMLHttpRequest();
-                xhr.open('POST', '/wiso/fdb-upload?slot=' + slot + (token ? '&upload=' + encodeURIComponent(token) : ''));
+                xhr.open('POST', '/wiso/fdb-upload?slot=' + slot + (token ? '&upload=' + encodeURIComponent(token) : '')
+                                 + '&attempt=' + attempt);
                 xhr.setRequestHeader('Content-Type', 'application/octet-stream');
                 if (meta && meta.content) xhr.setRequestHeader('X-CSRF-Token', meta.content);
                 xhr.upload.addEventListener('progress', function(event) {
@@ -721,9 +756,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                         show(name + ' wird hochgeladen … ' + Math.floor(100 * event.loaded / event.total) + ' %', false);
                     }
                 });
-                function cancelled() {
-                    fail('Der Upload wurde abgebrochen. Ist die Datei größer, als ein vorgeschalteter Proxy erlaubt?');
-                }
+                function cancelled() { explain(attempt); }
                 xhr.addEventListener('error', cancelled);
                 xhr.addEventListener('abort', cancelled);
                 xhr.addEventListener('load', function() {
