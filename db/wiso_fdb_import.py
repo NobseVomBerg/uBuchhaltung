@@ -489,7 +489,7 @@ class WisoFdbImportMixin:
                   'bank_accounts_created': [], 'bank_accounts_declined': [],
                   'bank_movements': 0, 'bank_movements_open': 0, 'bank_movements_known': 0,
                   'bank_movements_differ': 0, 'bank_entries_linked': 0, 'bank_entries_missing': 0, 'bank_unbalanced': 0,
-                  'bank_lines_cash': 0, 'bank_lines_unusable': 0, 'bank_lines_booked': 0,
+                  'bank_lines_unusable': 0, 'bank_lines_booked': 0,
                   'bank_lines_unassigned': 0, 'bank_accounts_unassigned': [],
                   'bank_lines_blocked': 0, 'bank_accounts_blocked': [],
                   'assets': 0, 'depreciations': 0, 'depreciations_planned': 0,
@@ -757,7 +757,8 @@ class WisoFdbImportMixin:
         App UND den geplanten Nummern. Angelegt werden sie erst nach dem Lesen (:meth:`_create_wiso_bank_accounts`).
 
         Kandidat ist ein eigenes Konto der Quelle mit einem Sachkonto im Bereich der Banken (``BANK_ACCOUNT_RANGE``), auf dem die Quelle
-        mindestens einen Kontoumsatz führt; Kassen und andere Zahlungskonten legt der Import nicht an. Ob es sich anlegen lässt, entscheidet
+        mindestens einen Kontoumsatz führt; Kassen und andere Zahlungskonten (das Verrechnungskonto) legt der Import nicht an – ihre Umsätze
+        werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer Nummer führt. Ob es sich anlegen lässt, entscheidet
         :meth:`_creatable_bank_accounts`."""
         used = {line.account for line in lines if line.account is not None}
         wanted = {}
@@ -844,7 +845,8 @@ class WisoFdbImportMixin:
         """Die Kontoumsätze der Quelle als Bankbewegungen anlegen und die Buchungssätze daran hängen – EINE Transaktion (``BEGIN IMMEDIATE``).
 
         Je Umsatz (``WisoBankLine``) entsteht eine Bewegung (``BookingType = 'bank'``) auf dem Zahlungskonto der App, das seine SKR04-Nummer
-        trägt: Buchungstag, Betrag mit Vorzeichen, Text, Empfänger und dessen Konto, dazu die Kategorie des Umsatzes (``Categories``, nach
+        trägt – ein Bankkonto ebenso wie ein Zahlungskonto ohne Bank (``IsCash = 1``: Kasse, Verrechnungskonto; Bewegungen mit Sätzen darunter
+        schreibt dort auch die Buchungsmaske): Buchungstag, Betrag mit Vorzeichen, Text, Empfänger und dessen Konto, dazu die Kategorie des Umsatzes (``Categories``, nach
         Namen; fehlt sie, wird sie angelegt). Ihre Nummer in der Quelle steht in ``BookingSources.SourceRow`` – bei einer Bewegung ist das
         die Nummer des UMSATZES, bei einem Satz die des Satzes; der Vermerk einer Bewegung trägt weder ``Stamp`` noch ``StackText``. Ein
         zweiter Lauf erkennt die Bewegung daran wieder und legt nichts doppelt an (``bank_movements_known``) – nur, wenn sie noch auf
@@ -856,11 +858,10 @@ class WisoFdbImportMixin:
 
         Nicht übernommen wird – gezählt, nie still:
           * ein Umsatz ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro (``bank_lines_unusable``);
-          * ein Umsatz auf einem Konto, das in der App eine Kasse ist (``bank_lines_cash``): Seine Sätze zählen dort schon eigenständig;
           * ein Umsatz, dessen Konto in der App kein Zahlungskonto ist (mit einer als Zahl gespeicherten Nummer), dessen Nummer zwei
             Zahlungskonten tragen oder dessen Konto in der Quelle eine andere IBAN trägt als das Zahlungskonto dieser Nummer – beide in
             gültiger Form: Es ist ein anderes Bankkonto (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
-          * ein Umsatz auf einem Konto, das Bankbewegungen anderer Herkunft trägt (Kontoauszüge, von Hand) und noch keine aus der
+          * ein Umsatz auf einem Konto, das Bewegungen anderer Herkunft trägt (Kontoauszüge, von Hand, die Buchungsmaske) und noch keine aus der
             Datenbank – und, auf jedem Konto, ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht
             (``bank_lines_blocked``, ``bank_accounts_blocked``): Dieselben Umsätze stünden sonst doppelt in den Büchern;
           * ein Umsatz, von dessen Sätzen einer schon an einer Bewegung hängt (``bank_lines_booked``): Er ist in den Büchern.
@@ -916,10 +917,7 @@ class WisoFdbImportMixin:
                     if line.account is not None:
                         unassigned.add(line.account)
                     continue
-                account_id, is_cash, target_iban = targets[0]
-                if is_cash:
-                    result['bank_lines_cash'] += 1
-                    continue
+                account_id, _is_cash, target_iban = targets[0]
                 source_iban = _iban_key(line.account_iban)
                 if _valid_iban(target_iban) and _valid_iban(source_iban) and target_iban != source_iban:
                     result['bank_lines_unassigned'] += 1         # dieselbe Nummer, aber ein anderes Bankkonto

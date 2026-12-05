@@ -251,7 +251,10 @@
 Führt die Datenbank die Umsätze der Bankkonten selbst (`MOV_BANKINGPAYMENTS`; ein Satz nennt seine Zahlung in `PAYMENTID`, die Zahlung ihren
 Umsatz in `MOV_PAYMENTS.BANKINGPAYMENTID`; eigene Konten mit Sachkonto in `BAS_CUSTOMERS_BANKACCOUNTS.FINANCIALACCOUNT`), entstehen daraus die
 Bankbewegungen – ohne Kontoauszüge. Die Auswertungen zählen Geld auf einem Bankkonto nur über Bankbewegungen (`buchungen.md`); ohne diesen
-Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, frei da und fielen aus Dashboard und EÜR.
+Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, frei da und fielen aus Dashboard und EÜR. Das gilt für jedes
+Zahlungskonto, das die App führt – auch eines ohne Bank (`IsCash = 1`: die Kasse, ein Verrechnungskonto auf 1460 aus einem älteren Bestand): Dort
+entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske), und eine Umbuchung ohne Geldseite, die zu so einem Umsatz gehört
+(„Wartekonto an Erlöskonto“), liest die EÜR erst als Kind seiner Bewegung.
 
 - **Nichts davon ist Pflicht:** Fehlt eine der drei Tabellen oder eine ihrer Spalten (`BANK_COLUMNS`; sie stehen nicht in `OPTIONAL`), gibt es keine
   Umsätze, und der Import läuft und meldet genau wie ohne sie. Ein Lesefehler in diesen Tabellen bricht nichts ab (`bank_unreadable`: ein Hinweis
@@ -259,8 +262,9 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
 - **Zahlungskonten zuerst:** Die Zahlungskonten bestimmen Vorzeichen und Form. `_plan_wiso_bank_accounts` plant vor `wiso.read` (rein lesend),
   gelesen wird mit den Zahlungskonten der App und den geplanten Nummern, angelegt erst nach dem Lesen (`_create_wiso_bank_accounts`: eigene
   Transaktion, dieselbe Prüfung im selben Stand, sonst `StockChanged` – Abbruch vor dem Schreiben der Buchungen). Kandidat ist ein eigenes Konto der
-  Quelle mit Sachkonto im Bereich der Banken (`BANK_ACCOUNT_RANGE` 1800–1899) und mindestens einem Umsatz; Kassen und andere Zahlungskonten legt der
-  Import nicht an. **Angelegt wird nur, wenn alle Bedingungen gelten – nicht lockern** (`_creatable_bank_accounts`):
+  Quelle mit Sachkonto im Bereich der Banken (`BANK_ACCOUNT_RANGE` 1800–1899) und mindestens einem Umsatz; Kassen und andere Zahlungskonten (das
+  Verrechnungskonto 1460) legt der Import nicht an – ihre Umsätze werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer Nummer führt.
+  **Angelegt wird nur, wenn alle Bedingungen gelten – nicht lockern** (`_creatable_bank_accounts`):
   - die App hat zu der Nummer kein Zahlungskonto (`SKRAccount`, auch als Text gespeichert);
   - es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit dieser Nummer
     trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich (ohne Leer- und Trennzeichen verglichen; auch nicht
@@ -285,12 +289,11 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
   Bewegung entsteht beim nächsten Lauf neu (ihr Vermerk fiel mit ihr).
 - **Nicht übernommen, immer gezählt** (die Sätze bleiben dann frei, wie ohne diesen Schritt):
   - Umsatz ohne Buchungstag, ohne Betrag oder nicht in Euro (`EURO_MARKS`; `bank_lines_unusable`);
-  - Umsatz auf einem Konto, das in der App eine Kasse ist (`bank_lines_cash`) – Kassensätze zählen eigenständig;
   - Umsatz, dessen Konto in der App kein Zahlungskonto ist oder dessen Nummer zwei tragen (`bank_lines_unassigned`, `bank_accounts_unassigned`);
     Ziel ist nur ein Zahlungskonto, dessen Nummer als Zahl gespeichert ist – so liest sie auch `_liquid_skr_accounts`, mit dem die Sätze gelesen sind;
     ebenso ein Umsatz, dessen Konto in der Quelle eine andere IBAN trägt als das Zahlungskonto dieser Nummer (beide in gültiger Form): Es ist ein
     anderes Bankkonto, die Nummer allein entscheidet nicht;
-  - Umsatz auf einem Konto mit Bankbewegungen anderer Herkunft (Kontoauszüge, von Hand) und noch keiner aus der Datenbank – und auf jedem Konto
+  - Umsatz auf einem Konto mit Bewegungen anderer Herkunft (Kontoauszüge, von Hand, auf der Kasse die Buchungsmaske) und noch keiner aus der Datenbank – und auf jedem Konto
     ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht (`bank_lines_blocked`, `bank_accounts_blocked`):
     **Dieselben Umsätze stünden sonst doppelt in den Büchern – nicht lockern.**
   - Umsatz, von dessen Sätzen einer schon an einer Bewegung hängt (`bank_lines_booked`): Er ist in den Büchern.
@@ -305,7 +308,10 @@ Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, fre
 - Danach läuft wie nach jedem Import der automatische Abgleich (`link_bank_to_entries`): Er fasst nur Bewegungen ohne Kind und freie Sätze an.
 - Grenzen: Kontoauszüge und Datenbank für dasselbe Konto nicht mischen (nach dem ersten Lauf aus der Datenbank erkennt der Schutz einen nachträglich
   importierten Auszug nur an gleichem Tag und Betrag); ein Zahlungskonto, das erst nach einem früheren Import von Hand angelegt wurde, lässt dessen
-  Sätze in der alten Lesart (`form_conflicts`) – dafür in einen leeren Bestand importieren.
+  Sätze in der alten Lesart (`form_conflicts`) – dafür in einen leeren Bestand importieren. Auf einem Zahlungskonto ohne Bank zählt das Dashboard
+  auch eigenständige Sätze: Eine offene Bewegung dort (Umsatz ohne Satz) und ein von Hand dazu erfasster eigenständiger Satz zählen dort zusammen
+  doppelt, bis der Satz der Bewegung zugeordnet ist (die EÜR zählt ihn einmal). Ein Kind, dessen Tag in einem anderen Zeitraum liegt als der seines
+  Umsatzes, führt die Voranmeldung unter „anderes Datum“ – wie bei einer Bank.
 
 ### CSV und Datenbank nacheinander
 

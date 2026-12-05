@@ -431,12 +431,6 @@ def _fdb_bank_items(result):
             s += f'; {opened} Bewegungen haben in der Datenbank keinen Buchungssatz und sind offen'
         s += '.</p>'
         items.append(('info', s))
-    cash = _result_count(result.get('bank_lines_cash'))
-    if cash:
-        s = ''
-        s += (f'<p>ℹ️ {cash} Kontoumsätze liegen auf einer Kasse: Ihre Buchungssätze zählen dort eigenständig, '
-              'eine Bankbewegung entstand nicht.</p>')
-        items.append(('info', s))
     unassigned = _result_count(result.get('bank_lines_unassigned'))
     if unassigned:
         s = ''
@@ -448,8 +442,8 @@ def _fdb_bank_items(result):
     declined = _account_numbers(result.get('bank_accounts_declined'))
     if declined:
         s = ''
-        s += (f'<p>⚠️ Bankkonto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(declined)}): Die App führt schon ein '
-              'Bankkonto, das dasselbe sein kann, oder Buchungssätze aus einem früheren Import. Ist es dasselbe Konto, beim vorhandenen '
+        s += (f'<p>⚠️ Konto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(declined)}): Die App führt schon ein '
+              'Bankkonto, das dasselbe sein kann, oder Buchungssätze aus einem früheren Import. Ist es dasselbe Bankkonto, beim vorhandenen '
               'Zahlungskonto diese Kontonummer eintragen &ndash; sonst in einen leeren Bestand importieren.</p>')
         items.append(('warn', s))
     blocked = _result_count(result.get('bank_lines_blocked'))
@@ -457,8 +451,8 @@ def _fdb_bank_items(result):
         s = ''
         numbers = _account_numbers(result.get('bank_accounts_blocked'))
         s += (f'<p>⚠️ {blocked} Kontoumsätze nicht übernommen: Auf dem Konto'
-              f'{" (" + _html.escape(numbers) + ")" if numbers else ""} stehen schon Bankbewegungen anderer Herkunft '
-              '(Kontoauszüge) &ndash; dieselben Umsätze stünden sonst doppelt in den Büchern.</p>')
+              f'{" (" + _html.escape(numbers) + ")" if numbers else ""} stehen schon Bewegungen anderer Herkunft '
+              '(Kontoauszüge oder von Hand gebucht) &ndash; dieselben Umsätze stünden sonst doppelt in den Büchern.</p>')
         items.append(('warn', s))
     unusable = _result_count(result.get('bank_lines_unusable'))
     if unusable:
