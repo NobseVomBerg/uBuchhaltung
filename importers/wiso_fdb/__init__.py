@@ -40,13 +40,14 @@ Drei Eigenheiten der Datenbank, die dieses Modul kapselt:
    entscheidet der Import: nie.
 """
 import datetime
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from db.datev_keys import client_no, consultant_no, parse_key
 from db.matching import LEGACY_CASH_NUMBERS, import_entry_form
-from money import format_de, from_minor, round_minor, to_minor
+from money import MAX_PARSED_AMOUNT, format_de, from_minor, round_minor, round_to_cent, to_minor
 
 from .catalog import Catalog
 from .ods import OdsError, OdsFile, OdsLimit
@@ -54,7 +55,7 @@ from .rtf import rtf_to_text
 
 __all__ = [
     'Catalog', 'OdsError', 'OdsFile', 'OdsLimit', 'WisoAccount', 'WisoAsset',
-    'WisoBooking', 'WisoData', 'WisoDatabase', 'WisoDepreciation',
+    'WisoBankAccount', 'WisoBankLine', 'WisoBooking', 'WisoData', 'WisoDatabase', 'WisoDepreciation',
     'WisoPayment', 'DEFAULT_LIQUID_ACCOUNTS', 'read_wiso_database',
 ]
 
@@ -83,6 +84,22 @@ T_UNITS = 'SUP_ARTICLES_UNITS'
 #: Die Fibu-Schnittstellen. Der Satz „Datev-Format“ trägt Berater- und Mandantennummer des DATEV-Stapels. Die Tabelle trägt
 #: auch Zugangsdaten anderer Schnittstellen: Der Leser benutzt allein ``NAME``, ``CONSULTANT_NO`` und ``CLIENT_NO``.
 T_FIN_SYSTEMS = 'SYS_FINACCSYSTEMS'
+#: Die Kontoumsätze der Quelle und ihre Kette zu den Buchungssätzen (``WisoDatabase.bank_lines``): der Umsatz, die Zahlung, die auf ihn
+#: zeigt (ein Satz nennt seine Zahlung in ``PAYMENTID``), die eigenen Zahlungskonten und die Kategorien der Listen. Keine dieser Tabellen ist
+#: Pflicht und keine steht in ``OPTIONAL``: Fehlt eine oder eine ihrer Spalten, gibt es keine Umsätze – der Import läuft wie ohne sie.
+T_BANK_LINES = 'MOV_BANKINGPAYMENTS'
+T_PAYMENTS = 'MOV_PAYMENTS'
+T_BANK_ACCOUNTS = 'BAS_CUSTOMERS_BANKACCOUNTS'
+T_LIST_CATEGORIES = 'SUP_GRIDCATEGORIES'
+BANK_COLUMNS = {
+    T_BANK_LINES: ('ID', 'BOOKINGDATE', 'AMOUNT', 'BANKACCOUNT', 'CURRENCY'),
+    T_PAYMENTS: ('ID', 'BANKINGPAYMENTID'),
+    T_BANK_ACCOUNTS: ('ID', 'FINANCIALACCOUNT'),
+}
+#: So schreibt die Quelle „Euro“ am Umsatz: das Kürzel oder das Eurozeichen (als Zeichen 0x80 gelesen). Jede andere Angabe ist eine
+#: fremde Währung oder unbekannt – so ein Umsatz wird nicht übernommen.
+EURO_MARKS = frozenset({'EUR', '\x80', '\u20ac'})
+_ISO_DAY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 DATEV_FORMAT_NAME = 'Datev-Format'
 
 #: Buchungsart (``MOV_FINACC_ACCRECORDS.ACCOUNTINGKIND``) der AfA-Sätze. Gemessen an einer Datenbank
@@ -340,6 +357,9 @@ class WisoBooking:
     #: Die Quelle nennt ausdrücklich keinen BU-Schlüssel: Die Buchungstabelle hat die Spalte ``DATEVVATKEY`` (im Satzformat des Satzes) und der Wert des Satzes ist NULL. 0 und Werte außerhalb
     #: 1–9999 zählen nicht; fehlt die Spalte, bleibt es ``False``.
     key_absent: bool = False
+    #: Der Kontoumsatz der Quelle, zu dem der Satz gehört (``PAYMENTID`` → Zahlung → ``BANKINGPAYMENTID``): die Nummer des Umsatzes
+    #: (``WisoBankLine.source_id``). ``None``, wenn der Satz keine Zahlung nennt, die Zahlung keinen Umsatz oder die Quelle die Tabellen nicht hat.
+    bank_line: Optional[int] = None
 
 
 @dataclass
@@ -478,6 +498,42 @@ class WisoInvoice:
 
 
 @dataclass
+class WisoBankAccount:
+    """Ein eigenes Zahlungskonto der Quelle (``BAS_CUSTOMERS_BANKACCOUNTS`` mit einem Sachkonto in ``FINANCIALACCOUNT``)."""
+
+    source_id: int
+    #: Das Sachkonto, auf SKR04 umgeschlüsselt; ``None``, wenn es sich nicht umschlüsseln ließ.
+    account: Optional[int] = None
+    label: str = ''
+    bank_name: str = ''
+    iban: str = ''
+    bic: str = ''
+
+
+@dataclass
+class WisoBankLine:
+    """Ein Kontoumsatz der Quelle (``MOV_BANKINGPAYMENTS``). Die Buchungssätze, die zu ihm gehören, nennen ihn in ``WisoBooking.bank_line``."""
+
+    source_id: int
+    #: Das eigene Konto des Umsatzes als SKR04-Nummer; ``None``, wenn die Quelle das Konto nicht führt oder es sich nicht umschlüsseln ließ.
+    account: Optional[int] = None
+    #: Die IBAN dieses Kontos in der Quelle (ohne Leerzeichen), leer ohne Angabe: Zwei Konten der Quelle können dasselbe Sachkonto tragen.
+    account_iban: str = ''
+    #: Buchungstag (ISO), wie die Quelle ihn führt; ``None``, wenn der Umsatz keinen trägt.
+    date: Optional[str] = None
+    #: Betrag mit Vorzeichen (Zugang positiv) in Minor Units, einmal kaufmännisch auf den Cent gerundet; ``None`` ohne Betrag, bei einem Wert,
+    #: der keine endliche Zahl ist, und ab ``money.MAX_PARSED_AMOUNT``.
+    amount: Optional[int] = None
+    #: Die Währung ist Euro (:data:`EURO_MARKS`).
+    euro: bool = False
+    text: str = ''
+    recipient: str = ''
+    recipient_account: str = ''
+    #: Die Bezeichnung der Kategorie, die der Nutzer dem Umsatz in der Liste gegeben hat; leer ohne Kategorie.
+    category: str = ''
+
+
+@dataclass
 class WisoData:
     """Das Ergebnis eines Lesevorgangs."""
 
@@ -511,6 +567,13 @@ class WisoData:
     #: Die Tabelle der Fibu-Schnittstellen ließ sich nicht lesen (ein Lese- oder Dekodierfehler): Der Import läuft weiter,
     #: die Nummern fehlen, und er nennt das in seinen Hinweisen – ohne einen Wert aus der Tabelle oder den Fehlertext
     datev_numbers_unreadable: bool = False
+    #: Die eigenen Zahlungskonten und die Kontoumsätze der Quelle (:meth:`WisoDatabase.bank_accounts`, :meth:`WisoDatabase.bank_lines`); leer,
+    #: wenn die Quelle die Tabellen nicht hat.
+    bank_accounts: List[WisoBankAccount] = field(default_factory=list)
+    bank_lines: List[WisoBankLine] = field(default_factory=list)
+    #: Die Tabellen der Kontoumsätze ließen sich nicht lesen (ein Lese- oder Dekodierfehler): Der Import läuft ohne sie weiter und nennt das
+    #: in seinen Hinweisen – ohne einen Wert aus den Tabellen oder den Fehlertext
+    bank_unreadable: bool = False
 
 
 class WisoDatabase:
@@ -534,6 +597,8 @@ class WisoDatabase:
         self._chart = None
         self._legacy_chart = None
         self._datev_numbers_unreadable = False
+        self._bank = None
+        self._bank_unreadable = False
 
     def close(self):
         self.catalog.close()
@@ -868,6 +933,7 @@ class WisoDatabase:
         liquid_subaccounts: Dict[tuple, int] = {}
         self._memo_skipped = 0
         self._negative_gross = 0
+        line_of_payment = self._bank_tables()[2]
         out = []
         for row in self.catalog.rows(T_BOOKINGS):
             gross = row.get('AMOUNTGROSS')
@@ -935,6 +1001,7 @@ class WisoDatabase:
                 stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
                 stack_text=_stack_text(row.get('ACCOUNTING_TEXT')),
                 key_absent='DATEVVATKEY' in row and row['DATEVVATKEY'] is None,
+                bank_line=line_of_payment.get(row.get('PAYMENTID')),
             ))
         self._liquid_subaccounts = [
             {'nummer': number, 'basis': basis, 'anzahl': count}
@@ -1386,6 +1453,78 @@ class WisoDatabase:
         return sorted(out, key=lambda i: (i.date or '', i.number))
 
     # ------------------------------------------------------------------
+    # Kontoumsätze
+    # ------------------------------------------------------------------
+    def _bank_tables(self):
+        """``(Zahlungskonten, Kontoumsätze, {Zahlung: Umsatz})`` der Quelle, einmal gelesen. Alles leer, wenn eine der drei Tabellen
+        (:data:`BANK_COLUMNS`) oder eine ihrer Spalten fehlt. Ein Lese- oder Dekodierfehler in diesen Tabellen bricht den Import nicht ab:
+        Dann ist ebenfalls alles leer und ``bank_unreadable`` hält es fest (ohne den Fehlertext) – außer einer Grenze des Lesers
+        (``OdsLimit``): Sie bricht ihn ab, wie in jeder anderen Tabelle."""
+        if self._bank is None:
+            self._bank = ([], [], {})
+            try:
+                if all(_has_columns(self.catalog, table, columns) for table, columns in BANK_COLUMNS.items()):
+                    self._bank = self._read_bank_tables()
+            except OdsLimit:
+                raise
+            except Exception:                      # kein Fehler dieser Nebentabellen darf den Import der Buchungen verhindern
+                self._bank_unreadable = True
+        return self._bank
+
+    def _read_bank_tables(self):
+        accounts, account_of, iban_of = [], {}, {}
+        for row in self.catalog.rows(T_BANK_ACCOUNTS):
+            source_id, number = row.get('ID'), row.get('FINANCIALACCOUNT')
+            if not isinstance(source_id, int) or isinstance(source_id, bool) or _positive_whole(number) is None:
+                continue                            # kein eigenes Zahlungskonto (das Bankkonto eines Kunden trägt kein Sachkonto)
+            known = self.chart().get(_positive_whole(number))
+            account = known.skr04 if known is not None and known.skr04 else None
+            account_of[source_id] = account
+            iban_of[source_id] = _clean(row.get('IBAN')).replace(' ', '')
+            accounts.append(WisoBankAccount(
+                source_id=source_id, account=account, label=_clean(row.get('LABEL')), bank_name=_clean(row.get('BANKNAME')),
+                iban=_clean(row.get('IBAN')).replace(' ', ''), bic=_clean(row.get('BIC')).replace(' ', '')))
+        categories = {}
+        if _has_columns(self.catalog, T_LIST_CATEGORIES, ('ID', 'LABEL')):
+            categories = {row.get('ID'): _clean(row.get('LABEL')) for row in self.catalog.rows(T_LIST_CATEGORIES)}
+        lines, known_lines = [], set()
+        for row in self.catalog.rows(T_BANK_LINES):
+            source_id = row.get('ID')
+            if not isinstance(source_id, int) or isinstance(source_id, bool) or source_id in known_lines:
+                continue
+            known_lines.add(source_id)
+            day = row.get('BOOKINGDATE')
+            day = day[:10] if isinstance(day, str) and _ISO_DAY.fullmatch(day[:10]) else None
+            amount = row.get('AMOUNT')
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or abs(amount) >= MAX_PARSED_AMOUNT:
+                amount = None
+            else:
+                amount = to_minor(round_to_cent(amount))
+            lines.append(WisoBankLine(
+                source_id=source_id, account=account_of.get(row.get('BANKACCOUNT')), account_iban=iban_of.get(row.get('BANKACCOUNT'), ''),
+                date=day, amount=amount,
+                euro=str(row.get('CURRENCY') or '').strip() in EURO_MARKS,
+                text=_clean(row.get('PAYMENTTEXT')), recipient=_clean(row.get('RECIEVERNAME')),
+                recipient_account=_clean(row.get('RECIEVERBANKACCOUNT')).replace(' ', ''),
+                category=categories.get(row.get('GRIDCATEGORY')) or ''))
+        line_of_payment = {}
+        for row in self.catalog.rows(T_PAYMENTS):
+            payment, line = row.get('ID'), row.get('BANKINGPAYMENTID')
+            if payment is not None and line in known_lines:
+                line_of_payment[payment] = line
+        return accounts, lines, line_of_payment
+
+    def bank_accounts(self) -> List[WisoBankAccount]:
+        """Die eigenen Zahlungskonten der Quelle, jedes mit seinem Sachkonto als SKR04-Nummer (nach ihrer Nummer in der Quelle geordnet). Leer, wenn
+        die Quelle die Tabellen der Kontoumsätze nicht hat (:meth:`_bank_tables`). Lässt sich vor :meth:`read` aufrufen."""
+        return sorted(self._bank_tables()[0], key=lambda account: account.source_id)
+
+    def bank_lines(self) -> List[WisoBankLine]:
+        """Die Kontoumsätze der Quelle, nach ihrer Nummer geordnet – auch die, zu denen kein Buchungssatz gehört. Welcher Satz zu welchem Umsatz
+        gehört, steht am Satz (``WisoBooking.bank_line``)."""
+        return sorted(self._bank_tables()[1], key=lambda line: line.source_id)
+
+    # ------------------------------------------------------------------
     def read(self, liquid_accounts=None, today=None) -> WisoData:
         """Alles auf einmal lesen – das, was der Import braucht.
 
@@ -1411,6 +1550,7 @@ class WisoDatabase:
             customers=customers, invoices=self.invoices(customers),
             company=self.company(), datev_numbers=numbers,
             datev_numbers_unreadable=self._datev_numbers_unreadable,
+            bank_accounts=self.bank_accounts(), bank_lines=self.bank_lines(), bank_unreadable=self._bank_unreadable,
             unmapped_accounts=missing, memo_rows_skipped=memo,
             liquid_subaccounts=getattr(self, '_liquid_subaccounts', []),
             negative_gross=getattr(self, '_negative_gross', 0),

@@ -41,6 +41,7 @@ from importers.base import DETAIL_FIELDS
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
 from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
 from db.core import fk_explained, ForeignKeyError
+from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, is_storno_row, normalize_service_end,
                          stored_payment_means)
@@ -2348,6 +2349,9 @@ def handle_wiso_fdb_import(db: Database, post_data):
                 f'&hints={len(result["hints"])}'
                 f'&linked={result["linked"]}&resolved={result["resolved"]}'
             )
+        except StockChanged:
+            # Vor dem Schreiben der Buchungen abgebrochen: ein fester Satz, nichts aus dem Bestand
+            return 303, f"/miscellaneous?wiso_fdb=error&msg={quote(STOCK_CHANGED, safe='')}"
         except Exception:
             import traceback
             traceback.print_exc()

@@ -359,6 +359,65 @@ def _import_notices(result):
     if _result_count(result.get('datev_numbers_set')):
         s += ('<p>\u2139\ufe0f Berater- und Mandantennummer für den DATEV-Export stehen jetzt in den Stammdaten der '
               'eigenen Firma (aus der WISO-Datenbank).</p>')
+    s += _fdb_bank_lines(result)
+    return s
+
+
+def _fdb_bank_lines(result):
+    """Was der Import aus den Kontoumsätzen der Datenbank gemacht hat (``bank_…`` im Ergebnis): nur Zählungen und Kontonummern, jede Zeile nur,
+    wenn ihr Zähler über 0 liegt."""
+    s = ''
+    created = _account_numbers(result.get('bank_accounts_created'))
+    if created:
+        s += f'<p>ℹ️ Zahlungskonto aus der Datenbank angelegt: {_html.escape(created)}.</p>'
+    movements = _result_count(result.get('bank_movements'))
+    if movements:
+        s += (f'<p>ℹ️ {movements} Bankbewegungen aus den Kontoumsätzen der Datenbank angelegt, '
+              f'{_result_count(result.get("bank_entries_linked"))} Buchungssätze daran gehängt')
+        opened = _result_count(result.get('bank_movements_open'))
+        if opened:
+            s += f'; {opened} Bewegungen haben in der Datenbank keinen Buchungssatz und sind offen'
+        s += '.</p>'
+    cash = _result_count(result.get('bank_lines_cash'))
+    if cash:
+        s += (f'<p>ℹ️ {cash} Kontoumsätze liegen auf einer Kasse: Ihre Buchungssätze zählen dort eigenständig, '
+              'eine Bankbewegung entstand nicht.</p>')
+    unassigned = _result_count(result.get('bank_lines_unassigned'))
+    if unassigned:
+        numbers = _account_numbers(result.get('bank_accounts_unassigned'))
+        s += (f'<p>⚠️ {unassigned} Kontoumsätze nicht übernommen: Ihr Konto'
+              f'{" (" + _html.escape(numbers) + ")" if numbers else ""} ist in der App kein eindeutiges Zahlungskonto. '
+              'Die Buchungssätze dazu bleiben ohne Bankbewegung.</p>')
+    declined = _account_numbers(result.get('bank_accounts_declined'))
+    if declined:
+        s += (f'<p>⚠️ Bankkonto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(declined)}): Die App führt schon ein '
+              'Bankkonto, das dasselbe sein kann, oder Buchungssätze aus einem früheren Import. Ist es dasselbe Konto, beim vorhandenen '
+              'Zahlungskonto diese Kontonummer eintragen &ndash; sonst in einen leeren Bestand importieren.</p>')
+    blocked = _result_count(result.get('bank_lines_blocked'))
+    if blocked:
+        numbers = _account_numbers(result.get('bank_accounts_blocked'))
+        s += (f'<p>⚠️ {blocked} Kontoumsätze nicht übernommen: Auf dem Konto'
+              f'{" (" + _html.escape(numbers) + ")" if numbers else ""} stehen schon Bankbewegungen anderer Herkunft '
+              '(Kontoauszüge) &ndash; dieselben Umsätze stünden sonst doppelt in den Büchern.</p>')
+    unusable = _result_count(result.get('bank_lines_unusable'))
+    if unusable:
+        s += (f'<p>⚠️ {unusable} Kontoumsätze ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro '
+              'nicht übernommen.</p>')
+    booked = _result_count(result.get('bank_lines_booked'))
+    if booked:
+        s += (f'<p>ℹ️ {booked} Kontoumsätze nicht übernommen: Ihre Buchungssätze hängen schon an einer Bankbewegung.</p>')
+    differ = _result_count(result.get('bank_movements_differ'))
+    if differ:
+        s += (f'<p>⚠️ {differ} Kontoumsätze treffen auf eine früher angelegte Bankbewegung mit anderem Konto oder Betrag '
+              '&ndash; sie blieb unverändert, der Umsatz wurde nicht übernommen.</p>')
+    missing = _result_count(result.get('bank_entries_missing'))
+    if missing:
+        s += (f'<p>⚠️ {missing} Buchungssätze ließen sich nicht an ihre neue Bankbewegung hängen (in den Büchern nicht '
+              'wiedergefunden oder schon zugeordnet) &ndash; bitte in der Buchungsliste prüfen.</p>')
+    unbalanced = _result_count(result.get('bank_unbalanced'))
+    if unbalanced:
+        s += (f'<p>⚠️ Bei {unbalanced} neuen Bankbewegungen ergeben die Buchungssätze nicht den Betrag der Bewegung '
+              '&ndash; bitte in der Buchungsliste prüfen.</p>')
     return s
 
 
