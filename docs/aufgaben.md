@@ -57,6 +57,7 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 - Sachkonten mit mehr als vier Stellen (z. B. 4 + 2 Stellen für eigene Unterkonten) – die App rechnet fest mit vier Stellen (Bereiche der Auswertungen, Debitoren 10000); bewusst später
 
 ## Fehler & Technik
+- Uploads (Belege, Kontoauszüge, WISO-Textexport, Logo): Lehnt der Server ab, ohne den Body zu lesen (`_refuse_body`: zu groß, Demo-Modus), kommt die Antwort im Browser oft nicht an – die Seite meldet dann nur einen Netzwerkfehler. Beim Upload der WISO-Datenbank fragt die Seite den Grund nach (`/wiso/fdb-upload-result`); die übrigen Uploads haben das nicht
 - DKB-CSV (`importers/dkb_csv.py`): nur an erfundenen Beispielen geprüft – an echten Dateien (neues und altes Format) gegenprüfen: Spaltennamen, Kodierung, Beträge ohne Nachkommastellen, vorgemerkte Umsätze, Vorspann
 - Import aus der WISO-Datenbank, Privatanteil am Konto: übernommen wird nur der Anteil der jüngsten Planzeile und gilt für alle Jahre; ein von Hand auf 0 gesetzter Anteil gilt als „keiner“ und wird beim nächsten Import wieder gesetzt; der nicht abziehbare Anteil (`NONREMOVABLEPERC`) wird nicht gelesen
 - Import aus der WISO-Datenbank, Buchungstext: Zeichen aus dem Bereich 0x80–0x9F der Quelle (etwa das Eurozeichen) kommen als Steuerzeichen an und stehen im DATEV-Stapel als Leerzeichen

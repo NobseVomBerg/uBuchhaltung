@@ -71,6 +71,13 @@ _folders = threading.RLock()
 _bytes = threading.RLock()
 _unwritten = 0
 
+#: Der Grund eines gescheiterten Uploads zum Nachfragen (``note_failure``/``failure``): (Benutzer, Versuch) -> (Zeitpunkt, fester Satz).
+#: Höchstens ``FAILURES_PER_USER`` je Benutzer, jeder höchstens ``FAILURE_KEEP`` Sekunden (``time.monotonic``); nur im Speicher des Prozesses.
+FAILURE_KEEP = 300
+FAILURES_PER_USER = 8
+_failures = {}
+_failures_lock = threading.Lock()
+
 
 class UploadIncomplete(Exception):
     """Es kamen weniger Bytes an, als der Kopf versprach (oder die Verbindung brach ab). Der Text ist fest, die Ursache (falls es
@@ -84,6 +91,36 @@ class UploadFailed(Exception):
 
 class UploadNoSpace(UploadFailed):
     """Der freie Platz reicht für den Rest der Datei, die Reste der anderen laufenden Uploads und ``FREE_SPACE_MARGIN`` nicht mehr."""
+
+
+def note_failure(attempt, text, now=None):
+    """Den festen Satz ``text`` merken, mit dem der Upload-Versuch ``attempt`` des angemeldeten Benutzers scheitert – die Seite fragt danach
+    (``failure``): Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung, und seine Antwort kommt im Browser
+    nicht an. ``attempt`` ist die Kennung, die die Seite je Anfrage würfelt (32 Hex-Zeichen, kein Geheimnis); in anderer Form wird
+    nichts gemerkt. Gemerkt wird nur der Satz der Antwort, nie der Text einer Ausnahme oder ein Pfad. ``now``: ``time.monotonic()``."""
+    if not valid_token(attempt):
+        return
+    now = time.monotonic() if now is None else now
+    user = userctx.get_user()
+    with _failures_lock:
+        for key in [key for key, (noted, _) in _failures.items() if now - noted >= FAILURE_KEEP]:
+            del _failures[key]
+        _failures.pop((user, attempt), None)
+        own = [key for key in _failures if key[0] == user]              # in der Reihenfolge des Merkens: der älteste zuerst
+        for key in own[:max(0, len(own) - FAILURES_PER_USER + 1)]:
+            del _failures[key]
+        _failures[(user, attempt)] = (now, text)
+
+
+def failure(attempt, now=None):
+    """Der Satz, den ``note_failure`` zum Versuch ``attempt`` des angemeldeten Benutzers gemerkt hat – ``''``, wenn es keinen gibt, er
+    älter als ``FAILURE_KEEP`` ist oder die Kennung nicht die Form hat. Der Versuch eines anderen Benutzers ist nie zu sehen."""
+    if not valid_token(attempt):
+        return ''
+    now = time.monotonic() if now is None else now
+    with _failures_lock:
+        noted, text = _failures.get((userctx.get_user(), attempt), (None, ''))
+    return text if noted is not None and now - noted < FAILURE_KEEP else ''
 
 
 def upload_root():

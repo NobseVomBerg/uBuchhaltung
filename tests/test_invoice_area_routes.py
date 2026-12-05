@@ -297,6 +297,7 @@ HANDLER = {                     # Route -> Handler, den `_post_json_route` aufru
     '/receipts/read': 'handle_receipt_read',
     '/articles/quick-add': 'handle_article_quick_add',
     '/import/discard': 'handle_import_discard',
+    '/wiso/fdb-upload-result': 'handle_wiso_upload_result',
 }
 # Feld, das die Beleg-/Zahlungs-ID trägt (die Speichern-Routen lesen invoiceId/quoteId optional)
 ID_FIELD = {'/invoice/send-email': 'invoice_id', '/invoice/link-payment': 'invoice_id',
@@ -310,7 +311,7 @@ INVALID_REQUEST = {'success': False, 'error': 'Ungültige Anfrage.'}
 def test_json_route_expectations_cover_all_json_paths():
     # Kommt eine JSON-Route hinzu, braucht sie hier einen Handler und eine Erwartung
     assert set(HANDLER) == set(server_app._JSON_PATHS)
-    assert len(JSON_ROUTES) == 15
+    assert len(JSON_ROUTES) == 16
 
 
 UNUSABLE_BODIES = {
@@ -357,6 +358,7 @@ EMPTY_OBJECT = {
     '/receipts/read': (400, 'Ungültige Anfrage.'),
     '/articles/quick-add': (400, ARTICLE_NAME_INVALID),             # ein Objekt ohne Name: der erste Satz der Prüfung
     '/import/discard': (400, 'Ungültige Anfrage.'),                 # ohne Kennung der Vorschau
+    '/wiso/fdb-upload-result': (400, 'Ungültige Anfrage.'),         # ohne Kennung des Versuchs
 }
 
 
