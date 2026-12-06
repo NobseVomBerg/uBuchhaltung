@@ -179,7 +179,9 @@ def PageMobileHome(db: Database, year: int, today: date) -> str:
     Kontenauswahl und auf derselben Grundlage (``pages_dashboard.stored_basis``: die Kacheln heißen und rechnen wie dort). Rein
     lesend; das Cookie des Zeitraums wird weder gelesen noch gesetzt."""
     data = load_dashboard_data(db, f'{year:04d}-01-01', f'{year:04d}-12-31', None, today, history=False, basis=stored_basis(db))
-    body = f"   <h1>Kennzahlen</h1>\n{_year_switch(year, today)}{_tiles(data)}{_logout_form()}"
+    # Die Überschrift nennt die Grundlage wie die Übersicht am PC (``Basis.label``: Geldbewegungen, EÜR, BWA)
+    heading = f"Kennzahlen &ndash; {_html.escape(data.basis.label, quote=True)}"
+    body = f"   <h1>{heading}</h1>\n{_year_switch(year, today)}{_tiles(data)}{_logout_form()}"
     return shell("uBuchhaltung", body)
 
 

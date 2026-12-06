@@ -606,7 +606,7 @@ def test_the_money_basis_reads_the_euer_of_the_period_once_and_no_spans(small, m
 def test_the_mobile_home_follows_the_basis(tmp_db):
     build_small(tmp_db)
     plain = PageMobileHome(tmp_db, 2026, TODAY)
-    assert 'Saldo' in plain and 'Privatentnahmen' in plain
+    assert 'Saldo' in plain and 'Privatentnahmen' in plain and plain.count('<h1>Kennzahlen &ndash; Geldbewegungen</h1>') == 1
 
     tmp_db.set_setting(SETTING_DASHBOARD_BASIS, 'geld')
     assert PageMobileHome(tmp_db, 2026, TODAY) == plain
@@ -614,11 +614,13 @@ def test_the_mobile_home_follows_the_basis(tmp_db):
     tmp_db.set_setting(SETTING_DASHBOARD_BASIS, 'bwa')
     page = PageMobileHome(tmp_db, 2026, TODAY)
     assert 'Ergebnis' in page and 'Privatentnahmen' not in page and 'Saldo' not in page and page != plain
+    assert page.count('<h1>Kennzahlen &ndash; BWA</h1>') == 1 and 'Geldbewegungen' not in page
 
     tmp_db.set_setting(SETTING_DASHBOARD_BASIS, 'euer')
     page = PageMobileHome(tmp_db, 2026, TODAY)
     assert 'Privatentnahmen' in page and 'Zahlungseing' not in page and 'Saldo' not in page
     assert html_lib.escape(OTHER_PAYMENTS) in page and 'Ergebnis der EÜR' in page          # der Testbestand trägt Zahlungen auf 3160
+    assert page.count('<h1>Kennzahlen &ndash; EÜR</h1>') == 1 and page.count('<h1>') == 1
 
 
 # ── die Einstellung ─────────────────────────────────────────────────────────────────────────────────────────────────
