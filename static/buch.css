@@ -231,6 +231,9 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 .dashXLabels			{ display: flex; }
 .dashXLabels span		{ flex: 1 1 0; min-width: 0; display: flex; justify-content: center; font-size: 11px; opacity: .75; white-space: nowrap; }	/* ein Titel, der breiter ist als seine Spalte, ragt nach beiden Seiten gleich weit hinaus */
 .dashLegend				{ display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 0.85em; margin: 0 0 6px 0; }
+/* Info-Zeichen oben rechts in der Überschrift eines Kastens: der Hinweis zur Grundlage steht in seinem Hinweistext */
+.dashInfo				{ float: right; width: 1.3em; height: 1.3em; line-height: 1.3em; border: 1px solid currentColor; border-radius: 50%; text-align: center; font-size: .75em; font-weight: normal; font-style: italic; text-decoration: none; opacity: .65; cursor: help; }
+.dashInfo:hover, .dashInfo:focus	{ opacity: 1; }
 .dashKey				{ display: inline-block; background: var(--c); vertical-align: middle; margin-right: 5px; }
 .dashKey-box			{ width: 9px; height: 9px; border-radius: 2px; }
 .dashKey-line			{ width: 16px; height: 3px; }
