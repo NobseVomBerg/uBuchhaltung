@@ -38,9 +38,6 @@ SHOTS = [
 ]
 WIDTH, HEIGHT, RATIO = 500, 1000, 2
 OUT_SIZE = (WIDTH * RATIO, HEIGHT * RATIO)
-# Was die App relativ zum Arbeitsverzeichnis ausliefert
-STATIC_FILES = ('buch.css', 'mobil.css', 'favicon.ico', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
-                'apple-touch-icon.png')
 
 
 def _desktop_tool():
@@ -70,8 +67,6 @@ def main() -> int:
     work = tempfile.mkdtemp(prefix='ubuch-mobil-')
     data_dir = os.path.join(work, 'app')
     os.mkdir(data_dir)
-    for name in STATIC_FILES:                                # kopiert statt verknüpft: Verknüpfungen brauchen unter Windows Rechte
-        shutil.copy(os.path.join(ROOT, name), os.path.join(data_dir, name))
     server = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, 'main.py')], cwd=data_dir,       # ./data entsteht dort
         env={**os.environ, 'UBUCHHALTUNG_DEMO': '1', 'UBUCHHALTUNG_PORT': app_port, 'UBUCHHALTUNG_HOST': '127.0.0.1',

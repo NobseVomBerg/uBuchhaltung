@@ -458,7 +458,11 @@ _UPLOAD_PATHS = frozenset({
 # Die Datei eines Belegs (``_SELF_LOCKING_ROUTES``) liegt im Datenordner, den eine Wiederherstellung ersetzt: Die Route nimmt die Lesesperre
 # selbst, aber nur zum Nachschlagen und Öffnen (``_send_receipt_file``); gesendet wird ohne sie, sonst hielte eine große Datei oder ein
 # langsamer Client die Wiederherstellung auf.
-# Feste Dateien für den Startbildschirm des Handys (Manifest und Symbole der mobilen Seiten): Adresse → (Datei im Projektordner,
+# Der Ordner der festen Dateien der App (Stylesheets, Symbole, Manifest): ``static/`` im Projektordner – über den Ort dieses Moduls
+# gefunden, nicht über das Arbeitsverzeichnis.
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
+
+# Feste Dateien für den Startbildschirm des Handys (Manifest und Symbole der mobilen Seiten): Adresse → (Datei in ``STATIC_DIR``,
 # Typ). Ohne Daten und ohne Anmeldung lesbar – ein Browser holt das Manifest ohne Cookies. Erzeugt von tools/make_mobile_icons.py.
 _HOME_SCREEN_FILES = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
@@ -2163,19 +2167,19 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # Wird mit ?v=<APP_VERSION> referenziert (Cache-Buster) und darf
                 # daher lange gecacht werden – ohne Revalidierung pro Seitenwechsel
                 # (no-cache verursachte sichtbares Flackern/FOUC bei Navigation).
-                self.serve_static_file("buch.css", "text/css",
+                self.serve_static_file(os.path.join(STATIC_DIR, "buch.css"), "text/css",
                                        cache_control="public, max-age=31536000, immutable")
             elif self.path.split('?', 1)[0] == "/mobil.css":
                 # Stylesheet der mobilen Seiten (/m): wie /buch.css mit ?v=<APP_VERSION> eingebunden und lange gecacht
-                self.serve_static_file("mobil.css", "text/css",
+                self.serve_static_file(os.path.join(STATIC_DIR, "mobil.css"), "text/css",
                                        cache_control="public, max-age=31536000, immutable")
             elif self.path.split('?', 1)[0] == "/favicon.ico":
-                self.serve_static_file("favicon.ico", "image/x-icon",
+                self.serve_static_file(os.path.join(STATIC_DIR, "favicon.ico"), "image/x-icon",
                                        cache_control="public, max-age=86400")
             elif self.path.split('?', 1)[0] in _HOME_SCREEN_FILES:
                 # Manifest und Symbole für den Startbildschirm: nicht versioniert eingebunden, deshalb nur einen Tag gecacht
                 file_name, content_type = _HOME_SCREEN_FILES[self.path.split('?', 1)[0]]
-                self.serve_static_file(file_name, content_type, cache_control="public, max-age=86400")
+                self.serve_static_file(os.path.join(STATIC_DIR, file_name), content_type, cache_control="public, max-age=86400")
             elif self.path.startswith("/data/logos/"):
                 # Logos liegen im logos-Verzeichnis des angemeldeten Nutzers
                 # (data/users/<Name>/logos). Es wird nur der Dateiname genutzt,
@@ -2657,7 +2661,7 @@ def run_server(host=None, port=None, certfile=None, keyfile=None):
     certfile = certfile or os.environ.get("UBUCHHALTUNG_CERT")
     keyfile = keyfile or os.environ.get("UBUCHHALTUNG_KEY")
 
-    import layout
+    from server import layout
     if layout.needs_migration():
         layout.migrate()
     _ensure_directories()

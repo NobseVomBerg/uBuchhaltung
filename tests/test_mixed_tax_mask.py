@@ -482,7 +482,7 @@ def sent_payload(out, kind):
 
 
 def stylesheet():
-    return (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'buch.css').read_text(encoding='utf-8')
+    return (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'static' / 'buch.css').read_text(encoding='utf-8')
 
 
 # ── 1. Das HTML des Servers ──────────────────────────────────────────────────

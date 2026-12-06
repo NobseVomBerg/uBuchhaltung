@@ -36,7 +36,7 @@ def main() -> int:
     if source.width != source.height:
         raise SystemExit('Die Vorlage muss quadratisch sein: ' + SOURCE)
     for size in MANIFEST_SIZES:
-        target = os.path.join(ROOT, f'icon-{size}.png')
+        target = os.path.join(ROOT, 'static', f'icon-{size}.png')
         source.resize((size, size), Image.Resampling.LANCZOS).save(target, optimize=True)
         print('geschrieben:', target)
     inner = TOUCH_SIZE - 2 * TOUCH_MARGIN

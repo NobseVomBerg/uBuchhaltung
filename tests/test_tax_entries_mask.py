@@ -320,7 +320,7 @@ def test_both_masks_share_one_script_block_with_the_entry_part_in_front(world, e
 
 
 def test_the_stylesheet_has_a_rule_for_the_head_choice_and_the_new_markup_has_no_inline_style(world, entries):
-    sheet = (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'buch.css').read_text(encoding='utf-8')
+    sheet = (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'static' / 'buch.css').read_text(encoding='utf-8')
     assert re.search(r'\.invoice-items \.taxChoice\s*\{[^}]*max-width', sheet)
     for kind in KINDS:
         html = page_of(kind, world)

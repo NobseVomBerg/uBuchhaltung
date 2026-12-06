@@ -23,7 +23,7 @@ import userctx
 # Einträge direkt im Datenverzeichnis, die nicht zu einem Nutzer gehören
 _KEEP = frozenset({userctx.CONFIG_FILE, 'auth.db', userctx.USERS_DIR, 'tests', 'lost+found'})
 _MIGRATION_KEY = 'migrating_to'
-_DEMO_MARKER = '.demo'          # früheres Demo-Verzeichnis (siehe demo.py)
+_DEMO_MARKER = '.demo'          # früheres Demo-Verzeichnis (siehe demo/__init__.py)
 
 # In der Datenbank gespeicherte Dateipfade, die beim Umzug mitwandern müssen
 _PATH_COLUMNS = (('Invoices', ('PDFPath', 'XMLPath')), ('Documents', ('Path',)))

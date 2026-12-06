@@ -70,7 +70,7 @@
   Umfeld Ausgangs-Satz, anders kontierte Gegenbewegung oder eigenständiger Spiegel steht). Mit Hinweisen exportiert der Handler nur mit
   `confirm_export` = `1` und `confirmed_check` = Prüfsumme über Zeitraum und alle gemeldeten Einträge.
 - Maßstab: Bei vollständigen Auszügen und höchstens 14 Tagen zwischen beiden Seiten fällt nie ein Übertrag weg und steht keiner doppelt,
-  ohne genannt zu sein (`tests/test_datev_transfer_enumeration.py`, Grenzen dort und in `DB_MODEL.md`). **Diese Regeln nicht lockern –
+  ohne genannt zu sein (`tests/test_datev_transfer_enumeration.py`, Grenzen dort und in `docs/DB_MODEL.md`). **Diese Regeln nicht lockern –
   lieber ein Hinweis zu viel.**
 - Bekannte Grenzen: mehr als 14 Tage Laufzeit; eine ferne Lücke sperrt eine ganze Serie (genannt); Stückelung; Konten mit gleicher SKR-Nummer.
 

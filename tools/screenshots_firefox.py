@@ -165,8 +165,6 @@ def main() -> int:
     work = tempfile.mkdtemp(prefix='ubuch-screens-')
     data_dir = os.path.join(work, 'app')
     os.mkdir(data_dir)
-    for name in ('buch.css', 'favicon.ico'):                 # die App liefert sie relativ zum Arbeitsverzeichnis aus
-        os.symlink(os.path.join(ROOT, name), os.path.join(data_dir, name))
     server = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, 'main.py')], cwd=data_dir,       # ./data entsteht dort
         env={**os.environ, 'UBUCHHALTUNG_DEMO': '1', 'UBUCHHALTUNG_PORT': app_port, 'UBUCHHALTUNG_HOST': '127.0.0.1',

@@ -36,7 +36,7 @@ from .import_preview import build_import_preview
 from .multipart import parse_multipart
 
 try:
-    from document_parser import DocumentExists, DocumentParser, StatementReadError
+    from importers.document_parser import DocumentExists, DocumentParser, StatementReadError
     PARSER_AVAILABLE = True
 except ImportError:
     PARSER_AVAILABLE = False

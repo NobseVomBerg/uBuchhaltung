@@ -307,7 +307,7 @@ def _read_pdf(content):
     """``(als Kontoauszug erkannt, Datum oder None)``. Gelesen wird im Kindprozess (``document_parser.parse_document_isolated``, Name ``READ_NAME``); die
     PDF wird dafür nirgends abgelegt. Scheitert das Lesen (Zeit, besetzt, Speicher, Absturz, Ausgabe), ist es „kein Datum, kein Auszug“ mit einer Logzeile, die nur
     den Grund nennt. Vorher räumt ``sweep_staging`` die Reste der Zwischenablage ab (auch den Altbestand unter ``upload_tmp/receipts/``)."""
-    import document_parser
+    from importers import document_parser
     sweep_staging()
     try:
         parsed = document_parser.parse_document_isolated(READ_NAME, content) or {}
@@ -361,7 +361,7 @@ def _candidate(path):
     auflöst).
 
     Ein relativer Wert hängt am Datenordner des Benutzers – außer er liegt schon vom Arbeitsverzeichnis aus darin (und das
-    Arbeitsverzeichnis selbst nicht): So schreibt der Umzug von 1.x (``layout.py``) die Pfade alter Belege um
+    Arbeitsverzeichnis selbst nicht): So schreibt der Umzug von 1.x (``server/layout.py``) die Pfade alter Belege um
     (``./data/users/<Name>/Documents/…``, wie die Pfade der Rechnungen). Die Prüfung auf ``Belege/`` und ``Documents/`` des Benutzers
     bleibt in beiden Fällen dieselbe (``stored_receipt_path``)."""
     if not isinstance(path, str) or not path.strip() or '\0' in path or len(path) > STORED_PATH_LIMIT:

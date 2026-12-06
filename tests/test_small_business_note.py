@@ -695,7 +695,7 @@ def test_a_new_document_after_an_invoice_with_tax_has_the_box_on_again(tmp_db):
 def test_the_note_uses_an_existing_class_and_no_inline_style(tmp_db):
     """Vorhandene Klasse für Warnhinweise (buch.css: ``.warnColor``), keine neue Klasse und kein Inline-Style."""
     _document(tmp_db, 'R-1', -1)
-    assert '.warnColor' in (Path(__file__).resolve().parent.parent / 'buch.css').read_text(encoding='utf-8')
+    assert '.warnColor' in (Path(__file__).resolve().parent.parent / 'static' / 'buch.css').read_text(encoding='utf-8')
     for html in _new_forms(tmp_db):
         paragraph = html[html.index('<p class="warnColor" id="tax_prefill_note">Vorbelegt'):]
         paragraph = paragraph[:paragraph.index('</p>') + 4]

@@ -19,10 +19,10 @@ import time
 
 import pytest
 
-import richtext
+from export import richtext
 from export.pdf_document import _richtext_paragraphs
 from export.pdf_invoice import generate_invoice_pdf
-from richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext
+from export.richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext
 from server import handlers
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document, as_user, row, set_column

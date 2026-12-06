@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Umzug der früheren Einzelbenutzer-Ablage (layout.py): Daten direkt in data/ wandern beim Start
+"""Umzug der früheren Einzelbenutzer-Ablage (server/layout.py): Daten direkt in data/ wandern beim Start
 nach data/users/<Name>/, der Betrieb bleibt für den Nutzer derselbe (automatische Anmeldung).
 
 Reine Funktionstests mit tmp_path (DATA_ROOT und auth.db sind je Test isoliert); zuletzt
@@ -21,9 +21,9 @@ import pytest
 
 import auth
 import demo
-import demo_seed
-import document_parser
-import layout
+from demo import seed as demo_seed
+from importers import document_parser
+from server import layout
 import server
 import userctx
 from db import Database

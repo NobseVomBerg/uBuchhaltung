@@ -63,7 +63,7 @@ from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_grou
 from decimal import Decimal
 
 try:
-    from document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import, sql_pieces
+    from importers.document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import, sql_pieces
     PARSER_AVAILABLE = True
 except ImportError:
     PARSER_AVAILABLE = False
@@ -4959,7 +4959,7 @@ def handle_send_invoice_email(post_body: bytes):
     
     # Send email
     try:
-        from email_sender import EmailSender
+        from server.email_sender import EmailSender
         email_sender = EmailSender()
         success, error = email_sender.send_invoice_email(
             recipient_email=recipient_email,

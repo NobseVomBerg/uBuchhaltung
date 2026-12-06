@@ -32,7 +32,7 @@ import warnings
 
 import childproc
 from childproc import MAX_HEADER_BYTES
-from document_parser import DocumentParser
+from importers.document_parser import DocumentParser
 from importers import wire
 
 COPY_CHUNK = 1024 * 1024                 # in diesen Stücken geht die Datei von stdin auf die Platte: nie die ganze Datei im Speicher

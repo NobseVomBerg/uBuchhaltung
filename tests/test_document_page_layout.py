@@ -29,7 +29,7 @@ def books(auto_login):
 
 
 def css():
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'buch.css')
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'buch.css')
     with open(path, encoding='utf-8') as handle:
         return handle.read()
 

@@ -25,7 +25,7 @@ from decimal import Decimal
 import pytest
 
 import auth
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database, bwa
 from db.bwa import (COST_KEYS, GROUPS, LAYOUT, OPTIONAL_KEYS, PERCENT_TEXT, SIGN_TEXT, UNASSIGNED_TEXT,

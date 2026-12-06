@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""E-Mail-Versand (``email_sender.py``): verschlüsselt, mit geprüftem Zertifikat, ohne Pfade in den Meldungen.
+"""E-Mail-Versand (``server/email_sender.py``): verschlüsselt, mit geprüftem Zertifikat, ohne Pfade in den Meldungen.
 
 * Port 587 u. a.: ``ehlo`` → ``starttls`` mit einem Kontext, der das Zertifikat UND den Hostnamen prüft
   (``CERT_REQUIRED``, ``check_hostname``) → ``ehlo`` → Anmeldung. Port 465: ``SMTP_SSL`` mit demselben Kontext.
@@ -26,8 +26,8 @@ from email.utils import getaddresses
 
 import pytest
 
-import email_sender
-from email_sender import EmailSender, SMTP_SSL_PORT, SMTP_TIMEOUT
+from server import email_sender
+from server.email_sender import EmailSender, SMTP_SSL_PORT, SMTP_TIMEOUT
 
 REAL_SMTP = smtplib.SMTP            # vor dem Ersetzen durch die Fakes: deren Grundlage (echtes ``send_message``)
 
@@ -182,7 +182,7 @@ def test_without_starttls_nothing_is_sent_and_nobody_logs_in(smtp, pdf):
 
 
 def test_there_is_no_switch_that_turns_the_check_off():
-    source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'email_sender.py'),
+    source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'server/email_sender.py'),
                   encoding='utf-8').read()
     for forbidden in ('_create_unverified_context', 'CERT_NONE', 'check_hostname = False', 'check_hostname=False'):
         assert forbidden not in source, forbidden

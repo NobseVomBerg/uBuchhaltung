@@ -18,8 +18,8 @@ import uuid
 
 import pytest
 
-import document_parser
-from document_parser import DocumentParser, compress_rotated_log
+from importers import document_parser
+from importers.document_parser import DocumentParser, compress_rotated_log
 
 
 def _archives(log_dir, stem):

@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Steuersätze aus den Stammdaten: das Beispiel im Demo-Bestand, die Beispiele für die Prüfung der E-Rechnung und der Hinweis des DATEV-Exports (2.8.0, Etappe 7a).
 
-* **Demo** (``demo_history.py``, ``demo_seed.py``, ``seed_data/test/demo_history.json``): Der Bestand des Profils ``full`` bekommt zwei Einträge in den Stammdaten und EINE Rechnung
+* **Demo** (``demo/history.py``, ``demo/seed.py``, ``seed_data/test/demo_history.json``): Der Bestand des Profils ``full`` bekommt zwei Einträge in den Stammdaten und EINE Rechnung
   „19 % und steuerfrei“, in zwei Raten bezahlt – die Tests dazu stehen in ``tests/test_demo_history.py``. Hier nur das, was die Ladeschicht für sich leistet: Die Einträge legt sie
   nur an, wo die Vorgaben welche nennen.
 * **Beispiele** (``tools/make_einvoice_samples.py``): drei neue Paare – 19 % und 5,5 % (mit einer Position über 0,09 € netto, an der zweistufiges Runden einen Cent zu viel ergäbe),
@@ -25,8 +25,8 @@ import pdfplumber
 import pytest
 
 import demo
-import demo_history
-import demo_seed
+from demo import history as demo_history
+from demo import seed as demo_seed
 import server.handlers as handlers
 import userctx
 from export import datev

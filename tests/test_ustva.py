@@ -38,7 +38,7 @@ from pathlib import Path
 import pytest
 
 import auth
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database, ustva
 from db.ustva import (KZ_66, KZ_81, KZ_86, NEUTRAL, RECON_UNKNOWN, TAX_ACCOUNT_NUMBERS, TAX_TOLERANCE_MINOR, UNASSIGNED_REASONS, UNBALANCED_LABEL, UNREADABLE,

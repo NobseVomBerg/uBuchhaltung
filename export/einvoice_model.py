@@ -35,7 +35,7 @@ from typing import List, Optional, Tuple
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from money import SCALE, format_de, to_minor
-from richtext import sanitize_richtext
+from export.richtext import sanitize_richtext
 from tax_groups import (MAX_RATE_BP, MAX_REASON_LENGTH, MIN_RATE_BP, RateGroup, bp_pct, item_groups, item_rate_of, pct_text, rate_groups,
                         rate_pct)
 

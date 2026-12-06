@@ -38,7 +38,7 @@ import pytest
 
 import userctx
 from db import Database
-from document_parser import DocumentParser, pending_import_path
+from importers.document_parser import DocumentParser, pending_import_path
 from db.contacts import ContactRefused
 from server import handlers, receipt_files, upload_handler
 from server.pages_masterdata import PageArticleEdit, PageArticles

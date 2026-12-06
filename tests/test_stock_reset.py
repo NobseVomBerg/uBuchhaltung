@@ -386,7 +386,7 @@ def test_a_statement_can_be_read_in_again_after_the_reset(stock, tmp_path):
     """Die Kontoauszüge unter ``Belege/<Jahr>/Konten`` gehen mit. Dieselbe Datei noch einmal eingelesen, legt die Ablage sie wieder
     unter ``Belege/<Jahr>/Konten`` ab – das Leeren blockiert den Neuaufbau nicht."""
     import datetime
-    from document_parser import DocumentParser
+    from importers.document_parser import DocumentParser
     again = tmp_path / 'auszug.pdf'
     with open(stock.files.statement, 'rb') as source:
         again.write_bytes(source.read())                                             # Kopie vor dem Leeren

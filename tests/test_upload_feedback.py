@@ -37,7 +37,7 @@ from datetime import datetime
 
 import pytest
 
-from document_parser import DocumentExists, DocumentParser
+from importers.document_parser import DocumentExists, DocumentParser
 from server import backup as backup_mod
 from server.pages import Footer
 from server.upload_handler import RECEIPT_UPLOAD_FAILED, RECEIPTS_DEMO_REFUSED, UPLOAD_FAILED

@@ -240,7 +240,7 @@ direkt aus der Datenbankdatei oder aus den Textexporten (*Daten* → *Import aus
   Anlagen samt AfA-Plan, Kunden sowie Rechnungen mit Positionen. Am sichersten ist eine Kopie der Datei bei
   geschlossenem WISO; ein nicht sauber beendeter Stand wird nicht halbfertig übernommen, der Import nennt, wie viele Sätze das betraf.
 - **Textexport:** der Original- und der Tabellen-Export, auch wiederholt im Parallelbetrieb – Details in
-  [PARSER_README.md](PARSER_README.md). CSV- und Datenbank-Import lassen sich nacheinander nutzen; bereits
+  [docs/PARSER_README.md](docs/PARSER_README.md). CSV- und Datenbank-Import lassen sich nacheinander nutzen; bereits
   übernommene Buchungen werden erkannt und nicht verdoppelt.
 - **Konten:** SKR03 wird nach SKR04 umgeschlüsselt. Konten ohne eindeutige Zuordnung werden gemeldet, nicht geraten.
 - **BU-Schlüssel** der Buchungen und die Berater-/Mandantennummer (bei leeren Feldern der eigenen Firma) werden übernommen und gehen in den DATEV-Stapel.
@@ -290,7 +290,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
   andere Bankreferenz als der vorhandene, markiert ihn die Vorschau, und er lässt sich doch importieren. CAMT-Zusatzfelder (Valuta, Bank-, End-to-End-
   und Mandatsreferenz, Gläubiger-ID) stehen an der Bankbewegung. Bei einem **gemischt genutzten Konto** (Haken „Reines Geschäftskonto“
   in den Stammdaten entfernen) lassen sich einzelne Umsätze auswählen. Grenzen und Einzelheiten:
-  [PARSER_README.md](PARSER_README.md), [`docs/regeln/import.md`](docs/regeln/import.md)
+  [docs/PARSER_README.md](docs/PARSER_README.md), [`docs/regeln/import.md`](docs/regeln/import.md)
 - **Vorschlag** (🪄): kontiert eine offene Buchung aus der Historie desselben Empfängers (Konto, Steuersatz, nächste Beleg-Nr.); gespeichert
   wird erst beim Speichern.
 - **Als Buchungssatz** (am verknüpften Beleg einer Bankbewegung ohne Buchungssätze): trägt aus der Lesung des Belegs eine Zeile in den leeren
@@ -328,7 +328,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
   offener Posten in den Büchern; die EÜR bleibt eine Ist-Rechnung (Einnahme erst mit der Zahlung). Eine Prüfliste unter *Daten* zeigt Unstimmigkeiten.
 - **Mahnwesen** (`/invoice/reminders`): überfällige Rechnungen mit drei Mahnstufen nach Verzugstagen (bis 30, bis 60, über 60 Tage) und eine Vorschau der in 7 Tagen fälligen.
 - **Angebote** (`/quote`): gleiche Positionen und PDF-Logik, eigener Nummernkreis, Gültigkeitsdatum, Umwandlung in eine Rechnung.
-- Regeln: [`docs/regeln/rechnungen.md`](docs/regeln/rechnungen.md), [`docs/regeln/zahlungen.md`](docs/regeln/zahlungen.md); Datenmodell: [DB_MODEL.md](DB_MODEL.md)
+- Regeln: [`docs/regeln/rechnungen.md`](docs/regeln/rechnungen.md), [`docs/regeln/zahlungen.md`](docs/regeln/zahlungen.md); Datenmodell: [docs/DB_MODEL.md](docs/DB_MODEL.md)
 
 ### Dashboard und Auswertungen (`/`, `/bwa`, `/euer`, `/susa`, `/liquiditaet`, `/ustva`)
 - **Dashboard** (`/`): Monatsverlauf für Einnahmen, Betriebsausgaben und Privatentnahmen, Jahresübersicht mit Saldo (nach Konto filterbar; die Zahlen wahlweise aus den Kontobewegungen, aus der EÜR oder aus der betriebswirtschaftlichen Auswertung – Stammdaten, Kasten „Dashboard“) und
@@ -426,22 +426,25 @@ Standard-Daten liegen in `seed_data/*.json` (wirken nur bei leerer Tabelle); eig
 
 ## Für Entwickler
 
-Python-Standardbibliothek (`http.server`, kein Framework), SQLite, serverseitig erzeugtes HTML mit etwas JavaScript, Stylesheet `buch.css`.
+Python-Standardbibliothek (`http.server`, kein Framework), SQLite, serverseitig erzeugtes HTML mit etwas JavaScript, Stylesheet `static/buch.css`.
 
 | Ort | Inhalt |
 |---|---|
 | `main.py`, `server/` | Einstieg, Routen (`app.py`), POST-Handler (`handlers.py`), Seiten (`pages_*.py`) |
+| `auth.py`, `userctx.py`, `money.py`, `tax_groups.py`, `childproc.py`, `version.py` | Gemeinsame Grundlagen aller Pakete: Anmeldung, Benutzer und Datenordner, Geldrechnung, Steuer je Satzgruppe, Kindprozesse, Version |
+| `static/` | Feste Dateien, die der Server ausliefert: Stylesheets (`buch.css`, `mobil.css`), Symbole, Manifest |
 | `db/` | Datenbank-Package aus Domänen-Mixins, Schema in `db/schema.py` |
 | `export/` | PDF, E-Rechnung (XRechnung, ZUGFeRD), DATEV, CSV |
 | `importers/`, `receipt_reading/` | Kontoauszug- und WISO-Import; Belegerkennung |
-| `seed_data/`, `tests/`, `tools/`, `docs/` | Initialdaten, pytest-Suite, Hilfswerkzeuge, Screenshots und offene Aufgaben |
+| `demo/` | Demo-Modus und seine Beispieldaten |
+| `seed_data/`, `tests/`, `tools/`, `docs/` | Initialdaten, pytest-Suite, Hilfswerkzeuge, Doku (Regeln, Datenmodell, Screenshots, offene Aufgaben) |
 | `data/` | Laufzeitdaten (nicht im Repo): `auth.db`, `config.json`, `users/<Name>/` |
 
 Weiterlesen:
 - [`CLAUDE.md`](CLAUDE.md) und [`AGENTS.md`](AGENTS.md): Grundregeln und Hinweise zur Codebasis
 - [`docs/regeln/`](docs/regeln/): die Regeln je Bereich (Sicherheit, Buchungen, Rechnungen, Import, Auswertungen, CI, Versionierung)
-- [DB_MODEL.md](DB_MODEL.md): Datenbankmodell und Datenfluss
-- [PARSER_README.md](PARSER_README.md): Parser und CSV-Import
+- [docs/DB_MODEL.md](docs/DB_MODEL.md): Datenbankmodell und Datenfluss
+- [docs/PARSER_README.md](docs/PARSER_README.md): Parser und CSV-Import
 - [DEPLOYMENT.md](DEPLOYMENT.md): Betrieb, HTTPS, Docker, Demo-Modus, Diagnose-Schnittstelle
 
 Tests:

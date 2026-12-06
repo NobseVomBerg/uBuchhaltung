@@ -48,7 +48,7 @@ from types import SimpleNamespace
 
 import money
 
-SCENARIO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+SCENARIO_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "seed_data", "test", "demo_scenario.json")
 
 #: Für Rechnungen der letzten so vielen Tage entstehen PDF und E-Rechnung (``load_demo_scenario``)
@@ -556,7 +556,7 @@ class DemoScenario:
     def _create_quote(self, spec):
         """Ein Angebot, wie ``handle_quote_save`` es speichert (Summen serverseitig exakt, Fließtext über die Positivliste).
         Ein Angebot, das später umgewandelt wird, entsteht als „angenommen“ – ``convert_quote_to_invoice`` setzt es um."""
-        from richtext import sanitize_richtext
+        from export.richtext import sanitize_richtext
         handlers, db = self._handlers, self.db
         contacts = self._contacts()
         customer, own = contacts.customers[spec["customer_number"]], contacts.own
@@ -702,7 +702,7 @@ def load_demo_scenario(db, today=None, profile="full"):
     """Das Szenario samt dem Bestand des Erzeugers laden (Aufruf nach
     ``load_test_seed_data(include_invoices=False, include_dated=False)``). ``profile``: ``full`` (drei volle Vorjahre und das
     laufende Jahr) oder ``test`` (ein Vorjahr und das laufende Jahr)."""
-    import demo_history
+    from demo import history as demo_history
     today = today or datetime.date.today()
     extra = demo_history.build_history(today, profile)
     DemoScenario(db, today, extra=extra, documents_days=DOCUMENT_DAYS).load_all()

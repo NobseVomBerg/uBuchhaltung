@@ -44,8 +44,8 @@ import warnings
 import pytest
 
 import childproc
-import document_parser
-from document_parser import DocumentParser, StatementReadError, parse_document_isolated
+from importers import document_parser
+from importers.document_parser import DocumentParser, StatementReadError, parse_document_isolated
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
 from importers import pdftext, wire, worker
 from server import receipt_files
@@ -928,7 +928,7 @@ def test_a_file_over_the_limit_never_starts_a_process(monkeypatch):
 
 
 def test_what_the_child_says_never_reaches_the_error_but_the_log_in_clipped_form(caplog):
-    caplog.set_level(logging.WARNING, logger='document_parser')
+    caplog.set_level(logging.WARNING, logger='importers.document_parser')
     with pytest.raises(StatementReadError) as caught:
         parse_document_isolated('a.pdf', b'x', command=python('import sys; sys.stderr.write("Geheimnis " * 500); sys.exit(3)'))
     assert caught.value.args == ('memory_or_crash',) and 'Geheimnis' not in str(caught.value) and caught.value.__cause__ is None
@@ -937,7 +937,7 @@ def test_what_the_child_says_never_reaches_the_error_but_the_log_in_clipped_form
 
 
 def test_a_note_of_the_importers_on_stderr_of_a_good_run_reaches_the_log_like_in_the_server_process(caplog):
-    caplog.set_level(logging.WARNING, logger='document_parser')
+    caplog.set_level(logging.WARNING, logger='importers.document_parser')
     result = parse_document_isolated('kaputt.pdf', b'%PDF-1.4\nkaputt')                              # pdftext.extract_text meldet den Fehler mit print
     assert result['type'] == 'generic'
     assert any('Error extracting text from' in record.getMessage() for record in caplog.records)
@@ -1392,10 +1392,9 @@ def test_an_upload_that_waits_too_long_for_another_read_is_busy_and_not_a_read_t
 
 def test_only_the_parser_packages_read_a_pdf_the_server_and_the_rest_of_the_app_never_do():
     """``pdfplumber``/``pdfminer`` und die Aufrufe, die eine PDF im eigenen Prozess lesen (``parse_document``, ``extract_text``, ``parse_statement`` …), stehen nur
-    in ``document_parser.py``, ``importers/`` und ``receipt_reading/`` – dort läuft der Kindprozess. Eine neue Stelle in ``server/``, ``db/``, ``export/`` oder einem
+    in ``importers/document_parser.py``, ``importers/`` und ``receipt_reading/`` – dort läuft der Kindprozess. Eine neue Stelle in ``server/``, ``db/``, ``export/`` oder einem
     Modul der Wurzel, die eine PDF selbst liest, macht diesen Test rot: Sie gehört in den Kindprozess."""
-    allowed = {ROOT / 'document_parser.py'}
-    sources = [path for pattern in ('*.py', 'server/*.py', 'db/*.py', 'export/*.py') for path in ROOT.glob(pattern) if path not in allowed]
+    sources = [path for pattern in ('*.py', 'server/*.py', 'db/*.py', 'export/*.py', 'demo/*.py') for path in ROOT.glob(pattern)]
     assert len(sources) > 50
     reading_calls = {'parse_document', 'parse_statement', 'extract_text', 'extract_text_from_pdf', 'extract_words', 'parse_bank_statement_vbr',
                      'parse_bank_statement_dkb'}
@@ -1418,10 +1417,10 @@ def test_only_the_parser_packages_read_a_pdf_the_server_and_the_rest_of_the_app_
 #: Breite Handler, die den Helfer nicht rufen – ``(Datei, Funktion)`` und warum ein erschöpfter Speicher dort kein Ergebnis wird. Jeder Eintrag muss noch einen
 #: solchen Handler haben (nichts bleibt veraltet stehen).
 OTHER_BROAD_HANDLERS = {
-    ('document_parser.py', 'compress_rotated_log'): 'komprimiert eine Log-Datei und liest keine PDF; scheitert es, bleibt die Datei unkomprimiert',
-    ('document_parser.py', '_write_json_exclusive'): 'räumt die halbe Datei weg und reicht den Fehler mit ``raise`` weiter',
-    ('document_parser.py', 'rewrite_pending_import'): 'räumt die Teildatei weg und reicht den Fehler mit ``raise`` weiter',
-    ('document_parser.py', 'organize_file'): 'reicht jeden Fehler außer dem Wechsel des Laufwerks (``EXDEV``) mit ``raise`` weiter und liest keine PDF',
+    ('importers/document_parser.py', 'compress_rotated_log'): 'komprimiert eine Log-Datei und liest keine PDF; scheitert es, bleibt die Datei unkomprimiert',
+    ('importers/document_parser.py', '_write_json_exclusive'): 'räumt die halbe Datei weg und reicht den Fehler mit ``raise`` weiter',
+    ('importers/document_parser.py', 'rewrite_pending_import'): 'räumt die Teildatei weg und reicht den Fehler mit ``raise`` weiter',
+    ('importers/document_parser.py', 'organize_file'): 'reicht jeden Fehler außer dem Wechsel des Laufwerks (``EXDEV``) mit ``raise`` weiter und liest keine PDF',
     ('importers/wire.py', 'loads'): 'läuft im Server beim Lesen der Antwort des Kindes: Das Kind hat geantwortet, ein Fehler dort heißt „Ergebnis nicht lesbar“',
 }
 
@@ -1464,10 +1463,10 @@ def passes_a_memory_error_on(handler):
 
 
 def test_every_broad_except_on_the_reading_path_passes_a_memory_error_on_or_is_listed_with_a_reason():
-    """Auf dem Leseweg (``document_parser.py`` und ``importers/``) fängt jedes ``except Exception`` – auch das bloße ``except`` – einen von pdfplumber verpackten
+    """Auf dem Leseweg (``importers/document_parser.py`` und ``importers/``) fängt jedes ``except Exception`` – auch das bloße ``except`` – einen von pdfplumber verpackten
     ``MemoryError`` mit. Jedes ruft darum zuerst ``pdftext.out_of_memory(fehler)`` und wirft ``MemoryError``; wer es nicht tut, steht mit Begründung in
     ``OTHER_BROAD_HANDLERS`` (er liest keine PDF oder reicht den Fehler selbst weiter). Ein neuer Handler ohne beides macht den Test rot."""
-    paths = [ROOT / 'document_parser.py', *sorted((ROOT / 'importers').glob('*.py'))]
+    paths = sorted((ROOT / 'importers').glob('*.py'))
     assert len(paths) >= 8
     passing, listed, missing = set(), set(), []
     for path in paths:
@@ -1482,7 +1481,7 @@ def test_every_broad_except_on_the_reading_path_passes_a_memory_error_on_or_is_l
     assert missing == [], f'{missing}: Ein breites except ohne pdftext.out_of_memory(...) und ohne Eintrag in OTHER_BROAD_HANDLERS'
     assert listed == set(OTHER_BROAD_HANDLERS), set(OTHER_BROAD_HANDLERS) - listed                          # kein veralteter Eintrag
     assert passing == {('importers/pdftext.py', 'extract_text'), ('importers/vbr.py', 'parse'), ('importers/__init__.py', 'find_importer'),
-                       ('document_parser.py', 'parse_bank_statement_dkb')}                                  # die Leser, die das Dokument wirklich öffnen, und die Erkennung
+                       ('importers/document_parser.py', 'parse_bank_statement_dkb')}                                  # die Leser, die das Dokument wirklich öffnen, und die Erkennung
     assert all(reason for reason in OTHER_BROAD_HANDLERS.values())
 
 

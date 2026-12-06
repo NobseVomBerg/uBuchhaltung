@@ -26,7 +26,7 @@ Schlüssel ist der aufgelöste Pfad des Datenverzeichnisses (wie bei ``backup._e
 Verzeichnisses sind dieselbe Sperre, verschiedene Verzeichnisse (verschiedene Benutzer) sperren einander nicht.
 
 Nicht erfasst – die Sperre gilt innerhalb EINES Serverprozesses und nur für Anfragen: ein zweiter Prozess auf demselben
-Datenordner; Hintergrundarbeit ohne Anfrage (das Komprimieren rotierter Protokolle in ``document_parser.py``);
+Datenordner; Hintergrundarbeit ohne Anfrage (das Komprimieren rotierter Protokolle in ``importers/document_parser.py``);
 ``layout.migrate()`` beim Start; Dateizugriffe von Hand.
 """
 import os

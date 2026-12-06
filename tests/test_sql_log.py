@@ -36,8 +36,8 @@ import pytest
 import userctx
 from db import Database
 from db.core import _LOG_LITERAL_CONTROLS, log_sql_literal
-import document_parser
-from document_parser import DocumentParser, _mask_log_text, _readable_text, _replay_text, sql_pieces
+from importers import document_parser
+from importers.document_parser import DocumentParser, _mask_log_text, _readable_text, _replay_text, sql_pieces
 
 SEPARATOR = "=" * 80
 #: Ein mehrzeiliger Text, wie ihn ein Browser aus einem Textfeld schickt: Zeilenumbrüche (LF und CRLF), Tabulatoren, doppelte Leerzeichen

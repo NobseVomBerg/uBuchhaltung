@@ -1,9 +1,12 @@
 # uBuchhaltung – Hinweise für Claude Code
 
 Buchhaltung und Rechnungen mit Web-Oberfläche: Python-Standardbibliothek (`http.server`, kein Framework), SQLite,
-serverseitig erzeugtes HTML + JS, `buch.css`. `server/` (Routen in `app.py`, Handler in `handlers.py`, Seiten als
+serverseitig erzeugtes HTML + JS, `static/buch.css`. `server/` (Routen in `app.py`, Handler in `handlers.py`, Seiten als
 `pages_*.py`), `db/` (Datenbank-Package aus Domänen-Mixins, Schema in `db/schema.py`; Landkarte: db-navigate-Skill),
-`export/` (PDF, E-Rechnung, DATEV), `importers/`, `receipt_reading/`. Datenmodell und Datenfluss: `DB_MODEL.md`.
+`export/` (PDF, E-Rechnung, DATEV), `importers/`, `receipt_reading/`, `demo/` (Demo-Modus), `static/` (Stylesheets, Symbole,
+Manifest). Im Hauptverzeichnis liegen nur der Einstieg (`main.py`) und die Grundlagen aller Pakete (`auth.py`, `userctx.py`,
+`money.py`, `tax_groups.py`, `childproc.py`, `version.py`) – ein neues Modul gehört in sein Paket. Datenmodell und Datenfluss:
+`docs/DB_MODEL.md`.
 Offene Aufgaben: `docs/aufgaben.md` (Erledigtes löschen, Historie = `git log`). Entwicklungsserver: `python main.py`
 (Port 8080, darf jederzeit beendet und neu gestartet werden).
 
@@ -89,8 +92,8 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
 - Im Demo-Modus nimmt die App keine Datei eines Besuchers an (jeder neue Upload-Weg braucht die Sperre).
 
 **Oberfläche**
-- Styles nur in `buch.css`, vorhandene Klassen wiederverwenden; die mobilen Seiten unter `/m` laden nur `mobil.css`. Beide Dateien
-  werden lange gecacht: **CSS-Änderung = Versionssprung.**
+- Styles nur in `static/buch.css`, vorhandene Klassen wiederverwenden; die mobilen Seiten unter `/m` laden nur `static/mobil.css`.
+  Beide Dateien werden lange gecacht: **CSS-Änderung = Versionssprung.**
 - Texte kurz, keine Steuerberatung, keine GoBD-Zusicherung, keine Marken- oder Produktnamen in Seiten-, PDF- und Testtexten.
 
 **Öffentliches Repo**

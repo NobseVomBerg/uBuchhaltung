@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Erweiterte Demodaten (demo_seed.py): konsistent über die App-Codepfade."""
+"""Erweiterte Demodaten (demo/seed.py): konsistent über die App-Codepfade."""
 import datetime
 import sqlite3
 
 import pytest
 
 import demo
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database, invoice_storno
 from tests import installation
