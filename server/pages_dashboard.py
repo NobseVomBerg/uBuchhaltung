@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Dashboard – die Übersicht aus den Kontobewegungen, in vier wählbaren Ansichten (``VIEWS``).
+"""Dashboard – die Übersicht in vier wählbaren Ansichten (``VIEWS``) auf einer von drei Grundlagen (``BASES``).
 
-Jede Ansicht zeigt dieselben Zahlen, nur anders dargestellt. Gelesen wird über ``Database.get_dashboard_many`` (der gewählte
-Zeitraum, derselbe Zeitraum ein Jahr früher und – wo die Ansicht ihn zeigt – der Verlauf über alle Jahre, in EINEM Lauf) und
-``db.euer.euer_statement``. Die Seite schreibt nichts. Welche Ansicht ein Benutzer sieht, steht in seinen Stammdaten
-(``Database.get_dashboard_view``); die Route reicht sie als ``view`` herein.
+Jede Ansicht zeigt dieselben Zahlen, nur anders dargestellt. Woraus die Zahlen stammen, sagt die Grundlage: aus den Kontobewegungen
+(``GELD``, der Standard), aus der Einnahmenüberschussrechnung (``EUER``) oder aus der betriebswirtschaftlichen Auswertung (``BWA``).
+Gelesen wird über ``Database.get_dashboard_many`` (der gewählte Zeitraum, derselbe Zeitraum ein Jahr früher und – wo die Ansicht
+ihn zeigt – der Verlauf über alle Jahre, in EINEM Lauf) und ``db.euer.euer_statement``; die Grundlagen ``EUER`` und ``BWA`` lesen
+ihre Monate und Jahre über ``Database.get_euer_data_spans`` – dieselben Zeilen wie die Auswertungen selbst. Die Seite schreibt
+nichts. Ansicht und Grundlage stehen in den Stammdaten des Benutzers (``stored_view``, ``stored_basis``); die Route reicht sie herein.
 
 Gerechnet wird in Minor Units (``money.to_minor`` je Wert von ``get_dashboard``); Kommazahlen entstehen erst für die Lage der
 Diagrammpunkte. Diagramme sind servererzeugtes SVG ohne Bibliothek, alle Farben und Maße stehen in ``buch.css`` (Block
@@ -22,9 +24,10 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from db import Database
+from db.bwa import summary as bwa_summary
 from db.euer import EUER_FILTER_SUFFIX, EUER_LINK_TEXT, euer_statement
 from db.reporting import bank_skr_numbers
-from db.settings import SETTING_DASHBOARD_VIEW
+from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
 from money import fmt_eur, from_minor, round_minor, to_minor
 from .pages import Header1, Header2, Header3, Footer
 from .period import MONTHS_NONE, period_filter_widget
@@ -55,6 +58,64 @@ OPERATING = 'Übrig vor Entnahmen'
 AFTER_PRIVATE = 'Nach Entnahmen übrig'
 
 
+@dataclass(frozen=True)
+class Basis:
+    """Eine Grundlage der Zahlen: woraus die drei Töpfe stammen und wie sie und ihre Summen heißen. Die Ansichten zeichnen jede
+    Grundlage gleich; sie nehmen nur die Texte von hier (roh – maskiert wird beim Einsetzen)."""
+    key: str
+    name: str                  # Name in den Stammdaten
+    hint: str                  # Beschreibung in einem Satz (Stammdaten)
+    series: tuple              # ((Topf, Bezeichnung, Farbklasse), …) wie ``SERIES``
+    short: tuple               # Kurznamen der drei Töpfe (Hinweistexte, Legenden, Spaltenköpfe)
+    subs: tuple                # Unterzeilen der drei Kennzahlen
+    operating: str             # Zwischensumme aus den ersten beiden Töpfen – sie steht vor dem dritten
+    operating_short: str
+    balance: str               # Summe aller Töpfe
+    after: str                 # was nach dem zweiten und dritten Topf bleibt (Fläche der Ansicht „Aufgelaufen“)
+    taken: str                 # die Fläche zwischen Zwischensumme und Summe
+    chart: str                 # Überschrift des Monatsdiagramms
+    marks: str                 # Legende der Vorjahresstriche (Ansicht „Säulen“)
+    note: str = ''             # Hinweis über den Kästen – leer: keiner
+
+
+# Die Grundlagen. ``GELD`` trägt die Texte, die das Dashboard immer hatte – seine Seiten bleiben Zeichen für Zeichen dieselben.
+GELD = Basis('geld', 'Geldbewegungen', 'Zahlungseingänge, Betriebsausgaben und Privatentnahmen aus den Kontobewegungen.',
+             SERIES, ('Eingänge', 'Ausgaben', 'Privat'), ('Rechnungen & Erstattungen', 'ohne Privatentnahmen', 'SKR 2100–2199'),
+             OPERATING, 'vor Entnahmen', 'Saldo', AFTER_PRIVATE, 'entnommen', 'Monatlicher Umsatz', 'Eingänge und Abgänge')
+# Einnahmen und Ausgaben wie in der EÜR (die Ausgaben samt „Sonstige Ausgaben“), die Privatentnahmen bleiben die der
+# Kontobewegungen: Der Kauf einer Anlage zählt über die Abschreibung, ihr Verkauf über Erlös und Restbuchwert. Die Zwischensumme
+# enthält die „Sonstigen Ausgaben“ und ist deshalb NICHT das Ergebnis der EÜR – sie heißt wie bisher.
+EUER = Basis('euer', 'Einnahmenüberschussrechnung',
+             'Einnahmen und Ausgaben wie in der EÜR samt „Sonstige Ausgaben“, dazu die Privatentnahmen. '
+             'Eine Anlage zählt über die gebuchte Abschreibung, nicht mit dem Kaufpreis.',
+             (('income', 'Betriebseinnahmen', 'dashIn'), ('expense', 'Ausgaben (EÜR)', 'dashOut'),
+              ('private', 'Privatentnahmen', 'dashPriv')),
+             ('Einnahmen', 'Ausgaben', 'Privat'), ('wie in der EÜR', 'samt „Sonstige Ausgaben“', 'SKR 2100–2199'),
+             OPERATING, 'vor Entnahmen', AFTER_PRIVATE, AFTER_PRIVATE, 'entnommen', 'Einnahmen und Ausgaben je Monat',
+             'Einnahmen und Abgänge',
+             'Grundlage: Einnahmenüberschussrechnung. Einnahmen und Ausgaben wie in der EÜR (die Ausgaben samt „Sonstige Ausgaben“), '
+             'Privatentnahmen aus den Kontobewegungen.')
+# Erlöse und Kosten der betriebswirtschaftlichen Auswertung (netto); der dritte Topf ist, was sonst im Ergebnis steckt. Die Summe
+# ist das Ergebnis der Auswertung (gleich dem der EÜR) und heißt so. Privatentnahmen kommen hier nicht vor.
+BWA = Basis('bwa', 'Betriebswirtschaftliche Auswertung',
+            'Erlöse und Kosten der betriebswirtschaftlichen Auswertung (netto) und was sonst im Ergebnis steckt. Ohne Privatentnahmen.',
+            (('income', 'Erlöse', 'dashIn'), ('expense', 'Kosten', 'dashOut'), ('private', 'Steuer, Zinsen, Übriges', 'dashPriv')),
+            ('Erlöse', 'Kosten', 'Übriges'), ('Summe Erlöse, netto', 'Summe Kosten, netto', 'der Rest bis zum Ergebnis'),
+            'Erlöse abzüglich Kosten', 'Erlöse − Kosten', 'Ergebnis', 'Ergebnis', 'Steuer, Zinsen, Übriges',
+            'Erlöse und Kosten je Monat', 'Erlöse und Abgänge',
+            'Grundlage: betriebswirtschaftliche Auswertung. Erlöse und Kosten netto; „Steuer, Zinsen, Übriges“ ist, was die '
+            'Auswertung außer Erlösen und Kosten im Ergebnis führt (Umsatzsteuer und die Zeilen nach „Summe Kosten“). '
+            'Ohne Privatentnahmen.')
+BASES = {basis.key: basis for basis in (GELD, EUER, BWA)}
+DEFAULT_BASIS = GELD
+# Mit Kontenauswahl lesen EÜR und Auswertung nur, was an den gewählten Konten hängt (``Database.get_euer_data``)
+BASIS_FILTER_NOTE = 'Mit Kontenauswahl fehlen Abschreibungen und andere Sätze, die an keinem Konto hängen.'
+# Der zweite Topf ist ein Saldo: Auf ``EUER`` zählen die Konten unter „Sonstige Ausgaben“ mit ihrem Vorzeichen mit – ein Zufluss dort
+# (ein ausgezahltes Darlehen) oder eine Erstattung kann ihn über null heben. Die Seite sagt es, statt es still zu zeigen.
+BASIS_POSITIVE_NOTE = ('Wo die Ausgaben über null liegen, ist mehr zurück- oder zugeflossen als abgeflossen '
+                       '(eine Erstattung oder ein Zufluss auf den Konten unter „Sonstige Ausgaben“, etwa ein Darlehen).')
+
+
 # Schlüssel der Meldung nach dem Speichern in den Stammdaten -> (fester Satz, Farbklasse)
 VIEW_SAVED, VIEW_INVALID, VIEW_FAILED = 'dashboard_saved', 'dashboard_invalid', 'dashboard_failed'
 VIEW_MESSAGES = {VIEW_SAVED: ('Ansicht gespeichert.', 'successColor'),
@@ -78,6 +139,34 @@ def valid_view(value) -> int:
     ``DEFAULT_VIEW``. Nie ein Fehler: Ein kaputter Eintrag darf das Dashboard nicht sperren."""
     text = str(value).strip() if value is not None and not isinstance(value, (bool, float)) else ''
     return int(text) if text.isascii() and text.isdigit() and len(text) <= 2 and int(text) in VIEWS else DEFAULT_VIEW
+
+
+def valid_basis(value) -> Basis:
+    """Die Grundlage zu einem beliebigen Wert (Datenbank, Formular, Aufrufer): ein ``Basis`` selbst oder der Schlüssel einer Grundlage
+    – alles andere ist ``DEFAULT_BASIS``. Nie ein Fehler."""
+    if isinstance(value, Basis):
+        return value
+    return BASES.get(value, DEFAULT_BASIS) if isinstance(value, str) else DEFAULT_BASIS
+
+
+def stored_basis(db: Database) -> Basis:
+    """Die Grundlage aus den Stammdaten des Benutzers – ohne Eintrag, bei jedem ungültigen Wert und wenn sich die Tabelle nicht lesen
+    lässt, die Standardgrundlage (wie ``stored_view``)."""
+    try:
+        return valid_basis(db.get_setting(SETTING_DASHBOARD_BASIS))
+    except sqlite3.Error:
+        traceback.print_exc()
+        return DEFAULT_BASIS
+
+
+_ENTITIES = str.maketrans({'ä': '&auml;', 'ö': '&ouml;', 'ü': '&uuml;', 'Ä': '&Auml;', 'Ö': '&Ouml;', 'Ü': '&Uuml;', 'ß': '&szlig;',
+                           '–': '&ndash;'})
+
+
+def _ent(value) -> str:
+    """Wie ``_esc``, Umlaute und Halbgeviertstrich dazu als Namen (``&auml;``) – an den Stellen, an denen die Seite sie immer so
+    geschrieben hat."""
+    return _esc(value).translate(_ENTITIES)
 
 
 def _esc(value) -> str:
@@ -169,10 +258,12 @@ class DashboardData:
     running: bool                     # der Zeitraum läuft noch (Bis-Datum nicht vor heute)
     past: int                         # so viele Monate des Zeitraums haben schon begonnen: Linien enden dort, statt auf null zu fallen
     current_year: int                 # das Jahr von heute: In „alle Jahre“ ist es als laufend gekennzeichnet
+    basis: Basis = GELD               # die Grundlage der Töpfe in ``months``, ``prev_*`` und ``years``
+    basis_total: Pots | None = None   # die Töpfe des Zeitraums auf der Grundlage – ``None``: die von ``totals`` (Kontobewegungen)
 
     @property
     def total(self) -> Pots:
-        return _pots(self.totals)
+        return _pots(self.totals) if self.basis_total is None else self.basis_total
 
     @property
     def month_sum(self) -> Pots:
@@ -198,11 +289,42 @@ def _range_label(date_from: str, date_to: str) -> str:
     return f'{_esc(date_from)} &ndash; {_esc(date_to)}'
 
 
+def _month_spans(monthly, date_from: str, date_to: str) -> list:
+    """Je Monat der Liste von ``get_dashboard`` seine Spanne ``(von, bis)``, am Zeitraum beschnitten."""
+    spans = []
+    for entry in monthly:
+        year, month = int(entry['year_month'][:4]), int(entry['year_month'][5:7])
+        first, last = f'{year:04d}-{month:02d}-01', f'{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}'
+        spans.append((max(first, date_from), min(last, date_to)))
+    return spans
+
+
+def _basis_pots(basis: Basis, rows, bank_numbers, cash: Pots) -> Pots:
+    """Die Töpfe einer Spanne auf der Grundlage ``basis`` aus den Zeilen von ``get_euer_data``. ``EUER``: Einnahmen und Ausgaben der
+    EÜR, die Ausgaben samt „Sonstige Ausgaben“; die Privatentnahmen bleiben die der Kontobewegungen (``cash``). ``BWA``: Erlöse,
+    Kosten und der Rest bis zum Ergebnis (``db.bwa.summary``). Überträge gibt es auf beiden nicht."""
+    if basis is BWA:
+        figures = bwa_summary(rows, bank_numbers)
+        return Pots(figures.revenue, -figures.costs, figures.rest, 0)
+    statement = euer_statement(rows, bank_numbers)
+    return Pots(statement.income_sum, statement.expense_sum + statement.other_sum, cash.private, 0)
+
+
+def _basis_run(db: Database, basis: Basis, date_from: str, date_to: str, spans, account_ids, bank_numbers, cash_total: Pots, cash_parts):
+    """Ein Zeitraum auf der Grundlage ``basis``: ``(Zeilen des Zeitraums, Töpfe des Zeitraums, Töpfe je Spanne)`` – EIN Lesen
+    (``get_euer_data_spans``), der Zeitraum selbst ist die erste Spanne. ``cash_*``: die Töpfe der Kontobewegungen dazu."""
+    rows = db.get_euer_data_spans(date_from, date_to, [(date_from, date_to)] + list(spans), account_ids)
+    parts = tuple(_basis_pots(basis, part, bank_numbers, cash) for part, cash in zip(rows[1:], cash_parts))
+    return rows[0], _basis_pots(basis, rows[0], bank_numbers, cash_total), parts
+
+
 def load_dashboard_data(db: Database, date_from: str, date_to: str, account_ids, today: date, history: bool = True,
-                        accounts=None) -> DashboardData:
+                        accounts=None, basis=None) -> DashboardData:
     """Die Zahlen des Dashboards lesen – EIN Lauf ``get_dashboard_many`` (der Zeitraum, das Vorjahr und mit ``history`` der
     Verlauf über alle Jahre) und die EÜR des Zeitraums. Rein lesend. ``accounts``: die Zeilen von ``fetch_accounts``, wenn der
-    Aufrufer sie schon hat."""
+    Aufrufer sie schon hat. ``basis``: die Grundlage (``valid_basis``; ohne Angabe die Kontobewegungen) – auf ``EUER`` und ``BWA``
+    kommen die Töpfe der Monate, des Vorjahres und der Jahre aus den Zeilen der EÜR (``_basis_run``), je Zeitraum ein Lesen."""
+    basis = valid_basis(basis)
     earlier = previous_period(date_from, date_to)
     periods = [(date_from, date_to)]
     periods += [earlier] if earlier else []
@@ -222,6 +344,29 @@ def load_dashboard_data(db: Database, date_from: str, date_to: str, account_ids,
     for entry in (runs[-1][1] if history else ()):
         year = int(entry['year_month'][:4])
         by_year[year] = by_year.get(year, Pots()) + _pots(entry)
+
+    accounts = db.fetch_accounts() if accounts is None else accounts
+    bank_numbers = bank_skr_numbers(accounts)
+    basis_total = None
+    if basis is GELD:
+        period_rows = db.get_euer_data(date_from, date_to, account_ids)
+    else:
+        def run(first, last, entries, cash_total, cash_parts):
+            return _basis_run(db, basis, first, last, _month_spans(entries, first, last), account_ids, bank_numbers, cash_total,
+                              cash_parts)
+
+        period_rows, basis_total, parts = run(date_from, date_to, monthly, _pots(totals), [pots for _, pots in months])
+        months = tuple((label, pots) for (label, _), pots in zip(months, parts))
+        if prev_months is not None:
+            _, prev_total, parts = run(earlier[0], earlier[1], runs[1][1], prev_total, [pots for _, pots in prev_months])
+            prev_months = tuple((label, pots) for (label, _), pots in zip(prev_months, parts))
+        if history:
+            # jedes Jahr des Verlaufs: Ein Jahr kann auf dieser Grundlage Zahlen tragen, in dem kein Geld floss (Abschreibungen)
+            span_years = range(HISTORY_FIRST_YEAR, today.year + 2)
+            first, last = f'{HISTORY_FIRST_YEAR}-01-01', f'{today.year + 1}-12-31'
+            _, _, parts = _basis_run(db, basis, first, last, [(f'{year}-01-01', f'{year}-12-31') for year in span_years],
+                                     account_ids, bank_numbers, Pots(), [by_year.get(year, Pots()) for year in span_years])
+            by_year = dict(zip(span_years, parts))
     filled = [year for year, pots in by_year.items() if pots.any()]
     years = tuple((year, by_year[year]) for year in range(min(filled), max(filled) + 1)) if filled else ()
 
@@ -229,11 +374,10 @@ def load_dashboard_data(db: Database, date_from: str, date_to: str, account_ids,
     begun = sum(1 for entry in monthly if entry['year_month'] <= today.strftime('%Y-%m'))
     filled_until = max([index + 1 for index, (_, pots) in enumerate(months) if pots.any()] or [0])
 
-    accounts = db.fetch_accounts() if accounts is None else accounts
-    statement = euer_statement(db.get_euer_data(date_from, date_to, account_ids), bank_skr_numbers(accounts))
+    statement = euer_statement(period_rows, bank_numbers)
     return DashboardData(date_from, date_to, tuple(account_ids or ()), _range_label(date_from, date_to), totals, months,
                          prev_total, prev_months, years, statement, date_to >= today.isoformat(), max(begun, filled_until),
-                         today.year)
+                         today.year, basis, basis_total)
 
 
 def pct_change(current: int, earlier: int, total: bool = False) -> str:
@@ -374,12 +518,12 @@ def _data_bar(share: float, css: str) -> str:
     return _span_bar(0.0, share, css)
 
 
-def _tip(heading: str, pots: Pots, prev: Pots | None = None, prev_label: str = '') -> str:
+def _tip(basis: Basis, heading: str, pots: Pots, prev: Pots | None = None, prev_label: str = '') -> str:
     """Hinweistext einer Spalte (roh, ``Plot.render`` maskiert ihn)."""
     lines = [heading.strip(),
-             f'Eingänge: {fmt_eur(from_minor(pots.income))}',
-             f'Ausgaben: {fmt_eur(from_minor(pots.expense))}',
-             f'Privat: {fmt_eur(from_minor(pots.private))}']
+             f'{basis.short[0]}: {fmt_eur(from_minor(pots.income))}',
+             f'{basis.short[1]}: {fmt_eur(from_minor(pots.expense))}',
+             f'{basis.short[2]}: {fmt_eur(from_minor(pots.private))}']
     if round_minor(pots.transfers, 2):
         lines.append(f'Überträge: {fmt_eur(from_minor(pots.transfers))}')
     if prev is not None:
@@ -391,7 +535,8 @@ def _tip(heading: str, pots: Pots, prev: Pots | None = None, prev_label: str = '
 def _month_tips(data: 'DashboardData', extra=None) -> list[str]:
     tips = []
     for index, (label, pots) in enumerate(data.months):
-        tip = _tip(f'{label} {data.year}', pots, data.prev_months[index][1] if data.prev_months else None, data.prev_year)
+        tip = _tip(data.basis, f'{label} {data.year}', pots, data.prev_months[index][1] if data.prev_months else None,
+                   data.prev_year)
         tips.append(tip + (extra(pots) if extra else ''))
     return tips
 
@@ -443,11 +588,11 @@ def _overview_box(data: DashboardData, compare: bool = False) -> str:
         return _compare_cells(data, key, now, then) if compare else ''
 
     rows = ''
-    for (key, name, css), tone in zip(SERIES, _TONES):
+    for (key, name, css), tone in zip(data.basis.series, _TONES):
         rows += (f'<tr><td><i class="dashKey dashKey-box {css}"></i>{_esc(name)}</td>'
                  f'<td class="num {tone}">{_eur(getattr(now, key))}</td>{extra(key)}</tr>')
         if key == 'expense':
-            rows += (f'<tr class="dashSubtotal"><td>{_esc(OPERATING)}</td>'
+            rows += (f'<tr class="dashSubtotal"><td>{_esc(data.basis.operating)}</td>'
                      f'<td class="num {_amount_class(now.operating)}">{_eur(now.operating)}</td>{extra("operating")}</tr>')
     if round_minor(now.transfers, 2):
         rows += ('<tr class="dashTransfers"><td class="hint">&Uuml;bertr&auml;ge zwischen eigenen Konten</td>'
@@ -456,7 +601,8 @@ def _overview_box(data: DashboardData, compare: bool = False) -> str:
                  + '</tr>')
     return (f'<div class="rectRounded box2"><h3>&Uuml;bersicht {data.range_label}</h3>'
             f'<table class="reportTable"><tr><th>Kategorie</th><th class="num">Betrag</th>{head}</tr>{rows}'
-            f'<tr class="bwaSum"><td><strong>Saldo</strong></td><td class="num {_amount_class(now.balance)}">{_eur(now.balance)}</td>'
+            f'<tr class="bwaSum"><td><strong>{_esc(data.basis.balance)}</strong></td>'
+            f'<td class="num {_amount_class(now.balance)}">{_eur(now.balance)}</td>'
             f'{extra("balance")}</tr></table>{_count_hint(data) if compare else ""}</div>')
 
 
@@ -514,12 +660,10 @@ def _compare_text(data: DashboardData, key: str, current: int) -> str:
 
 def _kpis(data: DashboardData):
     """Die vier Kennzahlen: ``(Schlüssel, Bezeichnung, Farbklasse, Wert in Minor Units, Unterzeile)``."""
-    total = data.total
+    total, basis = data.total, data.basis
     count = _count(data)
-    return (('income', 'Zahlungseing&auml;nge', 'dashIn', total.income, 'Rechnungen &amp; Erstattungen'),
-            ('expense', 'Betriebsausgaben', 'dashOut', total.expense, 'ohne Privatentnahmen'),
-            ('private', 'Privatentnahmen', 'dashPriv', total.private, 'SKR 2100&ndash;2199'),
-            ('balance', 'Saldo', 'dashNeutral', total.balance, count))
+    return (tuple((key, _ent(name), css, getattr(total, key), _ent(sub)) for (key, name, css), sub in zip(basis.series, basis.subs))
+            + (('balance', _ent(basis.balance), 'dashNeutral', total.balance, count),))
 
 
 def _count(data: DashboardData, noun: str = 'Bankbuchungen') -> str:
@@ -539,7 +683,7 @@ def _kpi_sub(data: DashboardData, key: str, value: int, sub: str) -> str:
 
 def _before_private(data: DashboardData) -> str:
     """Unterzeile der Kennzahl „Saldo“: der Betrag „Übrig vor Entnahmen“ – der Saldo steht nie allein."""
-    return f'{_esc(OPERATING)} {_eur(data.total.operating)}'
+    return f'{_esc(data.basis.operating)} {_eur(data.total.operating)}'
 
 
 def kpi_lines(data: DashboardData) -> tuple:
@@ -579,7 +723,7 @@ def _tiles(data: DashboardData) -> str:
     for key, name, css, value, sub in _kpis(data):
         tone = ' errorColor' if key == 'balance' and value < 0 else ''
         if key == 'balance':        # zwei Teile, die jeder für sich zusammenbleiben: In einer schmalen Box bricht die Zeile am Punkt
-            sub = (f'<span>vor Entnahmen {_eur(data.total.operating)}</span> &middot; '
+            sub = (f'<span>{_esc(data.basis.operating_short)} {_eur(data.total.operating)}</span> &middot; '
                    f'<span>{_count(data, "Buchungen")}</span>')
         out += (f'<div class="dashTile {css}"><div class="dashTileLabel">{name} ({data.range_label})</div>'
                 f'<div class="dashTileValue{tone}">{_eur(value)}</div><div class="dashTileSub">{sub}</div></div>')
@@ -592,17 +736,18 @@ def _lines_chart(data: DashboardData) -> str:
     earlier = [_magnitudes(pots) for _, pots in data.prev_months] if data.prev_months else []
     plot = Plot([value for row in current + earlier for value in row], len(data.months))
     body, legend = '', []
-    for column, (_, name, css) in enumerate(SERIES):
+    series = data.basis.series
+    for column, (_, name, css) in enumerate(series):
         if earlier:
             body += plot.line([row[column] for row in earlier], f'{css}Prev dashLinePrev', dots=False)
-    for column, (_, name, css) in enumerate(SERIES):
+    for column, (_, name, css) in enumerate(series):
         body += plot.line([row[column] for row in current[:data.past]], css)
         legend.append((css, f'{name} {data.year}'.strip(), 'line'))
     if earlier:
-        legend += [(f'{css}Prev', f'{name} {data.prev_year}', 'thin') for _, name, css in SERIES]
+        legend += [(f'{css}Prev', f'{name} {data.prev_year}', 'thin') for _, name, css in series]
     hint = '' if data.prev_months else '<p class="hint">Vorjahr nur f&uuml;r Zeitr&auml;ume bis zw&ouml;lf Monate.</p>'
-    return (f'<div class="rectRounded dashSpan3"><h3>Monatlicher Umsatz {data.range_label}</h3>{_legend(legend)}'
-            f'{plot.render(body, _month_labels(data), _month_tips(data), "Monatlicher Umsatz")}{hint}</div>')
+    return (f'<div class="rectRounded dashSpan3"><h3>{_esc(data.basis.chart)} {data.range_label}</h3>{_legend(legend)}'
+            f'{plot.render(body, _month_labels(data), _month_tips(data), data.basis.chart)}{hint}</div>')
 
 
 def _years_chart(data: DashboardData) -> str:
@@ -611,10 +756,10 @@ def _years_chart(data: DashboardData) -> str:
         return _no_years('')
     rows = [_magnitudes(pots) for _, pots in data.years]
     plot = Plot([value for row in rows for value in row], len(data.years))
-    body = ''.join(plot.line([row[column] for row in rows], css) for column, (_, _, css) in enumerate(SERIES))
-    tips = [_tip(str(year), pots) for year, pots in data.years]
+    body = ''.join(plot.line([row[column] for row in rows], css) for column, (_, _, css) in enumerate(data.basis.series))
+    tips = [_tip(data.basis, str(year), pots) for year, pots in data.years]
     labels, hint = _year_labels(data, 6)
-    legend = [(css, name, 'line') for name, css in (('Eingänge', 'dashIn'), ('Ausgaben', 'dashOut'), ('Privat', 'dashPriv'))]
+    legend = [(css, name, 'line') for name, css in zip(data.basis.short, ('dashIn', 'dashOut', 'dashPriv'))]
     return (f'<div class="rectRounded"><h3>Alle Jahre</h3>{_legend(legend)}'
             f'{plot.render(body, labels, tips, "Verlauf über alle Jahre")}{hint}</div>')
 
@@ -654,12 +799,13 @@ def _mirror_chart(data: DashboardData) -> str:
     for index, (_, up, _, down) in enumerate(earlier):
         body += plot.mark(index, up, 'dashInk') + plot.mark(index, down, 'dashInk')
     body += plot.line([_euros(pots.operating) for _, pots in data.months[:data.past]], 'dashInk')
-    tips = _month_tips(data, lambda pots: f'\n{OPERATING}: {fmt_eur(from_minor(pots.operating))}')
-    legend = [(css, name, 'box') for _, name, css in SERIES] + [('dashInk', f'{OPERATING} je Monat', 'line')]
+    basis = data.basis
+    tips = _month_tips(data, lambda pots: f'\n{basis.operating}: {fmt_eur(from_minor(pots.operating))}')
+    legend = [(css, name, 'box') for _, name, css in basis.series] + [('dashInk', f'{basis.operating} je Monat', 'line')]
     if earlier:
-        legend.append(('dashInk', f'{data.prev_year}: Eingänge und Abgänge', 'thin'))
+        legend.append(('dashInk', f'{data.prev_year}: {basis.marks}', 'thin'))
     return (f'<div class="rectRounded box4"><h3>Monate {data.range_label}</h3>{_legend(legend)}'
-            f'{plot.render(body, _month_labels(data), tips, "Eingänge und Ausgaben je Monat")}</div>')
+            f'{plot.render(body, _month_labels(data), tips, f"{basis.short[0]} und {basis.short[1]} je Monat")}</div>')
 
 
 def _variant_1(data: DashboardData) -> str:
@@ -671,7 +817,7 @@ def _variant_1(data: DashboardData) -> str:
 def _matrix(data: DashboardData) -> str:
     """Die Übersicht nach Monaten: je Topf eine Zeile, je Monat eine Zelle mit Zahl und Balken, dazu Summe und Vorjahr."""
     months, now, then = data.months, data.month_sum, data.prev_month_sum
-    rows = list(SERIES)
+    rows = list(data.basis.series)
     # Die Zeile steht da, sobald EIN Monat einen Übertrag trägt – auch wenn sie sich über den Zeitraum aufheben: Sonst ergäben
     # die Zeilen eines solchen Monats seinen Saldo nicht
     if round_minor(now.transfers, 2) or any(round_minor(pots.transfers, 2) for _, pots in months):
@@ -707,8 +853,8 @@ def _matrix(data: DashboardData) -> str:
         body += (f'<tr><td><i class="dashKey dashKey-box {css}"></i>{_esc(name)}</td>'
                  + ''.join(cell(getattr(pots, key), css) for _, pots in months) + tail(key) + '</tr>')
         if key == 'expense':
-            body += f'<tr class="dashSubtotal"><td>{_esc(OPERATING)}</td>{signed("operating")}{tail("operating")}</tr>'
-    body += ('<tr class="bwaSum"><td><strong>Saldo</strong></td>'
+            body += f'<tr class="dashSubtotal"><td>{_esc(data.basis.operating)}</td>{signed("operating")}{tail("operating")}</tr>'
+    body += (f'<tr class="bwaSum"><td><strong>{_esc(data.basis.balance)}</strong></td>'
              + signed('balance') + tail('balance') + '</tr>')
     count = _count(data)
     return (f'<div class="rectRounded box4"><h3>&Uuml;bersicht {data.range_label} nach Monaten</h3>'
@@ -736,23 +882,24 @@ def _balance_chart(data: DashboardData) -> str:
     body = plot.area(upper, lower, 'dashPriv')
     body += plot.line([_euros(value) for value in earlier], 'dashInk dashLinePrev', dots=False) if earlier else ''
     body += plot.line(lower, 'dashNeutral') + plot.line(upper, 'dashAccent')
-    tips = []
+    tips, basis = [], data.basis
     for index, (label, _) in enumerate(data.months):
-        tip = (f'bis {label} {data.year}'.strip() + f'\n{OPERATING}: {fmt_eur(from_minor(earned[index]))}'
-               f'\nSaldo: {fmt_eur(from_minor(kept[index]))}')
-        tips.append(tip + (f'\n{OPERATING} {data.prev_year}: {fmt_eur(from_minor(earlier[index]))}' if earlier else ''))
-    taken = 'entnommen und übertragen' if any(round_minor(pots.transfers, 2) for _, pots in data.months) else 'entnommen'
-    legend = [('dashAccent', OPERATING, 'line'), ('dashPriv dashKeyArea', taken, 'box'), ('dashNeutral', 'Saldo', 'line')]
-    legend += [('dashInk', f'{OPERATING} {data.prev_year}', 'thin')] if earlier else []
+        tip = (f'bis {label} {data.year}'.strip() + f'\n{basis.operating}: {fmt_eur(from_minor(earned[index]))}'
+               f'\n{basis.balance}: {fmt_eur(from_minor(kept[index]))}')
+        tips.append(tip + (f'\n{basis.operating} {data.prev_year}: {fmt_eur(from_minor(earlier[index]))}' if earlier else ''))
+    taken = f'{basis.taken} und übertragen' if any(round_minor(pots.transfers, 2) for _, pots in data.months) else basis.taken
+    legend = [('dashAccent', basis.operating, 'line'), ('dashPriv dashKeyArea', taken, 'box'), ('dashNeutral', basis.balance, 'line')]
+    legend += [('dashInk', f'{basis.operating} {data.prev_year}', 'thin')] if earlier else []
     return (f'<div class="rectRounded box2"><h3>Aufgelaufen {data.range_label}</h3>{_legend(legend)}'
-            f'{plot.render(body, _month_labels(data), tips, "Übrig vor Entnahmen und Saldo, aufgelaufen")}</div>')
+            f'{plot.render(body, _month_labels(data), tips, f"{basis.operating} und {basis.balance}, aufgelaufen")}</div>')
 
 
 def _years_table(data: DashboardData) -> str:
     """Alle Jahre als Tabelle mit Balken, das neueste oben."""
     if not data.years:
         return _no_years('box2')
-    scale = max([abs(getattr(pots, key)) for _, pots in data.years for key, _, _ in SERIES] + [1])
+    basis = data.basis
+    scale = max([abs(getattr(pots, key)) for _, pots in data.years for key, _, _ in basis.series] + [1])
     # Überträge als eigene, gedämpfte Spalte, sobald ein Jahr welche trägt (ein Kontofilter, ein Übertrag über den Jahreswechsel):
     # Sonst ergäben die Spalten einer Zeile ihren Saldo nicht
     transfers = any(round_minor(pots.transfers, 2) for _, pots in data.years)
@@ -762,14 +909,15 @@ def _years_table(data: DashboardData) -> str:
         moved = f'<td class="num hint">{_eur(pots.transfers, symbol=False, dp=0)}</td>' if transfers else ''
         income, expense, private = (
             f'<td class="num">{_eur(getattr(pots, key), symbol=False, dp=0)}{_data_bar(abs(getattr(pots, key)) / scale, css)}</td>'
-            for key, _, css in SERIES)
+            for key, _, css in basis.series)
         rows += (f'<tr{active}><td>{year}{" (laufend)" if year == data.current_year else ""}</td>{income}{expense}'
                  f'<td class="num dashSumCell {_amount_class(pots.operating)}">{_eur(pots.operating, symbol=False, dp=0)}</td>{private}{moved}'
                  f'<td class="num {_amount_class(pots.balance)}">{_eur(pots.balance, symbol=False, dp=0)}</td></tr>')
     return ('<div class="rectRounded box2"><h3>Alle Jahre</h3><table class="reportTable dashMatrix"><tr><th>Jahr</th>'
-            '<th class="num">Eing&auml;nge</th><th class="num">Ausgaben</th><th class="num">vor Entnahmen</th>'
-            '<th class="num">Privat</th>' + ('<th class="num hint">&Uuml;bertr&auml;ge</th>' if transfers else '')
-            + f'<th class="num">Saldo</th></tr>{rows}</table></div>')
+            f'<th class="num">{_ent(basis.short[0])}</th><th class="num">{_ent(basis.short[1])}</th>'
+            f'<th class="num">{_ent(basis.operating_short)}</th>'
+            f'<th class="num">{_ent(basis.short[2])}</th>' + ('<th class="num hint">&Uuml;bertr&auml;ge</th>' if transfers else '')
+            + f'<th class="num">{_ent(basis.balance)}</th></tr>{rows}</table></div>')
 
 
 def _euer_columns(data: DashboardData) -> str:
@@ -822,28 +970,29 @@ def _cumulative_chart(data: DashboardData) -> str:
         body += (plot.line(points(prev_in), 'dashInPrev dashLinePrev', dots=False)
                  + plot.line(points(prev_out), 'dashOutPrev dashLinePrev', dots=False))
     body += plot.line(points(outgo[:data.past]), 'dashOut') + plot.line(points(income[:data.past]), 'dashIn')
-    tips = []
+    tips, basis = [], data.basis
+    name_in, name_out = basis.short[0], f'{basis.short[1]} und {basis.short[2]}'
     for index, (label, _) in enumerate(data.months):
-        tip = (f'bis {label} {data.year}'.strip() + f'\nEingänge: {fmt_eur(from_minor(income[index]))}'
-               f'\nAusgaben und Privat: {fmt_eur(from_minor(outgo[index]))}'
-               f'\n{AFTER_PRIVATE}: {fmt_eur(from_minor(income[index] - outgo[index]))}')
+        tip = (f'bis {label} {data.year}'.strip() + f'\n{name_in}: {fmt_eur(from_minor(income[index]))}'
+               f'\n{name_out}: {fmt_eur(from_minor(outgo[index]))}'
+               f'\n{basis.after}: {fmt_eur(from_minor(income[index] - outgo[index]))}')
         if prev_in:
             tip += f'\n{data.prev_year}: {fmt_eur(from_minor(prev_in[index]))} / {fmt_eur(from_minor(prev_out[index]))}'
         tips.append(tip)
-    legend = [('dashIn', 'Eingänge aufgelaufen', 'line'), ('dashOut', 'Ausgaben und Privat aufgelaufen', 'line'),
-              ('dashInk dashKeyArea', AFTER_PRIVATE, 'box')]
+    legend = [('dashIn', f'{name_in} aufgelaufen', 'line'), ('dashOut', f'{name_out} aufgelaufen', 'line'),
+              ('dashInk dashKeyArea', basis.after, 'box')]
     if prev_in:
-        legend += [('dashInPrev', f'{data.prev_year} Eingänge', 'thin'),
-                   ('dashOutPrev', f'{data.prev_year} Ausgaben und Privat', 'thin')]
+        legend += [('dashInPrev', f'{data.prev_year} {name_in}', 'thin'),
+                   ('dashOutPrev', f'{data.prev_year} {name_out}', 'thin')]
     return (f'<div class="rectRounded dashSpan3"><h3>Aufgelaufen {data.range_label}</h3>{_legend(legend)}'
-            f'{plot.render(body, _month_labels(data), tips, "Aufgelaufene Eingänge und Ausgaben")}</div>')
+            f'{plot.render(body, _month_labels(data), tips, f"Aufgelaufene {name_in} und {basis.short[1]}")}</div>')
 
 
 def _staircase(data: DashboardData) -> str:
     """Die Übersicht als Treppe: von den Eingängen über Ausgaben, Privat und Überträge zum Saldo. Die Zeile der Überträge
     trägt wie überall im Dashboard keinen Balken."""
     now = data.month_sum
-    steps = [(name, getattr(now, key), css, tone) for (key, name, css), tone in zip(SERIES, _TONES)]
+    steps = [(name, getattr(now, key), css, tone) for (key, name, css), tone in zip(data.basis.series, _TONES)]
     if round_minor(now.transfers, 2):
         steps.append(('Überträge zwischen eigenen Konten', now.transfers, 'dashNeutral', ''))
     levels, level = [], 0
@@ -862,13 +1011,14 @@ def _staircase(data: DashboardData) -> str:
         if tone:
             rows += f'<tr><td>{_esc(name)}</td><td class="num {tone}">{_eur(amount)}</td></tr>{bar(start, end, css)}'
             if css == 'dashOut':                              # Zwischenstand nach den Ausgaben: der Betrag „Übrig vor Entnahmen“
-                rows += (f'<tr class="dashSubtotal"><td>{_esc(OPERATING)}</td>'
+                rows += (f'<tr class="dashSubtotal"><td>{_esc(data.basis.operating)}</td>'
                          f'<td class="num {_amount_class(now.operating)}">{_eur(now.operating)}</td></tr>'
                          f'{bar(0, now.operating, "dashAccent")}')
         else:
             rows += (f'<tr class="dashTransfers"><td class="hint">{_esc(name)}</td>'            # ohne Balken (Regel)
                      f'<td class="hint">{_eur(amount)}</td></tr>')
-    rows += (f'<tr class="bwaSum"><td><strong>Saldo</strong></td><td class="num {_amount_class(now.balance)}">{_eur(now.balance)}</td></tr>'
+    rows += (f'<tr class="bwaSum"><td><strong>{_esc(data.basis.balance)}</strong></td>'
+             f'<td class="num {_amount_class(now.balance)}">{_eur(now.balance)}</td></tr>'
              f'{bar(0, now.balance, "dashNeutral")}')
     return (f'<div class="rectRounded"><h3>&Uuml;bersicht {data.range_label}</h3>'
             f'<table class="reportTable dashStairs">{rows}</table>{_count_hint(data)}</div>')
@@ -910,9 +1060,9 @@ def _years_bars(data: DashboardData) -> str:
         body += plot.bar(index, income, income_top, 'dashPriv', share=0.3, offset=-0.16, gap=2)
         body += plot.bar(index, 0, expense, 'dashOut', share=0.3, offset=0.16)
         body += plot.bar(index, expense, outgo, 'dashPriv', share=0.3, offset=0.16, gap=2)
-    tips = [_tip(str(year), pots) for year, pots in data.years]
+    tips = [_tip(data.basis, str(year), pots) for year, pots in data.years]
     labels, hint = _year_labels(data, 12)
-    return (f'<div class="rectRounded box2"><h3>Alle Jahre</h3>{_legend([(css, name, "box") for _, name, css in SERIES])}'
+    return (f'<div class="rectRounded box2"><h3>Alle Jahre</h3>{_legend([(css, name, "box") for _, name, css in data.basis.series])}'
             f'{plot.render(body, labels, tips, "Alle Jahre")}{hint}</div>')
 
 
@@ -1055,16 +1205,32 @@ def _accounts_script() -> str:
     return s
 
 
+def _basis_note(data: DashboardData) -> str:
+    """Der Hinweis über den Kästen: welche Grundlage die Zahlen haben (nur ``EUER`` und ``BWA``), mit Kontenauswahl samt dem Satz, was
+    dann fehlt, und – steht der zweite Topf im Zeitraum, in einem Monat oder in einem Jahr über null – woher das kommt. Fest
+    formulierte Sätze, maskiert."""
+    if not data.basis.note:
+        return ''
+    note = data.basis.note + (' ' + BASIS_FILTER_NOTE if data.account_ids else '')
+    periods = [data.total] + [pots for _, pots in data.months] + [pots for _, pots in data.years]
+    if any(round_minor(pots.expense, 2) > 0 for pots in periods):
+        note += ' ' + BASIS_POSITIVE_NOTE
+    return f'<p class="hint box4">{_esc(note)} Umstellen in den <a href="/masterdata">Stammdaten</a>.</p>'
+
+
 def PageDashboard(db: Database, date_from: str = '', date_to: str = '', account_ids: list | None = None,
-                  view: int | None = None, today: date | None = None) -> str:
-    """Das Dashboard in der Ansicht ``view`` (``VIEWS``; ohne Angabe oder mit einem ungültigen Wert ``DEFAULT_VIEW``).
+                  view: int | None = None, today: date | None = None, basis=None) -> str:
+    """Das Dashboard in der Ansicht ``view`` (``VIEWS``; ohne Angabe oder mit einem ungültigen Wert ``DEFAULT_VIEW``) auf der
+    Grundlage ``basis`` (``BASES``: ein ``Basis`` oder sein Schlüssel; ohne Angabe oder mit einem ungültigen Wert die
+    Kontobewegungen – die Route reicht ``stored_basis(db)`` herein).
 
     Args:
         db:          Database instance
         date_from:   Beginn (YYYY-MM-DD); ohne Angabe der 1. Januar des laufenden Jahres
         date_to:     Ende (YYYY-MM-DD); ohne Angabe der 31. Dezember des laufenden Jahres
         account_ids: Konten-IDs, die zählen (``None`` = alle)
-        view:        Nummer der Ansicht – die Route reicht ``Database.get_dashboard_view()`` herein
+        view:        Nummer der Ansicht – die Route reicht ``stored_view(db)`` herein
+        basis:       Grundlage der Zahlen – die Route reicht ``stored_basis(db)`` herein
         today:       „heute“ (Standard: die Uhr) – bestimmt das laufende Jahr und wo die Linien eines laufenden Jahres enden
     """
     today = today or datetime.now().date()
@@ -1073,7 +1239,7 @@ def PageDashboard(db: Database, date_from: str = '', date_to: str = '', account_
     view = valid_view(view)
     accounts = db.fetch_accounts()
     data = load_dashboard_data(db, date_from, date_to, account_ids, today, history=view in _VIEWS_WITH_HISTORY,
-                               accounts=accounts)
+                               accounts=accounts, basis=basis)
 
     # Dritte Menüzeile wie auf jeder Seite mit Zeitraum (ohne Monatsknöpfe); die gewählten Konten bleiben in den Adressen
     s = Header1('dashboard')
@@ -1082,6 +1248,7 @@ def PageDashboard(db: Database, date_from: str = '', date_to: str = '', account_
                                       extra_params={'acct': account_ids or []}, months=MONTHS_NONE))
     # Das Raster schließt erst hinter dem Skript: Der EÜR-Kasten der Ansicht „Linien“ reicht im Schnappschuss bis dorthin
     s += f'<div class="grid4Cols gridMain dashView{view}">'
+    s += _basis_note(data)
     s += _RENDERERS[view](data)
     s += _accounts_script()
     s += '</div>'

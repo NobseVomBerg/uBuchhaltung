@@ -17,7 +17,7 @@ from db import Database
 from version import APP_VERSION
 
 from . import upload_handler
-from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data
+from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data, stored_basis
 from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
 from .pages_worktime import _persons as worktime_persons
 from .pages_trips import _own_address as trip_own_address
@@ -176,8 +176,9 @@ def _logout_form() -> str:
 
 def PageMobileHome(db: Database, year: int, today: date) -> str:
     """Die Startseite ``/m``: die Kennzahlen eines Kalenderjahres mit dem Vorjahr daneben – alle Konten, wie das Dashboard ohne
-    Kontenauswahl. Rein lesend; das Cookie des Zeitraums wird weder gelesen noch gesetzt."""
-    data = load_dashboard_data(db, f'{year:04d}-01-01', f'{year:04d}-12-31', None, today, history=False)
+    Kontenauswahl und auf derselben Grundlage (``pages_dashboard.stored_basis``: die Kacheln heißen und rechnen wie dort). Rein
+    lesend; das Cookie des Zeitraums wird weder gelesen noch gesetzt."""
+    data = load_dashboard_data(db, f'{year:04d}-01-01', f'{year:04d}-12-31', None, today, history=False, basis=stored_basis(db))
     body = f"   <h1>Kennzahlen</h1>\n{_year_switch(year, today)}{_tiles(data)}{_logout_form()}"
     return shell("uBuchhaltung", body)
 

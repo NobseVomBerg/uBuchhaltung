@@ -42,24 +42,29 @@ def Footer():
 
 
 def _dashboard_card(db: Database, query) -> str:
-    """Der Kasten „Dashboard“ der Stammdaten: Auswahl der Ansicht (``pages_dashboard.VIEWS``) und Speichern
-    (``POST /masterdata/dashboard-view``). Die Meldung darunter ist ein fester Satz zum Schlüssel ``msg`` der Adresse; ein
-    unbekannter Schlüssel zeigt nichts."""
-    from .pages_dashboard import VIEW_MESSAGES, VIEWS, stored_view
-    current = stored_view(db)
+    """Der Kasten „Dashboard“ der Stammdaten: Auswahl der Ansicht (``pages_dashboard.VIEWS``) und der Grundlage der Zahlen
+    (``pages_dashboard.BASES``), Speichern beider (``POST /masterdata/dashboard-view``). Die Meldung darunter ist ein fester Satz
+    zum Schlüssel ``msg`` der Adresse; ein unbekannter Schlüssel zeigt nichts."""
+    from .pages_dashboard import BASES, VIEW_MESSAGES, VIEWS, stored_basis, stored_view
+    current, current_basis = stored_view(db), stored_basis(db)
     options = ''.join(
         f'<option value="{number}" title="{_html.escape(hint, quote=True)}"{" selected" if number == current else ""}>'
         f'{_html.escape(name, quote=True)}</option>' for number, (name, hint) in VIEWS.items())
+    basis_options = ''.join(
+        f'<option value="{_html.escape(basis.key, quote=True)}" title="{_html.escape(basis.hint, quote=True)}"'
+        f'{" selected" if basis is current_basis else ""}>{_html.escape(basis.name, quote=True)}</option>' for basis in BASES.values())
     text, css = VIEW_MESSAGES.get(((query or {}).get('msg') or [''])[0], ('', ''))
     message = f'<p class="{css}">{_html.escape(text, quote=True)}</p>' if text else ''
     return f'''
             <div class="rectRounded">
                 <h3>📈 Dashboard</h3>
-                <p>Welche Ansicht das Dashboard zeigt</p>
+                <p>Welche Ansicht das Dashboard zeigt und woraus es rechnet</p>
                 <form method="post" action="/masterdata/dashboard-view" class="rowWithObjects">
                     <select name="view" id="dashboardView" aria-label="Ansicht des Dashboards">{options}</select>
+                    <select name="basis" id="dashboardBasis" aria-label="Grundlage der Zahlen">{basis_options}</select>
                     <input type="submit" value="Speichern" class="coloredButton btn-sm bg-green">
                 </form>
+                <p class="hint">{_html.escape(current_basis.hint, quote=True)}</p>
                 {message}
             </div>
     '''

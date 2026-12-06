@@ -570,7 +570,7 @@ Eine Zeile je Einstellung. Jeder Benutzer hat seine eigene Datenbank, die Tabell
 
 | Spalte | Typ | Constraints | Beschreibung |
 |--------|-----|-------------|--------------|
-| Name | TEXT | PRIMARY KEY | Name der Einstellung, nur aus der Positivliste `db.settings.SETTING_NAMES`: `dashboard_view` = die gewählte Ansicht des Dashboards (ihre Nummer als Text) |
+| Name | TEXT | PRIMARY KEY | Name der Einstellung, nur aus der Positivliste `db.settings.SETTING_NAMES`: `dashboard_view` = die gewählte Ansicht des Dashboards (ihre Nummer als Text), `dashboard_basis` = die Grundlage seiner Zahlen (`geld`, `euer`, `bwa`) |
 | Value | TEXT | NOT NULL | der Wert: ein Text von 1 bis 200 Zeichen (`SETTING_VALUE_MAX`), ohne Steuerzeichen |
 
 Gelesen und geschrieben wird allein über `Database.get_setting` und `Database.set_setting` (`db/settings.py`). `set_setting` lehnt einen unbekannten Namen und einen Wert ab, der kein Text von 1 bis 200 Zeichen ohne Steuerzeichen ist
