@@ -9,6 +9,7 @@ import html as _html
 from decimal import Decimal
 from db import Database
 from db.accounts import is_business_only
+from db.reporting import CLEARING_ACCOUNT_NUMBER
 from money import fmt_eur
 from tax_groups import pct_text
 from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number
@@ -676,11 +677,27 @@ def _skr_select(db: Database, account, is_cash, names):
             f'<small class="hint">{_html.escape(SKR_ACCOUNT_HINT)}</small>')
 
 
+def _account_kind(row):
+    """Die Art eines Zahlungskontos für die Anzeige: „Bank“, sonst (``IsCash = 1``) „Verrechnungskonto“, wenn es das Konto 1460 trägt (so führen
+    ältere Bestände es), und „Kasse“ für jedes andere. Nur ein Wort für die Seite – gerechnet wird überall mit ``IsCash`` und der Nummer."""
+    if row[6] != 1:
+        return 'Bank'
+    return 'Verrechnungskonto' if (row[7] if len(row) > 7 else None) == CLEARING_ACCOUNT_NUMBER else 'Kasse'
+
+
+#: Die Rückfrage vor dem Löschen eines Zahlungskontos ohne Bank (fester Text ohne Anführungszeichen: Er steht im ``onclick`` der Liste)
+CASH_DELETE_QUESTION = 'Konto wirklich löschen? Gibt es danach keine Kasse mehr, legt die App eine neue an.'
+#: Dasselbe für ein Verrechnungskonto (Konto ohne Bank auf 1460): Die Stammdaten können keines anlegen, der Import legt keines an
+CLEARING_DELETE_QUESTION = ('Verrechnungskonto wirklich löschen? Es lässt sich hier nicht wieder anlegen: Umsätze eines Imports auf 1460 '
+                            'bleiben danach ohne Bewegung.')
+
+
 def PageBankAccounts(db: Database, edit_id=None, error=None):
     """Bankkonten (Stammdaten): Übersicht links, Inline-Formular rechts.
 
     Kasse-Konten sind bis auf das Konto im Kontenrahmen schreibgeschützt (Name/Typ
-    fix); reine Bankkonten sind voll editierbar und löschbar. Das Konto im Kontenrahmen
+    fix); reine Bankkonten sind voll editierbar. Löschbar ist jedes Konto, an dem nichts mehr
+    hängt (``Database.delete_account`` prüft und lehnt mit Klartext ab). Das Konto im Kontenrahmen
     wird aus dem Kontenrahmen gewählt (``_skr_select``); die Liste nennt in Warnfarbe,
     wo es fehlt oder der Kontenrahmen die Nummer nicht kennt.
     """
@@ -708,7 +725,8 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
     ea_business_only = is_business_only(edit_acc[8] if edit_acc and len(edit_acc) > 8 else 1)
 
     if edit_acc:
-        form_title = "Kasse-Konto bearbeiten" if is_cash else "Bankkonto bearbeiten"
+        kind = _account_kind(edit_acc)
+        form_title = "Bankkonto bearbeiten" if not is_cash else "Kasse-Konto bearbeiten" if kind == 'Kasse' else f"{kind} bearbeiten"
     else:
         form_title = "Neues Bankkonto"
     id_row = (f'<input type="hidden" name="id" value="{edit_acc[0]}">' if edit_acc else '')
@@ -721,7 +739,8 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
                           'formaction="/masterdata/bankaccounts/add" class="coloredButton btn-sm bg-green">')
 
     if is_cash:
-        note = '<p class="muted">Kasse-Konto: Name und Typ können nicht geändert werden.</p>'
+        kind = _account_kind(edit_acc)
+        note = f'<p class="muted">{"Kasse-Konto" if kind == "Kasse" else kind}: Name und Typ können nicht geändert werden.</p>'
         fields = (
             f'<input type="hidden" name="name" value="{ea_name}">'
             f'<input type="hidden" name="holder" value="{ea_holder}">'
@@ -729,7 +748,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             f'<input type="hidden" name="bic" value="{ea_bic}">'
             f'<input type="hidden" name="bank_name" value="{ea_bank}">'
             f'<tr><td>Bezeichnung:</td><td>{ea_name}</td></tr>'
-            f'<tr><td>Typ:</td><td>Kasse</td></tr>'
+            f'<tr><td>Typ:</td><td>{kind}</td></tr>'
             f'{skr_row}'
         )
     else:
@@ -769,7 +788,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             <tr><th>ID</th><th>Bezeichnung</th><th>Inhaber</th><th>IBAN</th><th>BIC</th><th>Bank</th><th>Typ</th><th>SKR-Konto</th><th>Aktionen</th></tr>
     '''
     for row in rows:
-        account_type = "Kasse" if row[6] == 1 else "Bank"
+        account_type = _account_kind(row)
         skr = row[7] if len(row) > 7 else None
         if not skr:
             skr_display = f'<span class="warnColor">⚠ {_html.escape(SKR_LIST_MISSING)}</span>'
@@ -781,9 +800,10 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
               f"<td>{_html.escape(str(row[4] or ''))}</td><td>{_html.escape(str(row[5] or ''))}</td><td>{account_type}</td><td>{skr_display}</td>")
         edit_title = "SKR zuweisen" if row[6] == 1 else "Bearbeiten"
         actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='{edit_title}'>&#9998;</a>"
-        if row[6] != 1:  # nur reine Bankkonten löschbar (Kasse nicht)
-            actions += (" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "
-                        f"onclick=\"appConfirmPost('/masterdata/bankaccounts/delete?id={row[0]}', 'Konto wirklich löschen?')\">&#128465;</a>")
+        # Die Rückfrage ist ein fester Text; ob sich das Konto löschen lässt, entscheidet ``delete_account`` (Verweise, Sätze auf seiner Nummer)
+        question = {'Bank': 'Konto wirklich löschen?', 'Kasse': CASH_DELETE_QUESTION}.get(account_type, CLEARING_DELETE_QUESTION)
+        actions += (" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "
+                    f"onclick=\"appConfirmPost('/masterdata/bankaccounts/delete?id={row[0]}', '{question}')\">&#128465;</a>")
         s += f"<td>{actions}</td></tr>"
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
