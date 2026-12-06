@@ -15,7 +15,7 @@ Aufruf (im Projektordner)::
 
     python tools/make_mobile_icons.py
 
-Braucht Pillow (kommt mit pdfplumber aus ``requirements.txt``). Die Dateien liegen im Projektordner neben ``favicon.ico``; die
+Braucht Pillow (kommt mit pdfplumber aus ``requirements.txt``). Die Dateien liegen in ``static/`` neben ``favicon.ico``; die
 App liefert sie von dort aus.
 """
 import os
@@ -43,7 +43,7 @@ def main() -> int:
     touch = Image.new('RGB', (TOUCH_SIZE, TOUCH_SIZE), TOUCH_BACKGROUND)
     small = source.resize((inner, inner), Image.Resampling.LANCZOS)
     touch.paste(small, (TOUCH_MARGIN, TOUCH_MARGIN), small)
-    target = os.path.join(ROOT, TOUCH_NAME)
+    target = os.path.join(ROOT, 'static', TOUCH_NAME)
     touch.save(target, optimize=True)
     print('geschrieben:', target)
     return 0
