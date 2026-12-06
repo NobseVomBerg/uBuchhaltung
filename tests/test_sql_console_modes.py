@@ -1027,7 +1027,7 @@ def test_the_log_text_helper_removes_exactly_the_whitespace_of_sqlite_at_the_edg
 def test_the_whitespace_of_the_console_and_of_the_log_helpers_is_the_whitespace_sqlite_knows():
     """Gegen SQLite selbst: Zwischen zwei Wörtern gilt als Leerraum genau, was ``_SQLITE_SPACE`` nennt – und ``_SQL_WHITESPACE`` (die Zerlegung des Protokolls) ist
     dieselbe Menge. Ein Seitenvorschub gehört dazu, ein senkrechter Tabulator nicht."""
-    from document_parser import _SQL_WHITESPACE
+    from importers.document_parser import _SQL_WHITESPACE
     with contextlib.closing(sqlite3.connect(":memory:")) as con:
         accepted = set()
         for code in list(range(1, 0x21)) + [0x7f]:

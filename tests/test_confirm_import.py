@@ -19,7 +19,7 @@ import json
 import pytest
 
 import userctx
-from document_parser import DocumentParser, pending_import_path
+from importers.document_parser import DocumentParser, pending_import_path
 from server import handlers
 from server.import_preview import match_account
 

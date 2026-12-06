@@ -24,9 +24,9 @@ import stat
 
 import pytest
 
-import document_parser
+from importers import document_parser
 import userctx
-from document_parser import DocumentExists, DocumentParser
+from importers.document_parser import DocumentExists, DocumentParser
 from server import upload_handler
 from server.upload_handler import UPLOAD_FAILED
 from tests.test_backup_download import admin_dir, make_symlink

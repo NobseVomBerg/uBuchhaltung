@@ -1190,7 +1190,7 @@ def test_the_hint_is_masked_and_uses_existing_classes_only(db):
     page = PageMiscellaneous(db)
     block = page.split('Es gibt bereits')[0].rsplit('<p', 1)[1]
     assert block.startswith(' class="warnColor">')                                           # schon vorhanden in buch.css
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'buch.css'), encoding='utf-8') as css:
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'buch.css'), encoding='utf-8') as css:
         assert '.warnColor' in css.read()
 
 

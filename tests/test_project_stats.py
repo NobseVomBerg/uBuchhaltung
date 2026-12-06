@@ -202,8 +202,8 @@ def test_mjs_lines_count_without_blank_lines_block_and_line_comments(source, exp
 SELECTION_FILES = {
     # zählen
     'main.py': 'x = 1\n',
-    'buch.css': 'a { }\n',
-    'mobil.css': 'b { }\n',
+    'static/buch.css': 'a { }\n',
+    'static/mobil.css': 'b { }\n',
     'server/app.py': 'y = 2\n',
     'tools/x.mjs': 'const a = 1;\n',
     'tools/z.py': 'z = 3\n',
@@ -237,7 +237,8 @@ SELECTION_FILES = {
     'nested/deeper/backup/q.py': 'x = 1\n',
 }
 SELECTED = {
-    ('code', 'buch.css'), ('code', 'main.py'), ('code', 'mobil.css'), ('code', 'server/app.py'), ('code', 'tools/x.mjs'), ('code', 'tools/z.py'),
+    ('code', 'main.py'), ('code', 'server/app.py'), ('code', 'static/buch.css'), ('code', 'static/mobil.css'), ('code', 'tools/x.mjs'),
+    ('code', 'tools/z.py'),
     ('tests', 'tests/conftest.py'), ('tests', 'tests/helpers.py'), ('tests', 'tests/test_a.py'),
     ('data', 'seed_data/a.json'), ('data', 'seed_data/test/b.json'),
 }
@@ -442,7 +443,7 @@ def test_collect_cases_runs_pytest_in_the_project_folder_with_a_time_limit(monke
 # ── 6. main: Schreiben, --check, --print ─────────────────────────────────────
 SMALL_PROJECT = {
     'app.py': '"""Doc."""\nx = 1\n',
-    'buch.css': 'a { }\n',
+    'static/buch.css': 'a { }\n',
     'tests/test_a.py': 'def test_a():\n    pass\n\n\ndef test_b():\n    pass\n',
     'seed_data/a.json': '{}\n',
 }
@@ -829,7 +830,7 @@ def test_about_uses_existing_classes_and_no_inline_style(monkeypatch, tmp_path):
     start = html.index('<br><br><div class="grid1Col700">')
     section = html[start:html.index('</p></div>', start)]
     assert 'style=' not in section and '<script' not in section
-    css = _read(os.path.join(ROOT, 'buch.css')).decode('utf-8')
+    css = _read(os.path.join(ROOT, 'static', 'buch.css')).decode('utf-8')
     for name in ('grid1Col700', 'reportTable', 'hint'):
         assert f'.{name}' in css
         assert f'class="{name}"' in section

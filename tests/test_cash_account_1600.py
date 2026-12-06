@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
-import demo_seed
+from demo import seed as demo_seed
 from db import Database, _CoreMixin
 from importers.wiso_fdb import DEFAULT_LIQUID_ACCOUNTS
 from money import to_minor

@@ -50,7 +50,7 @@ nicht über den Text läuft (CAMT, CSV), liest der Upload-Handler selbst (`serve
    in ihr Zeitlimit; reicht sie nicht, ist der Grund `busy`); scheitert das Lesen, ist es ein Fehler dieser Datei – auch ein erschöpfter Speicher
    kommt nie als Ergebnis zurück (`pdftext.out_of_memory` in den Lesern, Prüfung des Spitzenverbrauchs im Worker). Jede Seite wird nach dem Lesen
    freigegeben (`page.close()`), der Speicher hängt nicht von der Seitenzahl ab. Dasselbe Lesen liefert das Datum beim Upload der Seite *Belege*.
-3. PDF-Auszüge legt `document_parser.py` (im Serverprozess) unter `<Datenordner>/Belege/<Jahr>/Konten/<Bank>/` ab; CAMT und CSV werden nur im
+3. PDF-Auszüge legt `importers/document_parser.py` (im Serverprozess) unter `<Datenordner>/Belege/<Jahr>/Konten/<Bank>/` ab; CAMT und CSV werden nur im
    Speicher gelesen.
 4. Die Vorschau (`server/import_preview.py`) zeigt neu, Duplikat und unvollständig; `POST /confirm_transactions` legt
    `BookingType='bank'` an. Duplikate, Auswahl einzelner Umsätze und die Grenzen: `docs/regeln/import.md`.

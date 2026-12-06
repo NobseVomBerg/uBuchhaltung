@@ -954,7 +954,7 @@ def test_the_texts_reach_the_script_only_through_script_json_and_never_by_replac
 
 
 def test_the_stylesheet_has_the_rules_and_wins_against_the_white_sheet_of_the_form_in_both_color_schemes():
-    sheet = (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'buch.css').read_text(encoding='utf-8')
+    sheet = (pathlib.Path(pages_invoice.__file__).resolve().parent.parent / 'static' / 'buch.css').read_text(encoding='utf-8')
 
     def rule(selector):
         found = re.search(r'(?m)^\s*' + re.escape(selector) + r'\s*\{([^}]*)\}', sheet)

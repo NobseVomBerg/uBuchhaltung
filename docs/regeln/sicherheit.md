@@ -127,7 +127,7 @@ Beide starten ihr Kind über EINEN Läufer, `childproc.run` – nicht aufweichen
   sie liegt am Aufrufer.
 - **Kein Schalter, der die Isolation abschaltet:** Tests ersetzen den Einstieg (`document_parser.parse_document_isolated`, `receipt_reading.isolated.read_isolated`) oder geben einen eigenen Befehl (`command=`).
 
-## E-Mail-Versand (`email_sender.py`)
+## E-Mail-Versand (`server/email_sender.py`)
 
 - Immer verschlüsselt mit Zertifikatsprüfung (`ssl.create_default_context()`; Port 465 `SMTP_SSL`, sonst STARTTLS – ohne STARTTLS-Angebot keine Anmeldung). Kein Abschalt-Schalter; eigenes CA-Zertifikat über `SSL_CERT_FILE` (`DEPLOYMENT.md`).
 - Nutzermeldungen nennen nie Exception-Text oder Serverpfade (voller Fehler im Server-Log). Namen über `formataddr`, CR/LF wird abgelehnt.

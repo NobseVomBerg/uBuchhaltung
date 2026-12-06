@@ -10,10 +10,10 @@
 - Zugangsdaten aus Windows-Anmeldeinformationsverwaltung, keyring oder Umgebung, nie im Repo; über `http://` nur an den eigenen Rechner, sonst nur mit `UBUCHHALTUNG_MCP_ALLOW_HTTP`.
   Registrierung nur lokal (`claude mcp add --scope local`), Einrichtung in `DEPLOYMENT.md`.
 
-## Demo-Modus (`UBUCHHALTUNG_DEMO=1`, `demo.py`)
+## Demo-Modus (`UBUCHHALTUNG_DEMO=1`, `demo/__init__.py`)
 
 - Demodaten **ausschließlich unter `data/users/demo/`**, nur geladen, wenn das Verzeichnis fehlt oder leer ist und es keinen Benutzer `demo` gibt – **diese Garantie nie aufweichen**.
-  Jeder Besucher arbeitet als `demo` (kein Administrator); `demo` ist wie `tests` ein reservierter Benutzername. Demodaten (`demo_seed.py`, `seed_data/test/demo_scenario.json`) entstehen über die App-eigenen Code-Pfade, relativ zum Startdatum; pytest-Testdaten bleiben getrennt.
+  Jeder Besucher arbeitet als `demo` (kein Administrator); `demo` ist wie `tests` ein reservierter Benutzername. Demodaten (`demo/seed.py`, `seed_data/test/demo_scenario.json`) entstehen über die App-eigenen Code-Pfade, relativ zum Startdatum; pytest-Testdaten bleiben getrennt.
 - **Der Demo-Modus nimmt gar keine Datei eines Besuchers an** (403 vor dem Lesen, die Seite zeigt den Satz statt der Ablage/Dateiauswahl):
   - WISO-Datenbank (`wiso_upload.DEMO_REFUSED`), Belege `POST /receipts/upload` (`upload_handler.RECEIPTS_DEMO_REFUSED`), Kontoauszüge `POST /upload_receipts` (`upload_handler.STATEMENTS_DEMO_REFUSED`; `POST /confirm_transactions` und `POST /import/discard` ebenfalls 403, gelöscht wird nichts;
     `tests/test_statement_upload_demo.py`), Logo `POST /masterdata/contacts/upload-logo` (`handlers.LOGO_DEMO_REFUSED`), WISO-Textexport `POST /wiso/import` (`handlers.WISO_TEXT_DEMO_REFUSED`).

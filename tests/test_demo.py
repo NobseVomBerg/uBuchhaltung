@@ -19,7 +19,7 @@ import pytest
 
 import auth
 import demo
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database
 from server.pages import Header1

@@ -48,7 +48,7 @@ from types import SimpleNamespace
 import pytest
 
 import auth
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from receipt_reading import READER_VERSION
 from server import app as server_app

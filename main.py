@@ -6,8 +6,8 @@ uBuchhaltung - Simple Accounting Software
 Entry point for the web server
 """
 import demo
-import layout
-from document_parser import DocumentParser
+from server import layout
+from importers.document_parser import DocumentParser
 from server import run_server
 
 if __name__ == "__main__":

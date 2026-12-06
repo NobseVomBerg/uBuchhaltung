@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-import document_parser
+from importers import document_parser
 import userctx
 from server import receipt_files
 from tests.test_receipt_file import admin_dir

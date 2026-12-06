@@ -50,7 +50,7 @@ ENV_VAR = "UBUCHHALTUNG_DEMO"
 MARKER_FILE = ".demo"
 USERNAME = "demo"
 # Das Logo der erfundenen Demo-Firma (gezeichnet von tools/make_demo_logo.py) und sein Name im ``logos``-Ordner des Benutzers
-DEMO_LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_data", "test", "demo_logo.png")
+DEMO_LOGO = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seed_data", "test", "demo_logo.png")
 DEMO_LOGO_NAME = "demo_logo.png"
 
 BANNER_TEXT = "Demo-Modus – Beispieldaten, nicht für die echte Buchhaltung"
@@ -150,7 +150,7 @@ def _seed():
     try:
         db = Database()
         db.load_test_seed_data(include_invoices=False, include_dated=False)
-        from demo_seed import load_demo_scenario
+        from demo.seed import load_demo_scenario
         load_demo_scenario(db)
         _install_logo(db)
         # Marker zuletzt: bricht das Laden ab, bleibt das Verzeichnis „belegt“ und

@@ -544,7 +544,7 @@ def test_the_desktop_pages_keep_their_stylesheet_with_the_automatic_login(server
 
 # ── 15. Die Stylesheet-Datei ─────────────────────────────────────────────────
 def test_the_stylesheet_file_is_there_and_loads_nothing_else():
-    path = os.path.join(PROJECT_ROOT, 'mobil.css')
+    path = os.path.join(PROJECT_ROOT, 'static', 'mobil.css')
     assert os.path.isfile(path)
     with open(path, encoding='utf-8') as f:
         css = f.read()
@@ -553,5 +553,5 @@ def test_the_stylesheet_file_is_there_and_loads_nothing_else():
 
 
 def test_the_served_stylesheet_is_the_file(server_port, auto_login):
-    with open(os.path.join(PROJECT_ROOT, 'mobil.css'), 'rb') as f:
+    with open(os.path.join(PROJECT_ROOT, 'static', 'mobil.css'), 'rb') as f:
         assert get(server_port, '/mobil.css').body == f.read()

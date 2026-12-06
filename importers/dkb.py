@@ -33,7 +33,7 @@ class DkbImporter(StatementImporter):
                 or 'kontoauszug_' in (filename or '').lower())
 
     def parse(self, filepath: str, text: Optional[str] = None) -> BankStatement:
-        from document_parser import DocumentParser
+        from importers.document_parser import DocumentParser
         raw = DocumentParser.__new__(DocumentParser).parse_bank_statement_dkb(filepath)
         statement = BankStatement(
             bank_code=raw.get('bank_code') or self.bank_code,

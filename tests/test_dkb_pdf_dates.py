@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from document_parser import DocumentParser
+from importers.document_parser import DocumentParser
 from tests.test_backup_download import admin_dir
 from tests.test_statement_import_guards import OWN_IBAN
 from tests.test_statement_read_isolated import dkb_pages, dkb_pdf

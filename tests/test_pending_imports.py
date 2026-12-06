@@ -22,7 +22,7 @@ import stat
 import pytest
 
 import userctx
-from document_parser import (PENDING_MAX_AGE, PENDING_NAME, DocumentParser, pending_import_path, rewrite_pending_import,
+from importers.document_parser import (PENDING_MAX_AGE, PENDING_NAME, DocumentParser, pending_import_path, rewrite_pending_import,
                              sweep_pending_imports)
 from server import app as server_app
 from server import handlers
@@ -122,7 +122,7 @@ def test_a_save_never_writes_through_a_link_or_over_a_file(tmp_path, monkeypatch
     taken = _id('a')
     os.makedirs(_folder(str(tmp_path)))
     os.symlink(str(victim), os.path.join(_folder(str(tmp_path)), f'{taken}.json'))
-    monkeypatch.setattr('document_parser.secrets.token_hex', lambda size: taken)          # die Kennung ist schon vergeben
+    monkeypatch.setattr('importers.document_parser.secrets.token_hex', lambda size: taken)          # die Kennung ist schon vergeben
     with pytest.raises(FileExistsError):
         parser.save_parsed_data('x', {'files': []})
     assert victim.read_text(encoding='utf-8') == 'bleibt'
@@ -204,7 +204,7 @@ def test_the_limit_can_be_given_and_the_constant_is_read_at_each_call(tmp_path, 
     base = str(tmp_path)
     _put(f'{_id("1")}.json', age=NOW - 100, base=base)
     assert sweep_pending_imports(base, now=NOW, max_age=200) == 0
-    monkeypatch.setattr('document_parser.PENDING_MAX_AGE', 50)
+    monkeypatch.setattr('importers.document_parser.PENDING_MAX_AGE', 50)
     assert sweep_pending_imports(base, now=NOW) == 1
 
 
@@ -336,7 +336,7 @@ def test_rewrite_replaces_the_file_whole_and_a_failure_keeps_the_old_one(tmp_pat
     def refuse(source, target):
         raise OSError('nicht ersetzbar')
 
-    monkeypatch.setattr('document_parser.os.replace', refuse)
+    monkeypatch.setattr('importers.document_parser.os.replace', refuse)
     with pytest.raises(OSError):
         rewrite_pending_import(path, {'noch neuer': True})
     assert json.loads(_read(path)) == {'neu': True}                            # die alte Datei ist unberührt

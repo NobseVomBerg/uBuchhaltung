@@ -264,7 +264,7 @@ class SmtpRecorder:
 def fake_smtp(monkeypatch):
     """SMTP-Versand ersetzen (kein Netz): Zugangsdaten sind gesetzt, ``smtplib.SMTP`` ist ein
     :class:`SmtpRecorder`. Liefert den Recorder."""
-    import email_sender
+    from server import email_sender
     recorder = SmtpRecorder()
     monkeypatch.setenv('SMTP_USER', 'versand@example.com')
     monkeypatch.setenv('SMTP_PASSWORD', 'geheim-test')

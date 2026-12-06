@@ -482,7 +482,7 @@ def _richtext_paragraphs(html_text):
     Der Text läuft zuerst durch die Positivliste (``richtext.sanitize_richtext``): Altbestand
     und Importe kommen roh aus der Datenbank, und reiner Text mit einem ``<`` (Zahlungstext
     „<14 Tagen“) bliebe sonst als vermeintliches Tag auf der Strecke."""
-    from richtext import sanitize_richtext
+    from export.richtext import sanitize_richtext
     html_text = sanitize_richtext(html_text)
     if not html_text:
         return []

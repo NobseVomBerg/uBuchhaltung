@@ -131,7 +131,7 @@ def test_mail_with_an_unusable_smtp_port_says_so_and_sends_nothing(mail, monkeyp
 
 
 def test_an_unexpected_error_of_the_mail_route_is_logged_but_not_shown(mail, monkeypatch, capsys):
-    import email_sender
+    from server import email_sender
 
     def broken(self, *args, **kwargs):
         raise RuntimeError('geheim: /var/lib/buch/privat/pfad')

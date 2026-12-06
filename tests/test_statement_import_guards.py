@@ -32,7 +32,7 @@ from decimal import Decimal
 import pytest
 
 import importers
-from document_parser import DocumentParser
+from importers.document_parser import DocumentParser
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
 from importers import pdftext, vbr
 from importers.base import BankStatement, StatementTransaction

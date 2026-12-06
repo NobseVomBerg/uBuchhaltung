@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from document_parser import DocumentParser
+from importers.document_parser import DocumentParser
 from importers import camt, check_statement
 from importers.camt import CamtError, parse_upload, parse_xml
 from server import handlers

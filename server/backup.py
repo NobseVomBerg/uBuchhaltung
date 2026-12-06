@@ -69,7 +69,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime
 
 import version
-from document_parser import _find_sevenzip
+from importers.document_parser import _find_sevenzip
 
 from . import wiso_upload
 

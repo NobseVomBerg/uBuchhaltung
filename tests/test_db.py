@@ -32,7 +32,7 @@ class TestSqlLogQuoting:
 
     @pytest.fixture
     def captured(self, monkeypatch):
-        import document_parser
+        from importers import document_parser
 
         class _Capture:
             last = None

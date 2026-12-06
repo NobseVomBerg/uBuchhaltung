@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-# Ensure the project root is on sys.path so `db`, `document_parser` etc. are importable.
+# Ensure the project root is on sys.path so `db`, `importers` etc. are importable.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)

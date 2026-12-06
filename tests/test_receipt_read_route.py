@@ -707,7 +707,7 @@ def test_the_read_column_has_a_minimum_width_through_a_class_of_the_stylesheet(s
     assert '<th class="readCell">Gelesen</th>' in page
     assert len(re.findall(r'<td class="readCell">', page)) == 2                      # je Zeile eine Datenzelle, auch ohne Datei
     assert [cell for cell in Dom(page).all('td') if cell.get('class') == 'readCell' and 'style' in cell] == []
-    stylesheet = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'buch.css')
+    stylesheet = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'buch.css')
     with open(stylesheet, encoding='utf-8') as handle:
         assert re.search(r'^\.readCell\s*\{\s*min-width:\s*14em;\s*\}', handle.read(), re.M)
 

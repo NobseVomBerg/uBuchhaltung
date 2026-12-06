@@ -45,10 +45,10 @@ import zlib
 from decimal import Decimal
 
 import money
-from demo_seed import _clip_day, _month_start
+from demo.seed import _clip_day, _month_start
 from tax_groups import parse_rate_bp
 
-_ROOT = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HISTORY_FILE = os.path.join(_ROOT, "seed_data", "test", "demo_history.json")
 SCENARIO_FILE = os.path.join(_ROOT, "seed_data", "test", "demo_scenario.json")
 ARTICLES_FILE = os.path.join(_ROOT, "seed_data", "test", "test_articles.json")

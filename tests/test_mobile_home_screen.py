@@ -37,7 +37,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = 'public, max-age=86400'
 PNG_SIGNATURE = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 PNG_TYPE, MANIFEST_TYPE = 'image/png', 'application/manifest+json'
-# Adresse → (Datei im Projektordner, Content-Type)
+STATIC = os.path.join(ROOT, 'static')
+# Adresse → (Datei in ``static/``, Content-Type)
 FILES = {
     '/manifest.webmanifest': ('manifest.webmanifest', MANIFEST_TYPE),
     '/icon-192.png': ('icon-192.png', PNG_TYPE),
@@ -52,7 +53,8 @@ DAY = 24 * 3600
 
 # ── Hilfen ───────────────────────────────────────────────────────────────────
 def file_bytes(name):
-    with open(os.path.join(ROOT, name), 'rb') as handle:
+    """Die Bytes einer festen Datei der App (``static/``)."""
+    with open(os.path.join(STATIC, name), 'rb') as handle:
         return handle.read()
 
 
@@ -218,10 +220,10 @@ def test_the_table_of_the_server_is_the_one_of_these_tests():
 
 
 @pytest.mark.parametrize('path', PATHS)
-def test_a_home_screen_file_lies_in_the_project_folder_under_a_plain_name(path):
+def test_a_home_screen_file_lies_in_the_static_folder_under_a_plain_name(path):
     name, _type = server_app._HOME_SCREEN_FILES[path]
     assert '/' not in name and '\\' not in name and '..' not in name and name
-    assert os.path.isfile(os.path.join(ROOT, name))
+    assert os.path.isfile(os.path.join(STATIC, name))
     assert path == '/' + name
 
 
@@ -284,7 +286,7 @@ def test_a_home_screen_file_gets_no_session_cookie_and_does_not_renew(server_por
 
 # ── 11. Das Manifest ─────────────────────────────────────────────────────────
 def manifest():
-    return json.loads(text_of('manifest.webmanifest'))
+    return json.loads(text_of('static/manifest.webmanifest'))
 
 
 def test_the_manifest_is_valid_json_with_the_fixed_values():
@@ -394,9 +396,9 @@ def test_the_dashboard_names_none_of_them(server_port, site):
 
 # ── 14. tools/make_mobile_icons.py ───────────────────────────────────────────
 def test_the_icon_tool_reads_without_writing_anything():
-    before = sorted(os.listdir(ROOT))
+    before = sorted(os.listdir(ROOT)), sorted(os.listdir(STATIC))
     tool = load_tool('make_mobile_icons')
-    assert sorted(os.listdir(ROOT)) == before
+    assert (sorted(os.listdir(ROOT)), sorted(os.listdir(STATIC))) == before
     assert os.path.normpath(tool.SOURCE) == os.path.normpath(os.path.join(ROOT, 'docs', 'icon.png'))
     assert os.path.isfile(tool.SOURCE)
     assert tuple(tool.MANIFEST_SIZES) == (192, 512)
@@ -424,12 +426,14 @@ def test_every_mobile_page_has_its_light_and_its_dark_picture_and_nothing_else_l
     assert sorted(os.listdir(os.path.join(ROOT, 'docs', 'mobil'))) == sorted(expected)
 
 
-def test_the_screenshot_tool_copies_files_that_exist_including_the_home_screen_ones():
-    tool = load_tool('screenshots_mobile')
-    for name in tool.STATIC_FILES:
-        assert os.path.isfile(os.path.join(ROOT, name)), name
-    assert 'mobil.css' in tool.STATIC_FILES
-    assert {name for name, _type in FILES.values()} <= set(tool.STATIC_FILES)
+def test_the_app_finds_its_static_files_without_the_working_directory(tmp_path, monkeypatch):
+    """Die Werkzeuge für Bildschirmfotos starten die App in einem leeren Ordner (``./data`` entsteht dort) und kopieren nichts mehr
+    hinein: Die festen Dateien liegen in ``static/`` neben dem Paket ``server`` – gefunden über den Ort des Moduls."""
+    monkeypatch.chdir(tmp_path)
+    assert os.path.isabs(server_app.STATIC_DIR) and os.path.samefile(server_app.STATIC_DIR, STATIC)
+    for name in ['buch.css', 'mobil.css', 'favicon.ico'] + [name for name, _type in FILES.values()]:
+        assert os.path.isfile(os.path.join(server_app.STATIC_DIR, name)), name
+    assert not hasattr(load_tool('screenshots_mobile'), 'STATIC_FILES')
 
 
 # ── 16. README und DEPLOYMENT.md ─────────────────────────────────────────────

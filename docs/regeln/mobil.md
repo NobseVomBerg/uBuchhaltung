@@ -5,7 +5,7 @@ der Gerätetest: `docs/aufgaben.md`.
 
 ## Grundsätze
 
-- **Eigenes Gerüst, eigene Datei:** `server/pages_mobile.py` (`shell`) und `mobil.css`. Mobile Seiten laden nur `mobil.css`, die Seiten
+- **Eigenes Gerüst, eigene Datei:** `server/pages_mobile.py` (`shell`) und `static/mobil.css`. Mobile Seiten laden nur `mobil.css`, die Seiten
   für den PC nur `buch.css`; es gibt keine gemeinsame dritte Datei. Übernommenes (Farben der Kennzahl-Kacheln, helles/dunkles Schema)
   ist eine Kopie – wer es ändert, ändert beide Dateien. Kein `style`-Attribut, keine Klasse aus `buch.css`.
 - **`/mobil.css`** wird wie `/buch.css` ausgeliefert: Ausnahme im Türsteher, `_LOCK_FREE_ROUTES`, ein Jahr `immutable`, eingebunden mit
@@ -117,7 +117,7 @@ der Gerätetest: `docs/aufgaben.md`.
 ## Startbildschirm
 
 - `manifest.webmanifest` (`start_url` und `scope` `/m`, `display: standalone`), `icon-192.png`, `icon-512.png` und
-  `apple-touch-icon.png` liegen im Projektordner neben `favicon.ico`; jede mobile Seite – auch die Anmeldung – nennt Manifest,
+  `apple-touch-icon.png` liegen in `static/` neben `favicon.ico` (`server.app.STATIC_DIR`: über den Ort des Moduls gefunden, nicht über das Arbeitsverzeichnis); jede mobile Seite – auch die Anmeldung – nennt Manifest,
   Symbol und `theme-color` im Kopf (`pages_mobile.shell`).
 - **Feste Dateien ohne Daten, lesend ohne Anmeldung** (`_HOME_SCREEN_FILES`, Teil von `_OPEN_STATIC_ROUTES`): Ein Browser holt
   das Manifest ohne Cookies. Dieselbe Ausnahme im Türsteher wie `/mobil.css` – nur lesend (GET; HEAD beantwortet der Server

@@ -991,7 +991,7 @@ def test_the_form_keeps_the_confirmation_above_the_button(db):
 
 def test_the_page_stays_inside_the_existing_classes(db):
     page = PageMiscellaneous(db)
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'buch.css'), encoding='utf-8') as css:
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'buch.css'), encoding='utf-8') as css:
         sheet = css.read()
     form = _form(page)
     for name in set(re.findall(r'class="([^"]+)"', form)) | {'errorColor', 'hint'}:

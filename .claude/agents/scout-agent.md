@@ -30,12 +30,12 @@ Installieren der Abhängigkeiten für einen Prüflauf (unten).
 - `export/` — PDF/A (`pdfa.py`), E-Rechnung (`einvoice_model.py`,
   `cii_invoice.py`, `xrechnung_invoice.py`), Ablage (`invoice_files.py`)
 - `seed_data/` — Kontenrahmen SKR04, Steuerschlüssel; `seed_data/test/`
-  Testdaten und `demo_scenario.json` (Demo-Modus, `demo.py`, `demo_seed.py`)
+  Testdaten und `demo_scenario.json` (Demo-Modus, `demo/__init__.py`, `demo/seed.py`)
 - `tests/` — pytest-Suite, Fixtures in `conftest.py`, Rohdaten in
   `tests/fixtures/`; `tests/check_anonymized.py` ist der
   Anonymisierungs-Guard (kein Test)
-- Doku: `CLAUDE.md` (Kern), `docs/regeln/*.md` (Regeln je Bereich), `AGENTS.md`, `DB_MODEL.md`,
-  `PARSER_README.md`, `DEPLOYMENT.md`, offene Aufgaben in `docs/aufgaben.md`
+- Doku: `CLAUDE.md` (Kern), `docs/regeln/*.md` (Regeln je Bereich), `AGENTS.md`, `docs/DB_MODEL.md`,
+  `docs/PARSER_README.md`, `DEPLOYMENT.md`, offene Aufgaben in `docs/aufgaben.md`
 
 ## Nachschlagen
 

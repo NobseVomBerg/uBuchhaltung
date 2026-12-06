@@ -303,7 +303,7 @@ class SeedMixin:
         """Lädt Testdaten aus seed_data/test/ (Kontakte, Bankkonten, Belege, Buchungen).
 
         Idempotent: bereits vorhandene Einträge werden übersprungen. Prüft nicht, ob der Bestand leer ist. Die
-        Oberfläche bietet es nicht an; aufgerufen wird es vom Demo-Modus (``demo.py``, ``include_invoices=False``,
+        Oberfläche bietet es nicht an; aufgerufen wird es vom Demo-Modus (``demo/__init__.py``, ``include_invoices=False``,
         ``include_dated=False``, danach ``demo_seed``) und von den Tests (Fixture ``db_with_coa``).
 
         ``include_dated=False`` lässt die fest datierten Buchungen (``test_bookings.json``), Anlagen (``test_assets.json``),

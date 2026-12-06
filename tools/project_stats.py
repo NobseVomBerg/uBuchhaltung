@@ -18,7 +18,7 @@ gehört).
 
 Was gezählt wird (die Auswahl steht als Daten unten: ``EXCLUDED_DIR_NAMES``, ``EXCLUDED_DIR_PATHS``, ``classify``):
 
-* ``code``  – alle ``*.py`` außerhalb von ``tests/``, dazu ``buch.css``, ``mobil.css`` und ``tools/*.mjs``
+* ``code``  – alle ``*.py`` außerhalb von ``tests/``, dazu ``static/buch.css``, ``static/mobil.css`` und ``tools/*.mjs``
 * ``tests`` – alle ``*.py`` unter ``tests/``
 * ``data``  – alle ``*.json`` unter ``seed_data/`` (ohne ``seed_data/private``)
 
@@ -65,7 +65,7 @@ def classify(rel):
     parts = rel.split('/')
     if rel.endswith('.py'):
         return 'tests' if parts[0] == 'tests' else 'code'
-    if rel in ('buch.css', 'mobil.css') or (len(parts) == 2 and parts[0] == 'tools' and rel.endswith('.mjs')):
+    if rel in ('static/buch.css', 'static/mobil.css') or (len(parts) == 2 and parts[0] == 'tools' and rel.endswith('.mjs')):
         return 'code'
     if parts[0] == 'seed_data' and rel.endswith('.json'):
         return 'data'

@@ -12,7 +12,7 @@ Namen, Beträge und Daten sind erfundene Testwerte; die IBAN ist die erlaubte Te
 """
 import pytest
 
-from document_parser import _DKB_FIELDS, _DKB_FIELDS_OF_A_BOOKING, DocumentParser, _dkb_cut_fields
+from importers.document_parser import _DKB_FIELDS, _DKB_FIELDS_OF_A_BOOKING, DocumentParser, _dkb_cut_fields
 from tests.test_dkb_pdf_dates import DEBIT, credit, read
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
 from tests.test_statement_read_isolated import dkb_pdf

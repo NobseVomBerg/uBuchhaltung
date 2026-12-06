@@ -34,7 +34,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 # Reservierte Benutzernamen (Vergleich ohne Groß-/Kleinschreibung): "tests" ist
 # der Ordner für Testartefakte im Datenverzeichnis (data/tests/) und wird von
 # Datensicherung und Umzug übergangen, "demo" ist der Benutzer des Demo-Modus
-# (demo.py) – kein Nutzer darf so heißen. Nur der Code selbst legt sie an
+# (demo/__init__.py) – kein Nutzer darf so heißen. Nur der Code selbst legt sie an
 # (create_user(..., allow_reserved=True)).
 _RESERVED_USERNAMES = frozenset({"tests", "demo"})
 _MIN_PW_LEN = 8      # gilt beim Setzen; bestehende kürzere Passwörter bleiben gültig

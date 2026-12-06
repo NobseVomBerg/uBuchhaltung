@@ -17,7 +17,7 @@ ungeprüft in öffentliche Texte der App übernommen.
 1. **Frage schärfen.** Welcher Vorgang, welches Jahr, welche Besteuerungsart, welcher
    Kontenrahmen? Was die Frage offen lässt, benennst Du als Annahme.
 2. **Erst der Code, dann das Netz.** Sieh nach, was die App heute tut (`docs/regeln/*.md`,
-   `DB_MODEL.md`, `seed_data/chart_of_accounts_skr04.json`, `db/datev_keys.py`), damit Dein
+   `docs/DB_MODEL.md`, `seed_data/chart_of_accounts_skr04.json`, `db/datev_keys.py`), damit Dein
    Befund sagt, was sich ändern müsste.
 3. **Recherchieren.** Suche gezielt und lies die Quelle selbst (nicht nur das Suchergebnis).
    Für jede tragende Aussage mindestens eine Quelle der Stufe A oder B (siehe unten); eine

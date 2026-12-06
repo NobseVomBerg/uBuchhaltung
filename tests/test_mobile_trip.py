@@ -135,7 +135,7 @@ def css_classes(css):
 
 
 def read_css():
-    with open(os.path.join(PROJECT_ROOT, 'mobil.css'), encoding='utf-8') as handle:
+    with open(os.path.join(PROJECT_ROOT, 'static', 'mobil.css'), encoding='utf-8') as handle:
         return handle.read()
 
 

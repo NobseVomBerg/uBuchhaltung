@@ -310,7 +310,7 @@ def test_a_file_that_cannot_be_read_as_a_statement_is_a_receipt_all_the_same(ser
 
 def test_reading_a_pdf_leaves_nothing_behind_and_logs_no_content_even_when_the_reader_fails(circle, monkeypatch, capsys):
     """Ersetzt wird der Einstieg des Servers in den Kindprozess (``document_parser.parse_document_isolated``); im Kind griffe kein Ersatz."""
-    import document_parser
+    from importers import document_parser
 
     def broken(name, data, timeout=None, command=None):
         raise RuntimeError('geheimer Inhalt der Datei ' + SECRET)

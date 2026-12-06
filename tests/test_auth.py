@@ -246,7 +246,7 @@ def test_user_subdir_per_user_isolated(data_root):
 
 
 def test_document_parser_follows_userctx(data_root):
-    import document_parser
+    from importers import document_parser
     # ohne Benutzer-Kontext ⇒ Basis = Datenwurzel
     p = document_parser.DocumentParser()
     assert p.log_dir == data_root

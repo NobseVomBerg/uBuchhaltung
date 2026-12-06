@@ -1103,7 +1103,7 @@ def test_the_old_field_names_are_gone_from_the_page(world):
 def test_the_notice_uses_existing_classes_only(world):
     page = _confirm_page(world)
     assert '<p class="warnColor">' in page
-    css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'buch.css')
+    css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'buch.css')
     with open(css_path, encoding='utf-8') as css:
         assert '.warnColor' in css.read()
 

@@ -43,7 +43,7 @@ import pytest
 
 import auth
 import demo
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 import version
 from db import Database, _CoreMixin

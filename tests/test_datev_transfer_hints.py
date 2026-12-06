@@ -622,7 +622,7 @@ def test_the_redirect_with_three_hints_of_the_largest_amounts_stays_short(world)
 def test_known_limit_a_batch_transfer_against_two_credits_of_another_denomination_stays_doubled_without_a_hint(world):
     """Sammelauftrag: A −200 mit EINEM Spiegel über 200, auf B zwei Gutschriften über je 100 mit je einem Spiegel. Die Beträge sind
     verschieden, also sind es verschiedene Gruppen – nichts fällt weg, und es gibt keinen Hinweis (zwei Gruppen, die einander nicht
-    sehen). Der Stapel trägt 1810 doppelt (400,00 statt 200,00): die Grenze der Zählregel, bekannt und in DB_MODEL.md beschrieben."""
+    sehen). Der Stapel trägt 1810 doppelt (400,00 statt 200,00): die Grenze der Zählregel, bekannt und in docs/DB_MODEL.md beschrieben."""
     out = _bank(world, world.a, '2026-03-02', '-200.00')
     _book(world, out, '2026-03-02', '-200.00', 1810, 1800)
     for _ in range(2):
@@ -650,7 +650,7 @@ def test_known_limit_a_batch_transfer_with_a_supplier_payment_beside_it_stays_do
 def test_known_limit_two_accounts_with_the_same_number_keep_both_entries_of_a_transfer_without_a_hint(world):
     """Zwei eigene Konten tragen dieselbe SKR-Nummer 1800: Ein Satz auf 1800 lässt sich keinem der beiden zuordnen, keins von beiden
     nimmt teil. Der beidseitig kontierte Übertrag A → B steht mit beiden Sätzen im Stapel (1810 doppelt), und es gibt keinen Hinweis –
-    die Rechnung nennt solche Sätze nicht (die Grenze ist in DB_MODEL.md beschrieben)."""
+    die Rechnung nennt solche Sätze nicht (die Grenze ist in docs/DB_MODEL.md beschrieben)."""
     world.db.insert_account('Hints-Drei', 'Owner', 'DE00HINTS3', 'BIC', 'Bank', is_cash=0, skr_account=1800)
     _out_booked(world, '2026-03-02', '100.00')
     _in_booked(world, '2026-03-02', '100.00')
@@ -663,7 +663,7 @@ def test_known_limit_two_accounts_with_the_same_number_keep_both_entries_of_a_tr
 def test_known_limit_a_standalone_mirror_next_to_a_payment_booked_otherwise_is_not_named(world):
     """Ein Import-Spiegel („1810 an 1800“, ohne Bankbewegung) und ein Ausgang gleicher Höhe, den der Nutzer als Zahlung kontiert hat
     (``purpose_first``, kein Spiegel): Beide Zeilen stehen im Stapel, der dritte Hinweis nennt nur den Spiegel neben einem Bein mit Spiegel
-    – hier schweigt er (Grenze der Regel, in DB_MODEL.md beschrieben)."""
+    – hier schweigt er (Grenze der Regel, in docs/DB_MODEL.md beschrieben)."""
     _book(world, None, '2026-03-02', '100.00', 1810, 1800, form='mirror_coa')
     out = _bank(world, world.a, '2026-03-02', '-100.00')
     _book(world, out, '2026-03-02', '-100.00', 1810, 1800, form='purpose_first')

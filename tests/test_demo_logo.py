@@ -24,7 +24,7 @@ import pytest
 from PIL import Image
 
 import demo
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from export.pdf_core import logo_content_matches, logo_extension, resolve_logo_path
 from server.handlers import LOGO_DEMO_REFUSED, MAX_LOGO_BYTES

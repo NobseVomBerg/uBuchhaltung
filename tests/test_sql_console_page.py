@@ -68,7 +68,7 @@ def test_the_page_shows_the_unchecked_write_box_with_its_hint_below_the_sql_fiel
 
 def test_the_write_box_needs_no_new_css_class(probe_db):
     page = PageAbout(probe_db)
-    with open(os.path.join(ROOT, "buch.css"), encoding="utf-8") as handle:
+    with open(os.path.join(ROOT, 'static', "buch.css"), encoding="utf-8") as handle:
         css = handle.read()
     area = page[page.index('id="sql_input"'):page.index('onclick="executeSql()"')]
     classes = set(re.findall(r'class="([^"]+)"', area)) - {"textareaSql"}

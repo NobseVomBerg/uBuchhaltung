@@ -24,7 +24,7 @@ import pytest
 
 import money
 import userctx
-from document_parser import DocumentParser
+from importers.document_parser import DocumentParser
 from importers.vbr import parse_text
 from server.handlers import handle_wiso_import
 from tests.entry_form_helpers import csv_export, execute, query

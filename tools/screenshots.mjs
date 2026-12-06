@@ -20,7 +20,7 @@
 // Voraussetzungen: Python mit den Abhängigkeiten aus requirements.txt.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,8 +65,6 @@ async function waitForServer(url, tries = 60) {
 }
 
 const dataDir = mkdtempSync(join(tmpdir(), 'ubuch-screens-'));
-// Die App liefert buch.css/favicon.ico relativ zum Arbeitsverzeichnis aus.
-for (const f of ['buch.css', 'favicon.ico']) symlinkSync(join(ROOT, f), join(dataDir, f));
 const server = spawn(process.env.PYTHON || 'python3', [join(ROOT, 'main.py')], {
   cwd: dataDir,                                  // ./data entsteht hier
   env: { ...process.env, UBUCHHALTUNG_DEMO: '1', UBUCHHALTUNG_PORT: PORT,

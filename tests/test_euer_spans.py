@@ -24,7 +24,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import pytest
 
 import auth
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database
 from server.handlers import handle_add_transaction

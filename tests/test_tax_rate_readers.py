@@ -8,7 +8,7 @@ eine Prozentzahl, 0 oder der Platzhalter −1 für „kein Steuerausweis“ (§ 
 2.7.0), sagt dieser Satz nicht mehr, was der Beleg bucht, ausgibt und anzeigt; maßgeblich sind dann die Satzgruppen (``tax_groups.rate_groups``). Damit
 keine Stelle still den Kopfsatz für den ganzen Beleg nimmt, führt dieser Test jede Stelle auf, die ihn liest.
 
-**Gesucht** wird in ``db/``, ``server/``, ``export/``, ``importers/``, ``tools/`` und in ``demo.py``, ``demo_seed.py``, ``demo_history.py`` und
+**Gesucht** wird in ``db/``, ``server/``, ``export/``, ``importers/``, ``tools/`` und in ``demo/__init__.py``, ``demo/seed.py``, ``demo/history.py`` und
 ``tax_groups.py`` (im Syntaxbaum, nicht zeilenweise: Kommentare und Docstrings zählen nicht):
 
 * ``x[35]`` – die Spalte 35 der Belegzeile, gleich wie die Variable heißt (``invoice[35]``, ``quote[35]``, ``existing[35]`` …);
@@ -35,8 +35,8 @@ import re
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCANNED_DIRECTORIES = ('db', 'server', 'export', 'importers', 'tools')
-SCANNED_FILES = ('demo.py', 'demo_seed.py', 'demo_history.py', 'tax_groups.py')
+SCANNED_DIRECTORIES = ('db', 'server', 'export', 'importers', 'tools', 'demo')
+SCANNED_FILES = ('tax_groups.py',)
 
 # Stellen, die den Steuersatz eines BELEGS lesen (oder, wo es dabeisteht, schreiben): (Datei, Funktion) → was dort damit geschieht
 READERS = {

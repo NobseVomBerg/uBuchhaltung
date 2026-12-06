@@ -22,7 +22,7 @@ Nummer aus dem Kreis dieses Jahres), ``db/invoice_repair.py`` (der Tag für den 
 Datum und Nummernkreis der Rechnung aus dem Angebot), ``export/invoice_files.py`` (``archive_sent_documents``: der Tag im Dateinamen der
 Fassungen), ``export/datev.py`` (der Zeitstempel im Vorlauf des Stapels), ``server/handlers.py`` (das Steuerdatum, das der DATEV-Export
 an die Buchungen schreibt), ``export/pdf_quote.py`` (das Jahr im Ablageordner des Angebots), ``export/pdfa.py`` (die Erzeugungszeit in den
-Metadaten der PDF) und ``document_parser.py`` (der Zeitstempel im SQL-Protokoll). Ein Lauf mit vorgestellter Systemuhr (Jahreswechsel 2031)
+Metadaten der PDF) und ``importers/document_parser.py`` (der Zeitstempel im SQL-Protokoll). Ein Lauf mit vorgestellter Systemuhr (Jahreswechsel 2031)
 ergibt denselben Stand; ohne die festgesetzte Uhr weicht er ab (schon die Nummer der Ersatzrechnung, ihr Kreis ist der des Jahres 2031).
 
 Was SQLite selbst stempelt (``CURRENT_TIMESTAMP`` in ``CreatedAt``, ``UpdatedAt``, ``SentAt``, ``ChangedAt``, ``ArchivedAt``), wird nicht

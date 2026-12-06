@@ -342,7 +342,7 @@ class _CoreMixin:
             description: Description for the log entry
         """
         try:
-            from document_parser import DocumentParser
+            from importers.document_parser import DocumentParser
             parser = DocumentParser()
 
             # Platzhalter ersetzen: Template an '?' splitten und Literale

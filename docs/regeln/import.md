@@ -60,7 +60,7 @@
   der Seite *Belege* (`receipt_files.receipt_date`, `belege.md`). Beide rufen `document_parser.parse_document_isolated(name, data)`: Es startet `python -m importers.worker` (derselbe
   Interpreter, Projektordner als Arbeitsordner, ohne `-I`) über den gemeinsamen Läufer `childproc.run` (Zeitlimit, begrenzte Ausgabe, knappe Umgebung: `sicherheit.md`, *Kindprozesse*).
   Weder `pdfplumber` noch `DocumentParser.parse_document` laufen im Serverprozess; `tests/test_statement_read_isolated.py` (`test_only_the_parser_packages_read_a_pdf…`) hält fest, dass
-  außerhalb von `document_parser.py`, `importers/` und `receipt_reading/` keine Stelle eine PDF selbst liest.
+  außerhalb von `importers/document_parser.py`, `importers/` und `receipt_reading/` keine Stelle eine PDF selbst liest.
 - **Protokoll:** eine JSON-Kopfzeile `{"name", "timeout", "memory"}` und danach die Bytes der Datei über stdin. Das Kind bekommt keinen Pfad des Servers: Es legt die Bytes selbst in einer neuen Datei
   in einem eigenen Temp-Ordner ab (Name = der bereinigte Basisname, an dem die Importer die Bank miterkennen; ein Pfad, `.`, `..`, NUL oder ein Name über 255 Zeichen ist keine Anfrage, Code 2), ruft
   `DocumentParser.parse_document` und schreibt GENAU dessen Ergebnis als ein JSON-Objekt auf stdout; den Temp-Ordner entfernt es am Ende. Als Erstes nach der Kopfzeile setzt es unter POSIX `RLIMIT_AS`
@@ -211,7 +211,7 @@
 - Kodierung: BOM → strenges UTF-8 → cp1252 (cp1252 nie zuerst).
 - **Beträge aus Dateien nur über `money.parse_amount`** (nie `float()`; Ausnahme DKB): nur ASCII, `1.234,56` (Tausenderpunkte nur
   in Dreiergruppen) oder ohne Komma mit Punkt als Dezimalpunkt, höchstens 30 Zeichen, unter einer Billion (`MAX_PARSED_AMOUNT`),
-  sonst „Ungültiger Betrag“. PDF-Auszüge (`importers/vbr.py`, `document_parser.py`) verlangen das Komma. `money._to_decimal`/
+  sonst „Ungültiger Betrag“. PDF-Auszüge (`importers/vbr.py`, `importers/document_parser.py`) verlangen das Komma. `money._to_decimal`/
   `to_minor` lehnen NaN/Infinity ab.
 - Steuerbetrag aus `_included_tax`: auf dem Brutto der Datei, Brutto × Satz / (1 + Satz), EINE Rundung auf den Cent – nichts
   vorher runden.
