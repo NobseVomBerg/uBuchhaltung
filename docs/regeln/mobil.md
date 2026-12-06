@@ -54,8 +54,9 @@ der Gerätetest: `docs/aufgaben.md`.
 
 ## Kennzahlen (`/m`)
 
-- Die Kacheln eines Kalenderjahres mit dem Vorjahr daneben, alle Konten (wie das Dashboard ohne Kontenauswahl). Die Seite rechnet
-  nichts: Zahlen aus `pages_dashboard.load_dashboard_data` (ohne den Verlauf aller Jahre), Texte aus `pages_dashboard.kpi_lines`.
+- Die Kacheln eines Kalenderjahres mit dem Vorjahr daneben, alle Konten (wie das Dashboard ohne Kontenauswahl) und auf der
+  Grundlage, die in den Stammdaten gewählt ist (`pages_dashboard.stored_basis`: Kacheln heißen und rechnen wie am PC). Die Seite
+  rechnet nichts: Zahlen aus `pages_dashboard.load_dashboard_data` (ohne den Verlauf aller Jahre), Texte aus `pages_dashboard.kpi_lines`.
   Die Regeln des Dashboards gelten mit (`auswertungen.md`): Der Saldo steht nie allein, ein laufendes Jahr zeigt das Vorjahr ohne
   Veränderung in Prozent. Überträge zwischen eigenen Konten stehen ab einem Cent als eigene Zeile in der Saldo-Kachel – sonst
   ginge die Zeile aus „Übrig vor Entnahmen“ und Privatentnahmen nicht auf.

@@ -965,9 +965,48 @@ class ReportingMixin:
             sortiert nach AccountNumber, nur Konten mit Saldo ≠ 0.
         """
         conn = self._get_connection()
-        cursor = conn.cursor()
-        scan = self._euer_entries(cursor, date_from, date_to, account_ids, only_asset_transfers)
-        t = self._euer_totals(cursor, scan)
+        try:
+            cursor = conn.cursor()
+            scan = self._euer_entries(cursor, date_from, date_to, account_ids, only_asset_transfers)
+            return self._euer_rows(cursor, self._euer_totals(cursor, scan))
+        finally:
+            conn.close()
+
+    def get_euer_data_spans(self, date_from: str, date_to: str, spans, account_ids: list | None = None) -> list:
+        """Für jede Spanne ``(von, bis)`` aus ``spans`` genau die Zeilen, die ``get_euer_data(von, bis, account_ids)`` liefert – aus EINEM Lesen
+        des Bestands über ``date_from`` bis ``date_to`` (die Monate und Jahre des Dashboards, ``server.pages_dashboard``). Keine eigene Lesart:
+        dieselben Sätze (``_euer_entries``), dasselbe Aufsummieren (``_euer_totals``) und dieselben Zeilen (``_euer_rows``), nur je Spanne über
+        die Sätze, deren Datum in ihr liegt – verglichen als Text, wie die Abfragen es tun (ein Datum mit angehängter Uhrzeit liegt deshalb
+        wie dort in keinem Monat, dessen letzter Tag es trägt). Jede Spanne muss ganz in ``date_from`` bis ``date_to`` liegen (``ValueError``):
+        Sonst fehlten ihr still Sätze. Rein lesend; ``tests/test_euer_spans.py`` hält die Gleichheit fest."""
+        import bisect
+        spans = [(str(first), str(last)) for first, last in spans]
+        if any(first < date_from or last > date_to for first, last in spans):
+            raise ValueError('Spanne außerhalb des gelesenen Zeitraums.')
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            scan = self._euer_entries(cursor, date_from, date_to, account_ids)
+            # nach Datum geordnet, damit jede Spanne ein zusammenhängendes Stück ist; die Abfragen liefern nur Text als Datum
+            ordered = sorted(((entry.entry_date, booking_id, entry) for booking_id, entry in scan.entries.items()
+                              if isinstance(entry.entry_date, str)), key=lambda item: item[:2])
+            dates = [item[0] for item in ordered]
+            result = []
+            for first, last in spans:
+                piece = ordered[bisect.bisect_left(dates, first):bisect.bisect_right(dates, last)]
+                if not piece:
+                    result.append([])
+                    continue
+                part = scan._replace(entries={booking_id: entry for _, booking_id, entry in piece})
+                result.append(self._euer_rows(cursor, self._euer_totals(cursor, part)))
+            return result
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _euer_rows(cursor, t: EuerTotals) -> list:
+        """Die Zeilen von ``get_euer_data`` aus den Summen von ``_euer_totals``: je Konto mit Saldo ab einem Cent ``(Kontonummer, Name, Saldo in
+        Euro)``, dazu die virtuellen Zeilen 3806 und 1409, nach Kontonummer sortiert."""
         totals, ust_total, unassigned_input_tax = t.totals, t.ust_total, t.unassigned_input_tax
 
         # ── COA-Details laden ─────────────────────────────────────────
@@ -999,7 +1038,6 @@ class ReportingMixin:
         if abs(unassigned_input_tax) >= Decimal('0.01'):
             result.append((EUER_INPUT_TAX_UNASSIGNED, EUER_INPUT_TAX_UNASSIGNED_NAME, float(unassigned_input_tax)))
 
-        conn.close()
         result.sort(key=lambda x: x[0])
         return result
 

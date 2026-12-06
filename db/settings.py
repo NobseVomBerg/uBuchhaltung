@@ -15,11 +15,14 @@ das Replay-Log folgt nach dem Commit."""
 #: Die gewählte Ansicht des Dashboards (die Nummer der Ansicht als Text).
 SETTING_DASHBOARD_VIEW = 'dashboard_view'
 
+#: Die Grundlage der Zahlen des Dashboards (der Schlüssel einer Grundlage, ``server.pages_dashboard.BASES``).
+SETTING_DASHBOARD_BASIS = 'dashboard_basis'
+
 #: Der Text im Vorlauf-Feld „Exportiert von“ des DATEV-Stapels; ohne Eintrag ``uBuchhaltung``.
 SETTING_DATEV_EXPORTED_BY = 'datev_exported_by'
 
 #: Die Namen, die es gibt (Positivliste).
-SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW, SETTING_DATEV_EXPORTED_BY})
+SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW, SETTING_DASHBOARD_BASIS, SETTING_DATEV_EXPORTED_BY})
 
 #: So viele Zeichen hat ein Wert höchstens.
 SETTING_VALUE_MAX = 200
@@ -72,9 +75,19 @@ class SettingsMixin:
         _checked_name(name)
         if value is not None and not _is_valid_value(value):
             raise ValueError(SETTING_VALUE_INVALID)
-        sql, params, description = ((_DELETE, (name,), 'Delete setting') if value is None
-                                    else (_WRITE, (name, value), 'Set setting'))
+        self.set_settings({name: value})
+
+    def set_settings(self, values) -> None:
+        """Mehrere Einstellungen in EINER Transaktion setzen (``values``: Name → Text oder ``None``, wie ``set_setting``): alle oder keine. Geprüft
+        wird vor dem Schreiben – bei einem unbekannten Namen oder einem ungültigen Wert (``ValueError`` mit festem Satz) ist nichts geschrieben."""
+        statements = []
+        for name, value in dict(values).items():
+            _checked_name(name)
+            if value is not None and not _is_valid_value(value):
+                raise ValueError(SETTING_VALUE_INVALID)
+            statements.append((_DELETE, (name,), 'Delete setting') if value is None else (_WRITE, (name, value), 'Set setting'))
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
-            if tx.conn.execute(sql, params).rowcount:
-                tx.log.append((sql, params, description))
+            for sql, params, description in statements:
+                if tx.conn.execute(sql, params).rowcount:
+                    tx.log.append((sql, params, description))

@@ -110,10 +110,36 @@
   dieselben Zahlen, keine rechnet selbst. Der Benutzer wählt in den Stammdaten (Kasten „Dashboard“, `POST /masterdata/dashboard-view`,
   `Settings.dashboard_view`); gelesen wird streng (`valid_view`/`stored_view`: jeder ungültige Wert ist die Standardansicht, nie ein Fehler).
   Die Meldung nach dem Speichern ist ein fester Satz zu einem Schlüssel der Adresse (`VIEW_MESSAGES`).
-  - **Der Saldo steht nie allein (Entscheidung des Owners):** Vor den Privatentnahmen steht „Übrig vor Entnahmen“ (`OPERATING`,
-    `Pots.operating` = Einnahme + Ausgabe), danach der Saldo – in Kennzahlen, Übersicht, Monatstabelle, „Alle Jahre“ und Treppe. Es ist
-    eine Zahl aus den Kontobewegungen, nicht das Ergebnis der EÜR, und trägt keinen Hinweis auf Steuern. Keine Zahl des Dashboards
+  - **Drei Grundlagen (Entscheidung des Owners; `pages_dashboard.BASES`, `Settings.dashboard_basis`, zweite Auswahl im selben Kasten):**
+    Woraus die drei Töpfe stammen. Ansicht und Grundlage speichert EIN Formular in EINER Transaktion (`Database.set_settings`);
+    gelesen wird streng (`valid_basis`/`stored_basis`: jeder ungültige Wert ist `GELD`). Die Ansichten zeichnen jede Grundlage
+    gleich und nehmen nur ihre Texte (`Basis`); auf `GELD` ist jede Seite Zeichen für Zeichen die bisherige.
+    - `GELD` (Standard): die Kontobewegungen, wie oben.
+    - `EUER`: Einnahmen = Summe Betriebseinnahmen der EÜR, Ausgaben = Summe Betriebsausgaben **samt „Sonstige Ausgaben“**,
+      Privatentnahmen = der Topf der Kontobewegungen (in beiden Grundlagen derselbe). Ein Anlagenkauf zählt so über die
+      Abschreibung, ein Verkauf über Erlös und Restbuchwert. Die Zwischensumme enthält die „Sonstigen Ausgaben“ und ist deshalb
+      nicht das Ergebnis der EÜR – sie heißt weiter „Übrig vor Entnahmen“, die Summe „Nach Entnahmen übrig“.
+    - `BWA`: Erlöse = „Summe Erlöse“, Kosten = „Summe Kosten“ der Auswertung (netto), der dritte Topf „Steuer, Zinsen, Übriges“ =
+      was sonst im Ergebnis steckt (`db.bwa.summary`, über `build_report` selbst); die Summe ist das Ergebnis der Auswertung
+      (gleich dem der EÜR) und heißt „Ergebnis“. Keine Privatentnahmen, kein Text darüber.
+    - Monate, Vorjahr und Jahre lesen `EUER` und `BWA` über `Database.get_euer_data_spans`: EIN Lesen je Zeitraum, je Spanne
+      genau die Zeilen von `get_euer_data` (dieselben Sätze, dasselbe Aufsummieren – keine eigene Lesart;
+      `tests/test_euer_spans.py`). Die Töpfe des Zeitraums kommen aus den Zeilen des ganzen Zeitraums (gleich dem EÜR-Kasten),
+      nicht aus der Summe der Monate. Überträge gibt es auf diesen Grundlagen nicht; die Zahl der Bankbuchungen und der offenen
+      bleibt die der Kontobewegungen.
+    - Über den Kästen steht auf `EUER` und `BWA` ein fester Satz, der die Grundlage nennt; mit Kontenauswahl dazu, dass
+      Abschreibungen und andere Sätze ohne Konto fehlen (`BASIS_FILTER_NOTE` – EÜR und Auswertung lesen dann nur, was an den
+      gewählten Konten hängt). Die mobile Startseite folgt der Grundlage (`mobil.md`).
+    - Der zweite Topf ist ein Saldo: Auf `EUER` zählen die Konten unter „Sonstige Ausgaben“ mit ihrem Vorzeichen mit. Liegt er im
+      Zeitraum, in einem Monat oder in einem Jahr über null (Erstattung, Zufluss auf diesen Konten wie ein ausgezahltes Darlehen),
+      sagt der Hinweis es (`BASIS_POSITIVE_NOTE`) – nichts wird umgedeutet.
+    - Tests: `tests/test_dashboard_basis.py`.
+  - **Die Summe steht nie allein (Entscheidung des Owners):** Vor dem dritten Topf steht die Zwischensumme der ersten beiden
+    (`Basis.operating`, `Pots.operating`; auf `GELD` und `EUER` „Übrig vor Entnahmen“, `OPERATING`), danach die Summe (auf `GELD`
+    der Saldo) – in Kennzahlen, Übersicht, Monatstabelle, „Alle Jahre“ und Treppe. Auf `GELD` ist es eine Zahl aus den
+    Kontobewegungen, nicht das Ergebnis der EÜR; keine Grundlage trägt einen Hinweis auf Steuern. Keine Zahl des Dashboards
     heißt „Überschuss“ (klänge nach der EÜR); was nach Ausgaben und Entnahmen bleibt, heißt „Nach Entnahmen übrig“ (`AFTER_PRIVATE`).
+    „Ergebnis“ heißt nur die Summe der Grundlage `BWA` – dort ist sie es.
   - **Zeilen gehen auf:** Die Monatstabelle zeigt die Zeile der Überträge, sobald EIN Monat einen trägt (auch wenn sie sich über den
     Zeitraum aufheben); „Alle Jahre“ der Monatstabelle bekommt eine gedämpfte Spalte „Überträge“, sobald ein Jahr einen trägt. So
     ergeben übrig vor Entnahmen, Privat und Überträge immer den Saldo der Spalte bzw. Zeile.

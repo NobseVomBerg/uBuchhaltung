@@ -331,7 +331,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - Regeln: [`docs/regeln/rechnungen.md`](docs/regeln/rechnungen.md), [`docs/regeln/zahlungen.md`](docs/regeln/zahlungen.md); Datenmodell: [DB_MODEL.md](DB_MODEL.md)
 
 ### Dashboard und Auswertungen (`/`, `/bwa`, `/euer`, `/susa`, `/liquiditaet`, `/ustva`)
-- **Dashboard** (`/`): Monatsverlauf für Einnahmen, Betriebsausgaben und Privatentnahmen, Jahresübersicht mit Saldo (nach Konto filterbar) und
+- **Dashboard** (`/`): Monatsverlauf für Einnahmen, Betriebsausgaben und Privatentnahmen, Jahresübersicht mit Saldo (nach Konto filterbar; die Zahlen wahlweise aus den Kontobewegungen, aus der EÜR oder aus der betriebswirtschaftlichen Auswertung – Stammdaten, Kasten „Dashboard“) und
   EÜR-Kasten (Betriebseinnahmen, Betriebsausgaben, „Sonstige Ausgaben“ separat). Überträge zwischen eigenen Konten zählen weder als Einnahme noch als Ausgabe.
   Vier Ansichten derselben Zahlen (Linien mit Vorjahr, Säulen, Monatstabelle, aufgelaufen), wählbar in den Stammdaten; vor den Privatentnahmen
   steht jeweils, was vor Entnahmen übrig war.

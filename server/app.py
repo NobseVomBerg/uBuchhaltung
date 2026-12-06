@@ -50,7 +50,7 @@ from .pages_tax_rates import PageTaxRates
 from .pages_contacts import PageContacts, PageContactNew, PageContactEdit
 from .pages_miscellaneous import NUMBERS_ERROR_JSON, PageMiscellaneous, PageNonNumeric
 from .pages_transactions import PageTransactions
-from .pages_dashboard import PageDashboard, stored_view
+from .pages_dashboard import PageDashboard, stored_basis, stored_view
 from .pages_bwa import BWA_CSV_FAILED_TEXT, PDF_FAILED_TEXT, BwaQuery, PageBwa, read_pdf_query, read_variant
 from .pages_euer import EUER_PDF_FAILED_TEXT, EuerQuery, PageEuer, read_euer_pdf_query
 from .pages_susa import SUSA_CSV_FAILED_TEXT, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
@@ -1677,7 +1677,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
                 account_ids = _int_params(qs, 'acct') or None
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
-                self.respond(200, PageDashboard(db, date_from, date_to, account_ids, view=stored_view(db)), headers=hdrs)
+                self.respond(200, PageDashboard(db, date_from, date_to, account_ids, view=stored_view(db),
+                                                basis=stored_basis(db)), headers=hdrs)
             elif route == pages_mobile.HOME:
                 # Mobile Startseite: die Kennzahlen eines Kalenderjahres, alle Konten. Liest und setzt das Cookie des Zeitraums nicht
                 if db.is_first_run():
@@ -1911,7 +1912,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                                             disposition=disposition, doc_type='quote')
                 return
             elif route == "/dashboard":
-                self.respond(200, PageDashboard(db, view=stored_view(db)))
+                self.respond(200, PageDashboard(db, view=stored_view(db), basis=stored_basis(db)))
             # ── Master Data (Stammdaten) ──────────────────────────────────
             elif route == "/masterdata":
                 # Die Query trägt nur das Ergebnis des Kastens „Dashboard“ (ein fester Schlüssel, nie ein Text aus der Adresse)

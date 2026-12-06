@@ -327,6 +327,28 @@ def build_report(year: int, month: int, variant: str, periods: dict, euer_rows: 
     return BwaReport(year, month, variant, dict(periods), [lines[spec.key] for spec in LAYOUT], lines[OUTSIDE.key])
 
 
+@dataclass(frozen=True)
+class BwaSummary:
+    """Drei Zahlen einer Spanne für das Dashboard (Grundlage „BWA“), Minor Units im Anzeige-Vorzeichen der Auswertung: ``revenue`` = „Summe
+    Erlöse“, ``costs`` = „Summe Kosten“ (positiv = Kosten), ``result`` = „Ergebnis“."""
+    revenue: int
+    costs: int
+    result: int
+
+    @property
+    def rest(self) -> int:
+        """Was außer Erlösen und Kosten im Ergebnis steckt (Umsatzsteuer, Zinsen, Tilgungen, nicht Zugeordnetes), mit Vorzeichen:
+        ``revenue − costs + rest = result``."""
+        return self.result - self.revenue + self.costs
+
+
+def summary(euer_rows, bank_numbers) -> BwaSummary:
+    """Die drei Zahlen aus den Zeilen von ``get_euer_data`` für EINE Spanne – über ``build_report`` selbst (die Spanne steht als „Monat“
+    darin), also ohne eigene Zuordnung: Es sind die Zeilen ``total_revenue``, ``total_costs`` und ``result`` der Auswertung."""
+    report = build_report(0, 0, VARIANT_YEAR, {}, {'month': euer_rows}, bank_numbers)
+    return BwaSummary(*(report.line(key).values['month'] for key in ('total_revenue', 'total_costs', 'result')))
+
+
 # ── Spalten, Anteile und Format (gemeinsam für Seite und PDF) ─────────────────
 
 @dataclass(frozen=True)
