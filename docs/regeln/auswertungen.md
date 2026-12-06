@@ -130,11 +130,19 @@
       `tests/test_euer_spans.py`). Die Töpfe des Zeitraums kommen aus den Zeilen des ganzen Zeitraums (gleich dem EÜR-Kasten),
       nicht aus der Summe der Monate. Überträge zwischen eigenen Konten gibt es auf diesen Grundlagen nicht; die Zahl der
       Bankbuchungen und der offenen bleibt die der Kontobewegungen.
-    - Über den Kästen steht auf `EUER` und `BWA` ein fester Satz, der die Grundlage nennt; mit Kontenauswahl dazu, dass
-      Abschreibungen und andere Sätze ohne Konto fehlen (`BASIS_FILTER_NOTE` – EÜR und Auswertung lesen dann nur, was an den
-      gewählten Konten hängt). Die mobile Startseite folgt der Grundlage (`mobil.md`).
+    - **Die Übersicht nennt ihre Grundlage in der Überschrift** (Wunsch des Owners; `Basis.label`: „Übersicht 2026 –
+      Geldbewegungen“, „– EÜR“, „– BWA“; in der Ansicht „Monatstabelle“ die Tabelle nach Monaten) – auf jeder Grundlage.
+    - **Der Hinweis zur Grundlage ist kein Absatz über den Kästen (Wunsch des Owners: er störte)**, sondern der Hinweistext eines
+      Info-Zeichens oben rechts in der Überschrift jedes Kastens, dessen Zahlen von der Grundlage abhängen (`_h3`, `.dashInfo` in
+      `buch.css`; nicht im EÜR-Kasten): nur auf `EUER` und `BWA`, ein Klick führt zu den Stammdaten. Der Text (`_info_text`) nennt
+      die Grundlage; mit Kontenauswahl dazu, dass Abschreibungen und andere Sätze ohne Konto fehlen (`BASIS_FILTER_NOTE` – EÜR und
+      Auswertung lesen dann nur, was an den gewählten Konten hängt). Die mobile Startseite folgt der Grundlage (`mobil.md`).
     - Der zweite Topf ist ein Saldo: Liegt er im Zeitraum, in einem Monat oder in einem Jahr über null (mehr erstattet als
-      ausgegeben), sagt der Hinweis es (`BASIS_POSITIVE_NOTE`) – nichts wird umgedeutet.
+      ausgegeben), sagt der Hinweistext es (`BASIS_POSITIVE_NOTE`) – nichts wird umgedeutet.
+    - **Eine Linie bekommen die sonstigen Zahlungen nur in „Alle Jahre“ der Ansicht „Linien mit Vorjahr“ (Entscheidung des
+      Owners;** `Basis.moved_css`, `_years_chart`): nur auf `EUER`, nur wenn ein Jahr einen Wert trägt, als Größe nach oben wie
+      Ausgaben und Entnahmen (ein Zufluss liegt unter null). Überall sonst bleibt der vierte Topf die Zeile ohne Balken; die
+      Überträge der Grundlage `GELD` bekommen keine Linie.
     - Tests: `tests/test_dashboard_basis.py`.
   - **Die Summe steht nie allein (Entscheidung des Owners):** Vor dem dritten Topf steht die Zwischensumme der ersten beiden
     (`Basis.operating`, `Pots.operating`; auf `GELD` „Übrig vor Entnahmen“, `OPERATING`), danach die Summe (auf `GELD`

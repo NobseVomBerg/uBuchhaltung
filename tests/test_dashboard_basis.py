@@ -38,7 +38,7 @@ from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
 from money import fmt_eur, from_minor, to_minor
 from server.handlers import handle_add_transaction, handle_set_dashboard_view
 from server.pages_dashboard import (
-    BASES, BASIS_FILTER_NOTE, BASIS_POSITIVE_NOTE, OTHER_PAYMENTS, BWA, DEFAULT_BASIS, EUER, GELD, VIEW_INVALID, VIEW_SAVED, VIEWS, Basis, PageDashboard, Pots,
+    BASES, BASIS_CHANGE_NOTE, BASIS_FILTER_NOTE, BASIS_POSITIVE_NOTE, OTHER_PAYMENTS, BWA, DEFAULT_BASIS, EUER, GELD, VIEW_INVALID, VIEW_SAVED, VIEWS, Basis, PageDashboard, Pots,
     load_dashboard_data, previous_period, stored_basis, stored_view, valid_basis,
 )
 from server.pages_masterdata import PageMasterData
@@ -52,7 +52,7 @@ DEMO_TODAY = date(2026, 11, 3)
 HOSTILE = '<img src=x onerror=alert(1)>'
 NUMBERS = sorted(VIEWS)
 PATH = '/masterdata/dashboard-view'
-NOTE_OPEN = '<p class="hint box4">'
+NOTE_OPEN = '<a class="dashInfo"'                     # das Info-Zeichen eines Kastens: Der Hinweis zur Grundlage ist sein Hinweistext
 
 
 def dump(db):
@@ -66,10 +66,14 @@ def body(content):
     return content[start:content.index('<script>', start)]
 
 
+def without_info(content):
+    """Der Inhalt ohne die Info-Zeichen der Kästen (ihr Hinweistext nennt Wörter, die sonst nirgends stehen sollen)."""
+    return re.sub(re.escape(NOTE_OPEN) + '.*?</a>', '', body(content), flags=re.S)
+
+
 def before_the_euer_box(content):
-    """Der Inhalt ohne den Hinweis über den Kästen und ohne den EÜR-Kasten (er hat seine eigenen Spalten und Wörter)."""
-    text = re.sub(re.escape(NOTE_OPEN) + '.*?</p>', '', body(content), flags=re.S)
-    return text.split('<h3>Einnahmen&uuml;berschussrechnung')[0]
+    """Der Inhalt ohne die Info-Zeichen und ohne den EÜR-Kasten (er hat seine eigenen Spalten und Wörter)."""
+    return without_info(content).split('<h3>Einnahmen&uuml;berschussrechnung')[0]
 
 
 # ── Bestände ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -363,19 +367,68 @@ def test_nothing_is_called_a_surplus_but_the_euer_itself(small, view, basis):
 
 @pytest.mark.parametrize('view', NUMBERS)
 @pytest.mark.parametrize('basis', [GELD, EUER, BWA], ids=lambda basis: basis.key)
-def test_the_note_above_the_boxes_is_there_for_euer_and_bwa_only(small, view, basis):
-    page = body(PageDashboard(small.db, D1, D2, view=view, today=TODAY, basis=basis))
-    filtered = body(PageDashboard(small.db, D1, D2, [small.giro], view=view, today=TODAY, basis=basis))
+def test_the_note_on_the_basis_is_the_tooltip_of_an_info_sign_in_the_boxes_for_euer_and_bwa_only(small, view, basis):
+    """Kein Absatz über den Kästen: Der Hinweis zur Grundlage steht als Hinweistext eines Info-Zeichens oben rechts in jedem Kasten, dessen
+    Zahlen von der Grundlage abhängen – nicht im EÜR-Kasten, und auf den Kontobewegungen gar nicht. Ein Klick führt zu den Stammdaten."""
+    whole = PageDashboard(small.db, D1, D2, view=view, today=TODAY, basis=basis)
+    page, filtered = body(whole), body(PageDashboard(small.db, D1, D2, [small.giro], view=view, today=TODAY, basis=basis))
 
+    assert '<p class="hint box4">' not in whole and 'Grundlage: ' not in without_info(whole)
     if basis is GELD:
-        assert NOTE_OPEN not in page and NOTE_OPEN not in filtered
-        assert html_lib.escape(BASIS_FILTER_NOTE) not in filtered
+        assert NOTE_OPEN not in page and NOTE_OPEN not in filtered and 'dashInfo' not in whole
         return
-    assert page.count(NOTE_OPEN) == filtered.count(NOTE_OPEN) == 1
-    note = f'{NOTE_OPEN}{html_lib.escape(basis.note)} Umstellen in den <a href="/masterdata">Stammdaten</a>.</p>'
-    assert note in page and html_lib.escape(BASIS_FILTER_NOTE) not in page
-    with_filter = f'{NOTE_OPEN}{html_lib.escape(basis.note + " " + BASIS_FILTER_NOTE)} Umstellen in den <a href="/masterdata">Stammdaten</a>.</p>'
-    assert with_filter in filtered and page.index(NOTE_OPEN) < page.index('<h3>')
+
+    def sign(note):
+        shown = html_lib.escape(f'{note} {BASIS_CHANGE_NOTE}')
+        return f'{NOTE_OPEN} href="/masterdata" title="{shown}" aria-label="{shown}">i</a></h3>'
+
+    boxes = [box for box in page.split('<div class="rectRounded')[1:] if '<h3>' in box]
+    own = [box for box in boxes if '<h3>Einnahmen&uuml;berschussrechnung' not in box and 'Noch keine Bewegungen' not in box]
+    assert len(own) >= 2 and page.count(NOTE_OPEN) == page.count(sign(basis.note)) == len(own)
+    assert all(box.count(sign(basis.note)) == 1 for box in own)                              # jeder solche Kasten trägt genau eins
+    assert html_lib.escape(BASIS_FILTER_NOTE) not in page
+    assert filtered.count(sign(basis.note + ' ' + BASIS_FILTER_NOTE)) == filtered.count(NOTE_OPEN) >= 2
+
+
+@pytest.mark.parametrize('view', NUMBERS)
+@pytest.mark.parametrize('basis', [GELD, EUER, BWA], ids=lambda basis: basis.key)
+def test_the_overview_names_its_basis_in_the_heading(small, view, basis):
+    """Die Übersicht (in der Ansicht „Monatstabelle“ die Tabelle nach Monaten) sagt in ihrer Überschrift, woraus sie rechnet."""
+    page = without_info(PageDashboard(small.db, D1, D2, view=view, today=TODAY, basis=basis))
+    label = {'geld': 'Geldbewegungen', 'euer': 'E&Uuml;R', 'bwa': 'BWA'}[basis.key]
+    suffix = ' nach Monaten' if view == 2 else ''
+
+    assert page.count(f'<h3>&Uuml;bersicht 2026{suffix} &ndash; {label}</h3>') == 1 and page.count('<h3>&Uuml;bersicht') == 1
+
+
+def test_the_other_payments_get_a_line_in_all_years_of_the_lines_view_only(tmp_db):
+    """Die sonstigen Zahlungen der Grundlage EÜR bekommen eine eigene Linie – nur in „Alle Jahre“ der Ansicht „Linien mit Vorjahr“, nur
+    mit einem Wert, und nie auf einer anderen Grundlage (die Überträge der Kontobewegungen bleiben ohne Linie)."""
+    giro, tages = bank_account(tmp_db, 'Giro-Acht', 1800), bank_account(tmp_db, 'Tages-Neun', 1810)
+    mask(tmp_db, giro, 4400, '1190.00', '2025-02-10', 19)
+    mask(tmp_db, giro, 4400, '595.00', '2026-02-10', 19)
+    mask(tmp_db, giro, 1810, '-70.00', '2026-03-02')                      # ein Übertrag ohne Gegenseite: vierter Topf der Kontobewegungen
+
+    def years_box(basis, view=4):
+        page = body(PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis))
+        box = page[page.index('<h3>Alle Jahre'):]
+        return box[:box.index('</div></div></div>')]
+
+    key = f'<span><i class="dashKey dashKey-line {EUER.moved_css}"></i>{EUER.moved_short}</span>'
+    assert EUER.moved_css == 'dashNeutral' and GELD.moved_css == BWA.moved_css == ''
+    assert key not in years_box(EUER) and years_box(EUER).count('<polyline class="dashLine ') == 3     # ohne Wert keine vierte Linie
+
+    mask(tmp_db, giro, 3160, '-500.00', '2025-05-05')
+    mask(tmp_db, giro, 3160, '-300.00', '2026-04-02')
+    box = years_box(EUER)
+
+    assert box.count(key) == 1 and box.count('<polyline class="dashLine ') == 4
+    assert box.count(f'<polyline class="dashLine {EUER.moved_css}"') == 1
+    for basis in (GELD, BWA):
+        assert years_box(basis).count('<polyline class="dashLine ') == 3 and 'dashKey-line dashNeutral' not in years_box(basis)
+    for view in (1, 2, 3):
+        page = PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=EUER)
+        assert key not in page and f'<polyline class="dashLine {EUER.moved_css}"' not in page.split('<h3>Alle Jahre')[-1]
 
 
 def test_the_small_stock_carries_other_payments_so_the_comparisons_above_see_them(small):
@@ -394,7 +447,7 @@ def test_a_loan_paid_out_is_neither_income_nor_less_expense_but_a_line_of_its_ow
     mask(tmp_db, giro, 4400, '1190.00', '2026-01-15', 19)
     mask(tmp_db, giro, 6815, '-119.00', '2026-02-17', 19)
     row = html_lib.escape(OTHER_PAYMENTS)
-    assert row not in PageDashboard(tmp_db, D1, D2, today=TODAY, basis=EUER).split('<p class="hint box4">')[1].split('</p>', 1)[1]
+    assert row not in without_info(PageDashboard(tmp_db, D1, D2, today=TODAY, basis=EUER))
 
     mask(tmp_db, giro, 3160, '5000.00', '2026-03-02')
     mask(tmp_db, giro, 3160, '-300.00', '2026-04-02')
@@ -409,7 +462,7 @@ def test_a_loan_paid_out_is_neither_income_nor_less_expense_but_a_line_of_its_ow
     assert all(pots.income >= 0 >= pots.expense for _, pots in data.months)
     for view in NUMBERS:
         page = PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=EUER)
-        boxes = page.split('<p class="hint box4">')[1].split('</p>', 1)[1]
+        boxes = without_info(page)
         assert row in boxes and 'Ergebnis der EÜR' in boxes
         assert EUER.balance in boxes or EUER.balance.replace('ü', '&uuml;') in boxes
         assert 'bertr&auml;ge zwischen' not in boxes and 'Überträge zwischen' not in boxes
@@ -432,7 +485,7 @@ def test_the_other_payments_carry_their_own_name_wherever_the_fourth_pot_stands(
     assert f'{EUER.moved_short}: ' in lines and 'Überträge: ' not in lines and '&Uuml;bertr' not in lines
 
     table = PageDashboard(tmp_db, D1, D2, view=2, today=TODAY, basis=EUER)
-    years = table[table.index('<h3>Alle Jahre</h3>'):]
+    years = table[table.index('<h3>Alle Jahre'):]
     years = years[:years.index('</table>')]
     assert f'<th class="num hint">{EUER.moved_short}</th>' in years and 'bertr' not in table
     assert html_lib.escape(EUER.taken_moved) in table and 'entnommen und übertragen' not in table
@@ -483,7 +536,7 @@ def test_expenses_above_zero_are_explained_and_nothing_is_reinterpreted(tmp_db):
     for view in NUMBERS:
         for basis in (EUER, BWA):
             explained = html_lib.escape(BASIS_POSITIVE_NOTE.format(name=basis.short[1]))
-            assert PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis).count(explained) == 1
+            assert PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis).count(f'{explained} ') >= 2     # im Hinweistext jedes Info-Zeichens
         assert 'erstattet worden als ausgegeben' not in PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=GELD)
 
 
