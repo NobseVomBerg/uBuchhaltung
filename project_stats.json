@@ -2,7 +2,7 @@
   "code": {
     "code_lines": 51495,
     "files": 145,
-    "lines": 76906
+    "lines": 76907
   },
   "data": {
     "files": 14,
@@ -10,11 +10,11 @@
     "non_blank_lines": 2296
   },
   "tests": {
-    "cases": 32106,
-    "code_lines": 134309,
+    "cases": 32109,
+    "code_lines": 134337,
     "files": 356,
-    "functions": 11745,
-    "lines": 195537
+    "functions": 11747,
+    "lines": 195572
   },
-  "version": "2.12.8"
+  "version": "2.12.9"
 }
