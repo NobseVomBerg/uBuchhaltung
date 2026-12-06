@@ -35,10 +35,10 @@ from db.bwa import BwaSummary, summary as bwa_summary
 from db.euer import euer_statement
 from db.reporting import bank_skr_numbers
 from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
-from money import to_minor
+from money import fmt_eur, from_minor, to_minor
 from server.handlers import handle_add_transaction, handle_set_dashboard_view
 from server.pages_dashboard import (
-    BASES, BASIS_FILTER_NOTE, BASIS_POSITIVE_NOTE, BWA, DEFAULT_BASIS, EUER, GELD, VIEW_INVALID, VIEW_SAVED, VIEWS, Basis, PageDashboard, Pots,
+    BASES, BASIS_FILTER_NOTE, BASIS_POSITIVE_NOTE, OTHER_PAYMENTS, BWA, DEFAULT_BASIS, EUER, GELD, VIEW_INVALID, VIEW_SAVED, VIEWS, Basis, PageDashboard, Pots,
     load_dashboard_data, previous_period, stored_basis, stored_view, valid_basis,
 )
 from server.pages_masterdata import PageMasterData
@@ -99,7 +99,8 @@ def giro_child(db, giro, number, counter, amount, day):
 
 
 def build_small(db):
-    """Ein kleiner Bestand über zwei Jahre: Eingänge mit 19 % und 7 %, Ausgaben, Privatentnahme, AfA, Kassensatz."""
+    """Ein kleiner Bestand über zwei Jahre: Eingänge mit 19 % und 7 %, Ausgaben, Privatentnahme, AfA, Kassensatz, dazu Zahlungen auf
+    einem Konto unter „Sonstige Ausgaben“ (3160: Tilgungen in beiden Jahren)."""
     giro, tages, kasse = bank_account(db, 'Giro-Eins', 1800), bank_account(db, 'Tages-Zwei', 1810), cash_account_id(db)
     mask(db, giro, 4400, '119.00', '2025-02-10', 19)
     mask(db, giro, 6815, '-59.50', '2025-03-05', 19)
@@ -113,6 +114,9 @@ def build_small(db):
     standalone(db, 6815, 1600, '-12.00', '2026-04-09')                     # Satz auf der Kasse
     mask(db, giro, 1810, '-100.00', '2026-03-02')                          # Spiegel zwischen eigenen Konten
     mask(db, tages, 1800, '100.00', '2026-03-03')
+    mask(db, giro, 3160, '-40.00', '2025-06-10')                           # nicht im Ergebnis der EÜR: eigene Zeile
+    mask(db, giro, 3160, '-40.00', '2026-04-10')
+    mask(db, giro, 3160, '-40.00', '2026-05-11')
     return SimpleNamespace(db=db, giro=giro, tages=tages, kasse=kasse)
 
 
@@ -221,7 +225,7 @@ def spans_of(date_from, date_to):
 
 def euer_pots(db, first, last, ids, banks, private):
     statement = euer_statement(db.get_euer_data(first, last, ids), banks)
-    return Pots(statement.income_sum, statement.expense_sum + statement.other_sum, private, 0)
+    return Pots(statement.income_sum, statement.expense_sum, private, statement.other_sum)
 
 
 def the_euer_basis_equals_the_euer(db, date_from, date_to, ids, today):
@@ -232,14 +236,13 @@ def the_euer_basis_equals_the_euer(db, date_from, date_to, ids, today):
 
     assert data.basis is EUER and data.total == data.basis_total
     assert data.total.income == data.statement.income_sum == statement.income_sum
-    assert data.total.expense == data.statement.expense_sum + data.statement.other_sum
-    assert data.total.private == geld.total.private and data.total.transfers == 0
+    assert data.total.expense == data.statement.expense_sum and data.total.operating == data.statement.result
+    assert data.total.private == geld.total.private and data.total.transfers == data.statement.other_sum
     assert len(data.months) == len(spans_of(date_from, date_to))
     for (label, pots), (_, cash), (first, last) in zip(data.months, geld.months, spans_of(date_from, date_to)):
         assert pots == euer_pots(db, first, last, ids, banks, cash.private), (label, first, last)
-    for key in ('income', 'expense', 'private'):
+    for key in ('income', 'expense', 'private', 'transfers'):
         assert sum(getattr(pots, key) for _, pots in data.months) == getattr(data.total, key), key
-    assert data.month_sum.transfers == 0 and all(pots.transfers == 0 for _, pots in data.months)
 
     earlier = previous_period(date_from, date_to)
     assert (data.prev_total is None) == (geld.prev_total is None) and (data.prev_months is None) == (geld.prev_months is None)
@@ -247,7 +250,7 @@ def the_euer_basis_equals_the_euer(db, date_from, date_to, ids, today):
         assert data.prev_total == euer_pots(db, *earlier, ids, banks, geld.prev_total.private)
         for (_, pots), (_, cash), (first, last) in zip(data.prev_months, geld.prev_months, spans_of(*earlier)):
             assert pots == euer_pots(db, first, last, ids, banks, cash.private), (first, last)
-        for key in ('income', 'expense', 'private'):
+        for key in ('income', 'expense', 'private', 'transfers'):
             assert sum(getattr(pots, key) for _, pots in data.prev_months) == getattr(data.prev_total, key), key
     cash_years = dict(geld.years)
     assert data.years
@@ -375,25 +378,113 @@ def test_the_note_above_the_boxes_is_there_for_euer_and_bwa_only(small, view, ba
     assert with_filter in filtered and page.index(NOTE_OPEN) < page.index('<h3>')
 
 
-def test_expenses_above_zero_are_explained_and_nothing_is_reinterpreted(tmp_db):
-    """Ein Zufluss auf einem Konto unter „Sonstige Ausgaben“ (ein ausgezahltes Darlehen auf 3160) hebt den zweiten Topf der Grundlage
-    EÜR über null: Die Zahl bleibt, wie die Regel sie rechnet (Ausgaben der EÜR samt „Sonstige Ausgaben“), und der Hinweis sagt es."""
+def test_the_small_stock_carries_other_payments_so_the_comparisons_above_see_them(small):
+    data = load_dashboard_data(small.db, D1, D2, None, TODAY, basis=EUER)
+
+    assert data.statement.other_sum == to_minor('-80.00') == data.total.transfers
+    assert data.prev_total.transfers == to_minor('-40.00')
+    assert [pots.transfers for _, pots in data.months][3:5] == [to_minor('-40.00')] * 2
+
+
+def test_a_loan_paid_out_is_neither_income_nor_less_expense_but_a_line_of_its_own(tmp_db):
+    """Ein Zufluss auf einem Konto unter „Sonstige Ausgaben“ (ein ausgezahltes Darlehen auf 3160) und seine Tilgung: Einnahmen und
+    Ausgaben bleiben die der EÜR, die Zwischensumme ihr Ergebnis; der Saldo der sonstigen Konten steht mit Vorzeichen in der eigenen
+    Zeile – in jeder Ansicht, gedämpft und ohne Balken – und zählt in der Summe mit. Auf den anderen Grundlagen gibt es die Zeile nicht."""
     giro = bank_account(tmp_db, 'Giro-Drei', 1800)
     mask(tmp_db, giro, 4400, '1190.00', '2026-01-15', 19)
     mask(tmp_db, giro, 6815, '-119.00', '2026-02-17', 19)
-    explained = html_lib.escape(BASIS_POSITIVE_NOTE)
-    assert explained not in PageDashboard(tmp_db, D1, D2, today=TODAY, basis=EUER)
+    row = html_lib.escape(OTHER_PAYMENTS)
+    assert row not in PageDashboard(tmp_db, D1, D2, today=TODAY, basis=EUER).split('<p class="hint box4">')[1].split('</p>', 1)[1]
 
     mask(tmp_db, giro, 3160, '5000.00', '2026-03-02')
+    mask(tmp_db, giro, 3160, '-300.00', '2026-04-02')
     data = load_dashboard_data(tmp_db, D1, D2, None, TODAY, basis=EUER)
     statement = data.statement
 
-    assert statement.other_sum == to_minor('5000.00') and data.total.income == statement.income_sum
-    assert data.total.expense == statement.expense_sum + statement.other_sum > 0
+    assert statement.other_sum == to_minor('4700.00') == data.total.transfers
+    assert data.total.income == statement.income_sum == to_minor('1190.00')
+    assert data.total.expense == statement.expense_sum == to_minor('-119.00') and data.total.operating == statement.result
+    assert data.total.balance == statement.result + data.total.private + to_minor('4700.00')
+    assert [pots.transfers for _, pots in data.months][2:4] == [to_minor('5000.00'), to_minor('-300.00')]
+    assert all(pots.income >= 0 >= pots.expense for _, pots in data.months)
     for view in NUMBERS:
-        assert PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=EUER).count(explained) == 1
-        assert explained not in PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=GELD)
-        assert explained not in PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=BWA)       # 3160 steht nicht im Ergebnis
+        page = PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=EUER)
+        boxes = page.split('<p class="hint box4">')[1].split('</p>', 1)[1]
+        assert row in boxes and 'Ergebnis der EÜR' in boxes
+        assert EUER.balance in boxes or EUER.balance.replace('ü', '&uuml;') in boxes
+        assert 'bertr&auml;ge zwischen' not in boxes and 'Überträge zwischen' not in boxes
+        assert html_lib.escape(BASIS_POSITIVE_NOTE.format(name=EUER.short[1])) not in page
+        for basis in (GELD, BWA):
+            assert OTHER_PAYMENTS not in PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis)
+
+
+def test_the_other_payments_carry_their_own_name_wherever_the_fourth_pot_stands(tmp_db):
+    """Hinweistext der Diagramme, Spalte in „Alle Jahre“, Legende der Ansicht „Monatstabelle“, Kennzahl der mobilen Startseite: überall
+    der Name der Grundlage, nirgends „Überträge“ – und die Zeilen von „Alle Jahre“ gehen mit der Spalte auf."""
+    giro = bank_account(tmp_db, 'Giro-Fünf', 1800)
+    mask(tmp_db, giro, 4400, '1190.00', '2026-01-15', 19)
+    mask(tmp_db, giro, 2100, '-200.00', '2026-02-03')
+    mask(tmp_db, giro, 3160, '5000.00', '2026-03-02')
+    mask(tmp_db, giro, 3160, '-300.00', '2026-04-02')
+    data = load_dashboard_data(tmp_db, D1, D2, None, TODAY, basis=EUER)
+
+    lines = PageDashboard(tmp_db, D1, D2, view=4, today=TODAY, basis=EUER)
+    assert f'{EUER.moved_short}: ' in lines and 'Überträge: ' not in lines and '&Uuml;bertr' not in lines
+
+    table = PageDashboard(tmp_db, D1, D2, view=2, today=TODAY, basis=EUER)
+    years = table[table.index('<h3>Alle Jahre</h3>'):]
+    years = years[:years.index('</table>')]
+    assert f'<th class="num hint">{EUER.moved_short}</th>' in years and 'bertr' not in table
+    assert html_lib.escape(EUER.taken_moved) in table and 'entnommen und übertragen' not in table
+    year, pots = data.years[-1]
+    assert year == 2026 and pots.operating + pots.private + pots.transfers == pots.balance and pots.transfers == to_minor('4700.00')
+    row = years[years.index('<td>2026'):]
+    row = row[:row.index('</tr>')]
+    shown = [int(cell.replace('.', '').replace('−', '-')) for cell in re.findall(r'<td class="num[^"]*">(-?[0-9.]+)', row)]
+    assert shown == [1190, 0, 1190, -200, 4700, 5690], shown             # Einnahmen, Ausgaben, Ergebnis, Privat, Sonstige, Summe
+
+    tmp_db.set_setting(SETTING_DASHBOARD_BASIS, 'euer')
+    mobile = PageMobileHome(tmp_db, 2026, TODAY)
+    assert html_lib.escape(OTHER_PAYMENTS) in mobile and 'Ergebnis der EÜR' in mobile and 'bertr' not in mobile
+    assert EUER.balance.replace('ü', '&uuml;') in mobile and 'Saldo' not in mobile
+
+
+@pytest.mark.parametrize('basis', [GELD, EUER], ids=lambda basis: basis.key)
+def test_the_previous_year_column_adds_up_when_only_that_year_carries_the_fourth_pot(tmp_db, basis):
+    """Nur das Vorjahr trägt einen Wert im vierten Topf (ein dort fertig getilgtes Darlehen; auf den Kontobewegungen ein Übertrag):
+    Übersicht mit Vorjahr und Monatstabelle zeigen die Zeile trotzdem – sonst erklärte nichts den Unterschied in der Spalte „Vorjahr“."""
+    giro, tages = bank_account(tmp_db, 'Giro-Sechs', 1800), bank_account(tmp_db, 'Tages-Sieben', 1810)
+    mask(tmp_db, giro, 4400, '1190.00', '2025-02-10', 19)
+    mask(tmp_db, giro, 3160, '-500.00', '2025-05-05')
+    mask(tmp_db, giro, 1810, '-70.00', '2025-06-02')                      # ein Übertrag, dessen Gegenseite fehlt: bleibt als Übertrag stehen
+    mask(tmp_db, giro, 4400, '595.00', '2026-02-10', 19)
+    data = load_dashboard_data(tmp_db, D1, D2, None, TODAY, basis=basis)
+
+    assert data.month_sum.transfers == 0 and data.prev_month_sum.transfers != 0
+    for view in (1, 2):
+        page = PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis)
+        assert page.count('<tr class="dashTransfers">') == 1, view
+        assert fmt_eur(from_minor(data.prev_month_sum.transfers)) in page[page.index('<tr class="dashTransfers">'):].split('</tr>')[0]
+
+
+def test_expenses_above_zero_are_explained_and_nothing_is_reinterpreted(tmp_db):
+    """Mehr erstattet als ausgegeben: Der zweite Topf liegt über null, die Zahl bleibt die der Auswertung, und der Hinweis sagt es –
+    mit dem Namen des Topfes auf der Grundlage. Auf der Grundlage der Kontobewegungen gibt es den Hinweis nicht."""
+    giro = bank_account(tmp_db, 'Giro-Vier', 1800)
+    mask(tmp_db, giro, 4400, '1190.00', '2026-01-15', 19)
+    mask(tmp_db, giro, 6815, '-119.00', '2026-02-17', 19)
+    for basis in (EUER, BWA):
+        assert html_lib.escape(BASIS_POSITIVE_NOTE.format(name=basis.short[1])) not in PageDashboard(tmp_db, D1, D2, today=TODAY, basis=basis)
+
+    mask(tmp_db, giro, 6815, '238.00', '2026-03-10', 19)                   # eine Erstattung, größer als die Ausgabe
+    data = load_dashboard_data(tmp_db, D1, D2, None, TODAY, basis=EUER)
+
+    assert data.total.expense == data.statement.expense_sum > 0
+    for view in NUMBERS:
+        for basis in (EUER, BWA):
+            explained = html_lib.escape(BASIS_POSITIVE_NOTE.format(name=basis.short[1]))
+            assert PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=basis).count(explained) == 1
+        assert 'erstattet worden als ausgegeben' not in PageDashboard(tmp_db, D1, D2, view=view, today=TODAY, basis=GELD)
 
 
 # ── jede Ansicht auf jeder Grundlage ────────────────────────────────────────────────────────────────────────────────
@@ -472,7 +563,9 @@ def test_the_mobile_home_follows_the_basis(tmp_db):
     assert 'Ergebnis' in page and 'Privatentnahmen' not in page and 'Saldo' not in page and page != plain
 
     tmp_db.set_setting(SETTING_DASHBOARD_BASIS, 'euer')
-    assert 'Privatentnahmen' in PageMobileHome(tmp_db, 2026, TODAY) and 'Zahlungseing' not in PageMobileHome(tmp_db, 2026, TODAY)
+    page = PageMobileHome(tmp_db, 2026, TODAY)
+    assert 'Privatentnahmen' in page and 'Zahlungseing' not in page and 'Saldo' not in page
+    assert html_lib.escape(OTHER_PAYMENTS) in page and 'Ergebnis der EÜR' in page          # der Testbestand trägt Zahlungen auf 3160
 
 
 # ── die Einstellung ─────────────────────────────────────────────────────────────────────────────────────────────────

@@ -59,7 +59,8 @@ der Gerätetest: `docs/aufgaben.md`.
   rechnet nichts: Zahlen aus `pages_dashboard.load_dashboard_data` (ohne den Verlauf aller Jahre), Texte aus `pages_dashboard.kpi_lines`.
   Die Regeln des Dashboards gelten mit (`auswertungen.md`): Der Saldo steht nie allein, ein laufendes Jahr zeigt das Vorjahr ohne
   Veränderung in Prozent. Überträge zwischen eigenen Konten stehen ab einem Cent als eigene Zeile in der Saldo-Kachel – sonst
-  ginge die Zeile aus „Übrig vor Entnahmen“ und Privatentnahmen nicht auf.
+  ginge die Zeile aus „Übrig vor Entnahmen“ und Privatentnahmen nicht auf. Auf der Grundlage EÜR sind es an derselben Stelle die
+  „Sonstigen Zahlungen (nicht im Ergebnis)“ unter dem „Ergebnis der EÜR“.
 - Jahr über `?year=`: streng vier ASCII-Ziffern, von `HISTORY_FIRST_YEAR` bis zum laufenden Jahr (`pages_mobile.read_year`); alles
   andere ist das laufende Jahr, nie ein Fehler.
 - Die Seite liest und setzt das Cookie `period` nicht und hat keine Zeitraum-Menüzeile.

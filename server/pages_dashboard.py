@@ -60,8 +60,9 @@ AFTER_PRIVATE = 'Nach Entnahmen übrig'
 
 @dataclass(frozen=True)
 class Basis:
-    """Eine Grundlage der Zahlen: woraus die drei Töpfe stammen und wie sie und ihre Summen heißen. Die Ansichten zeichnen jede
-    Grundlage gleich; sie nehmen nur die Texte von hier (roh – maskiert wird beim Einsetzen)."""
+    """Eine Grundlage der Zahlen: woraus die Töpfe stammen und wie sie und ihre Summen heißen. Die Ansichten zeichnen jede
+    Grundlage gleich; sie nehmen nur die Texte von hier (roh – maskiert wird beim Einsetzen). Der vierte Topf (``Pots.transfers``)
+    ist auf jeder Grundlage die gedämpfte Zeile ohne Balken, die nur bei einem Wert dasteht."""
     key: str
     name: str                  # Name in den Stammdaten
     hint: str                  # Beschreibung in einem Satz (Stammdaten)
@@ -76,25 +77,31 @@ class Basis:
     chart: str                 # Überschrift des Monatsdiagramms
     marks: str                 # Legende der Vorjahresstriche (Ansicht „Säulen“)
     note: str = ''             # Hinweis über den Kästen – leer: keiner
+    moved: str = 'Überträge zwischen eigenen Konten'      # der vierte Topf: Zeile in Übersicht, Monatstabelle, Treppe, Kennzahl
+    moved_short: str = 'Überträge'                        # … in Hinweistexten und als Spaltenkopf
+    taken_moved: str = 'entnommen und übertragen'         # ``taken``, wenn der vierte Topf in einem Monat einen Wert trägt
 
 
 # Die Grundlagen. ``GELD`` trägt die Texte, die das Dashboard immer hatte – seine Seiten bleiben Zeichen für Zeichen dieselben.
 GELD = Basis('geld', 'Geldbewegungen', 'Zahlungseingänge, Betriebsausgaben und Privatentnahmen aus den Kontobewegungen.',
              SERIES, ('Eingänge', 'Ausgaben', 'Privat'), ('Rechnungen & Erstattungen', 'ohne Privatentnahmen', 'SKR 2100–2199'),
              OPERATING, 'vor Entnahmen', 'Saldo', AFTER_PRIVATE, 'entnommen', 'Monatlicher Umsatz', 'Eingänge und Abgänge')
-# Einnahmen und Ausgaben wie in der EÜR (die Ausgaben samt „Sonstige Ausgaben“), die Privatentnahmen bleiben die der
-# Kontobewegungen: Der Kauf einer Anlage zählt über die Abschreibung, ihr Verkauf über Erlös und Restbuchwert. Die Zwischensumme
-# enthält die „Sonstigen Ausgaben“ und ist deshalb NICHT das Ergebnis der EÜR – sie heißt wie bisher.
+# Einnahmen und Ausgaben genau wie in der EÜR: Die Zwischensumme IST ihr Ergebnis und heißt so. Der Kauf einer Anlage zählt über
+# die Abschreibung, ihr Verkauf über Erlös und Restbuchwert. Die Privatentnahmen bleiben die der Kontobewegungen. Die Konten
+# unter „Sonstige Ausgaben“ (nicht im Ergebnis: etwa die Tilgung eines Darlehens) stehen als vierter Topf in einer eigenen Zeile,
+# mit Vorzeichen – ein Zufluss dort (ein ausgezahltes Darlehen) ist weder Einnahme noch mindert er die Ausgaben.
+OTHER_PAYMENTS = 'Sonstige Zahlungen (nicht im Ergebnis)'
 EUER = Basis('euer', 'Einnahmenüberschussrechnung',
-             'Einnahmen und Ausgaben wie in der EÜR samt „Sonstige Ausgaben“, dazu die Privatentnahmen. '
-             'Eine Anlage zählt über die gebuchte Abschreibung, nicht mit dem Kaufpreis.',
-             (('income', 'Betriebseinnahmen', 'dashIn'), ('expense', 'Ausgaben (EÜR)', 'dashOut'),
+             'Einnahmen und Ausgaben wie in der EÜR, dazu die Privatentnahmen; die Konten unter „Sonstige Ausgaben“ stehen in einer '
+             'eigenen Zeile. Eine Anlage zählt über die gebuchte Abschreibung, nicht mit dem Kaufpreis.',
+             (('income', 'Betriebseinnahmen', 'dashIn'), ('expense', 'Betriebsausgaben', 'dashOut'),
               ('private', 'Privatentnahmen', 'dashPriv')),
-             ('Einnahmen', 'Ausgaben', 'Privat'), ('wie in der EÜR', 'samt „Sonstige Ausgaben“', 'SKR 2100–2199'),
-             OPERATING, 'vor Entnahmen', AFTER_PRIVATE, AFTER_PRIVATE, 'entnommen', 'Einnahmen und Ausgaben je Monat',
-             'Einnahmen und Abgänge',
-             'Grundlage: Einnahmenüberschussrechnung. Einnahmen und Ausgaben wie in der EÜR (die Ausgaben samt „Sonstige Ausgaben“), '
-             'Privatentnahmen aus den Kontobewegungen.')
+             ('Einnahmen', 'Ausgaben', 'Privat'), ('wie in der EÜR', 'wie in der EÜR', 'SKR 2100–2199'),
+             'Ergebnis der EÜR', 'Ergebnis EÜR', 'Nach Entnahmen und Sonstigem übrig', AFTER_PRIVATE, 'entnommen',
+             'Einnahmen und Ausgaben je Monat', 'Einnahmen und Abgänge',
+             'Grundlage: Einnahmenüberschussrechnung. Einnahmen und Ausgaben wie in der EÜR; die Konten unter „Sonstige Ausgaben“ '
+             f'stehen als eigene Zeile „{OTHER_PAYMENTS}“. Privatentnahmen aus den Kontobewegungen.',
+             moved=OTHER_PAYMENTS, moved_short='Sonstige', taken_moved='entnommen und sonstige Zahlungen')
 # Erlöse und Kosten der betriebswirtschaftlichen Auswertung (netto); der dritte Topf ist, was sonst im Ergebnis steckt. Die Summe
 # ist das Ergebnis der Auswertung (gleich dem der EÜR) und heißt so. Privatentnahmen kommen hier nicht vor.
 BWA = Basis('bwa', 'Betriebswirtschaftliche Auswertung',
@@ -110,10 +117,9 @@ BASES = {basis.key: basis for basis in (GELD, EUER, BWA)}
 DEFAULT_BASIS = GELD
 # Mit Kontenauswahl lesen EÜR und Auswertung nur, was an den gewählten Konten hängt (``Database.get_euer_data``)
 BASIS_FILTER_NOTE = 'Mit Kontenauswahl fehlen Abschreibungen und andere Sätze, die an keinem Konto hängen.'
-# Der zweite Topf ist ein Saldo: Auf ``EUER`` zählen die Konten unter „Sonstige Ausgaben“ mit ihrem Vorzeichen mit – ein Zufluss dort
-# (ein ausgezahltes Darlehen) oder eine Erstattung kann ihn über null heben. Die Seite sagt es, statt es still zu zeigen.
-BASIS_POSITIVE_NOTE = ('Wo die Ausgaben über null liegen, ist mehr zurück- oder zugeflossen als abgeflossen '
-                       '(eine Erstattung oder ein Zufluss auf den Konten unter „Sonstige Ausgaben“, etwa ein Darlehen).')
+# Der zweite Topf ist ein Saldo: Erstattungen können ihn über null heben. Die Seite sagt es, statt es still zu zeigen
+# (``{name}``: der Kurzname des Topfes auf der Grundlage).
+BASIS_POSITIVE_NOTE = 'Wo die {name} über null liegen, ist mehr erstattet worden als ausgegeben.'
 
 
 # Schlüssel der Meldung nach dem Speichern in den Stammdaten -> (fester Satz, Farbklasse)
@@ -301,13 +307,14 @@ def _month_spans(monthly, date_from: str, date_to: str) -> list:
 
 def _basis_pots(basis: Basis, rows, bank_numbers, cash: Pots) -> Pots:
     """Die Töpfe einer Spanne auf der Grundlage ``basis`` aus den Zeilen von ``get_euer_data``. ``EUER``: Einnahmen und Ausgaben der
-    EÜR, die Ausgaben samt „Sonstige Ausgaben“; die Privatentnahmen bleiben die der Kontobewegungen (``cash``). ``BWA``: Erlöse,
-    Kosten und der Rest bis zum Ergebnis (``db.bwa.summary``). Überträge gibt es auf beiden nicht."""
+    EÜR (ihre Summe ist das Ergebnis der EÜR), die Privatentnahmen der Kontobewegungen (``cash``) und als vierter Topf die Summe der
+    Konten unter „Sonstige Ausgaben“, mit Vorzeichen. ``BWA``: Erlöse, Kosten und der Rest bis zum Ergebnis (``db.bwa.summary``),
+    kein vierter Topf. Überträge zwischen eigenen Konten gibt es auf beiden nicht."""
     if basis is BWA:
         figures = bwa_summary(rows, bank_numbers)
         return Pots(figures.revenue, -figures.costs, figures.rest, 0)
     statement = euer_statement(rows, bank_numbers)
-    return Pots(statement.income_sum, statement.expense_sum + statement.other_sum, cash.private, 0)
+    return Pots(statement.income_sum, statement.expense_sum, cash.private, statement.other_sum)
 
 
 def _basis_run(db: Database, basis: Basis, date_from: str, date_to: str, spans, account_ids, bank_numbers, cash_total: Pots, cash_parts):
@@ -525,7 +532,7 @@ def _tip(basis: Basis, heading: str, pots: Pots, prev: Pots | None = None, prev_
              f'{basis.short[1]}: {fmt_eur(from_minor(pots.expense))}',
              f'{basis.short[2]}: {fmt_eur(from_minor(pots.private))}']
     if round_minor(pots.transfers, 2):
-        lines.append(f'Überträge: {fmt_eur(from_minor(pots.transfers))}')
+        lines.append(f'{basis.moved_short}: {fmt_eur(from_minor(pots.transfers))}')
     if prev is not None:
         lines.append(f'{prev_label}: {fmt_eur(from_minor(prev.income))} / {fmt_eur(from_minor(prev.expense))} / '
                      f'{fmt_eur(from_minor(prev.private))}')
@@ -594,8 +601,9 @@ def _overview_box(data: DashboardData, compare: bool = False) -> str:
         if key == 'expense':
             rows += (f'<tr class="dashSubtotal"><td>{_esc(data.basis.operating)}</td>'
                      f'<td class="num {_amount_class(now.operating)}">{_eur(now.operating)}</td>{extra("operating")}</tr>')
-    if round_minor(now.transfers, 2):
-        rows += ('<tr class="dashTransfers"><td class="hint">&Uuml;bertr&auml;ge zwischen eigenen Konten</td>'
+    # Mit Vorjahr daneben steht die Zeile auch, wenn nur das Vorjahr einen Wert trägt: Sonst ginge dessen Spalte nicht auf
+    if round_minor(now.transfers, 2) or (compare and round_minor(then.transfers, 2)):
+        rows += (f'<tr class="dashTransfers"><td class="hint">{_ent(data.basis.moved)}</td>'
                  f'<td class="hint">{_eur(now.transfers)}</td>'
                  + (f'<td class="num hint">{_eur(then.transfers)}</td>{"" if data.running else "<td></td>"}' if compare else '')
                  + '</tr>')
@@ -699,7 +707,7 @@ def kpi_lines(data: DashboardData) -> tuple:
         compare = _compare_text(data, key, value)
         if key == 'balance':
             transfers = data.total.transfers
-            moved = (f'&Uuml;bertr&auml;ge zwischen eigenen Konten {_eur(transfers)}',) if round_minor(transfers, 2) else ()
+            moved = (f'{_ent(data.basis.moved)} {_eur(transfers)}',) if round_minor(transfers, 2) else ()
             subs = ((compare,) if compare else ()) + (_before_private(data),) + moved + (_count(data, 'Buchungen'),)
         else:
             subs = (compare or sub,)
@@ -820,8 +828,9 @@ def _matrix(data: DashboardData) -> str:
     rows = list(data.basis.series)
     # Die Zeile steht da, sobald EIN Monat einen Übertrag trägt – auch wenn sie sich über den Zeitraum aufheben: Sonst ergäben
     # die Zeilen eines solchen Monats seinen Saldo nicht
-    if round_minor(now.transfers, 2) or any(round_minor(pots.transfers, 2) for _, pots in months):
-        rows.append(('transfers', 'Überträge zwischen eigenen Konten', 'dashNeutral'))
+    if (round_minor(now.transfers, 2) or any(round_minor(pots.transfers, 2) for _, pots in months)
+            or (then is not None and round_minor(then.transfers, 2))):          # … oder nur das Vorjahr: Seine Spalte ginge sonst nicht auf
+        rows.append(('transfers', data.basis.moved, 'dashNeutral'))
     scale = max([abs(getattr(pots, key)) for _, pots in months for key, _, _ in rows] + [abs(pots.balance) for _, pots in months]
                 + [1])
     head = ''.join(f'<th class="num">{_esc(label)}</th>' for label, _ in months)
@@ -845,7 +854,7 @@ def _matrix(data: DashboardData) -> str:
     for key, name, css in rows:
         if key == 'transfers':                            # Regel des Dashboards: eigene Zeile, gedämpft, ohne Balken
             compare = (f'<td class="hint">{_eur(then.transfers)}</td>' + ('' if data.running else '<td></td>')) if then else ''
-            body += ('<tr class="dashTransfers"><td class="hint">&Uuml;bertr&auml;ge zwischen eigenen Konten</td>'
+            body += (f'<tr class="dashTransfers"><td class="hint">{_ent(data.basis.moved)}</td>'
                      + ''.join(f'<td class="hint" title="{_eur(pots.transfers)}">{_eur(pots.transfers, symbol=False, dp=0)}</td>'
                                for _, pots in months)
                      + f'<td class="hint">{_eur(now.transfers)}</td>{compare}</tr>')
@@ -887,7 +896,7 @@ def _balance_chart(data: DashboardData) -> str:
         tip = (f'bis {label} {data.year}'.strip() + f'\n{basis.operating}: {fmt_eur(from_minor(earned[index]))}'
                f'\n{basis.balance}: {fmt_eur(from_minor(kept[index]))}')
         tips.append(tip + (f'\n{basis.operating} {data.prev_year}: {fmt_eur(from_minor(earlier[index]))}' if earlier else ''))
-    taken = f'{basis.taken} und übertragen' if any(round_minor(pots.transfers, 2) for _, pots in data.months) else basis.taken
+    taken = basis.taken_moved if any(round_minor(pots.transfers, 2) for _, pots in data.months) else basis.taken
     legend = [('dashAccent', basis.operating, 'line'), ('dashPriv dashKeyArea', taken, 'box'), ('dashNeutral', basis.balance, 'line')]
     legend += [('dashInk', f'{basis.operating} {data.prev_year}', 'thin')] if earlier else []
     return (f'<div class="rectRounded box2"><h3>Aufgelaufen {data.range_label}</h3>{_legend(legend)}'
@@ -916,7 +925,7 @@ def _years_table(data: DashboardData) -> str:
     return ('<div class="rectRounded box2"><h3>Alle Jahre</h3><table class="reportTable dashMatrix"><tr><th>Jahr</th>'
             f'<th class="num">{_ent(basis.short[0])}</th><th class="num">{_ent(basis.short[1])}</th>'
             f'<th class="num">{_ent(basis.operating_short)}</th>'
-            f'<th class="num">{_ent(basis.short[2])}</th>' + ('<th class="num hint">&Uuml;bertr&auml;ge</th>' if transfers else '')
+            f'<th class="num">{_ent(basis.short[2])}</th>' + (f'<th class="num hint">{_ent(basis.moved_short)}</th>' if transfers else '')
             + f'<th class="num">{_ent(basis.balance)}</th></tr>{rows}</table></div>')
 
 
@@ -994,7 +1003,7 @@ def _staircase(data: DashboardData) -> str:
     now = data.month_sum
     steps = [(name, getattr(now, key), css, tone) for (key, name, css), tone in zip(data.basis.series, _TONES)]
     if round_minor(now.transfers, 2):
-        steps.append(('Überträge zwischen eigenen Konten', now.transfers, 'dashNeutral', ''))
+        steps.append((data.basis.moved, now.transfers, 'dashNeutral', ''))
     levels, level = [], 0
     for _, amount, _, _ in steps:
         levels.append((level, level + amount))
@@ -1207,14 +1216,14 @@ def _accounts_script() -> str:
 
 def _basis_note(data: DashboardData) -> str:
     """Der Hinweis über den Kästen: welche Grundlage die Zahlen haben (nur ``EUER`` und ``BWA``), mit Kontenauswahl samt dem Satz, was
-    dann fehlt, und – steht der zweite Topf im Zeitraum, in einem Monat oder in einem Jahr über null – woher das kommt. Fest
-    formulierte Sätze, maskiert."""
+    dann fehlt, und – steht der zweite Topf im Zeitraum, in einem Monat oder in einem Jahr über null – dass dort mehr erstattet als
+    ausgegeben wurde. Fest formulierte Sätze, maskiert."""
     if not data.basis.note:
         return ''
     note = data.basis.note + (' ' + BASIS_FILTER_NOTE if data.account_ids else '')
     periods = [data.total] + [pots for _, pots in data.months] + [pots for _, pots in data.years]
     if any(round_minor(pots.expense, 2) > 0 for pots in periods):
-        note += ' ' + BASIS_POSITIVE_NOTE
+        note += ' ' + BASIS_POSITIVE_NOTE.format(name=data.basis.short[1])
     return f'<p class="hint box4">{_esc(note)} Umstellen in den <a href="/masterdata">Stammdaten</a>.</p>'
 
 
