@@ -284,33 +284,48 @@ class AccountsMixin:
         finally:
             conn.close()
     def delete_account(self, account_id):
-        """Bankkonto löschen. Die Kasse lässt sich nie löschen, ein Konto nicht, solange Buchungen, Rechnungen oder
-        Angebote darauf verweisen (``DeleteRefused`` mit Klartext, nichts gelöscht). Eine unbekannte ID ist kein
-        Fehler. Prüfung und Löschen laufen in einer Transaktion."""
+        """Zahlungskonto löschen – ein Bankkonto ebenso wie eines ohne Bank (Kasse, Verrechnungskonto). Nicht, solange Buchungen,
+        Rechnungen oder Angebote darauf verweisen; ein Konto ohne Bank (``IsCash = 1``) auch nicht, solange ein Buchungssatz sein Konto im
+        Kontenrahmen als Konto oder Gegenkonto führt: Solche Sätze zählen über diese Nummer als Kassensätze (EÜR, Dashboard), das Löschen
+        deutete sie still um. ``DeleteRefused`` mit Klartext, nichts gelöscht. Eine unbekannte ID ist kein Fehler. Prüfung und Löschen
+        laufen in einer Transaktion.
+
+        Die App führt immer eine Kasse: Nach dem Löschen eines Kontos ohne Bank läuft ``ensure_kasse_exists`` – gibt es keines mit
+        ``IsCash = 1`` mehr und keines namens „Kasse“, entsteht sofort eine neue Kasse auf 1600 (nach dem Commit, in eigener Verbindung)."""
+        was_cash = False
         conn = self._get_connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT IsCash FROM Accounts WHERE ID = ?', (account_id,)).fetchone()
+            row = conn.execute('SELECT IsCash, SKRAccount FROM Accounts WHERE ID = ?', (account_id,)).fetchone()
             if row is not None:
-                if row[0] == 1:
-                    raise DeleteRefused('Die Kasse lässt sich nicht löschen.')
-                used = reference_texts(conn, [
+                checks = [
                     ('SELECT COUNT(*) FROM Bookings WHERE Account_ID = ?', (account_id,), 'Buchung', 'Buchungen'),
                     ("SELECT COUNT(*) FROM Invoices WHERE DocumentType = 'invoice' AND BankAccountId = ?",
                      (account_id,), 'Rechnung', 'Rechnungen'),
                     ("SELECT COUNT(*) FROM Invoices WHERE DocumentType = 'quote' AND BankAccountId = ?",
                      (account_id,), 'Angebot', 'Angebote'),
-                ])
+                ]
+                number = row[1]
+                if row[0] == 1 and isinstance(number, int) and not isinstance(number, bool):
+                    checks.append((
+                        "SELECT COUNT(*) FROM Bookings b WHERE b.BookingType = 'entry' "
+                        "AND (b.COA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?) "
+                        "OR b.CounterCOA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?))",
+                        (number, number), f'Buchungssatz auf Konto {number}', f'Buchungssätze auf Konto {number}'))
+                used = reference_texts(conn, checks)
                 if used:
                     raise DeleteRefused('Das Konto lässt sich nicht löschen, solange andere Daten auf es verweisen: '
                                         + ', '.join(used) + '.')
                 conn.execute('DELETE FROM Accounts WHERE ID = ?', (account_id,))
+                was_cash = row[0] == 1
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         finally:
             conn.close()
+        if was_cash:
+            self.ensure_kasse_exists()
     def fetch_bookings_range(self, date_from: str, date_to: str):
         """Buchungen eines Datumsbereichs für den DATEV-Export laden.
 

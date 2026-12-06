@@ -38,7 +38,7 @@ import userctx
 from db import DeleteRefused
 from db.core import reference_texts
 from server import receipt_files
-from server.pages_masterdata import PageArticles
+from server.pages_masterdata import CASH_DELETE_QUESTION, PageArticles, PageBankAccounts
 from tests.document_helpers import add_contacts, add_document, make_books
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get, own_origin, post
@@ -58,7 +58,6 @@ ARTICLE_NO_HINT = '.'
 ACCOUNT_LEAD = 'Das Konto lässt sich nicht löschen, solange andere Daten auf es verweisen: '
 CATEGORY_LEAD = 'Die Kategorie lässt sich nicht löschen, solange Anlagen sie verwenden: '
 RECEIPT_LEAD = 'Der Beleg lässt sich nicht löschen, solange andere Daten auf ihn verweisen: '
-CASH_REFUSED = 'Die Kasse lässt sich nicht löschen.'
 
 CONTACT_TABLES = ('Contacts', 'ContactAddresses', 'CompanyDetails', 'PersonDetails', 'ContactTypeLinks', 'PersonRoles',
                   'Invoices', 'InvoiceItems', 'Bookings', 'Assets', 'WorkTimes', 'Trips')
@@ -372,12 +371,146 @@ def test_an_unknown_article_is_no_error(tmp_db):
 
 
 # ── Bankkonto und Kasse ──────────────────────────────────────────────────────
-def test_the_cash_account_is_never_deleted_and_says_so(tmp_db):
-    kasse = cash(tmp_db)
-    before = snapshot(tmp_db, 'Accounts')
-    assert refused(tmp_db.delete_account, kasse) == CASH_REFUSED
-    assert snapshot(tmp_db, 'Accounts') == before
+def second_cash(db, name='Verrechnung', skr=1460):
+    """Ein zweites Zahlungskonto ohne Bank (``IsCash = 1``) – so, wie ältere Bestände eine Kasse auf 1460 führen."""
+    db.insert_account(name, '', '', '', '', is_cash=1, skr_account=skr)
+    return scalar(db, 'SELECT ID FROM Accounts WHERE Name = ?', name)
+
+
+def free_entry(db, coa_number, counter_number, amount=1000):
+    """Ein eigenständiger Buchungssatz ohne Bewegung und ohne ``Account_ID`` – nur seine Konten nennen ein Zahlungskonto."""
+    with contextlib.closing(sqlite3.connect(db.db_name)) as con:
+        con.execute("INSERT INTO Bookings (DateBooking, Amount, Currency, BookingType, COA_ID, CounterCOA_ID, EntryForm) "
+                    "VALUES (?, ?, 'EUR', 'entry', ?, ?, 'purpose_first')",
+                    (DAY, amount, db.get_coa_id_by_account_number(coa_number), db.get_coa_id_by_account_number(counter_number)))
+        con.commit()
+
+
+def test_a_cash_account_nothing_hangs_on_is_deleted(tmp_db):
+    extra = second_cash(tmp_db)
+    tmp_db.delete_account(extra)
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE IsCash = 1') == 1               # die Kasse der App bleibt
     assert_not_locked(tmp_db)
+
+
+@pytest.mark.parametrize('use, phrase', [('booking', '1 Buchung'), ('invoice', '1 Rechnung'), ('quote', '1 Angebot')])
+def test_a_cash_account_that_something_refers_to_is_not_deleted(tmp_db, use, phrase):
+    extra = second_cash(tmp_db)
+    if use == 'booking':
+        tmp_db.insert_booking(DAY, 10, account_id=extra, booking_type='bank')
+    else:
+        add_contacts(tmp_db)
+        add_document(tmp_db, 'R-1' if use == 'invoice' else 'A-1', use, bank_account_id=extra)
+    before = snapshot(tmp_db, 'Accounts', 'Bookings', 'Invoices')
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + phrase + '.'
+    assert snapshot(tmp_db, 'Accounts', 'Bookings', 'Invoices') == before
+    assert_not_locked(tmp_db)
+
+
+@pytest.mark.parametrize('rows, phrase', [([(6850, 1460)], '1 Buchungssatz auf Konto 1460'), ([(1460, 6850)], '1 Buchungssatz auf Konto 1460'),
+                                          ([(6850, 1460), (1460, 6850)], '2 Buchungssätze auf Konto 1460')], ids=['Gegenkonto', 'Konto', 'zwei'])
+def test_a_cash_account_whose_number_an_entry_carries_is_not_deleted(tmp_db, rows, phrase):
+    """Der Satz hängt an keiner Bewegung und nennt kein ``Account_ID``: Er zählt über die Nummer als Kassensatz – das Löschen deutete ihn um."""
+    extra = second_cash(tmp_db)
+    for coa_number, counter_number in rows:
+        free_entry(tmp_db, coa_number, counter_number)
+    before = snapshot(tmp_db, 'Accounts', 'Bookings')
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + phrase + '.'
+    assert snapshot(tmp_db, 'Accounts', 'Bookings') == before
+    assert_not_locked(tmp_db)
+
+
+def test_the_refusal_names_references_and_entries_together(tmp_db):
+    extra = second_cash(tmp_db)
+    tmp_db.insert_booking(DAY, 10, account_id=extra, booking_type='bank')
+    free_entry(tmp_db, 6850, 1460)
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + '1 Buchung, 1 Buchungssatz auf Konto 1460.'
+
+
+def test_entries_on_another_number_do_not_block_a_cash_account(tmp_db):
+    extra = second_cash(tmp_db)
+    free_entry(tmp_db, 6850, 1600)
+    tmp_db.delete_account(extra)
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
+
+
+def test_a_cash_account_without_a_number_is_deleted_whatever_the_entries_carry(tmp_db):
+    extra = second_cash(tmp_db)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute('UPDATE Accounts SET SKRAccount = NULL WHERE ID = ?', (extra,))
+        con.commit()
+    free_entry(tmp_db, 6850, 1460)
+    tmp_db.delete_account(extra)
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
+
+
+def test_entries_on_its_number_do_not_block_a_bank_account(tmp_db):
+    """Für ein Bankkonto gilt weiter nur, was auf es verweist: Eigenständige Sätze zählen dort nicht über die Nummer."""
+    account = bank(tmp_db)
+    free_entry(tmp_db, 6850, 1810)
+    tmp_db.delete_account(account)
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', account) == 0
+
+
+def cash_accounts(db):
+    with contextlib.closing(sqlite3.connect(db.db_name)) as con:
+        return con.execute('SELECT ID, Name, SKRAccount FROM Accounts WHERE IsCash = 1 ORDER BY ID').fetchall()
+
+
+def test_the_app_always_keeps_a_cash_account_a_deleted_last_one_is_replaced_by_a_fresh_one(tmp_db):
+    """Die letzte Kasse – etwa eine ohne Nummer aus einem alten Bestand – geht, und sofort steht eine neue auf 1600 da."""
+    kasse = cash(tmp_db)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute('UPDATE Accounts SET SKRAccount = NULL WHERE ID = ?', (kasse,))
+        con.commit()
+    tmp_db.delete_account(kasse)
+    ((new_id, name, number),) = cash_accounts(tmp_db)
+    assert (name, number) == ('Kasse', 1600) and new_id != kasse
+    assert tmp_db.get_coa_id_by_account_number(1600) is not None
+    assert_not_locked(tmp_db)
+
+
+def test_no_new_cash_account_appears_while_another_one_without_bank_is_left(tmp_db):
+    extra = second_cash(tmp_db)
+    tmp_db.delete_account(scalar(tmp_db, "SELECT ID FROM Accounts WHERE Name = 'Kasse'"))
+    assert cash_accounts(tmp_db) == [(extra, 'Verrechnung', 1460)]
+
+
+def test_deleting_a_bank_account_never_creates_a_cash_account(tmp_db):
+    account = bank(tmp_db)
+    before = cash_accounts(tmp_db)
+    tmp_db.delete_account(account)
+    assert cash_accounts(tmp_db) == before
+
+
+def test_a_refused_deletion_creates_no_cash_account(tmp_db):
+    kasse = cash(tmp_db)
+    tmp_db.insert_booking(DAY, 10, account_id=kasse, booking_type='bank')
+    assert refused(tmp_db.delete_account, kasse) == ACCOUNT_LEAD + '1 Buchung.'
+    assert [row[0] for row in cash_accounts(tmp_db)] == [kasse]
+
+
+def test_the_list_calls_an_account_without_bank_on_1460_a_clearing_account(tmp_db):
+    """Nur ein Wort für die Seite: Bank, Kasse – und Verrechnungskonto für ein Konto ohne Bank auf 1460 (auch im Formular)."""
+    bank(tmp_db)
+    extra = second_cash(tmp_db, name='Auslagen')
+    page = PageBankAccounts(tmp_db)
+    assert page.count('<td>Verrechnungskonto</td>') == 1 and page.count('<td>Bank</td>') == 1
+    assert page.count('<td>Kasse</td>') == 2                       # die Kasse der App: ihr Name und ihre Art
+    form = PageBankAccounts(tmp_db, edit_id=extra)
+    assert '<h2>Verrechnungskonto bearbeiten</h2>' in form and '<tr><td>Typ:</td><td>Verrechnungskonto</td></tr>' in form
+    assert 'Verrechnungskonto: Name und Typ können nicht geändert werden.' in form
+    kasse = PageBankAccounts(tmp_db, edit_id=cash(tmp_db))
+    assert '<h2>Kasse-Konto bearbeiten</h2>' in kasse and '<tr><td>Typ:</td><td>Kasse</td></tr>' in kasse
+
+
+def test_the_list_offers_deleting_for_every_account_and_asks_with_a_fixed_text(tmp_db):
+    account = bank(tmp_db)
+    page = PageBankAccounts(tmp_db)
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={account}', 'Konto wirklich löschen?')" in page
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={cash(tmp_db)}', '{CASH_DELETE_QUESTION}')" in page
+    assert "'" not in CASH_DELETE_QUESTION and '"' not in CASH_DELETE_QUESTION and '\\' not in CASH_DELETE_QUESTION
 
 
 @pytest.mark.parametrize('use, phrase', [
@@ -636,8 +769,9 @@ def test_a_bank_account_with_references_and_the_cash_account_are_refused_over_ht
     books.db.insert_booking(DAY, 10, account_id=account, booking_type='bank')
     assert_refused_over_http(server_port, books, f'/masterdata/bankaccounts/delete?id={account}',
                              '/masterdata/bankaccounts', 'error', ACCOUNT_LEAD + '1 Buchung.')
+    books.db.insert_booking(DAY, 10, account_id=cash(books.db), booking_type='bank')
     assert_refused_over_http(server_port, books, f'/masterdata/bankaccounts/delete?id={cash(books.db)}',
-                             '/masterdata/bankaccounts', 'error', CASH_REFUSED)
+                             '/masterdata/bankaccounts', 'error', ACCOUNT_LEAD + '1 Buchung.')
     assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', account) == 1
     assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE IsCash = 1') == 1
 
