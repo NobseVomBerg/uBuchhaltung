@@ -1172,7 +1172,7 @@ class SchemaMixin:
         """)
 
     def ensure_kasse_exists(self):
-        """Ensure the default 'Kasse' account exists and cannot be deleted.
+        """Ensure the default 'Kasse' account exists (``delete_account`` hält dasselbe ein: Das letzte Konto ohne Bank geht nur gegen eine neue Kasse).
 
         Eine neu angelegte Kasse bekommt das Kassenkonto 1600 (SKR04); fehlt es im
         Kontenrahmen, wird es nachgelegt. Eine vorhandene Kasse bleibt unverändert,

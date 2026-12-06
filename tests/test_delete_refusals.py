@@ -38,7 +38,7 @@ import userctx
 from db import DeleteRefused
 from db.core import reference_texts
 from server import receipt_files
-from server.pages_masterdata import CASH_DELETE_QUESTION, PageArticles, PageBankAccounts
+from server.pages_masterdata import CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION, PageArticles, PageBankAccounts
 from tests.document_helpers import add_contacts, add_document, make_books
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get, own_origin, post
@@ -446,7 +446,8 @@ def test_a_cash_account_without_a_number_is_deleted_whatever_the_entries_carry(t
 
 
 def test_entries_on_its_number_do_not_block_a_bank_account(tmp_db):
-    """Für ein Bankkonto gilt weiter nur, was auf es verweist: Eigenständige Sätze zählen dort nicht über die Nummer."""
+    """Für ein Bankkonto ist nichts geändert: Es zählt weiter nur, was auf es verweist. Dass eine Zeile seine Nummer führt, prüft das Löschen dort
+    (noch) nicht – offene Aufgabe in ``docs/aufgaben.md``."""
     account = bank(tmp_db)
     free_entry(tmp_db, 6850, 1810)
     tmp_db.delete_account(account)
@@ -469,6 +470,127 @@ def test_the_app_always_keeps_a_cash_account_a_deleted_last_one_is_replaced_by_a
     assert (name, number) == ('Kasse', 1600) and new_id != kasse
     assert tmp_db.get_coa_id_by_account_number(1600) is not None
     assert_not_locked(tmp_db)
+
+
+def set_number(db, account_id, number):
+    with contextlib.closing(sqlite3.connect(db.db_name)) as con:
+        con.execute('UPDATE Accounts SET SKRAccount = ? WHERE ID = ?', (number, account_id))
+        con.commit()
+
+
+@pytest.mark.parametrize('number', [None, 1601], ids=['ohne-Nummer', '1601'])
+def test_the_last_cash_account_is_not_deleted_while_an_entry_carries_1600(tmp_db, number):
+    """Die neue Kasse entstünde auf 1600: Ein Satz, der 1600 führt, würde mit ihr still zum Kassensatz – also wird abgelehnt."""
+    kasse = cash(tmp_db)
+    set_number(tmp_db, kasse, number)
+    free_entry(tmp_db, 6850, 1600)
+    before = snapshot(tmp_db, 'Accounts', 'Bookings')
+    assert refused(tmp_db.delete_account, kasse) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1600.'
+    assert snapshot(tmp_db, 'Accounts', 'Bookings') == before
+    assert_not_locked(tmp_db)
+
+
+def test_an_entry_on_1600_does_not_block_a_cash_account_while_another_one_is_left(tmp_db):
+    """Bleibt ein Konto ohne Bank, entsteht keine neue Kasse – 1600 zählt dann nur für das Konto, das die Nummer selbst trägt."""
+    extra = second_cash(tmp_db, name='Handkasse', skr=1601)
+    set_number(tmp_db, extra, None)
+    free_entry(tmp_db, 6850, 1600)
+    kasse = scalar(tmp_db, "SELECT ID FROM Accounts WHERE Name = 'Kasse'")
+    assert refused(tmp_db.delete_account, kasse) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1600.'
+    tmp_db.delete_account(extra)
+    assert [row[1] for row in cash_accounts(tmp_db)] == ['Kasse']
+
+
+def test_the_new_cash_account_stands_even_when_its_chart_account_cannot_be_added(tmp_db, monkeypatch, capsys):
+    """Die neue Kasse entsteht in der Transaktion des Löschens; nur das Konto 1600 im Kontenrahmen kommt danach – scheitert das, steht es im Log."""
+    kasse = cash(tmp_db)
+
+    def broken(self):
+        raise RuntimeError('Probe')
+
+    monkeypatch.setattr(type(tmp_db), 'ensure_cash_coa', broken)
+    tmp_db.delete_account(kasse)
+    ((new_id, name, number),) = cash_accounts(tmp_db)
+    assert (name, number) == ('Kasse', 1600) and new_id != kasse and 'RuntimeError' in capsys.readouterr().err
+    assert_not_locked(tmp_db)
+
+
+def test_a_new_cash_account_that_cannot_be_written_takes_the_deletion_back(tmp_db):
+    """Löschen und Anlegen sind EINE Transaktion: Scheitert das Anlegen (hier: der Name „Kasse“ ist an ein Bankkonto vergeben, das die Zählung
+    nicht sieht, weil ein Auslöser es erst beim Löschen anlegt), ist nichts gelöscht."""
+    kasse = cash(tmp_db)
+    set_number(tmp_db, kasse, None)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute("UPDATE Accounts SET Name = 'Alte Kasse' WHERE ID = ?", (kasse,))
+        con.execute("CREATE TRIGGER probe_block BEFORE INSERT ON Accounts WHEN NEW.Name = 'Kasse' BEGIN SELECT RAISE(ABORT, 'Probe'); END")
+        con.commit()
+    before = snapshot(tmp_db, 'Accounts')
+    with pytest.raises(sqlite3.Error):
+        tmp_db.delete_account(kasse)
+    assert snapshot(tmp_db, 'Accounts') == before
+    assert_not_locked(tmp_db)
+
+
+def test_an_entry_under_a_movement_of_another_account_blocks_too(tmp_db):
+    """„1460 an Bank“ unter einer Bewegung der Bank ist ein Übertrag, solange 1460 ein eigenes Konto ist – auch er sperrt das Löschen."""
+    account = bank(tmp_db, skr=1800)
+    extra = second_cash(tmp_db)
+    tmp_db.insert_booking(DAY, 10, account_id=account, booking_type='bank')
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        parent = con.execute("SELECT MAX(ID) FROM Bookings WHERE BookingType = 'bank'").fetchone()[0]
+        con.execute("INSERT INTO Bookings (DateBooking, Amount, Currency, BookingType, COA_ID, CounterCOA_ID, EntryForm, ParentBooking_ID) "
+                    "VALUES (?, 1000, 'EUR', 'entry', ?, ?, 'mirror_coa', ?)",
+                    (DAY, tmp_db.get_coa_id_by_account_number(1460), tmp_db.get_coa_id_by_account_number(1800), parent))
+        con.commit()
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1460.'
+
+
+def test_a_row_of_another_kind_than_a_movement_blocks_too(tmp_db):
+    """Export und Summen- und Saldenliste lesen jede Zeile außer den Bewegungen – also zählt hier auch eine Zeile alter Art."""
+    extra = second_cash(tmp_db)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute("INSERT INTO Bookings (DateBooking, Amount, Currency, BookingType, COA_ID, CounterCOA_ID) VALUES (?, 1000, 'EUR', 'split_child', ?, ?)",
+                    (DAY, tmp_db.get_coa_id_by_account_number(6850), tmp_db.get_coa_id_by_account_number(1460)))
+        con.commit()
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1460.'
+
+
+def test_a_bank_movement_that_names_the_number_itself_does_not_block(tmp_db):
+    """Eine Bewegung trägt ihr Konto in ``Account_ID`` – die eines ANDEREN Kontos, die 1460 als Konto nennt, ist kein Buchungssatz."""
+    account = bank(tmp_db, skr=1800)
+    extra = second_cash(tmp_db)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute("INSERT INTO Bookings (DateBooking, Amount, Currency, BookingType, Account_ID, COA_ID) VALUES (?, 1000, 'EUR', 'bank', ?, ?)",
+                    (DAY, account, tmp_db.get_coa_id_by_account_number(1460)))
+        con.commit()
+    tmp_db.delete_account(extra)
+    assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
+
+
+def test_any_true_value_in_the_cash_flag_is_a_cash_account_as_the_reports_read_it(tmp_db):
+    extra = second_cash(tmp_db)
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute('UPDATE Accounts SET IsCash = 2 WHERE ID = ?', (extra,))
+        con.commit()
+    free_entry(tmp_db, 6850, 1460)
+    assert refused(tmp_db.delete_account, extra) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1460.'
+
+
+def test_reports_are_the_same_before_and_after_a_permitted_deletion(tmp_db):
+    """Ein erlaubtes Löschen ändert keine Auswertung: Kassensätze der Kasse und eine Zahlung auf der Bank bleiben, wie sie sind."""
+    account = bank(tmp_db, skr=1800)
+    extra = second_cash(tmp_db)
+    free_entry(tmp_db, 6850, 1600, amount=-250000)
+    tmp_db.insert_booking(DAY, 10, account_id=account, booking_type='bank')
+    span = ('2026-01-01', '2026-12-31')
+    ids = [row[0] for row in tmp_db.fetch_accounts() if row[0] != extra]
+
+    def reports():
+        return tmp_db.get_euer_data(*span), tmp_db.get_dashboard(*span, ids)[0]
+
+    before = reports()
+    tmp_db.delete_account(extra)
+    assert reports() == before and before[0]
 
 
 def test_no_new_cash_account_appears_while_another_one_without_bank_is_left(tmp_db):
@@ -510,7 +632,15 @@ def test_the_list_offers_deleting_for_every_account_and_asks_with_a_fixed_text(t
     page = PageBankAccounts(tmp_db)
     assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={account}', 'Konto wirklich löschen?')" in page
     assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={cash(tmp_db)}', '{CASH_DELETE_QUESTION}')" in page
-    assert "'" not in CASH_DELETE_QUESTION and '"' not in CASH_DELETE_QUESTION and '\\' not in CASH_DELETE_QUESTION
+    for question in (CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION):
+        assert not set(question) & set('\'"<>&' + chr(92))
+
+
+def test_the_question_before_deleting_a_clearing_account_says_that_it_cannot_be_created_again(tmp_db):
+    extra = second_cash(tmp_db)
+    page = PageBankAccounts(tmp_db)
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={extra}', '{CLEARING_DELETE_QUESTION}')" in page
+    assert 'nicht wieder anlegen' in CLEARING_DELETE_QUESTION and '1460' in CLEARING_DELETE_QUESTION
 
 
 @pytest.mark.parametrize('use, phrase', [
@@ -773,6 +903,14 @@ def test_a_bank_account_with_references_and_the_cash_account_are_refused_over_ht
     assert_refused_over_http(server_port, books, f'/masterdata/bankaccounts/delete?id={cash(books.db)}',
                              '/masterdata/bankaccounts', 'error', ACCOUNT_LEAD + '1 Buchung.')
     assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', account) == 1
+    assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE IsCash = 1') == 1
+
+
+def test_a_cash_account_nothing_hangs_on_is_deleted_over_http(server_port, books):
+    extra = second_cash(books.db)
+    resp = delete_over_http(server_port, books, f'/masterdata/bankaccounts/delete?id={extra}')
+    assert resp.status == 303 and resp.headers['Location'] == '/masterdata/bankaccounts'
+    assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
     assert scalar(books.db, 'SELECT COUNT(*) FROM Accounts WHERE IsCash = 1') == 1
 
 

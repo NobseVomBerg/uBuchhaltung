@@ -687,6 +687,9 @@ def _account_kind(row):
 
 #: Die Rückfrage vor dem Löschen eines Zahlungskontos ohne Bank (fester Text ohne Anführungszeichen: Er steht im ``onclick`` der Liste)
 CASH_DELETE_QUESTION = 'Konto wirklich löschen? Gibt es danach keine Kasse mehr, legt die App eine neue an.'
+#: Dasselbe für ein Verrechnungskonto (Konto ohne Bank auf 1460): Die Stammdaten können keines anlegen, der Import legt keines an
+CLEARING_DELETE_QUESTION = ('Verrechnungskonto wirklich löschen? Es lässt sich hier nicht wieder anlegen: Umsätze eines Imports auf 1460 '
+                            'bleiben danach ohne Bewegung.')
 
 
 def PageBankAccounts(db: Database, edit_id=None, error=None):
@@ -798,7 +801,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
         edit_title = "SKR zuweisen" if row[6] == 1 else "Bearbeiten"
         actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='{edit_title}'>&#9998;</a>"
         # Die Rückfrage ist ein fester Text; ob sich das Konto löschen lässt, entscheidet ``delete_account`` (Verweise, Sätze auf seiner Nummer)
-        question = CASH_DELETE_QUESTION if row[6] == 1 else 'Konto wirklich löschen?'
+        question = {'Bank': 'Konto wirklich löschen?', 'Kasse': CASH_DELETE_QUESTION}.get(account_type, CLEARING_DELETE_QUESTION)
         actions += (" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "
                     f"onclick=\"appConfirmPost('/masterdata/bankaccounts/delete?id={row[0]}', '{question}')\">&#128465;</a>")
         s += f"<td>{actions}</td></tr>"

@@ -3,6 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: accounts."""
 import sqlite3
+import traceback
 import os
 import json
 import re
@@ -285,14 +286,19 @@ class AccountsMixin:
             conn.close()
     def delete_account(self, account_id):
         """Zahlungskonto löschen – ein Bankkonto ebenso wie eines ohne Bank (Kasse, Verrechnungskonto). Nicht, solange Buchungen,
-        Rechnungen oder Angebote darauf verweisen; ein Konto ohne Bank (``IsCash = 1``) auch nicht, solange ein Buchungssatz sein Konto im
-        Kontenrahmen als Konto oder Gegenkonto führt: Solche Sätze zählen über diese Nummer als Kassensätze (EÜR, Dashboard), das Löschen
-        deutete sie still um. ``DeleteRefused`` mit Klartext, nichts gelöscht. Eine unbekannte ID ist kein Fehler. Prüfung und Löschen
-        laufen in einer Transaktion.
+        Rechnungen oder Angebote darauf verweisen; ein Konto ohne Bank (``IsCash`` wahr, wie die Auswertungen es lesen) auch nicht, solange
+        eine Zeile der Bücher sein Konto im Kontenrahmen als Konto oder Gegenkonto führt (jede Zeile außer den Bewegungen, wie Export und
+        Summen- und Saldenliste sie lesen – auch unter der Bewegung eines anderen Kontos): Solche Sätze zählen über diese Nummer als
+        Kassensätze oder Überträge, das Löschen deutete sie still um. ``DeleteRefused`` mit Klartext, nichts gelöscht. Eine unbekannte ID
+        ist kein Fehler.
 
-        Die App führt immer eine Kasse: Nach dem Löschen eines Kontos ohne Bank läuft ``ensure_kasse_exists`` – gibt es keines mit
-        ``IsCash = 1`` mehr und keines namens „Kasse“, entsteht sofort eine neue Kasse auf 1600 (nach dem Commit, in eigener Verbindung)."""
-        was_cash = False
+        Die App führt immer eine Kasse: Wäre nach dem Löschen kein Konto mit ``IsCash = 1`` und keines namens „Kasse“ mehr da (dieselbe
+        Frage wie ``ensure_kasse_exists``), entsteht die neue Kasse auf 1600 in DERSELBEN Transaktion – und weil sie 1600 trägt, gilt die
+        Bedingung dann auch für 1600: Eine Zeile, die 1600 führt, würde mit der neuen Kasse zum Kassensatz, das Löschen wird abgelehnt.
+        Prüfung, Löschen und Anlegen laufen in EINER Transaktion (``BEGIN IMMEDIATE``); nur das Konto 1600 im Kontenrahmen wird, wo es
+        fehlt, danach nachgelegt (``ensure_cash_coa`` – scheitert das, steht es im Server-Log, die Liste der Bankkonten nennt die Nummer als
+        unbekannt, und keine Zeile kann auf ein Konto zeigen, das es nicht gibt)."""
+        new_cash = False
         conn = self._get_connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -305,27 +311,37 @@ class AccountsMixin:
                     ("SELECT COUNT(*) FROM Invoices WHERE DocumentType = 'quote' AND BankAccountId = ?",
                      (account_id,), 'Angebot', 'Angebote'),
                 ]
-                number = row[1]
-                if row[0] == 1 and isinstance(number, int) and not isinstance(number, bool):
+                is_cash, number = bool(row[0]), row[1]
+                numbers = [number] if is_cash and isinstance(number, int) and not isinstance(number, bool) else []
+                new_cash = is_cash and not conn.execute(
+                    "SELECT COUNT(*) FROM Accounts WHERE ID <> ? AND (IsCash = 1 OR Name = 'Kasse')", (account_id,)).fetchone()[0]
+                if new_cash and DEFAULT_CASH_ACCOUNT not in numbers:
+                    numbers.append(DEFAULT_CASH_ACCOUNT)          # das letzte Konto ohne Bank: Die neue Kasse trägt 1600
+                for carried in numbers:
                     checks.append((
-                        "SELECT COUNT(*) FROM Bookings b WHERE b.BookingType = 'entry' "
+                        "SELECT COUNT(*) FROM Bookings b WHERE b.BookingType != 'bank' "
                         "AND (b.COA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?) "
                         "OR b.CounterCOA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?))",
-                        (number, number), f'Buchungssatz auf Konto {number}', f'Buchungssätze auf Konto {number}'))
+                        (carried, carried), f'Buchungssatz auf Konto {carried}', f'Buchungssätze auf Konto {carried}'))
                 used = reference_texts(conn, checks)
                 if used:
                     raise DeleteRefused('Das Konto lässt sich nicht löschen, solange andere Daten auf es verweisen: '
                                         + ', '.join(used) + '.')
                 conn.execute('DELETE FROM Accounts WHERE ID = ?', (account_id,))
-                was_cash = row[0] == 1
+                if new_cash:
+                    conn.execute("INSERT INTO Accounts (Name, Owner, Number, BIC, BankName, IsCash, SKRAccount) VALUES ('Kasse', '', '', '', '', 1, ?)",
+                                 (DEFAULT_CASH_ACCOUNT,))
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         finally:
             conn.close()
-        if was_cash:
-            self.ensure_kasse_exists()
+        if new_cash:
+            try:
+                self.ensure_cash_coa()
+            except Exception:                                    # die Kasse steht; nur ihr Konto im Kontenrahmen fehlt dann noch
+                traceback.print_exc()
     def fetch_bookings_range(self, date_from: str, date_to: str):
         """Buchungen eines Datumsbereichs für den DATEV-Export laden.
 
