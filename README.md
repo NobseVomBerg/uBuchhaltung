@@ -303,7 +303,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 
 ### Stammdaten (`/masterdata`)
 - **Bankkonten** (`/masterdata/bankaccounts`): Name, IBAN, BIC, zugeordnetes SKR-Konto, Kennzeichen „Reines Geschäftskonto“ (Standard).
-  Die Kasse legt die App selbst an (SKR04 1600); ein Konto ohne Bank lässt sich nur löschen, wenn nichts mehr daran hängt – eine Kasse gibt es immer.
+  Die Kasse legt die App selbst an (SKR04 1600); ein Zahlungskonto lässt sich nur löschen, wenn nichts mehr daran hängt – eine Kasse gibt es immer.
 - **Kontenrahmen** (`/masterdata/skr`): Standardkonten SKR04 aus `seed_data/`; eigene Konten und weitere Rahmen (SKR03, SKR07, Branchen) anlegbar.
   Fehlende Standardkonten einer neueren Version ergänzt die Seite auf Knopfdruck, nie von selbst.
 - **Kontakte** (`/masterdata/contacts`): Unternehmen und Personen als Kunde, Lieferant, eigene Firma u. a., mit Adressen und Logo

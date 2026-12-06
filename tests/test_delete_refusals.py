@@ -445,10 +445,41 @@ def test_a_cash_account_without_a_number_is_deleted_whatever_the_entries_carry(t
     assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', extra) == 0
 
 
-def test_entries_on_its_number_do_not_block_a_bank_account(tmp_db):
-    """Für ein Bankkonto ist nichts geändert: Es zählt weiter nur, was auf es verweist. Dass eine Zeile seine Nummer führt, prüft das Löschen dort
-    (noch) nicht – offene Aufgabe in ``docs/aufgaben.md``."""
+@pytest.mark.parametrize('rows, phrase', [([(6850, 1810)], '1 Buchungssatz auf Konto 1810'), ([(1810, 6850), (6850, 1810)], '2 Buchungssätze auf Konto 1810')],
+                         ids=['einer', 'zwei'])
+def test_a_bank_account_whose_number_an_entry_carries_is_not_deleted(tmp_db, rows, phrase):
+    """Dieselbe Sperre wie beim Ändern der Nummer in den Stammdaten: Ein Satz, der die Nummer führt, würde nach dem Löschen anders gelesen."""
     account = bank(tmp_db)
+    for coa_number, counter_number in rows:
+        free_entry(tmp_db, coa_number, counter_number)
+    before = snapshot(tmp_db, 'Accounts', 'Bookings')
+    assert refused(tmp_db.delete_account, account) == ACCOUNT_LEAD + phrase + '.'
+    assert snapshot(tmp_db, 'Accounts', 'Bookings') == before
+    assert_not_locked(tmp_db)
+
+
+def test_a_transfer_under_the_movement_of_another_bank_account_blocks_the_deletion(tmp_db):
+    """„Bank B an Bank A“ unter einer Bewegung von A ist ein Übertrag, solange B ein eigenes Konto ist – nach dem Löschen von B läse das
+    Dashboard ihn als Ausgabe. Das Löschen von B wird abgelehnt, und das Dashboard bleibt, wie es ist."""
+    first, second = bank(tmp_db, name='Giro A', skr=1800), bank(tmp_db, name='Giro B', skr=1810)
+    tmp_db.insert_booking(DAY, -100, account_id=first, booking_type='bank')
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        parent = con.execute("SELECT MAX(ID) FROM Bookings WHERE BookingType = 'bank'").fetchone()[0]
+        amount = con.execute('SELECT Amount FROM Bookings WHERE ID = ?', (parent,)).fetchone()[0]
+        con.execute("INSERT INTO Bookings (DateBooking, Amount, Currency, BookingType, COA_ID, CounterCOA_ID, EntryForm, ParentBooking_ID) "
+                    "VALUES (?, ?, 'EUR', 'entry', ?, ?, 'mirror_coa', ?)",
+                    (DAY, -amount, tmp_db.get_coa_id_by_account_number(1810), tmp_db.get_coa_id_by_account_number(1800), parent))
+        con.commit()
+    span = ('2026-01-01', '2026-12-31')
+    before = tmp_db.get_dashboard(*span, [first])[0]
+    assert before['transfers'] != 0 and before['expense'] == 0
+    assert refused(tmp_db.delete_account, second) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1810.'
+    assert tmp_db.get_dashboard(*span, [first])[0] == before
+
+
+def test_a_bank_account_without_a_number_is_deleted_whatever_the_entries_carry(tmp_db):
+    account = bank(tmp_db)
+    set_number(tmp_db, account, None)
     free_entry(tmp_db, 6850, 1810)
     tmp_db.delete_account(account)
     assert scalar(tmp_db, 'SELECT COUNT(*) FROM Accounts WHERE ID = ?', account) == 0

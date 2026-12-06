@@ -94,7 +94,11 @@ def _accounts(db):
 def _change_accounts(db, step):
     """Die Kontenliste ändert sich nach dem Buchen (kumulativ)."""
     if step == 'bankkonto-geloescht':
-        db.delete_account(_accounts(db)['Giro Beta'][0])
+        # An der App vorbei: ``delete_account`` lehnt ab, solange Sätze die Nummer des Kontos führen – ein Bestand aus einer früheren
+        # Version (oder nach einem Eingriff von Hand) kann trotzdem so aussehen, und die Masken müssen damit umgehen
+        with closing(db._get_connection()) as conn:
+            conn.execute('DELETE FROM Accounts WHERE ID = ?', (_accounts(db)['Giro Beta'][0],))
+            conn.commit()
     elif step == 'konto-1050-eigenes-bankkonto':
         db.insert_account('Giro Gamma', 'Owner', 'DE00GAMMA', 'BIC', 'Bank', is_cash=0,
                           skr_account=1050)
