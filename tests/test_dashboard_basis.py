@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 import auth
-import demo_seed
+from demo import seed as demo_seed
 import userctx
 from db import Database
 from db.bwa import BwaSummary, summary as bwa_summary
