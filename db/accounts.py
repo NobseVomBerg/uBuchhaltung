@@ -286,13 +286,14 @@ class AccountsMixin:
             conn.close()
     def delete_account(self, account_id):
         """Zahlungskonto löschen – ein Bankkonto ebenso wie eines ohne Bank (Kasse, Verrechnungskonto). Nicht, solange Buchungen,
-        Rechnungen oder Angebote darauf verweisen; ein Konto ohne Bank (``IsCash`` wahr, wie die Auswertungen es lesen) auch nicht, solange
-        eine Zeile der Bücher sein Konto im Kontenrahmen als Konto oder Gegenkonto führt (jede Zeile außer den Bewegungen, wie Export und
-        Summen- und Saldenliste sie lesen – auch unter der Bewegung eines anderen Kontos): Solche Sätze zählen über diese Nummer als
-        Kassensätze oder Überträge, das Löschen deutete sie still um. ``DeleteRefused`` mit Klartext, nichts gelöscht. Eine unbekannte ID
-        ist kein Fehler.
+        Rechnungen oder Angebote darauf verweisen, und nicht, solange eine Zeile der Bücher sein Konto im Kontenrahmen als Konto oder
+        Gegenkonto führt (jede Zeile außer den Bewegungen, wie Export und Summen- und Saldenliste sie lesen – auch unter der Bewegung
+        eines anderen Kontos): Solche Sätze zählen über diese Nummer als Überträge zwischen eigenen Konten oder als Kassensätze, das
+        Löschen deutete sie still um (dieselbe Sperre wie beim Ändern der Nummer in den Stammdaten). ``DeleteRefused`` mit Klartext,
+        nichts gelöscht. Eine unbekannte ID ist kein Fehler.
 
-        Die App führt immer eine Kasse: Wäre nach dem Löschen kein Konto mit ``IsCash = 1`` und keines namens „Kasse“ mehr da (dieselbe
+        Die App führt immer eine Kasse: Wäre nach dem Löschen eines Kontos ohne Bank (``IsCash`` wahr, wie die Auswertungen es lesen)
+        kein Konto mit ``IsCash = 1`` und keines namens „Kasse“ mehr da (dieselbe
         Frage wie ``ensure_kasse_exists``), entsteht die neue Kasse auf 1600 in DERSELBEN Transaktion – und weil sie 1600 trägt, gilt die
         Bedingung dann auch für 1600: Eine Zeile, die 1600 führt, würde mit der neuen Kasse zum Kassensatz, das Löschen wird abgelehnt.
         Prüfung, Löschen und Anlegen laufen in EINER Transaktion (``BEGIN IMMEDIATE``); nur das Konto 1600 im Kontenrahmen wird, wo es
@@ -312,7 +313,7 @@ class AccountsMixin:
                      (account_id,), 'Angebot', 'Angebote'),
                 ]
                 is_cash, number = bool(row[0]), row[1]
-                numbers = [number] if is_cash and isinstance(number, int) and not isinstance(number, bool) else []
+                numbers = [number] if isinstance(number, int) and not isinstance(number, bool) else []
                 new_cash = is_cash and not conn.execute(
                     "SELECT COUNT(*) FROM Accounts WHERE ID <> ? AND (IsCash = 1 OR Name = 'Kasse')", (account_id,)).fetchone()[0]
                 if new_cash and DEFAULT_CASH_ACCOUNT not in numbers:

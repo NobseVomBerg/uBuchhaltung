@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 
+import export.datev as datev_export
 from db import Database
 from tests.datev_helpers import confirmed_export, datev_post, is_confirm_redirect
 from tests.test_datev_transfer_duplicates import PERIOD, _book_transfer, _bank, _handler, _rows_of, _stamped, world  # noqa: F401
@@ -101,8 +102,26 @@ def test_an_export_that_asks_first_or_fails_marks_nothing(world):
     assert _marks(world.db) == {} and _stamped(world.db) == set()
 
 
-def test_the_stack_is_byte_for_byte_the_one_without_the_marks(world, tmp_path):
+class _FixedClock(datetime.datetime):
+    """Eine Uhr, die steht: Die Kopfzeile des Stapels trägt die Erzeugungszeit auf die Sekunde – zwei Exporte nacheinander unterscheiden sich
+    sonst, sobald dazwischen eine Sekunde umspringt."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 4, 1, 12, 0, 0)
+
+
+class _DatetimeWithFixedClock:
+    """Das Modul ``datetime``, wie ``export.datev`` es sieht – nur ``datetime.datetime`` ist die stehende Uhr."""
+    datetime = _FixedClock
+
+    def __getattr__(self, name):
+        return getattr(datetime, name)
+
+
+def test_the_stack_is_byte_for_byte_the_one_without_the_marks(world, tmp_path, monkeypatch):
     """Dieselbe Datenbank, einmal mit dem Merkmal (``mark_datev_export``), einmal mit dem alten Weg (``update_bookings_date_tax_batch``): gleiche Bytes, gleiche Steuerdaten."""
+    monkeypatch.setattr(datev_export, 'datetime', _DatetimeWithFixedClock())
     _transfer_and_a_row_outside(world)
     copy = str(tmp_path / 'ohne_merkmal.db')
     shutil.copyfile(world.db.db_name, copy)
@@ -111,5 +130,6 @@ def test_the_stack_is_byte_for_byte_the_one_without_the_marks(world, tmp_path):
     new = confirmed_export(world.db, *PERIOD)
     old = confirmed_export(twin, *PERIOD)
     assert isinstance(new[0], bytes) and bytes(new[0]) == bytes(old[0]) and new[1] == old[1]
+    assert b';20260401120000000;' in bytes(new[0]).split(b'\r\n', 1)[0]                     # die stehende Uhr steht in der Kopfzeile
     assert _tax_dates(world.db) == _tax_dates(twin)
     assert _marks(world.db) and _marks(twin) == {}
