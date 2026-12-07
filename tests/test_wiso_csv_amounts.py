@@ -304,19 +304,20 @@ def test_dkb_reads_a_valid_amount_as_before():
 
 
 def test_dkb_amount_is_the_strict_german_form_only():
-    """Der Betrag am Zeilenende muss ``1.234,56`` sein; alles andere ist kein Betrag und fällt auf den Weg
-    „ohne Betrag“ (Fortsetzung der Vorseite, später übersprungen)."""
+    """Der Betrag am Zeilenende ist ``1.234,56`` oder ``1234,56``; ein Zeilenende wie ``12,5`` oder ``12,345`` ist ein Betrag, der
+    sich nicht lesen lässt: nie eine Buchung, nie die Fortsetzung der Vorseite, sondern der Befund ``unparsed``."""
     parser = DocumentParser.__new__(DocumentParser)
     page = _dkb_page([('04.01.', '12,5', 400), ('05.01.', '12,345', 400), ('06.01.', '3,00', 400)])
+    problems = []
 
-    rows, continuation = parser._parse_dkb_page(page, 2016, 2016)
+    rows, continuation = parser._parse_dkb_page(page, 2016, 2016, problems)
 
     assert [r['amount'] for r in rows] == [-3.0]
-    assert continuation                                              # die Zeilen ohne Betrag kamen nie als Buchung
+    assert continuation == [] and problems == ['unparsed']          # die Zeilen ohne lesbaren Betrag kamen nie als Buchung und nie als Text
 
 
 def test_every_amount_of_the_expected_pattern_is_accepted_by_parse_amount():
-    """Die Muster der Importer (VBR: ``[\\d.,]+``, DKB: ``\\d{1,3}(\\.\\d{3})*,\\d{2}``) liefern, was ``parse_amount``
+    """Die Muster der Importer (VBR: ``[\\d.,]+``, DKB: ``_DKB_AMOUNT_AT_END``) liefern, was ``parse_amount``
     liest – bis auf das, was es ablehnen soll."""
     for text in ('0,01', '999,99', '1.000,00', '12.345.678,90'):
         assert money.parse_amount(text) == Decimal(text.replace('.', '').replace(',', '.'))

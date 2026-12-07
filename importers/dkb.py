@@ -10,7 +10,7 @@ Testabdeckung. Ein Verschieben wäre ein Umbau ohne Netz; die Abstraktion
 gewinnt dadurch nichts, was sie nicht schon durch dieses Modul hat.
 
 Was der Leser nicht sicher lesen konnte, meldet er als Befund am Auszug
-(``no_year``, ``parse_error``, ``unparsed``) oder an der Buchung (leeres Datum → ``date``);
+(``no_year``, ``parse_error``, ``unparsed``) oder an der Buchung (leeres Datum → ``date``, leerer Betrag → ``amount``);
 dieses Modul reicht die Befunde weiter.
 """
 from typing import Optional
