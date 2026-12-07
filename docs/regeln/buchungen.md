@@ -46,9 +46,12 @@
 
 - **Automatischer Abgleich** (`link_bank_to_entries`, nach jedem Import, mit Richtungsregel): Angefasst werden nur Bankbewegungen ohne Kinder und Sätze ohne `ParentBooking_ID`; eine bestehende Verknüpfung und der Text der Bankbewegung ändern sich nie.
   - **Über die Beleg-Nr. (Stufe 4) nur ganze Nummern:** Liefern Datum und Wirkung mehrere Sätze, entscheidet die Beleg-Nr. der Bankbewegung nur für
-    den EINEN Satz, der sie trägt – gleich oder als ganze Nummer in der anderen (abgegrenzt durch den Rand oder ein Zeichen, das weder Buchstabe
-    noch Ziffer ist; `matching.same_document_number`): `26B100` und `RE-26B100` ja, `26B100` und `26B1000` nein. Die Schreibweise zählt. Nicht
-    lockern – eine ähnliche Nummer ist ein anderer Beleg (`tests/test_matching_document_number.py`).
+    den EINEN Satz, der sie trägt – ohne Leerraum am Rand gleich oder als ganze Nummer in der anderen (abgegrenzt durch den Rand oder ein Zeichen,
+    das weder Buchstabe noch Ziffer ist; `matching.same_document_number`): `26B100` und `RE-26B100` ja, `26B100` und `26B1000` nein, `4711` und
+    `ER4711` nein. Die Schreibweise zählt; eine Nummer ohne Buchstabe oder Ziffer nennt keinen Beleg; über 100 Zeichen zählt nur Gleichheit.
+    Entschieden wird nur, wenn es sicher ist: Der eine Satz trägt die Nummer genau so, oder kein anderer passender Satz trägt eine ähnliche
+    (`similar_document_number`: die eine steht irgendwo in der anderen) – `RE2026/17` gegen `2026/17` und `17` bleibt unentschieden. Die übrigen
+    Stufen lesen die Nummer der Bewegung nicht. Nicht lockern – eine ähnliche Nummer ist ein anderer Beleg (`tests/test_matching_document_number.py`).
   - Reihenfolge: 0, 1, 2, 4, 3, 3b, 3c, 3d, 5, 6, 6b, Nachlauf, 7.
   - In den Stufen 1–6 wird ein Satz nur verknüpft, wenn seine **Wirkung auf das Konto der Bankbewegung mit Vorzeichen** dem Betrag entspricht (`matching.link_effect` ∈ {`None`, `bank_effect`}; Toleranz unter 50 Minor Units), bei Gruppen die Summe der Wirkungen.
   - `None` (nie Kandidat): `mirror_legacy`; ein Spiegel, der das Konto der Bewegung nicht berührt; jeder Satz mit einem ANDEREN Zahlungskonto auf einer Seite oder mit `Account_ID` eines anderen Kontos; ein Betrag, der nicht als Zahl gespeichert ist;

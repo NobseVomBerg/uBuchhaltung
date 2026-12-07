@@ -8,6 +8,7 @@ import json
 import bisect
 import datetime
 import re
+import unicodedata
 from decimal import Decimal
 from typing import NamedTuple, Optional
 from money import to_minor, from_minor, is_covered
@@ -227,12 +228,21 @@ def reform(old_form, old_coa_id, old_counter_coa_id, coa_id, counter_coa_id, mon
     return form, amount
 
 
+MAX_COMPARED_NUMBER_LENGTH = 100      # längere Beleg-Nr. nennen denselben Beleg nur, wenn sie gleich sind (kein Suchen in langen Texten)
+
+
+def _part_of_a_number(char: str) -> bool:
+    """Gehört das Zeichen zu einer Nummer – Buchstabe, Ziffer oder ein Zeichen, das man nicht als Trenner sieht (Akzent zum Zeichen
+    davor, unsichtbares Formatzeichen)? Alles andere grenzt eine Nummer ab."""
+    return char.isalnum() or unicodedata.category(char)[0] == 'M' or unicodedata.category(char) == 'Cf'
+
+
 def _number_within(inner: str, outer: str) -> bool:
-    """Steht ``inner`` in ``outer`` als ganze Nummer – am Rand oder zwischen Zeichen, die weder Buchstabe noch Ziffer sind?"""
+    """Steht ``inner`` in ``outer`` als ganze Nummer – am Rand oder zwischen Zeichen, die nicht zu einer Nummer gehören?"""
     start = outer.find(inner)
     while start != -1:
         end = start + len(inner)
-        if (start == 0 or not outer[start - 1].isalnum()) and (end == len(outer) or not outer[end].isalnum()):
+        if (start == 0 or not _part_of_a_number(outer[start - 1])) and (end == len(outer) or not _part_of_a_number(outer[end])):
             return True
         start = outer.find(inner, start + 1)
     return False
@@ -241,12 +251,24 @@ def _number_within(inner: str, outer: str) -> bool:
 def same_document_number(left, right) -> bool:
     """Nennen zwei Beleg-Nr. denselben Beleg? Ja, wenn sie (ohne Leerraum am Rand) gleich sind oder die eine in der anderen als ganze
     Nummer steht – abgegrenzt durch den Rand oder ein Zeichen, das weder Buchstabe noch Ziffer ist: ``26B100`` und ``RE-26B100`` ja,
-    ``26B100`` und ``26B1000`` nein, ``A999`` und ``99A999`` nein. Eine leere Nummer nennt keinen Beleg. Die Schreibweise zählt
-    (``26b100`` ist nicht ``26B100``): Der Abgleich verknüpft über die Nummer nur, was sicher dasselbe ist."""
+    ``26B100`` und ``26B1000`` nein, ``A999`` und ``99A999`` nein, ``4711`` und ``ER4711`` nein. Eine leere Nummer und eine ohne
+    Buchstabe oder Ziffer (``-``) nennen keinen Beleg. Die Schreibweise zählt (``26b100`` ist nicht ``26B100``): Der Abgleich verknüpft
+    über die Nummer nur, was sicher dasselbe ist. Nummern über ``MAX_COMPARED_NUMBER_LENGTH`` Zeichen zählen nur, wenn sie gleich sind."""
     left, right = (left or '').strip(), (right or '').strip()
-    if not left or not right:
+    if not any(char.isalnum() for char in left) or not any(char.isalnum() for char in right):
         return False
-    return left == right or _number_within(left, right) or _number_within(right, left)
+    if left == right:
+        return True
+    if max(len(left), len(right)) > MAX_COMPARED_NUMBER_LENGTH:
+        return False
+    return _number_within(left, right) or _number_within(right, left)
+
+
+def similar_document_number(left, right) -> bool:
+    """Könnten zwei Beleg-Nr. miteinander zu tun haben – steht die eine irgendwo in der anderen, auch als Stück einer längeren? Weiter
+    als ``same_document_number``: Damit erkennt Stufe 4, dass ein anderer Satz die Entscheidung unsicher macht."""
+    left, right = (left or '').strip(), (right or '').strip()
+    return bool(left and right) and (left in right or right in left)
 
 
 def is_mirror_row(stored, coa_id, counter_coa_id, bank_coa_ids) -> bool:
@@ -1381,7 +1403,9 @@ class MatchingMixin:
             Falls Stufe 2 mehrere Treffer liefert, wird versucht
             ob genau einer die Belegnummer der Bewegung trägt (und passt) –
             als ganze Nummer, nie als Stück einer längeren
-            (``same_document_number``).
+            (``same_document_number``), und nur, wenn kein anderer Treffer
+            eine ähnliche Nummer trägt (``similar_document_number``) oder
+            der eine sie genau so trägt.
 
         Stufe 3 – Split-Gruppe: Datum + SUM der Wirkungen der Gruppenmitglieder:
             Für Bank-Buchungen die einer BookingGroup (Split) entsprechen.
@@ -1886,7 +1910,13 @@ class MatchingMixin:
             # ── Stufe 4: DocumentNumber als Tiebreaker ───────────────────
             if len(candidates) > 1 and bank_docnr:
                 doc_match = [c for c in candidates if same_document_number(bank_docnr, c.docnr)]
-                if len(doc_match) == 1 and fits(doc_match[0]):
+                # Genau EIN Satz trägt die Nummer der Bewegung – und entschieden wird nur, wenn das sicher ist: Er trägt sie
+                # genau so, oder kein anderer Satz trägt eine Nummer, die mit ihr zu tun haben könnte (ein Stück von ihr, sie
+                # als Stück). „RE2026/17“ gegen „2026/17“ und „17“ bleibt unentschieden.
+                if len(doc_match) == 1 and (
+                        (doc_match[0].docnr or '').strip() == bank_docnr.strip()
+                        or not any(similar_document_number(bank_docnr, c.docnr) for c in candidates if c is not doc_match[0])
+                ) and fits(doc_match[0]):
                     # Nur diesen Entry linken, NICHT die ganze Gruppe
                     _do_link(bank_id, doc_match[0])
                     linked += 1

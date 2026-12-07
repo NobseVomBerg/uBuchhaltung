@@ -392,7 +392,7 @@ def test_a_receipt_on_two_standalone_rows_does_not_make_the_matching_join_them_i
 
 def test_a_receipt_on_a_bank_movement_does_not_let_stage_4_pick_the_entry_of_a_similar_number(tmp_db):
     """Stufe 4 sucht den Satz mit der Nummer der Bankbewegung. Trägt ein Satz „26B0010“ (anderer Beleg), übernimmt die Bewegung „26B001“
-    gar nicht erst: Ihre Nummer bleibt leer, und der Abgleich hängt sie an keinen der beiden gleich hohen Sätze."""
+    gar nicht erst: Ihre Nummer bleibt leer, und zwischen den beiden gleich hohen Sätzen entscheidet hier nichts."""
     bank_account(tmp_db, 'Giro', 1800)
     giro = next(a[0] for a in tmp_db.fetch_accounts() if a[1] == 'Giro')
     other = entry_on(tmp_db, '-119', 'Satz A')
