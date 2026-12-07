@@ -18,6 +18,7 @@ Die Regeln selbst prüft ``test_datev_keys.py``; hier steht, wie der Export sie 
 Belegnummern, Nummern) sind erfunden.
 """
 import csv as _csv
+from decimal import Decimal
 
 import pytest
 
@@ -744,7 +745,11 @@ def test_the_amount_is_rounded_to_the_cent_half_up_and_never_by_float_formatting
     assert datev._fmt_amount(amount) == shown
 
 
-@pytest.mark.parametrize('amount, shown', [(-0.125, '0,13'), (2.675, '2,68'), (-1.005, '1,01'), (-119.0, '119,00')])
+@pytest.mark.parametrize('amount, shown', [
+    (-0.125, '0,13'), (2.675, '2,68'), (-1.005, '1,01'), (-119.0, '119,00'),
+    (Decimal('-0.1250'), '0,13'), (Decimal('26.7500'), '26,75'),          # so liefert die Datenbank den Betrag: ``Decimal`` mit vier Stellen
+    (Decimal('270500871285784.8450'), '270500871285784,85'),             # der Wert der Zeile selbst wird gerundet, nicht seine ``float``-Näherung
+])
 def test_the_stack_carries_the_amount_rounded_half_up(amount, shown):
     """Ein Betrag mit Bruchteilen eines Cents (etwa aus einem Import) steht im Stapel so gerundet, wie die App überall rundet."""
     assert _one(_row(1, EXPENSE, BANK, amount, 0.19, 'purpose_first'))[0] == shown
