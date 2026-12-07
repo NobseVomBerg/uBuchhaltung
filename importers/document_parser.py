@@ -474,8 +474,8 @@ _DKB_IBAN_START = re.compile('(?:' + _DKB_WORD_START + _dkb_name('IBAN') + r'\s*
 _DKB_BIC_BEHIND = re.compile(r'(?i:BIC)\s*:')
 _DKB_IBAN_GROUP = re.compile(r'\S+')
 _DKB_IBAN_MAX = 34            # no IBAN is longer
-#: Length of an IBAN by country (ISO 13616) for the countries listed here. A wrong entry could only leave an IBAN unread, never
-#: produce a wrong one: the check digits must fit at exactly this length. ``tests/test_dkb_pdf_bookings.py`` holds the table.
+#: Length of an IBAN by country (ISO 13616) for the countries listed here; the check digits must fit at exactly this length.
+#: ``tests/test_dkb_pdf_bookings.py`` holds the table a second time: it does not change unnoticed.
 _DKB_IBAN_LENGTHS = {
     'AT': 20, 'BE': 16, 'BG': 22, 'CH': 21, 'CY': 28, 'CZ': 24, 'DE': 22, 'DK': 18, 'EE': 20, 'ES': 24, 'FI': 18, 'FR': 27, 'GB': 22,
     'GR': 27, 'HR': 21, 'HU': 28, 'IE': 22, 'IS': 26, 'IT': 27, 'LI': 21, 'LT': 20, 'LU': 20, 'LV': 21, 'MC': 27, 'MT': 31, 'NL': 18,

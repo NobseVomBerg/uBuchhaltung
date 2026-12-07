@@ -57,7 +57,7 @@
   Betrag, ohne einer zu sein („12.34,56“, „12,5“), ist das ein Betrag, der sich nicht lesen lässt: `unparsed`, wo auch immer die Zeile
   steht – nie eine Buchung, nie die Fortsetzung der Vorseite; was danach auf der Seite steht, gehört zu dieser Seite. **Eigenes
   Datumswort:** Eine Buchung nimmt das nächste Datumswort nur, wenn es ihren Tag nennt UND auf seiner Höhe ein Wort mit ihrem Betrag
-  steht – nie das einer anderen Buchung desselben Tags. **Spalte ohne eigenes Datumswort:** Sie wird an den Betragswörtern abgelesen:
+  steht – nie das einer Buchung desselben Tags mit anderem Betrag. **Spalte ohne eigenes Datumswort:** Sie wird an den Betragswörtern abgelesen:
   Alle Wörter der Seite mit diesem Betrag, wo sie auch stehen, liegen auf derselben Seite der Spaltengrenze (`_DKB_CREDIT_X0`); sonst
   bleibt der Betrag leer (`amount`, Vorschau `incomplete`, am Auszug `no_balance`) – das Vorzeichen wird nie aus der Art der Buchung
   geraten. **IBAN der Gegenseite** (`_dkb_foreign_iban`): hinter dem Feldnamen `IBAN`, ganz – auch in Gruppen gedruckt –, sie endet
