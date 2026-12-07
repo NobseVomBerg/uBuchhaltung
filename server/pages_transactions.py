@@ -1061,7 +1061,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     if (opt.dataset.rate || opt.dataset.tax) row.querySelector('[name=split_tax_shown]').value = '1';
                     // Ein Wert mit Bruchteilen eines Cents steht mit vier Stellen da: Das Zahlenfeld muss ihn annehmen
                     row.querySelectorAll('.splitAmount, .splitTax').forEach(function (input) {{
-                        input.step = /\.\d{{3,}}$/.test(input.value) ? '0.0001' : '0.01';
+                        input.step = /[.][0-9]{{3,}}$/.test(input.value) ? '0.0001' : '0.01';
                     }});
                     const coaSel = row.querySelector('[name=split_coa]');
                     if (opt.dataset.coa) coaSel.value = opt.dataset.coa;
