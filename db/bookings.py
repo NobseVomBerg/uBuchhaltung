@@ -701,11 +701,11 @@ class BookingsMixin:
     def sync_entry_child(self, child_id, date_booking, date_tax, amount,
                          recipient_client, coa_id, counter_coa_id, currency,
                          tax_rate, tax_amount, text, document_number,
-                         log_description=None):
+                         log_description=None, tx=None):
         """Auto-erzeugten Buchungssatz an die geänderte Bank-Buchung angleichen.
 
         NUR für Kinder aufrufen, die nachweislich der 1:1-Spiegel der
-        Bank-Zeile sind (siehe handle_add_transaction) – eigenständig
+        Bank-Zeile sind (siehe ``save_bank_with_rows``) – eigenständig
         erfasste, bloß verknüpfte Buchungen haben eigene Angaben und eine
         eigene Kontierungsrichtung, die hier zerstört würden.
 
@@ -715,27 +715,36 @@ class BookingsMixin:
         Contact_ID bleibt bewusst erhalten (die Maske kennt nur Kunden-
         Kontakte und würde andere stillschweigend leeren), ebenso
         Account_ID, BookingType, ParentBooking_ID, Status.
+
+        ``tx``: optionale :class:`db.core.Transaction` – dann wird darin geschrieben, ohne Commit und ohne die Verbindung zu
+        schließen, und der Eintrag im Replay-Log folgt erst nach ihrem Commit (wie bei ``update_booking_fields``).
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        # Die Maske schreibt den Betrag der Bankbewegung, das Gegenkonto ist das Konto der Bank:
-        # Zweckkonto vorne, bei zwei Geldkonten ein Spiegel mit Betrag auf dem Gegenkonto.
-        form = derive_entry_form(coa_id, counter_coa_id, self._get_payment_coa_ids(cursor),
-                                 SIDE_COUNTER)
-        sql_template = '''UPDATE Bookings
-            SET DateBooking=?, DateTax=?, RecipientClient=?, COA_ID=?,
-                CounterCOA_ID=?, Amount=?, Currency=?, TaxRate=?, TaxAmount=?,
-                Text=?, DocumentNumber=?, EntryForm=?
-            WHERE ID=?'''
-        params = (date_booking, date_tax, recipient_client, coa_id,
-                  counter_coa_id, to_minor(amount or 0), currency,
-                  tax_rate, self._minor_opt(tax_amount), text, document_number,
-                  form, child_id)
-        cursor.execute(sql_template, params)
-        conn.commit()
-        conn.close()
+        conn = tx.conn if tx else self._get_connection()
+        try:
+            # Die Maske schreibt den Betrag der Bankbewegung, das Gegenkonto ist das Konto der Bank:
+            # Zweckkonto vorne, bei zwei Geldkonten ein Spiegel mit Betrag auf dem Gegenkonto.
+            form = derive_entry_form(coa_id, counter_coa_id, self._get_payment_coa_ids(conn.cursor()),
+                                     SIDE_COUNTER)
+            sql_template = '''UPDATE Bookings
+                SET DateBooking=?, DateTax=?, RecipientClient=?, COA_ID=?,
+                    CounterCOA_ID=?, Amount=?, Currency=?, TaxRate=?, TaxAmount=?,
+                    Text=?, DocumentNumber=?, EntryForm=?
+                WHERE ID=?'''
+            params = (date_booking, date_tax, recipient_client, coa_id,
+                      counter_coa_id, to_minor(amount or 0), currency,
+                      tax_rate, self._minor_opt(tax_amount), text, document_number,
+                      form, child_id)
+            conn.execute(sql_template, params)
+            if not tx:
+                conn.commit()
+        finally:
+            if not tx:
+                conn.close()
         if log_description:
-            self._log_sql(sql_template, params, log_description)
+            if tx:
+                tx.log.append((sql_template, params, log_description))
+            else:
+                self._log_sql(sql_template, params, log_description)
 
     _BOOKING_FIELD_COLUMNS = {
         'date_booking': 'DateBooking', 'date_tax': 'DateTax', 'account_id': 'Account_ID',
@@ -1187,27 +1196,80 @@ class BookingsMixin:
         for child_id in self._split_rows_dropped(tx.conn, bank_id, keep_ids):
             self._remove_split_row_in(tx, child_id)
 
-    def save_bank_with_rows(self, bank_id, bank_fields=None, plan=None):
-        """Eine Bankbewegung und die Buchungssätze ihres Editors in EINER Transaktion speichern: ganz oder gar nicht, und ins
-        Replay-Log (``tx.log``) kommt erst etwas, wenn sie festgeschrieben ist – in der Reihenfolge Bankzeile, Zeilen, Abhängen.
-        Jeder Fehler, auch eine Ablehnung, nimmt alles zurück; die Ausnahme geht an den Aufrufer.
+    def _mirror_step(self, conn, bank_id, mirror):
+        """Was die Maske ohne Editor mit dem automatischen Satz einer Bankzeile tut (``save_bank_with_rows``, ``mirror``): ``None`` – nichts;
+        sonst ``(ID, Beschreibung im Replay-Log)`` – ``ID`` ist der AutoMirror-Satz, der angeglichen wird, oder ``None``: Ein Satz wird angelegt.
+        Liest nur, auf ``conn`` in der laufenden Transaktion und VOR dem ersten Schreiben: Entschieden wird im Stand am Transaktionsbeginn,
+        nicht nach dem Schreiben der Bankzeile."""
+        if not mirror['coa_id']:
+            return None
+        if bank_id is None:
+            return None, "Manual bank booking – auto entry child"
+        children = conn.execute('SELECT ID, COALESCE(AutoMirror, 0) FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID',
+                                (bank_id,)).fetchall()
+        if not children:
+            return None, "Manual bank booking completion (entry child)"
+        if len(children) == 1 and children[0][1] and mirror['coa_id'] != mirror['counter_coa_id']:
+            return children[0][0], "Bank booking update (sync entry child)"
+        return None
+
+    def _write_mirror_in(self, tx, bank_id, mirror, child_id, description):
+        """Der Schritt aus ``_mirror_step`` in der laufenden Transaktion ``tx``: ``child_id`` ist der AutoMirror-Satz, der angeglichen wird
+        (``sync_entry_child``, ohne ``contact_id``), ``None`` legt einen an (``insert_booking``, AutoMirror, Kind von ``bank_id``). Alles auf
+        ``tx.conn``; der Eintrag im Replay-Log folgt nach dem Commit."""
+        if child_id is not None:
+            self.sync_entry_child(
+                child_id, mirror['date_booking'], mirror['date_tax'], mirror['amount'], mirror['recipient_client'],
+                mirror['coa_id'], mirror['counter_coa_id'], mirror['currency'], mirror['tax_rate'], mirror['tax_amount'],
+                mirror['text'], mirror['document_number'], log_description=description, tx=tx)
+        else:
+            self.insert_booking(booking_type='entry', parent_booking_id=bank_id, auto_mirror=True,
+                                log_description=description, tx=tx, **mirror)
+
+    def save_bank_with_rows(self, bank_id, bank_fields=None, plan=None, mirror=None):
+        """Eine Bankbewegung und ihre Buchungssätze in EINER Transaktion speichern – mit Editor die Sätze des Editors, ohne Editor den
+        automatischen Satz (Spiegel oder Kind): ganz oder gar nicht, und ins Replay-Log (``tx.log``) kommt erst etwas, wenn sie
+        festgeschrieben ist – in der Reihenfolge Bankzeile, Zeilen, Abhängen bzw. Bankzeile, automatischer Satz. Jeder Fehler, auch eine
+        Ablehnung, nimmt alles zurück; die Ausnahme geht an den Aufrufer.
 
         ``bank_id``: die Bankbewegung, ``None`` für eine neue. ``bank_fields``: bei einer vorhandenen die Spalten, die geändert
         werden (wie ``update_booking_fields``), bei einer neuen die Argumente von ``insert_booking``; ``None`` fasst die Bankzeile
         nicht an (nur die Sätze). ``plan``: Aufruf ohne Argumente, der die geplanten Zeilen liefert (``_write_split_rows_in``) –
         oder ``None``, wenn es keinen Editor gibt.
 
+        ``mirror``: nur ohne Editor (zusammen mit ``plan`` ein Programmierfehler: ``ValueError`` vor ``BEGIN``) – die Werte des
+        automatischen Satzes der Bankzeile als Dict: ``date_booking``, ``date_tax``, ``amount``, ``recipient_client``, ``contact_id``,
+        ``coa_id``, ``counter_coa_id`` (das SKR-Konto der Bank, die liquide Gegenseite; der Aufrufer löst es vorab auf), ``currency``,
+        ``tax_rate``, ``tax_amount``, ``text``, ``document_number``. Was damit geschieht, entscheidet der Stand am Beginn der Transaktion
+        (``_mirror_step``, vor dem ersten Schreiben):
+
+        * Hat die vorhandene Bankzeile genau ein Kind, und ist es ein AutoMirror-Satz (die App hat ihn selbst als Spiegel angelegt), und
+          ist ``coa_id`` gesetzt und nicht das Konto der Bank, wird dieser Satz angeglichen (``sync_entry_child``). Übersicht und EÜR
+          lesen Konto, Steuersatz und Betrag aus dem Kind – ohne den Abgleich käme dort keine weitere Änderung an; Betrag und Steuer
+          wandern gemeinsam mit, damit sie zueinander stimmig bleiben. ``contact_id`` bleibt dabei, wie sie ist.
+        * Nur der AutoMirror wird mitgezogen: Eigenständig erfasste, bloß verknüpfte Buchungen (WISO-Einnahmen mit COA = Bank,
+          Umbuchungen 4405 → 4400, Debitoren-Zahlungen) folgen einer eigenen Kontierungslogik und bleiben unangetastet – ihre Herkunft
+          ließe sich aus den Werten allein nicht zuverlässig erkennen. Ein einziges Kind ohne AutoMirror bleibt also, wie es ist.
+        * Hat die vorhandene Bankzeile kein Kind und ist ``coa_id`` gesetzt, wird der Satz angelegt (AutoMirror, ``ParentBooking_ID`` =
+          die Bankzeile): Die Bankbewegung ist damit kontiert, ohne ein zweites Speichern. Eine neue Bankbewegung bekommt ihren Satz
+          ebenso, sobald ``coa_id`` gesetzt ist.
+        * Mehrere Kinder sind ein Split: Die Aufteilung gehört dem Nutzer, die Kinder werden einzeln über ihre eigenen Zeilen bearbeitet.
+
         Ablauf: Schreibsperre holen (``BEGIN IMMEDIATE``), dann **planen – vor dem ersten Schreiben**: ``plan`` liest über eigene
         Verbindungen; unter der Sperre ändert kein anderer Schreiber den Stand, und solange diese Transaktion noch nichts
         geschrieben hat, dürfen jene Verbindungen lesen. Eine Ablehnung des Plans kommt so vor dem ersten Schreiben. Dann die
-        Bankzeile, dann die Sätze (``_write_split_rows_in``: neue, geänderte, zugeordnete, entfernte).
+        Bankzeile, dann die Sätze (``_write_split_rows_in``: neue, geänderte, zugeordnete, entfernte) bzw. der Satz aus ``mirror``
+        (``_write_mirror_in``).
 
         Zuletzt prüft ``_assigned_bank_change_blocker``, ob bei einer vorhandenen Bankbewegung Betrag, Bankkonto oder Datum
         geändert wurden, obwohl ihr eine Rechnungszahlung oder Erstattung zugeordnet ist (:class:`BankChangeRefused`): Es zählen die
         Zuordnungen, die nach dem Schreiben noch übrig sind – wer im Editor derselben Anfrage alle Zeilen der Zahlung entfernt, darf
-        den Betrag mit ändern. Nichts wird umgerechnet: Die Änderung wird abgelehnt, bis der Nutzer die Zuordnung entfernt hat.
+        den Betrag mit ändern. Nichts wird umgerechnet: Die Änderung wird abgelehnt, bis der Nutzer die Zuordnung entfernt hat; auch
+        der Satz aus ``mirror`` geht dann zurück.
 
         Returns die ID der Bankbewegung (bei einer neuen die neue)."""
+        if mirror is not None and plan is not None:
+            raise ValueError('mirror und plan schließen sich aus: Mit Editor pflegt der Nutzer die Sätze selbst.')
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
             stored = None
@@ -1215,12 +1277,15 @@ class BookingsMixin:
                 stored = tx.conn.execute('SELECT Amount, Account_ID, DateBooking FROM Bookings WHERE ID = ?',
                                          (bank_id,)).fetchone()
             planned = plan() if plan else None
+            mirror_step = self._mirror_step(tx.conn, bank_id, mirror) if mirror is not None else None
             if bank_id is None:
                 bank_id = self.insert_booking(**bank_fields, log_description="Manual booking entry", tx=tx)
             elif bank_fields:
                 self.update_booking_fields(bank_id, log_description="Manual booking update", tx=tx, **bank_fields)
             if planned is not None:
                 self._write_split_rows_in(tx, bank_id, planned)
+            if mirror_step is not None:
+                self._write_mirror_in(tx, bank_id, mirror, *mirror_step)
             if stored is not None and bank_fields:
                 blocker = self._assigned_bank_change_blocker(tx.conn, bank_id, stored, bank_fields)
                 if blocker:
