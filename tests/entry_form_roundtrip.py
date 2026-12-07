@@ -122,11 +122,12 @@ def add_row(post, **values):
 
 def adopt_row(post, option, **row):
     """Das Skript der Seite (``splitAdopt``): eine Zeile aus der Vorlage mit den Angaben der
-    gewählten Buchung – Betrag, Beleg-Nr., Text, Zweckkonto, Steuersatz und -betrag. ``row`` überschreibt
+    gewählten Buchung – Betrag, Beleg-Nr., Text, Zweckkonto, Steuersatz und -betrag, dazu die Marke ``split_tax_shown``, wenn die Option eine Steuer trägt. ``row`` überschreibt
     Felder der Zeile (``split_amount=…``), wie wenn der Nutzer sie danach ändert."""
     values = dict(split_id=option['value'], split_amount=option['amount'],
                   split_docnr=option['docnr'], split_text=option['text'],
-                  split_tax_rate=option.get('rate', ''), split_tax_amount=option.get('tax', ''))
+                  split_tax_rate=option.get('rate', ''), split_tax_amount=option.get('tax', ''),
+                  split_tax_shown='1' if option.get('rate') or option.get('tax') else '')
     if option['coa']:
         values['split_coa'] = option['coa']
     values.update(row)
