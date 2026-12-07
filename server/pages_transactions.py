@@ -15,7 +15,7 @@ from db.invoices import InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
 from db.receipt_proposal import HINT_ACCOUNT_HIDDEN, REFUSE_HAS_ROWS
-from .handlers import PAYMENT_ROW_READONLY
+from .handlers import PAYMENT_ROW_READONLY, split_amount_text, split_rate_text, split_tax_text
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .pages_invoice import SKONTO_JS, revenue_coa_choice, skonto_check_html
 from .period import period_filter_widget
@@ -28,14 +28,10 @@ def _attr(s):
     return _html.escape(str(s or ''), quote=True).replace("'", '&#39;')
 
 
-def _rate_text(rate):
-    """Steuersatz, wie der Editor ihn zeigt (Spalte „St.%“): ``0.19`` → ``'19'``, keiner → ``''``."""
-    return f"{round(float(rate) * 100, 2):g}" if rate else ''
-
-
-def _tax_text(tax):
-    """Steuerbetrag, wie der Editor ihn zeigt (Spalte „St.-Betrag“): zwei Stellen, keiner → ``''``."""
-    return '' if tax is None else f"{tax:.2f}"
+# Wie der Buchungssatz-Editor Betrag, Steuersatz und Steuerbetrag zeigt, steht bei ``handlers._plan_split_rows``: Der Planer erkennt
+# am selben Text, dass ein Feld unverändert zurückkommt.
+_rate_text = split_rate_text
+_tax_text = split_tax_text
 
 
 # Hinweistext am Abzeichen „Forderung“ in der Liste: Die Forderung bucht die App beim Versenden einer Rechnung selbst – ein grüner Haken
@@ -813,7 +809,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     if is_bank_form:
         def _split_row(row=None, template=False):
             rid = '' if template or not row else row['id']
-            amount = '' if template or not row else f"{row['amount']:.2f}"
+            amount = '' if template or not row else split_amount_text(row['amount'])
             rate = '' if template or not row else _rate_text(row['tax_rate'])
             tax = '' if template or not row else _tax_text(row['tax_amount'])
             docnr = '' if template or not row else _attr(row['docnr'])
@@ -934,7 +930,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # 4400“ nach dem Zuordnen „1460 an 1460“)
             purpose = c[7] if purpose_in_counter(c[8], c[6], c[7], bank_coa_ids) else c[6]
             # Steuersatz und -betrag kommen mit in die Zeile (splitAdopt): Die Buchung behält ihre Steuer
-            adopt_opts += (f'<option value="{c[0]}" data-amount="{c[2]:.2f}"'
+            adopt_opts += (f'<option value="{c[0]}" data-amount="{split_amount_text(c[2])}"'
                            f' data-docnr="{_attr(c[3])}" data-text="{_attr(c[4])}"'
                            f' data-coa="{_attr(purpose)}" data-rate="{_attr(_rate_text(c[9]))}"'
                            f' data-tax="{_attr(_tax_text(c[10]))}">{_html.escape(label)}</option>')

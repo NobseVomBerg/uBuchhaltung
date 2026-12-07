@@ -278,6 +278,106 @@ def test_every_row_of_the_page_carries_the_marker_and_only_the_template_is_empty
     assert post['split_tax_shown'] == ['1', ''] and len(post['split_tax_shown']) == len(post['split_amount'])
 
 
+# ── Die Maske zeigt zwei Stellen, gespeichert sind vier ─────────────────────────────────────────────────────────────
+
+SUBCENT = dict(Amount=-1190049, TaxAmount=-190049, TaxRate=0.19)          # −119,0049 mit −19,0049 Steuer (Minor Units, vier Stellen)
+
+
+def _money(db, booking_id):
+    return query(db, 'SELECT Amount, TaxAmount, TaxRate FROM Bookings WHERE ID = ?', (booking_id,))[0]
+
+
+def _with_fractions_of_a_cent(db, booking_id, **values):
+    values = dict(SUBCENT, **values)
+    execute(db, 'UPDATE Bookings SET Amount = ?, TaxAmount = ?, TaxRate = ? WHERE ID = ?',
+            (values['Amount'], values['TaxAmount'], values['TaxRate'], booking_id))
+    return (values['Amount'], values['TaxAmount'], values['TaxRate'])
+
+
+def test_assigning_a_booking_keeps_its_fractions_of_a_cent(db):
+    """Betrag und Steuerbetrag tragen Bruchteile eines Cents (ein Import): Die Maske zeigt −119,00 und −19,00. Zuordnen ohne Änderung
+    schreibt beide nicht um."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    stored = _with_fractions_of_a_cent(db, booking)
+
+    _assign(db, bank, booking)
+
+    assert _column(db, booking, 'ParentBooking_ID') == bank and _money(db, booking) == stored
+
+
+def test_saving_the_mask_unchanged_keeps_the_fractions_of_a_cent_of_its_rows(db):
+    """Öffnen und unverändert speichern ändert nichts – auch dreimal hintereinander."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    _assign(db, bank, booking)
+    stored = _with_fractions_of_a_cent(db, booking)
+
+    for _ in range(3):
+        _save_again(db, bank)
+
+    assert _money(db, booking) == stored
+
+
+@pytest.mark.parametrize('field, value, column, expected', [
+    ('split_amount', '-120.00', 0, -1200000),
+    ('split_amount', '-119.01', 0, -1190100),
+    ('split_tax_amount', '-19.10', 1, -191000),
+    ('split_tax_amount', '-19.01', 1, -190100),
+    ('split_tax_rate', '7', 2, 0.07),
+])
+def test_a_value_changed_in_the_row_is_written_and_the_others_keep_their_fractions(db, field, value, column, expected):
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    _assign(db, bank, booking)
+    stored = list(_with_fractions_of_a_cent(db, booking))
+    post, _options = open_form(db, bank)
+    post[field][post['split_id'].index(str(booking))] = value
+
+    submit(db, post)
+
+    stored[column] = expected
+    assert list(_money(db, booking)) == stored
+
+
+def test_the_amount_typed_as_the_mask_shows_it_counts_as_unchanged(db):
+    """Die Zeile schickt „-119.00“ – genau, was die Maske für −119,0049 zeigt: Der Editor kann das nicht von „nicht angefasst“ unterscheiden
+    und lässt den gespeicherten Wert stehen."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    _assign(db, bank, booking)
+    stored = _with_fractions_of_a_cent(db, booking)
+    post, _options = open_form(db, bank)
+    index = post['split_id'].index(str(booking))
+    assert (post['split_amount'][index], post['split_tax_amount'][index], post['split_tax_rate'][index]) == ('-119.00', '-19.00', '19')
+
+    submit(db, post)
+
+    assert _money(db, booking) == stored
+
+
+def test_assigning_a_booking_with_a_rate_of_zero_keeps_the_zero(db):
+    """Die Buchung trägt den Satz 0 % und den Steuerbetrag 0 – die Zeile zeigt „“ und „0.00“. Zuordnen macht daraus nicht „kein Satz“."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    execute(db, 'UPDATE Bookings SET TaxRate = 0.0, TaxAmount = 0 WHERE ID = ?', (booking,))
+
+    _assign(db, bank, booking)
+    _save_again(db, bank)
+
+    assert _column(db, booking, 'ParentBooking_ID') == bank and _tax(db, booking) == (0.0, 0)
+
+
+def test_the_page_and_the_planner_show_and_compare_with_the_same_text():
+    """Die Seite zeigt Betrag, Satz und Steuerbetrag mit den Funktionen, mit denen der Planer vergleicht."""
+    from server import handlers, pages_transactions
+    assert pages_transactions._rate_text is handlers.split_rate_text and pages_transactions._tax_text is handlers.split_tax_text
+    assert pages_transactions.split_amount_text is handlers.split_amount_text
+    assert (handlers.split_amount_text(Decimal('-119.0049')), handlers.split_tax_text(Decimal('-19.0049')),
+            handlers.split_tax_text(None), handlers.split_rate_text(0.19), handlers.split_rate_text(0.0),
+            handlers.split_rate_text(None)) == ('-119.00', '-19.00', '', '19', '', '')
+
+
 def test_a_changed_amount_leaves_the_tax_as_the_row_shows_it(db):
     """Der Server rechnet die Steuer einer Zeile nie nach (das Skript der Seite tut es beim Ändern des
     Satzes): Ändert der Nutzer nur den Betrag der zugeordneten Zeile, gilt, was in den Steuerfeldern steht."""

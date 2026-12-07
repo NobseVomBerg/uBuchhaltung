@@ -700,6 +700,22 @@ SKR_OUT_OF_RANGE = (f'Für ein Bankkonto bitte ein Konto von {BANK_SKR_RANGE[0]}
 SKR_IN_USE = 'Das Konto {n} ist schon einem anderen Bank- oder Kassenkonto zugeordnet.'
 
 
+def split_amount_text(amount):
+    """Betrag eines Satzes, wie der Buchungssatz-Editor ihn zeigt: zwei Stellen. Die EINE Stelle für die Seite (Zeile und Auswahl
+    „vorhandene Buchung zuordnen“) und für ``_plan_split_rows``: Kommt genau dieser Text zurück, hat der Nutzer den Wert nicht geändert."""
+    return f"{amount:.2f}"
+
+
+def split_rate_text(rate):
+    """Steuersatz, wie der Editor ihn zeigt (Spalte „St.%“): ``0.19`` → ``'19'``, keiner → ``''`` (siehe ``split_amount_text``)."""
+    return f"{round(float(rate) * 100, 2):g}" if rate else ''
+
+
+def split_tax_text(tax):
+    """Steuerbetrag, wie der Editor ihn zeigt (Spalte „St.-Betrag“): zwei Stellen, keiner → ``''`` (siehe ``split_amount_text``)."""
+    return '' if tax is None else f"{tax:.2f}"
+
+
 def _row_number(text, row, label):
     """Eine Zahl aus einer Zeile des Buchungssatz-Editors (``_finite_number``; leer: ``None``) – ist das Feld ausgefüllt, aber keine
     endliche Zahl, lehnt ``_Refused`` mit der Nummer der Zeile ab."""
@@ -971,11 +987,17 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             raise _Refused(INVALID_REQUEST)
         cleared_by_user = bool(row_shown) and bool(old_row) and bool(old_row[13] or old_row[14])      # 13 = TaxRate, 14 = TaxAmount
         adopted_without_tax = adopt and not row_rate and not row_tax and not cleared_by_user
-        if not (old_row and (sent_rate is None or adopted_without_tax)):
-            rate = _row_number(row_rate, i + 1, 'Der Steuersatz')
+        # Was die Zeile unverändert zurückschickt – genau den Text, den die Maske für den gespeicherten Wert zeigt –, schreibt der
+        # Editor nicht: Die Maske zeigt zwei Stellen, gespeichert sind vier. Ein Betrag oder Steuerbetrag mit Bruchteilen eines Cents
+        # bliebe sonst bei jedem Speichern auf den Cent gerundet zurück (und ein Satz 0 % würde zu „kein Satz“).
+        rate = _row_number(row_rate, i + 1, 'Der Steuersatz')
+        tax_amount = _row_number(row_tax, i + 1, 'Der Steuerbetrag')
+        if not (old_row and (sent_rate is None or adopted_without_tax or row_rate == split_rate_text(old_row[13]))):
             fields['tax_rate'] = rate / 100 if rate is not None else None
-        if not (old_row and (sent_tax is None or adopted_without_tax)):
-            fields['tax_amount'] = _row_number(row_tax, i + 1, 'Der Steuerbetrag')
+        if not (old_row and (sent_tax is None or adopted_without_tax or row_tax == split_tax_text(old_row[14]))):
+            fields['tax_amount'] = tax_amount
+        if old_row and raw_amount == split_amount_text(old_row[11]):
+            del fields['amount']                    # 11 = Amount; ``_form_after_accounts_change`` liest das als „nicht geändert“
         if old_row and adopt:
             # Adoption einer bestehenden Buchung: ihre eigenen Stammdaten
             # (Datum, Steuerdatum, Empfänger, Währung) bleiben erhalten –
