@@ -228,4 +228,4 @@ def editor_rest(db, bank_id):
     Summe der Zeilen ohne ``data-nobank``, jede mit ihrem ``data-sign``."""
     rows, amount = editor_rows(db, bank_id)
     total = sum(row['sign'] * row['amount'] for row in rows if not row['nobank'])
-    return round(amount - total, 2)
+    return round(amount - total, 4)                # auf Zehntausendstel, wie die Summenzeile

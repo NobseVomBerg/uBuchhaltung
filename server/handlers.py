@@ -726,7 +726,7 @@ def split_tax_text(tax):
 
 def split_step(text):
     """Die Schrittweite des Zahlenfelds zu einem gezeigten Betrag: Cent – oder Zehntausendstel, wenn der Text mehr als zwei Stellen
-    trägt (sonst ließe der Browser die Maske mit so einem Wert nicht speichern)."""
+    trägt (mit Cent-Schritten nähme das Feld danach keinen Wert in ganzen Cent mehr an – der Nutzer könnte ihn nicht korrigieren)."""
     return '0.0001' if len(text.rpartition('.')[2]) > 2 and '.' in text else '0.01'
 
 
@@ -1980,7 +1980,7 @@ def handle_datev_export(db: Database, post_data: dict):
         # Wartekonten zählen nicht mit – der Rechnungsfall gilt als korrekt.
         unbalanced = db.find_unbalanced_splits(date_from, date_to)
         if unbalanced:
-            # Ein Rest unter einem Cent steht mit vier Stellen da – „Rest 0,00“ sagte nicht, warum der Export abgelehnt ist
+            # Ein Rest mit Bruchteilen eines Cents steht mit vier Stellen da – „Rest 0,00“ sagte nicht, warum der Export abgelehnt ist
             parts = [f"{d} {fmt_eur(a, symbol=False)} EUR (Rest {fmt_eur(r, symbol=False, dp=4 if to_minor(r) % 100 else 2)})"
                      for _bid, d, a, r, _t in unbalanced[:5]]
             if len(unbalanced) > 5:

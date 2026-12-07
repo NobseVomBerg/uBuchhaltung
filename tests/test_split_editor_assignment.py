@@ -341,7 +341,7 @@ def test_a_value_changed_in_the_row_is_written_and_the_others_keep_their_fractio
 
 def test_a_row_with_fractions_of_a_cent_shows_all_four_places_and_its_fields_accept_them(db):
     """Die Zeile zeigt, was gespeichert ist – −119,0049 und −19,0049 –, und ihre Zahlenfelder nehmen den Wert an (Schrittweite
-    0,0001; mit 0,01 ließe der Browser die Maske nicht speichern). Ein Wert in ganzen Cent steht wie immer mit zwei Stellen da."""
+    0,0001; mit 0,01 nähme das Feld danach keinen Wert in ganzen Cent an). Ein Wert in ganzen Cent steht wie immer mit zwei Stellen da."""
     bank = _movement(db, EXPENSE_19['amount'])
     whole = _own(db, EXPENSE_19)
     _assign(db, bank, whole)
