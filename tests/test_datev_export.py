@@ -18,6 +18,7 @@ Die Regeln selbst prüft ``test_datev_keys.py``; hier steht, wie der Export sie 
 Belegnummern, Nummern) sind erfunden.
 """
 import csv as _csv
+from decimal import Decimal
 
 import pytest
 
@@ -731,3 +732,31 @@ def test_the_waiting_account_numbers_are_the_accounts_of_the_open_items_that_the
         number for number in (4340, 4345, 4405)
         if world.db.get_coa_id_by_account_number(number) is not None)
     assert {4345, 4405} <= set(world.db.get_waiting_account_numbers())
+
+
+# ── Der Betrag im Stapel ist kaufmännisch auf den Cent gerundet ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('amount, shown', [
+    (0.125, '0,13'), (-0.125, '0,13'), (0.135, '0,14'), (2.675, '2,68'), (1.005, '1,01'), (-1.005, '1,01'), (0.5049, '0,50'),
+    (1.00495, '1,00'),                                  # einmal gerundet, nicht erst auf vier Stellen und dann auf den Cent
+    (27.2, '27,20'), (-119.0, '119,00'), (0, '0,00'), (None, '0,00'), (1234567.895, '1234567,90'), (0.004, '0,00'), (0.005, '0,01'),
+])
+def test_the_amount_is_rounded_to_the_cent_half_up_and_never_by_float_formatting(amount, shown):
+    assert datev._fmt_amount(amount) == shown
+
+
+@pytest.mark.parametrize('amount, shown', [
+    (-0.125, '0,13'), (2.675, '2,68'), (-1.005, '1,01'), (-119.0, '119,00'),
+    (Decimal('-0.1250'), '0,13'), (Decimal('26.7500'), '26,75'),          # so liefert die Datenbank den Betrag: ``Decimal`` mit vier Stellen
+    (Decimal('270500871285784.8450'), '270500871285784,85'),             # der Wert der Zeile selbst wird gerundet, nicht seine ``float``-Näherung
+])
+def test_the_stack_carries_the_amount_rounded_half_up(amount, shown):
+    """Ein Betrag mit Bruchteilen eines Cents (etwa aus einem Import) steht im Stapel so gerundet, wie die App überall rundet."""
+    assert _one(_row(1, EXPENSE, BANK, amount, 0.19, 'purpose_first'))[0] == shown
+
+
+@pytest.mark.parametrize('amount', [float('inf'), float('-inf'), float('nan')])
+def test_a_value_that_is_no_amount_is_never_written_into_the_stack(amount):
+    with pytest.raises((ValueError, ArithmeticError)):
+        datev._fmt_amount(amount)
+

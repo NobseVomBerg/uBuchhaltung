@@ -9,6 +9,9 @@
   WISO ihn schreibt.** Der Bestand bleibt dabei, wie die Datenbank ihn führt; was im Stapel anders aussieht, macht der Export. Deshalb
   folgt auch die Schreibweise dem gemessenen Stapel: Versionsnummer 510 im Vorlauf, welche leeren Felder in Anführungszeichen stehen
   (`_TEXT_COLS`) und welche eine `0` tragen (`_ROW_DEFAULTS`: Spalte 100 ja, Spalte 105 nein).
+- **Der Betrag (Spalte 1) ist einmal und kaufmännisch auf den Cent gerundet** (`_fmt_amount` → `money.round_to_cent`: 0,125 steht als
+  0,13 im Stapel), nie über die Formatierung eines `float`; ein Wert, der kein Betrag ist (unendlich, keine Zahl), bricht den Export ab,
+  statt im Stapel zu stehen (`tests/test_datev_export.py`).
 - **Zahlung mit Privatanteil – nur im Stapel** (`export_to_datev(private_share=…)`, `_private_share_plan`): Eine Gruppe der Quelle
   (`Bookings.SourceGroup`) aus genau zwei Sätzen – im Stapel und im ganzen Bestand (`get_source_group_sizes`) – am selben Tag mit derselben Beleg-Nr. – „Aufwand an Zahlungskonto“ (`purpose_first`,
   Ausgabe, Konto mit genau 50 % `PrivateSharePercent`, Betrag Z) und „Privatkonto 2100–2199 an Wertabgabe 4600–4699“ (`transfer`, die

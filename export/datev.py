@@ -70,7 +70,7 @@ import unicodedata
 
 from db import datev_keys
 from db.matching import FORM_PURPOSE_FIRST, FORM_TRANSFER, coa_in_soll, ledger_form
-from money import FACTOR, to_minor
+from money import FACTOR, round_to_cent, to_minor
 
 # ─── Spaltenindizes ───────────────────────────────────────────────────────────
 _C_AMOUNT      = 0
@@ -143,8 +143,9 @@ _ROW_DEFAULTS = {
 
 
 def _fmt_amount(value) -> str:
-    """float → deutsches Dezimalformat ohne Vorzeichen, z.B. '27,20'."""
-    return f"{abs(float(value or 0)):.2f}".replace('.', ',')
+    """Betrag → deutsches Dezimalformat ohne Vorzeichen, z.B. '27,20' – einmal und kaufmännisch auf den Cent gerundet
+    (``money.round_to_cent``: 0,125 ist 0,13), nie über ``float``-Formatierung (die rundet auf die nächste gerade Binärzahl: 0,12)."""
+    return f"{abs(round_to_cent(value or 0)):.2f}".replace('.', ',')
 
 
 def _cents(amount):
@@ -504,7 +505,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
             cols[k] = v
 
         part = split.get(booking_id)
-        cols[_C_AMOUNT]      = _fmt_cents(part[0]) if part else _fmt_amount(amount_f)
+        cols[_C_AMOUNT]      = _fmt_cents(part[0]) if part else _fmt_amount(amount)
         cols[_C_SH]          = sh
         cols[_C_WKZ]         = currency
         cols[_C_KONTO]       = konto
