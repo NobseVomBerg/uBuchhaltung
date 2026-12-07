@@ -1201,15 +1201,15 @@ class BookingsMixin:
         sonst ``(ID, Beschreibung im Replay-Log)`` – ``ID`` ist der AutoMirror-Satz, der angeglichen wird, oder ``None``: Ein Satz wird angelegt.
         Liest nur, auf ``conn`` in der laufenden Transaktion und VOR dem ersten Schreiben: Entschieden wird im Stand am Transaktionsbeginn,
         nicht nach dem Schreiben der Bankzeile."""
-        if not mirror['coa_id']:
-            return None
+        if not mirror['coa_id'] or mirror['coa_id'] == mirror['counter_coa_id']:
+            return None                      # kein Konto – oder dasselbe auf beiden Seiten: nie ein Satz „Bank an Bank“ (die Maske lehnt das vorab ab)
         if bank_id is None:
             return None, "Manual bank booking – auto entry child"
         children = conn.execute('SELECT ID, COALESCE(AutoMirror, 0) FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID',
                                 (bank_id,)).fetchall()
         if not children:
             return None, "Manual bank booking completion (entry child)"
-        if len(children) == 1 and children[0][1] and mirror['coa_id'] != mirror['counter_coa_id']:
+        if len(children) == 1 and children[0][1]:
             return children[0][0], "Bank booking update (sync entry child)"
         return None
 

@@ -337,6 +337,46 @@ def test_mirror_and_plan_together_are_a_programming_error_before_anything_is_wri
         other.close()
 
 
+@pytest.mark.parametrize('children', ['spiegel', 'keines', 'neu'])
+def test_the_whole_step_reads_and_writes_on_the_one_connection_of_the_transaction(db, monkeypatch, children):
+    """Entschieden und geschrieben wird auf der Verbindung der Transaktion: Zwischen ihrem Beginn und ihrem Ende öffnet der Weg ohne
+    Editor keine zweite – eine fremde Verbindung sähe nach dem ersten Schreiben einen anderen Stand oder liefe in die Sperre."""
+    bank = None if children == 'neu' else _bank(db)
+    if children == 'spiegel':
+        _child(db, bank, auto_mirror=True)
+    fields = (dict(date_booking='2026-08-05', amount=-238.0, account_id=_giro(db), booking_type='bank', text='Neu') if bank is None
+              else {'text': 'Neuer Verwendungszweck', 'amount': -238.0})
+    mirror = _mirror_values(db)
+    opened, real = [], Database._get_connection
+
+    def counting(self, *args, **kwargs):
+        opened.append(1)
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Database, '_get_connection', counting)
+
+    saved = db.save_bank_with_rows(bank, fields, mirror=mirror)
+
+    monkeypatch.undo()
+    assert len(opened) == 1                                        # die eine Verbindung der Transaktion
+    rows = query(db, 'SELECT COALESCE(AutoMirror, 0), Amount FROM Bookings WHERE ParentBooking_ID = ?', (saved,))
+    assert rows == [(1, -2380000)]                                 # und der Satz ist angeglichen bzw. angelegt
+
+
+@pytest.mark.parametrize('existing', [True, False])
+def test_a_row_with_the_same_account_on_both_sides_is_never_created(db, existing):
+    """Die Maske lehnt dasselbe Konto auf beiden Seiten vorab ab; die Transaktion legt so einen Satz auch dann nicht an, wenn sie doch
+    danach gefragt wird – die Bankzeile wird gespeichert, einen Satz „Bank an Bank“ gibt es nie."""
+    bank = _bank(db) if existing else None
+    fields = ({'text': 'Neuer Verwendungszweck'} if existing
+              else dict(date_booking='2026-08-05', amount=-238.0, account_id=_giro(db), booking_type='bank', text='Neu'))
+    mirror = dict(_mirror_values(db), coa_id=coa(db, 1800), counter_coa_id=coa(db, 1800))
+
+    saved = db.save_bank_with_rows(bank, fields, mirror=mirror)
+
+    assert query(db, 'SELECT COUNT(*) FROM Bookings WHERE ParentBooking_ID = ?', (saved,)) == [(0,)]
+    assert query(db, 'SELECT Text FROM Bookings WHERE ID = ?', (saved,)) == [('Neuer Verwendungszweck' if existing else 'Neu',)]
+
+
 def _sync(db, child, text='Neu'):
     """``sync_entry_child`` mit dem Konto 6850 an die Bank."""
     return dict(child_id=child, date_booking='2026-08-05', date_tax=None, amount=Decimal('-100.00'), recipient_client='X',
