@@ -24,6 +24,7 @@ from db.matching import FORM_PURPOSE_FIRST
 from server.pages_transactions import PageTransactions
 from tests.dom_helpers import Dom
 from tests.entry_form_helpers import bank_account, coa, datev_rows, euer, execute, minor, query
+from server.handlers import handle_add_transaction
 from tests.entry_form_roundtrip import add_row, adopt_row, differences, open_form, snapshot, submit
 
 BANK_DATE = '2026-08-01'
@@ -196,8 +197,8 @@ def test_a_tax_changed_in_the_row_is_taken(db):
 
 
 def test_a_tax_cleared_in_the_row_of_a_saved_booking_is_cleared(db):
-    """Beim Zuordnen gilt eine leere Steuer als „nicht mitgebracht“; danach löscht der Nutzer sie wie in
-    jeder anderen Zeile, indem er beide Felder leert."""
+    """Ein Satz, der schon unter der Bankbewegung hängt: Der Nutzer löscht die Steuer wie in jeder anderen Zeile, indem er beide
+    Felder leert."""
     bank = _movement(db, EXPENSE_19['amount'])
     booking = _own(db, EXPENSE_19)
     _assign(db, bank, booking)
@@ -210,6 +211,71 @@ def test_a_tax_cleared_in_the_row_of_a_saved_booking_is_cleared(db):
 
     assert _tax(db, booking) == (None, None)
     assert euer(db) == {6815: Decimal('-119.00')}
+
+
+def test_a_tax_cleared_in_the_row_while_assigning_is_cleared_at_the_first_save(db):
+    """Das Skript der Seite hat die Steuer der Buchung in die Zeile geschrieben (``split_tax_shown``), der Nutzer leert beide Felder und
+    speichert: Die Steuer ist gelöscht – ohne ein zweites Speichern."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+
+    _assign(db, bank, booking, split_tax_rate='', split_tax_amount='')
+
+    assert _column(db, booking, 'ParentBooking_ID') == bank
+    assert _tax(db, booking) == (None, None)
+    assert euer(db) == {6815: Decimal('-119.00')}
+
+
+@pytest.mark.parametrize('stored', [(None, None), (0.0, 0)])
+@pytest.mark.parametrize('marker', ['', '1'])
+def test_assigning_a_booking_without_tax_with_empty_fields_leaves_its_tax_columns_as_they_were(db, stored, marker):
+    """Eine Buchung ohne Steuer und zwei leere Felder: Das Zuordnen schreibt ihre Steuerspalten nicht um (0 bleibt 0, leer bleibt leer) –
+    mit und ohne Marke."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    execute(db, 'UPDATE Bookings SET TaxRate = ?, TaxAmount = ? WHERE ID = ?', (stored[0], stored[1], booking))
+
+    _assign(db, bank, booking, split_tax_rate='', split_tax_amount='', split_tax_shown=marker)
+
+    assert _column(db, booking, 'ParentBooking_ID') == bank and _tax(db, booking) == stored
+
+
+def test_a_mask_opened_before_the_booking_got_its_tax_does_not_clear_it(db):
+    """Die Buchung hatte beim Öffnen der Maske keine Steuer (die Option ist leer, das Skript setzt keine Marke); ein zweites Fenster trägt
+    sie danach ein. Zuordnen und Speichern mit der alten Maske löscht sie nicht: Die Zeile hat sie nie gezeigt."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    execute(db, 'UPDATE Bookings SET TaxRate = NULL, TaxAmount = NULL WHERE ID = ?', (booking,))
+    post, options = open_form(db, bank)
+    option = _option(options, booking)
+    assert (option['rate'], option['tax']) == ('', '')
+    execute(db, 'UPDATE Bookings SET TaxRate = 0.19, TaxAmount = ? WHERE ID = ?', (minor('-19.00'), booking))
+
+    submit(db, adopt_row(post, option))
+
+    assert _column(db, booking, 'ParentBooking_ID') == bank and _tax(db, booking) == (0.19, minor('-19.00'))
+
+
+@pytest.mark.parametrize('marker', ['0', 'ja', '11', ' 2 '])
+def test_a_marker_that_is_neither_empty_nor_one_is_refused_and_nothing_is_saved(db, marker):
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    before = snapshot(db)
+    post, options = open_form(db, bank)
+
+    status, _answer = handle_add_transaction(db, adopt_row(post, _option(options, booking), split_tax_shown=marker))
+
+    assert status == 400 and differences(before, snapshot(db)) == []
+
+
+def test_every_row_of_the_page_carries_the_marker_and_only_the_template_is_empty(db):
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    _assign(db, bank, booking)
+
+    post, _options = open_form(db, bank)
+
+    assert post['split_tax_shown'] == ['1', ''] and len(post['split_tax_shown']) == len(post['split_amount'])
 
 
 def test_a_changed_amount_leaves_the_tax_as_the_row_shows_it(db):
@@ -274,6 +340,8 @@ def test_the_script_takes_the_tax_of_the_option_into_the_row(db):
 
     assert re.search(r"querySelector\('\[name=split_tax_rate\]'\)\.value\s*=\s*opt\.dataset\.rate", body)
     assert re.search(r"querySelector\('\[name=split_tax_amount\]'\)\.value\s*=\s*opt\.dataset\.tax", body)
+    # die Marke – nur, wenn die Option eine Steuer trägt: Die Zeile zeigt sie
+    assert re.search(r"if \(opt\.dataset\.rate \|\| opt\.dataset\.tax\) row\.querySelector\('\[name=split_tax_shown\]'\)\.value\s*=\s*'1'", body)
     assert 'innerHTML' not in body
 
 

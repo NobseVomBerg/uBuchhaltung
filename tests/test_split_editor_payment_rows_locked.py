@@ -32,7 +32,7 @@ NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert –
 
 HINT = 'Rechnungszahlung – hier nicht änderbar'
 REMOVE_TITLE = 'Zuordnung der Zahlung entfernen – alle Sätze dieser Zahlung gehen mit'
-ROW_FIELDS = ['split_id', 'split_text', 'split_amount', 'split_coa', 'split_tax_rate', 'split_tax_amount', 'split_docnr', 'split_counter_coa']
+ROW_FIELDS = ['split_id', 'split_tax_shown', 'split_text', 'split_amount', 'split_coa', 'split_tax_rate', 'split_tax_amount', 'split_docnr', 'split_counter_coa']
 NONSENSE = dict(split_amount='abc', split_coa='kein Konto', split_counter_coa='x', split_tax_rate='zehn', split_tax_amount='nan')
 
 
@@ -476,7 +476,7 @@ def test_deleting_a_payment_row_from_the_list_stays_what_it_was(db):
 
 # ── Der Editor liest nur gleich lange Feldlisten ─────────────────────────────
 
-LISTS = ['split_id', 'split_coa', 'split_text', 'split_docnr', 'split_counter_coa', 'split_tax_rate', 'split_tax_amount']
+LISTS = ['split_id', 'split_coa', 'split_text', 'split_docnr', 'split_counter_coa', 'split_tax_rate', 'split_tax_amount', 'split_tax_shown']
 
 
 @pytest.mark.parametrize('name', LISTS)

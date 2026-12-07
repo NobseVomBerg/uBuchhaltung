@@ -809,10 +809,13 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     Währung ebenfalls.
 
     Die Steuer eines bestehenden Satzes schreibt der Editor nur, wenn das Formular
-    sie mitbringt: Fehlt das Feld, oder sind beim Zuordnen einer vorhandenen Buchung
-    beide Felder leer (so schickt sie ein Browser mit dem alten Skript der Seite),
-    bleibt der gespeicherte Wert. Sonst gilt, was in der Zeile steht; leer heißt
-    keine Steuer. Auf dem Server wird sie nie nachgerechnet.
+    sie mitbringt: Fehlt das Feld, bleibt der gespeicherte Wert. Beim Zuordnen einer
+    vorhandenen Buchung mit zwei leeren Feldern entscheidet die Marke der Zeile
+    (``split_tax_shown``, je gelesener Zeile leer oder ``1``, sonst ``INVALID_REQUEST``):
+    Hat die Maske die Steuer der Buchung in der Zeile gezeigt (``1``), hat der Nutzer
+    sie geleert – sie wird gelöscht; ohne die Marke (ein Skript, das die Steuer nicht
+    in die Zeile schreibt) bleibt der gespeicherte Wert. Sonst gilt, was in der Zeile
+    steht; leer heißt keine Steuer. Auf dem Server wird sie nie nachgerechnet.
 
     **Die Sätze einer Rechnungszahlung sind schreibgeschützt:** Ein bestehender Satz unter DIESER Bankbewegung (nicht zugeordnet), der die Marke ``PAYMENT_MARK`` trägt – gelesen
     aus dem gespeicherten Stand, nie aus einem Formularfeld –, bekommt Betrag, Konto, Gegenkonto, Steuersatz, Steuerbetrag, Text, Beleg-Nr. und Währung vom Editor nie geschrieben;
@@ -849,13 +852,14 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     docnrs = post_data.get('split_docnr', [])
     texts = post_data.get('split_text', [])
     counters = post_data.get('split_counter_coa', [])
+    shown = post_data.get('split_tax_shown', [])          # je Zeile '1': Die Maske hat die Steuer der Buchung in der Zeile gezeigt
 
     def _at(seq, i, default=''):
         return seq[i] if i < len(seq) else default
 
     # Gelesen wird über den Index: Jede mitgeschickte Liste muss so lang sein wie die der Beträge – sonst gehörten Felder zu der falschen Zeile. Eine ganz fehlende oder leere Liste bleibt erlaubt (ältere
     # Aufrufer schicken manche Felder nicht, ``_at`` nimmt dann den Vorgabewert).
-    if any(values and len(values) != len(amounts) for values in (ids, coas, texts, docnrs, counters, rates, tax_amounts)):
+    if any(values and len(values) != len(amounts) for values in (ids, coas, texts, docnrs, counters, rates, tax_amounts, shown)):
         raise _Refused(INVALID_REQUEST)
     # Die Maske schickt je Zeile ein ``split_id`` (leer = neue Zeile). Fehlte es ganz, gälten alle Zeilen als neu und jeder vorhandene Satz als entfernt.
     if amounts and len(ids) != len(amounts):
@@ -957,9 +961,16 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             document_number=_at(docnrs, i).strip() or None,
         )
         # Steuer: Ein bestehender Satz behält sie, wenn das Formular sie nicht mitbringt – das Feld fehlt,
-        # oder beim Zuordnen sind beide leer (so schickt sie ein Browser mit dem alten Skript der Seite,
-        # das die Steuer der Buchung nicht in die Zeile übernahm). Sonst gilt, was in der Zeile steht.
-        adopted_without_tax = adopt and not row_rate and not row_tax
+        # oder beim Zuordnen sind beide leer, OHNE dass die Maske die Steuer der Buchung in der Zeile gezeigt hat
+        # (``split_tax_shown``: so schickt sie ein Browser mit einem Skript, das die Steuer nicht in die Zeile
+        # übernimmt). Hat die Zeile die Steuer gezeigt und der Nutzer beide Felder geleert, ist sie gelöscht –
+        # beim ersten Speichern. Ein Satz ohne Steuer bleibt dabei in jeder Spalte, wie er war. Sonst gilt, was
+        # in der Zeile steht.
+        row_shown = _at(shown, i, '').strip()
+        if row_shown not in ('', '1'):
+            raise _Refused(INVALID_REQUEST)
+        cleared_by_user = bool(row_shown) and bool(old_row) and bool(old_row[13] or old_row[14])      # 13 = TaxRate, 14 = TaxAmount
+        adopted_without_tax = adopt and not row_rate and not row_tax and not cleared_by_user
         if not (old_row and (sent_rate is None or adopted_without_tax)):
             rate = _row_number(row_rate, i + 1, 'Der Steuersatz')
             fields['tax_rate'] = rate / 100 if rate is not None else None

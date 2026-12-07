@@ -885,9 +885,13 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 coa_cell = (f'<select name="split_coa" title="{_attr(sel_label)}"'
                             f' onchange="this.title = this.selectedOptions[0].text">'
                             f'{opts}</select>')
+            # Die Zeile eines vorhandenen Satzes zeigt seine Steuer; die Vorlage zeigt keine – erst ``splitAdopt`` setzt die Marke,
+            # wenn es die Steuer einer zugeordneten Buchung in die Zeile schreibt (``handlers._plan_split_rows``).
+            tax_shown = '' if template else '1'
             return (
                 f'<tr class="{cls}"{style}{nobank_attr}>'
                 f'<td><input type="hidden" name="split_id" value="{rid}">'
+                f'<input type="hidden" name="split_tax_shown" value="{tax_shown}">'
                 f'<input type="text" name="split_text" value="{text}"'
                 f' title="{text}"{readonly}>{hint}</td>'
                 f'<td><input type="number" step="0.01" class="noButtons splitAmount"'
@@ -1056,6 +1060,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     row.querySelector('[name=split_text]').value = opt.dataset.text || '';
                     row.querySelector('[name=split_tax_rate]').value = opt.dataset.rate || '';
                     row.querySelector('[name=split_tax_amount]').value = opt.dataset.tax || '';
+                    // Die Zeile zeigt jetzt die Steuer der Buchung: Leert der Nutzer beide Felder, ist das gewollt.
+                    // Ohne Steuer in der Option gibt es nichts zu leeren – die Marke bleibt leer.
+                    if (opt.dataset.rate || opt.dataset.tax) row.querySelector('[name=split_tax_shown]').value = '1';
                     const coaSel = row.querySelector('[name=split_coa]');
                     if (opt.dataset.coa) coaSel.value = opt.dataset.coa;
                     tpl.parentNode.insertBefore(row, tpl);

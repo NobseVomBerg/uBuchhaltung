@@ -698,7 +698,7 @@ def test_bank_mask_refuses_to_adopt_an_entry_with_its_own_account(world):
 
 def _add_editor_row(post, **values):
     """Fügt dem Editor eine Zeile hinzu – vor die verborgene Vorlagenzeile, wie „+ Teilbuchung“."""
-    row = {'split_id': '', 'split_text': 'Neue Zeile', 'split_counter_coa': '', 'split_amount': '',
+    row = {'split_id': '', 'split_tax_shown': '', 'split_text': 'Neue Zeile', 'split_counter_coa': '', 'split_amount': '',
            'split_coa': '', 'split_tax_rate': '', 'split_tax_amount': '', 'split_docnr': ''}
     assert set(values) <= set(row), values
     row.update(values)
@@ -833,7 +833,7 @@ def test_invalid_number_in_new_bank_movement_creates_nothing(world, field, value
 
 # ── Editor der Bankmaske: planen, schreiben, speichern ───────────────────────
 
-SPLIT_FIELDS = ('split_id', 'split_text', 'split_counter_coa', 'split_amount', 'split_coa',
+SPLIT_FIELDS = ('split_id', 'split_tax_shown', 'split_text', 'split_counter_coa', 'split_amount', 'split_coa',
                 'split_tax_rate', 'split_tax_amount', 'split_docnr')
 
 
