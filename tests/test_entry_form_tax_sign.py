@@ -22,7 +22,7 @@ from db.matching import (
     FORM_LIQUID_FIRST, FORM_MIRROR_COA, FORM_MIRROR_COUNTER, FORM_PURPOSE_FIRST, FORM_TRANSFER,
 )
 from tests.entry_form_helpers import (
-    bank_account, coa, csv_export, datev_rows, euer, minor, query,
+    bank_account, coa, csv_export, datev_rows, euer, execute, minor, query,
 )
 from tests.entry_form_roundtrip import open_form, submit
 
@@ -99,6 +99,18 @@ def test_the_editor_turns_the_tax_amount_with_the_amount(db):
     assert _stored(db, entry) == (minor('-119.00'), minor('-19.00'), FORM_PURPOSE_FIRST)
     assert euer(db) == EXPECTED_AFTER
     assert datev_rows(db)[BELEG] == ('119,00', 'S', '6815', '1800', '401')
+
+
+def test_the_editor_turns_an_amount_with_fractions_of_a_cent_exactly(db):
+    """Derselbe Wechsel mit Bruchteilen eines Cents (+119,0049 mit +19,0049 Steuer): Die Zeile schickt den Betrag unverändert zurück,
+    die Form kippt – Betrag und Steuer werden genau negiert, nicht auf den Cent gerundet und nicht als „geändert“ stehen gelassen."""
+    entry, bank = _start(db)
+    amount, tax, _form = _stored(db, entry)
+    execute(db, 'UPDATE Bookings SET Amount = ?, TaxAmount = ? WHERE ID = ?', (amount + 49, tax + 49, entry))
+
+    _editor(db, bank, entry, 6815)
+
+    assert _stored(db, entry) == (-(amount + 49), -(tax + 49), FORM_PURPOSE_FIRST)
 
 
 def test_the_way_back_keeps_amount_and_tax_amount_in_step(db):

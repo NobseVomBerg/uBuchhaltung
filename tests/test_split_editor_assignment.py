@@ -278,7 +278,7 @@ def test_every_row_of_the_page_carries_the_marker_and_only_the_template_is_empty
     assert post['split_tax_shown'] == ['1', ''] and len(post['split_tax_shown']) == len(post['split_amount'])
 
 
-# ── Die Maske zeigt zwei Stellen, gespeichert sind vier ─────────────────────────────────────────────────────────────
+# ── Gespeichert sind vier Stellen: Die Zeile zeigt, was gespeichert ist, und schreibt Unverändertes nicht zurück ──────
 
 SUBCENT = dict(Amount=-1190049, TaxAmount=-190049, TaxRate=0.19)          # −119,0049 mit −19,0049 Steuer (Minor Units, vier Stellen)
 
@@ -295,8 +295,7 @@ def _with_fractions_of_a_cent(db, booking_id, **values):
 
 
 def test_assigning_a_booking_keeps_its_fractions_of_a_cent(db):
-    """Betrag und Steuerbetrag tragen Bruchteile eines Cents (ein Import): Die Maske zeigt −119,00 und −19,00. Zuordnen ohne Änderung
-    schreibt beide nicht um."""
+    """Betrag und Steuerbetrag tragen Bruchteile eines Cents (ein Import): Zuordnen ohne Änderung schreibt beide nicht um."""
     bank = _movement(db, EXPENSE_19['amount'])
     booking = _own(db, EXPENSE_19)
     stored = _with_fractions_of_a_cent(db, booking)
@@ -340,20 +339,68 @@ def test_a_value_changed_in_the_row_is_written_and_the_others_keep_their_fractio
     assert list(_money(db, booking)) == stored
 
 
-def test_the_amount_typed_as_the_mask_shows_it_counts_as_unchanged(db):
-    """Die Zeile schickt „-119.00“ – genau, was die Maske für −119,0049 zeigt: Der Editor kann das nicht von „nicht angefasst“ unterscheiden
-    und lässt den gespeicherten Wert stehen."""
+def test_a_row_with_fractions_of_a_cent_shows_all_four_places_and_its_fields_accept_them(db):
+    """Die Zeile zeigt, was gespeichert ist – −119,0049 und −19,0049 –, und ihre Zahlenfelder nehmen den Wert an (Schrittweite
+    0,0001; mit 0,01 ließe der Browser die Maske nicht speichern). Ein Wert in ganzen Cent steht wie immer mit zwei Stellen da."""
+    bank = _movement(db, EXPENSE_19['amount'])
+    whole = _own(db, EXPENSE_19)
+    _assign(db, bank, whole)
+    odd = _own(db, dict(EXPENSE_19, doc='ER-19b'))
+    _assign(db, bank, odd)
+    _with_fractions_of_a_cent(db, odd)
+
+    rows, current = {}, None
+    for field in Dom(PageTransactions(db, edit_transaction_id=bank)).all('input'):
+        if field.get('name') == 'split_id':
+            current = rows.setdefault(field.get('value'), {})
+        elif field.get('name') in ('split_amount', 'split_tax_amount') and current is not None:
+            current[field['name']] = (field.get('value'), field.get('step'))
+
+    assert rows[str(odd)] == {'split_amount': ('-119.0049', '0.0001'), 'split_tax_amount': ('-19.0049', '0.0001')}
+    assert rows[str(whole)] == {'split_amount': ('-119.00', '0.01'), 'split_tax_amount': ('-19.00', '0.01')}
+    assert rows[''] == {'split_amount': ('', '0.01'), 'split_tax_amount': ('', '0.01')}          # die Vorlagenzeile
+
+
+def test_a_value_with_fractions_typed_down_to_whole_cents_is_written(db):
+    """Der Nutzer sieht −119,0049 und stellt −119,00 ein: Das ist ein anderer Text – der Betrag wird geschrieben."""
     bank = _movement(db, EXPENSE_19['amount'])
     booking = _own(db, EXPENSE_19)
     _assign(db, bank, booking)
-    stored = _with_fractions_of_a_cent(db, booking)
+    _with_fractions_of_a_cent(db, booking)
     post, _options = open_form(db, bank)
     index = post['split_id'].index(str(booking))
-    assert (post['split_amount'][index], post['split_tax_amount'][index], post['split_tax_rate'][index]) == ('-119.00', '-19.00', '19')
+    assert (post['split_amount'][index], post['split_tax_amount'][index], post['split_tax_rate'][index]) == ('-119.0049', '-19.0049', '19')
+    post['split_amount'][index] = '-119.00'
+    post['split_tax_amount'][index] = '-19.00'
 
     submit(db, post)
 
-    assert _money(db, booking) == stored
+    assert _money(db, booking) == (-1190000, -190000, 0.19)
+
+
+def test_the_option_of_a_booking_with_fractions_of_a_cent_carries_all_four_places(db):
+    bank = _movement(db, EXPENSE_19['amount'])
+    booking = _own(db, EXPENSE_19)
+    _with_fractions_of_a_cent(db, booking)
+
+    _post, options = open_form(db, bank)
+
+    option = _option(options, booking)
+    assert (option['amount'], option['tax']) == ('-119.0049', '-19.0049')
+
+
+def test_the_script_lets_the_fields_of_an_assigned_row_accept_fractions_of_a_cent(db):
+    """Nur der Quelltext: ``splitAdopt`` stellt die Schrittweite der Zahlenfelder nach dem Wert, den es einträgt."""
+    _own(db, EXPENSE_19)
+    bank = _movement(db, '-119.00')
+    dom = Dom(PageTransactions(db, edit_transaction_id=bank))
+    (script,) = [text for text in dom.scripts if 'function splitAdopt(' in text]
+
+    body = _function(script, 'splitAdopt')
+
+    assert "querySelectorAll('.splitAmount, .splitTax')" in body and "'0.0001' : '0.01'" in body
+    recalc = _function(script, 'splitRecalc')
+    assert '* 10000) / 10000' in recalc and 'maximumFractionDigits: 4' in recalc              # der Rest unter einem Cent steht in der Summe
 
 
 def test_assigning_a_booking_with_a_rate_of_zero_keeps_the_zero(db):
@@ -375,7 +422,10 @@ def test_the_page_and_the_planner_show_and_compare_with_the_same_text():
     assert pages_transactions.split_amount_text is handlers.split_amount_text
     assert (handlers.split_amount_text(Decimal('-119.0049')), handlers.split_tax_text(Decimal('-19.0049')),
             handlers.split_tax_text(None), handlers.split_rate_text(0.19), handlers.split_rate_text(0.0),
-            handlers.split_rate_text(None)) == ('-119.00', '-19.00', '', '19', '', '')
+            handlers.split_rate_text(None)) == ('-119.0049', '-19.0049', '', '19', '', '')
+    assert [handlers.split_amount_text(Decimal(text)) for text in ('-119.0000', '0.0000', '-0.0049', '0.0050', '1234.5600', '7.5')] == [
+        '-119.00', '0.00', '-0.0049', '0.0050', '1234.56', '7.50']
+    assert [handlers.split_step(text) for text in ('-119.00', '-119.0049', '', '19', '0.0050')] == ['0.01', '0.0001', '0.01', '0.01', '0.0001']
 
 
 def test_a_changed_amount_leaves_the_tax_as_the_row_shows_it(db):

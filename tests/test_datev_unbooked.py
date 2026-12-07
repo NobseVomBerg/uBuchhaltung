@@ -39,6 +39,7 @@ from server.pages_miscellaneous import (
     DATEV_CONFIRM_LABEL, DATEV_CONFIRM_NOTICE, DATEV_TRANSFER_NOTE, PageMiscellaneous)
 from tests.datev_helpers import (
     check_of, confirmed_export, datev_post, is_confirm_redirect, message_of, query_of)
+from tests.entry_form_helpers import execute
 from tests.http_client import get, own_origin, post
 
 PERIOD = ('2026-03-01', '2026-03-31')
@@ -1036,6 +1037,20 @@ def test_unbalanced_splits_come_before_the_hint(world, no_export):
     result = handlers.handle_datev_export(world.db, _post())
     assert result[1].startswith('/miscellaneous?datev_export=error&msg=')
     assert 'Export abgelehnt' in message_of(result)
+    assert no_export == []
+
+
+def test_a_rest_below_a_cent_is_named_with_four_places(world, no_export):
+    """Ein Satz mit Bruchteilen eines Cents (−119,0049 unter der Bewegung −119,00): Die Ablehnung nennt den Rest so, dass man ihn
+    sieht – „Rest 0,00“ sagte nicht, warum der Export abgelehnt ist. Ein Rest in ganzen Cent steht weiter mit zwei Stellen da."""
+    movement = _bank(world, world.a, '2026-03-20', '-119.00')
+    child = _entry(world.db, movement, '2026-03-20', '-119.00', 6815, 1800)
+    execute(world.db, 'UPDATE Bookings SET Amount = -1190049 WHERE ID = ?', (child,))
+    other = _bank(world, world.a, '2026-03-21', '-238.00')
+    _entry(world.db, other, '2026-03-21', '-200.00', 6815, 1800)
+    result = handlers.handle_datev_export(world.db, _post())
+    message = message_of(result)
+    assert 'Export abgelehnt' in message and 'Rest 0,0049' in message and 'Rest -38,00' in message
     assert no_export == []
 
 

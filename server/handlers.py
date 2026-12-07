@@ -700,10 +700,18 @@ SKR_OUT_OF_RANGE = (f'Für ein Bankkonto bitte ein Konto von {BANK_SKR_RANGE[0]}
 SKR_IN_USE = 'Das Konto {n} ist schon einem anderen Bank- oder Kassenkonto zugeordnet.'
 
 
+def _split_money_text(value):
+    """Ein Betrag, wie der Buchungssatz-Editor ihn zeigt: zwei Stellen – und alle vier, wenn der gespeicherte Wert Bruchteile eines
+    Cents trägt. Die Zeile zeigt damit immer, was gespeichert ist: Passt ein Satz deshalb nicht zur Bankbewegung, sieht man es."""
+    minor = to_minor(value)
+    text = f"{from_minor(minor):.4f}"
+    return text if minor % 100 else text[:-2]
+
+
 def split_amount_text(amount):
-    """Betrag eines Satzes, wie der Buchungssatz-Editor ihn zeigt: zwei Stellen. Die EINE Stelle für die Seite (Zeile und Auswahl
-    „vorhandene Buchung zuordnen“) und für ``_plan_split_rows``: Kommt genau dieser Text zurück, hat der Nutzer den Wert nicht geändert."""
-    return f"{amount:.2f}"
+    """Betrag eines Satzes, wie der Buchungssatz-Editor ihn zeigt (``_split_money_text``). Die EINE Stelle für die Seite (Zeile und
+    Auswahl „vorhandene Buchung zuordnen“) und für ``_plan_split_rows``: Kommt genau dieser Text zurück, hat der Nutzer den Wert nicht geändert."""
+    return _split_money_text(amount)
 
 
 def split_rate_text(rate):
@@ -712,8 +720,14 @@ def split_rate_text(rate):
 
 
 def split_tax_text(tax):
-    """Steuerbetrag, wie der Editor ihn zeigt (Spalte „St.-Betrag“): zwei Stellen, keiner → ``''`` (siehe ``split_amount_text``)."""
-    return '' if tax is None else f"{tax:.2f}"
+    """Steuerbetrag, wie der Editor ihn zeigt (Spalte „St.-Betrag“, ``_split_money_text``), keiner → ``''`` (siehe ``split_amount_text``)."""
+    return '' if tax is None else _split_money_text(tax)
+
+
+def split_step(text):
+    """Die Schrittweite des Zahlenfelds zu einem gezeigten Betrag: Cent – oder Zehntausendstel, wenn der Text mehr als zwei Stellen
+    trägt (sonst ließe der Browser die Maske mit so einem Wert nicht speichern)."""
+    return '0.0001' if len(text.rpartition('.')[2]) > 2 and '.' in text else '0.01'
 
 
 def _row_number(text, row, label):
@@ -824,7 +838,12 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     Editor eine vorhandene Buchung zu, behält sie Datum, Steuerdatum, Empfänger und
     Währung ebenfalls.
 
-    Die Steuer eines bestehenden Satzes schreibt der Editor nur, wenn das Formular
+    Betrag, Steuersatz und Steuerbetrag eines bestehenden Satzes schreibt der Editor nur, wenn die
+    Zeile einen anderen Text schickt als den, den die Maske für den gespeicherten Wert zeigt
+    (``split_amount_text``, ``split_rate_text``, ``split_tax_text``): Unverändert Zurückgeschicktes
+    ändert nichts, auch einen Satz 0 % nicht.
+
+    Die Steuer eines bestehenden Satzes schreibt der Editor außerdem nur, wenn das Formular
     sie mitbringt: Fehlt das Feld, bleibt der gespeicherte Wert. Beim Zuordnen einer
     vorhandenen Buchung mit zwei leeren Feldern entscheidet die Marke der Zeile
     (``split_tax_shown``, je gelesener Zeile leer oder ``1``, sonst ``INVALID_REQUEST``):
@@ -988,8 +1007,7 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
         cleared_by_user = bool(row_shown) and bool(old_row) and bool(old_row[13] or old_row[14])      # 13 = TaxRate, 14 = TaxAmount
         adopted_without_tax = adopt and not row_rate and not row_tax and not cleared_by_user
         # Was die Zeile unverändert zurückschickt – genau den Text, den die Maske für den gespeicherten Wert zeigt –, schreibt der
-        # Editor nicht: Die Maske zeigt zwei Stellen, gespeichert sind vier. Ein Betrag oder Steuerbetrag mit Bruchteilen eines Cents
-        # bliebe sonst bei jedem Speichern auf den Cent gerundet zurück (und ein Satz 0 % würde zu „kein Satz“).
+        # Editor nicht: Öffnen und unverändert speichern ändert keinen Betrag, und ein Satz 0 % wird nicht zu „kein Satz“.
         rate = _row_number(row_rate, i + 1, 'Der Steuersatz')
         tax_amount = _row_number(row_tax, i + 1, 'Der Steuerbetrag')
         if not (old_row and (sent_rate is None or adopted_without_tax or row_rate == split_rate_text(old_row[13]))):
@@ -1962,7 +1980,8 @@ def handle_datev_export(db: Database, post_data: dict):
         # Wartekonten zählen nicht mit – der Rechnungsfall gilt als korrekt.
         unbalanced = db.find_unbalanced_splits(date_from, date_to)
         if unbalanced:
-            parts = [f"{d} {fmt_eur(a, symbol=False)} EUR (Rest {fmt_eur(r, symbol=False)})"
+            # Ein Rest unter einem Cent steht mit vier Stellen da – „Rest 0,00“ sagte nicht, warum der Export abgelehnt ist
+            parts = [f"{d} {fmt_eur(a, symbol=False)} EUR (Rest {fmt_eur(r, symbol=False, dp=4 if to_minor(r) % 100 else 2)})"
                      for _bid, d, a, r, _t in unbalanced[:5]]
             if len(unbalanced) > 5:
                 parts.append(f"und {len(unbalanced) - 5} weitere")
