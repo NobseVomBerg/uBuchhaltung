@@ -1343,7 +1343,7 @@ class BookingsMixin:
 
         **Die Beleg-Nr.** Die übernommene Nummer ist eine Datenänderung an der Buchung und wirkt wie eine von Hand eingetragene –
         auch auf den automatischen Abgleich (``link_bank_to_entries``: dieselbe Nummer am selben Tag fasst eigenständige Sätze zu EINEM
-        Beleg zusammen, Stufe 4 vergleicht die Nummer einer Bankbewegung als Teilzeichenkette). Deshalb übernimmt die Buchung die
+        Beleg zusammen, Stufe 4 sucht den Satz mit der Nummer der Bankbewegung, ``same_document_number``). Deshalb übernimmt die Buchung die
         Nummer des Belegs nur, wenn alle Bedingungen zutreffen (``update_booking_fields(tx=…)``, im Replay-Log erst nach dem Commit;
         auch, wenn die Verknüpfung schon bestand):
 

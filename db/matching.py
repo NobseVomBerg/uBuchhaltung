@@ -227,6 +227,28 @@ def reform(old_form, old_coa_id, old_counter_coa_id, coa_id, counter_coa_id, mon
     return form, amount
 
 
+def _number_within(inner: str, outer: str) -> bool:
+    """Steht ``inner`` in ``outer`` als ganze Nummer – am Rand oder zwischen Zeichen, die weder Buchstabe noch Ziffer sind?"""
+    start = outer.find(inner)
+    while start != -1:
+        end = start + len(inner)
+        if (start == 0 or not outer[start - 1].isalnum()) and (end == len(outer) or not outer[end].isalnum()):
+            return True
+        start = outer.find(inner, start + 1)
+    return False
+
+
+def same_document_number(left, right) -> bool:
+    """Nennen zwei Beleg-Nr. denselben Beleg? Ja, wenn sie (ohne Leerraum am Rand) gleich sind oder die eine in der anderen als ganze
+    Nummer steht – abgegrenzt durch den Rand oder ein Zeichen, das weder Buchstabe noch Ziffer ist: ``26B100`` und ``RE-26B100`` ja,
+    ``26B100`` und ``26B1000`` nein, ``A999`` und ``99A999`` nein. Eine leere Nummer nennt keinen Beleg. Die Schreibweise zählt
+    (``26b100`` ist nicht ``26B100``): Der Abgleich verknüpft über die Nummer nur, was sicher dasselbe ist."""
+    left, right = (left or '').strip(), (right or '').strip()
+    if not left or not right:
+        return False
+    return left == right or _number_within(left, right) or _number_within(right, left)
+
+
 def is_mirror_row(stored, coa_id, counter_coa_id, bank_coa_ids) -> bool:
     """Rein liquider Spiegel (Doppik), der in Listen und im Buchungssatz-Editor ausgeblendet wird?
 
@@ -1357,7 +1379,9 @@ class MatchingMixin:
 
         Stufe 4 – DocumentNumber als Tiebreaker (läuft vor Stufe 3):
             Falls Stufe 2 mehrere Treffer liefert, wird versucht
-            ob genau einer die passende Belegnummer enthält (und passt).
+            ob genau einer die Belegnummer der Bewegung trägt (und passt) –
+            als ganze Nummer, nie als Stück einer längeren
+            (``same_document_number``).
 
         Stufe 3 – Split-Gruppe: Datum + SUM der Wirkungen der Gruppenmitglieder:
             Für Bank-Buchungen die einer BookingGroup (Split) entsprechen.
@@ -1861,8 +1885,7 @@ class MatchingMixin:
 
             # ── Stufe 4: DocumentNumber als Tiebreaker ───────────────────
             if len(candidates) > 1 and bank_docnr:
-                doc_match = [c for c in candidates
-                             if c.docnr and (bank_docnr in c.docnr or c.docnr in bank_docnr)]
+                doc_match = [c for c in candidates if same_document_number(bank_docnr, c.docnr)]
                 if len(doc_match) == 1 and fits(doc_match[0]):
                     # Nur diesen Entry linken, NICHT die ganze Gruppe
                     _do_link(bank_id, doc_match[0])
