@@ -52,7 +52,17 @@
   und vor einem Wert seiner Form, `BIC` am Wortanfang mit Doppelpunkt oder vor einem Wert seiner Form, ein Schlüssel mit Doppelpunkt
   (`EREF:`) und das bloße `REF` nur am Wortanfang, ein Schlüssel mit Pluszeichen (`EREF+`, `SVWZ+`) auch an den Text geklebt – nie
   mitten in einem Wort und nie aus dem Ende eines Worts und dem Anfang des nächsten. Im Zweifel bleibt der Text
-  (`tests/test_dkb_pdf_bookings.py`).
+  (`tests/test_dkb_pdf_bookings.py`). **Betrag:** am Zeilenende, deutsch mit Komma und zwei Stellen, Tausenderpunkte wahlweise
+  („1.234,56“ und „1234,56“), und nur als ganze Zahl – nie das Ende einer längeren (`_DKB_AMOUNT_AT_END`). Endet ein Buchungskopf wie ein
+  Betrag, ohne einer zu sein („12.34,56“, „12,5“), ist das ein Betrag, der sich nicht lesen lässt: `unparsed`, wo auch immer die Zeile
+  steht – nie eine Buchung, nie die Fortsetzung der Vorseite; was danach auf der Seite steht, gehört zu dieser Seite. **Eigenes
+  Datumswort:** Eine Buchung nimmt das nächste Datumswort nur, wenn es ihren Tag nennt UND auf seiner Höhe ein Wort mit ihrem Betrag
+  steht – nie das einer anderen Buchung desselben Tags. **Spalte ohne eigenes Datumswort:** Sie wird an den Betragswörtern abgelesen:
+  Alle Wörter der Seite mit diesem Betrag, wo sie auch stehen, liegen auf derselben Seite der Spaltengrenze (`_DKB_CREDIT_X0`); sonst
+  bleibt der Betrag leer (`amount`, Vorschau `incomplete`, am Auszug `no_balance`) – das Vorzeichen wird nie aus der Art der Buchung
+  geraten. **IBAN der Gegenseite** (`_dkb_foreign_iban`): hinter dem Feldnamen `IBAN`, ganz – auch in Gruppen gedruckt –, sie endet
+  am Ende einer Gruppe und wird nie auf eine Länge geschnitten; für ein Land der Tabelle (`_DKB_IBAN_LENGTHS`) in genau dessen Länge,
+  für jedes andere nur, wenn genau EIN Gruppenende passende Prüfziffern ergibt; ohne passende Prüfziffern leer.
 
 ### PDF im Kindprozess lesen – nicht aufweichen
 

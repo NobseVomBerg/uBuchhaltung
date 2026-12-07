@@ -460,6 +460,64 @@ def _dkb_cut_fields(text: str, fields=_DKB_FIELDS) -> str:
     return text[:min(starts)] if starts else text
 
 
+# The amount at the end of a booking header: German form with a comma and two decimals, thousands points optional ("1.234,56" and
+# "1234,56") – and standing for itself: the tail of a longer number ("12.34,56") is no amount. A header that ends in digits around a
+# comma without being one carries an unreadable amount; it is reported, never read in part and never taken for a continuation.
+_DKB_AMOUNT_AT_END = re.compile(r'(?<![\d.,])((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*$')
+_DKB_AMOUNT_LIKE_AT_END = re.compile(r'\d,\d+\s*$')
+_DKB_AMOUNT_WORD = re.compile(r'^[\d.]+,\d{2}$')
+_DKB_CREDIT_X0 = 500          # an amount word from here on stands in the credit column (Gutschrift)
+
+# The field name in front of the IBAN: at the start of a word (letters possibly spaced out), or – letters unbroken, with its colon –
+# glued to the text before it.
+_DKB_IBAN_START = re.compile('(?:' + _DKB_WORD_START + _dkb_name('IBAN') + r'\s*:?|(?i:IBAN):)\s*')
+_DKB_BIC_BEHIND = re.compile(r'(?i:BIC)\s*:')
+_DKB_IBAN_GROUP = re.compile(r'\S+')
+_DKB_IBAN_MAX = 34            # no IBAN is longer
+#: Length of an IBAN by country (ISO 13616) for the countries listed here. A wrong entry could only leave an IBAN unread, never
+#: produce a wrong one: the check digits must fit at exactly this length. ``tests/test_dkb_pdf_bookings.py`` holds the table.
+_DKB_IBAN_LENGTHS = {
+    'AT': 20, 'BE': 16, 'BG': 22, 'CH': 21, 'CY': 28, 'CZ': 24, 'DE': 22, 'DK': 18, 'EE': 20, 'ES': 24, 'FI': 18, 'FR': 27, 'GB': 22,
+    'GR': 27, 'HR': 21, 'HU': 28, 'IE': 22, 'IS': 26, 'IT': 27, 'LI': 21, 'LT': 20, 'LU': 20, 'LV': 21, 'MC': 27, 'MT': 31, 'NL': 18,
+    'NO': 15, 'PL': 28, 'PT': 25, 'RO': 24, 'SE': 24, 'SI': 19, 'SK': 24, 'SM': 27,
+}
+
+
+def _iban_checks(iban: str) -> bool:
+    """Do the check digits of ``iban`` (upper case, no spaces) fit (ISO 13616, modulo 97)?"""
+    if not (15 <= len(iban) <= _DKB_IBAN_MAX and iban[:2].isalpha() and iban[2:4].isdigit() and iban.isascii() and iban.isalnum()):
+        return False
+    return int(''.join(str(int(char, 36)) for char in iban[4:] + iban[:4])) % 97 == 1
+
+
+def _dkb_foreign_iban(text: str) -> str:
+    """The IBAN behind an ``IBAN`` field of ``text`` (the detail lines of a booking, joined by spaces): the first field that names
+    one – whole, also when it is printed in groups, and only with fitting check digits; ``''`` otherwise.
+
+    An IBAN ends where a group (a run of letters and digits) ends, never inside one – nothing is cut to length. For a country in
+    ``_DKB_IBAN_LENGTHS`` it has exactly that length. For any other country it counts only if exactly ONE end of a group gives fitting
+    check digits: a shorter beginning fits by chance about once in 97 times, and then nothing says which end is the real one. The
+    groups are read one by one and only as far as an IBAN can reach (linear in the length of ``text``)."""
+    for start in _DKB_IBAN_START.finditer(text):
+        behind = _DKB_BIC_BEHIND.search(text, start.end(), start.end() + 4 * _DKB_IBAN_MAX)
+        stop = behind.start() if behind else len(text)
+        compact, ends = '', []
+        for group in _DKB_IBAN_GROUP.finditer(text, start.end(), stop):
+            token = group.group().upper()
+            if not (token.isascii() and token.isalnum()) or token == 'BIC' or len(compact) + len(token) > _DKB_IBAN_MAX:
+                break
+            compact += token
+            ends.append(len(compact))
+        length = _DKB_IBAN_LENGTHS.get(compact[:2])
+        if length is not None:
+            fitting = [compact[:length]] if length in ends and _iban_checks(compact[:length]) else []
+        else:
+            fitting = [compact[:end] for end in ends if _iban_checks(compact[:end])]
+        if len(fitting) == 1:
+            return fitting[0]
+    return ''
+
+
 class DocumentParser:
     def __init__(self, data_dir=None, log_dir=None):
         # Ohne explizite Pfade richtet sich die Ablage nach dem aktuellen Nutzer:
@@ -718,14 +776,7 @@ class DocumentParser:
                         # Try to extract foreign IBAN from continuation
                         if not last_tx.get('foreign_iban'):
                             full_cont = ' '.join(continuation)
-                            iban_pat = (r'I\s*B\s*A\s*N\s*:?\s*'
-                                        r'([A-Z]{2}\s*\d{2}[A-Z0-9\s]{15,}?)'
-                                        r'(?:\s*B\s*I\s*C\s*:|\s|$)')
-                            iban_m = re.search(
-                                iban_pat, full_cont, re.IGNORECASE)
-                            if iban_m:
-                                last_tx['foreign_iban'] = re.sub(
-                                    r'\s+', '', iban_m.group(1).upper())
+                            last_tx['foreign_iban'] = _dkb_foreign_iban(full_cont)
                     result['transactions'].extend(txns)
                     page.close()
 
@@ -762,7 +813,8 @@ class DocumentParser:
         """Parse a single DKB PDF page into transaction dicts.
 
         ``problems`` (optional list): gets ``'unparsed'`` (once) when a line that looks like a booking header carries no
-        readable amount after the first booking of the page – it would vanish silently otherwise.
+        readable amount – after the first booking of the page, or anywhere when it ends like an amount without being one; it
+        would vanish silently otherwise. A booking whose column cannot be read carries ``'amount': None``.
 
         Returns (transactions, continuation_lines).
         continuation_lines: raw text lines overflowing from the
@@ -787,17 +839,12 @@ class DocumentParser:
         for w in words:
             if w['top'] < 160:
                 continue  # skip header area
-            if re.match(r'^[\d.]+,\d{2}$', w['text']) and w['x0'] >= 500:
+            if _DKB_AMOUNT_WORD.match(w['text']) and w['x0'] >= _DKB_CREDIT_X0:
                 credit_tops.add(round(w['top']))
 
-        # Also build a top→word map for ALL amount-like words so we can
-        # fall back to matching by y-position when needed.
-        amount_by_top: dict = {}
-        for w in words:
-            if w['top'] < 160:
-                continue
-            if re.match(r'^[\d.]+,\d{2}$', w['text']) and w['x0'] > 350:
-                amount_by_top[round(w['top'])] = w
+        # Every amount word of the page, wherever it stands: a booking finds its own date word by it, and a booking whose own
+        # date word is missing reads its column from the words that show its amount.
+        amount_words = [w for w in words if _DKB_AMOUNT_WORD.match(w['text'])]
 
         # ── 2. Map bu-tag date words to y-positions ───────────────
         bu_tag_tops: list = []          # (top, text) of every date word in the left column, in reading order
@@ -823,15 +870,20 @@ class DocumentParser:
         i = 0
         bu_tag_idx = 0  # index into bu_tag_tops
 
-        def own_top(day):
-            """The y position of the line's own date word – the next one in the left column, if it names ``day``. Only then the
-            index moves on: a line that merely looks like a booking header (a detail line "01.01. 31.01. …", a date word outside
-            the left column) never takes the date word, and with it the column, of the booking after it."""
+        def own_top(day, amount_text=None):
+            """The y position of the line's own date word – the next one in the left column, if it names ``day`` and, for a booking
+            (``amount_text``), if a word with this amount stands on its height. Only then the index moves on: a line that merely
+            looks like a booking header (a detail line "01.01. 31.01. …", a date word outside the left column) never takes the
+            date word of the booking after it, and a booking without a date word of its own never takes that of a booking of the
+            same day with another amount – and with it its column."""
             nonlocal bu_tag_idx
-            if bu_tag_idx < len(bu_tag_tops) and bu_tag_tops[bu_tag_idx][1] == day:
-                bu_tag_idx += 1
-                return bu_tag_tops[bu_tag_idx - 1][0]
-            return None
+            if bu_tag_idx >= len(bu_tag_tops) or bu_tag_tops[bu_tag_idx][1] != day:
+                return None
+            top = bu_tag_tops[bu_tag_idx][0]
+            if amount_text is not None and not any(w['text'] == amount_text and abs(round(w['top']) - top) <= 1 for w in amount_words):
+                return None
+            bu_tag_idx += 1
+            return top
 
         while i < len(lines):
             line = lines[i].strip()
@@ -856,15 +908,23 @@ class DocumentParser:
             bu_tag = match.group(1)            # e.g. "04.01."
             rest_of_line = match.group(2)
 
-            # Extract trailing amount – strict format: 1.234,56
-            amount_match = re.search(
-                r'(\d{1,3}(?:\.\d{3})*,\d{2})\s*$', rest_of_line)
+            # Extract trailing amount – strict German form, see ``_DKB_AMOUNT_AT_END``
+            amount_match = _DKB_AMOUNT_AT_END.search(rest_of_line)
             try:
                 # Ein Auszug schreibt Beträge immer mit Komma; „1.142“ ohne Komma wird nicht geraten
-                amount_val = (float(parse_amount(amount_match.group(1)))
-                              if amount_match and ',' in amount_match.group(1) else None)
+                amount_val = float(parse_amount(amount_match.group(1))) if amount_match else None
             except ValueError:
                 amount_val = None
+
+            if amount_val is None and _DKB_AMOUNT_LIKE_AT_END.search(rest_of_line):
+                # The header ends like an amount without being one ("12.34,56", "12,5"): a booking whose amount cannot be
+                # read – wherever it stands on the page. Its date word is used up, the statement says so.
+                own_top(bu_tag)
+                if problems is not None and 'unparsed' not in problems:
+                    problems.append('unparsed')
+                first_real_tx_found = True          # what follows belongs to this page, not to the booking before the page break
+                i += 1
+                continue
 
             if amount_val is None:
                 # No valid amount → continuation from previous page
@@ -904,7 +964,7 @@ class DocumentParser:
 
             # ── Determine debit/credit via y-position ─────────────
             # Find the bu-tag y that corresponds to this line
-            y_top = own_top(bu_tag)
+            y_top = own_top(bu_tag, amount_match.group(1))
 
             if y_top is not None and y_top in credit_tops:
                 amount = amount_val       # credit → positive
@@ -915,11 +975,15 @@ class DocumentParser:
                 else:
                     amount = -amount_val  # debit → negative
             else:
-                # Fallback: guess from transaction type
-                if trans_type.lower() in ('zahlungseingang',):
-                    amount = amount_val
+                # No date word of its own in the date column: the column is read from the amount word itself – every word of
+                # the page that shows this amount, wherever it stands, must stand on the same side (from ``_DKB_CREDIT_X0`` on:
+                # credit). Otherwise the sign is unknown: the amount stays empty (finding ``amount``, the row is incomplete)
+                # and is never guessed from the kind of booking.
+                columns = {w['x0'] >= _DKB_CREDIT_X0 for w in amount_words if w['text'] == amount_match.group(1)}
+                if len(columns) == 1:
+                    amount = amount_val if columns.pop() else -amount_val
                 else:
-                    amount = -amount_val
+                    amount = None
 
             # ── Collect detail lines ──────────────────────────────
             recipient = ''
@@ -953,12 +1017,7 @@ class DocumentParser:
 
             # ── Extract IBAN ──────────────────────────────────────
             full_text_sl = ' '.join(all_detail_lines)
-            iban_pat = (r'I\s*B\s*A\s*N\s*:?\s*'
-                        r'([A-Z]{2}\s*\d{2}[A-Z0-9\s]{15,}?)'
-                        r'(?:\s*B\s*I\s*C\s*:|\s|$)')
-            iban_m = re.search(iban_pat, full_text_sl, re.IGNORECASE)
-            if iban_m:
-                foreign_iban = re.sub(r'\s+', '', iban_m.group(1).upper())
+            foreign_iban = _dkb_foreign_iban(full_text_sl)
 
             # ── Clean detail text (remove IBAN/BIC/REF fields) ────
             cleaned = _dkb_cut_fields('\n'.join(all_detail_lines), _DKB_FIELDS_OF_A_BOOKING)
