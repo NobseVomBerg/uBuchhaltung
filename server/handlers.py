@@ -1057,10 +1057,11 @@ PAYMENT_ROW_READONLY = ('Dieser Buchungssatz gehört zu einer Rechnungszahlung u
 def handle_add_transaction(db: Database, post_data):
     """Handle manual booking entry (insert or update)
 
-    Speichert die Maske einer Bankbewegung mit Editor, geschieht das in EINER Transaktion (``Database.save_bank_with_rows``): die
-    Bankzeile und alle Sätze – angelegt, geändert, zugeordnet, entfernt – gelingen gemeinsam oder gar nicht, und ins Replay-Log
-    kommt erst etwas, wenn sie festgeschrieben sind. Eine Bankbewegung, der eine Rechnungszahlung oder Erstattung zugeordnet ist,
-    behält Betrag, Bankkonto und Datum (``BankChangeRefused``): erst die Zuordnung an der Rechnung entfernen.
+    Eine Bankbewegung speichert die Maske in EINER Transaktion (``Database.save_bank_with_rows``): die Bankzeile und ihre Sätze
+    gelingen gemeinsam oder gar nicht, und ins Replay-Log kommt erst etwas, wenn sie festgeschrieben sind. Mit Editor sind es alle
+    Sätze – angelegt, geändert, zugeordnet, entfernt –, ohne Editor der automatische Satz der Bankzeile (``mirror``: angleichen,
+    anlegen oder nichts, wie ``save_bank_with_rows`` es beschreibt). Eine Bankbewegung, der eine Rechnungszahlung oder Erstattung
+    zugeordnet ist, behält Betrag, Bankkonto und Datum (``BankChangeRefused``): erst die Zuordnung an der Rechnung entfernen.
 
     **Ein Satz einer Rechnungszahlung** (``Status`` = ``PAYMENT_MARK``) wird hier nie geschrieben: 400 ``PAYMENT_ROW_READONLY``, noch vor jedem Schreiben (der Editor der Bankbewegung sperrt ihn ebenso).
 
@@ -1209,7 +1210,7 @@ def handle_add_transaction(db: Database, post_data):
                 # geprüft wird in ihr, vor dem ersten Schreiben (Zahl, ID, Guthaben einer Stornorechnung),
                 # dann geschrieben; Betrag, Bankkonto und Datum einer Bankbewegung mit zugeordneter Zahlung
                 # bleiben (``BankChangeRefused``). Jeder Fehler nimmt alles zurück – auch die Bankzeile.
-                # Die Sätze werden im Editor direkt gepflegt – der AutoMirror-Abgleich unten entfällt.
+                # Die Sätze werden im Editor direkt gepflegt – der AutoMirror-Abgleich (``mirror``) entfällt.
                 eff_acct_id = account_id or (existing[4] if existing else None)
                 db.save_bank_with_rows(
                     transaction_id, fields,
@@ -1220,75 +1221,27 @@ def handle_add_transaction(db: Database, post_data):
                 db.update_booking_fields(transaction_id, log_description="Manual booking update",
                                          **fields)
             else:
-                # Die Bankzeile in der Transaktion, die auch die Zuordnung prüft (``BankChangeRefused``) …
-                db.save_bank_with_rows(transaction_id, fields)
-                # … danach, wie bisher außerhalb, der Spiegel: Gegenkonto (liquide Seite) aus dem SKR-Konto
-                # der Bank ableiten
+                # Ohne Editor: die Bankzeile und ihr automatischer Satz (Spiegel oder Kind) in EINER Transaktion – ganz
+                # oder gar nicht, auch wenn die Prüfung der Zuordnung ablehnt (``BankChangeRefused``). Was mit dem Satz
+                # geschieht (angleichen, anlegen, nichts), entscheidet ``save_bank_with_rows``. Das Gegenkonto (liquide
+                # Seite) ist das SKR-Konto der Bank; es wird vorab gelesen, nicht in der Transaktion.
                 eff_acct_id = account_id or (existing[4] if existing else None)
                 account_coa_id = _bank_counter_coa(db, eff_acct_id)
-
-                children = db.get_child_bookings_for_bank(transaction_id)
-                # Nur den von uBuchhaltung selbst angelegten Spiegel (AutoMirror)
-                # mitziehen. Eigenständig erfasste, bloß verknüpfte Buchungen
-                # (WISO-Einnahmen mit COA=Bank, Umbuchungen 4405→4400,
-                # Debitoren-Zahlungen) folgen einer eigenen Kontierungslogik und
-                # bleiben unangetastet – ihre Herkunft ließe sich aus den Werten
-                # allein nicht zuverlässig erkennen.
-                mirror_children = [c for c in children if c[3]]
-                mirror_child_id = None
-                if len(children) == 1 and len(mirror_children) == 1 and coa_id \
-                        and coa_id != account_coa_id:
-                    mirror_child_id = mirror_children[0][0]
-
-                if mirror_child_id:
-                    # Übersicht und EÜR lesen Konto, Steuersatz und Betrag aus
-                    # dem Kind – ohne diesen Abgleich käme dort keine weitere
-                    # Änderung an. Betrag und Steuer wandern gemeinsam mit,
-                    # damit sie zueinander stimmig bleiben.
-                    db.sync_entry_child(
-                        child_id=mirror_child_id,
-                        date_booking=date,
-                        date_tax=date_tax,
-                        amount=float(amount),
-                        recipient_client=recipient,
-                        coa_id=coa_id,
-                        counter_coa_id=account_coa_id,
-                        currency=currency,
-                        tax_rate=tax_rate,
-                        tax_amount=tax_amount,
-                        text=text,
-                        document_number=document_nr or None,
-                        log_description="Bank booking update (sync entry child)"
-                    )
-                elif coa_id and not children:
-                    # Auto-create entry child when completing a bank booking
-                    db.insert_booking(
-                        date_booking=date,
-                        date_tax=date_tax,
-                        amount=float(amount),
-                        recipient_client=recipient,
-                        contact_id=contact_id,
-                        coa_id=coa_id,
-                        counter_coa_id=account_coa_id,
-                        currency=currency,
-                        tax_rate=tax_rate,
-                        tax_amount=tax_amount,
-                        text=text,
-                        document_number=document_nr or None,
-                        booking_type='entry',
-                        parent_booking_id=transaction_id,
-                        auto_mirror=True,
-                        log_description="Manual bank booking completion (entry child)"
-                    )
-                # Mehrere Kinder = Split: Aufteilung gehört dem Nutzer, die
-                # Kinder werden einzeln über ihre eigenen Zeilen bearbeitet.
+                db.save_bank_with_rows(
+                    transaction_id, fields,
+                    mirror=dict(date_booking=date, date_tax=date_tax, amount=float(amount),
+                                recipient_client=recipient, contact_id=contact_id, coa_id=coa_id,
+                                counter_coa_id=account_coa_id, currency=currency, tax_rate=tax_rate,
+                                tax_amount=tax_amount, text=text, document_number=document_nr or None))
         else:
             # Insert new booking.
             # If a bank account is provided the row is a bank movement;
             # otherwise it is a plain accounting entry.
             new_booking_type = 'bank' if account_id else 'entry'
+            account_coa_id = None
             if new_booking_type == 'bank' and not has_split_rows and coa_id:
-                _refuse_same_account(db, coa_id, _bank_counter_coa(db, account_id))
+                account_coa_id = _bank_counter_coa(db, account_id)
+                _refuse_same_account(db, coa_id, account_coa_id)
             new_fields = dict(
                 date_booking=date,
                 date_tax=date_tax,
@@ -1313,33 +1266,19 @@ def handle_add_transaction(db: Database, post_data):
                     plan=lambda: _plan_split_rows(db, None, post_data,
                                                   _bank_counter_coa(db, account_id),
                                                   date, date_tax, recipient, currency))
+            elif new_booking_type == 'bank':
+                # Ohne Editor: Setzt die Maske gleich ein Konto, bekommt die Bankbewegung ihren automatischen Satz sofort
+                # (der grüne Haken erscheint ohne ein zweites Speichern) – in derselben Transaktion; scheitert er, entsteht
+                # auch die Bankbewegung nicht. Bei einer Rechnungszahlung legt die Zuordnung die Sätze an: coa_id ist dort None.
+                transaction_id = db.save_bank_with_rows(
+                    None, new_fields,
+                    mirror=dict(date_booking=date, date_tax=date_tax, amount=float(amount),
+                                recipient_client=recipient, contact_id=contact_id, coa_id=coa_id,
+                                counter_coa_id=account_coa_id, currency=currency, tax_rate=tax_rate,
+                                tax_amount=tax_amount, text=text, document_number=document_nr or None)
+                    if coa_id else None)
             else:
                 transaction_id = db.insert_booking(**new_fields, log_description="Manual booking entry")
-            # When a bank booking is created with a COA already set,
-            # immediately create the linked accounting entry child so the
-            # green checkmark appears without requiring a second edit.
-            # (Bei einer Rechnungszahlung legt die Zuordnung die Sätze an: coa_id ist dort None.)
-            if new_booking_type == 'bank' and coa_id and not has_split_rows:
-                # Look up the account's SKR-COA to set as the liquid counter side
-                account_coa_id = _bank_counter_coa(db, account_id)
-                db.insert_booking(
-                    date_booking=date,
-                    date_tax=date_tax,
-                    amount=float(amount),
-                    recipient_client=recipient,
-                    contact_id=contact_id,
-                    coa_id=coa_id,
-                    counter_coa_id=account_coa_id,
-                    currency=currency,
-                    tax_rate=tax_rate,
-                    tax_amount=tax_amount,
-                    text=text,
-                    document_number=document_nr or None,
-                    booking_type='entry',
-                    parent_booking_id=transaction_id,
-                    auto_mirror=True,
-                    log_description="Manual bank booking – auto entry child"
-                )
 
         # Vorgeschlagene Beleg-Nr. jetzt verbrauchen (todo #1): der Vorschlag
         # selbst zählt den Kreis nicht weiter, sonst verbrennte jeder Klick
@@ -1380,8 +1319,9 @@ def handle_add_transaction(db: Database, post_data):
         return 303, "/transactions"
     except (_Refused, PaymentRemovalRefused, BankChangeRefused) as e:
         # abgelehnt – in jedem Fall ist nichts gespeichert: ``save_bank_with_rows`` läuft in EINER Transaktion, die jede dieser
-        # Ablehnungen zurückrollt (Bankzeile und Sätze). ``_Refused`` kommt aus dem Planen (vor dem ersten Schreiben),
-        # ``PaymentRemovalRefused`` aus dem Entfernen einer Zeile, ``BankChangeRefused`` aus der Prüfung am Ende – Klartext statt 500
+        # Ablehnungen zurückrollt (Bankzeile und Sätze – auch der Weg ohne Editor, dort mit dem automatischen Satz). ``_Refused`` kommt
+        # aus dem Planen (vor dem ersten Schreiben), ``PaymentRemovalRefused`` aus dem Entfernen einer Zeile, ``BankChangeRefused``
+        # aus der Prüfung am Ende – Klartext statt 500
         return 400, str(e)
     except Exception:
         import traceback
