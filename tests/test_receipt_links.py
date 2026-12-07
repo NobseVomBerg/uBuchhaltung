@@ -11,7 +11,7 @@ verlangte das Formular die rohe ID einer Buchung. Jetzt:
   Verknüpfung der Art „Beleg“, nie ein Zahlungssatz einer Rechnungszuordnung, nie eine Nummer, die eine Rechnung trägt – und **nie eine
   Nummer, die eine andere Buchung trägt oder der sie ähnelt** (die eine in der anderen enthalten; ausgenommen die eigene Familie): Die
   Nummer wirkt wie eine von Hand eingetragene, auch auf den automatischen Abgleich (dieselbe Nummer am selben Tag = ein Beleg; Stufe 4
-  vergleicht Teilzeichenketten). Unterbleibt sie, sagt die Antwort es (``numberInUse``). Lösen lässt die Nummer stehen.
+  sucht den Satz mit der Nummer der Bewegung). Unterbleibt sie, sagt die Antwort es (``numberInUse``). Lösen lässt die Nummer stehen.
 * ``POST /bookings/link-document`` und ``/bookings/unlink-document`` (JSON, IDs streng, 404 mit Klartext), ``GET /receipts/search`` und
   ``/transactions/search`` (rein lesend, Herkunft geprüft, nie ein Pfad in der Antwort, ohne Rücksicht auf die Schreibweise).
 * Die Seite eines Belegs (``/receipts/edit?id=``) und die Maske tragen die Daten als JSON im Skriptblock; das Skript baut die Tabellen
@@ -391,8 +391,8 @@ def test_a_receipt_on_two_standalone_rows_does_not_make_the_matching_join_them_i
 
 
 def test_a_receipt_on_a_bank_movement_does_not_let_stage_4_pick_the_entry_of_a_similar_number(tmp_db):
-    """Stufe 4 vergleicht die Nummer der Bankbewegung mit denen der Sätze als Teilzeichenkette: Hätte die Bewegung „26B001“ übernommen,
-    obwohl ein Satz „26B0010“ (anderer Beleg) trägt, hängte sie an genau diesen Satz. Jetzt bleibt ihre Nummer leer."""
+    """Stufe 4 sucht den Satz mit der Nummer der Bankbewegung. Trägt ein Satz „26B0010“ (anderer Beleg), übernimmt die Bewegung „26B001“
+    gar nicht erst: Ihre Nummer bleibt leer, und zwischen den beiden gleich hohen Sätzen entscheidet hier nichts."""
     bank_account(tmp_db, 'Giro', 1800)
     giro = next(a[0] for a in tmp_db.fetch_accounts() if a[1] == 'Giro')
     other = entry_on(tmp_db, '-119', 'Satz A')
