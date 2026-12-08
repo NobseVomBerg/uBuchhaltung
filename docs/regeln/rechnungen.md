@@ -12,14 +12,17 @@
 - Validierung: CI-Job `einvoice` prüft `tools/make_einvoice_samples.py`-Beispiele mit Mustang (Version und SHA-256 gepinnt, nur mit
   neuer Prüfsumme ändern); das Werkzeug bricht bei Lücken ab (Prüfung und Mustang müssen übereinstimmen).
 - **Leistungsdatum ist Pflicht** (§ 14 UStG): `handle_invoice_save` lehnt ohne ab (nicht bei Angeboten, versendeten Rechnungen,
-  Importen); Angebot → Rechnung setzt es auf das Rechnungsdatum.
+  Importen). Ein Angebot trägt ein geplantes Leistungsdatum freiwillig (leer = NULL); Angebot → Rechnung übernimmt es, sonst gilt das Rechnungsdatum.
 - **Leistungszeitraum** (`Invoices.ServiceDateEnd`, NULL = nur das Leistungsdatum): Beginn ist das Leistungsdatum, das Ende steht in der Spalte. Einen Zeitraum gibt es nur mit zwei ISO-Daten und
   einem Ende NACH dem Beginn – gelesen an EINER Stelle (`db.invoices.service_period`, für PDF, E-Rechnung und DATEV), geprüft beim Speichern (`normalize_service_end`: Ende vor dem Beginn oder
   kein Datum = 400 mit festem Klartext, ein Ende am Beginn wird NULL); was die Datenbank sonst enthält (SQL-Konsole), gilt als „kein Zeitraum“. Das Feld „bis:“ der Maske steht unter dem
   Leistungsdatum. PDF-Kopf in zwei Zeilen: „Leistungszeitraum:“ mit dem Beginn, darunter „bis <Ende>“, ISO wie die übrigen Kopfdaten (eine Zeile „von – bis“ passte nicht in die Wertspalte).
   E-Rechnung: CII `BillingSpecifiedPeriod` und UBL `cac:InvoicePeriod` (BG-14: Beginn BT-73, Ende BT-74) statt des Lieferdatums – BT-72 entfällt dann; ohne Zeitraum bleibt alles, wie es war.
-  DATEV: Spalte 114 = das Ende (`auswertungen.md`). Stornorechnung und Ersatzrechnung übernehmen ihn (`_copied_head`), „Als neu kopieren“ füllt das Feld; im Angebot gibt es keinen.
-  `tests/test_service_period.py`
+  DATEV: Spalte 114 = das Ende (`auswertungen.md`). Stornorechnung und Ersatzrechnung übernehmen ihn (`_copied_head`), „Als neu kopieren“ füllt das Feld.
+  **Im Angebot** ist er ein geplanter Wert, wie das Leistungsdatum freiwillig (leer = NULL; `handle_quote_save`: der Beginn ein Kalendertag, das Ende wie oben, ein Ende ohne Beginn lehnt mit `SERVICE_PERIOD_START_MESSAGE` ab). Die Maske
+  („Leistung:“ und „bis:“ unter „gültig bis“, nie gesperrt) und der PDF-Kopf folgen der Rechnung, bei nur einem Datum steht „Leistungsdatum:“ (das PDF druckt nur einen Kalendertag). Angebot → Rechnung übernimmt Beginn und Ende, wenn das Angebot einen gültigen Beginn trägt,
+  sonst gilt das Rechnungsdatum ohne Ende; ein gespeichertes Ende ohne gültigen Beginn bleibt liegen. Kein Export und keine Auswertung liest die Daten eines Angebots (`get_datev_invoice_data` nur Rechnungen).
+  `tests/test_service_period.py`, `tests/test_quote_service_period.py`
 - **Zahlungsart** (`Invoices.PaymentMeans`, Code nach UNTDID 4461): NULL = Überweisung (58), `'10'` bar, `'48'` Karte, `'1'` nicht festgelegt – geschrieben über `stored_payment_means` (die 58 wird NULL,
   jeder andere Wert 400), gelesen streng über `payment_means_code` (alles andere ist nicht lesbar: nichts wird still zur Überweisung). Die Überweisung steht wie immer mit Code 58 und IBAN in CII und UBL
   (ohne IBAN kein Element), jeder andere Code als der Code allein, ohne Konto; eine nicht lesbare Zahlungsart schreibt nichts. Das PDF ändert sich nicht. Auswahl in der Maske im Fuß unter der Bankverbindung.
@@ -282,11 +285,11 @@
     keine Nummer verbraucht); ein fehlender Wert (nichts, `''`, `0`, `false`) bleibt „Pflichtfelder fehlen“.
   - `Invoices.PaymentDueDate` und `Invoices.ValidUntil` („gültig bis“ des Angebots): leer (nichts, `''`, nur Leerraum) steht so da, wie es kam, sonst gilt nur ein Kalendertag `JJJJ-MM-TT`, alles andere lehnt mit festem Satz ab
     (`handlers._check_optional_day`: 400, vor dem ersten Schreiben, die Fälligkeit vor `_check_skonto`; die eingefrorene Rechnung prüft ihre Fälligkeit nicht). `tests/test_invoice_save_due_date.py`, `tests/test_quote_save_fields.py`
-  - `Invoices.InvoiceDate` (Rechnungsdatum, beim Angebot das Angebotsdatum) und `Invoices.DeliveryDate` (Leistungsdatum der Rechnung; ein Angebot führt keines): Es gilt nur, was die App überall als Tag liest (`period.parse_iso_date`, wie das Buchungsdatum: genau `JJJJ-MM-TT`,
+  - `Invoices.InvoiceDate` (Rechnungsdatum, beim Angebot das Angebotsdatum) und `Invoices.DeliveryDate` (Leistungsdatum der Rechnung, beim Angebot das geplante: freiwillig, leer ist NULL): Es gilt nur, was die App überall als Tag liest (`period.parse_iso_date`, wie das Buchungsdatum: genau `JJJJ-MM-TT`,
     ein Kalendertag, Jahr 1900–2200, kein Leerraum, kein Zeitanteil, kein anderer Typ), alles andere lehnt mit festem Satz des Felds ab (`handlers._check_day`: `INVOICE_DATE_INVALID`, `DELIVERY_DATE_INVALID`, `QUOTE_DATE_INVALID`; 400, vor dem ersten Schreiben:
     nichts angelegt, keine Nummer verbraucht). Fehlt ein Pflichtdatum ganz (nichts, `''`), bleiben die Sätze der Anwesenheitsprüfung („Pflichtfelder fehlen“, „Leistungsdatum fehlt …“); sie läuft zuerst, die Form danach und vor allem, was mit dem Datum rechnet
-    (`normalize_service_end`, die Fälligkeit, `_check_skonto`). Die eingefrorene Rechnung prüft ihr Rechnungsdatum nicht (gesperrt: Der Wert geht roh in den Vergleich der Sperre, ein Altwert blockiert keine Berichtigung); ihr Leistungsdatum prüft
-    `Database.correct_invoice` selbst. `tests/test_invoice_save_dates.py`
+    (`normalize_service_end`, die Fälligkeit, `_check_skonto`). Beim Angebot ist ein leeres Leistungsdatum (nichts, `''`, nur Leerraum) erlaubt und steht als NULL da, ein vorhandenes prüft `_check_day` wie bei der Rechnung. Die eingefrorene Rechnung prüft ihr Rechnungsdatum nicht (gesperrt: Der Wert geht roh in den Vergleich der Sperre, ein Altwert blockiert keine Berichtigung); ihr Leistungsdatum prüft
+    `Database.correct_invoice` selbst. `tests/test_invoice_save_dates.py`, `tests/test_quote_service_period.py`
   - `quoteId` liest `/quote/save` streng wie `/invoice/save` die `invoiceId` (`handlers._document_id`: eine ganze Zahl in einer der drei Formen, sonst `'Ungültige Angebots-ID'`, 400); die Antwort trägt die ID als Zahl.
   - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, Position, Menge und Satz nicht auf Speicherbarkeit geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
     Berichtigung blockiert; der Altwert bleibt stehen.

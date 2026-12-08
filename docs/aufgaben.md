@@ -16,7 +16,6 @@ Fragen zu Steuern, Kontierung und DATEV, die ein Steuerbüro beantworten kann, s
 - Rechnungen mit mehreren Steuersätzen oder mit einem Erlöskonto aus den Stammdaten „Steuersätze“: Zahlungsumzug auf eine Ersatzrechnung und „Zuordnung neu aufbauen“ (Gründe `mixed`, `tax_entry`) lassen sie aus – je Satz bzw. mit dem Konto des Eintrags neu buchen, mit denselben Bedingungen wie bei einem Satz
 - Steuersätze aus den Stammdaten, offen: Wartekonto für weitere Sätze (feste Kontonummer je Satz); BU-Schlüssel für weitere Sätze und steuerfreie Umsätze im DATEV-Export; Befreiungscode der E-Rechnung (BT-121); eigene Steuerkonten für 5 % und 16 % (zweites Halbjahr 2020)
 - WISO-Datenbank-Import: Rechnungen mit mehreren Steuersätzen je Position übernehmen (heute ein Satz im Kopf, die Prüfliste nennt sie `unflagged_rate_mix`)
-- Leistungszeitraum im Angebot (heute nur in der Rechnung)
 - Privatanteil als Teilbuchung: Zu einer Ausgabe auf einem Konto mit Privatanteil entsteht ein eigener Satz „2100 an 4640“ mit Umsatzsteuer unter derselben Bankbewegung (importierte WISO-Bestände enthalten solche Sätze); der Import prüft, ob das Konto der App denselben Anteil trägt. Heute wirkt `PrivateSharePercent` nirgends, der nicht abziehbare Anteil hat kein Feld; braucht einen Entwurf (Buchungsmaske, Split-Editor, Steuer der Wertabgabe)
 - Gesamtsicherung auf Administrator-Ebene: `auth.db` und `config.json` stecken in keiner Benutzer-Sicherung
 - Besteuerungsart der eigenen Firma: Die Ersteinrichtung fragt sie nicht ab; bei einem neuen Kontakt erscheint das Feld erst nach dem Speichern

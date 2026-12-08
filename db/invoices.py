@@ -522,13 +522,16 @@ class InvoicesMixin:
 
         Kopiert Kopf, Texte und Positionen in eine neue Rechnung (DocumentType 'invoice', Status
         'draft', SourceQuoteId=quote_id). Bank/Zahlung bleiben leer (im Bearbeiten-Modus zu
-        ergänzen). Die Nummer kommt aus dem Nummernkreis (``allocate_invoice_number``), das Angebot
+        ergänzen). Trägt das Angebot einen geplanten Leistungsbeginn (``DeliveryDate``), gehen er und das
+        Ende des Zeitraums (``ServiceDateEnd``) mit; sonst ist das Leistungsdatum das Rechnungsdatum, ohne Ende.
+        Die Nummer kommt aus dem Nummernkreis (``allocate_invoice_number``), das Angebot
         bekommt den Status 'converted'. Umgewandelt wird nur aus ``QUOTE_CONVERTIBLE_STATUSES``: Der
         Statuswechsel des Angebots ist ein ``UPDATE … WHERE Status IN (…)`` – zwei gleichzeitige
         Anfragen legen nie zwei Rechnungen an.
 
-        ``today`` (``datetime.date``): der Tag, der als Rechnungsdatum, Leistungsdatum und für den Nummernkreis
-        gilt; ohne Angabe der heutige Tag des Servers. Nur die Demodaten geben ihn an.
+        ``today`` (``datetime.date``): der Tag, der als Rechnungsdatum, für den Nummernkreis und – ohne geplanten
+        Beginn im Angebot – als Leistungsdatum gilt; ohne Angabe der heutige Tag des Servers. Nur die Demodaten
+        geben ihn an.
 
         Returns:
             new_invoice_id oder None (falls Angebot fehlt / kein Angebot ist).
@@ -557,6 +560,10 @@ class InvoicesMixin:
                     'Ein abgelehntes Angebot lässt sich nicht in eine Rechnung umwandeln – erst auf '
                     '„Angenommen“ setzen.')
             sum_gross = quote[38] or 0
+            # Trägt das Angebot einen geplanten Beginn (ein ISO-Datum), übernimmt die Rechnung ihn als Leistungsdatum, dazu das Ende des Zeitraums (``service_period``: nur ein Ende nach
+            # dem Beginn; ein Ende ohne gültigen Beginn bleibt liegen); sonst gilt das Rechnungsdatum und es gibt kein Ende
+            planned_start = quote[25] if is_iso_date(quote[25]) else None
+            planned = service_period(planned_start, quote[InvoiceCol.SERVICE_DATE_END])
             invoice_data = {
                 'invoice_number': self.allocate_invoice_number(conn, today),
                 'invoice_date': today,
@@ -571,7 +578,8 @@ class InvoicesMixin:
                 'buyer_city': quote[18], 'buyer_country': quote[19] or 'DE',
                 'buyer_vat_id': quote[20], 'buyer_reference': quote[21], 'buyer_route_id': quote[22],
                 'order_number': quote[23], 'currency': quote[24] or 'EUR',
-                'delivery_date': today,  # Pflicht, = Rechnungsdatum
+                'delivery_date': planned_start or today,  # Pflicht: der geplante Beginn des Angebots, sonst das Rechnungsdatum
+                'service_date_end': planned[1].isoformat() if planned else None,
                 'payment_terms': None, 'payment_due_date': None,
                 'skonto_days': None, 'skonto_percent': None,
                 'bank_account_id': None, 'bank_name': None, 'bank_iban': None, 'bank_bic': None,
