@@ -1108,7 +1108,9 @@ def test_the_datev_message_on_the_page_is_decoded_only_once(booked_plain):
     from server.pages_miscellaneous import PageMiscellaneous
     page = PageMiscellaneous(booked_plain)
     block = page.split('<h2>DATEV Export</h2>')[1].split('<h2>Zahlungszuordnungen</h2>')[0]
-    assert block.count('miscMsg') == 2 and "p.get('msg')" not in block and 'decodeURIComponent' not in block
+    assert block.count('miscMsg') == 2 and "p.get('msg')" not in block
+    shows_the_message = block.split('const p = new URLSearchParams(window.location.search);')[1]
+    assert shows_the_message.count('miscMsg') == 2 and 'decodeURIComponent' not in shows_the_message
 
 
 def test_datev_http_rejects_an_invalid_period_without_a_header_injection(server_port, auto_login):

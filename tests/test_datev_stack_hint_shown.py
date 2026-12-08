@@ -98,8 +98,9 @@ def test_the_script_fetches_the_stack_follows_a_redirect_and_shows_the_hint_as_t
     script = block.split("form[action=\"/datev/export\"]")[1].split('</script>')[0]
     assert "fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))})" in script
     assert 'if (r.redirected) { window.location.href = r.url; return null; }' in script
-    assert "note.textContent = decodeURIComponent(hint);" in script and "r.headers.get('X-Datev-Hint')" in script
-    assert "a.download = name ? decodeURIComponent(name) : 'datev.csv';" in script
+    assert "const hint = plain(r.headers.get('X-Datev-Hint'));" in script and 'note.textContent = hint;' in script
+    assert "const name = plain(r.headers.get('X-Filename'));" in script and "a.download = name || 'datev.csv';" in script
+    assert "try { return value ? decodeURIComponent(value) : ''; } catch (e) { return ''; }" in script     # ein unlesbarer Kopf ist kein Fehler
     assert 'innerHTML' not in block
     assert DATEV_FETCH_FAILED == 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
     assert "appMsg(failed, 'error');" in script and 'r.text()' not in script             # nie der Text der Antwort

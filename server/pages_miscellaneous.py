@@ -604,6 +604,10 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             const note = document.getElementById('datevStackHint');
             if (!form || !note || !window.fetch) return;
             const failed = {_script_json(DATEV_FETCH_FAILED)};
+            /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
+            function plain(value) {{
+                try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
+            }}
             form.addEventListener('submit', function(e) {{
                 e.preventDefault();
                 const button = form.querySelector('button[type="submit"]');
@@ -613,19 +617,19 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 fetch(form.action, {{method: 'POST', body: new URLSearchParams(new FormData(form))}}).then(function(r) {{
                     if (r.redirected) {{ window.location.href = r.url; return null; }}
                     if (!r.ok) throw new Error('status');
-                    const hint = r.headers.get('X-Datev-Hint');
-                    const name = r.headers.get('X-Filename');
+                    const hint = plain(r.headers.get('X-Datev-Hint'));
+                    const name = plain(r.headers.get('X-Filename'));
                     return r.blob().then(function(blob) {{
                         const objUrl = URL.createObjectURL(blob);
                         const a = document.createElement('a');
                         a.href = objUrl;
-                        a.download = name ? decodeURIComponent(name) : 'datev.csv';
+                        a.download = name || 'datev.csv';
                         document.body.appendChild(a);
                         a.click();
                         a.remove();
                         setTimeout(function() {{ URL.revokeObjectURL(objUrl); }}, 60000);
                         if (hint) {{
-                            note.textContent = decodeURIComponent(hint);
+                            note.textContent = hint;
                             note.hidden = false;
                         }}
                     }});
