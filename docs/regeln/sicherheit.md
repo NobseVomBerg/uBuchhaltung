@@ -7,7 +7,7 @@
 - **Aktionen mit Seiteneffekt nie per GET** (GET → 405): Pfad in `_ACTION_PATHS`, Logik in `_post_action_routes`, im Frontend `appConfirmPost()`/`appPost()` statt Link. Mit eigener Antwort statt Weiterleitung:
   - Dokumente erzeugen: `_GENERATE_PATHS`, JSON, CSRF-Token als Header (`fetch(url, {method: 'POST'})`).
   - `POST /logout` neben `/login` in `_auth_routes_*`.
-  - JSON-Routen in `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS` (z. B. `/invoice/cancel`, `/invoice/reissue`, `/bookings/link-document`, `/bookings/unlink-document`, `/invoice/rebuild-payments` – auch der Probelauf ist ein POST).
+  - JSON-Routen in `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS` (z. B. `/invoice/cancel`, `/invoice/reissue`, `/bookings/link-document`, `/bookings/unlink-document`, `/invoice/rebuild-payments` – auch der Probelauf ist ein POST – und `/ustva/input-tax/set`: die ID streng über `_json_positive_id`, `date` `null` oder Text, sonst 400; 404/409 und 500 mit festen Sätzen; die Seite dazu, `GET /ustva/input-tax`, steht in keiner Menge, `auswertungen.md`).
   - `/wiso/fdb-upload` in `_UPLOAD_PATHS`: roher Body, JSON-Antwort, CSRF-Token als Header per `XMLHttpRequest`.
 - `send_error` (`server/app.py`) trägt immer Statuszeile und Schutz-Header, auch bei kaputter Anfragezeile.
 

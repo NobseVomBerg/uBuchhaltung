@@ -23,8 +23,8 @@ from db.bwa import format_amount
 from db.euer import german_date
 from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, LABEL_83, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL,
                       RECON_COLUMNS, RECON_HEADING, UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT, UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL, UNBOOKED_LABEL,
-                      USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_NOT_SHOWN_TEXT, USTVA_PERIOD_LINE, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT,
-                      USTVA_TITLE, AccountLine, Figure, UstvaReport, account_label, format_recon, format_whole, period_label)
+                      USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_PERIOD_LINE, USTVA_RECON_TEXT,
+                      USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_TITLE, AccountLine, Figure, UstvaReport, account_label, format_recon, format_whole, input_elsewhere, period_label)
 from . import pdf_table
 from .pdf_core import build_multi_page_pdf
 
@@ -103,7 +103,9 @@ def _group_rows(label: str, base: str, whole: str, tax: str) -> list[Row]:
 
 def _blocks(report: UstvaReport) -> list[list[Row]]:
     """Die Blöcke der Tabelle: 81 und 86 mit der Umsatzsteuer, darunter die gebuchte Umsatzsteuer und die Rundungsdifferenz (immer da), 66 mit der Vorauszahlung
-    (Kz 83), die Abstimmung, „Nicht zugeordnet“ und die Erläuterungen."""
+    (Kz 83), die Abstimmung (die gebuchte Steuer, die beiden Verschiebungen der Vorsteuer, die EÜR, die Abweichung), „Nicht zugeordnet“ und die Erläuterungen – dazu, wenn es
+    Vorsteuer gibt, deren Zahlung in einem anderen Zeitraum liegt, der Hinweis mit Zahl und Vorsteuer, und – wenn Sätze unter ``input_other_period`` stehen – der Hinweis auf die Vorsteuer, die in einem
+    anderen Zeitraum zählt."""
     figure_81, figure_86 = report.figures
     first = (_figure_block(figure_81, True) + _figure_block(figure_86, True)
              + [Row('sum', '', LABEL_VAT_TOTAL, '', '', format_amount(report.form_vat_total)),
@@ -112,8 +114,10 @@ def _blocks(report: UstvaReport) -> list[list[Row]]:
     second = _figure_block(report.input_tax, False) + [Row('sum', '83', LABEL_83, '', '', format_amount(report.prepayment))]
     recon = [Row('heading', '', RECON_HEADING, '', '', ''),
              Row('figure', '', RECON_COLUMNS[0], '', '', format_recon(report.recon_page)),
-             Row('figure', '', RECON_COLUMNS[1], '', '', format_recon(report.recon_euer)),
-             Row('sum', '', RECON_COLUMNS[2], '', '', format_recon(report.recon_difference))]
+             Row('figure', '', RECON_COLUMNS[1], '', '', format_recon(report.input_shift_in)),
+             Row('figure', '', RECON_COLUMNS[2], '', '', format_recon(report.input_shift_out)),
+             Row('figure', '', RECON_COLUMNS[3], '', '', format_recon(report.recon_euer)),
+             Row('sum', '', RECON_COLUMNS[4], '', '', format_recon(report.recon_difference))]
     unassigned = [Row('heading', '', UNASSIGNED_HEADING, '', '', '')]
     for group in report.unassigned:
         unassigned += _group_rows(f'{group.label} ({group.count})', format_amount(group.net), '', format_amount(group.tax))
@@ -126,7 +130,13 @@ def _blocks(report: UstvaReport) -> list[list[Row]]:
         unassigned.append(Row('figure', '', UNASSIGNED_NONE_TEXT, '', '', ''))
     unassigned.append(Row('sum', '', UNASSIGNED_SUM_LABEL, format_amount(report.unassigned_net), '', format_amount(report.unassigned_tax)))
     notes = [Row('text', '', '', '', '', '')]
-    for text in (USTVA_DATE_TEXT, USTVA_ROUNDING_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_SIGN_TEXT, USTVA_RECON_TEXT):
+    texts = [USTVA_DATE_TEXT]
+    if report.input_hint_count:
+        texts.append(USTVA_INPUT_SHIFT_TEXT.format(count=report.input_hint_count, tax=format_amount(report.input_hint_tax)))
+    elsewhere_count, elsewhere_tax = input_elsewhere(report)
+    if elsewhere_count:
+        texts.append(USTVA_INPUT_ELSEWHERE_TEXT.format(count=elsewhere_count, tax=format_amount(elsewhere_tax)))
+    for text in texts + [USTVA_ROUNDING_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_SIGN_TEXT, USTVA_RECON_TEXT]:
         notes += _text_rows(text)
     return [first, second, recon, unassigned, notes]
 

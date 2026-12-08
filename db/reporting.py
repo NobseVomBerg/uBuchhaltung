@@ -315,13 +315,22 @@ class EuerEntry(NamedTuple):
     section: int               # 1, 2 (auch 2b) oder 3
 
 
+class EuerCashScope(NamedTuple):
+    """Welche Sätze ohne Bankbewegung die EÜR liest (Sektionen 2 und 2b von ``_euer_entries``, ``ReportingMixin._euer_cash_scope``): ``coa_ids`` – Sätze, die eines dieser Konten
+    (COA-IDs) auf einer Seite berühren: die Konten der Kassen, ohne Kontofilter das Verrechnungskonto 1460; ``account_ids`` – Sätze mit einem dieser Konten (Accounts.ID) als
+    ``Account_ID``: die Kassen."""
+    coa_ids: set
+    account_ids: list
+
+
 class EuerScan(NamedTuple):
     """Was ``_euer_entries`` liest: die Sätze (``{Buchungs-ID: EuerEntry}``, die erste Sektion gewinnt) und die Kontenmengen, mit denen Form und Art eines
-    Satzes gelesen werden (Zahlungskonten von jetzt, Anlage- und Erfolgskonten)."""
+    Satzes gelesen werden (Zahlungskonten von jetzt, Anlage- und Erfolgskonten), dazu der Kassenumfang (``EuerCashScope``)."""
     entries: dict
     liquid_coa_ids: set
     asset_coa_ids: set
     pl_coa_ids: set
+    cash: EuerCashScope
 
 
 class EuerTotals(NamedTuple):
@@ -335,17 +344,85 @@ class EuerTotals(NamedTuple):
     input_tax_minor: int
 
 
-def _ustva_entry(booking_id, entry: EuerEntry, source: str, scan: EuerScan, coa_numbers: dict):
+def _ustva_entry(booking_id, entry: EuerEntry, source: str, scan: EuerScan, coa_numbers: dict, set_date=None, document_dates=()):
     """Ein gelesener Satz als ``db.ustva.UstvaEntry``: Form und Art wie in ``get_euer_data`` (``read_entry_form``, ``is_asset_transfer``; ein Satz der Sektion 3
     ist immer eine Umbuchung ohne Geldfluss), Kontonummern statt IDs und die Beträge streng gelesen (``_strict_minor``). Ein Datum, das kein Text ist
-    (per SQL-Konsole schreibbar), liegt in keinem Zeitraum: leerer Text."""
-    from .ustva import UstvaEntry
+    (per SQL-Konsole schreibbar), liegt in keinem Zeitraum: leerer Text. ``set_date`` (das gesetzte Vorsteuer-Datum, streng gelesen) und ``document_dates`` (die Daten der
+    betrachteten Belege, ``db.ustva.document_dates_of``) bestimmen sein Vorsteuer-Datum (``db.ustva.input_tax_date``)."""
+    from .ustva import UstvaEntry, input_tax_date
     form = read_entry_form(entry.stored_form, entry.coa_id, entry.counter_coa_id, scan.liquid_coa_ids)
     asset_transfer = entry.section == 3 or is_asset_transfer(entry.coa_id, entry.counter_coa_id, scan.liquid_coa_ids, scan.asset_coa_ids,
                                                               scan.pl_coa_ids, form=form)
-    dates = [value if value is None or isinstance(value, str) else '' for value in (entry.entry_date, entry.parent_date)]
+    entry_date, parent_date = [value if value is None or isinstance(value, str) else '' for value in (entry.entry_date, entry.parent_date)]
+    moment = input_tax_date(set_date, document_dates, entry_date, parent_date if parent_date is not None else entry_date)
     return UstvaEntry(booking_id, source, form, coa_numbers.get(entry.coa_id), coa_numbers.get(entry.counter_coa_id), _strict_minor(entry.amount),
-                      _strict_minor(entry.tax_amount), entry.tax_rate, dates[0], dates[1], asset_transfer)
+                      _strict_minor(entry.tax_amount), entry.tax_rate, entry_date, parent_date, asset_transfer,
+                      set_date, tuple(document_dates), moment.date, moment.origin, moment.refused)
+
+
+class UstvaRead(NamedTuple):
+    """Was ``ReportingMixin._ustva_read`` liest: ``entries`` – die Sätze der Voranmeldung als ``db.ustva.UstvaEntry`` (erst die der EÜR, dann (a), (b) und (e), siehe
+    ``get_ustva``), ``names`` – der Name je Kontonummer, ``euer`` – die Summen der EÜR für die Abstimmung (``EuerTotals``, ohne die Sätze, die sie nicht summieren kann) und
+    ``set_dates`` – die gesetzten Vorsteuer-Daten ``{Booking_ID: Datum}``, die ganze Tabelle, streng gelesen (``db.input_tax_dates.read_input_tax_dates``)."""
+    entries: list
+    names: dict
+    euer: EuerTotals
+    set_dates: dict
+
+
+def _document_day(raw):
+    """Das Datum eines Belegs, gelesen als BLOB (``_USTVA_DOCUMENT_DATE``) – ``None``, wenn die Zelle kein Text oder kein UTF-8 ist."""
+    try:
+        return None if raw is None else raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+
+
+def _read_for_input_date(cash: EuerCashScope, coa_id, counter_coa_id, account_id, depreciation_linked, bank_child, standalone) -> bool:
+    """Kann die Voranmeldung einen Satz mit Vorsteuer nach seinem Vorsteuer-Datum zählen – liest sie ihn in dem Zeitraum, in dem es liegt? Ja bei einem Kind einer Bankbewegung auf einem eigenen Konto
+    (``bank_child``) und bei einem eigenständigen Satz (``standalone``: ohne Bankbewegung) auf einer Kasse (``cash``: die Konten der Kassen, ohne Kontofilter das Verrechnungskonto 1460; mit
+    ``Account_ID`` einer Kasse nur, wenn keine AfA-Planzeile auf ihn verweist) – wie die EÜR (Sektionen 1, 2 und 2b von ``_euer_entries``). Jeder andere Satz bleibt außen: ein eigenständiger ohne
+    Kasse (``no_bank``) und ein Kind einer Bankbewegung ohne eigenes Konto. Die EINE Stelle dieser Regel für ``_ustva_read`` (Ergänzung (e)) und ``_set_date_rows``."""
+    on_cash = coa_id in cash.coa_ids or counter_coa_id in cash.coa_ids or (account_id in cash.account_ids and not depreciation_linked)
+    return bool(bank_child or (standalone and on_cash))
+
+
+# Die Sätze, die ``_ustva_read`` auf ein Vorsteuer-Datum hin ansieht (``cand``): Buchungssätze mit Steuer ≠ 0, die nicht ``resolved`` sind und mit ihrem Datum, dem Datum ihrer Bankbewegung,
+# ihrem gesetzten Vorsteuer-Datum oder dem Datum eines ihrer Belege oder der Belege ihrer Bankbewegung (``db.ustva.DOCUMENT_RELATIONS``) im Zeitraum (``:first`` bis ``:last``)
+# liegen – verglichen als Text, ein Obermengen-Filter; was als Datum gilt, entscheidet ``db.ustva.input_tax_date``.
+_USTVA_ENTRY = "e.BookingType = 'entry' AND (e.Status IS NULL OR e.Status != 'resolved') AND COALESCE(e.TaxAmount, 0) <> 0"
+_USTVA_CANDIDATES = f"""
+WITH cand(id) AS (
+    SELECT e.ID FROM Bookings e WHERE {_USTVA_ENTRY} AND e.DateBooking BETWEEN :first AND :last
+    UNION
+    SELECT e.ID FROM Bookings e JOIN Bookings p ON p.ID = e.ParentBooking_ID WHERE {_USTVA_ENTRY} AND p.DateBooking BETWEEN :first AND :last
+    UNION
+    SELECT e.ID FROM BookingTaxDates x JOIN Bookings e ON e.ID = x.Booking_ID WHERE {_USTVA_ENTRY} AND x.InputTaxDate BETWEEN :first AND :last
+    UNION
+    SELECT e.ID FROM Bookings e JOIN BookingDocuments bd ON bd.Booking_ID = e.ID JOIN Documents d ON d.ID = bd.Document_ID
+     WHERE {_USTVA_ENTRY} AND bd.RelationType IN (:receipt, :invoice) AND d.Date BETWEEN :first AND :last
+    UNION
+    SELECT e.ID FROM Bookings e JOIN BookingDocuments bd ON bd.Booking_ID = e.ParentBooking_ID JOIN Documents d ON d.ID = bd.Document_ID
+     WHERE {_USTVA_ENTRY} AND bd.RelationType IN (:receipt, :invoice) AND d.Date BETWEEN :first AND :last
+)"""
+# Gelesen als BLOB und nur, wenn die Zelle Text ist: Ein Text, der kein UTF-8 ist, ließe sonst schon das Lesen mit einem Fehler scheitern.
+_USTVA_DOCUMENT_DATE = "CASE WHEN typeof(d.Date) = 'text' THEN CAST(d.Date AS BLOB) END"
+# Die Belege (``receipt`` oder ``invoice``) je Kandidat in EINER Abfrage: ``0`` – die des Satzes selbst, ``1`` – die seiner Bankbewegung
+_USTVA_DOCUMENTS = _USTVA_CANDIDATES + f"""
+SELECT e.ID, 0, {_USTVA_DOCUMENT_DATE} FROM cand JOIN Bookings e ON e.ID = cand.id
+  JOIN BookingDocuments bd ON bd.Booking_ID = e.ID JOIN Documents d ON d.ID = bd.Document_ID WHERE bd.RelationType IN (:receipt, :invoice)
+UNION ALL
+SELECT e.ID, 1, {_USTVA_DOCUMENT_DATE} FROM cand JOIN Bookings e ON e.ID = cand.id
+  JOIN BookingDocuments bd ON bd.Booking_ID = e.ParentBooking_ID JOIN Documents d ON d.ID = bd.Document_ID WHERE bd.RelationType IN (:receipt, :invoice)"""
+# Die Kandidaten, die weder mit ihrem Datum noch mit dem ihrer Bankbewegung im Zeitraum liegen – die EÜR und die Ergänzungen (a) und (b) lesen sie hier nicht (jeder gelesene Satz liegt
+# mit einem der beiden Daten im Zeitraum). Dazu, was ``_ustva_read`` zur Herkunft des Satzes braucht: Kind einer Bankbewegung auf einem eigenen Konto, ohne Bankbewegung, sein Konto,
+# eine AfA-Planzeile an ihm.
+_USTVA_MOVED = _USTVA_CANDIDATES + """
+SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, p.DateBooking, e.DateBooking,
+       COALESCE(p.Account_ID IN (SELECT ID FROM Accounts), 0), e.ParentBooking_ID IS NULL, e.Account_ID,
+       EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = e.ID)
+FROM cand JOIN Bookings e ON e.ID = cand.id LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID
+WHERE NOT (e.DateBooking BETWEEN :first AND :last) AND NOT COALESCE(p.DateBooking BETWEEN :first AND :last, 0)"""
 
 
 class ReportingMixin:
@@ -600,6 +677,24 @@ class ReportingMixin:
         """
         return self.get_dashboard(date_from, date_to, account_ids)[0]
 
+    def _euer_cash_scope(self, cursor, accts, unfiltered: bool) -> EuerCashScope:
+        """Der Kassenumfang von ``_euer_entries`` (Sektionen 2 und 2b): ``accts`` sind die Zeilen ``(ID, SKRAccount, IsCash)`` der gewählten Konten, ``unfiltered`` sagt, ob alle Konten
+        gewählt sind (nur dann gehört das Verrechnungskonto 1460 dazu: es hängt an keinem Konto). ``coa_ids``: die COA-IDs der Konten der Kassen (``SKRAccount`` einer Kasse), ohne
+        Kontofilter dazu 1460; ``account_ids``: die Konten-IDs der Kassen (``IsCash``). Rein lesend."""
+        cash_skr = [a[1] for a in accts if a[2]]
+        coa_ids: set[int] = set()
+        if cash_skr:
+            ph = ','.join('?' * len(cash_skr))
+            cursor.execute(
+                f"SELECT ID FROM ChartOfAccounts "
+                f"WHERE AccountNumber IN ({ph})", cash_skr)
+            coa_ids = {r[0] for r in cursor.fetchall()}
+        if unfiltered:
+            cursor.execute("SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?",
+                           (CLEARING_ACCOUNT_NUMBER,))
+            coa_ids.update(r[0] for r in cursor.fetchall())
+        return EuerCashScope(coa_ids, [a[0] for a in accts if a[2]])
+
     def _euer_entries(self, cursor, date_from: str, date_to: str, account_ids: list | None = None,
                       only_asset_transfers: bool = False) -> EuerScan:
         """Die Sätze, die ``get_euer_data`` liest – die Sektionen 1, 2, 2b und 3 mit den Regeln aus dessen Docstring, je Satz (Schlüssel
@@ -624,14 +719,7 @@ class ReportingMixin:
         unfiltered = not account_ids or all_acct_ids <= set(account_ids)
 
         acct_ids = [a[0] for a in accts]               # auch die Kasse (Buchungsmaske)
-        cash_skr = [a[1] for a in accts if a[2]]
-        cash_coa_ids: set[int] = set()
-        if cash_skr:
-            ph = ','.join('?' * len(cash_skr))
-            cursor.execute(
-                f"SELECT ID FROM ChartOfAccounts "
-                f"WHERE AccountNumber IN ({ph})", cash_skr)
-            cash_coa_ids = {r[0] for r in cursor.fetchall()}
+        cash = self._euer_cash_scope(cursor, accts, unfiltered)
 
         # Jede Buchung zählt höchstens einmal: Schlüssel ist ihre ID, die erste Sektion gewinnt.
         # Die Sektionen sind so geschnitten, dass sie sich möglichst nicht überschneiden; die ID
@@ -676,11 +764,7 @@ class ReportingMixin:
         # Das Verrechnungskonto hängt an keinem Konto: Es zählt nur ohne Kontofilter.
         # Eine einzige Abfrage über beide Mengen, damit ein Satz nicht doppelt kommt,
         # wenn 1460 zugleich die SKR-Nummer einer Kasse ist.
-        s2_coa = set(cash_coa_ids)
-        if unfiltered:
-            cursor.execute("SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?",
-                           (CLEARING_ACCOUNT_NUMBER,))
-            s2_coa.update(r[0] for r in cursor.fetchall())
+        s2_coa = cash.coa_ids
         if s2_coa:
             coa_list = list(s2_coa)
             ph = ','.join('?' * len(coa_list))
@@ -704,7 +788,7 @@ class ReportingMixin:
         # Erfolgskonto sind kein Geldfluss und gehören in Sektion 3 – auch wenn die
         # Maske ihnen eine Kasse als Konto eingetragen hat (sonst zählten sie doppelt).
         # Mit Kontofilter „nur Kasse“ zählen sie deshalb nicht: AfA hängt an keinem Konto.
-        cash_acct_ids = [a[0] for a in accts if a[2]]  # IsCash=1
+        cash_acct_ids = cash.account_ids  # IsCash=1
         if cash_acct_ids:
             ph2 = ','.join('?' * len(cash_acct_ids))
             if s2_coa:
@@ -776,7 +860,7 @@ class ReportingMixin:
         if only_asset_transfers:
             entries = {booking_id: entries[booking_id] for booking_id in asset_transfer_ids}
 
-        return EuerScan(entries, liquid_coa_ids, asset_coa_ids, pl_coa_ids)
+        return EuerScan(entries, liquid_coa_ids, asset_coa_ids, pl_coa_ids, cash)
 
     def _euer_totals(self, cursor, scan: EuerScan) -> EuerTotals:
         """Das Aufsummieren von ``get_euer_data``: je Satz das Zweckkonto bestimmen (Form, ``purpose_first`` das Konto, sonst das Gegenkonto; bei
@@ -1132,57 +1216,102 @@ class ReportingMixin:
         bwa_report = build_report(year, month, variant, periods, rows, banks)
         return build_liquidity(year, month, variant, periods, rows, transfer_rows, bwa_report, banks, cash)
 
+    def _coa_numbers(self, cursor) -> tuple[dict, dict]:
+        """``(Kontonummer je COA-ID, Name je Kontonummer)`` aus ``ChartOfAccounts`` – eine Abfrage, rein lesend. Die Nummer ist ``None``, wenn sie keine ganze Zahl ist (``datev_keys.account_number``);
+        tragen mehrere Konten dieselbe Nummer, gilt der Name des ersten (nach ID)."""
+        coa_numbers: dict = {}
+        names: dict = {}
+        for coa_id, number, name in cursor.execute('SELECT ID, AccountNumber, Name FROM ChartOfAccounts ORDER BY ID').fetchall():
+            number = datev_keys.account_number(number)
+            coa_numbers[coa_id] = number
+            if number is not None:
+                names.setdefault(number, _name_text(name))
+        return coa_numbers, names
+
+    def _ustva_read(self, cursor, date_from: str, date_to: str) -> UstvaRead:
+        """Die Sätze und Summen einer Voranmeldung für den Zeitraum ``date_from`` bis ``date_to`` – das Lesen von ``get_ustva`` und der Prüfseite für das Vorsteuer-Datum, in einer
+        festen Zahl von Abfragen (nie eine je Satz). Rein lesend. Die Sätze (``UstvaRead.entries``, ``db.ustva.UstvaEntry`` mit Vorsteuer-Datum und Herkunft, ``db.ustva.input_tax_date``):
+        die der EÜR (``_euer_entries`` ohne Kontofilter – es zählt das Datum der Bankbewegung bzw. der Kassenbuchung) und fünf Ergänzungen, damit nichts still fehlt: (a) Kinder einer
+        Bankbewegung im Zeitraum, deren eigenes Datum außerhalb liegt, (b) eigenständige Sätze ohne Bankbewegung, die die EÜR nicht liest – außer der Forderung einer Rechnung (Debitor
+        und Wartekonto auf den zwei Seiten, ``datev_keys.is_receivable_row``) und der Gegenbuchung ihrer Stornorechnung: Sie bewegen kein Geld, die Steuer entsteht erst mit der
+        Zahlung –, und (e) Sätze mit Vorsteuer (``db.ustva.is_input_tax_entry``), die die EÜR in diesem Zeitraum nicht liest – weder ihr Datum noch das ihrer Bankbewegung liegt im
+        Zeitraum –, deren Vorsteuer-Datum aber im Zeitraum liegt: ein Kind einer Bankbewegung auf einem eigenen Konto oder ein eigenständiger Satz, den die EÜR (Sektionen 2 und 2b,
+        ``_euer_cash_scope``) in seinem Zeitraum liest (Quelle ``SOURCE_INPUT_DATE``). Das Vorsteuer-Datum eines Satzes kommt aus dem gesetzten Datum (``BookingTaxDates``, ganz gelesen)
+        und den Daten seiner Belege und der Belege seiner Bankbewegung (``BookingDocuments`` mit einer der Arten ``db.ustva.DOCUMENT_RELATIONS``, in EINER Abfrage über die Kandidaten
+        ``_USTVA_CANDIDATES``); ein eigenständiger Satz ohne Kasse (b) zählt nie nach seinem Vorsteuer-Datum. Dazu die Namen der Konten und die Summen der EÜR für die Abstimmung (ohne
+        die Sätze, die sie nicht summieren kann)."""
+        from .input_tax_dates import read_input_tax_dates
+        from .ustva import (DOCUMENT_RELATIONS, SOURCE_EUER, SOURCE_INPUT_DATE, SOURCE_OTHER_DATE, SOURCE_STANDALONE, WAITING_NUMBERS, document_dates_of, in_period,
+                            is_input_tax_entry)
+        scan = self._euer_entries(cursor, date_from, date_to)                                  # ohne Kontofilter, wie /euer
+        # ``_euer_totals`` rechnet nur mit Zahlen: Ein Satz, dessen Betrag, Steuerbetrag oder Steuersatz Text ist (per SQL-Konsole schreibbar), brächte es zum
+        # Absturz, wie ``get_euer_data``. Er fehlt nur in der Gegenrechnung mit der EÜR und steht in der Voranmeldung: bei Text als Betrag oder Steuerbetrag
+        # unter „Betrag nicht lesbar“, bei Text als Steuersatz wie ein Satz ohne Steuersatz (``tax_without_rate`` bzw. ``zero_rate``).
+        summable = {booking_id: entry for booking_id, entry in scan.entries.items()
+                    if all(isinstance(value, (int, float)) and math.isfinite(value) for value in (entry.amount, entry.tax_amount, entry.tax_rate))}
+        euer = self._euer_totals(cursor, scan._replace(entries=summable))
+
+        coa_numbers, names = self._coa_numbers(cursor)
+
+        # Das Vorsteuer-Datum: das gesetzte (die ganze, kleine Tabelle) und die Daten der Belege je Kandidat – ``own``: die Belege des Satzes, ``parent``: die seiner Bankbewegung
+        set_dates = read_input_tax_dates(cursor)
+        window = {'first': date_from, 'last': date_to, 'receipt': DOCUMENT_RELATIONS[0], 'invoice': DOCUMENT_RELATIONS[1]}
+        own: dict = {}
+        parent: dict = {}
+        for booking_id, of_parent, raw in cursor.execute(_USTVA_DOCUMENTS, window).fetchall():
+            (parent if of_parent else own).setdefault(booking_id, []).append(_document_day(raw))
+
+        def entry_of(booking_id, entry: EuerEntry, source: str):
+            return _ustva_entry(booking_id, entry, source, scan, coa_numbers, set_dates.get(booking_id), document_dates_of(own.get(booking_id, ()), parent.get(booking_id, ())))
+
+        entries = [entry_of(booking_id, entry, SOURCE_EUER) for booking_id, entry in scan.entries.items()]
+        columns = "e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, {parent}, e.DateBooking"
+        # (a) Kinder einer Bankbewegung im Zeitraum mit eigenem Datum außerhalb: dieselbe Auswahl wie Sektion 1 der EÜR, nur mit getauschten Daten
+        for booking_id, *values in cursor.execute(
+                f"SELECT {columns.format(parent='p.DateBooking')} FROM Bookings e JOIN Bookings p ON p.ID = e.ParentBooking_ID "
+                "WHERE e.BookingType = 'entry' AND p.Account_ID IN (SELECT ID FROM Accounts) AND p.DateBooking BETWEEN ? AND ? "
+                "AND NOT (e.DateBooking BETWEEN ? AND ?) AND (e.Status IS NULL OR e.Status != 'resolved')",
+                [date_from, date_to, date_from, date_to]).fetchall():
+            entries.append(entry_of(booking_id, EuerEntry(*values, 0), SOURCE_OTHER_DATE))
+        # (b) eigenständige Sätze im Zeitraum, die die EÜR nicht liest
+        for booking_id, *values in cursor.execute(
+                f"SELECT {columns.format(parent='NULL')} FROM Bookings e "
+                "WHERE e.BookingType = 'entry' AND e.ParentBooking_ID IS NULL AND e.DateBooking BETWEEN ? AND ? "
+                "AND (e.Status IS NULL OR e.Status != 'resolved')", [date_from, date_to]).fetchall():
+            if booking_id in scan.entries:
+                continue
+            entry = _ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_STANDALONE, scan, coa_numbers)
+            if not datev_keys.is_receivable_row(entry.form, entry.coa_number, entry.counter_number, WAITING_NUMBERS):
+                entries.append(entry)
+        # (e) Sätze mit Vorsteuer, deren Vorsteuer-Datum im Zeitraum liegt, die die EÜR hier aber nicht liest
+        cash = scan.cash
+        read_ids = {entry.booking_id for entry in entries}
+        for booking_id, *values, bank_child, standalone, account_id, depreciation_linked in cursor.execute(_USTVA_MOVED, window).fetchall():
+            if booking_id in read_ids:
+                continue
+            if not _read_for_input_date(cash, values[1], values[2], account_id, depreciation_linked, bank_child, standalone):
+                continue
+            entry = entry_of(booking_id, EuerEntry(*values, 0), SOURCE_INPUT_DATE)
+            if is_input_tax_entry(entry) and in_period(entry.input_date, date_from, date_to):
+                entries.append(entry)
+        return UstvaRead(entries, names, euer, set_dates)
+
     def get_ustva(self, year: int, month: int, kind: str):
-        """Umsatzsteuer-Voranmeldung für einen Monat oder ein Quartal (``db.ustva.UstvaReport``): die Kennzahlen 81, 86, 66 und 83 aus denselben Sätzen wie
-        die EÜR (``_euer_entries`` ohne Kontofilter – es zählt das Datum der Bankbewegung bzw. der Kassenbuchung, auch bei der Vorsteuer) und vier Ergänzungen,
-        damit nichts still fehlt: (a) Kinder einer Bankbewegung im Zeitraum, deren eigenes Datum außerhalb liegt, (b) eigenständige Sätze ohne Bankbewegung, die die
-        EÜR nicht liest – außer der Forderung einer Rechnung (Debitor und Wartekonto auf den zwei Seiten, ``datev_keys.is_receivable_row``) und der Gegenbuchung ihrer
-        Stornorechnung: Sie bewegen kein Geld, die Steuer entsteht erst mit der Zahlung –, (c) Bankbewegungen ohne Satz (``_liquidity_unbooked``, nur gezählt)
-        und (d) Bankbewegungen, deren Sätze nicht ihren Betrag ergeben (``_susa_unbalanced`` über den Zeitraum, nur gezählt). Wohin ein Satz gehört, steht in
-        ``db.ustva.assign``; die Abstimmung nimmt Umsatzsteuer und Vorsteuer aus ``_euer_totals``. Rein lesend.
+        """Umsatzsteuer-Voranmeldung für einen Monat oder ein Quartal (``db.ustva.UstvaReport``): die Kennzahlen 81, 86, 66 und 83 aus den Sätzen von ``_ustva_read`` – denselben wie die
+        EÜR (``_euer_entries`` ohne Kontofilter: Erlöse zählen mit dem Datum der Bankbewegung bzw. der Kassenbuchung) und Ergänzungen, damit nichts still fehlt: (a) Kinder einer
+        Bankbewegung im Zeitraum, deren eigenes Datum außerhalb liegt, (b) eigenständige Sätze ohne Bankbewegung, die die EÜR nicht liest, und (e) Sätze mit Vorsteuer, deren
+        Vorsteuer-Datum im Zeitraum liegt, die die EÜR hier aber nicht liest – die Vorsteuer zählt nach dem Vorsteuer-Datum (``db.ustva.input_tax_date``), nicht nach der Zahlung –, dazu
+        (c) Bankbewegungen ohne Satz (``_liquidity_unbooked``, nur gezählt) und (d) Bankbewegungen, deren Sätze nicht ihren Betrag ergeben (``_susa_unbalanced`` über den Zeitraum, nur
+        gezählt). Wohin ein Satz gehört, steht in ``db.ustva.assign``; die Abstimmung nimmt Umsatzsteuer und Vorsteuer aus ``_euer_totals``. Rein lesend.
 
         ``ValueError`` wie ``db.ustva.ustva_period``: Jahr außerhalb von 1 bis 9999, Monat außerhalb von 1 bis 12, unbekannte Art oder ein Quartal, dessen
         Monat nicht 3, 6, 9 oder 12 ist."""
-        from .ustva import SOURCE_EUER, SOURCE_OTHER_DATE, SOURCE_STANDALONE, WAITING_NUMBERS, build_ustva, ustva_period
+        from .ustva import build_ustva, ustva_period
         date_from, date_to = ustva_period(year, month, kind)
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
-            scan = self._euer_entries(cursor, date_from, date_to)                                  # ohne Kontofilter, wie /euer
-            # ``_euer_totals`` rechnet nur mit Zahlen: Ein Satz, dessen Betrag, Steuerbetrag oder Steuersatz Text ist (per SQL-Konsole schreibbar), brächte es zum
-            # Absturz, wie ``get_euer_data``. Er fehlt nur in der Gegenrechnung mit der EÜR und steht in der Voranmeldung: bei Text als Betrag oder Steuerbetrag
-            # unter „Betrag nicht lesbar“, bei Text als Steuersatz wie ein Satz ohne Steuersatz (``tax_without_rate`` bzw. ``zero_rate``).
-            summable = {booking_id: entry for booking_id, entry in scan.entries.items()
-                        if all(isinstance(value, (int, float)) and math.isfinite(value) for value in (entry.amount, entry.tax_amount, entry.tax_rate))}
-            euer = self._euer_totals(cursor, scan._replace(entries=summable))
-
-            coa_numbers: dict = {}
-            names: dict = {}
-            for coa_id, number, name in cursor.execute('SELECT ID, AccountNumber, Name FROM ChartOfAccounts ORDER BY ID').fetchall():
-                number = datev_keys.account_number(number)
-                coa_numbers[coa_id] = number
-                if number is not None:
-                    names.setdefault(number, _name_text(name))
-
-            entries = [_ustva_entry(booking_id, entry, SOURCE_EUER, scan, coa_numbers) for booking_id, entry in scan.entries.items()]
-            columns = "e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, {parent}, e.DateBooking"
-            # (a) Kinder einer Bankbewegung im Zeitraum mit eigenem Datum außerhalb: dieselbe Auswahl wie Sektion 1 der EÜR, nur mit getauschten Daten
-            for booking_id, *values in cursor.execute(
-                    f"SELECT {columns.format(parent='p.DateBooking')} FROM Bookings e JOIN Bookings p ON p.ID = e.ParentBooking_ID "
-                    "WHERE e.BookingType = 'entry' AND p.Account_ID IN (SELECT ID FROM Accounts) AND p.DateBooking BETWEEN ? AND ? "
-                    "AND NOT (e.DateBooking BETWEEN ? AND ?) AND (e.Status IS NULL OR e.Status != 'resolved')",
-                    [date_from, date_to, date_from, date_to]).fetchall():
-                entries.append(_ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_OTHER_DATE, scan, coa_numbers))
-            # (b) eigenständige Sätze im Zeitraum, die die EÜR nicht liest
-            for booking_id, *values in cursor.execute(
-                    f"SELECT {columns.format(parent='NULL')} FROM Bookings e "
-                    "WHERE e.BookingType = 'entry' AND e.ParentBooking_ID IS NULL AND e.DateBooking BETWEEN ? AND ? "
-                    "AND (e.Status IS NULL OR e.Status != 'resolved')", [date_from, date_to]).fetchall():
-                if booking_id in scan.entries:
-                    continue
-                entry = _ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_STANDALONE, scan, coa_numbers)
-                if not datev_keys.is_receivable_row(entry.form, entry.coa_number, entry.counter_number, WAITING_NUMBERS):
-                    entries.append(entry)
+            read = self._ustva_read(cursor, date_from, date_to)
             # (c) Bankbewegungen ohne Satz, die kein Übertrag deckt
             scope = self._dashboard_scope(cursor, None)
             unbooked = self._liquidity_unbooked(cursor, date_from, date_to, scope[0]) if scope else (0, 0)
@@ -1190,7 +1319,69 @@ class ReportingMixin:
             unbalanced_count, unbalanced_amount = self._susa_unbalanced(cursor, date_to, _SUSA_MAX_MINOR, date_from)
         finally:
             conn.close()
-        return build_ustva(year, month, kind, entries, names, euer.vat_minor, euer.input_tax_minor, unbooked, (unbalanced_amount, unbalanced_count))
+        return build_ustva(year, month, kind, read.entries, read.names, read.euer.vat_minor, read.euer.input_tax_minor, unbooked, (unbalanced_amount, unbalanced_count))
+
+    def _booking_texts(self, cursor, booking_ids) -> dict:
+        """``{Buchungs-ID: (Buchungstext, Beleg-Nr.)}`` der Buchungen ``booking_ids`` – in Blöcken zu ``_ID_CHUNK``, rein lesend. Gelesen als BLOB und als Text gelesen (``_name_text``): Die Spalten
+        können per SQL-Konsole jeden Wert tragen, und ein Text, der kein UTF-8 ist, ließe sonst schon das Lesen mit einem Fehler scheitern."""
+        ids = list(booking_ids)
+        found: dict = {}
+        for start in range(0, len(ids), _ID_CHUNK):
+            block = ids[start:start + _ID_CHUNK]
+            for booking_id, text, number in cursor.execute(
+                    f"SELECT ID, CAST(Text AS BLOB), CAST(DocumentNumber AS BLOB) FROM Bookings WHERE ID IN ({','.join('?' * len(block))})", block).fetchall():
+                found[booking_id] = (_name_text(text), _name_text(number))
+        return found
+
+    def _set_date_rows(self, cursor, set_dates: dict, names: dict, coa_numbers: dict) -> list:
+        """Die Sätze mit gesetztem Vorsteuer-Datum (``set_dates``: ``{Buchungs-ID: Datum}``, ``UstvaRead.set_dates``), die die Voranmeldung in keinem Zeitraum nach diesem Datum zählt, als
+        ``db.ustva.SetDateRow`` mit dem Grund (``db.ustva.idle_reason``) – über alle Zeiträume, in einer Anweisung je ``_ID_CHUNK`` Sätze. Das sind alle, die ``_ustva_read`` nie als Satz mit Vorsteuer
+        in Kennzahl 66 oder einem Grund der Vorsteuer liefert: keine Vorsteuer, ``resolved``, an einer Bankbewegung ohne eigenes Konto, eigenständig ohne Kasse (die Regel, welche Sätze die Voranmeldung
+        nach dem Datum liest, steht in ``_read_for_input_date`` – dieselbe wie in ``_ustva_read``) und – nur über die SQL-Konsole möglich – eine Zeile an einer Bankbewegung. Ein Datum ohne Satz in
+        ``Bookings`` kommt nicht vor (``ON DELETE CASCADE``). Rein lesend."""
+        from .ustva import SOURCE_INPUT_DATE, SOURCE_STANDALONE, set_date_row
+        ids = sorted(set_dates)
+        if not ids:
+            return []
+        scan = EuerScan({}, self._get_payment_coa_ids(cursor), self._get_asset_coa_ids(cursor), self._get_pl_coa_ids(cursor), EuerCashScope(set(), []))
+        cash = self._euer_cash_scope(cursor, cursor.execute('SELECT ID, SKRAccount, IsCash FROM Accounts').fetchall(), True)
+        rows = []
+        for start in range(0, len(ids), _ID_CHUNK):
+            block = ids[start:start + _ID_CHUNK]
+            for booking_id, *values, book_type, status, standalone, bank_child, account_id, depreciation_linked, text, number in cursor.execute(
+                    "SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, p.DateBooking, e.DateBooking, e.BookingType, e.Status, "
+                    "e.ParentBooking_ID IS NULL, COALESCE(p.Account_ID IN (SELECT ID FROM Accounts), 0), e.Account_ID, EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = e.ID), "
+                    "CAST(e.Text AS BLOB), CAST(e.DocumentNumber AS BLOB) FROM Bookings e LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID "
+                    f"WHERE e.ID IN ({','.join('?' * len(block))})", block).fetchall():
+                read = _read_for_input_date(cash, values[1], values[2], account_id, depreciation_linked, bank_child, standalone)
+                entry = _ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_INPUT_DATE if read else SOURCE_STANDALONE, scan, coa_numbers, set_dates[booking_id])
+                row = set_date_row(entry, names, _name_text(text), _name_text(number), resolved=status == 'resolved', parent_without_account=not standalone and not bank_child,
+                                   not_an_entry=book_type != 'entry')
+                if row is not None:
+                    rows.append(row)
+        return rows
+
+    def get_input_tax_review(self, year: int, month: int, kind: str, all_rows: bool = False):
+        """Die Seite für das Vorsteuer-Datum zu einem Monat oder Quartal (``db.ustva.InputTaxReview``): die Sätze mit Vorsteuer, die die Voranmeldung dieses Zeitraums liest (``_ustva_read`` – dieselben
+        Sätze mit demselben Vorsteuer-Datum und derselben Herkunft wie ``get_ustva``), samt ihrem Buchungstext und ihrer Beleg-Nr. (EINE Abfrage für die gezeigten Sätze). Ohne ``all_rows`` nur die, die
+        zu prüfen sind (``db.ustva.needs_review``): die Zahlung liegt in einem anderen Zeitraum als das Vorsteuer-Datum, das Datum ist gesetzt, oder ein vorhandenes Belegdatum galt nicht; mit ``all_rows`` alle. Ein Satz,
+        dessen Vorsteuer-Datum außerhalb des Zeitraums liegt und den der Zeitraum auch sonst nicht liest, steht hier nicht – er steht im Zeitraum seiner Zahlung unter ``input_other_period`` und in dem seines
+        Datums in Kennzahl 66. Dazu, über alle Zeiträume, die Sätze mit gesetztem Datum, das derzeit nichts bewirkt (``_set_date_rows``; höchstens ``db.ustva.SET_ROWS_MAX``). Rein lesend.
+
+        ``ValueError`` wie ``db.ustva.ustva_period``: Jahr außerhalb von 1 bis 9999, Monat außerhalb von 1 bis 12, unbekannte Art oder ein Quartal, dessen Monat nicht 3, 6, 9 oder 12 ist."""
+        from .ustva import build_input_tax_review, select_review_entries, ustva_period
+        date_from, date_to = ustva_period(year, month, kind)
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            read = self._ustva_read(cursor, date_from, date_to)
+            shown, total = select_review_entries(read.entries, kind, all_rows)
+            texts = self._booking_texts(cursor, [entry.booking_id for entry in shown])
+            coa_numbers, names = self._coa_numbers(cursor)
+            set_rows = self._set_date_rows(cursor, read.set_dates, names, coa_numbers)
+        finally:
+            conn.close()
+        return build_input_tax_review(year, month, kind, all_rows, shown, total, read.names, texts, set_rows)
 
     def _susa_unbalanced(self, cursor, end: str, bound: int, start: str = '0000-01-01'):
         """Die Bankbewegungen von ``start`` bis ``end`` (ohne ``start`` von Anfang an), deren Buchungssätze nicht ihren Betrag ergeben – dieselbe Regel und

@@ -7,7 +7,9 @@ Umsatzsteuer-Voranmeldung (``GET /ustva``, ``GET /ustva/pdf``).
 Die Seite zeigt die Kennzahlen 81, 86, 66 und 83 eines Monats oder Quartals – zum Übertragen in den Vordruck, die App übermittelt nichts –, darunter die
 Abstimmung mit der EÜR und alles, was die Seite keiner Kennzahl sicher zuordnet („Nicht zugeordnet“); unter den Zeilen mit Konten lassen sich diese
 aufklappen. Bei 81 und 86 steht die Steuer so, wie der Vordruck sie aus den vollen Euro rechnet; die gebuchte Umsatzsteuer, die Rundungsdifferenz und die
-Konten zeigen die gebuchte Steuer. Gerechnet wird in ``db.ustva`` und ``Database.get_ustva`` (dieselben Sätze wie die EÜR), hier steht nur das HTML. Die Seite schreibt nichts
+Konten zeigen die gebuchte Steuer. Die Vorsteuer zählt nach dem Vorsteuer-Datum der Sätze, nicht nach der Zahlung; die Abstimmung zeigt den Unterschied zur EÜR, und
+ein Hinweis nennt die Vorsteuer, deren Zahlung in einem anderen Zeitraum liegt, ein zweiter die Vorsteuer dieses Zeitraums, die nach ihrem Vorsteuer-Datum in einem anderen zählt (``input_elsewhere``).
+Die Hinweise und ein Link neben dem Knopf zum PDF führen zur Seite für das Vorsteuer-Datum (``INPUT_TAX_PATH``), auf der es gepflegt wird – diese Seite bleibt rein lesend. Gerechnet wird in ``db.ustva`` und ``Database.get_ustva`` (dieselben Sätze wie die EÜR), hier steht nur das HTML. Die Seite schreibt nichts
 in den Bestand: keine Einstellung, keine Datei (das Cookie des gemeinsamen Zeitraums setzt die Route wie bei jeder Seite mit Zeitraum). Zahlen zeigt sie nur
 bei Ist-Versteuerung (``Database.get_vat_method``); sonst steht ein fester Satz da und ``get_ustva`` läuft nicht.
 
@@ -22,6 +24,7 @@ Jeder Wert aus Datenbank oder Adresse steht maskiert im HTML (``html.escape``); 
 import datetime
 import html as _html
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from db import Database
 from db.bwa import format_amount
@@ -29,15 +32,16 @@ from db.euer import german_date
 from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, KIND_LABELS, KIND_MONTH, KIND_QUARTER, LABEL_83, LABEL_ROUNDING_DIFFERENCE,
                       LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, RECON_HEADING, UNASSIGNED_COLUMNS, UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT,
                       UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL, UNBOOKED_LABEL, USTVA_DATE_TEXT, USTVA_HINT_TEXT, USTVA_KIND_LABEL, USTVA_KINDS,
-                      USTVA_NOT_SHOWN_TEXT, USTVA_OPEN_PERIOD_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT,
-                      USTVA_SOLL_TEXT, USTVA_TITLE, USTVA_UNASSIGNED_TEXT, USTVA_UNSET_TEXT, Figure, UstvaReport, account_label, format_recon, format_whole,
-                      is_calendar_quarter, period_label, ustva_period)
+                      USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_LINK_LABEL, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_OPEN_PERIOD_TEXT, USTVA_RECON_TEXT,
+                      USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE, USTVA_UNASSIGNED_TEXT, USTVA_UNSET_TEXT, Figure, UstvaReport,
+                      account_label, format_recon, format_whole, input_elsewhere, is_calendar_quarter, period_label, ustva_period)
 from .pages import Footer, Header1, Header2, Header3, script_json
 from .pages_bwa import _single, parse_month, parse_year, reports_submenu
 from .period import MONTHS_ALWAYS, period_filter_widget
 
 INVALID_PERIOD_ERROR = 'Ungültiger Zeitraum.'
 USTVA_PDF_FAILED_TEXT = 'Die Umsatzsteuer-Voranmeldung ließ sich nicht als PDF erstellen.'
+INPUT_TAX_PATH = '/ustva/input-tax'          # die Seite für das Vorsteuer-Datum (Adresse wie die des PDF: ``year``, ``month``, ``art``)
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,11 @@ def read_ustva_pdf_query(qs: dict) -> tuple[UstvaQuery | None, str | None]:
 def _esc(value) -> str:
     """Wert aus Datenbank oder Adresse für HTML-Text und -Attribute maskieren (NULL = leer)."""
     return _html.escape(str(value if value is not None else ''), quote=True)
+
+
+def input_tax_address(query: UstvaQuery) -> str:
+    """Die Adresse der Seite für das Vorsteuer-Datum zu einem Monat oder Quartal – dieselben Werte wie beim PDF, jeder kodiert (in einem HTML-Attribut zusätzlich zu maskieren)."""
+    return (f'{INPUT_TAX_PATH}?year={quote(str(query.year), safe="")}&month={quote(str(query.month), safe="")}&art={quote(str(query.kind), safe="")}')
 
 
 def _kind_form(date_from: str, date_to: str, kind: str) -> str:
@@ -161,11 +170,11 @@ def _figures_table(report: UstvaReport) -> str:
 
 
 def _reconciliation_table(report: UstvaReport) -> str:
-    """Die Abstimmung: die GEBUCHTE Steuer der Kennzahlen gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR, mit der Abweichung – eine Wertezeile (ein Wert, den die
-    EÜR nicht als ganze Zahl liefert, steht als „–“ da)."""
+    """Die Abstimmung: die GEBUCHTE Steuer der Kennzahlen, dazu die Vorsteuer, die hier in Kz 66 zählt, in der EÜR aber in einem anderen Zeitraum steht, und die, die die EÜR hier hat und die in einem
+    anderen Zeitraum in Kz 66 zählt, gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR, mit der Abweichung – eine Wertezeile (ein Wert, den die EÜR nicht als ganze Zahl liefert, steht als „–“ da)."""
     heads = ''.join(f'<th class="num">{_esc(label)}</th>' for label in RECON_COLUMNS)
-    values = ''.join(_num(format_recon(value)) for value in (report.recon_page, report.recon_euer, report.recon_difference))
-    return (f'<table class="reportTable"><thead><tr><th colspan="3">{_esc(RECON_HEADING)}</th></tr><tr>{heads}</tr></thead>'
+    values = ''.join(_num(format_recon(value)) for value in (report.recon_page, report.input_shift_in, report.input_shift_out, report.recon_euer, report.recon_difference))
+    return (f'<table class="reportTable"><thead><tr><th colspan="{len(RECON_COLUMNS)}">{_esc(RECON_HEADING)}</th></tr><tr>{heads}</tr></thead>'
             f'<tbody><tr>{values}</tr></tbody></table>')
 
 
@@ -218,10 +227,18 @@ def PageUstva(db: Database, query: UstvaQuery, date_from: str | None = None, dat
         s += f'<p class="hint warnColor">{_esc(USTVA_UNASSIGNED_TEXT)}</p>'
     if report.has_small_business:
         s += f'<p class="hint">{_esc(USTVA_SMALL_BUSINESS_TEXT)}</p>'
+    input_tax_link = f'<a href="{_esc(input_tax_address(query))}">{_esc(USTVA_INPUT_LINK_LABEL)}</a>'
+    if report.input_hint_count:
+        hint = USTVA_INPUT_SHIFT_TEXT.format(count=report.input_hint_count, tax=format_amount(report.input_hint_tax))
+        s += f'<p class="hint warnColor">{_esc(hint)} {input_tax_link}</p>'
+    elsewhere_count, elsewhere_tax = input_elsewhere(report)
+    if elsewhere_count:
+        hint = USTVA_INPUT_ELSEWHERE_TEXT.format(count=elsewhere_count, tax=format_amount(elsewhere_tax))
+        s += f'<p class="hint warnColor">{_esc(hint)} {input_tax_link}</p>'
     s += ('<div class="rowWithObjects">'
           '<button type="button" class="coloredButton bg-blue btn-sm" onclick="ustvaPdf()">PDF</button>'
           '<button type="button" class="coloredButton bg-gray btn-sm" onclick="ustvaToggleAll()">Alle Konten auf-/zuklappen</button>'
-          + _kind_form(date_from, date_to, query.kind) +
+          + input_tax_link + _kind_form(date_from, date_to, query.kind) +
           '</div>')
     s += f'<div class="splitScroll">{_figures_table(report)}</div>'          # in einem schmalen Fenster rollt die Tabelle in sich
     s += f'<div class="splitScroll">{_reconciliation_table(report)}</div>'

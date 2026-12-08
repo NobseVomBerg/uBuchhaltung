@@ -34,7 +34,7 @@ Fragen zu Steuern, Kontierung und DATEV, die ein Steuerbüro beantworten kann, s
 - Belegerkennung: Vorschläge auch in der Gegenrichtung – an einer Buchung die passenden gelesenen Belege nennen
 - Belegerkennung, Vorschläge und Buchungsvorschlag: die Abweichung zwischen Zahlbetrag und Brutto berücksichtigen (Skonto, Teilzahlung, Valuta) und eine Sammelüberweisung mehrerer Belege – heute zählt nur der gleiche Betrag auf den Cent
 - Belegerkennung, Buchungsvorschlag: Belege mit mehreren Steuersätzen (je Satz eine Zeile – braucht die Basis je Satz), auch für eigenständige Sätze und neue Buchungen, Konto über den exakten Absendernamen
-- Umsatzsteuer-Voranmeldung, Stufe 2: Kz 39 als Eingabe; Zuordnung steuerfreier Erlöse über die Kontonummer (43/48/87/41); Steuerdatum der Vorsteuer (Belegdatum statt Zahlung); CSV; Soll-Versteuerung; Übermittlung offen
+- Umsatzsteuer-Voranmeldung, Stufe 2: Kz 39 als Eingabe; Zuordnung steuerfreier Erlöse über die Kontonummer (43/48/87/41); CSV; Soll-Versteuerung; Übermittlung offen
 - Liquiditätsrechnung: einen unstimmigen Split neben einem Übertrag kenntlich machen – sein Rest steht nur nachrichtlich unter den Überträgen
 - BWA: vom Nutzer pflegbare Gruppen (braucht Schemaänderung)
 - Summen- und Saldenliste: Saldenvorträge bzw. Eröffnungsbilanz (ein Konto ohne Buchungen vor dem ersten Kontoauszug beginnt bei null; braucht Schemaänderung)

@@ -4,8 +4,9 @@
 """PDF der Umsatzsteuer-Voranmeldung (2.10.5): A4 hoch, mehrseitig, nichts auf der Platte.
 
 * Hochformat (595 × 842), PDF/A-3b, Titel, Firma, Zeitraum, „Erstellt am“ und die Spaltenköpfe stehen im Text; ohne Namen entfällt die Firmenzeile
-* die Kennzahlen 81, 86, 66 und 83, die Abstimmung, „Nicht zugeordnet“ und die festen Erläuterungen stehen mit den Werten der Seite da – die Werte der
-  SuSa-Welt (von Hand gerechnet: ``test_ustva.py``) im Text, die Beträge rechtsbündig auf den Kanten ihrer Spalten (gemessen mit pdfplumber)
+* die Kennzahlen 81, 86, 66 und 83, die Abstimmung (mit den beiden Verschiebungen der Vorsteuer), „Nicht zugeordnet“ und die festen Erläuterungen stehen mit den Werten der
+  Seite da – die Werte der SuSa-Welt (von Hand gerechnet: ``test_ustva.py``) im Text, die Beträge rechtsbündig auf den Kanten ihrer Spalten (gemessen mit pdfplumber); der
+  Hinweis zur Vorsteuer, deren Zahlung in einem anderen Zeitraum liegt, steht nur da, wenn es solche Sätze gibt
 * ein langer Kontoname wird mit „…“ gekürzt, eine lange Bezeichnung eines Grundes umbrochen (die Anzahl am Ende bleibt)
 * viele Konten laufen über mehrere Seiten: Kopf und Fuß auf jeder, „Seite n von m“, keine Zeile unter dem Rand; ein Block wird nicht geteilt, solange er auf
   eine Seite passt
@@ -26,8 +27,9 @@ from pdfminer.pdftypes import stream_value
 import auth
 import userctx
 from db import Database
-from db.ustva import (LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, UNASSIGNED_REASONS, UNBALANCED_LABEL, USTVA_DATE_TEXT,
-                      USTVA_FOOTER, USTVA_NOT_SHOWN_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_TITLE, build_ustva)
+from db.ustva import (LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, UNASSIGNED_REASONS,
+                      UNBALANCED_LABEL, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT,
+                      USTVA_SIGN_TEXT, USTVA_TITLE, build_ustva)
 from export import pdf_table, pdf_ustva
 from export.pdf_ustva import (ACCOUNT_INDENT, BASE_RIGHT, BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, HEADER_Y, LEFT_X, LINES_PER_PAGE, NAME_WIDTH, NAME_X, PAGE_SIZE,
                               ROW_H, TABLE_TOP, TAX_RIGHT, WHOLE_RIGHT, generate_ustva_pdf, page_layout)
@@ -144,18 +146,20 @@ def test_the_pdf_shows_the_figures_the_reconciliation_and_no_item_of_a_quarter(s
     pdf = generate_ustva_pdf(susa_db.get_ustva(2026, 3, 'quartal'), 'Eigene Firma GmbH', CREATED)
     [lines] = _lines(pdf)
     assert lines[:3] == ['Umsatzsteuer-Voranmeldung', 'Eigene Firma GmbH', 'Zeitraum: 01.01.2026 bis 31.03.2026 (1. Quartal 2026) Erstellt am 03.11.2026']
-    assert lines[3:19] == [
+    assert lines[3:21] == [
         'Kz Bezeichnung Bemessungsgrundlage € in vollen € Steuer €',
         '81 Steuerpflichtige Umsätze 19 % 400,00 400 76,00', '4400 Erlöse 19% USt 400,00 76,00',
         '86 Steuerpflichtige Umsätze 7 % 100,00 100 7,00', '4300 Erlöse 7% USt 100,00 7,00',
         'Umsatzsteuer (81 und 86) 83,00', 'Gebuchte Umsatzsteuer (81 und 86) 83,00', 'Rundungsdifferenz (gebucht abzüglich Vordruck) 0,00',
         '66 Vorsteuer aus Rechnungen anderer Unternehmer 21,57', '6805 Telefon 1,92', '6815 Bürobedarf 16,15', '6850 Sonstiger Betriebsbedarf 3,50',
         '83 Verbleibende Vorauszahlung (Überschuss mit Minus) 61,43',
-        'Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 61,43', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR 61,43']
-    assert lines[19:23] == ['Abweichung 0,00', 'Nicht zugeordnet', 'Keine Posten.', 'Summe Nicht zugeordnet 0,00 0,00']
+        'Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 61,43', f'{LABEL_INPUT_SHIFT_IN} 0,00', f'{LABEL_INPUT_SHIFT_OUT} 0,00',
+        'Umsatzsteuer abzüglich Vorsteuer laut EÜR 61,43']
+    assert lines[21:25] == ['Abweichung 0,00', 'Nicht zugeordnet', 'Keine Posten.', 'Summe Nicht zugeordnet 0,00 0,00']
     text = ' '.join(lines)
     for fixed in (USTVA_DATE_TEXT, USTVA_ROUNDING_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_SIGN_TEXT, USTVA_RECON_TEXT, *USTVA_FOOTER):
         assert ' '.join(pdf_table.clean(fixed).split()) in re.sub(r'\s+', ' ', text), fixed
+    assert 'Anzahl der Sätze' not in text                                                                    # der Hinweis zur Vorsteuer steht nur bei Sätzen, die ihn brauchen
     for brand in BRANDS:
         assert brand.lower() not in text.lower(), brand
 
@@ -171,7 +175,7 @@ def test_the_amounts_stand_on_the_right_edge_of_their_column(susa_db):
     assert edges('76,00') == [545.0, 545.0] and edges('7,00') == [545.0, 545.0] and edges('83,00') == [545.0, 545.0]     # Umsatzsteuer und gebuchte Umsatzsteuer
     assert edges('61,43') == [545.0] * 3                                         # die Vorauszahlung und die beiden Seiten der Abstimmung
     assert edges('21,57') == [545.0] and edges('3,50') == [545.0] and edges('1,92') == [545.0]
-    assert edges('0,00') == [405.0, 545.0, 545.0, 545.0]                         # Rundungsdifferenz, Abweichung, Summe Netto, Summe Steuer
+    assert edges('0,00') == [405.0] + [545.0] * 5                                # Rundungsdifferenz, die beiden Verschiebungen, Abweichung, Summe Netto (405), Summe Steuer
 
 
 def _style(stream, label):
@@ -190,14 +194,15 @@ def test_the_pdf_shows_the_tax_of_the_form_on_the_figures_and_the_booked_tax_in_
     pdf = generate_ustva_pdf(_report(items, {4400: 'Erlöse 19% USt', 6815: 'Bürobedarf'}, euer=(minor('170.99'), -minor('21.57'))), '', CREATED)
     [lines] = _lines(pdf)
     start = lines.index('Kz Bezeichnung Bemessungsgrundlage € in vollen € Steuer €')
-    assert lines[start:start + 16] == [
+    assert lines[start:start + 18] == [
         'Kz Bezeichnung Bemessungsgrundlage € in vollen € Steuer €',
         '81 Steuerpflichtige Umsätze 19 % 899,99 899 170,81', '4400 Erlöse 19% USt 899,99 170,99',
         '86 Steuerpflichtige Umsätze 7 % 0,00 0 0,00',
         'Umsatzsteuer (81 und 86) 170,81', 'Gebuchte Umsatzsteuer (81 und 86) 170,99', 'Rundungsdifferenz (gebucht abzüglich Vordruck) 0,18',
         '66 Vorsteuer aus Rechnungen anderer Unternehmer 21,57', '6815 Bürobedarf 21,57',
         '83 Verbleibende Vorauszahlung (Überschuss mit Minus) 149,24',
-        'Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 149,42', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR 149,42', 'Abweichung 0,00',
+        'Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 149,42', f'{LABEL_INPUT_SHIFT_IN} 0,00', f'{LABEL_INPUT_SHIFT_OUT} 0,00',
+        'Umsatzsteuer abzüglich Vorsteuer laut EÜR 149,42', 'Abweichung 0,00',
         'Nicht zugeordnet', 'Keine Posten.']
     [stream] = _streams(pdf)
     assert (_style(stream, LABEL_VAT_TOTAL), _style(stream, LABEL_VAT_BOOKED), _style(stream, LABEL_ROUNDING_DIFFERENCE)) == (('/F2', '8'), ('/F1', '8'), ('/F1', '8'))
@@ -207,6 +212,55 @@ def test_the_pdf_shows_the_tax_of_the_form_on_the_figures_and_the_booked_tax_in_
         return sorted(round(word['x1'], 1) for word in words if word['text'] == text)
     assert edges('170,81') == [545.0, 545.0] and edges('170,99') == [545.0, 545.0] and edges('0,18') == [545.0] and edges('149,24') == [545.0]
     assert edges('899,99') == [405.0, 405.0] and edges('899') == [470.0]
+
+
+def test_the_pdf_shows_the_two_shifts_of_the_input_tax_and_the_hint_only_when_there_are_sets_paid_in_another_period():
+    """Die Abstimmung des Beispiels von Hand (``test_ustva.py``): Kz 66 = 28,50 €, A = 9,50 €, B = 3,80 €, die EÜR −22,80 € – die Abweichung ist 0. Der Hinweis steht – als graue Zeilen im
+    Block der Erläuterungen, nach dem Text zum Datum – nur, wenn es einen Satz gibt, der hier zählt, nicht gesetzt ist und anderswo bezahlt wurde (hier: einer, 9,50 €)."""
+    items = [entry('purpose_first', 6815, 1800, '-119.00', '-19.00', 0.19, booking_id=1, parent_date='2026-03-10', input_date='2026-03-10', input_origin='own'),
+             entry('purpose_first', 6815, 1800, '-59.50', '-9.50', 0.19, booking_id=2, source='input_date', parent_date='2026-01-10', entry_date='2026-01-10',
+                   input_date='2026-03-12', input_origin='document'),
+             entry('purpose_first', 6815, 1800, '-23.80', '-3.80', 0.19, booking_id=3, parent_date='2026-03-20', input_date='2026-04-02', input_origin='document')]
+    pdf = generate_ustva_pdf(_report(items, {6815: 'Bürobedarf'}, euer=(0, -minor('22.80'))), '', CREATED)
+    [lines] = _lines(pdf)
+    start = lines.index('Abstimmung')
+    assert lines[start:start + 6] == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) -28,50', f'{LABEL_INPUT_SHIFT_IN} 9,50', f'{LABEL_INPUT_SHIFT_OUT} 3,80',
+                                      'Umsatzsteuer abzüglich Vorsteuer laut EÜR -22,80', 'Abweichung 0,00']
+    [words] = _words(pdf)
+    assert sorted(round(word['x1'], 1) for word in words if word['text'] in ('9,50', '3,80', '-22,80') and word['x1'] > 400) == [TAX_RIGHT] * 3       # auf der Kante der Steuer
+    hint = ' '.join(pdf_table.clean(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='9,50')).split())
+    text = re.sub(r'\s+', ' ', ' '.join(lines))
+    assert hint in text and text.index(' '.join(pdf_table.clean(USTVA_DATE_TEXT).split())) < text.index(hint) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
+    elsewhere = ' '.join(pdf_table.clean(USTVA_INPUT_ELSEWHERE_TEXT.format(count=1, tax='3,80')).split())               # der Satz zu 3,80 €, den die Vorsteuer anderswo zählt
+    assert text.index(hint) < text.index(elsewhere) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
+    without = _lines(generate_ustva_pdf(_report([items[0]], euer=(0, -minor('19.00'))), '', CREATED))
+    assert 'Anzahl der Sätze' not in ' '.join(without[0])
+
+
+def test_the_pdf_names_the_input_tax_that_counts_in_another_period_with_count_and_tax_after_the_other_hint_and_only_then():
+    """Der zweite Hinweis (``input_elsewhere``): Zahl und Vorsteuer der Sätze unter ``input_other_period`` – eine Ausgabe positiv, eine Erstattung negativ –, als graue Zeilen vor dem Text zur
+    Rundung; ohne solche Sätze steht er nicht da."""
+    items = [entry('purpose_first', 6815, 1800, '-119.00', '-19.00', 0.19, booking_id=1, parent_date='2026-03-10', input_date='2026-04-02', input_origin='set'),
+             entry('purpose_first', 6815, 1800, '23.80', '3.80', 0.19, booking_id=2, parent_date='2026-03-12', input_date='2026-02-02', input_origin='document'),
+             entry('purpose_first', 6815, 1800, '-59.50', '-9.50', 0.19, booking_id=3, parent_date='2026-03-14', input_date='2026-03-14', input_origin='own')]
+    [lines] = _lines(generate_ustva_pdf(_report(items, {6815: 'Bürobedarf'}, euer=(0, -minor('24.70'))), '', CREATED))
+    text = re.sub(r'\s+', ' ', ' '.join(lines))
+    hint = ' '.join(pdf_table.clean(USTVA_INPUT_ELSEWHERE_TEXT.format(count=2, tax='15,20')).split())                       # 19,00 − 3,80
+    assert hint in text and text.index(' '.join(pdf_table.clean(USTVA_DATE_TEXT).split())) < text.index(hint) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
+    assert 'Anzahl der Sätze' not in ' '.join(_lines(generate_ustva_pdf(_report([items[2]], euer=(0, -minor('9.50'))), '', CREATED))[0])
+
+
+def test_every_label_of_the_reconciliation_fits_the_column_and_is_printed_whole():
+    """Die Bezeichnungen der Abstimmung (die beiden Verschiebungen der Vorsteuer sind die längsten) werden gekürzt, wenn sie nicht in die Spalte passen (``pdf_table.fit``, „…“) – sie passen mit
+    Luft: Keine endet auf „…“, und im Text des PDF steht jede ganz."""
+    assert (LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT) == ('Vorsteuer hier gezählt, in der EÜR in einem anderen Zeitraum', 'Vorsteuer in der EÜR hier, gezählt in einem anderen Zeitraum')
+    for label in RECON_COLUMNS:
+        assert pdf_table.width(label, pdf_ustva.ROW_SIZE, '/F1') <= NAME_WIDTH - 10, label                    # mit 10 pt Luft, auch in der fetten Schrift der Abweichung
+        assert pdf_table.width(label, pdf_ustva.ROW_SIZE, '/F2') <= NAME_WIDTH, label
+        assert pdf_table.fit(label, NAME_WIDTH, pdf_ustva.ROW_SIZE) == pdf_table.clean(label)
+    [lines] = _lines(generate_ustva_pdf(_report([]), '', CREATED))
+    start = lines.index('Abstimmung')
+    assert lines[start + 2:start + 4] == [f'{LABEL_INPUT_SHIFT_IN} 0,00', f'{LABEL_INPUT_SHIFT_OUT} 0,00'] and not [line for line in lines if '…' in line]
 
 
 def test_the_two_rows_below_the_sum_stand_in_a_report_without_any_entry_too():
@@ -261,7 +315,8 @@ def test_the_reconciliation_shows_a_dash_where_the_euer_gives_no_whole_number():
     pdf = generate_ustva_pdf(_report(items, euer=(190000.5, 0)), '', CREATED)
     [lines] = _lines(pdf)
     start = lines.index('Abstimmung')
-    assert lines[start:start + 4] == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 19,00', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR –', 'Abweichung –']
+    assert lines[start:start + 6] == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 - 66) 19,00', f'{LABEL_INPUT_SHIFT_IN} 0,00', f'{LABEL_INPUT_SHIFT_OUT} 0,00',
+                                      'Umsatzsteuer abzüglich Vorsteuer laut EÜR –', 'Abweichung –']
     [words] = _words(pdf)
     assert [round(word['x1'], 1) for word in words if word['text'] == '–'] == [TAX_RIGHT, TAX_RIGHT]
 
@@ -306,7 +361,7 @@ def test_every_page_has_head_and_foot_and_many_accounts_run_over_several_pages()
         table = {y for _x, y, _text in _cells(stream) if BOTTOM_Y <= y <= TABLE_TOP}
         assert min(table) >= BOTTOM_Y and max(table) <= TABLE_TOP and len(table) <= LINES_PER_PAGE
         rows.append(len(table))
-    assert rows[:3] == [LINES_PER_PAGE, LINES_PER_PAGE, 52]                   # 56 + 56 + (43 Zeilen des ersten Blocks, dazu 66/83, die Abstimmung, „Nicht zugeordnet“)
+    assert rows[:3] == [LINES_PER_PAGE, LINES_PER_PAGE, 54]                   # 56 + 56 + (43 Zeilen des ersten Blocks, dazu 66/83, die Abstimmung mit ihren sechs Zeilen, „Nicht zugeordnet“)
     assert 'Summe Nicht zugeordnet' in _texts(streams[2]) and 'Summe Nicht zugeordnet' not in _texts(streams[3])
     assert [text for text in _texts(streams[3]) if text.startswith(USTVA_DATE_TEXT[:20])] and 'Seite 4 von 4' in _texts(streams[3])
 

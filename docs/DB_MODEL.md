@@ -1,6 +1,6 @@
 # Datenbankmodell uBuchhaltung
 
-**Stand:** Schema 2011 (`version.SCHEMA_VERSION`)
+**Stand:** Schema 2013 (`version.SCHEMA_VERSION`)
 **DBMS:** SQLite 3
 **Datei:** `data/users/<Name>/buch.db`
 
@@ -22,7 +22,7 @@ uBuchhaltung verwaltet die Buchführung kleiner Unternehmen (SKR03/SKR04, ausgel
 | Bereich | Tabellen |
 |---|---|
 | Stammdaten | `ChartOfAccounts`, `Accounts`, `Contacts`, `ContactAddresses`, `CompanyDetails`, `PersonDetails`, `ContactTypeLinks`, `PersonRoles`, `Articles`, `Categories`, `AssetCategories`, `TaxKeys`, `TaxRates` |
-| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `Documents`, `DocumentReadings`, `BookingDocuments` |
+| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`, `Documents`, `DocumentReadings`, `BookingDocuments` |
 | Rechnungswesen | `NumberRanges`, `Invoices` (Rechnungen **und** Angebote, `DocumentType`), `InvoiceItems`, `InvoicePayments`, `InvoiceCorrections`, `InvoiceDocumentVersions` |
 | Zeiterfassung | `WorkTimes`, `Trips` |
 | Anlagen | `Assets`, `AssetDepreciations` |
@@ -368,6 +368,20 @@ Geschrieben vom Import (`db/wiso_fdb_import.py`, in der Transaktion der Sätze b
 Import seine Bankbewegungen wieder (`_insert_wiso_bank_movements`); eine Bewegung trägt weder `Stamp` noch `StackText`. Gelesen streng (`Database.get_booking_sources`: jeder andere Wert ist `None`)
 vom DATEV-Export: `sort_for_stack` ordnet danach innerhalb eines Tages, `StackText` ersetzt den Text des Satzes, solange er zu ihm passt (`docs/regeln/auswertungen.md`).
 
+### 9f. BookingTaxDates (Vorsteuer-Datum eines Satzes)
+
+Höchstens eine Zeile je Buchungssatz (`BookingType='entry'`), dem jemand ein Vorsteuer-Datum gesetzt hat – den Tag, an dem Leistung und Rechnung vorliegen. Keine Zeile heißt: nicht gesetzt (der ganze Bestand). `Bookings` bleibt unverändert; die Zeile geht mit der
+Buchung (`ON DELETE CASCADE`) und steht in `BOOKING_REFERENCES`: Ein Satz mit gesetztem Datum zieht beim Umzug der Zahlungen einer stornierten Rechnung nicht um (`_booking_attachments_exist`).
+
+| Spalte | Typ | Constraints | Beschreibung |
+|--------|-----|-------------|--------------|
+| Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
+| InputTaxDate | DATE | NOT NULL | das Vorsteuer-Datum, ISO `JJJJ-MM-TT` (Jahr 1900–2200) |
+
+Zugriff nur über `Database.get_input_tax_date`, `get_input_tax_dates` und `set_input_tax_date` (`db/input_tax_dates.py`): Ein Datum gibt es nur an einem Buchungssatz, nie an einer Bankbewegung; gelesen wird streng (`invoice_versions.is_iso_date` – jeder andere Wert
+gilt als nicht gesetzt), gesetzt und zurückgesetzt in EINER Transaktion, das Replay-Log folgt nach dem Commit und nur bei einer Änderung. Welcher Satz Vorsteuer trägt und welches Datum zählt, entscheidet `db/ustva.py` (`docs/regeln/auswertungen.md`).
+Gepflegt wird die Tabelle nur über die Seite `/ustva/input-tax` (`POST /ustva/input-tax/set`), die auch jedes Datum nennt, das die Voranmeldung derzeit nicht anwendet; die Zeile geht mit dem Satz: Entfernt der Bank-Editor die Zeile eines Satzes, wird der Satz gelöscht und das Datum mit ihm, ein behaltener oder abgehängter Satz behält es.
+
 ### 10. BookingDocuments (n:m)
 
 | Spalte | Typ | Constraints | Beschreibung |
@@ -646,9 +660,11 @@ Dashboard-Töpfe; „Nicht zugeordnet“ ist die Differenz. Rein lesend. Regeln:
 ### Umsatzsteuer-Voranmeldung (`db/ustva.py`, `Database.get_ustva`, Seite `/ustva`)
 
 Die Kennzahlen 81, 86, 66 und 83 für einen Monat oder ein Quartal, nur bei Ist-Versteuerung (`Contacts.VatMethod`); keine eigene Lesart der Buchungen, nur die Sätze von
-`get_euer_data` (`_euer_entries`, `_euer_totals`) und vier Ergänzungen (Sätze mit anderem Datum als ihre Bankbewegung, eigenständige Sätze – nicht die Forderung einer Rechnung –,
-Bankbewegungen ohne Satz, Bankbewegungen, deren Sätze nicht ihren Betrag ergeben; die letzten beiden nur gezählt). Was sich nicht
-sicher zuordnen lässt, steht unter „Nicht zugeordnet“. Rein lesend, keine Schemaänderung. Regeln: `docs/regeln/auswertungen.md`, Abschnitt Umsatzsteuer-Voranmeldung.
+`get_euer_data` (`_euer_entries`, `_euer_totals`) und fünf Ergänzungen (Sätze mit anderem Datum als ihre Bankbewegung, eigenständige Sätze – nicht die Forderung einer Rechnung –,
+Bankbewegungen ohne Satz, Bankbewegungen, deren Sätze nicht ihren Betrag ergeben – die letzten beiden nur gezählt –, und Sätze mit Vorsteuer, die nur ihr Vorsteuer-Datum in den Zeitraum bringt). Alle Sätze liest EINE Funktion (`Database._ustva_read`) mit ihrem
+Vorsteuer-Datum: Erlöse zählen mit der Zahlung, die Vorsteuer (Kz 66) nach dem Vorsteuer-Datum eines Satzes – dem gesetzten Datum (`BookingTaxDates`, 9f), sonst dem Datum seiner Belege (`BookingDocuments` der Art `receipt`/`invoice`, 10: die Belege des Satzes, hat er keinen, die seiner Bankbewegung; sie gelten, wenn jeder ein lesbares Datum trägt, alle dasselbe, und es höchstens ein Jahr vor und nie nach der Zahlung liegt), sonst dem Datum des Satzes –, die EÜR
+bleibt bei der Zahlung; die Abstimmung gleicht den Unterschied aus. Was sich nicht sicher zuordnen lässt, steht unter „Nicht zugeordnet“. Die Seite `/ustva` ist rein lesend; gepflegt wird das Vorsteuer-Datum auf der Seite `/ustva/input-tax`
+(`Database.get_input_tax_review` über dieselbe Lesefunktion, geschrieben über `POST /ustva/input-tax/set` nur in `BookingTaxDates`). Regeln: `docs/regeln/auswertungen.md`, Abschnitt Umsatzsteuer-Voranmeldung.
 
 ### Rechnungserstellung
 
@@ -681,7 +697,7 @@ doppelt gezählt – das prüft das Programm nicht. Regeln: `docs/regeln/buchung
 ### Bestand leeren (`db/reset.py`, `server/stock_reset.py`, Seite *Daten*)
 
 Vor einem Neuaufbau (typisch: erneuter Import der WISO-Datenbank) leert `Database.reset_stock` in EINER Transaktion alles außer der
-Einrichtung: alle `Bookings` samt Zusatzzeilen, `InvoicePayments`, `Assets`/`AssetDepreciations`, Rechnungen und Angebote samt `InvoiceItems`,
+Einrichtung: alle `Bookings` samt Zusatzzeilen (`BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`), `InvoicePayments`, `Assets`/`AssetDepreciations`, Rechnungen und Angebote samt `InvoiceItems`,
 `InvoiceCorrections`, `InvoiceDocumentVersions`, `Documents`/`DocumentReadings`, `WorkTimes`, `Trips` und alle Kontakte außer `own`; die
 Zähler der Nummernkreise gehen auf 0. Eigene Firma, Konten, Kontenrahmen und Stammdaten bleiben; `db.reset.TABLES` ordnet jede Tabelle zu.
 Vorher eine Vollsicherung, Dateien (auch SQL-Protokoll und Importergebnisse) erst nach dem Commit. Regeln: `docs/regeln/sicherung.md`.

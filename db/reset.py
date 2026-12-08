@@ -7,7 +7,7 @@ Gedacht für die Anfangszeit, in der man mit Importen und Sicherungen probiert: 
 Nur die Datenbank, ohne HTTP und ohne Dateien: Sperre, Sicherung, Dateien und Meldungen hält ``server/stock_reset.py``.
 
 * **Geleert:** alle Zeilen in ``Bookings`` (Buchungssätze, Bank- und Kassenbewegungen, auch von Hand erfasste) samt
-  ``BankTransactionDetails``, ``BookingExports``, ``BookingSources``, ``BookingDocuments``; alle Zahlungszuordnungen; Anlagen samt AfA-Plan; alle
+  ``BankTransactionDetails``, ``BookingExports``, ``BookingSources``, ``BookingTaxDates``, ``BookingDocuments``; alle Zahlungszuordnungen; Anlagen samt AfA-Plan; alle
   Rechnungen und Angebote samt Positionen, Protokoll (``InvoiceCorrections``) und Fassungen (``InvoiceDocumentVersions``) – auch
   versendete und gesperrte; alle Belege samt Lesungen; Arbeitszeiten; Fahrten; alle Kontakte außer der eigenen Firma bzw. Person
   (``ContactType = 'own'``) samt ihren Adressen, Details, Typen und Rollen.
@@ -34,6 +34,7 @@ TABLES = {
     'BankTransactionDetails': 'empty',
     'BookingExports': 'empty',
     'BookingSources': 'empty',
+    'BookingTaxDates': 'empty',
     'BookingDocuments': 'empty',
     'InvoicePayments': 'empty',
     'Assets': 'empty',
@@ -78,7 +79,7 @@ _COUNT_SQL = {
     'trips': 'SELECT COUNT(*) FROM Trips',
 }
 
-#: Die Befehle des Leerens in der Reihenfolge der Fremdschlüssel (``BankTransactionDetails``, ``BookingExports``, ``BookingSources``, Positionen und die
+#: Die Befehle des Leerens in der Reihenfolge der Fremdschlüssel (``BankTransactionDetails``, ``BookingExports``, ``BookingSources``, ``BookingTaxDates``, Positionen und die
 #: Untertabellen der Kontakte gehen zusätzlich per Kaskade; ein Selbstverweis – ``ParentBooking_ID``, ``Assets.Parent_ID`` – gilt erst
 #: am Ende der Anweisung)
 _STATEMENTS = (

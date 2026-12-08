@@ -76,9 +76,12 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
 18. **Rundung der Bemessungsgrundlage:** Die Seite zeigt die Bemessungsgrundlage in vollen Euro und lässt
     die Cent weg (zur Null hin, auch bei negativen Beträgen). Ist das die richtige Richtung? Die Steuer
     zu Kennzahl 81 und 86 rechnet die Seite nach dem Vordruck aus den vollen Euro.
-19. **Vorsteuer über den Jahreswechsel:** Die App zählt die Vorsteuer mit dem Datum der Zahlung, nicht mit
-    dem der Rechnung. Wie ist eine Rechnung vom Dezember zu behandeln, die im Januar bezahlt wird – und
-    umgekehrt?
+19. **Vorsteuer über den Jahreswechsel:** Die App zählt die Vorsteuer nach dem Vorsteuer-Datum eines
+    Satzes – dem gesetzten Datum, sonst dem Datum seiner Belege (wenn alle ein lesbares, gleiches Datum tragen und es nicht nach der
+    Zahlung und höchstens ein Jahr davor liegt), sonst dem Datum des Satzes –, die Erlöse mit der Zahlung. Offen: Ab 2028 sollen
+    Rechnungen von Lieferern, die nach vereinnahmten Entgelten versteuern (Ist-Versteuerer), erst mit der
+    Zahlung zum Vorsteuerabzug berechtigen. Wie wäre das abzubilden? Die App kennt die Art der
+    Versteuerung des Lieferers nicht.
 20. **Kennzahl für Skonti ohne Steuer, steuerfreie Umsätze und 0 % mit Steuerausweis:** Zu welcher
     Kennzahl gehören 4730, 4110 und Erlöse zu 0 % auf 4185? Die App ordnet sie keiner Kennzahl zu und
     nennt sie unter „Nicht zugeordnet“.

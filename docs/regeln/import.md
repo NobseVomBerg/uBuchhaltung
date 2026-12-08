@@ -321,7 +321,8 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   Sätze in der alten Lesart (`form_conflicts`) – dafür in einen leeren Bestand importieren. Auf einem Zahlungskonto ohne Bank zählt das Dashboard
   auch eigenständige Sätze: Eine offene Bewegung dort (Umsatz ohne Satz) und ein von Hand dazu erfasster eigenständiger Satz zählen dort zusammen
   doppelt, bis der Satz der Bewegung zugeordnet ist (die EÜR zählt ihn einmal). Ein Kind, dessen Tag in einem anderen Zeitraum liegt als der seines
-  Umsatzes, führt die Voranmeldung unter „anderes Datum“ – wie bei einer Bank.
+  Umsatzes, führt die Voranmeldung unter „anderes Datum“ – wie bei einer Bank (ein Kind mit Vorsteuer zählt dagegen nach seinem Vorsteuer-Datum,
+  `docs/regeln/auswertungen.md`).
 
 ### CSV und Datenbank nacheinander
 

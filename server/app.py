@@ -56,6 +56,7 @@ from .pages_euer import EUER_PDF_FAILED_TEXT, EuerQuery, PageEuer, read_euer_pdf
 from .pages_susa import SUSA_CSV_FAILED_TEXT, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
 from .pages_liquidity import LIQUIDITY_PDF_FAILED_TEXT, PageLiquidity
 from .pages_ustva import USTVA_PDF_FAILED_TEXT, PageUstva, UstvaQuery, read_kind, read_ustva_pdf_query
+from .pages_input_tax import PageInputTax, read_input_tax_query
 from .pages_receipts import UPLOADED_READ, UPLOADED_UPLOAD_DAY, PageReceipts, PageReceiptEdit
 from .pages_setup import PageSetup, PageSetupStart
 from .pages_invoice import PageInvoice
@@ -388,8 +389,8 @@ _GENERATE_PATHS = frozenset({
 
 # Rechnungen und Angebote per fetch: JSON hinein, JSON hinaus, siehe `_post_json_route`. Dazu das Verknüpfen von Belegen
 # und Buchungen (2.5.12), das Neuaufbauen einer Zahlungszuordnung (2.5.13), das Lesen eines Belegs (2.6.0), das Anlegen
-# eines Artikels aus einer Position (2.10.2), das Verwerfen einer Import-Vorschau und die Nachfrage nach dem Grund eines gescheiterten
-# Uploads der WISO-Datenbank.
+# eines Artikels aus einer Position (2.10.2), das Verwerfen einer Import-Vorschau, die Nachfrage nach dem Grund eines gescheiterten
+# Uploads der WISO-Datenbank und das Setzen des Vorsteuer-Datums eines Satzes (`/ustva/input-tax/set`).
 _JSON_PATHS = frozenset({
     "/invoice/save",
     "/invoice/send-email",
@@ -407,6 +408,7 @@ _JSON_PATHS = frozenset({
     "/articles/quick-add",
     "/import/discard",
     "/wiso/fdb-upload-result",
+    "/ustva/input-tax/set",
 })
 
 # Aktionen mit Seiteneffekt unter den JSON-Routen: GET ergibt 405 (wie bei `_ACTION_PATHS`/`_GENERATE_PATHS`).
@@ -418,7 +420,8 @@ _JSON_PATHS = frozenset({
 # `handlers.handle_article_quick_add` – legt nur an, ein vorhandener Artikel wird nie geändert. Eine Import-Vorschau verwerfen:
 # `handlers.handle_import_discard` – entfernt die Datei der Vorschau in `pending_imports/`. Die Nachfrage nach einem gescheiterten Upload
 # (`handlers.handle_wiso_upload_result`, für alle Uploads) liest nur, steht aber hier: Sie antwortet nur auf eine Anfrage der eigenen Seite
-# mit Token.
+# mit Token. Das Vorsteuer-Datum eines Satzes setzen oder zurücksetzen: `handlers.handle_input_tax_date_set` – schreibt nur eine Zeile von
+# `BookingTaxDates`; die Seite dazu (`GET /ustva/input-tax`) liest nur und steht in keiner dieser Mengen.
 _POST_ONLY_JSON_PATHS = frozenset({
     "/invoice/cancel",
     "/invoice/reissue",
@@ -429,6 +432,7 @@ _POST_ONLY_JSON_PATHS = frozenset({
     "/articles/quick-add",
     "/import/discard",
     "/wiso/fdb-upload-result",
+    "/ustva/input-tax/set",
 })
 
 # Die Suchen der Belege und Buchungen (2.5.12), die Vorschläge zu einem Beleg (2.6.0, `handlers.handle_receipt_suggestions`), der Buchungsvorschlag
@@ -1600,8 +1604,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
     def _post_json_route(self, path, db):
         """POST-Routen der Rechnungen und Angebote, des Verknüpfens von Belegen, des Neuaufbaus einer Zahlungszuordnung, des Lesens
-        eines Belegs, des Anlegens eines Artikels aus einer Position, des Verwerfens einer Import-Vorschau und der Nachfrage nach einem
-        gescheiterten Upload, die JSON lesen und JSON antworten (fetch, XMLHttpRequest).
+        eines Belegs, des Anlegens eines Artikels aus einer Position, des Verwerfens einer Import-Vorschau, der Nachfrage nach einem
+        gescheiterten Upload und des Setzens eines Vorsteuer-Datums, die JSON lesen und JSON antworten (fetch, XMLHttpRequest).
 
         Ein unbrauchbarer Body – fehlende oder ungültige Content-Length, kein JSON-Objekt,
         fehlende Pflichtfelder (``handlers.InvalidRequest``) – wird mit 400 „Ungültige Anfrage.“
@@ -1625,14 +1629,16 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 response = json.dumps({'success': True} if status_code == 200
                                       else {'success': False, 'error': msg})
             elif path in ("/bookings/link-document", "/bookings/unlink-document", "/invoice/rebuild-payments",
-                          "/receipts/read", "/articles/quick-add", "/import/discard", "/wiso/fdb-upload-result"):
+                          "/receipts/read", "/articles/quick-add", "/import/discard", "/wiso/fdb-upload-result",
+                          "/ustva/input-tax/set"):
                 handler = {"/bookings/link-document": handlers.handle_booking_link_document,
                            "/bookings/unlink-document": handlers.handle_booking_unlink_document,
                            "/invoice/rebuild-payments": handlers.handle_invoice_rebuild_payments,
                            "/receipts/read": handlers.handle_receipt_read,
                            "/articles/quick-add": handlers.handle_article_quick_add,
                            "/import/discard": handlers.handle_import_discard,
-                           "/wiso/fdb-upload-result": handlers.handle_wiso_upload_result}[path]
+                           "/wiso/fdb-upload-result": handlers.handle_wiso_upload_result,
+                           "/ustva/input-tax/set": handlers.handle_input_tax_date_set}[path]
                 status_code, response = handler(db, post_body)
             else:                  # /invoice/status, /invoice/cancel, /invoice/reissue, /quote/status
                 handler = {"/invoice/status": handlers.handle_update_invoice_status,
@@ -1855,6 +1861,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                         self.respond(500, USTVA_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
                     else:
                         self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+            elif route == "/ustva/input-tax":
+                # Seite für das Vorsteuer-Datum: ein GET, der nur liest (gesetzt wird über POST /ustva/input-tax/set). Der Zeitraum steht ausdrücklich in der Adresse, streng
+                # gelesen wie beim PDF (``year``, ``month``, ``art``, dazu ``alle``); kein Cookie des gemeinsamen Zeitraums
+                query, error = read_input_tax_query(self._query())
+                if error:
+                    self.respond(400, error, content_type="text/plain; charset=utf-8")
+                else:
+                    self.respond(200, PageInputTax(db, query, datetime.date.today()))
             elif route == "/setup":
                 # Erststart: solange noch kein Administrator angelegt ist, die
                 # Ersteinrichtung zeigen; danach das gewohnte Kontaktformular.

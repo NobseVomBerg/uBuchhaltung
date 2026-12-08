@@ -79,6 +79,7 @@ KEPT = {
     ('Invoices', 'DocumentType'): 'Rechnung oder Angebot: eine Zeile mit anderem Wert steht in keiner der beiden Listen',
     ('WorkTimes', 'Date'): 'ein Datum, das kein Kalendertag ist, fehlt in der Monatsansicht und bricht die Ansicht über mehrere Monate ab '
                            '(offene Aufgabe in docs/aufgaben.md)',
+    ('BookingTaxDates', 'InputTaxDate'): 'Vorsteuer-Datum: ein Wert, der kein Kalendertag ist, gilt als nicht gesetzt – die Zeile stünde mit Nutzlast in keiner Liste (``input_tax_dates``)',
 }
 
 #: Spalten, die nur der Bestand ``branches`` unberührt lässt: Eine Seite filtert oder verzweigt nach ihnen (Art, Status, Typ, Modus …). Mit Nutzlast in
@@ -159,8 +160,9 @@ def _taint_users(auth_file, first_number):
 
 
 def _seed_empty_tables(db):
-    """Die Demodaten lassen zwei Tabellen leer, die Seiten ausgeben: die Lesung eines Belegs und die abgelegten Fassungen einer Rechnung.
-    Je Tabelle ein paar Zeilen, auf dem Weg der App (``save_document_reading``) bzw. als Zeile mit den Spalten der Tabelle."""
+    """Die Demodaten lassen drei Tabellen leer, die Seiten ausgeben: die Lesung eines Belegs, die abgelegten Fassungen einer Rechnung und das Vorsteuer-Datum eines Satzes.
+    Je Tabelle ein paar Zeilen, auf dem Weg der App (``save_document_reading``) bzw. als Zeile mit den Spalten der Tabelle; das Vorsteuer-Datum bekommen Sätze ohne Steuer (die Seite
+    ``/ustva/input-tax`` nennt sie im Abschnitt „Gesetztes Datum an einem Satz, der nicht als Vorsteuer zählt“)."""
     with contextlib.closing(sqlite3.connect(db.db_name)) as con:
         documents = con.execute('SELECT ID, Path FROM Documents ORDER BY ID LIMIT 4').fetchall()
         invoices = [row[0] for row in con.execute("SELECT ID FROM Invoices WHERE DocumentType = 'invoice' ORDER BY ID")]
@@ -173,6 +175,10 @@ def _seed_empty_tables(db):
         for invoice in (invoices[0], invoices[-1]):
             con.execute('INSERT INTO InvoiceDocumentVersions (InvoiceID, Version, Kind, RelPath, Sha256, ArchivedAt, Reason) '
                         "VALUES (?, 1, 'pdf', ?, 'abc', '2026-06-01 10:00:00', 'corrected')", (invoice, f'2026/Fassungen/{invoice}/a.pdf'))
+        untaxed = [row[0] for row in con.execute("SELECT ID FROM Bookings WHERE BookingType = 'entry' AND COALESCE(TaxAmount, 0) = 0 ORDER BY ID LIMIT 3")]
+        assert len(untaxed) == 3
+        for booking in untaxed:
+            con.execute("INSERT INTO BookingTaxDates (Booking_ID, InputTaxDate) VALUES (?, '2026-06-01')", (booking,))
         con.commit()
 
 
@@ -305,6 +311,7 @@ PAGES = [
     Page('/susa', shows=('Accounts.Name',), shows_branches=('ChartOfAccounts.Name',)),
     Page('/liquiditaet', shows=('ChartOfAccounts.Name',)),
     Page('/ustva', shows_branches=('ChartOfAccounts.Name',)),
+    Page('/ustva/input-tax?year=2026&month=6&art=monat&alle=1', shows_branches=('ChartOfAccounts.Name', 'Bookings.Text', 'Bookings.DocumentNumber')),
     Page('/about', static='Version, feste Texte, die Tabellennamen des Schemas und Zahlen'),
     Page('/users', shows=('Users.CreatedAt',)),
     Page('/setup', static='das leere Formular der Einrichtung'),
