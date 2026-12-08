@@ -178,7 +178,7 @@ def forwarded_https(headers):
 # Länge, bevor etwas gelesen wird; was darüber liegt, wird mit 413 abgelehnt.
 MAX_PREAUTH_BODY = 64 * 1024              # ohne angemeldeten Benutzer: /login, /logout, /setup/start
 MAX_FORM_BODY = 10 * 1024 * 1024          # Formulare und JSON
-MAX_UPLOAD_BODY = 200 * 1024 * 1024       # /upload_receipts, /receipts/upload, /wiso/import
+MAX_UPLOAD_BODY = handlers.MAX_UPLOAD_BODY      # 200 MB: /upload_receipts, /receipts/upload, /wiso/import (die Seite *Daten* nennt sie dem Textexport)
 MAX_DRAIN_BODY = 1024 * 1024              # was _drain_body höchstens wegliest (darüber: Verbindung schließen)
 
 
@@ -417,7 +417,8 @@ _JSON_PATHS = frozenset({
 # schreibt die Lesung in die Datenbank und startet einen Kindprozess. Einen Artikel aus einer Position anlegen (2.10.2):
 # `handlers.handle_article_quick_add` – legt nur an, ein vorhandener Artikel wird nie geändert. Eine Import-Vorschau verwerfen:
 # `handlers.handle_import_discard` – entfernt die Datei der Vorschau in `pending_imports/`. Die Nachfrage nach einem gescheiterten Upload
-# (`handlers.handle_wiso_upload_result`) liest nur, steht aber hier: Sie antwortet nur auf eine Anfrage der eigenen Seite mit Token.
+# (`handlers.handle_wiso_upload_result`, für alle Uploads) liest nur, steht aber hier: Sie antwortet nur auf eine Anfrage der eigenen Seite
+# mit Token.
 _POST_ONLY_JSON_PATHS = frozenset({
     "/invoice/cancel",
     "/invoice/reissue",
@@ -669,10 +670,17 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             return None
         return int(raw)
 
-    def _refuse_body(self, status, text, as_json=False):
+    def _refuse_body(self, status, text, as_json=False, note=True):
         """Eine Anfrage ablehnen, ohne ihren Body zu lesen. Die Verbindung wird danach geschlossen
-        (``Connection: close``): Sonst läse der Server die ungelesenen Bytes als nächste Anfrage."""
+        (``Connection: close``): Sonst läse der Server die ungelesenen Bytes als nächste Anfrage.
+
+        Sendet der Browser noch, kommt die Antwort dort nicht an – er meldet nur den Abbruch. Darum merkt der Server mit ``note`` den
+        festen Satz zur Kennung im Kopf ``X-Upload-Attempt`` (``wiso_upload.note_failure``; ohne Kennung oder in anderer Form wird
+        nichts gemerkt), und die Seite fragt ihn nach dem Abbruch ab (``POST /wiso/fdb-upload-result``). ``note=False``, wo die
+        Verbindung selbst der Grund ist (der Body kam nicht vollständig an): Da gibt es nichts nachzufragen."""
         self.close_connection = True
+        if note:
+            wiso_upload.note_failure(self.headers.get('X-Upload-Attempt') or '', text)
         if as_json:
             self._respond_json(status, {'success': False, 'error': text},
                                headers={"Connection": "close"})
@@ -695,17 +703,18 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     def _read_body(self, limit, as_json=False):
         """Body der Anfrage als Bytes, höchstens ``limit`` Bytes lang. ``None``, wenn schon geantwortet wurde: ``_check_body_size``
         (400/413), es kamen weniger Bytes an, als die Länge versprach (400), oder der Client schickt den Rest nicht mehr und die
-        Zeitgrenze der Verbindung läuft ab (408; die Verbindung wird danach geschlossen)."""
+        Zeitgrenze der Verbindung läuft ab (408; die Verbindung wird danach geschlossen). Die beiden letzten Fälle merkt der Server nicht
+        für die Nachfrage der Seite (``_refuse_body(…, note=False)``): Der Grund ist die Verbindung selbst."""
         if not self._check_body_size(limit, as_json):
             return None
         length = self._declared_length()
         try:
             body = self.rfile.read(length)
         except TimeoutError:
-            self._refuse_body(408, 'Die Anfrage wurde nicht vollständig gesendet.', as_json)
+            self._refuse_body(408, 'Die Anfrage wurde nicht vollständig gesendet.', as_json, note=False)
             return None
         if len(body) < length:
-            self._refuse_body(400, 'Ungültige Anfrage.', as_json)
+            self._refuse_body(400, 'Ungültige Anfrage.', as_json, note=False)
             return None
         return body
 
@@ -1002,18 +1011,23 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     def _refuse_restoring(self, route):
         """503 während einer Wiederherstellung: kurzer Hinweis mit ``Retry-After`` – als JSON, wo die Seite JSON erwartet
         (``_JSON_ANSWER_ROUTES``), sonst als Klartext. Der Body einer POST-Anfrage bleibt ungelesen, die Verbindung wird danach
-        geschlossen (wie bei ``_refuse_body``); danach ist der Kontext der Anfrage geleert."""
+        geschlossen (wie bei ``_refuse_body``); danach ist der Kontext der Anfrage geleert.
+
+        Ein POST mit der Kennung im Kopf ``X-Upload-Attempt`` (ein Upload, dessen Antwort im Browser nicht ankäme) merkt denselben Satz
+        wie ``_refuse_body`` (``wiso_upload.note_failure``). Der Benutzer ist hier gesetzt – ``_run_locked`` ruft das nur für einen
+        angemeldeten Benutzer –, ``userctx.clear()`` folgt erst danach."""
+        text = dirlock.RESTORE_RUNNING
         headers = {"Retry-After": str(dirlock.RETRY_AFTER_SECONDS)}
         if self.command == 'POST':
             self.close_connection = True
             headers["Connection"] = "close"
+            wiso_upload.note_failure(self.headers.get('X-Upload-Attempt') or '', text)
         else:
             self._drain_body()
         if route in _JSON_ANSWER_ROUTES:
-            text = dirlock.RESTORE_RUNNING
             self._respond_json(503, _json_failure(text), headers=headers)
         else:
-            self.respond(503, dirlock.RESTORE_RUNNING, headers=headers, content_type="text/plain; charset=utf-8")
+            self.respond(503, text, headers=headers, content_type="text/plain; charset=utf-8")
         userctx.clear()
 
     def _respond_post_only(self):
@@ -1485,7 +1499,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         Eine Ablehnung, während der Browser noch sendet, kommt dort nicht an: Der Server schließt die Verbindung, der Browser meldet nur
         den Abbruch. Darum merkt die Route den Satz jeder Ablehnung nach dem Token zum Versuch der Seite (``attempt``, 32 Hex-Zeichen;
         ``wiso_upload.note_failure``), und die Seite fragt ihn nach einem Abbruch ab (``POST /wiso/fdb-upload-result``). Nicht gemerkt
-        wird ein unvollständiger Body (``UploadIncomplete``): Dort ist die Verbindung selbst der Grund, das sagt die Seite."""
+        wird ein unvollständiger Body (``UploadIncomplete``): Dort ist die Verbindung selbst der Grund, das sagt die Seite. Die übrigen
+        Uploads tragen die Kennung im Kopf ``X-Upload-Attempt`` und werden von ``_refuse_body`` gemerkt."""
         if not self._check_csrf():
             return
         qs = self._query()
@@ -1493,7 +1508,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
         def refuse(status, text):
             wiso_upload.note_failure(attempt, text)
-            self._refuse_body(status, text, as_json=True)
+            self._refuse_body(status, text, as_json=True, note=False)       # die Kennung dieser Route steht in der Adresse, nicht im Kopf
 
         if demo.is_active():
             refuse(403, wiso_upload.DEMO_REFUSED)
@@ -1550,7 +1565,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if created:
             wiso_upload.discard(token)
         if status_code == 400:                      # unvollständiger Body: die Verbindung ist der Grund, nichts zum Nachfragen
-            self._refuse_body(status_code, text, as_json=True)
+            self._refuse_body(status_code, text, as_json=True, note=False)
         else:
             refuse(status_code, text)
 
@@ -1561,8 +1576,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
         Vor dem ersten gelesenen Byte stehen das CSRF-Token (Header), der Demo-Modus (die Besucher teilen ein Verzeichnis: 403, die
         Verbindung geht zu) und die Größe (``_read_body``: 400/413, höchstens ``MAX_UPLOAD_BODY``). Meldungen nennen nie einen Pfad
-        oder den Text einer Ausnahme (Einzelheiten stehen im Server-Log). ``POST /upload_receipts`` bleibt der Import der Seite
-        „Buchungen“."""
+        oder den Text einer Ausnahme (Einzelheiten stehen im Server-Log). Die Seite würfelt je Anfrage eine Kennung (Kopf
+        ``X-Upload-Attempt``): Unter ihr merkt ``_refuse_body`` den Satz einer Ablehnung, die der Browser nicht zu sehen bekommt
+        (``POST /wiso/fdb-upload-result``). ``POST /upload_receipts`` bleibt der Import der Seite „Buchungen“."""
         if not self._check_csrf():
             return
         if demo.is_active():
@@ -1585,7 +1601,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     def _post_json_route(self, path, db):
         """POST-Routen der Rechnungen und Angebote, des Verknüpfens von Belegen, des Neuaufbaus einer Zahlungszuordnung, des Lesens
         eines Belegs, des Anlegens eines Artikels aus einer Position, des Verwerfens einer Import-Vorschau und der Nachfrage nach einem
-        gescheiterten Upload der WISO-Datenbank, die JSON lesen und JSON antworten (fetch, XMLHttpRequest).
+        gescheiterten Upload, die JSON lesen und JSON antworten (fetch, XMLHttpRequest).
 
         Ein unbrauchbarer Body – fehlende oder ungültige Content-Length, kein JSON-Objekt,
         fehlende Pflichtfelder (``handlers.InvalidRequest``) – wird mit 400 „Ungültige Anfrage.“

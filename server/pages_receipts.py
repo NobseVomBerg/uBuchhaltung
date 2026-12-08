@@ -473,9 +473,13 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
             for (let i = 0; i < files.length; i++) {
                 formData.append('files', files[i]);
             }
-            
+
+            // Lehnt der Server ab, während der Browser noch sendet, kommt seine Antwort nicht an: Die Kennung im Kopf lässt den Satz
+            // seiner Ablehnung nachfragen (appUploadReason). Ohne Satz bleibt es bei der Meldung des Browsers.
+            const attempt = appUploadAttempt();
             fetch('/receipts/upload', {
                 method: 'POST',
+                headers: {'X-Upload-Attempt': attempt},
                 body: formData
             })
             .then(response => response.text().then(text => {
@@ -489,7 +493,9 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
                 showUploadResult(response, data);
             }))
             .catch(error => {
-                showUploadStatus('Fehler beim Hochladen: ' + error, 'errorColor');
+                appUploadReason(attempt).then(reason => {
+                    showUploadStatus('Fehler beim Hochladen: ' + (reason || error), 'errorColor');
+                });
             });
         }
 '''

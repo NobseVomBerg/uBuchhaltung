@@ -156,7 +156,11 @@ _LOGO_JS = r'''
             if (saveBtn) saveBtn.disabled = true;
             const fd = new FormData();
             fd.append('logofile', file);
-            _logoUploadPromise = fetch('/masterdata/contacts/upload-logo', {method: 'POST', body: fd})
+            // Lehnt der Server ab, während der Browser noch sendet, kommt seine Antwort nicht an: Die Kennung im Kopf lässt den Satz
+            // seiner Ablehnung nachfragen (appUploadReason). Ohne Satz bleibt es bei der Meldung des Browsers. Speichern und
+            // _logoUploadPromise sind erst nach der Nachfrage wieder frei (finally).
+            const attempt = appUploadAttempt();
+            _logoUploadPromise = fetch('/masterdata/contacts/upload-logo', {method: 'POST', headers: {'X-Upload-Attempt': attempt}, body: fd})
                 .then(r => r.json())
                 .then(d => {
                     if (d.success) {
@@ -165,7 +169,7 @@ _LOGO_JS = r'''
                         alert('Logo-Upload fehlgeschlagen: ' + (d.error || 'Unbekannter Fehler'));
                     }
                 })
-                .catch(err => alert('Logo-Upload fehlgeschlagen: ' + err))
+                .catch(err => appUploadReason(attempt).then(reason => alert('Logo-Upload fehlgeschlagen: ' + (reason || err))))
                 .finally(() => { if (saveBtn) saveBtn.disabled = false; _logoUploadPromise = null; });
         }
 

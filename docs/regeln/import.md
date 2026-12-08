@@ -392,7 +392,8 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   ein Ausnahmetext oder Pfad), und die Seite fragt ihn nach einem Abbruch auf einer eigenen Verbindung ab: `POST /wiso/fdb-upload-result`
   (JSON `{"attempt"}`, `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS`, `handlers.handle_wiso_upload_result`; Antwort `reason`, liest nur, zeigt
   nie den Versuch eines anderen Benutzers). Nicht gemerkt wird ein unvollständiger Body (`UploadIncomplete`): Kommt kein Satz zurück,
-  nennt die Seite den Abbruch der Verbindung. Der Body einer abgelehnten Anfrage wird dafür nicht weggelesen (`sicherheit.md`).
+  nennt die Seite den Abbruch der Verbindung. Der Body einer abgelehnten Anfrage wird dafür nicht weggelesen (`sicherheit.md`). Die
+  übrigen Uploads fragen auf demselben Weg nach, mit der Kennung im Kopf `X-Upload-Attempt` (`sicherheit.md`).
 - **Je Benutzer höchstens EIN wartender Upload** (`begin` und `sweep` räumen alle anderen Ordner weg) – nie aber einen Ordner mit
   frischem Marker: `.importing` (ein Import läuft, höchstens `STALE_AFTER` = 6 Stunden alt) oder mindestens einem Marker
   `.uploading-<32 Hex-Zeichen>` (eine Datei kommt gerade an, höchstens `UPLOAD_STALE_AFTER` = 1 Stunde alt; ein älterer stammt von

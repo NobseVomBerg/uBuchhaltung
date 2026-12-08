@@ -174,6 +174,8 @@ function element(tag) {
 const byId = {};
 const timers = [];
 const hrefs = [];
+const sent = [];
+const asked = [];
 let reloads = 0;
 const sandbox = {
   document: {body: element('body'),
@@ -182,8 +184,14 @@ const sandbox = {
   location: {reload() { reloads += 1; }, set href(value) { hrefs.push(value); }},
   setTimeout: (fn, delay) => { timers.push({fn, delay}); return timers.length; },
   FormData: class { append() {} },
-  fetch: () => scenario.network_error ? Promise.reject(new Error('offline')) : Promise.resolve({
-    ok: scenario.ok, status: scenario.status, text: () => Promise.resolve(scenario.body)}),
+  fetch: (url, init) => {
+    sent.push({url, method: init.method, headers: init.headers});
+    return scenario.network_error ? Promise.reject(new Error('offline')) : Promise.resolve({
+      ok: scenario.ok, status: scenario.status, text: () => Promise.resolve(scenario.body)});
+  },
+  // die Helfer des Seitenfußes (``pages.appUploadAttempt``/``appUploadReason``): eine feste Kennung, der Satz des Servers aus dem Szenario
+  appUploadAttempt: () => 'ab'.repeat(16),
+  appUploadReason: attempt => { asked.push(attempt); return Promise.resolve(scenario.reason || ''); },
   console: {log() {}},
 };
 vm.createContext(sandbox);
@@ -196,6 +204,8 @@ vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
     notes: shown.map(child => ({tag: child.tagName, text: child.textContent, className: child.className, type: child.type})),
     delays: timers.map(timer => timer.delay),
     hrefs: hrefs.slice(),
+    sent,
+    asked,
   };
   timers.forEach(timer => timer.fn());
   out.reloadsByTimer = reloads;

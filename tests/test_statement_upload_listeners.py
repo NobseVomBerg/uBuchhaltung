@@ -154,6 +154,8 @@ const world = {
 const sandbox = {
   document: documentNode, window: {location: {href: 'http://127.0.0.1/transactions'}}, history: {pushState() {}},
   appMsg: (text, kind) => world.messages.push([text, kind]),
+  appUploadAttempt: () => 'ab'.repeat(16),                              // die Helfer des Seitenfußes (``pages.appUploadAttempt``/``appUploadReason``)
+  appUploadReason: () => Promise.resolve(''),
   FormData: class { constructor() { this.parts = []; } append(name, value) { this.parts.push([name, value]); } },
   fetch: (url, init) => {
     world.calls.push({url, method: init.method, files: init.body.parts.map(part => part[1].name)});

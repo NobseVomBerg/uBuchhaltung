@@ -1308,7 +1308,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             if (waitBox) waitBox.replaceChildren(el('p', '', 'Lade hoch & analysiere ...'));
             const formData = new FormData();
             for (let i = 0; i < files.length; i++) { formData.append('files', files[i]); }
-            fetch('/upload_receipts', { method: 'POST', body: formData })
+            // Lehnt der Server ab, während der Browser noch sendet, kommt seine Antwort nicht an: Die Kennung im Kopf lässt den Satz
+            // seiner Ablehnung nachfragen (appUploadReason). Ohne Satz bleibt es bei der Meldung des Browsers. Gesperrt bleibt die Ablage
+            // bis nach der Nachfrage (finally).
+            const attempt = appUploadAttempt();
+            fetch('/upload_receipts', { method: 'POST', headers: { 'X-Upload-Attempt': attempt }, body: formData })
                 .then(r => r.json())
                 .then(data => {
                     clearUploadStatus();
@@ -1316,7 +1320,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     currentImportId = data.import_id;
                     renderPreview(data);
                 })
-                .catch(err => { clearUploadStatus(); appMsg('Fehler beim Hochladen: ' + err, 'error'); })
+                .catch(err => appUploadReason(attempt).then(reason => {
+                    clearUploadStatus();
+                    appMsg('Fehler beim Hochladen: ' + (reason || err), 'error');
+                }))
                 .finally(() => {
                     uploadBusy = false;
                     const endButton = dropZoneButton();
