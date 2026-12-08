@@ -36,16 +36,16 @@ import pytest
 
 from db import Database, ustva
 from db.input_tax_dates import INPUT_TAX_DATE_ENTRY_ONLY, INPUT_TAX_DATE_GONE, INPUT_TAX_DATE_INVALID
-from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
+from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
                       INPUT_OTHER_PERIOD, KZ_66, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE, SET_ROWS_MAX, SOURCE_STANDALONE, UNASSIGNED_REASONS,
-                      USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_UNSET_TEXT, SetDateRow, build_input_tax_review, idle_reason, in_period, input_tax_entries,
-                      input_tax_slot, is_input_tax_entry, needs_review, select_review_entries, set_date_row, ustva_period)
+                      USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_UNSET_TEXT, SetDateRow, build_input_tax_review, idle_reason, in_period, input_elsewhere,
+                      input_tax_entries, input_tax_slot, is_input_tax_entry, needs_review, select_review_entries, set_date_row, ustva_period)
 from server import app as server_app
 from server.handlers import INPUT_TAX_DATE_FAILED
 from server.pages import Footer, Header1, Header2, Header3
 from server.pages_bwa import reports_submenu
 from server.pages_input_tax import (INPUT_TAX_ALL_LABEL, INPUT_TAX_BACK_LABEL, INPUT_TAX_COLUMNS, INPUT_TAX_INTRO, INPUT_TAX_JS, INPUT_TAX_NONE_ALL_TEXT,
-                                    INPUT_TAX_NONE_REVIEW_TEXT, INPUT_TAX_REFUSED_NOTES, INPUT_TAX_REVIEW_LABEL, INPUT_TAX_SET_PATH, INPUT_TAX_SHOWN_TEXT, SET_ROWS_COLUMNS,
+                                    INPUT_TAX_NONE_REVIEW_TEXT, INPUT_TAX_REFUSED_NOTES, INPUT_TAX_REVIEW_LABEL, INPUT_TAX_SET_PATH, INPUT_TAX_SHOWN_TEXT, INPUT_TAX_UNREADABLE_DATE, SET_ROWS_COLUMNS,
                                     SET_ROWS_HEADING, SET_ROWS_MORE_TEXT, SET_ROWS_REASONS, SET_ROWS_TEXT, TEXT_MAX, InputTaxQuery, PageInputTax, read_input_tax_query, review_address)
 from server.pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR
 from tests import installation
@@ -158,6 +158,7 @@ def test_the_period_of_a_day_is_its_month_or_the_last_month_of_its_quarter(day, 
     ('anderer Monat, Belegdatum', 'monat', dict(parent_date='2026-03-10', input_date='2026-02-20', input_origin='document'), True),
     ('anderer Monat, Datum des Satzes', 'monat', dict(parent_date='2026-03-31', entry_date='2026-04-01', input_date='2026-04-01', input_origin='own'), True),
     ('gesetzt, aber derselbe Monat', 'monat', dict(parent_date='2026-03-10', input_date='2026-03-12', input_origin='set'), True),
+    ('Belegdatum nicht lesbar', 'monat', dict(parent_date='2026-03-10', input_date='2026-03-10', input_origin='own', document_refused='document_unreadable'), True),
     ('Belege verschieden', 'monat', dict(parent_date='2026-03-10', input_date='2026-03-10', input_origin='own', document_refused='documents_differ'), True),
     ('Beleg nach der Zahlung', 'monat', dict(parent_date='2026-03-10', input_date='2026-03-10', input_origin='own', document_refused='document_after_payment'), True),
     ('Beleg zu alt', 'monat', dict(parent_date='2026-03-10', input_date='2026-03-10', input_origin='own', document_refused='document_too_old'), True),
@@ -348,17 +349,53 @@ def test_a_receipt_up_to_366_days_before_the_payment_moves_the_input_tax_and_an_
 
 
 @pytest.mark.parametrize('value, refused, origin', [
-    ('0026-03-05', None, ORIGIN_OWN), ('1899-12-31', None, ORIGIN_OWN), ('2201-01-01', None, ORIGIN_OWN), ('2026-02-30', None, ORIGIN_OWN), (' 2026-02-20', None, ORIGIN_OWN),
+    ('0026-03-05', DOCUMENT_UNREADABLE, ORIGIN_OWN), ('1899-12-31', DOCUMENT_UNREADABLE, ORIGIN_OWN), ('2201-01-01', DOCUMENT_UNREADABLE, ORIGIN_OWN),
+    ('2026-02-30', DOCUMENT_UNREADABLE, ORIGIN_OWN), (' 2026-02-20', DOCUMENT_UNREADABLE, ORIGIN_OWN), ('2026-3-05', DOCUMENT_UNREADABLE, ORIGIN_OWN), (None, DOCUMENT_UNREADABLE, ORIGIN_OWN),
     ('2062-03-05', DOCUMENT_AFTER_PAYMENT, ORIGIN_OWN), ('2005-03-05', DOCUMENT_TOO_OLD, ORIGIN_OWN), ('1900-01-01', DOCUMENT_TOO_OLD, ORIGIN_OWN), ('2026-02-20', None, ORIGIN_DOCUMENT)])
 def test_a_receipt_date_in_the_wrong_form_or_with_a_mistyped_year_never_moves_the_input_tax_by_itself(db, value, refused, origin):
-    """Ein Datum außerhalb von 1900 bis 2200 oder in einer anderen Form ist kein Belegdatum (es steht nicht in der Spalte der Belegdaten und nennt keinen Grund); ein vertipptes Jahr – 2062, 2005 –
-    ist ein Datum und wird nicht übernommen (nach der Zahlung, zu alt)."""
+    """Ein Datum außerhalb von 1900 bis 2200, in einer anderen Form oder ohne Datum ist kein Belegdatum: Der Satz zählt nach seinem Datum, nennt ``DOCUMENT_UNREADABLE`` und die Spalte der
+    Belegdaten sagt „nicht lesbar“; ein vertipptes Jahr – 2062, 2005 – ist ein Datum und wird nicht übernommen (nach der Zahlung, zu alt)."""
     _bank, child = expense(db, '2026-03-10')
     receipt_id = receipt(db, 'R-43', '2026-02-20', child)
     raw(db, 'UPDATE Documents SET Date = ? WHERE ID = ?', value, receipt_id)
     [row] = db.get_input_tax_review(2026, 3, 'monat', True).rows
     assert (row.origin, row.refused) == (origin, refused)
-    assert row.input_date == ('2026-02-20' if origin == ORIGIN_DOCUMENT else '2026-03-10') and row.document_dates == ((value,) if refused else (('2026-02-20',) if origin == ORIGIN_DOCUMENT else ()))
+    assert row.input_date == ('2026-02-20' if origin == ORIGIN_DOCUMENT else '2026-03-10')
+    assert row.document_dates == {DOCUMENT_UNREADABLE: (None,), None: ('2026-02-20',)}.get(refused, (value,))
+
+
+def test_a_receipt_without_a_readable_date_stands_in_the_default_view_with_its_note_and_the_column_says_so(db):
+    """Ein Beleg ohne lesbares Datum: Der Satz zählt nach seinem eigenen Datum – hier wie die Zahlung im März, sonst stünde er nicht in der Standardansicht – und steht trotzdem in ihr, mit dem
+    Vermerk; die Spalte „Belegdatum“ nennt neben einem lesbaren Datum auch den Beleg, den sie nicht lesen kann."""
+    own_company(db)
+    _bank, child = expense(db, '2026-03-10', text='Probe Papier')
+    receipt_id = receipt(db, 'R-44', '2026-03-10', child)
+    raw(db, "UPDATE Documents SET Date = '2026-3-05' WHERE ID = ?", receipt_id)
+    [row] = db.get_input_tax_review(2026, 3, 'monat').rows
+    assert (row.refused, row.origin, row.input_date, row.document_dates, row.counts_in, row.target) == (DOCUMENT_UNREADABLE, ORIGIN_OWN, '2026-03-10', (None,), 'März 2026', KZ_66)
+    assert INPUT_TAX_REFUSED_NOTES[DOCUMENT_UNREADABLE] == 'Belegdatum nicht lesbar – nicht übernommen' and INPUT_TAX_UNREADABLE_DATE == 'nicht lesbar'
+    assert review_rows(review_page(db, 2026, 3, 'monat')) == [
+        '10.03.2026 | 10.03.2026 | Probe Papier |  | 6815 Bürobedarf | -119,00 | -19,00 | nicht lesbar | 10.03.2026 (Datum des Satzes) | März 2026 | Belegdatum nicht lesbar – nicht übernommen | Speichern']
+    readable = receipt(db, 'R-45', '2026-03-10', child)
+    assert readable and [item.document_dates for item in db.get_input_tax_review(2026, 3, 'monat').rows] == [('2026-03-10', None)]
+    assert review_rows(review_page(db, 2026, 3, 'monat'))[0].split(' | ')[7] == '10.03.2026, nicht lesbar'
+    raw(db, "UPDATE Documents SET Date = '2026-03-09' WHERE ID = ?", receipt_id)                       # beide lesbar, aber verschieden: nun gilt DOCUMENTS_DIFFER
+    assert [item.refused for item in db.get_input_tax_review(2026, 3, 'monat', True).rows] == [DOCUMENTS_DIFFER]
+
+
+def test_a_receipt_without_a_readable_date_on_the_entry_does_not_hand_over_to_the_receipts_of_the_bank_movement(db):
+    """Die Seite zeigt dasselbe wie die Voranmeldung: Hat der Satz Belege, aber keinen mit lesbarem Datum, bleibt es dabei – der lesbare Beleg der Bankbewegung ändert nichts. Hat der Satz keinen
+    Beleg, gilt der der Bankbewegung."""
+    bank, child = expense(db, '2026-03-10')
+    own = receipt(db, 'R-46', '2026-02-01', child)
+    receipt(db, 'R-47', '2026-02-20', bank)
+    raw(db, "UPDATE Documents SET Date = 'x' WHERE ID = ?", own)
+    [row] = db.get_input_tax_review(2026, 3, 'monat', True).rows
+    assert (row.refused, row.origin, row.input_date, row.document_dates, row.counts_in) == (DOCUMENT_UNREADABLE, ORIGIN_OWN, '2026-03-10', (None,), 'März 2026')
+    assert db.get_ustva(2026, 2, 'monat').read_count == 0 and kz_66(db.get_ustva(2026, 3, 'monat')) == minor('19.00')
+    raw(db, 'DELETE FROM BookingDocuments WHERE Booking_ID = ?', child)
+    [row] = db.get_input_tax_review(2026, 3, 'monat', True).rows
+    assert (row.refused, row.origin, row.input_date, row.document_dates, row.counts_in) == (None, ORIGIN_DOCUMENT, '2026-02-20', ('2026-02-20',), 'Februar 2026')
 
 
 def test_a_payment_without_a_readable_date_leaves_the_receipt_aside_and_is_named_on_the_page(db):
@@ -376,6 +413,7 @@ def test_a_payment_without_a_readable_date_leaves_the_receipt_aside_and_is_named
 
 def test_every_reason_a_receipt_date_is_refused_has_its_note_in_the_words_of_the_page():
     assert INPUT_TAX_REFUSED_NOTES == {
+        DOCUMENT_UNREADABLE: 'Belegdatum nicht lesbar – nicht übernommen',
         DOCUMENTS_DIFFER: 'Belege mit verschiedenen Daten – nicht übernommen', DOCUMENT_AFTER_PAYMENT: 'Belegdatum nach der Zahlung – nicht übernommen',
         DOCUMENT_TOO_OLD: 'Belegdatum mehr als ein Jahr vor der Zahlung – nicht übernommen', PAYMENT_UNREADABLE: 'Zahlungsdatum nicht lesbar – Belegdatum nicht übernommen'}
 
@@ -573,6 +611,8 @@ def test_the_review_and_the_voranmeldung_agree_in_every_month_and_quarter_of_the
         span = (report.date_from, report.date_to)
         hinted = [row for row in review.rows if row.target != INPUT_OTHER_PERIOD and row.origin != ORIGIN_SET and not in_period(row.payment_date, *span)]
         assert (len(hinted), -sum(row.tax for row in hinted)) == (report.input_hint_count, report.input_hint_tax), where
+        elsewhere = [row for row in review.rows if row.target == INPUT_OTHER_PERIOD]
+        assert (len(elsewhere), -sum(row.tax for row in elsewhere)) == input_elsewhere(report), where                  # der zweite Hinweis: dieselben Sätze wie die Zeilen unter ``input_other_period``
         default = {row.booking_id for row in db.get_input_tax_review(year, month, kind).rows}
         assert {row.booking_id for row in hinted} <= default <= {row.booking_id for row in review.rows} and review.total == len(review.rows), where
         for row in review.rows:
@@ -633,9 +673,11 @@ def test_the_page_names_the_period_explains_the_date_and_links_back_and_to_all(d
     assert f'<a href="/ustva/input-tax?year=2026&amp;month=3&amp;art=quartal">{INPUT_TAX_REVIEW_LABEL}</a>' in quarter and INPUT_TAX_ALL_LABEL not in quarter
 
 
-def test_the_text_of_the_page_explains_the_date_in_three_sentences_without_advice_or_brand():
-    assert INPUT_TAX_INTRO.count('. ') + 1 == 3 and INPUT_TAX_INTRO.endswith('.')
-    for part in ('Tag, an dem die Leistung erbracht ist und die Rechnung vorliegt', 'EÜR bleibt bei der Zahlung', 'früherer Zeiträume der Voranmeldung'):
+def test_the_text_of_the_page_explains_the_date_in_four_sentences_with_the_down_payment_and_the_effect_on_earlier_periods_without_tax_advice_or_brand():
+    assert INPUT_TAX_INTRO.count('. ') + 1 == 4 and INPUT_TAX_INTRO.endswith('.')
+    for part in ('Tag, an dem die Leistung erbracht ist und die Rechnung vorliegt', 'EÜR bleibt bei der Zahlung',
+                 'Bei einer Zahlung vor der Leistung (Anzahlung) gilt der Tag, an dem Rechnung und Zahlung vorliegen – bitte das Datum dann setzen.',
+                 'Ein gesetztes Datum, ein nachträglich verknüpfter oder umdatierter Beleg ändert auch die Zahlen früherer Zeiträume der Voranmeldung.'):
         assert part in INPUT_TAX_INTRO
     for text in (INPUT_TAX_INTRO, INPUT_TAX_BACK_LABEL, INPUT_TAX_ALL_LABEL, INPUT_TAX_REVIEW_LABEL, INPUT_TAX_NONE_ALL_TEXT, INPUT_TAX_NONE_REVIEW_TEXT, SET_ROWS_HEADING, SET_ROWS_TEXT,
                  *INPUT_TAX_COLUMNS, *SET_ROWS_COLUMNS):

@@ -28,7 +28,7 @@ import auth
 import userctx
 from db import Database
 from db.ustva import (LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, UNASSIGNED_REASONS,
-                      UNBALANCED_LABEL, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT,
+                      UNBALANCED_LABEL, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT,
                       USTVA_SIGN_TEXT, USTVA_TITLE, build_ustva)
 from export import pdf_table, pdf_ustva
 from export.pdf_ustva import (ACCOUNT_INDENT, BASE_RIGHT, BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, HEADER_Y, LEFT_X, LINES_PER_PAGE, NAME_WIDTH, NAME_X, PAGE_SIZE,
@@ -231,8 +231,23 @@ def test_the_pdf_shows_the_two_shifts_of_the_input_tax_and_the_hint_only_when_th
     hint = ' '.join(pdf_table.clean(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='9,50')).split())
     text = re.sub(r'\s+', ' ', ' '.join(lines))
     assert hint in text and text.index(' '.join(pdf_table.clean(USTVA_DATE_TEXT).split())) < text.index(hint) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
+    elsewhere = ' '.join(pdf_table.clean(USTVA_INPUT_ELSEWHERE_TEXT.format(count=1, tax='3,80')).split())               # der Satz zu 3,80 €, den die Vorsteuer anderswo zählt
+    assert text.index(hint) < text.index(elsewhere) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
     without = _lines(generate_ustva_pdf(_report([items[0]], euer=(0, -minor('19.00'))), '', CREATED))
     assert 'Anzahl der Sätze' not in ' '.join(without[0])
+
+
+def test_the_pdf_names_the_input_tax_that_counts_in_another_period_with_count_and_tax_after_the_other_hint_and_only_then():
+    """Der zweite Hinweis (``input_elsewhere``): Zahl und Vorsteuer der Sätze unter ``input_other_period`` – eine Ausgabe positiv, eine Erstattung negativ –, als graue Zeilen vor dem Text zur
+    Rundung; ohne solche Sätze steht er nicht da."""
+    items = [entry('purpose_first', 6815, 1800, '-119.00', '-19.00', 0.19, booking_id=1, parent_date='2026-03-10', input_date='2026-04-02', input_origin='set'),
+             entry('purpose_first', 6815, 1800, '23.80', '3.80', 0.19, booking_id=2, parent_date='2026-03-12', input_date='2026-02-02', input_origin='document'),
+             entry('purpose_first', 6815, 1800, '-59.50', '-9.50', 0.19, booking_id=3, parent_date='2026-03-14', input_date='2026-03-14', input_origin='own')]
+    [lines] = _lines(generate_ustva_pdf(_report(items, {6815: 'Bürobedarf'}, euer=(0, -minor('24.70'))), '', CREATED))
+    text = re.sub(r'\s+', ' ', ' '.join(lines))
+    hint = ' '.join(pdf_table.clean(USTVA_INPUT_ELSEWHERE_TEXT.format(count=2, tax='15,20')).split())                       # 19,00 − 3,80
+    assert hint in text and text.index(' '.join(pdf_table.clean(USTVA_DATE_TEXT).split())) < text.index(hint) < text.index(' '.join(pdf_table.clean(USTVA_ROUNDING_TEXT).split()))
+    assert 'Anzahl der Sätze' not in ' '.join(_lines(generate_ustva_pdf(_report([items[2]], euer=(0, -minor('9.50'))), '', CREATED))[0])
 
 
 def test_every_label_of_the_reconciliation_fits_the_column_and_is_printed_whole():

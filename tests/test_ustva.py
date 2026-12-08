@@ -47,10 +47,10 @@ import auth
 from demo import seed as demo_seed
 import userctx
 from db import Database, ustva
-from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_MAX_AGE_DAYS, DOCUMENT_TOO_OLD, DOCUMENTS_DIFFER, FORM_RATES, INPUT_OTHER_PERIOD, INPUT_TAX_RATES, KZ_66, KZ_81, KZ_86, LABEL_INPUT_SHIFT_IN,
+from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_MAX_AGE_DAYS, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, FORM_RATES, INPUT_OTHER_PERIOD, INPUT_TAX_RATES, KZ_66, KZ_81, KZ_86, LABEL_INPUT_SHIFT_IN,
                       LABEL_INPUT_SHIFT_OUT, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, NEUTRAL, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE,
                       RATE_81, RATE_86, RECON_COLUMNS, RECON_UNKNOWN, SOURCE_INPUT_DATE, TAX_ACCOUNT_NUMBERS, TAX_TOLERANCE_MINOR, UNASSIGNED_REASONS, UNBALANCED_LABEL,
-                      UNREADABLE, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_HINT_TEXT, USTVA_INPUT_LINK_LABEL, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT,
+                      UNREADABLE, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_HINT_TEXT, USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_LINK_LABEL, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT,
                       USTVA_OPEN_PERIOD_TEXT, USTVA_PDF_NOT_IST_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT,
                       USTVA_SOLL_TEXT, USTVA_UNASSIGNED_TEXT, USTVA_UNSET_TEXT, Assignment, InputTaxDate, UstvaEntry, assign, build_ustva, document_dates_of,
                       format_recon, format_whole, input_tax_date, is_calendar_quarter, is_input_tax_entry, period_label, quarter_end_month, tax_on_whole_euros,
@@ -458,7 +458,7 @@ def test_the_reasons_stand_in_the_order_of_the_display_and_a_nonreadable_amount_
                                         'other_date', 'input_other_period', 'private_transfer', 'no_bank', 'transfer_other', 'tax_other', 'tax_account', 'waiting',
                                         'no_account', 'unreadable']
     assert UNASSIGNED_REASONS['account_4185'] == 'Erlöse auf Konto 4185' and UNASSIGNED_REASONS['unreadable'] == 'Betrag nicht lesbar'
-    assert INPUT_OTHER_PERIOD == 'input_other_period' and UNASSIGNED_REASONS[INPUT_OTHER_PERIOD] == 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (zählt dort)'
+    assert INPUT_OTHER_PERIOD == 'input_other_period' and UNASSIGNED_REASONS[INPUT_OTHER_PERIOD] == 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort)'
     assert UNASSIGNED_REASONS['input_other_rate'] == 'Vorsteuer zu einem anderen Steuersatz'
     assert UNASSIGNED_REASONS['tax_account'] == 'Satz direkt auf einem Steuerkonto'
     assert UNBALANCED_LABEL == 'Bankbewegungen, deren Buchungssätze nicht den Betrag ergeben'
@@ -771,11 +771,14 @@ def input_date_entries_by_sql(db, span):
     """Die Sätze mit Vorsteuer, die nur ihr Vorsteuer-Datum in den Zeitraum bringt – eigene SQL, ohne die Auswahl der App zu kopieren: Weder ihr Datum noch das ihrer Bankbewegung
     liegt im Zeitraum (dort liest sie die EÜR bzw. die Ergänzung (a)); es ist ein Buchungssatz mit Steuer ≠ 0, nicht ``resolved``, in der Form Zahlung, mit einem Zweckkonto
     5000–7999 ohne 6884–6892 oder 1–999 (nach der Kontonummer, bei ``purpose_first`` das Konto, sonst das Gegenkonto); ein Kind einer Bankbewegung auf einem eigenen Konto oder ein
-    eigenständiger Satz auf einer Kasse bzw. 1460; und sein Vorsteuer-Datum – das gesetzte, sonst das EINE Datum seiner Belege (``receipt`` oder ``invoice``: die des Satzes, hat er
-    keine, die seiner Bankbewegung), das nicht nach der Zahlung und nicht mehr als 366 Tage davor liegt (Jahr 1900 bis 2200), sonst sein Datum – liegt im Zeitraum. Die ID jedes Satzes."""
+    eigenständiger Satz auf einer Kasse bzw. 1460; und sein Vorsteuer-Datum – das gesetzte, sonst das EINE Datum seiner Belege (``receipt`` oder ``invoice``: EINE Ebene, die des Satzes, hat er
+    keinen, die seiner Bankbewegung), wenn JEDER Beleg der Ebene ein lesbares Datum hat (Text ``JJJJ-MM-TT``, ein Kalendertag, Jahr 1900 bis 2200 – ein Beleg ohne lesbares Datum, auch ohne
+    Datum, lässt das ganze Belegdatum entfallen) und es nicht nach der Zahlung und nicht mehr als 366 Tage davor liegt, sonst sein Datum – liegt im Zeitraum. Die ID jedes Satzes."""
     purpose = "(CASE e.EntryForm WHEN 'purpose_first' THEN c.AccountNumber ELSE k.AccountNumber END)"
+    readable = ("typeof(d.Date) = 'text' AND d.Date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(d.Date) = d.Date "
+                "AND d.Date BETWEEN '1900-01-01' AND '2200-12-31'")
     documents = ("SELECT MIN(d.Date) FROM BookingDocuments bd JOIN Documents d ON d.ID = bd.Document_ID WHERE bd.Booking_ID = {owner} "
-                 "AND bd.RelationType IN ('receipt', 'invoice') HAVING MIN(d.Date) = MAX(d.Date) AND MIN(d.Date) BETWEEN '1900-01-01' AND '2200-12-31' "
+                 f"AND bd.RelationType IN ('receipt', 'invoice') HAVING COUNT(*) = SUM({readable}) AND MIN(d.Date) = MAX(d.Date) "
                  "AND MIN(d.Date) <= COALESCE(p.DateBooking, e.DateBooking) "
                  "AND julianday(COALESCE(p.DateBooking, e.DateBooking)) - julianday(MIN(d.Date)) <= 366")
     has_documents = "EXISTS (SELECT 1 FROM BookingDocuments bd WHERE bd.Booking_ID = {owner} AND bd.RelationType IN ('receipt', 'invoice'))"
@@ -1070,10 +1073,12 @@ INPUT_DATES = [
     ('a-mistyped-year-far-back-is-too-old', None, ['2005-03-10'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_TOO_OLD)),
     ('a-mistyped-year-ahead-is-after-the-payment', None, ['2062-03-10'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_AFTER_PAYMENT)),
     ('the-oldest-year-still-readable-is-too-old', None, ['1900-01-01'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_TOO_OLD)),
-    ('a-document-of-the-year-0026-is-no-document', None, ['0026-03-05'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN)),
-    ('a-document-of-the-year-1899-is-no-document', None, ['1899-12-31'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN)),
-    ('a-document-of-the-year-2201-is-no-document', None, ['2201-01-01'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN)),
-    ('a-document-of-the-year-0026-beside-a-readable-one-does-not-count', None, ['0026-03-05', '2026-01-15'], '2026-03-10', '2026-03-10', InputTaxDate('2026-01-15', ORIGIN_DOCUMENT)),
+    ('a-document-without-a-date-is-unreadable-and-named', None, [None], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('a-document-of-the-year-0026-is-unreadable', None, ['0026-03-05'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('a-document-of-the-year-1899-is-unreadable', None, ['1899-12-31'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('a-document-of-the-year-2201-is-unreadable', None, ['2201-01-01'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('a-document-of-the-year-0026-beside-a-readable-one-stops-the-document-date', None, ['0026-03-05', '2026-01-15'], '2026-03-10', '2026-03-10',
+     InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
     ('a-document-two-years-and-one-in-time-differ', None, ['2024-03-10', '2026-01-15'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENTS_DIFFER)),
     ('the-age-is-measured-from-the-payment-not-from-the-entry', None, ['2025-03-08'], '2025-03-09', '2026-03-10', InputTaxDate('2025-03-09', ORIGIN_OWN, DOCUMENT_TOO_OLD)),
     ('a-set-date-has-no-age-limit', '2020-01-01', ['2026-02-01'], '2026-03-10', '2026-03-10', InputTaxDate('2020-01-01', ORIGIN_SET)),
@@ -1083,10 +1088,17 @@ INPUT_DATES = [
     ('document-the-day-after-the-payment', None, ['2026-03-11'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_AFTER_PAYMENT)),
     ('document-a-year-after-the-payment', None, ['2027-03-10'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_AFTER_PAYMENT)),
     ('no-documents', None, [], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN)),
-    ('only-unreadable-documents-are-no-documents',
+    ('only-unreadable-documents-give-no-date-and-are-named',
      None, ['x', '', None, 5, 2026.5, '2026-02-30', '2026-01-15 ', ' 2026-01-15', '15.01.2026', '2026-1-5', b'2026-01-15', '2026-01-15T10:00', '0026-01-15', '1899-12-31'], '2026-03-10', '2026-03-10',
-     InputTaxDate('2026-03-10', ORIGIN_OWN)),
-    ('an-unreadable-date-beside-a-readable-one-does-not-count', None, ['x', '2026-01-15', None], '2026-03-10', '2026-03-10', InputTaxDate('2026-01-15', ORIGIN_DOCUMENT)),
+     InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('each-kind-of-unreadable-document-is-named-alone-too', None, ['2026-1-5'], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('an-unreadable-date-beside-a-readable-one-stops-the-document-date', None, ['x', '2026-01-15', None], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('an-unreadable-document-beside-an-equal-readable-one-stops-it-too', None, ['2026-01-15', '2026-01-15', None], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('an-unreadable-document-is-named-before-differing-ones', None, ['2026-01-15', '2026-01-16', None], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('an-unreadable-document-is-named-before-one-after-the-payment', None, ['2026-03-11', None], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('an-unreadable-document-is-named-before-an-unreadable-payment', None, ['2026-01-15', None], '2026-03-10', None, InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('only-an-unreadable-document-and-an-unreadable-payment-name-the-document', None, [None], '2026-03-10', '', InputTaxDate('2026-03-10', ORIGIN_OWN, DOCUMENT_UNREADABLE)),
+    ('a-set-date-wins-over-an-unreadable-document', '2026-02-01', [None, '2026-01-15'], '2026-03-10', '2026-03-10', InputTaxDate('2026-02-01', ORIGIN_SET)),
     ('an-unreadable-set-date-is-no-set-date', 'x', ['2026-01-15'], '2026-03-10', '2026-03-10', InputTaxDate('2026-01-15', ORIGIN_DOCUMENT)),
     ('a-set-date-that-is-no-day-is-no-set-date', '2026-02-30', [], '2026-03-10', '2026-03-10', InputTaxDate('2026-03-10', ORIGIN_OWN)),
     ('a-payment-without-a-readable-date-cannot-be-checked', None, ['2026-01-15'], '2026-03-10', '', InputTaxDate('2026-03-10', ORIGIN_OWN, PAYMENT_UNREADABLE)),
@@ -1103,9 +1115,9 @@ INPUT_DATES = [
 
 @pytest.mark.parametrize('case, set_date, documents, entry_date, paid, expected', INPUT_DATES, ids=[case[0] for case in INPUT_DATES])
 def test_the_input_tax_date_is_the_set_date_then_the_one_date_of_the_documents_then_the_date_of_the_entry(case, set_date, documents, entry_date, paid, expected):
-    """EINE Stelle: das gesetzte Datum (ohne Grenze); sonst das Datum der Belege, wenn es mindestens ein lesbares gibt (Kalendertag im Jahr 1900 bis 2200), alle lesbaren gleich sind und das Datum
-    weder nach der Zahlung noch mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor liegt; sonst das Datum des Satzes – mit der Herkunft und, wenn ein Belegdatum nicht galt, dem Grund (verschiedene Daten,
-    nach der Zahlung, zu alt, Zahlungsdatum nicht lesbar)."""
+    """EINE Stelle: das gesetzte Datum (ohne Grenze); sonst das Datum der Belege, wenn JEDER betrachtete Beleg ein lesbares Datum hat (Kalendertag im Jahr 1900 bis 2200 in der Form des gesetzten
+    Datums), alle gleich sind und das Datum weder nach der Zahlung noch mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor liegt; sonst das Datum des Satzes – mit der Herkunft und, wenn ein Belegdatum
+    nicht galt, dem Grund (ein Beleg ohne lesbares Datum, verschiedene Daten, nach der Zahlung, zu alt, Zahlungsdatum nicht lesbar). Ein Beleg ohne lesbares Datum wird vor allem anderen genannt."""
     result = input_tax_date(set_date, documents, entry_date, paid)
     assert result == expected and isinstance(result, InputTaxDate)
     assert (result.date, result.origin, result.refused) == tuple(expected) + (None,) * (3 - len(expected))
@@ -1115,15 +1127,19 @@ def test_the_input_tax_date_is_the_set_date_then_the_one_date_of_the_documents_t
 @pytest.mark.parametrize('own, parent, expected', [
     (['2026-01-15'], ['2026-02-01'], ('2026-01-15',)),                         # hat der Satz Belege, zählen nur sie
     ([], ['2026-02-01'], ('2026-02-01',)),                                      # sonst die Belege seiner Bankbewegung
-    (['x', None], ['2026-02-01'], ('2026-02-01',)),                            # eigene Belege ohne lesbares Datum: wie keine
-    ([], [], ()), (['x'], ['y', None], ()), ((), (), ()),
+    (['x', None], ['2026-02-01'], (None,)),                                     # eigene Belege ohne lesbares Datum: bei ihnen bleibt es, die der Bankbewegung treten nicht an ihre Stelle
+    ([], [], ()), ((), (), ()), (['x'], ['y', None], (None,)), ([], ['y'], (None,)),
     (['2026-01-16', '2026-01-15', '2026-01-16'], [], ('2026-01-15', '2026-01-16')),     # jedes Datum einmal, nach Datum geordnet
     (['2026-01-15', '2026-01-16'], ['2026-01-20'], ('2026-01-15', '2026-01-16')),       # verschiedene eigene Daten: nie die der Bankbewegung dazu
-    (['x', '2026-01-15'], ['2026-02-01'], ('2026-01-15',)),
-    (['0026-03-05'], ['2026-02-01'], ('2026-02-01',)),                          # ein Datum außerhalb von 1900 bis 2200 ist unlesbar: wie keines, die der Bankbewegung folgen
-    (['1899-12-31', '2201-01-01'], [], ()), (['0026-03-05', '2026-01-15'], [], ('2026-01-15',)),
+    (['x', '2026-01-15'], ['2026-02-01'], ('2026-01-15', None)),                # ein Beleg ohne lesbares Datum bleibt sichtbar (ein einziges ``None`` am Ende)
+    (['0026-03-05'], ['2026-02-01'], (None,)),                                  # ein Datum außerhalb von 1900 bis 2200 ist unlesbar
+    (['1899-12-31', '2201-01-01'], [], (None,)), (['0026-03-05', '2026-01-15'], [], ('2026-01-15', None)),
+    ([], ['2026-02-01', None, 'x'], ('2026-02-01', None)),                      # dieselbe Regel auf der Ebene der Bankbewegung
+    (['2026-01-15', '2026-01-15'], ['x'], ('2026-01-15',)),                     # die unlesbaren der Bankbewegung zählen nicht, wenn der Satz lesbare Belege hat
+    (('2026-01-15',), ('x',), ('2026-01-15',)),
 ])
-def test_the_documents_of_the_entry_come_first_and_the_ones_of_its_bank_movement_only_when_it_has_none_with_a_readable_date(own, parent, expected):
+def test_the_documents_of_the_entry_come_first_and_the_ones_of_its_bank_movement_only_when_it_has_none(own, parent, expected):
+    """EINE Ebene: die Belege des Satzes, hat er keinen, die seiner Bankbewegung – auch wenn die des Satzes unlesbar sind. Ein Beleg ohne lesbares Datum steht als ``None`` da."""
     assert document_dates_of(own, parent) == expected
 
 
@@ -1351,17 +1367,100 @@ def test_the_documents_of_the_entry_decide_before_the_ones_of_its_bank_movement(
     assert (db.get_ustva(2026, 1, 'monat').read_count, db.get_ustva(2026, 2, 'monat').read_count, kz_66(db.get_ustva(2026, 3, 'monat'))) == (0, 0, minor('19.00'))
 
 
-@pytest.mark.parametrize('unreadable', [None, 'x', '2026-02-30', ' 2026-02-20', '20.02.2026', 20260220, 2026.5])
-def test_a_receipt_of_the_entry_without_a_readable_date_counts_as_none_and_the_ones_of_the_bank_movement_follow(db, unreadable):
+def read_entry(db, booking_id, month=3):
+    """Der Satz ``booking_id`` so, wie ``_ustva_read`` ihn für den Monat (2026) liefert."""
+    connection = db._get_connection()
+    try:
+        read = db._ustva_read(connection.cursor(), *ustva_period(2026, month, 'monat'))
+    finally:
+        connection.close()
+    return {item.booking_id: item for item in read.entries}[booking_id]
+
+
+@pytest.mark.parametrize('unreadable', [None, 'x', '', '2026-02-30', '2026-2-20', ' 2026-02-20', '20.02.2026', '0026-02-20', 20260220, 2026.5])
+def test_a_receipt_of_the_entry_without_a_readable_date_keeps_the_entry_at_its_own_date_and_the_ones_of_the_bank_movement_do_not_step_in(db, unreadable):
+    """Hat der Satz einen Beleg, dessen Datum sich nicht lesen lässt, zählt die Vorsteuer nach dem Datum des Satzes (``DOCUMENT_UNREADABLE``) – auch wenn die Bankbewegung einen Beleg mit lesbarem Datum hat."""
     bank, child = expense(db, '2026-03-10')
     own = receipt(db, 'B-7', '2026-01-01', child)
     receipt(db, 'B-8', '2026-02-20', bank)
     raw(db, 'UPDATE Documents SET Date = ? WHERE ID = ?', unreadable, own)
-    assert (kz_66(db.get_ustva(2026, 2, 'monat')), kz_66(db.get_ustva(2026, 3, 'monat')), db.get_ustva(2026, 1, 'monat').read_count) == (minor('19.00'), 0, 0)
+    assert (kz_66(db.get_ustva(2026, 2, 'monat')), kz_66(db.get_ustva(2026, 3, 'monat')), db.get_ustva(2026, 1, 'monat').read_count, db.get_ustva(2026, 2, 'monat').read_count) == (0, minor('19.00'), 0, 0)
+    item = read_entry(db, child)
+    assert (item.input_date, item.input_origin, item.document_dates, item.document_refused) == ('2026-03-10', ORIGIN_OWN, (None,), DOCUMENT_UNREADABLE)
+
+
+# (Kennung, Belege des Satzes, Belege seiner Bankbewegung, Monat, in dem die Vorsteuer zählt) – Zahlung am 10.3.2026; ``None`` und ``'x'``: nicht lesbar (``None`` = ohne Datum)
+RECEIPT_LEVELS = [
+    ('one-readable-receipt', ['2026-01-15'], [], 1),
+    ('two-readable-receipts-of-one-day', ['2026-01-15', '2026-01-15'], [], 1),
+    ('an-unreadable-receipt-beside-a-readable-one', ['2026-01-15', 'x'], [], 3),
+    ('a-receipt-without-a-date-beside-a-readable-one', ['2026-01-15', None], [], 3),
+    ('a-receipt-in-the-wrong-form', ['2026-1-15'], [], 3),
+    ('a-receipt-of-the-year-0026', ['0026-01-15'], [], 3),
+    ('only-unreadable-receipts-of-the-entry-and-a-readable-one-of-the-bank-movement', ['x'], ['2026-02-20'], 3),
+    ('a-receipt-without-a-date-of-the-entry-and-a-readable-one-of-the-bank-movement', [None], ['2026-02-20'], 3),
+    ('a-readable-receipt-of-the-bank-movement', [], ['2026-02-20'], 2),
+    ('an-unreadable-receipt-beside-a-readable-one-of-the-bank-movement', [], ['2026-02-20', 'x'], 3),
+    ('only-an-unreadable-receipt-of-the-bank-movement', [], ['x'], 3),
+    ('a-readable-receipt-of-the-entry-and-an-unreadable-one-of-the-bank-movement', ['2026-01-15'], ['x'], 1),
+    ('differing-receipts-of-the-entry', ['2026-01-15', '2026-01-16'], [], 3),
+    ('a-receipt-more-than-a-year-before', ['2025-03-08'], [], 3),
+    ('a-receipt-after-the-payment', ['2026-04-02'], [], 3),
+]
+
+
+@pytest.mark.parametrize('case, own, parent, month', RECEIPT_LEVELS, ids=[case[0] for case in RECEIPT_LEVELS])
+def test_the_input_tax_counts_in_the_month_the_receipt_level_gives_and_the_sql_count_agrees(db, case, own, parent, month):
+    """Die Ebene der Belege (der Satz, sonst seine Bankbewegung) und die Lesbarkeit jedes Belegs entscheiden den Monat – und die eigene SQL der Invarianten zählt dieselben Sätze."""
+    bank, child = expense(db, '2026-03-10')
+    for owner, dates in ((child, own), (bank, parent)):
+        for number, date in enumerate(dates):
+            receipt_id = receipt(db, f'L-{case}-{owner}-{number}', '2026-01-01' if date in (None, 'x', '2026-1-15', '0026-01-15') else date, owner)
+            if date in (None, 'x', '2026-1-15', '0026-01-15'):
+                raw(db, 'UPDATE Documents SET Date = ? WHERE ID = ?', date, receipt_id)
+    for counted in range(1, 5):
+        report = db.get_ustva(2026, counted, 'monat')
+        assert kz_66(report) == (minor('19.00') if counted == month else 0), (case, counted)
+        assert report.read_count == counted_by_sql(db, report) == (1 if counted in (month, 3) else 0), (case, counted)
+        check_invariants(report, (case, counted))
+
+
+def test_an_unreadable_receipt_beside_a_readable_one_of_the_entry_stops_the_receipt_date_and_a_set_date_wins(db):
+    """Die vorsichtige Seite: Ein einziger Beleg ohne lesbares Datum genügt – er kann der maßgebliche sein. Ein gesetztes Datum gilt trotzdem."""
+    _bank, child = expense(db, '2026-03-10')
+    receipt(db, 'B-23', '2026-02-20', child)
+    unreadable = receipt(db, 'B-24', '2026-02-20', child)
+    raw(db, "UPDATE Documents SET Date = 'x' WHERE ID = ?", unreadable)
+    item = read_entry(db, child)
+    assert (item.input_date, item.input_origin, item.document_dates, item.document_refused) == ('2026-03-10', ORIGIN_OWN, ('2026-02-20', None), DOCUMENT_UNREADABLE)
+    assert (kz_66(db.get_ustva(2026, 3, 'monat')), db.get_ustva(2026, 2, 'monat').read_count) == (minor('19.00'), 0)
+    db.set_input_tax_date(child, '2026-02-15')
+    item = read_entry(db, child, 2)
+    assert (item.input_date, item.input_origin, item.document_dates, item.document_refused) == ('2026-02-15', ORIGIN_SET, ('2026-02-20', None), None)
+
+
+def test_the_receipts_of_the_bank_movement_are_one_level_too_and_an_unreadable_one_stops_them(db):
+    """Hat der Satz keinen Beleg, gelten die Belege seiner Bankbewegung – mit derselben Regel: ein Beleg ohne lesbares Datum genügt für ``DOCUMENT_UNREADABLE``."""
+    bank, child = expense(db, '2026-03-10')
+    receipt(db, 'B-25', '2026-02-20', bank)
+    unreadable = receipt(db, 'B-26', '2026-02-20', bank)
+    raw(db, 'UPDATE Documents SET Date = NULL WHERE ID = ?', unreadable)
+    item = read_entry(db, child)
+    assert (item.input_date, item.input_origin, item.document_dates, item.document_refused) == ('2026-03-10', ORIGIN_OWN, ('2026-02-20', None), DOCUMENT_UNREADABLE)
+    assert (kz_66(db.get_ustva(2026, 3, 'monat')), db.get_ustva(2026, 2, 'monat').read_count) == (minor('19.00'), 0)
+
+
+def test_an_unreadable_receipt_of_the_bank_movement_does_not_count_when_the_entry_has_a_readable_one_of_its_own(db):
+    bank, child = expense(db, '2026-03-10')
+    receipt(db, 'B-27', '2026-01-15', child)
+    unreadable = receipt(db, 'B-28', '2026-02-20', bank)
+    raw(db, "UPDATE Documents SET Date = 'x' WHERE ID = ?", unreadable)
+    item = read_entry(db, child, 1)
+    assert (item.input_date, item.input_origin, item.document_dates, item.document_refused) == ('2026-01-15', ORIGIN_DOCUMENT, ('2026-01-15',), None)
 
 
 def test_a_receipt_date_that_is_not_utf8_never_breaks_the_report(db):
-    """Ein Text, der kein UTF-8 ist, liegt (als Text verglichen) im März und wird gelesen – er gilt als kein Datum, der Satz bleibt bei seiner Zahlung."""
+    """Ein Text, der kein UTF-8 ist, liegt (als Text verglichen) im März und wird gelesen – er gilt als kein Datum (``DOCUMENT_UNREADABLE``), der Satz bleibt bei seiner Zahlung."""
     _bank, child = expense(db, '2026-03-10')
     receipt_id = receipt(db, 'B-9', '2026-02-20', child)
     raw(db, 'UPDATE Documents SET Date = CAST(? AS TEXT) WHERE ID = ?', b'2026-03-05\xff', receipt_id)
@@ -1369,6 +1468,7 @@ def test_a_receipt_date_that_is_not_utf8_never_breaks_the_report(db):
         con.execute('SELECT Date FROM Documents WHERE ID = ?', (receipt_id,)).fetchall()                          # ein einfaches Lesen kann den Text nicht decodieren
     march = db.get_ustva(2026, 3, 'monat')
     assert kz_66(march) == minor('19.00') and march.unassigned == () and db.get_ustva(2026, 2, 'monat').read_count == 0
+    assert (read_entry(db, child).document_dates, read_entry(db, child).document_refused) == ((None,), DOCUMENT_UNREADABLE)
 
 
 def test_receipts_of_different_days_leave_the_input_tax_at_the_date_of_the_entry(db):
@@ -2131,8 +2231,9 @@ def test_a_fractional_tax_amount_in_the_books_gives_a_dash_in_the_reconciliation
 def test_the_fixed_texts_of_the_page():
     assert USTVA_SIGN_TEXT == 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht.'
     assert USTVA_DATE_TEXT == ('Erlöse zählen nach dem Datum der Zahlung (Bankbewegung bzw. Kassenbuchung). Die Vorsteuer zählt nach dem Vorsteuer-Datum: dem gesetzten Datum, '
-                               'sonst dem Datum des Belegs, sonst dem Datum des Satzes. Das Datum des Belegs gilt nur, wenn alle verknüpften Belege dasselbe Datum tragen '
-                               'und es höchstens ein Jahr vor und nicht nach der Zahlung liegt.')
+                               'sonst dem Datum des Belegs, sonst dem Datum des Satzes. Das Datum des Belegs gilt nur, wenn alle verknüpften Belege dasselbe lesbare Datum tragen '
+                               'und es höchstens ein Jahr vor und nicht nach der Zahlung liegt. Ein gesetztes Datum, ein nachträglich verknüpfter oder umdatierter Beleg ändert auch die Zahlen '
+                               'früherer Zeiträume.')
     assert USTVA_ROUNDING_TEXT == ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
                                    'rechnet; daraus ergibt sich Kennzahl 83. In den Vordruck gehören die vollen Euro zu 81 und 86 und die Vorsteuer (66). Die gebuchte Umsatzsteuer und '
                                    'die Rundungsdifferenz stehen nur zur Abstimmung darunter, die Konten zeigen die gebuchte Steuer.')
@@ -2146,6 +2247,8 @@ def test_the_fixed_texts_of_the_page():
     assert RECON_COLUMNS == ('Gebuchte Steuer der Kennzahlen (81 + 86 − 66)', LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT, 'Umsatzsteuer abzüglich Vorsteuer laut EÜR', 'Abweichung')
     assert USTVA_INPUT_SHIFT_TEXT.format(count=3, tax='12,34') == ('Vorsteuer, die hier nach dem Datum des Belegs oder des Satzes zählt, obwohl die Zahlung in einem anderen Zeitraum liegt '
                                                                      '(Anzahl der Sätze: 3, zusammen 12,34 € Vorsteuer).')
+    assert USTVA_INPUT_ELSEWHERE_TEXT.format(count=2, tax='-3,80') == ('Vorsteuer, die in diesem Zeitraum gebucht oder bezahlt ist, aber nach ihrem Vorsteuer-Datum in einem anderen Zeitraum zählt '
+                                                                        '(Anzahl der Sätze: 2, zusammen -3,80 € Vorsteuer). Ist dieser Zeitraum schon abgegeben, bitte prüfen, ob die Vorsteuer dort enthalten ist.')
     assert USTVA_INPUT_LINK_LABEL == 'Vorsteuer-Datum prüfen' and INPUT_TAX_PATH == '/ustva/input-tax'
     assert USTVA_FOOTER == ('Aus den Buchungen dieser App gerechnet: Erlöse nach dem Datum der Zahlung, Vorsteuer nach dem Vorsteuer-Datum.',
                             'Kein amtliches Formular; die App übermittelt nichts. Keine Steuerberatung; ersetzt nicht die Prüfung durch ein Steuerbüro.')
@@ -2305,7 +2408,8 @@ def test_the_page_shows_the_tax_of_the_form_on_the_figures_and_the_booked_tax_on
 
 def test_the_page_names_input_tax_paid_in_another_period_with_a_warning_and_a_link_to_the_review_page(db):
     """Dezember 2025: 19,00 € Vorsteuer, bezahlt im Januar, gezählt nach dem Beleg. Der Hinweis (``warnColor``) nennt Zahl und Vorsteuer und führt zur Seite für das Vorsteuer-Datum; dieselbe
-    Adresse steht neben dem Knopf zum PDF. Die Abstimmung zeigt A (19,00 €). Im Januar gibt es keinen Hinweis, nur den Link – die Abstimmung zeigt B."""
+    Adresse steht neben dem Knopf zum PDF. Die Abstimmung zeigt A (19,00 €). Im Januar steht der Hinweis auf die Vorsteuer, die anderswo zählt (``input_elsewhere``), mit demselben Link – nicht der
+    erste; die Abstimmung zeigt B."""
     own_company(db)
     _bank, child = expense(db, '2026-01-10')
     receipt(db, 'P-1', '2025-12-15', child)
@@ -2313,14 +2417,55 @@ def test_the_page_names_input_tax_paid_in_another_period_with_a_warning_and_a_li
     link = f'<a href="{INPUT_TAX_PATH}?year=2025&amp;month=12&amp;art=monat">{USTVA_INPUT_LINK_LABEL}</a>'
     hint = html_lib.escape(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='19,00'), quote=True)
     assert f'<p class="hint warnColor">{hint} {link}</p>' in december and december.count(link) == 2
+    assert html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.split('{')[0], quote=True) not in december
     assert tables_of(december)[1] == ['Abstimmung', RECON_HEAD, '-19,00 | 19,00 | 0,00 | 0,00 | 0,00']
     assert f'>Alle Konten auf-/zuklappen</button>{link}<form' in december                                 # neben dem Knopf zum PDF
     assert html_lib.escape(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='19,00'), quote=True) not in january
     january_link = f'<a href="{INPUT_TAX_PATH}?year=2026&amp;month=1&amp;art=monat">{USTVA_INPUT_LINK_LABEL}</a>'
-    assert january.count(january_link) == 1 and f'>Alle Konten auf-/zuklappen</button>{january_link}<form' in january
+    elsewhere = html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.format(count=1, tax='19,00'), quote=True)
+    assert f'<p class="hint warnColor">{elsewhere} {january_link}</p>' in january and january.count(january_link) == 2
+    assert f'>Alle Konten auf-/zuklappen</button>{january_link}<form' in january
     assert tables_of(january)[1] == ['Abstimmung', RECON_HEAD, '0,00 | 0,00 | 19,00 | -19,00 | 0,00']
-    assert [row for row in tables_of(january)[2] if 'anderen Zeitraum (zählt dort)' in row] == [
-        '▶ Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (zählt dort) | 1 | -100,00 | -19,00']
+    assert [row for row in tables_of(january)[2] if 'anderen Zeitraum (steht dort)' in row] == [
+        '▶ Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort) | 1 | -100,00 | -19,00']
+
+
+def test_the_page_names_the_input_tax_that_counts_in_another_period_with_count_tax_and_the_link_of_the_review_page(db):
+    """Der zweite Hinweis (``warnColor``, ``USTVA_INPUT_ELSEWHERE_TEXT``): Zahl und Vorsteuer (eine Ausgabe positiv, eine Erstattung negativ) der Sätze unter ``input_other_period`` – ob der
+    Beleg, ein gesetztes Datum oder das Datum des Satzes (Bankbewegung im Zeitraum) sie anderswohin stellt –, mit dem Link auf die Seite für das Vorsteuer-Datum. In dem Zeitraum, in dem sie zählen,
+    steht er nicht; ein gesetztes Datum löst dort auch den ersten Hinweis nicht aus."""
+    own_company(db)
+    _bank, by_receipt = expense(db, '2026-03-10')
+    receipt(db, 'P-2', '2026-02-20', by_receipt)
+    _bank, by_set = expense(db, '2026-03-12')
+    db.set_input_tax_date(by_set, '2026-04-02')
+    _bank, refund = expense(db, '2026-03-14', gross='23.80', tax='3.80')
+    db.set_input_tax_date(refund, '2026-04-03')
+    _bank, by_own_date = expense(db, '2026-03-31', own='2026-04-02')                                   # die Bankbewegung im März, der Satz vom 2.4.
+    expense(db, '2026-03-20')                                                                          # zählt im März: gehört nicht dazu
+    march = page_of(db, 2026, 3, 'monat')
+    link = f'<a href="{INPUT_TAX_PATH}?year=2026&amp;month=3&amp;art=monat">{USTVA_INPUT_LINK_LABEL}</a>'
+    elsewhere = html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.format(count=4, tax='53,20'), quote=True)             # 19,00 + 19,00 − 3,80 + 19,00
+    assert f'<p class="hint warnColor">{elsewhere} {link}</p>' in march and march.count(link) == 2                 # im Hinweis und neben dem Knopf zum PDF
+    assert [group.key for group in db.get_ustva(2026, 3, 'monat').unassigned] == ['input_other_period']
+    assert html_lib.escape(USTVA_INPUT_SHIFT_TEXT.split('{')[0], quote=True) not in march
+    april = page_of(db, 2026, 4, 'monat')                                                              # dort zählen sie: kein zweiter Hinweis, der erste nur für die ohne gesetztes Datum
+    assert html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.split('{')[0], quote=True) not in april
+    assert html_lib.escape(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='19,00'), quote=True) in april
+    assert html_lib.escape(USTVA_INPUT_SHIFT_TEXT.split('{')[0], quote=True) in page_of(db, 2026, 2, 'monat')
+
+
+def test_both_hints_stand_side_by_side_when_input_tax_comes_in_and_goes_out_of_a_period(db):
+    own_company(db)
+    _bank, moves_in = expense(db, '2026-03-05')                                                          # bezahlt im März, der Beleg vom 20.2.
+    receipt(db, 'P-3', '2026-02-20', moves_in)
+    _bank, moves_out = expense(db, '2026-02-10')                                                         # bezahlt im Februar, gesetzt auf den 2.3.
+    db.set_input_tax_date(moves_out, '2026-03-02')
+    february = page_of(db, 2026, 2, 'monat')
+    link = f'<a href="{INPUT_TAX_PATH}?year=2026&amp;month=2&amp;art=monat">{USTVA_INPUT_LINK_LABEL}</a>'
+    first = html_lib.escape(USTVA_INPUT_SHIFT_TEXT.format(count=1, tax='19,00'), quote=True)
+    second = html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.format(count=1, tax='19,00'), quote=True)
+    assert f'<p class="hint warnColor">{first} {link}</p><p class="hint warnColor">{second} {link}</p>' in february
 
 
 def test_the_review_link_stands_beside_the_pdf_button_for_every_kind_and_the_hint_only_when_there_is_something_to_name(worlds):
@@ -2331,6 +2476,7 @@ def test_the_review_link_stands_beside_the_pdf_button_for_every_kind_and_the_hin
         link = f'<a href="{INPUT_TAX_PATH}?year=2026&amp;month={month}&amp;art={kind}">{USTVA_INPUT_LINK_LABEL}</a>'
         assert page.count(link) == 1 and f'>Alle Konten auf-/zuklappen</button>{link}<form' in page
         assert html_lib.escape(USTVA_INPUT_SHIFT_TEXT.split('{')[0], quote=True) not in page
+        assert html_lib.escape(USTVA_INPUT_ELSEWHERE_TEXT.split('{')[0], quote=True) not in page
     assert page_of(worlds['susa'], 2026, 3, 'quartal').count('/ustva/input-tax') == 1
 
 
@@ -2371,7 +2517,7 @@ def test_the_unassigned_table_lists_every_group_the_bank_line_and_the_sum(db):
         '▶ Steuersatz und Steuerbetrag passen nicht zusammen | 1 | 119,00 | 0,00', '4400 Erlöse 19% USt | 1 | 119,00 | 0,00',
         '▶ Vorsteuer auf Privatkonten | 1 | -100,00 | -19,00', '2100 Privatentnahmen allgemein | 1 | -100,00 | -19,00',
         '▶ Satz mit anderem Datum als seine Bankbewegung (anderer Zeitraum) | 1 | 100,00 | 19,00', '4400 Erlöse 19% USt | 1 | 100,00 | 19,00',
-        '▶ Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (zählt dort) | 1 | -100,00 | -19,00', '6815 Bürobedarf | 1 | -100,00 | -19,00',
+        '▶ Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort) | 1 | -100,00 | -19,00', '6815 Bürobedarf | 1 | -100,00 | -19,00',
         '▶ Umbuchung Privat ↔ Erfolgskonto ohne Geldfluss | 2 | 0,00 | 0,00',
         '4645 Verwendung von Gegenständen für Zwecke außerhalb des Unternehmens 19 % USt (KFZ-Nutzung) | 2 | 0,00 | 0,00',
         '▶ Satz ohne Bankbewegung, den die EÜR nicht zählt | 1 | 100,00 | 19,00', '4400 Erlöse 19% USt | 1 | 100,00 | 19,00',

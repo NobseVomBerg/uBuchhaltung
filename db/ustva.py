@@ -78,9 +78,11 @@ SOURCE_EUER, SOURCE_OTHER_DATE, SOURCE_STANDALONE, SOURCE_INPUT_DATE = 'euer', '
 ORIGIN_SET, ORIGIN_DOCUMENT, ORIGIN_OWN = 'set', 'document', 'own'
 #: Die Verknüpfungen eines Belegs (``BookingDocuments.RelationType``), deren Datum als Vorsteuer-Datum gelten kann
 DOCUMENT_RELATIONS = ('receipt', 'invoice')
-#: Warum ein vorhandenes Belegdatum nicht galt (``InputTaxDate.refused``): Die Belege tragen verschiedene Daten (``documents_differ``), das Datum liegt nach der Zahlung (``document_after_payment``) oder
-#: mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor (``document_too_old``), oder das Zahlungsdatum ist nicht lesbar (``payment_unreadable``: Es lässt sich nichts vergleichen)
-DOCUMENTS_DIFFER, DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, PAYMENT_UNREADABLE = 'documents_differ', 'document_after_payment', 'document_too_old', 'payment_unreadable'
+#: Warum ein vorhandenes Belegdatum nicht galt (``InputTaxDate.refused``): Mindestens einer der betrachteten Belege hat kein lesbares Datum (``document_unreadable``), die Belege tragen verschiedene
+#: Daten (``documents_differ``), das Datum liegt nach der Zahlung (``document_after_payment``) oder mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor (``document_too_old``), oder das Zahlungsdatum ist
+#: nicht lesbar (``payment_unreadable``: Es lässt sich nichts vergleichen)
+DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, PAYMENT_UNREADABLE = (
+    'document_unreadable', 'documents_differ', 'document_after_payment', 'document_too_old', 'payment_unreadable')
 #: So viele Tage darf ein Belegdatum höchstens vor der Zahlung liegen (ein Jahr mit Schalttag): Ein älteres Datum ist meist ein Tippfehler oder ein alter Beleg, den jemand erst später zugeordnet hat –
 #: es gilt nicht, der Satz zählt nach seinem eigenen Datum und steht auf der Seite für das Vorsteuer-Datum. Ein gesetztes Datum hat diese Grenze nicht.
 DOCUMENT_MAX_AGE_DAYS = 366
@@ -96,7 +98,7 @@ UNASSIGNED_REASONS = {
     'rate_tax_mismatch': 'Steuersatz und Steuerbetrag passen nicht zusammen',
     'private_tax': 'Vorsteuer auf Privatkonten',
     'other_date': 'Satz mit anderem Datum als seine Bankbewegung (anderer Zeitraum)',
-    INPUT_OTHER_PERIOD: 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (zählt dort)',
+    INPUT_OTHER_PERIOD: 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort)',
     'private_transfer': 'Umbuchung Privat ↔ Erfolgskonto ohne Geldfluss',
     'no_bank': 'Satz ohne Bankbewegung, den die EÜR nicht zählt',
     'transfer_other': 'Umbuchung, die die Seite nicht zuordnet',
@@ -117,8 +119,8 @@ USTVA_MENU_LABEL = 'USt-Voranmeldung'
 USTVA_HINT_TEXT = ('Aus den Buchungen dieser App gerechnet, zum Übertragen in den Vordruck – die App übermittelt nichts. '
                    'Kein amtliches Formular; keine Steuerberatung, ersetzt nicht die Prüfung durch ein Steuerbüro.')
 USTVA_DATE_TEXT = ('Erlöse zählen nach dem Datum der Zahlung (Bankbewegung bzw. Kassenbuchung). Die Vorsteuer zählt nach dem Vorsteuer-Datum: dem gesetzten Datum, '
-                   'sonst dem Datum des Belegs, sonst dem Datum des Satzes. Das Datum des Belegs gilt nur, wenn alle verknüpften Belege dasselbe Datum tragen '
-                   'und es höchstens ein Jahr vor und nicht nach der Zahlung liegt.')
+                   'sonst dem Datum des Belegs, sonst dem Datum des Satzes. Das Datum des Belegs gilt nur, wenn alle verknüpften Belege dasselbe lesbare Datum tragen '
+                   'und es höchstens ein Jahr vor und nicht nach der Zahlung liegt. Ein gesetztes Datum, ein nachträglich verknüpfter oder umdatierter Beleg ändert auch die Zahlen früherer Zeiträume.')
 USTVA_ROUNDING_TEXT = ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
                        'rechnet; daraus ergibt sich Kennzahl 83. In den Vordruck gehören die vollen Euro zu 81 und 86 und die Vorsteuer (66). Die gebuchte Umsatzsteuer und '
                        'die Rundungsdifferenz stehen nur zur Abstimmung darunter, die Konten zeigen die gebuchte Steuer.')
@@ -133,6 +135,8 @@ USTVA_RECON_TEXT = ('Die gebuchte Steuer der Kennzahlen (nicht die des Vordrucks
                     '„Nicht zugeordnet“ (auch durch Vorsteuer, die in einem anderen Zeitraum dort steht) und durch Sätze mit anderem Datum als ihre Bankbewegung.')
 USTVA_INPUT_SHIFT_TEXT = ('Vorsteuer, die hier nach dem Datum des Belegs oder des Satzes zählt, obwohl die Zahlung in einem anderen Zeitraum liegt '
                           '(Anzahl der Sätze: {count}, zusammen {tax} € Vorsteuer).')
+USTVA_INPUT_ELSEWHERE_TEXT = ('Vorsteuer, die in diesem Zeitraum gebucht oder bezahlt ist, aber nach ihrem Vorsteuer-Datum in einem anderen Zeitraum zählt '
+                              '(Anzahl der Sätze: {count}, zusammen {tax} € Vorsteuer). Ist dieser Zeitraum schon abgegeben, bitte prüfen, ob die Vorsteuer dort enthalten ist.')
 USTVA_INPUT_LINK_LABEL = 'Vorsteuer-Datum prüfen'
 USTVA_SMALL_BUSINESS_TEXT = 'Bei Kleinunternehmerregelung ist in der Regel keine Voranmeldung abzugeben.'
 USTVA_SOLL_TEXT = ('Die eigene Firma ist auf Soll-Versteuerung gestellt. Diese Seite rechnet nur nach vereinnahmten Entgelten und zeigt '
@@ -255,41 +259,43 @@ def tax_on_whole_euros(whole: int, rate: int) -> int:
 
 class InputTaxDate(NamedTuple):
     """Das maßgebliche Vorsteuer-Datum eines Satzes (``input_tax_date``): ``date`` als ISO-Text (bei der Herkunft ``own`` das Datum des Satzes, wie es steht), ``origin``
-    (``ORIGIN_SET``, ``ORIGIN_DOCUMENT`` oder ``ORIGIN_OWN``) und ``refused``: warum ein vorhandenes Belegdatum nicht galt (``DOCUMENTS_DIFFER``, ``DOCUMENT_AFTER_PAYMENT``,
-    ``DOCUMENT_TOO_OLD``, ``PAYMENT_UNREADABLE``) – nur bei der Herkunft ``own``, sonst ``None``."""
+    (``ORIGIN_SET``, ``ORIGIN_DOCUMENT`` oder ``ORIGIN_OWN``) und ``refused``: warum ein vorhandenes Belegdatum nicht galt (``DOCUMENT_UNREADABLE``, ``DOCUMENTS_DIFFER``,
+    ``DOCUMENT_AFTER_PAYMENT``, ``DOCUMENT_TOO_OLD``, ``PAYMENT_UNREADABLE``) – nur bei der Herkunft ``own``, sonst ``None``."""
     date: str | None
     origin: str
     refused: str | None = None
 
 
-def document_dates_of(own, parent) -> tuple[str, ...]:
-    """Die lesbaren Daten der Belege, die für das Vorsteuer-Datum eines Satzes betrachtet werden: die Belege des Satzes selbst (``own``); hat er keinen mit lesbarem Datum, die Belege
-    seiner Bankbewegung (``parent``). Jedes Datum einmal, nach Datum geordnet; lesbar ist, was ``_strict_day`` liest – ein Kalendertag in der Form des gesetzten Datums, Jahr 1900 bis 2200
-    (jeder andere Wert, auch ``None``, zählt nicht)."""
-    for dates in (own, parent):
-        readable = tuple(sorted({text for text in dates if _strict_day(text) is not None}))
-        if readable:
-            return readable
-    return ()
+def document_dates_of(own, parent) -> tuple[str | None, ...]:
+    """Die Daten der Belege, die für das Vorsteuer-Datum eines Satzes betrachtet werden – EINE Ebene: die Belege des Satzes selbst (``own``); hat er keinen Beleg, die Belege seiner Bankbewegung
+    (``parent``). Hat der Satz Belege, aber keinen mit lesbarem Datum, bleibt es bei seiner Ebene – die Belege der Bankbewegung treten nie an ihre Stelle. Jedes lesbare Datum einmal, nach Datum
+    geordnet; lesbar ist, was ``_strict_day`` liest – ein Kalendertag in der Form des gesetzten Datums, Jahr 1900 bis 2200. Hat ein betrachteter Beleg kein lesbares Datum (jeder andere Wert,
+    auch ``None``), steht am Ende ein ``None`` (``input_tax_date``: ``DOCUMENT_UNREADABLE``). Ohne Belege: ``()``."""
+    level = tuple(own) or tuple(parent)
+    readable = tuple(sorted({text for text in level if _strict_day(text) is not None}))
+    return readable + (None,) if any(_strict_day(text) is None for text in level) else readable
 
 
 def input_tax_date(set_date, document_dates, entry_date, payment_date) -> InputTaxDate:
     """Das Vorsteuer-Datum eines Satzes – der Tag, nach dem die Voranmeldung seine Vorsteuer zählt – und seine Herkunft. EINE Stelle der Regel:
 
     1. Ist ein Datum gesetzt (``set_date``, ein lesbarer Kalendertag im Sinn von ``_strict_day``), gilt es (``ORIGIN_SET``) – auch nach der Zahlung und ohne Grenze davor.
-    2. Sonst das Datum der Belege (``ORIGIN_DOCUMENT``; ``document_dates``: ``document_dates_of``): Es gilt nur, wenn es mindestens ein lesbares Datum gibt (``_strict_day``), ALLE lesbaren Daten
-       gleich sind und dieses Datum weder nach dem Zahlungsdatum (``payment_date``) noch mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor liegt – ein Belegdatum kann der Tag des Uploads sein und
-       verschiebt die Vorsteuer nie von selbst nach hinten, ein viel älteres ist meist ein Tippfehler. Ein Zahlungsdatum, das kein lesbarer Kalendertag ist, lässt die Prüfung nicht zu: Das
-       Belegdatum gilt dann nicht. Warum es nicht galt, steht in ``refused`` (``DOCUMENTS_DIFFER``, ``DOCUMENT_AFTER_PAYMENT``, ``DOCUMENT_TOO_OLD``, ``PAYMENT_UNREADABLE``).
+    2. Sonst das Datum der Belege (``ORIGIN_DOCUMENT``; ``document_dates``: ``document_dates_of``): Es gilt nur, wenn JEDER betrachtete Beleg ein lesbares Datum hat (``_strict_day``; ein einziger
+       Beleg ohne lesbares Datum genügt für ``DOCUMENT_UNREADABLE`` – er kann der maßgebliche sein), alle diese Daten gleich sind und dieses Datum weder nach dem Zahlungsdatum (``payment_date``)
+       noch mehr als ``DOCUMENT_MAX_AGE_DAYS`` Tage davor liegt – ein Belegdatum kann der Tag des Uploads sein und verschiebt die Vorsteuer nie von selbst nach hinten, ein viel älteres ist meist
+       ein Tippfehler. Ein Zahlungsdatum, das kein lesbarer Kalendertag ist, lässt die Prüfung nicht zu: Das Belegdatum gilt dann nicht. Warum es nicht galt, steht in ``refused`` – in dieser
+       Reihenfolge: ``DOCUMENT_UNREADABLE``, ``DOCUMENTS_DIFFER``, ``PAYMENT_UNREADABLE``, ``DOCUMENT_AFTER_PAYMENT``, ``DOCUMENT_TOO_OLD``.
     3. Sonst das Datum des Satzes (``entry_date``, ``ORIGIN_OWN``)."""
     if _strict_day(set_date) is not None:
         return InputTaxDate(set_date, ORIGIN_SET)
-    readable = {text for text in document_dates if _strict_day(text) is not None}
+    dates = list(document_dates)
     refused = None
-    if len(readable) > 1:
+    if any(_strict_day(text) is None for text in dates):
+        refused = DOCUMENT_UNREADABLE
+    elif len(set(dates)) > 1:
         refused = DOCUMENTS_DIFFER
-    elif readable:
-        (day,) = readable
+    elif dates:
+        day = dates[0]
         paid = _strict_day(payment_date)
         if paid is None:
             refused = PAYMENT_UNREADABLE
@@ -312,9 +318,9 @@ class UstvaEntry:
     Steuerbetrag NULL ist 0). ``parent_date``: das Datum der Bankbewegung, nur bei einem Kind. ``asset_transfer``: Umbuchung Anlage ↔ Erfolgskonto
     (Sektion 3 der EÜR oder ``matching.is_asset_transfer``).
 
-    Das Vorsteuer-Datum: ``set_date`` (das gesetzte Datum, ``None`` = keines), ``document_dates`` (die lesbaren Daten der betrachteten Belege, ``document_dates_of``), daraus ``input_date``
-    und ``input_origin`` (``input_tax_date``) und ``document_refused`` (warum ein vorhandenes Belegdatum nicht galt). Ein Satz ohne diese Angaben (die Standardwerte, ``input_date`` ist
-    ``None``) zählt nach seinem eigenen Datum. ``payment_date``: das Datum der Zahlung – das der Bankbewegung, bei einem Satz ohne Bankbewegung sein eigenes."""
+    Das Vorsteuer-Datum: ``set_date`` (das gesetzte Datum, ``None`` = keines), ``document_dates`` (die Daten der betrachteten Belege, ``document_dates_of``; ein ``None`` steht für Belege ohne lesbares
+    Datum), daraus ``input_date`` und ``input_origin`` (``input_tax_date``) und ``document_refused`` (warum ein vorhandenes Belegdatum nicht galt). Ein Satz ohne diese Angaben (die Standardwerte,
+    ``input_date`` ist ``None``) zählt nach seinem eigenen Datum. ``payment_date``: das Datum der Zahlung – das der Bankbewegung, bei einem Satz ohne Bankbewegung sein eigenes."""
     booking_id: int
     source: str
     form: str
@@ -327,7 +333,7 @@ class UstvaEntry:
     parent_date: str | None
     asset_transfer: bool
     set_date: str | None = None
-    document_dates: tuple[str, ...] = ()
+    document_dates: tuple[str | None, ...] = ()
     input_date: str | None = None
     input_origin: str | None = None
     document_refused: str | None = None
@@ -691,6 +697,13 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
         has_small_business=any(line.number == SMALL_BUSINESS_ACCOUNT for group in groups if group.key == 'zero_rate' for line in group.accounts))
 
 
+def input_elsewhere(report: UstvaReport) -> tuple[int, int]:
+    """Zahl und Vorsteuer (positiv: eine Ausgabe, wie ``UstvaReport.input_hint_tax``) der Sätze, die im Zeitraum des Berichts unter ``input_other_period`` stehen – ``(0, 0)``, wenn es keine gibt.
+    Ihre Vorsteuer zählt nach dem Vorsteuer-Datum in einem anderen Zeitraum: der Hinweis ``USTVA_INPUT_ELSEWHERE_TEXT`` auf der Seite und im PDF."""
+    group = next((item for item in report.unassigned if item.key == INPUT_OTHER_PERIOD), None)
+    return (group.count, -group.tax) if group else (0, 0)
+
+
 # ── Die Seite für das Vorsteuer-Datum ─────────────────────────────────────────
 
 #: So viele Sätze nennt der Abschnitt „Gesetztes Datum, das derzeit nicht wirkt“ höchstens; der Rest steht als Zahl da (``InputTaxReview.set_more``)
@@ -727,7 +740,7 @@ def needs_review(entry: UstvaEntry, kind: str) -> bool:
 @dataclass(frozen=True)
 class InputTaxRow:
     """Ein Satz mit Vorsteuer auf der Seite für das Vorsteuer-Datum. ``payment_date``: die Zahlung (Datum der Bankbewegung, sonst des Satzes), ``entry_date``: das Datum des Satzes, ``account`` und
-    ``account_name``: das Zweckkonto, ``amount`` und ``tax``: Minor Units wie gebucht (eine Ausgabe ist negativ), ``document_dates``: die Daten der betrachteten Belege, ``set_date``: das gesetzte Datum
+    ``account_name``: das Zweckkonto, ``amount`` und ``tax``: Minor Units wie gebucht (eine Ausgabe ist negativ), ``document_dates``: die Daten der betrachteten Belege (``None``: ein Beleg ohne lesbares Datum), ``set_date``: das gesetzte Datum
     (``None`` = keines), ``input_date`` und ``origin``: das maßgebliche Vorsteuer-Datum und seine Herkunft (``input_tax_date``), ``refused``: warum ein vorhandenes Belegdatum nicht galt, ``counts_in``: der
     Anmeldezeitraum der Art des Berichts, in dem der Satz nach seinem Vorsteuer-Datum zählt (``period_label``; ``None``, wenn das Datum kein Kalendertag ist und der Satz in diesem Zeitraum nicht zählt),
     ``target``: wohin ``assign`` den Satz in diesem Zeitraum stellt (Kennzahl 66, ein Grund der Vorsteuer oder ``INPUT_OTHER_PERIOD``), ``text`` und ``document_number``: Buchungstext und Beleg-Nr. des Satzes."""
@@ -738,7 +751,7 @@ class InputTaxRow:
     account_name: str
     amount: int
     tax: int
-    document_dates: tuple[str, ...]
+    document_dates: tuple[str | None, ...]
     set_date: str | None
     input_date: str | None
     origin: str | None

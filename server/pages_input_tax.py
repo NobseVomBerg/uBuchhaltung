@@ -25,7 +25,7 @@ from urllib.parse import quote
 from db import Database
 from db.bwa import format_amount
 from db.euer import german_date
-from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
+from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
                       INPUT_OTHER_PERIOD, KZ_66, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE, UNASSIGNED_REASONS, USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE,
                       USTVA_UNSET_TEXT, InputTaxRow, SetDateRow, account_text, period_label, ustva_period)
 from .pages import Footer, Header1, Header2, Header3, script_json
@@ -38,7 +38,8 @@ TEXT_MAX = 60                                         # so viele Zeichen von Buc
 INPUT_TAX_HEADING = 'Vorsteuer-Datum'
 INPUT_TAX_INTRO = ('Das Vorsteuer-Datum ist der Tag, an dem die Leistung erbracht ist und die Rechnung vorliegt; die Voranmeldung zählt die Vorsteuer eines Satzes in dem Zeitraum, in den dieser Tag fällt. '
                    'Ist keines gesetzt, gilt das Datum des Belegs, sonst das Datum des Satzes; die EÜR bleibt bei der Zahlung. '
-                   'Ein gesetztes Datum ändert auch die Zahlen früherer Zeiträume der Voranmeldung.')
+                   'Bei einer Zahlung vor der Leistung (Anzahlung) gilt der Tag, an dem Rechnung und Zahlung vorliegen – bitte das Datum dann setzen. '
+                   'Ein gesetztes Datum, ein nachträglich verknüpfter oder umdatierter Beleg ändert auch die Zahlen früherer Zeiträume der Voranmeldung.')
 INPUT_TAX_BACK_LABEL = 'Zurück zur Voranmeldung'
 INPUT_TAX_ALL_LABEL = 'Alle Sätze mit Vorsteuer zeigen'
 INPUT_TAX_REVIEW_LABEL = 'Nur Sätze zum Prüfen zeigen'
@@ -48,7 +49,9 @@ INPUT_TAX_NONE_ALL_TEXT = 'Keine Sätze mit Vorsteuer in diesem Zeitraum.'
 INPUT_TAX_COLUMNS = ('Zahlung', 'Datum des Satzes', 'Buchungstext', 'Beleg-Nr.', 'Konto', 'Betrag €', 'Steuer €', 'Belegdatum', 'Vorsteuer-Datum', 'Zählt für', 'Vermerk', 'Datum setzen')
 INPUT_TAX_NUMERIC_COLUMNS = ('Betrag €', 'Steuer €')
 INPUT_TAX_ORIGIN_LABELS = {ORIGIN_SET: 'gesetzt', ORIGIN_DOCUMENT: 'Belegdatum', ORIGIN_OWN: 'Datum des Satzes'}
-INPUT_TAX_REFUSED_NOTES = {DOCUMENT_AFTER_PAYMENT: 'Belegdatum nach der Zahlung – nicht übernommen', DOCUMENTS_DIFFER: 'Belege mit verschiedenen Daten – nicht übernommen',
+INPUT_TAX_UNREADABLE_DATE = 'nicht lesbar'           # steht in der Spalte „Belegdatum“ für einen Beleg, dessen Datum sich nicht lesen lässt
+INPUT_TAX_REFUSED_NOTES = {DOCUMENT_UNREADABLE: 'Belegdatum nicht lesbar – nicht übernommen',
+                           DOCUMENT_AFTER_PAYMENT: 'Belegdatum nach der Zahlung – nicht übernommen', DOCUMENTS_DIFFER: 'Belege mit verschiedenen Daten – nicht übernommen',
                            DOCUMENT_TOO_OLD: 'Belegdatum mehr als ein Jahr vor der Zahlung – nicht übernommen', PAYMENT_UNREADABLE: 'Zahlungsdatum nicht lesbar – Belegdatum nicht übernommen'}
 INPUT_TAX_UNASSIGNED_NOTE = 'Steht unter „Nicht zugeordnet“: {reason}'
 INPUT_TAX_DATE_LABEL = 'Vorsteuer-Datum'
@@ -145,7 +148,7 @@ def _notes(row: InputTaxRow) -> str:
 
 def _review_row(row: InputTaxRow) -> str:
     """Eine Zeile der Tabelle: die ID des Satzes steht als ``data-ustva-id`` an ihr, das Skript liest sie von dort."""
-    documents = ', '.join(_day(day) for day in row.document_dates) or '–'
+    documents = ', '.join(INPUT_TAX_UNREADABLE_DATE if day is None else _day(day) for day in row.document_dates) or '–'
     origin = INPUT_TAX_ORIGIN_LABELS.get(row.origin, '')
     counted = f'{_day(row.input_date)} ({origin})' if origin else _day(row.input_date)
     value = f' value="{_esc(row.set_date)}"' if row.set_date else ''
