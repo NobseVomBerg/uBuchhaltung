@@ -9,6 +9,7 @@ Wird angezeigt wenn noch kein eigener Kontakt und kein Bankkonto angelegt sind.
 import html as _html
 from db import Database
 from .pages import Header1, Header2, Header3, Footer
+from .pages_contacts import VAT_METHOD_HINT, _vat_method_opts
 
 
 def PageSetupStart(error_msg=None, username='admin') -> str:
@@ -129,6 +130,11 @@ def PageSetup(db: Database, message: str = '') -> str:
           <td><label for="tax_id">USt-ID</label></td>
           <td><input type="text" id="tax_id" name="tax_id" size="20"
                      placeholder="DE123456789"></td>
+        </tr>
+        <tr>
+          <td><label for="vat_method">Besteuerungsart (Umsatzsteuer):</label></td>
+          <td><select id="vat_method" name="vat_method">{_vat_method_opts(None)}</select>
+              <small class="muted">{_html.escape(VAT_METHOD_HINT, quote=True)}</small></td>
         </tr>
         <tr>
           <td><label for="email">E-Mail</label></td>

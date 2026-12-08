@@ -18,7 +18,6 @@ Fragen zu Steuern, Kontierung und DATEV, die ein Steuerbüro beantworten kann, s
 - WISO-Datenbank-Import: Rechnungen mit mehreren Steuersätzen je Position übernehmen (heute ein Satz im Kopf, die Prüfliste nennt sie `unflagged_rate_mix`)
 - Privatanteil als Teilbuchung: Zu einer Ausgabe auf einem Konto mit Privatanteil entsteht ein eigener Satz „2100 an 4640“ mit Umsatzsteuer unter derselben Bankbewegung (importierte WISO-Bestände enthalten solche Sätze); der Import prüft, ob das Konto der App denselben Anteil trägt. Heute wirkt `PrivateSharePercent` nirgends, der nicht abziehbare Anteil hat kein Feld; braucht einen Entwurf (Buchungsmaske, Split-Editor, Steuer der Wertabgabe)
 - Gesamtsicherung auf Administrator-Ebene: `auth.db` und `config.json` stecken in keiner Benutzer-Sicherung
-- Besteuerungsart der eigenen Firma: Die Ersteinrichtung fragt sie nicht ab; bei einem neuen Kontakt erscheint das Feld erst nach dem Speichern
 - Demodaten: eingefrorener Testbestand mit festen Sollwerten (Golden-Datei für einen festen Stichtag); im Profil `test` überlappt das Kleinunternehmerjahr das handgepflegte Szenario
 - Lastschrift (59) in der E-Rechnung: Mandatsreferenz, Gläubiger-ID und IBAN des Kunden (BR-DE-25, -30, -31) – heute gibt es keine Zahlungsart 59
 - Karte in der XRechnung: Ziffern der Kartennummer (BT-87, BR-DE-24) – heute lässt die Karte das UBL aus, die CII im PDF entsteht
