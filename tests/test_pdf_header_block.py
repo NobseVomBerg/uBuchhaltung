@@ -77,6 +77,7 @@ def test_an_invoice_without_a_delivery_date_or_customer_number_leaves_no_gap(wor
 def test_the_quote_block_follows_the_form(world):
     qid = add_document(world.db, '26A001', 'quote', own_id=world.own, customer_id=world.customer)
     set_column(world.db, qid, 'ValidUntil', '2026-04-03')
+    set_column(world.db, qid, 'DeliveryDate', None)                  # ein Angebot ohne geplanten Leistungstermin (``add_document`` gibt jedem Beleg ein Leistungsdatum); mit ihm: tests/test_quote_service_period.py
     rows = header_rows(generate_quote_pdf(world.db, qid)[0])
     assert [(label, value) for label, value, _, _ in rows] == [
         ('Datum:', '2026-03-04'), ('gültig bis:', '2026-04-03'), ('Angebots-Nr.:', '26A001'), ('Kunden-Nr.:', 'K-100')]
@@ -91,9 +92,10 @@ def test_the_forms_name_the_rows_in_the_same_order_as_the_pdf(world):
         table = html.split('class="invoice-meta-table"')[1].split('</table>')[0]
         return [label.replace('&uuml;', 'ü') for label in re.findall(r'<tr><td[^>]*>([^<]+)</td>', table)]
 
-    # „bis:“ ist das Ende des Leistungszeitraums; das PDF nennt es nur, wenn es eines gibt („Leistungszeitraum:“ mit dem Beginn, darunter „bis …“)
+    # „bis:“ ist das Ende des Leistungszeitraums; das PDF nennt es nur, wenn es eines gibt („Leistungszeitraum:“ mit dem Beginn, darunter „bis …“); beim Angebot heißt
+    # der Beginn in der Maske „Leistung:“ (geplant), im PDF „Leistungsdatum:“ bzw. „Leistungszeitraum:“
     assert form_labels(PageInvoice(world.db)) == ['Rechnungsdatum:', 'Leistungsdatum:', 'bis:', 'Rechnungs-Nr.:', 'Kunden-Nr.:']
-    assert form_labels(PageQuote(world.db)) == ['Datum:', 'gültig bis:', 'Angebots-Nr.:', 'Kunden-Nr.:']
+    assert form_labels(PageQuote(world.db)) == ['Datum:', 'gültig bis:', 'Leistung:', 'bis:', 'Angebots-Nr.:', 'Kunden-Nr.:']
 
 
 def test_no_label_runs_into_its_value(world):

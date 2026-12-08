@@ -13,7 +13,7 @@ import datetime
 import html as _html
 from db import Database
 from db.invoice_payments import has_mixed_rates
-from db.invoices import InvoiceCol
+from db.invoices import SERVICE_PERIOD_MESSAGE, InvoiceCol
 from money import fmt_eur
 from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
@@ -206,6 +206,8 @@ def _quote_form_html(db: Database, quote_id=None):
         selected_customer_id = existing[13]
         quote_status = existing[40]
         valid_until = existing[46] if len(existing) > 46 else ''
+        delivery_date = existing[25] if len(existing) > 25 else ''
+        service_date_end = existing[InvoiceCol.SERVICE_DATE_END] if len(existing) > InvoiceCol.SERVICE_DATE_END else ''
         # Fließtext: auch Altbestand läuft über die Positivliste, nie roh in die Seite
         intro_text = sanitize_richtext(existing[47] if len(existing) > 47 else '')
         closing_text = sanitize_richtext(existing[48] if len(existing) > 48 else '')
@@ -231,6 +233,8 @@ def _quote_form_html(db: Database, quote_id=None):
         selected_customer_id = None
         quote_status = 'draft'
         valid_until = ''
+        delivery_date = ''
+        service_date_end = ''
         intro_text = ''
         closing_text = ''
         tax_pct = 19
@@ -307,8 +311,13 @@ def _quote_form_html(db: Database, quote_id=None):
             <div class="invoice-meta">
                 <table class="invoice-meta-table">'''
     s += f'<tr><td>Datum:</td><td><input type="date" id="quote_date" value="{_html.escape(str(quote_date))}" style="width:150px;"></td></tr>'
-    # die beiden Daten zusammen, dann die Nummern – wie bei der Rechnung (das PDF folgt dieser Reihenfolge)
+    # die Daten zusammen, dann die Nummern – wie bei der Rechnung (das PDF folgt dieser Reihenfolge)
     s += f'<tr><td>g&uuml;ltig bis:</td><td><input type="date" id="valid_until" value="{_html.escape(str(valid_until or ""))}" style="width:150px;"></td></tr>'
+    # geplanter Leistungstermin bzw. -zeitraum (beide freiwillig; die Rechnung übernimmt sie bei der Umwandlung)
+    s += ('<tr><td title="Geplantes Datum der Leistung bzw. Beginn des Leistungszeitraums – leer, wenn noch offen">Leistung:</td>'
+          f'<td><input type="date" id="delivery_date" value="{_html.escape(str(delivery_date or ""))}" style="width:150px;"></td></tr>')
+    s += ('<tr><td title="Ende des Leistungszeitraums – leer, wenn die Leistung an einem Tag erbracht wird">bis:</td>'
+          f'<td><input type="date" id="service_date_end" value="{_html.escape(str(service_date_end or ""))}" style="width:150px;"></td></tr>')
     s += f'<tr><td>Angebots-Nr.:</td><td><input type="text" id="quote_number" value="{_html.escape(quote_number)}" style="width:150px;"></td></tr>'
     s += '''
                     <tr><td>Kunden-Nr.:</td><td><input type="text" id="customer_number" readonly style="width:150px; background-color:#f0f0f0;"></td></tr>
@@ -643,6 +652,14 @@ def _quote_form_html(db: Database, quote_id=None):
             if (!number) { showMessage('Bitte Angebotsnummer eingeben.', 'error'); return; }
             const date = document.getElementById('quote_date').value;
             if (!date) { showMessage('Bitte Angebotsdatum wählen.', 'error'); return; }
+            // Leistungsdatum und Ende des Leistungszeitraums sind freiwillig; ein Ende braucht einen Beginn und liegt nicht davor (der Server prüft es ebenso)
+            const deliveryDate = document.getElementById('delivery_date').value;
+            const serviceDateEnd = document.getElementById('service_date_end').value;
+            if (serviceDateEnd && (!deliveryDate || serviceDateEnd < deliveryDate)) {
+                showMessage(__SERVICE_PERIOD_MESSAGE__, 'error');
+                document.getElementById('service_date_end').focus();
+                return;
+            }
             // Steuersatz NaN-sicher lesen (0% darf nicht zu 19% werden).
             // Kleinunternehmer (§19): keine USt -> effektiver Satz 0, Flag showTax=false.
             const showTax = document.getElementById('show_tax').checked;
@@ -671,6 +688,8 @@ def _quote_form_html(db: Database, quote_id=None):
                 quoteNumber: number, quoteDate: date,
                 customerId: parseInt(custId), ownCompanyId: parseInt(ownId),
                 validUntil: document.getElementById('valid_until').value || null,
+                deliveryDate: deliveryDate || null,
+                serviceDateEnd: serviceDateEnd || null,
                 introText: document.getElementById('intro_text_editor').innerHTML || null,
                 closingText: document.getElementById('closing_text_editor').innerHTML || null,
                 taxRate: taxRate/100, showTax: showTax, status: status, items: items,
@@ -713,7 +732,7 @@ def _quote_form_html(db: Database, quote_id=None):
             });
         }
     </script>
-    '''
+    '''.replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE))      # nur im festen Text des Skripts, nie über die fertige Seite (unten)
     # Steuersatz-Feld, USt-Häkchen und Vorbelegungshinweis stehen an ihrer Stelle im Formular (oben, beim Aufbau): Eine Ersetzung von Platzhaltern über die fertige
     # Seite träfe auch jeden Wert aus der Datenbank, der einen Platzhaltertext enthält (eine Bezeichnung, einen Kunden, einen Artikel, den Einleitungstext).
     return s

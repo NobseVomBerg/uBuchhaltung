@@ -14,6 +14,8 @@ Phase 1 ist einseitig; der mehrseitige Fließtext-Satz folgt in Phase 2.
 import datetime
 import os
 from db import Database
+from db.invoices import InvoiceCol, service_period
+from db.invoice_versions import is_iso_date
 from .pdf_core import (load_image_xobject, build_multi_page_pdf, resolve_logo_path,
                        safe_filename_component)
 from . import pdf_document as D
@@ -112,10 +114,18 @@ def generate_quote_pdf(db: Database, quote_id: int):
     # ── Content-Stream (seitenfähig) ──────────────────────────────────────────
     flow = D.PageFlow([col_address, col_contact, []])
 
-    # Reihenfolge und Bezeichnungen wie im Eingabeformular (``pages_quote``): die beiden Daten zusammen, dann die Nummern
+    # Reihenfolge und Bezeichnungen wie im Eingabeformular (``pages_quote``): die Daten zusammen, dann die Nummern
     meta = [("Datum:", quote_date)]
     if valid_until:
         meta.append(("gültig bis:", valid_until))
+    # Der geplante Leistungszeitraum steht wie im Rechnungs-PDF in zwei Zeilen („Leistungszeitraum:“ mit dem Beginn, darunter „bis“ mit dem Ende, ISO wie die übrigen
+    # Kopfdaten); ``draw_letterhead`` setzt die Zeilen der Reihe nach und beginnt die Tabelle unter dem Kopf: Mehr Zeilen schieben sie nach unten
+    delivery_date = quote[25]
+    period = service_period(delivery_date, quote[InvoiceCol.SERVICE_DATE_END] if len(quote) > InvoiceCol.SERVICE_DATE_END else None)
+    if period:
+        meta += [("Leistungszeitraum:", delivery_date), ("", f"bis {period[1].isoformat()}")]
+    elif is_iso_date(delivery_date):                # nur ein Kalendertag wird gedruckt – wie die Umwandlung in eine Rechnung ihn liest
+        meta.append(("Leistungsdatum:", delivery_date))
     meta.append(("Angebots-Nr.:", quote_number))
     if buyer_customer_number:
         meta.append(("Kunden-Nr.:", buyer_customer_number))

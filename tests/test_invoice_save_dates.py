@@ -14,7 +14,7 @@
   wo sie bei brauchbaren Daten greifen.
 * **Eine eingefrorene Rechnung** prüft ihr Rechnungsdatum nicht (gesperrt: der Wert geht roh in den Vergleich der Sperre, ein Altwert blockiert keine Berichtigung); ihr Leistungsdatum prüft die Berichtigung selbst
   (``Database.correct_invoice``).
-* **Das Angebot** hat ein Angebotsdatum (Pflicht) und „gültig bis“ (freiwillig, ``test_quote_save_fields.py``), aber kein Leistungsdatum.
+* **Das Angebot** hat ein Angebotsdatum (Pflicht), „gültig bis“ und ein geplantes Leistungsdatum (beide freiwillig, ``test_quote_save_fields.py``, ``test_quote_service_period.py``).
 * **Die Maske** schickt nur, was durchgeht (das echte Skript der Seite, in Node).
 
 Alle Namen, Adressen und Nummern sind erfundene Testwerte.
@@ -474,12 +474,14 @@ def test_an_empty_valid_until_stays_allowed_next_to_a_usable_quote_date(world, e
     assert status == 200 and answer['success'] is True
 
 
-def test_a_quote_has_no_delivery_date_to_check(world):
-    """Das Angebot liest und speichert kein Leistungsdatum: Der Schlüssel im Formular bleibt ohne Wirkung."""
+def test_a_quote_checks_a_delivery_date_it_is_given(world, two_quotes):
+    """Das geplante Leistungsdatum des Angebots ist freiwillig (``test_quote_service_period.py``); ist eines da, gilt dasselbe wie bei der Rechnung: ein Kalendertag."""
+    before = snapshot(world.db)
+
     answer, status = send(quote_form(world, deliveryDate='übermorgen'))
 
-    assert status == 200 and answer['success'] is True
-    assert cells(world.db, answer['quote_id'])[2:] == ('null', None)
+    assert (answer, status) == ({'success': False, 'error': DELIVERY_MESSAGE}, 400)
+    assert snapshot(world.db) == before
 
 
 def test_the_sentence_of_the_quote_never_names_the_value_of_the_request(world):

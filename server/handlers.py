@@ -5291,7 +5291,8 @@ def handle_quote_save(post_body: bytes):
     eine unvollständige Position), bleibt nichts halb gespeichert zurück – auch keine verbrauchte
     Angebotsnummer (``allocate_document_number``). Eine Aktualisierung trifft nur ein Angebot – die ID
     einer Rechnung wird abgewiesen und nichts verändert – und fasst nie einen Zähler an. ``quoteId`` liest sie streng wie die Rechnung ihre ID (``_document_id``) und antwortet mit der ID als Zahl,
-    ``quoteDate`` ist ein Kalendertag (``_check_day``), ``validUntil`` leer oder ein Kalendertag (``_check_optional_day``). Position, Menge und Steuersätze stehen als
+    ``quoteDate`` ist ein Kalendertag (``_check_day``), ``validUntil`` leer oder ein Kalendertag (``_check_optional_day``), ``deliveryDate`` (geplantes Leistungsdatum) leer – dann NULL – oder ein Kalendertag
+    (``_check_day``), ``serviceDateEnd`` leer oder ein Ende nach dem Beginn (``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab). Position, Menge und Steuersätze stehen als
     Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine ID und ein Datum, die sich nicht lesen lassen, eine Position, die sich nicht lesen
     lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
@@ -5304,6 +5305,8 @@ def handle_quote_save(post_body: bytes):
         customer_id = data.get('customerId')
         own_company_id = data.get('ownCompanyId')
         valid_until = data.get('validUntil')
+        delivery_date = data.get('deliveryDate')
+        service_end = data.get('serviceDateEnd')
         intro_text = _sanitize_richtext(data.get('introText'))
         closing_text = _sanitize_richtext(data.get('closingText'))
         tax_rate = data.get('taxRate')
@@ -5319,6 +5322,16 @@ def handle_quote_save(post_body: bytes):
             return json.dumps({'success': False, 'error': 'Mindestens eine Position erforderlich'}).encode()
         _check_day(quote_date, QUOTE_DATE_INVALID)
         _check_optional_day(valid_until, VALID_UNTIL_INVALID)
+        # Das geplante Leistungsdatum und das Ende des Leistungszeitraums sind freiwillig: leer ist NULL, sonst ein Kalendertag und ein Ende nach dem Beginn
+        # (wie bei der Rechnung, ``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab)
+        if _blank(delivery_date):
+            delivery_date = None
+        else:
+            _check_day(delivery_date, DELIVERY_DATE_INVALID)
+        try:
+            service_end = normalize_service_end(delivery_date, service_end)
+        except ValueError as invalid:
+            raise _SaveRefused(str(invalid), 400) from None
 
         # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
         # ``_tax_fields``, wie bei der Rechnung (es liest die Stammdaten nur, wenn eine ``taxRateId`` da ist)
@@ -5370,6 +5383,8 @@ def handle_quote_save(post_body: bytes):
             'status': status,
             'document_type': 'quote',
             'valid_until': valid_until,
+            'delivery_date': delivery_date,
+            'service_date_end': service_end,
             'intro_text': intro_text,
             'closing_text': closing_text,
         }
@@ -5431,7 +5446,7 @@ def _save_quote_update(tx, quote_id, doc):
                 SellerVATID=?, SellerEmail=?, SellerPhone=?,
                 CustomerId=?, BuyerName=?, BuyerCompany=?, BuyerStreet=?, BuyerPostalCode=?, BuyerCity=?, BuyerCountry=?, BuyerVATID=?,
                 Currency=?, TaxCategory=?, TaxRate=?, SumNet=?, TaxAmount=?, SumGross=?, AmountDue=?,
-                Status=?, ValidUntil=?, IntroText=?, ClosingText=?, MixedTaxRates=?
+                Status=?, ValidUntil=?, DeliveryDate=?, ServiceDateEnd=?, IntroText=?, ClosingText=?, MixedTaxRates=?
             WHERE ID=? AND DocumentType='quote' AND ''' + QUOTE_STAYS_CONVERTED_SQL + ''' 
         ''', (
             doc['invoice_number'], doc['invoice_date'], doc['own_company_id'],
@@ -5441,7 +5456,7 @@ def _save_quote_update(tx, quote_id, doc):
             doc['currency'], doc['tax_category'], doc['tax_rate'],
             to_minor(doc['sum_net'] or 0), to_minor(doc['tax_amount'] or 0),
             to_minor(doc['sum_gross'] or 0), to_minor(doc['amount_due'] or 0),
-            doc['status'], doc['valid_until'], doc['intro_text'], doc['closing_text'], doc['mixed_tax_rates'],
+            doc['status'], doc['valid_until'], doc['delivery_date'], doc['service_date_end'], doc['intro_text'], doc['closing_text'], doc['mixed_tax_rates'],
             quote_id, doc['status'],
         ))
     if cursor.rowcount == 0:
