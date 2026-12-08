@@ -606,7 +606,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             const note = document.getElementById('datevStackHint');
             if (!form || !note || !window.fetch) return;
             const failed = {_script_json(DATEV_FETCH_FAILED)};
-            const refused = {_script_json(DATEV_FETCH_REFUSED)};
+            const denied = {_script_json(DATEV_FETCH_REFUSED)};
             /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
             function plain(value) {{
                 try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
@@ -619,7 +619,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 note.textContent = '';
                 fetch(form.action, {{method: 'POST', body: new URLSearchParams(new FormData(form))}}).then(function(r) {{
                     if (r.redirected) {{ window.location.href = r.url; return null; }}
-                    if (r.status === 403) {{ appMsg(refused, 'error'); return null; }}
+                    if (r.status === 403) {{ appMsg(denied, 'error'); return null; }}
                     if (!r.ok) throw new Error('status');
                     const hint = plain(r.headers.get('X-Datev-Hint'));
                     const name = plain(r.headers.get('X-Filename'));
