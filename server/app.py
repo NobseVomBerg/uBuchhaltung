@@ -2543,6 +2543,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     self.send_header("Content-Disposition",
                                      f'attachment; filename="{filename}"')
                     self.send_header("Content-Length", str(len(csv_data)))
+                    # Für das Skript der Seite, das den Stapel holt und speichert: Dateiname und – wenn es einen gibt – der Hinweis
+                    # zum Stapel, beide prozentkodiert (ein Kopf trägt nur Latin-1). Die Bytes der Datei bleiben, wie sie sind.
+                    self.send_header("X-Filename", quote(filename, safe=''))
+                    hint = getattr(csv_data, 'hint', '')
+                    if hint:
+                        self.send_header("X-Datev-Hint", quote(hint, safe=''))
                     self.end_headers()
                     self.wfile.write(csv_data)
                 else:

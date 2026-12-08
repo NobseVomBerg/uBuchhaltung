@@ -1186,8 +1186,8 @@ def test_the_page_never_writes(world):
 
 
 def test_the_page_carries_the_permanent_note_on_transfers_in_the_datev_block(world):
-    """Der Export liefert eine Datei – kein Skript sieht seine Antwort. Was er bei Überträgen weglässt, steht deshalb dauerhaft
-    im DATEV-Abschnitt, samt dem Hinweis, dass jede Zeile stehen bleibt, wo es nicht sicher zu erkennen ist."""
+    """Was der Export bei Überträgen weglässt, steht dauerhaft im DATEV-Abschnitt – auch für den, der die Datei ohne Skript lädt –,
+    samt dem Hinweis, dass jede Zeile stehen bleibt, wo es nicht sicher zu erkennen ist."""
     page = PageMiscellaneous(world.db)
     block = page.split('<h2>DATEV Export</h2>')[1].split('<h2>Zahlungszuordnungen</h2>')[0]
     assert DATEV_TRANSFER_NOTE == ('Überträge zwischen eigenen Konten, die auf beiden Bankbewegungen kontiert sind, stehen nur '
