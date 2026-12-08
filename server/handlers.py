@@ -5845,6 +5845,38 @@ def handle_worktime_pdf(db: Database, person_id, date_from, date_to, with_notes=
         return None, None
 
 
+WORKTIME_ZIP_EMPTY = 'Keine Arbeitszeiten im Zeitraum.'
+WORKTIME_ZIP_UNREADABLE = 'Ein Arbeitseintrag trägt einen Kundenwert, der sich nicht lesen lässt – kein ZIP.'
+WORKTIME_ZIP_FAILED = 'Fehler beim Erstellen des ZIP.'
+
+
+def handle_worktime_zip(db: Database, person_id, date_from, date_to, with_notes=False, with_location=False,
+                        with_empty_days=True):
+    """ZIP mit je einem Stundenzettel je Kunde für den Download erzeugen (``GET /worktime/zip``). Returns ``(status, body, filename)``:
+    ``(200, zip_bytes, filename)``; ``(404, WORKTIME_ZIP_EMPTY, None)``, wenn die Person im Zeitraum keine Arbeit hat (kein
+    leeres ZIP); ``(409, WORKTIME_ZIP_UNREADABLE, None)``, wenn ein Arbeitseintrag einen Kundenwert trägt, der sich nicht lesen lässt
+    (seine Stunden fehlten sonst still – die Antwort nennt nie den Wert, das Server-Log den Eintrag); ``(500, WORKTIME_ZIP_FAILED,
+    None)``, wenn ein Zettel scheitert – nie ein ZIP, dem ein Kunde fehlt. Der volle Fehler steht im Server-Log, die Antwort nennt
+    nie einen Ausnahmetext.
+
+    Der Download ist ein GET: Er liest nur und legt nichts auf der Platte ab (``store=False``)."""
+    from export.pdf_worktime import WorktimeZipRefused, generate_worktime_zip
+    try:
+        zip_bytes, filename = generate_worktime_zip(db, int(person_id), date_from, date_to, with_notes=with_notes,
+                                                    with_location=with_location, with_empty_days=with_empty_days)
+    except WorktimeZipRefused as e:
+        print(f"Worktime ZIP refused: {e}")
+        return 409, WORKTIME_ZIP_UNREADABLE, None
+    except Exception as e:
+        import traceback
+        print(f"Error generating worktime ZIP: {e}")
+        traceback.print_exc()
+        return 500, WORKTIME_ZIP_FAILED, None
+    if zip_bytes is None:
+        return 404, WORKTIME_ZIP_EMPTY, None
+    return 200, zip_bytes, filename
+
+
 def handle_bwa_pdf(db: Database, query, with_accounts: bool, today: datetime.date):
     """PDF der betriebswirtschaftlichen Auswertung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
 

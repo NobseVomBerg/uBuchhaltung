@@ -372,7 +372,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 
 ### Arbeitszeiten (`/worktime`)
 - Zeiterfassung je Person (Arbeit, Urlaub, Krank, Feiertag) mit Pausen, Einsatzort und Kundenzuordnung; Überlappungsprüfung; Schichten über Mitternacht.
-- PDF-Stundenzettel, je Kunde filterbar. Regeln: [`docs/regeln/zeiten-fahrten.md`](docs/regeln/zeiten-fahrten.md)
+- PDF-Stundenzettel, je Kunde filterbar oder je Kunde ein Zettel zusammen als ZIP. Regeln: [`docs/regeln/zeiten-fahrten.md`](docs/regeln/zeiten-fahrten.md)
 
 ### Fahrtenbuch (`/trips`)
 - Fahrten je Fahrer mit Start, Ziel, km-Ständen und Belegverknüpfung; locker nutzbar (einzelne Fahrten, ohne Tachostand, in beliebiger Reihenfolge).

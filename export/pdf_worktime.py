@@ -13,7 +13,8 @@ der Tabelle stehen Summe und zwei Unterschriftenblöcke, zusammen auf der letzte
 
 Mit einem Kundenfilter (``customer``) kommen nur die Einträge auf den Zettel, die
 ``entry_matches_customer`` – dieselbe Regel wie auf der Seite – dazu zählt; Kopf (``Kunde: …``), rechter
-Unterschriftenblock und Dateiname nennen den Kunden.
+Unterschriftenblock und Dateiname nennen den Kunden. ``generate_worktime_zip`` packt je Kunde mit Arbeit im
+Zeitraum einen solchen Zettel in ein ZIP.
 
 Die Info-Spalte nennt die Art des Tages (Urlaub, Feiertag …), auf Wunsch den Arbeitsort
 (``with_location``), die Pausenzeiten und auf Wunsch die Notiz (``with_notes``). Was nicht in
@@ -23,8 +24,10 @@ Textzeilen statt mit Tabellenzeilen.
 """
 import datetime
 import functools
+import io
 import os
 import re
+import zipfile
 from db import Database
 from .pdf_core import (escape_pdf_string, load_image_xobject, build_multi_page_pdf, logo_display_size,
                        resolve_logo_path, to_winansi_bytes)
@@ -212,6 +215,34 @@ def _file_part(name):
     return kept.strip()[:FILE_PART_LENGTH].strip().replace(' ', '_')
 
 
+def _person_name(person, person_id):
+    """Der Name der Person für Kopf und Dateiname; ohne Kontakt „Person <ID>“."""
+    return (person[3] if person else None) or f'Person {person_id}'
+
+
+def _customer_name(contact, customer_id):
+    """Der Name eines Kunden für Kopf, Dateiname und die Reihenfolge im ZIP; ohne Kontakt oder Namen „ID <ID>“."""
+    return (contact[3] if contact else '') or f'ID {customer_id}'
+
+
+def worktime_filename(person_name, date_from, date_to, customer=CUSTOMER_ALL, customer_name=None):
+    """Der Dateiname eines Stundenzettels – die EINE Stelle, an der er entsteht (``generate_worktime_pdf`` und
+    ``generate_worktime_zip``): ``Stundenzettel_<Person>_<Zeitraum>.pdf``, mit Kundenfilter
+    ``Stundenzettel_<Person>_<Kunde>_<Zeitraum>.pdf`` (``customer_name`` ist der Name des Kunden, ``None`` heißt ohne Filter;
+    „ohne Kunde“ steht als ``ohne-Kunde``). Der Zeitraum ist ``<Jahr>-<Monat>`` innerhalb eines Monats, sonst ``<von>_<bis>``."""
+    d_from = datetime.date.fromisoformat(date_from)
+    d_to = datetime.date.fromisoformat(date_to)
+    if d_from.year == d_to.year and d_from.month == d_to.month:
+        period_tag = f'{d_from.year}-{d_from.month:02d}'
+    else:
+        period_tag = f'{date_from}_{date_to}'
+    safe_name = _file_part(person_name)
+    if customer_name is None:
+        return f"Stundenzettel_{safe_name}_{period_tag}.pdf"
+    customer_part = 'ohne-Kunde' if customer == CUSTOMER_NONE else _file_part(customer_name)
+    return f"Stundenzettel_{safe_name}_{customer_part}_{period_tag}.pdf"
+
+
 def _cell(x, y, text, font='/F1', size=ROW_SIZE, right_x=None, gray=False):
     """Eine Textzelle an absoluter Position (Text-Matrix). gray=True → graue Schrift."""
     txt = escape_pdf_string(str(text))
@@ -292,7 +323,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
         return None, None
 
     person = db.get_contact_by_id(person_id)
-    person_name = (person[3] if person else None) or f'Person {person_id}'
+    person_name = _person_name(person, person_id)
     person_city = (person[7] if person else '') or ''
 
     own_rows = list(db.fetch_contacts(contact_type='own'))
@@ -325,7 +356,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
     if customer == CUSTOMER_NONE:
         customer_name = 'ohne Kunde'
     elif isinstance(customer, int):
-        customer_name = (single_customer[3] if single_customer else '') or f'ID {customer}'
+        customer_name = _customer_name(single_customer, customer)
     else:
         customer_name = None
     customer_text = customer_line(customer_name) if customer_name is not None else None
@@ -446,14 +477,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
     # ── Datei speichern (im Datenbereich des aktuellen Nutzers) ──────────────
     import userctx
     pdf_dir = os.path.join(userctx.user_data_dir(), "worktime", str(d_from.year))
-    safe_name = _file_part(person_name)
-    period_tag = f'{d_from.year}-{d_from.month:02d}' if single_month else f'{date_from}_{date_to}'
-    if customer_name is None:
-        pdf_filename = f"Stundenzettel_{safe_name}_{period_tag}.pdf"
-    else:
-        customer_part = 'ohne-Kunde' if customer == CUSTOMER_NONE else _file_part(customer_name)
-        pdf_filename = f"Stundenzettel_{safe_name}_{customer_part}_{period_tag}.pdf"
-    pdf_path = os.path.join(pdf_dir, pdf_filename)
+    pdf_path = os.path.join(pdf_dir, worktime_filename(person_name, date_from, date_to, customer, customer_name))
     if store:
         try:
             os.makedirs(pdf_dir, exist_ok=True)
@@ -464,3 +488,81 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
             return None, None
 
     return full_pdf, pdf_path
+
+
+# Höchstens so viele Bytes (UTF-8) hat der Name eines Zettels im ZIP: Dateisysteme nehmen meist 255, und 80 Zeichen je Namensteil
+# (``FILE_PART_LENGTH``) sind außerhalb von ASCII bis zu viermal so viele Bytes
+ZIP_NAME_BYTES = 200
+
+
+def _free_name(name, taken):
+    """Der Name eines Zettels im ZIP: ``name``, wenn das ZIP ihn noch nicht hat, sonst mit ``(2)``, ``(3)`` … vor der Endung – nie
+    überschreibt ein Zettel einen anderen, auch nicht beim Entpacken auf einem Dateisystem, das Groß- und Kleinschreibung nicht
+    unterscheidet (``taken`` führt die vergebenen Namen kleingeschrieben).
+
+    Jeder Name hat samt Nummer und Endung höchstens ``ZIP_NAME_BYTES`` Bytes in UTF-8: Gekürzt wird der Stamm, nie mitten in einem
+    Zeichen, die Endung bleibt. Das geschieht vor der Prüfung auf einen vergebenen Namen – zwei Namen, die sich erst hinter der
+    Schnittstelle unterscheiden, bekommen so ihre Nummer und bleiben verschieden."""
+    stem, extension = os.path.splitext(name)
+    number = 1
+    while True:
+        suffix = '' if number == 1 else f' ({number})'
+        room = ZIP_NAME_BYTES - len((suffix + extension).encode('utf-8'))
+        # ``ignore``: Ein Zeichen, das der Schnitt in der Mitte trifft, fällt ganz weg
+        candidate = stem.encode('utf-8')[:room].decode('utf-8', 'ignore') + suffix + extension
+        if candidate.casefold() not in taken:
+            taken.add(candidate.casefold())
+            return candidate
+        number += 1
+
+
+class WorktimeZipRefused(Exception):
+    """Ein Arbeitseintrag trägt einen Kundenwert, der sich nicht lesen lässt (nur über die SQL-Konsole möglich): Er gehört zu keinem
+    Zettel, seine Stunden fehlten still im ZIP – es gibt keins. Die Meldung nennt den Eintrag, nie den Wert."""
+
+
+def generate_worktime_zip(db: Database, person_id, date_from, date_to, with_notes=False, with_location=False,
+                          with_empty_days=True):
+    """Je Kunde ein Stundenzettel, zusammen als ZIP. Returns (zip_bytes, zip_filename) oder (None, None), wenn die Person im
+    Zeitraum keinen Eintrag der Art „Arbeit“ hat – es entsteht nie ein leeres ZIP.
+
+    Einen Zettel bekommt jeder Kunde mit mindestens einem Arbeitseintrag im Zeitraum, dazu „ohne Kunde“, wenn es Arbeit ohne
+    Kunden gibt – keine Arbeitsstunde fehlt. Jeder Zettel ist genau der, den ``generate_worktime_pdf(…, customer=…)`` mit denselben
+    Schaltern liefert (``store=False``: nichts landet auf der Platte); welche Einträge dazugehören, entscheidet allein
+    ``entry_matches_customer``. Eine Kunden-ID ohne Kontakt bekommt ihren Zettel („ID n“), die Route des einzelnen PDF lehnt sie ab.
+    Reihenfolge: Kunden nach Name (ohne Unterschied von Groß- und Kleinschreibung), bei gleichem Namen nach ID, „ohne Kunde“
+    zuletzt. Im ZIP trägt jeder Zettel den Dateinamen, den er einzeln trägt, gekürzt auf ``ZIP_NAME_BYTES`` (hat ihn schon ein
+    Zettel, folgt ``(2)``, ``(3)`` … vor ``.pdf``); das ZIP heißt wie der Zettel ohne Kundenfilter, mit ``.zip``.
+
+    Trägt ein Arbeitseintrag einen Kundenwert, der weder leer (``None``, ``''``, 0) noch eine positive Ganzzahl ist, gibt es kein ZIP
+    (``WorktimeZipRefused``): Der Eintrag gehörte zu keinem Zettel, und seine Stunden fehlten still. Scheitert ein Zettel, scheitert
+    das Ganze (Ausnahme) – nie ein ZIP, dem ein Kunde fehlt."""
+    if not person_id:
+        return None, None
+
+    work = [e for e in db.fetch_worktimes(person_id, date_from, date_to) if (e[3] or 'work') == 'work']
+    for e in work:
+        if e[4] and not (isinstance(e[4], int) and e[4] > 0):
+            raise WorktimeZipRefused(f'Arbeitseintrag {e[0]} trägt einen Kundenwert, der sich nicht lesen lässt')
+    customer_ids = {e[4] for e in work if e[4]}
+    names = {customer: _customer_name(db.get_contact_by_id(customer), customer) for customer in customer_ids}
+    sheets = sorted(customer_ids, key=lambda customer: (names[customer].casefold(), customer))
+    if any(not e[4] for e in work):
+        sheets.append(CUSTOMER_NONE)
+    if not sheets:
+        return None, None
+
+    buffer = io.BytesIO()
+    taken = set()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for customer in sheets:
+            pdf, path = generate_worktime_pdf(db, person_id, date_from, date_to, with_notes=with_notes, store=False,
+                                              with_location=with_location, customer=customer,
+                                              with_empty_days=with_empty_days)
+            if pdf is None:
+                raise RuntimeError(f'Stundenzettel für Kunde {customer!r} nicht erzeugt')
+            archive.writestr(_free_name(os.path.basename(path), taken), pdf)
+
+    person_name = _person_name(db.get_contact_by_id(person_id), person_id)
+    zip_name = os.path.splitext(worktime_filename(person_name, date_from, date_to))[0] + '.zip'
+    return buffer.getvalue(), zip_name

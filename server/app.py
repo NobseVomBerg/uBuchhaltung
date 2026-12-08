@@ -2114,6 +2114,28 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write("Fehler beim Erstellen des PDF".encode("utf-8"))
                 return
+            elif route == "/worktime/zip":
+                # Je Kunde ein Stundenzettel, zusammen als ZIP: dieselben Leser wie beim PDF, aber nie ein Kundenwert (das ZIP ist immer
+                # „je Kunde“). Liest nur, nichts landet auf der Platte (``store=False``)
+                qs = self._query()
+                person_id = _int_param(qs, "person")
+                if person_id is None:
+                    self.respond(400, "Ungültige oder fehlende Person.",
+                                 content_type="text/plain; charset=utf-8")
+                    return
+                date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
+                with_notes = qs.get('notes', ['0'])[0] in ('1', 'true', 'on')
+                with_location = qs.get('location', ['0'])[0] in ('1', 'true', 'on')
+                with_empty_days = qs.get('empty', ['1'])[0] not in ('0', 'false', 'off')     # Standard: an
+                status, body, filename = handlers.handle_worktime_zip(db, person_id, date_from, date_to,
+                                                                      with_notes=with_notes,
+                                                                      with_location=with_location,
+                                                                      with_empty_days=with_empty_days)
+                if status == 200:
+                    self._send_document(body, filename, None, 'application/zip', 'attachment')
+                else:
+                    self.respond(status, body, content_type="text/plain; charset=utf-8")
+                return
             # ── Benutzerverwaltung (nur Admin) ────────────────────────────
             elif self.path == "/users" or self.path.startswith("/users?"):
                 if not self._require_admin():
