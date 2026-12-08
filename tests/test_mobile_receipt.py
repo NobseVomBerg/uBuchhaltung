@@ -257,9 +257,10 @@ def test_the_script_knows_only_var_and_function(script, word):
     assert 'var ' in script and 'function' in script
 
 
-def test_the_script_names_only_the_two_routes_and_the_login(script):
+def test_the_script_names_only_the_routes_and_the_login(script):
+    """Hochladen und Lesen eines Belegs, dazu die Nachfrage nach dem Satz einer Ablehnung, die der Browser nicht zu sehen bekam (nur lesend)."""
     quoted = {match.group(2) for match in re.finditer(r"""(['"])(/[^'"]*)\1""", script)}
-    assert quoted == {'/receipts/upload', '/receipts/read', '/login'}
+    assert quoted == {'/receipts/upload', '/receipts/read', '/wiso/fdb-upload-result', '/login'}
 
 
 def test_the_script_sends_the_token_as_a_header(script):

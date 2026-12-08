@@ -72,7 +72,10 @@ der Gerätetest: `docs/aufgaben.md`.
 - Zwei Knöpfe mit je einem Dateifeld: „Foto aufnehmen“ (`accept='image/*'`, `capture`) und „Datei wählen“ (PDF, Bild, XML; mehrere).
 - **Kein eigener Schreibweg:** Das Skript lädt jede Datei einzeln über `POST /receipts/upload` hoch und lässt den angelegten Beleg
   danach über `POST /receipts/read` lesen – dieselben Routen und Prüfungen wie die Belege-Seite (`belege.md`). Die Seite selbst
-  ist nur GET und schreibt nichts.
+  ist nur GET und schreibt nichts. Bricht die Verbindung beim Hochladen ab, fragt das Skript mit der Kennung aus dem Kopf
+  `X-Upload-Attempt` über `POST /wiso/fdb-upload-result` (nur lesend, `sicherheit.md`) nach dem Satz der Ablehnung und zeigt ihn statt
+  „Keine Verbindung zum Server“; kommt binnen 5 Sekunden keiner, bleibt es bei dieser Meldung. Das Skript trägt dafür eigene
+  Helfer: Das Grundskript der Seiten für den PC lädt die mobile Seite nicht.
 - Je Datei steht das Ergebnis mit den festen Sätzen der Antwort da: Nummer, Datum mit Herkunft, Hinweis, Stand der Lesung. Ein
   Datum, das nicht aus der Datei stammt, trägt den Zusatz, es am PC zu prüfen. Während des Laufs sind beide Dateifelder gesperrt;
   der Fortschritt steht als Text und Balken da.

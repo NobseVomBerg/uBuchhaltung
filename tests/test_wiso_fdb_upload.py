@@ -692,7 +692,8 @@ def test_in_demo_mode_the_import_is_refused_and_the_page_shows_a_hint_instead_of
     page = get(server_port, '/miscellaneous').text
     assert wiso_upload.DEMO_REFUSED in page
     assert 'action="/wiso/fdb-import"' not in page and 'wisoFdbForm' not in page       # kein Formular, kein Skript
-    assert 'name="upload"' not in page and 'wisoFdbClient' not in page and '/wiso/fdb-upload' not in page
+    assert 'name="upload"' not in page and 'wisoFdbClient' not in page
+    assert '/wiso/fdb-upload' not in page.replace(ASK, '')           # nur die Nachfrage steht in jedem Seitenfuß (``pages.appUploadReason``)
     assert 'name="csvfile"' not in page                              # auch der Textimport ist dort abgeschaltet (tests/test_demo_uploads_closed.py)
 
 

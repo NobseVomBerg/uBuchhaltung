@@ -326,6 +326,46 @@ function appDownload(url, notify) {
   });
 }
 
+/* Upload-Versuch: Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung – seine Antwort kommt hier nicht an,
+   nur der Abbruch. Jede Upload-Anfrage trägt darum eine gewürfelte Kennung im Kopf X-Upload-Attempt (32 Hex-Zeichen, kein Geheimnis);
+   unter ihr merkt der Server den festen Satz seiner Ablehnung. appUploadReason fragt ihn nach dem Abbruch ab (eigene Verbindung):
+   erfüllt mit dem Satz oder '', wenn der Server nichts gemerkt hat – nie abgelehnt und nie länger als 5 Sekunden. Die Frist gilt für
+   die Antwort selbst (Promise.race); ein AbortController, wo es ihn gibt, bricht die Anfrage zusätzlich ab. */
+function appUploadAttempt() {
+  var bytes = (window.crypto && window.crypto.getRandomValues) ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
+  var id = '';
+  for (var i = 0; i < 16; i++) {
+    var value = bytes ? bytes[i] : Math.floor(Math.random() * 256);
+    id += (value < 16 ? '0' : '') + value.toString(16);
+  }
+  return id;
+}
+function appUploadReason(attempt) {
+  var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  var timer = null;
+  var limit = new Promise(function(resolve) {
+    timer = setTimeout(function() {
+      resolve('');
+      if (controller) controller.abort();
+    }, 5000);
+  });
+  var asked = Promise.resolve().then(function() {
+    var init = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({attempt: attempt})};
+    if (controller) init.signal = controller.signal;
+    return fetch('/wiso/fdb-upload-result', init);
+  }).then(function(r) {
+    return r.status === 200 ? r.json() : null;
+  }).then(function(data) {
+    return (data && typeof data.reason === 'string') ? data.reason : '';
+  }).catch(function() {
+    return '';
+  });
+  return Promise.race([asked, limit]).then(function(reason) {
+    clearTimeout(timer);
+    return reason;
+  });
+}
+
 /* CSRF: Token aus dem Meta-Tag automatisch an alle POSTs anhängen.
    - Formulare: hidden-Feld 'csrf' beim Submit ergänzen (Capture-Phase,
      erfasst auch dynamisch nachgeladene Formulare)

@@ -73,6 +73,7 @@ _unwritten = 0
 
 #: Der Grund eines gescheiterten Uploads zum Nachfragen (``note_failure``/``failure``): (Benutzer, Versuch) -> (Zeitpunkt, fester Satz).
 #: Höchstens ``FAILURES_PER_USER`` je Benutzer, jeder höchstens ``FAILURE_KEEP`` Sekunden (``time.monotonic``); nur im Speicher des Prozesses.
+#: Gilt für alle Uploads, nicht nur für die WISO-Datenbank (die Kennung steht dort in der Adresse, sonst im Kopf ``X-Upload-Attempt``).
 FAILURE_KEEP = 300
 FAILURES_PER_USER = 8
 _failures = {}
@@ -96,8 +97,9 @@ class UploadNoSpace(UploadFailed):
 def note_failure(attempt, text, now=None):
     """Den festen Satz ``text`` merken, mit dem der Upload-Versuch ``attempt`` des angemeldeten Benutzers scheitert – die Seite fragt danach
     (``failure``): Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung, und seine Antwort kommt im Browser
-    nicht an. ``attempt`` ist die Kennung, die die Seite je Anfrage würfelt (32 Hex-Zeichen, kein Geheimnis); in anderer Form wird
-    nichts gemerkt. Gemerkt wird nur der Satz der Antwort, nie der Text einer Ausnahme oder ein Pfad. ``now``: ``time.monotonic()``."""
+    nicht an. ``attempt`` ist die Kennung, die die Seite je Anfrage würfelt (32 Hex-Zeichen, kein Geheimnis; bei der WISO-Datenbank in der
+    Adresse, bei jedem anderen Upload im Kopf ``X-Upload-Attempt``); in anderer Form wird nichts gemerkt. Gemerkt wird nur der Satz der
+    Antwort, nie der Text einer Ausnahme oder ein Pfad. ``now``: ``time.monotonic()``."""
     if not valid_token(attempt):
         return
     now = time.monotonic() if now is None else now

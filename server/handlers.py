@@ -519,10 +519,11 @@ def handle_import_discard(db: Database, post_body: bytes):
 
 
 def handle_wiso_upload_result(db: Database, post_body: bytes):
-    """Nach einem abgebrochenen Upload der WISO-Datenbank fragt die Seite, ob der Server ihn abgelehnt hat (``POST /wiso/fdb-upload-result``,
-    JSON ``{"attempt": "<32 Hex-Zeichen>"}``): Lehnt er ab, während der Browser noch sendet, kommt seine Antwort dort nicht an. Antwort 200
-    mit ``reason`` – dem festen Satz der Ablehnung (``wiso_upload.failure``) oder ``''``, wenn der Server zu diesem Versuch des angemeldeten
-    Benutzers nichts gemerkt hat. Liest nur; eine Kennung in anderer Form oder kein JSON-Objekt ist ``InvalidRequest`` (400).
+    """Nach einem abgebrochenen Upload fragt die Seite, ob der Server ihn abgelehnt hat (``POST /wiso/fdb-upload-result``, JSON
+    ``{"attempt": "<32 Hex-Zeichen>"}``): Lehnt er ab, während der Browser noch sendet, kommt seine Antwort dort nicht an. Die Frage gilt für
+    alle Uploads – die WISO-Datenbank (Kennung in der Adresse), Belege, Kontoauszüge und Logos (Kennung im Kopf ``X-Upload-Attempt``).
+    Antwort 200 mit ``reason`` – dem festen Satz der Ablehnung (``wiso_upload.failure``) oder ``''``, wenn der Server zu diesem Versuch des
+    angemeldeten Benutzers nichts gemerkt hat. Liest nur; eine Kennung in anderer Form oder kein JSON-Objekt ist ``InvalidRequest`` (400).
 
     Returns tuple: (status_code, json_body)"""
     attempt = _json_request(post_body).get('attempt')
@@ -2061,9 +2062,11 @@ LOGO_DEMO_REFUSED = 'Im Demo-Modus ist das Hochladen von Logos abgeschaltet.'
 def _logo_refusal(message, request_handler=None):
     """Ablehnung des Logo-Uploads als JSON. Mit ``request_handler`` wurde der Body NICHT gelesen: Die
     Verbindung wird nach der Antwort geschlossen, sonst läse der Server die ungelesenen Bytes als nächste
-    Anfrage (Keep-Alive)."""
+    Anfrage (Keep-Alive). Dann kommt die Antwort im Browser oft nicht an: Der Satz wird unter der Kennung im Kopf
+    ``X-Upload-Attempt`` gemerkt (``wiso_upload.note_failure``), die Seite fragt ihn ab (``POST /wiso/fdb-upload-result``)."""
     if request_handler is not None:
         request_handler.close_connection = True
+        wiso_upload.note_failure(request_handler.headers.get('X-Upload-Attempt') or '', message)
     return json.dumps({'success': False, 'error': message}).encode()
 
 
@@ -2123,6 +2126,11 @@ def handle_logo_upload(request_handler):
 #: Jeder unerwartete Fehler der WISO-Importe (Textexport und Datenbank): ein fester Satz, der volle Fehler steht im Server-Log
 #: (nie der Text der Ausnahme – Fehlertexte der Importer können Pfade der Datei nennen).
 WISO_IMPORT_FAILED = 'Der Import ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
+
+#: Größte Anfrage der Uploads von Belegen, Kontoauszügen und Textexporten in Bytes (``POST /receipts/upload``, ``/upload_receipts``,
+#: ``/wiso/import``): ``server/app.py`` prüft sie vor dem Lesen und kennt sie unter demselben Namen. Hier steht sie, weil die Seite *Daten*
+#: sie dem Textexport nennt (``pages_miscellaneous``) und eine Seite ``server.app`` nicht importieren kann.
+MAX_UPLOAD_BODY = 200 * 1024 * 1024
 
 #: Im Demo-Modus gibt es den Import der Textexporte nicht (wie den der WISO-Datenbank: keine Datei eines Besuchers auf dem Server):
 #: ``POST /wiso/import`` ist dort 403, bevor der Body gelesen wird; die Seite *Daten* zeigt den Satz statt des Formulars

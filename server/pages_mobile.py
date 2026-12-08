@@ -195,7 +195,9 @@ RECEIPT_LIMITS = (
 )
 
 # Das Skript der Seite: lädt jede gewählte Datei einzeln über ``POST /receipts/upload`` hoch (wie die Belege-Seite am PC) und lässt
-# den angelegten Beleg danach über ``POST /receipts/read`` lesen. Es enthält keinen Wert vom Server; was auf der Seite erscheint
+# den angelegten Beleg danach über ``POST /receipts/read`` lesen. Bricht die Verbindung beim Hochladen ab, fragt es über
+# ``POST /wiso/fdb-upload-result`` nach dem Satz, den der Server zur Kennung im Kopf ``X-Upload-Attempt`` gemerkt hat (nur lesend; das
+# Skript der PC-Seiten mit denselben Helfern lädt diese Seite nicht). Es enthält keinen Wert vom Server; was auf der Seite erscheint
 # (Dateiname, Sätze der Antwort), geht nur über ``textContent``/``createElement``. Nur ``var`` und ``function``.
 _RECEIPT_JS = r'''<script>
 (function () {
@@ -253,16 +255,58 @@ _RECEIPT_JS = r'''<script>
     if (total > 0) { bar.max = total; bar.value = loaded; }
   }
 
-  // Eine Datei hochladen. done(Status, Antwort als Objekt oder null, Adresse der Antwort); Status 0 = keine Verbindung.
+  // Die Kennung eines Uploads (32 Hex-Zeichen, kein Geheimnis): Der Server merkt den Satz seiner Ablehnung unter ihr.
+  function newAttempt() {
+    var bytes = (window.crypto && window.crypto.getRandomValues) ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
+    var id = '';
+    for (var i = 0; i < 16; i++) {
+      var value = bytes ? bytes[i] : Math.floor(Math.random() * 256);
+      id += (value < 16 ? '0' : '') + value.toString(16);
+    }
+    return id;
+  }
+
+  // Der Satz, den der Server zu einem abgebrochenen Upload gemerkt hat. done(Satz oder '') – genau einmal, nie ein Fehler nach außen,
+  // nach höchstens 5 Sekunden: Die Frist gilt für die Antwort selbst, ein AbortController (wo es ihn gibt) bricht die Anfrage zusätzlich ab.
+  function askReason(attempt, done) {
+    var finished = false;
+    var timer = null;
+    var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+    function finish(reason) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      done(reason);
+    }
+    timer = setTimeout(function () {
+      finish('');
+      if (controller) controller.abort();
+    }, 5000);
+    Promise.resolve()
+      .then(function () {
+        var init = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({attempt: attempt})};
+        if (controller) init.signal = controller.signal;
+        return fetch('/wiso/fdb-upload-result', init);
+      })
+      .then(function (response) { return response.status === 200 ? response.text() : ''; })
+      .then(parse)
+      .catch(function () { return null; })
+      .then(function (data) { finish((data && typeof data.reason === 'string') ? data.reason : ''); });
+  }
+
+  // Eine Datei hochladen. done(Status, Antwort als Objekt oder null, Adresse der Antwort, Satz des Servers zum Abbruch);
+  // Status 0 = keine Verbindung – dann nennt der vierte Wert den Satz, den der Server zur Ablehnung gemerkt hat, oder ''.
   function upload(file, onProgress, done) {
     var xhr = new XMLHttpRequest();
     var form = new FormData();
+    var attempt = newAttempt();
     form.append('files', file, file.name);
     xhr.open('POST', '/receipts/upload');
     if (token) xhr.setRequestHeader('X-CSRF-Token', token);
+    xhr.setRequestHeader('X-Upload-Attempt', attempt);
     xhr.upload.onprogress = function (event) { if (event.lengthComputable) onProgress(event.loaded, event.total); };
-    xhr.onload = function () { done(xhr.status, parse(xhr.responseText), String(xhr.responseURL || '')); };
-    xhr.onerror = function () { done(0, null, ''); };
+    xhr.onload = function () { done(xhr.status, parse(xhr.responseText), String(xhr.responseURL || ''), ''); };
+    xhr.onerror = function () { askReason(attempt, function (reason) { done(0, null, '', reason); }); };
     xhr.send(form);
   }
 
@@ -293,10 +337,10 @@ _RECEIPT_JS = r'''<script>
   }
 
   // Die Antwort des Uploads für EINE Datei zeigen; liefert die ID des angelegten Belegs oder null.
-  function showUpload(box, code, data, url) {
+  function showUpload(box, code, data, url, reason) {
     var entry = (data && data.success === true && Array.isArray(data.files)) ? data.files[0] : null;
     if (code === 0) {
-      line(box, 'Keine Verbindung zum Server – nicht hochgeladen.', 'mError');
+      line(box, reason || 'Keine Verbindung zum Server – nicht hochgeladen.', 'mError');
     } else if (!data && url.indexOf('/login') !== -1) {
       line(box, 'Die Anmeldung ist abgelaufen – nicht hochgeladen. Bitte die Seite neu laden und anmelden.', 'mError');
     } else if (!entry) {
@@ -345,8 +389,8 @@ _RECEIPT_JS = r'''<script>
       }
       progress(label + ' wird hochgeladen …', 0, file.size || 0);
       upload(file, function (loaded, total) { progress(label + ' wird hochgeladen …', loaded, total); },
-        function (code, data, url) {
-          var id = showUpload(box, code, data, url);
+        function (code, data, url, reason) {
+          var id = showUpload(box, code, data, url, reason);
           if (id === null) { next(); return; }
           created += 1;
           progress(label + ' wird gelesen …', 0, 0);

@@ -22,7 +22,7 @@ from db.wiso_fdb_import import MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
 from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
-from .handlers import LEFTOVERS_CONFIRM_WORD, WISO_TEXT_DEMO_REFUSED
+from .handlers import LEFTOVERS_CONFIRM_WORD, MAX_UPLOAD_BODY, WISO_TEXT_DEMO_REFUSED
 from .period import parse_iso_date
 
 
@@ -130,6 +130,11 @@ def _orphaned_rows_table(rows):
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
               f'<td>{id_cell}</td></tr>')
     return s + '</table>'
+
+
+#: Der Satz der Seite, wenn die Datei des Textexports größer ist als ``MAX_UPLOAD_BODY``: Das Formular ist ein gewöhnliches Formular, und
+#: eine Ablehnung des Servers (413, ohne den Body zu lesen) käme im Browser nicht an – darum prüft die Seite die Größe vor dem Absenden.
+WISO_TEXT_TOO_BIG = f'Die Datei ist zu groß (höchstens {MAX_UPLOAD_BODY // (1024 * 1024)} MB).'
 
 
 #: Hinweise über dem Absenden des Imports aus der WISO-Datenbank, wenn der Bestand nicht leer ist (``{n}``: die Zahl der
@@ -732,6 +737,24 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             <button type="submit" class="coloredButton bg-green">&#x1F4C2; WISO Import starten</button>
         </form>
 '''
+        # Eine Datei über der Grenze lehnt der Server ab, ohne den Body zu lesen – die Antwort käme im Browser nicht an. Darum prüft die
+        # Seite die Größe vor dem Absenden; das Formular bleibt ein gewöhnliches Formular (kein Skript sendet es)
+        s += '''        <script>
+        (function() {
+            const MAX_BYTES = __MAX_BYTES__;
+            const TOO_BIG = __TOO_BIG__;
+            const form = document.querySelector('form[action="/wiso/import"]');
+            const picker = form ? form.querySelector('input[name="csvfile"]') : null;
+            if (!form || !picker) return;
+            form.addEventListener('submit', function(event) {
+                const file = picker.files && picker.files[0];
+                if (!file || file.size <= MAX_BYTES) return;
+                event.preventDefault();
+                appMsg(TOO_BIG, 'error');
+            });
+        })();
+        </script>
+'''.replace('__MAX_BYTES__', _script_json(MAX_UPLOAD_BODY)).replace('__TOO_BIG__', _script_json(WISO_TEXT_TOO_BIG))
     s += '''        <script>
         (function() {
             const p = new URLSearchParams(window.location.search);

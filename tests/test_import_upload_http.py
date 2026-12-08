@@ -272,16 +272,21 @@ const vm = require('vm');
 const fs = require('fs');
 const [, , sourceFile, scenarioFile] = process.argv;
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
-const messages = [], calls = [], out = {};
+const messages = [], calls = [], out = {headers: [], asked: []};
 const document = miniPage(['importPreview', 'uploadStatus']);
 const preview = document.getElementById('importPreview');
 const sandbox = {
   document,
   window: {location: {href: 'http://127.0.0.1/transactions'}},
   appMsg: (text, kind) => messages.push([text, kind]),
+  // die Helfer des Seitenfußes (``pages.appUploadAttempt``/``appUploadReason``): eine feste Kennung, der Satz des Servers aus dem Szenario
+  appUploadAttempt: () => 'ab'.repeat(16),
+  appUploadReason: attempt => { out.asked.push(attempt); return Promise.resolve(scenario.reason || ''); },
   fetch: (url, init) => {
     calls.push({url, body: init && init.body ? String(init.body) : ''});
+    out.headers.push(init && init.headers ? init.headers : {});
     if (url === '/upload_receipts') out.statusDuring = document.getElementById('uploadStatus').innerHTML;
+    if (scenario.network_error) return Promise.reject(new Error('offline'));
     return Promise.resolve({json: () => Promise.resolve(scenario.response || {}), text: () => Promise.resolve('')});
   },
   DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
@@ -353,8 +358,10 @@ const idsOf = () => nodes().map(node => node.id).filter(Boolean);
 def _node(tmp_path, source, scenario):
     """Führt das Skript mit einem Szenario aus: ``preview`` (Vorschau-Daten, die ``renderPreview`` zeichnet) oder
     ``cards`` (von Hand gebaute Karten mit dem Zustand ihrer Kästchen), ``action`` (ein Aufruf oder eine Liste),
-    ``clicks`` (Ids von Listen, deren Umschalter angeklickt wird) und ``response`` (die Antwort des Servers).
-    Ergebnis: ``html`` (die Vorschau nach dem Zeichnen), ``messages``, ``calls``, die Ids vor und nach dem Lauf, ``start``
+    ``clicks`` (Ids von Listen, deren Umschalter angeklickt wird) und ``response`` (die Antwort des Servers); ``network_error``
+    lässt jede Anfrage scheitern, ``reason`` ist der Satz, den ``appUploadReason`` dann liefert.
+    Ergebnis: ``html`` (die Vorschau nach dem Zeichnen), ``messages``, ``calls``, ``headers`` (die Köpfe jeder Anfrage), ``asked``
+    (die Kennungen, nach denen ``appUploadReason`` gefragt hat), die Ids vor und nach dem Lauf, ``start``
     und ``seen`` (``style.display`` der Listen vor und nach jedem Klick), ``cards``, ``elements``, ``tags`` und der Statusbereich
     der Ablage (``statusDuring``: beim Senden eines Uploads, ``status``: am Ende)."""
     harness, script, data = (tmp_path / name for name in ("harness.js", "preview.js", "scenario.json"))

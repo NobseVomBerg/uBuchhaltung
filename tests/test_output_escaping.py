@@ -643,7 +643,7 @@ def test_receipts_upload_script_shows_the_server_answer_as_text_only(tmp_db):
     upload = next(s for s in own if 'uploadFiles' in s)
     assert "document.createElement('p')" in upload and 'note.textContent = text' in upload
     assert "showUploadStatus(data, 'successColor')" not in upload                  # nicht mehr die rohe JSON-Antwort (2.5.7)
-    assert "showUploadStatus('Fehler beim Hochladen: ' + error, 'errorColor')" in upload
+    assert "showUploadStatus('Fehler beim Hochladen: ' + (reason || error), 'errorColor')" in upload      # der Satz des Servers (``appUploadReason``) oder die Meldung des Browsers
 
 
 def test_asset_category_page_shows_hostile_values_as_text_and_in_the_fields(tmp_db):
