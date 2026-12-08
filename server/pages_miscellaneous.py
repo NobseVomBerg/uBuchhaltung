@@ -180,6 +180,8 @@ DATEV_RATE_NOTE = ('Die Stammdaten führen einen Steuersatz, für den der Export
 
 #: Der Stapel ließ sich nicht holen (Netz, Ablehnung ohne Weiterleitung): ein fester Satz, nie der Text der Antwort
 DATEV_FETCH_FAILED = 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
+#: Der Server hat ohne Weiterleitung abgelehnt (403: etwa eine Seite, die seit einer neuen Anmeldung offen steht) – ein neuer Versuch gelingt erst nach dem Laden
+DATEV_FETCH_REFUSED = 'Der Server hat den Export abgelehnt – bitte die Seite neu laden und erneut versuchen.'
 
 DATEV_VAT_SOLL_NOTE = ('Für die eigene Firma ist Soll-Versteuerung eingetragen. Die App weist Erlös und Umsatzsteuer '
                        'weiterhin mit dem Zahlungseingang aus – auch im DATEV-Stapel.')
@@ -604,6 +606,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             const note = document.getElementById('datevStackHint');
             if (!form || !note || !window.fetch) return;
             const failed = {_script_json(DATEV_FETCH_FAILED)};
+            const refused = {_script_json(DATEV_FETCH_REFUSED)};
             /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
             function plain(value) {{
                 try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
@@ -616,6 +619,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 note.textContent = '';
                 fetch(form.action, {{method: 'POST', body: new URLSearchParams(new FormData(form))}}).then(function(r) {{
                     if (r.redirected) {{ window.location.href = r.url; return null; }}
+                    if (r.status === 403) {{ appMsg(refused, 'error'); return null; }}
                     if (!r.ok) throw new Error('status');
                     const hint = plain(r.headers.get('X-Datev-Hint'));
                     const name = plain(r.headers.get('X-Filename'));

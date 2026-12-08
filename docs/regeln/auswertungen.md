@@ -44,7 +44,8 @@
 - **Hinweise ohne Rückfrage** (`DatevStack.hint`: Sätze mit einem Steuersatz ohne Schlüssel, ungeteilte Sätze auf einem Konto mit Privatanteil) sind nie Teil
   der Datei. Die Antwort trägt sie prozentkodiert im Kopf `X-Datev-Hint`, den Dateinamen in `X-Filename`; das Skript der Seite *Daten* holt den Stapel,
   speichert ihn und zeigt den Hinweis als Text unter dem Formular. Einer Weiterleitung (Ablehnung, Rückfrage) folgt es; ohne Skript sendet das Formular
-  wie immer (`tests/test_datev_stack_hint_shown.py`).
+  wie immer. Kommt der Stapel nicht an, steht ein fester Satz da (`DATEV_FETCH_FAILED`, bei 403 `DATEV_FETCH_REFUSED`), nie der Text der Antwort
+  (`tests/test_datev_stack_hint_shown.py`).
 - **Rechnungskette** (Forderung, „Wartekonto an Erlöskonto“, Gegenbuchung einer Stornorechnung; `booking_kind`): kein Schlüssel, in Spalte 40
   der Satz an jeder Umsatzsteuer-Zeile mit Satz über 0. Leistungsdatum (114) nur an der Forderung – das Ende des Leistungszeitraums der Rechnung, sonst ihr Leistungsdatum (`get_datev_invoice_data`, `service_period`); Land (119) an der Kette (leer/D/Deutschland
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
