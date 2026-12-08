@@ -6,7 +6,8 @@ Umsatzsteuer-Voranmeldung (``GET /ustva``, ``GET /ustva/pdf``).
 
 Die Seite zeigt die Kennzahlen 81, 86, 66 und 83 eines Monats oder Quartals – zum Übertragen in den Vordruck, die App übermittelt nichts –, darunter die
 Abstimmung mit der EÜR und alles, was die Seite keiner Kennzahl sicher zuordnet („Nicht zugeordnet“); unter den Zeilen mit Konten lassen sich diese
-aufklappen. Gerechnet wird in ``db.ustva`` und ``Database.get_ustva`` (dieselben Sätze wie die EÜR), hier steht nur das HTML. Die Seite schreibt nichts
+aufklappen. Bei 81 und 86 steht die Steuer so, wie der Vordruck sie aus den vollen Euro rechnet; die gebuchte Umsatzsteuer, die Rundungsdifferenz und die
+Konten zeigen die gebuchte Steuer. Gerechnet wird in ``db.ustva`` und ``Database.get_ustva`` (dieselben Sätze wie die EÜR), hier steht nur das HTML. Die Seite schreibt nichts
 in den Bestand: keine Einstellung, keine Datei (das Cookie des gemeinsamen Zeitraums setzt die Route wie bei jeder Seite mit Zeitraum). Zahlen zeigt sie nur
 bei Ist-Versteuerung (``Database.get_vat_method``); sonst steht ein fester Satz da und ``get_ustva`` läuft nicht.
 
@@ -25,11 +26,12 @@ from dataclasses import dataclass
 from db import Database
 from db.bwa import format_amount
 from db.euer import german_date
-from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, KIND_LABELS, KIND_MONTH, KIND_QUARTER, LABEL_83, LABEL_VAT_TOTAL,
-                      RECON_COLUMNS, RECON_HEADING, UNASSIGNED_COLUMNS, UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT, UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL,
-                      UNBOOKED_LABEL, USTVA_DATE_TEXT, USTVA_HINT_TEXT, USTVA_KIND_LABEL, USTVA_KINDS, USTVA_NOT_SHOWN_TEXT, USTVA_OPEN_PERIOD_TEXT,
-                      USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE, USTVA_UNASSIGNED_TEXT,
-                      USTVA_UNSET_TEXT, Figure, UstvaReport, account_label, format_recon, format_whole, is_calendar_quarter, period_label, ustva_period)
+from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, KIND_LABELS, KIND_MONTH, KIND_QUARTER, LABEL_83, LABEL_ROUNDING_DIFFERENCE,
+                      LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, RECON_HEADING, UNASSIGNED_COLUMNS, UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT,
+                      UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL, UNBOOKED_LABEL, USTVA_DATE_TEXT, USTVA_HINT_TEXT, USTVA_KIND_LABEL, USTVA_KINDS,
+                      USTVA_NOT_SHOWN_TEXT, USTVA_OPEN_PERIOD_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT,
+                      USTVA_SOLL_TEXT, USTVA_TITLE, USTVA_UNASSIGNED_TEXT, USTVA_UNSET_TEXT, Figure, UstvaReport, account_label, format_recon, format_whole,
+                      is_calendar_quarter, period_label, ustva_period)
 from .pages import Footer, Header1, Header2, Header3, script_json
 from .pages_bwa import _single, parse_month, parse_year, reports_submenu
 from .period import MONTHS_ALWAYS, period_filter_widget
@@ -127,9 +129,10 @@ def _group_row(key: str, first_cells: str, label: str, values: str, has_children
 
 
 def _figure_rows(figure: Figure, with_base: bool) -> str:
-    """Eine Kennzahl und – hinter ihr, zugeklappt – ihre Konten. ``with_base`` false (Kz 66): nur die Steuer."""
+    """Eine Kennzahl und – hinter ihr, zugeklappt – ihre Konten. In der Zeile der Kennzahl steht die Steuer des Vordrucks (``form_tax``), in den Zeilen der Konten
+    die gebuchte Steuer. ``with_base`` false (Kz 66): nur die Steuer."""
     key = _esc(figure.key)
-    values = (_num(format_amount(figure.base)) + _num(format_whole(figure.base)) if with_base else _num('') + _num('')) + _num(format_amount(figure.tax))
+    values = (_num(format_amount(figure.base)) + _num(format_whole(figure.base)) if with_base else _num('') + _num('')) + _num(format_amount(figure.form_tax))
     row = _group_row(key, f'<td>{_esc(figure.kz)}</td>', figure.label, values, bool(figure.accounts))
     for line in figure.accounts:
         base = _num(format_amount(line.base)) if with_base else _num('')
@@ -138,21 +141,28 @@ def _figure_rows(figure: Figure, with_base: bool) -> str:
     return row
 
 
+def _tax_row(label: str, minor: int) -> str:
+    """Eine Zeile ohne Konten und ohne Kennzahl, nur mit dem Betrag in der Steuerspalte (unter der Summe der Umsatzsteuer: gebuchte Umsatzsteuer und
+    Rundungsdifferenz – sie stehen immer da, auch bei 0,00)."""
+    return f'<tr><td></td><td>{_esc(label)}</td>{_num("")}{_num("")}{_num(format_amount(minor))}</tr>'
+
+
 def _figures_table(report: UstvaReport) -> str:
     s = ('<table class="bwaTable"><thead><tr>'
          f'<th>{_esc(COLUMN_KZ)}</th><th>{_esc(COLUMN_LABEL)}</th><th class="num">{_esc(COLUMN_BASE)}</th>'
          f'<th class="num">{_esc(COLUMN_WHOLE)}</th><th class="num">{_esc(COLUMN_TAX)}</th></tr></thead><tbody>')
     for figure in report.figures:
         s += _figure_rows(figure, True)
-    s += f'<tr class="bwaSum"><td></td><td>{_esc(LABEL_VAT_TOTAL)}</td>{_num("")}{_num("")}{_num(format_amount(report.vat_total))}</tr>'
+    s += f'<tr class="bwaSum"><td></td><td>{_esc(LABEL_VAT_TOTAL)}</td>{_num("")}{_num("")}{_num(format_amount(report.form_vat_total))}</tr>'
+    s += _tax_row(LABEL_VAT_BOOKED, report.vat_total) + _tax_row(LABEL_ROUNDING_DIFFERENCE, report.rounding_difference)
     s += _figure_rows(report.input_tax, False)
     s += f'<tr class="bwaSum bwaResult"><td>83</td><td>{_esc(LABEL_83)}</td>{_num("")}{_num("")}{_num(format_amount(report.prepayment))}</tr>'
     return s + '</tbody></table>'
 
 
 def _reconciliation_table(report: UstvaReport) -> str:
-    """Die Abstimmung: die Steuer der Kennzahlen gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR, mit der Abweichung – eine Wertezeile (ein Wert, den die EÜR
-    nicht als ganze Zahl liefert, steht als „–“ da)."""
+    """Die Abstimmung: die GEBUCHTE Steuer der Kennzahlen gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR, mit der Abweichung – eine Wertezeile (ein Wert, den die
+    EÜR nicht als ganze Zahl liefert, steht als „–“ da)."""
     heads = ''.join(f'<th class="num">{_esc(label)}</th>' for label in RECON_COLUMNS)
     values = ''.join(_num(format_recon(value)) for value in (report.recon_page, report.recon_euer, report.recon_difference))
     return (f'<table class="reportTable"><thead><tr><th colspan="3">{_esc(RECON_HEADING)}</th></tr><tr>{heads}</tr></thead>'
