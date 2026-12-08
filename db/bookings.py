@@ -19,7 +19,7 @@ from db import receipt_proposal
 
 # Alle Verweise auf ``Bookings.ID`` im Schema als (Tabelle, Spalte) – das, was ``_delete_booking_rows`` mit einer Buchung
 # wegräumt (BookingDocuments, InvoicePayments), umbiegt (Assets, AssetDepreciations), was mit ihr per ``ON DELETE CASCADE``
-# geht (BankTransactionDetails, BookingExports) oder woran es sonst scheiterte (eine Kindbuchung, ``ParentBooking_ID``).
+# geht (BankTransactionDetails, BookingExports, BookingTaxDates) oder woran es sonst scheiterte (eine Kindbuchung, ``ParentBooking_ID``).
 # ``_booking_attachments_exist`` fragt danach; ``tests/test_invoice_reissue.py`` hält die Liste gegen das Schema.
 # ``BookingSources`` (Angaben der Quelle zu einem Satz) steht bewusst nicht darin: Eine Zeile dort darf weder das Löschen noch den Umzug eines Satzes verhindern – sie fällt mit dem Satz
 # weg (``ON DELETE CASCADE``).
@@ -31,6 +31,7 @@ BOOKING_REFERENCES = (
     ('Bookings', 'ParentBooking_ID'),
     ('BankTransactionDetails', 'Booking_ID'),
     ('BookingExports', 'Booking_ID'),
+    ('BookingTaxDates', 'Booking_ID'),
 )
 
 RELATION_TYPES = ('receipt', 'invoice', 'contract', 'other')        # Positivliste für BookingDocuments.RelationType

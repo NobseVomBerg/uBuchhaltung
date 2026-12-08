@@ -130,6 +130,11 @@ SETTINGS_SCHEMA = 2011
 #: ``_ensure_booking_sources_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
 BOOKING_SOURCES_SCHEMA = 2012
 
+#: Ab dieser Schema-Zahl (Version 2.13.0) kann ein Buchungssatz sein Vorsteuer-Datum tragen (``BookingTaxDates``: der Tag, an dem Leistung und Rechnung vorliegen – die Umsatzsteuer-Voranmeldung zählt die
+#: Vorsteuer danach). Keine vorhandene Tabelle ändert sich, ``Bookings`` bleibt bei 24 Spalten, der Bestand bekommt keine Zeile (keine Zeile = nicht gesetzt). Die Tabelle entsteht in
+#: ``_ensure_input_tax_dates_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
+INPUT_TAX_DATES_SCHEMA = 2013
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -970,6 +975,7 @@ class SchemaMixin:
             self._ensure_details_schema(cursor)
             self._ensure_settings_schema(cursor)
             self._ensure_booking_sources_schema(cursor)
+            self._ensure_input_tax_dates_schema(cursor)
 
             # Schema-Version in der DB hinterlegen (MAJOR × 1000 + SCHEMA_STEP, siehe
             # version.py). Bei jeder Schema-Änderung SCHEMA_STEP dort erhöhen.
@@ -1167,6 +1173,20 @@ class SchemaMixin:
                 Stamp      TEXT,                               -- Zeitpunkt des Satzes in der Quelle, 'JJJJ-MM-TT hh:mm:ss'
                 SourceRow      INTEGER,                            -- Satznummer in der Quelle
                 StackText  TEXT,                               -- Buchungstext, wie die Quelle ihn in den Stapel schreibt (Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit)
+                FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
+            )
+        """)
+
+    def _ensure_input_tax_dates_schema(self, cursor):
+        """Das Vorsteuer-Datum eines Buchungssatzes (2.13.0, Schema 2013): ``BookingTaxDates`` mit einer Zeile je Satz, dem jemand ein Vorsteuer-Datum gesetzt hat. Läuft bei der Umstellung in deren
+        Transaktion (nach den Schritten davor), bei einer frischen Datenbank gleich beim Anlegen.
+
+        Die Zeile hängt mit ``ON DELETE CASCADE`` an ``Bookings`` und steht in ``BOOKING_REFERENCES``. Keine Zeile heißt: nicht gesetzt – der Bestand bekommt keine. Es gibt keine CHECK-Regeln und keinen
+        Index (die Tabelle bleibt klein, der Schlüssel ist der Primärschlüssel); was als Datum gilt, prüft die Anwendung, und gelesen wird streng (``get_input_tax_date``)."""
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS BookingTaxDates (
+                Booking_ID INTEGER PRIMARY KEY,                -- der Buchungssatz (Bookings.ID), dem ein Vorsteuer-Datum gesetzt wurde
+                InputTaxDate DATE NOT NULL,                    -- der Tag, an dem Leistung und Rechnung vorliegen, ISO
                 FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
             )
         """)

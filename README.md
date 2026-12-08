@@ -342,6 +342,9 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
     und einen Jahresabschluss gibt es nicht. Kein amtliches Formular.
   - **Liquiditätsrechnung** (`/liquiditaet`): vom Ergebnis der BWA zur Veränderung der flüssigen Mittel, daneben die Bewegungen von Bank und Kasse.
   - **Umsatzsteuer-Voranmeldung** (`/ustva`): Kennzahlen 81, 86, 66 und 83 für Monat oder Quartal, nur bei Ist-Versteuerung; was die Seite nicht sicher zuordnet, steht unter „Nicht zugeordnet“. Die App übermittelt nichts. Kein amtliches Formular.
+    - Erlöse zählen mit der Zahlung, die Vorsteuer nach dem *Vorsteuer-Datum* eines Satzes: dem gesetzten Datum, sonst dem Datum des Belegs, sonst dem Datum des Satzes. Die EÜR bleibt bei der Zahlung; die Abstimmung zeigt den Unterschied.
+      Die Seite *Vorsteuer-Datum prüfen* (`/ustva/input-tax`, Link auf der Voranmeldung) zeigt je Monat oder Quartal die Sätze mit Vorsteuer, die zu prüfen sind (Zahlung und Vorsteuer-Datum liegen in verschiedenen Zeiträumen, oder ein Datum ist gesetzt), und setzt das Datum je Satz.
+    - Grenzen: Das Belegdatum ist nur eine Näherung für den Eingang der Rechnung (es kann der Tag des Uploads sein und gilt deshalb nie nach und höchstens ein Jahr vor der Zahlung); ein später gesetztes Datum oder verknüpfter Beleg ändert auch die Zahlen früherer Zeiträume. Die Regel ab 2028 (Rechnungen von Ist-Versteuerern zählen mit der Zahlung) ist nicht abgebildet.
 - Abschreibungen erscheinen in der EÜR, nicht in den Zahlungskarten des Dashboards. Keine Steuerberatung, kein Ersatz für die Auswertung eines Steuerbüros.
 - Regeln: [`docs/regeln/auswertungen.md`](docs/regeln/auswertungen.md)
 

@@ -57,6 +57,7 @@ from db.numbering import (KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, NEW_RANGE
 from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
 from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
+from db.input_tax_dates import INPUT_TAX_DATE_INVALID, InputTaxDateRefused
 from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
 from money import to_minor, from_minor, multiply, tax_from_gross, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
 from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_groups
@@ -6036,6 +6037,37 @@ def handle_ustva_pdf(db: Database, query, today: datetime.date):
         import traceback
         traceback.print_exc()
         return None, None
+
+
+# Das Vorsteuer-Datum setzen (``POST /ustva/input-tax/set``): der feste Satz für jeden unerwarteten Fehler – nie ein Ausnahmetext
+INPUT_TAX_DATE_FAILED = 'Das Vorsteuer-Datum ließ sich nicht speichern.'
+
+
+def handle_input_tax_date_set(db: Database, post_body: bytes):
+    """Das Vorsteuer-Datum eines Buchungssatzes setzen oder zurücksetzen (``POST /ustva/input-tax/set``, JSON ``{"bookingId", "date"}``; ``date`` ist ``"JJJJ-MM-TT"`` oder ``null`` zum Zurücksetzen).
+
+    Die ID liest die Route streng (``_json_positive_id``); ``date`` muss im Body stehen und ``null`` oder ein Text sein – sonst ist es eine ungültige Anfrage (400, ``InvalidRequest``), bevor etwas geschieht.
+    ``Database.set_input_tax_date`` prüft das Datum (``INPUT_TAX_DATE_INVALID``, 400) und schreibt in EINER Transaktion; gibt es den Satz nicht (mehr), antwortet die Route mit 404, ist er kein Buchungssatz
+    (eine Bankbewegung), mit 409 – jeweils mit dem festen Satz der Datenbankschicht, nichts geschrieben. Jeder andere Fehler ist ein 500 mit festem Satz (``INPUT_TAX_DATE_FAILED``); der Traceback steht im Server-Log.
+    Die Besteuerungsart prüft die Route nicht: Sie schreibt nur das Datum. Erfolg: 200 mit ``{"success": true, "changed": …}`` (``changed`` falsch, wenn der Satz schon so stand).
+
+    Returns tuple: (status_code, json_body)
+    """
+    data = _json_request(post_body)
+    booking_id = _json_positive_id(data, 'bookingId')
+    if 'date' not in data or not (data['date'] is None or isinstance(data['date'], str)):
+        raise InvalidRequest('date fehlt oder ist weder null noch Text')
+    try:
+        changed = db.set_input_tax_date(booking_id, data['date'])
+    except InputTaxDateRefused as refusal:                     # vor ValueError: Sie ist eine Unterklasse davon
+        return (404 if refusal.gone else 409), json.dumps({'success': False, 'error': str(refusal)})
+    except ValueError:
+        return 400, json.dumps({'success': False, 'error': INPUT_TAX_DATE_INVALID})
+    except Exception:
+        import traceback
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return 500, json.dumps({'success': False, 'error': INPUT_TAX_DATE_FAILED})
+    return 200, json.dumps({'success': True, 'changed': changed})
 
 
 # ── Fahrten (Fahrtenbuch) ─────────────────────────────────────────────────────

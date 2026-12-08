@@ -219,6 +219,7 @@ SIDE_EFFECT_ROUTES = ("/quote/delete", "/invoice/pdf_generate", "/quote/pdf_gene
     "/invoice?search=M%C3%BCller&status=paid", "/assets?status",
     "/bwa", "/bwa?from=2026-10-01&to=2026-10-31&variant=vorjahr", "/euer", "/euer?from=2026-01-01&to=2026-12-31",
     "/susa", "/susa?from=2026-10-01&to=2026-10-31", "/liquiditaet?from=2026-10-01&to=2026-10-31&variant=jahr",
+    "/ustva?from=2026-10-01&to=2026-10-31&art=monat", "/ustva/input-tax?year=2026&month=10", "/ustva/input-tax?year=2026&month=12&art=quartal&alle=1",
 ])
 def test_check_page_path_allows_listed_display_pages(path):
     assert mcp.check_page_path(path) == path
@@ -255,6 +256,10 @@ def test_check_page_path_allows_listed_display_pages(path):
     pytest.param("/bwa/pdf?year=2026&month=10", id="Auswertung-als-PDF"),
     pytest.param("/euer/pdf?from=2026-01-01&to=2026-12-31", id="EUER-als-PDF"),
     pytest.param("/susa/pdf?year=2026&month=10", id="SuSa-als-PDF"),
+    pytest.param("/ustva/input-tax/set", id="Vorsteuer-Datum-setzen-ist-ein-POST"),
+    pytest.param("/ustva/input-tax/set?bookingId=1&date=2026-02-01", id="Vorsteuer-Datum-setzen-mit-Query"),
+    pytest.param("/ustva/input-tax/", id="Seite-fuer-das-Vorsteuer-Datum-mit-Schraegstrich"),
+    pytest.param("/ustva/pdf?year=2026&month=10", id="Voranmeldung-als-PDF"),
 ])
 def test_check_page_path_refuses_everything_off_the_list(path):
     with pytest.raises(ValueError, match=r"Seite nicht freigegeben – .*_PAGE_ALLOWLIST in tools/mcp_ubuchhaltung\.py"):
@@ -273,6 +278,8 @@ def test_check_page_path_refuses_everything_off_the_list(path):
     pytest.param("/invoice/view?id=1&error=x", "error", id="Schluessel-einer-anderen-Seite"),
     pytest.param("/bwa?year=2026&month=10", "year", id="Auswertung-mit-Jahr-und-Monat-der-alten-Adresse"),
     pytest.param("/susa?from=2026-10-01&to=2026-10-31&month=10", "month", id="SuSa-mit-Monat-neben-dem-Zeitraum"),
+    pytest.param("/ustva/input-tax?year=2026&month=10&from=2026-10-01", "from", id="Vorsteuer-Datum-mit-Zeitraum-der-Menuezeile"),
+    pytest.param("/ustva/input-tax?year=2026&month=10&bookingId=1", "bookingId", id="Vorsteuer-Datum-mit-ID-eines-Satzes"),
 ])
 def test_check_page_path_refuses_query_keys_that_are_not_listed(path, key):
     with pytest.raises(ValueError, match=f"Query-Parameter nicht freigegeben: {key}$"):
@@ -334,6 +341,13 @@ def test_the_allowlist_leaves_out_the_pages_the_review_found_unsafe():
     assert "/receipts/file" not in mcp._PAGE_ALLOWLIST                         # die Datei eines Belegs (seit 2.5.11): ebenso ein Dokument
     assert "/receipts" in mcp._PAGE_ALLOWLIST and "/receipts/edit" in mcp._PAGE_ALLOWLIST     # die Anzeigeseiten bleiben
     assert not {"from_invoice", "copy_from"} & {key for keys in mcp._PAGE_ALLOWLIST.values() for key in keys}
+
+
+def test_the_review_page_of_the_input_tax_date_is_listed_with_its_four_keys_and_the_route_that_sets_it_is_not():
+    """Die Seite für das Vorsteuer-Datum liest nur (Nachweis: der Lauf über die ganze Positivliste unten und ``tests/test_input_tax_review.py``) – der Zeitraum steht in ihrer Adresse, nicht im
+    Zeitraum der Menüzeile; das Setzen (POST) ist keine Anzeigeseite."""
+    assert mcp._PAGE_ALLOWLIST["/ustva/input-tax"] == frozenset({"year", "month", "art", "alle"})
+    assert "/ustva/input-tax/set" not in mcp._PAGE_ALLOWLIST and "/ustva/pdf" not in mcp._PAGE_ALLOWLIST
 
 
 def test_the_searches_are_not_in_the_allowlist():
@@ -1367,14 +1381,14 @@ REQUIRED_QUERY = {                        # Seiten, die ohne diese Schlüssel ni
     "/masterdata/bankaccounts/edit": ("id",), "/masterdata/numberranges/edit": ("id",),
     "/receipts/edit": ("id",), "/transactions/edit": ("id",), "/assets/edit": ("id",),
     "/assets/view": ("id",), "/asset_categories/edit": ("id",), "/worktime/edit": ("id",),
-    "/trips/edit": ("id",),
+    "/trips/edit": ("id",), "/ustva/input-tax": ("year", "month"),
 }
 SAMPLE_VALUES = {
     "id": "1", "parent_id": "1", "person": "1", "acct": "1",
     "from": "2024-01-01", "to": "2024-12-31", "date_from": "2024-01-01", "date_to": "2024-12-31",
     "search": "R", "status": "paid", "type": "customer", "entity": "company",
     "error": "Fehlertext", "msg": "Hinweis", "info": "Hinweis", "err": "Fehler",
-    "variant": "vorjahr", "art": "quartal",
+    "variant": "vorjahr", "art": "quartal", "year": "2026", "month": "3", "alle": "1",
 }
 TOLERATED_SERVER_ERRORS = {"/invoice/reminders"}      # PageReminders scheitert mit den Seed-Daten in der App selbst
 

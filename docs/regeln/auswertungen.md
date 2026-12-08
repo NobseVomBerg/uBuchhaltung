@@ -353,7 +353,8 @@
 
 ## Umsatzsteuer-Voranmeldung
 
-- `db/ustva.py` (rein), `Database.get_ustva`, `server/pages_ustva.py`, `export/pdf_ustva.py`; `GET /ustva`, `/ustva/pdf`. Die Kennzahlen 81 (Umsätze zu 19 %), 86 (zu
+- `db/ustva.py` (rein), `Database.get_ustva` (liest über `_ustva_read`), `server/pages_ustva.py`, `export/pdf_ustva.py`; `GET /ustva`, `/ustva/pdf`; dazu die Seite für das Vorsteuer-Datum (`server/pages_input_tax.py`,
+  `Database.get_input_tax_review`; `GET /ustva/input-tax`, `POST /ustva/input-tax/set` – eigener Absatz unten). Die Kennzahlen 81 (Umsätze zu 19 %), 86 (zu
   7 %), 66 (Vorsteuer) und 83 (Vorauszahlung) für einen Monat oder ein Quartal, zum Übertragen in den Vordruck – **die App übermittelt nichts**, kein amtliches
   Formular, keine Steuerberatung. **Nur bei `VatMethod='ist'`** (`Database.get_vat_method`): bei `'soll'` und ohne Angabe steht ein fester Satz da (`USTVA_SOLL_TEXT`,
   `USTVA_UNSET_TEXT`), `get_ustva` läuft nicht, und `/ustva/pdf` antwortet 400 (`USTVA_PDF_NOT_IST_TEXT`). Ein Merkmal „Kleinunternehmer“ an der Firma gibt es
@@ -362,14 +363,16 @@
   (`is_calendar_quarter`), sonst `monat` – ohne Hinweis). Der Monat folgt dem gemeinsamen Zeitraum (`period.period_month`, siehe `oberflaeche.md`); bei einem Quartal gilt
   das Quartal dieses Monats (`quarter_end_month`). Das PDF liest `year`, `month`, `art` streng (`read_ustva_pdf_query`: doppelter Schlüssel ungültig, `art` fehlt = Monat,
   ein Quartal nur mit Monat 3, 6, 9 oder 12, 400 „Ungültiger Zeitraum.“, nichts getauscht oder korrigiert); `USt-Voranmeldung_JJJJ-MM.pdf` bzw. `…_JJJJ-Q1.pdf`.
-- **Keine eigene Lesart:** dieselben Sätze wie die EÜR (`_euer_entries` ohne Kontofilter: es zählt das Datum der Bankbewegung bzw. der Kassenbuchung – auch bei der Vorsteuer, nicht
-  das der Rechnung), dazu vier Ergänzungen, damit nichts still fehlt: (a) Kinder einer Bankbewegung im Zeitraum mit eigenem Datum außerhalb, (b) eigenständige Sätze ohne
+- **Keine eigene Lesart:** dieselben Sätze wie die EÜR (`_euer_entries` ohne Kontofilter: es zählt das Datum der Bankbewegung bzw. der Kassenbuchung; die Vorsteuer zählt danach
+  nach ihrem Vorsteuer-Datum, siehe unten), dazu Ergänzungen, damit nichts still fehlt: (a) Kinder einer Bankbewegung im Zeitraum mit eigenem Datum außerhalb, (b) eigenständige Sätze ohne
   Bankbewegung, die die EÜR nicht liest – nur die Forderung einer Rechnung („10000 an 4405“: Debitor und Wartekonto auf den zwei Seiten, `datev_keys.is_receivable_row`) und die
   Gegenbuchung ihrer Stornorechnung nicht: Sie bewegen kein Geld, die Steuer entsteht erst mit der Zahlung; jede andere eigenständige Umbuchung bleibt sichtbar (`no_bank`,
   `private_transfer` …) –, (c) Bankbewegungen ohne Satz (`_liquidity_unbooked`, nur gezählt, nicht in der Summe), (d) Bankbewegungen, deren Sätze nicht ihren Betrag ergeben
   (`_susa_unbalanced` über den Zeitraum: dieselbe Auswahl und Regel wie `find_unbalanced_splits` – betroffen ist eine Bewegung, wenn sie selbst oder einer ihrer Sätze im Zeitraum
-  liegt –, nur Zahl und Summe der Reste ohne Vorzeichen, nicht in der Summe; Text als Betrag bricht sie nicht ab). Formen und Art wie in der EÜR und im DATEV-Export
-  (`matching.read_entry_form`, `is_asset_transfer`, `datev_keys`).
+  liegt –, nur Zahl und Summe der Reste ohne Vorzeichen, nicht in der Summe; Text als Betrag bricht sie nicht ab), (e) Sätze mit Vorsteuer, die die EÜR in diesem Zeitraum nicht liest
+  (weder ihr Datum noch das ihrer Bankbewegung liegt darin) und deren Vorsteuer-Datum im Zeitraum liegt (Quelle `SOURCE_INPUT_DATE`). Formen und Art wie in der EÜR und im
+  DATEV-Export (`matching.read_entry_form`, `is_asset_transfer`, `datev_keys`). Die Sätze, die Namen der Konten, die Summen der EÜR und die gesetzten Vorsteuer-Daten liest EINE
+  Funktion, `Database._ustva_read(cursor, von, bis)` (`UstvaRead`), in einer festen Zahl von Abfragen – nie eine je Satz.
 - **Zuordnung** (`db.ustva.assign`, rein; jede Regel hat einen Fall in `tests/test_ustva.py`): Jeder Satz steht in genau einer Kennzahl, genau einem Grund unter „Nicht zugeordnet“
   (`UNASSIGNED_REASONS`, in dieser Reihenfolge) oder bei `neutral` – nie mit Steuer. Nicht lesbar (Text, Bruchteil, über 2^63) → `unreadable` (Basis und Steuer 0); Betrag und
   Steuer 0 → neutral. Das Zweckkonto wie in `get_euer_data` (`purpose_first` das Konto, sonst das Gegenkonto; Umbuchung das Gegenkonto).
@@ -389,9 +392,43 @@
     Grenze (`TAX_TOLERANCE_MINOR`, ganzzahlig in `Decimal`, kein `float`) gilt für Erlös und Vorsteuer gleich; was die App selbst bucht (Teilzahlung, Skonto, mehrere Sätze), liegt
     darunter (`test_partial_payments_discounts_and_several_rates_booked_by_the_app_fit_their_rates`). Grenze: Bei sehr vielen Teilzahlungen einer Rechnung (ab etwa neun)
     trägt der schließende Teil den gesammelten Rundungsrest und kann darüber liegen – er steht dann sichtbar unter „Nicht zugeordnet“.
-  - Herkunft und Datum (nur bei einer Kennzahl oder einem Grund): ein eigenständiger Satz ist `private_transfer` oder `no_bank`; ein Satz, dessen eigenes Datum oder dessen
-    Bankbewegung außerhalb des Zeitraums liegt, ist `other_date` – er steht in beiden betroffenen Zeiträumen dort und in keiner Kennzahl. Liegen beide Daten im Zeitraum, zählt der
-    Satz normal. Die Wartekonten stehen nie im Kontendetail einer Kennzahl; erhaltenes Skonto und Erstattungen auf ein Aufwandskonto mindern 66 über das Vorzeichen (keine Sonderregel).
+  - Herkunft und Datum (nur bei einer Kennzahl oder einem Grund): ein eigenständiger Satz (Quelle `standalone`) ist `private_transfer` oder `no_bank` – das Vorsteuer-Datum ändert
+    daran nichts; ein Satz mit Vorsteuer (`is_input_tax_entry`) zählt im Zeitraum seines Vorsteuer-Datums (Kz 66 bzw. sein Grund aus Z9–Z12) und steht in jedem anderen unter
+    `input_other_period`; jeder andere Satz, dessen eigenes Datum oder dessen Bankbewegung außerhalb des Zeitraums liegt, ist `other_date` – er steht in beiden betroffenen
+    Zeiträumen dort und in keiner Kennzahl. Liegen beide Daten im Zeitraum, zählt der Satz normal. Die Wartekonten stehen nie im Kontendetail einer Kennzahl; erhaltenes Skonto
+    und Erstattungen auf ein Aufwandskonto mindern 66 über das Vorzeichen (keine Sonderregel).
+- **Vorsteuer-Datum:** Die Erlöse zählen mit dem Datum der Zahlung, die Vorsteuer mit dem Vorsteuer-Datum eines Satzes – dem Tag, an dem Leistung und Rechnung vorliegen; die EÜR
+  bleibt bei der Zahlung. Gespeichert ist es nur, wenn jemand es gesetzt hat (`BookingTaxDates`, `Database.get_input_tax_date`/`get_input_tax_dates`/`set_input_tax_date`,
+  `docs/DB_MODEL.md`). Die Regel steht an EINER Stelle, `db.ustva.input_tax_date(gesetztes Datum, Belegdaten, Datum des Satzes, Zahlungsdatum)` – rein, mit Herkunft
+  (`InputTaxDate(date, origin, refused)`); das maßgebliche Datum `date` heißt hier M:
+  1. Ein gesetztes Datum gilt (`ORIGIN_SET`), auch nach der Zahlung und ohne Grenze davor.
+  2. Sonst das Datum der Belege (`ORIGIN_DOCUMENT`): betrachtet werden die Belege des Satzes selbst (`BookingDocuments` mit `RelationType` `receipt` oder `invoice`,
+     `DOCUMENT_RELATIONS`); hat er keinen mit lesbarem Datum, die seiner Bankbewegung (`document_dates_of`). Lesbar ist ein Datum in derselben strengen Form wie das gesetzte
+     (`_strict_day`, `invoice_versions.is_iso_date`: ein Kalendertag `JJJJ-MM-TT` im Jahr 1900 bis 2200 – `0026-03-05` ist keines; ein Datum in anderer Form oder außerhalb zählt nicht
+     und nennt keinen Grund). Es gilt nur, wenn es mindestens ein lesbares Datum gibt, ALLE lesbaren Daten gleich sind und dieses Datum weder nach dem Zahlungsdatum noch mehr als
+     `DOCUMENT_MAX_AGE_DAYS` = 366 Tage davor liegt – `Documents.Date` kann der Tag des Uploads sein, ein Datum nach der Zahlung verschiebt die Vorsteuer nie von selbst nach hinten, und ein
+     viel älteres ist meist ein Tippfehler oder ein alter Beleg, den jemand später zugeordnet hat. Zahlungsdatum = Datum der Bankbewegung, bei einem Satz ohne Bankbewegung sein eigenes
+     (`UstvaEntry.payment_date`); ist es kein lesbarer Kalendertag (`_strict_day`), lässt sich nichts prüfen, und das Belegdatum gilt nicht. Warum ein vorhandenes Belegdatum nicht galt, steht in
+     `refused` und in `UstvaEntry.document_refused` – vier Gründe: `DOCUMENTS_DIFFER` (die Belege tragen verschiedene Daten), `DOCUMENT_AFTER_PAYMENT` (das Datum liegt nach der Zahlung),
+     `DOCUMENT_TOO_OLD` (mehr als 366 Tage davor), `PAYMENT_UNREADABLE` (das Zahlungsdatum ist nicht lesbar); jeder steht mit seinem Vermerk in der Standardansicht der Seite für das
+     Vorsteuer-Datum.
+  3. Sonst das Datum des Satzes (`ORIGIN_OWN`).
+  Ein Satz „trägt Vorsteuer“ (`is_input_tax_entry`), wenn Betrag und Steuer lesbar sind, die Steuer ≠ 0 ist, die Form weder Spiegel noch Umbuchung ist und das Zweckkonto ein Aufwands-
+  oder Anlagekonto (`datev_keys.is_expense_or_asset_number`) – genau die Wege Z9–Z12. Nur er zählt nach seinem Vorsteuer-Datum; ein Betrag oder eine Steuer, die nicht lesbar ist, bleibt
+  `unreadable`. Ein solcher Satz zählt im Zeitraum von M (Kz 66 oder einer der Gründe `tax_without_rate`, `input_other_rate`, `rate_tax_mismatch`) und liest ihn die Seite für einen
+  anderen Zeitraum, steht er dort unter `input_other_period` („Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (zählt dort)“) – nie in Kz 66.
+  Die Fälle (P = Zeitraum; Quelle: EÜR, (a), (b) oder (e); A und B sind die Werte der Abstimmung; „Hinweis“ zählt der Hinweis der Seite, wenn das Datum nicht gesetzt ist):
+  - Kind einer Bankbewegung, Bankbewegung und Datum des Satzes in P: M in P → EÜR, Kz 66 (oder Grund); M außerhalb (gesetzt oder Beleg) → EÜR, `input_other_period`, B.
+  - Kind, Bankbewegung in P, Datum des Satzes außerhalb: M = Datum des Satzes (außerhalb) → (a), `input_other_period`; M in P (gesetzt oder Beleg) → (a), Kz 66, A.
+  - Kind, Bankbewegung außerhalb, Datum des Satzes in P: M = Datum des Satzes → EÜR, Kz 66, Hinweis; M außerhalb → EÜR, `input_other_period`, B.
+  - Kind, beide Daten außerhalb, M in P → (e), Kz 66, A, Hinweis.
+  - Kasse (ein eigenständiger Satz, den die EÜR in Sektion 2 oder 2b liest), Datum in P: M in P → EÜR, Kz 66; M außerhalb → EÜR, `input_other_period`, B. Datum außerhalb, M in P → (e), Kz 66, A, Hinweis.
+  - Eigenständig ohne Kasse → (b), `no_bank`, M ohne Wirkung.
+  Die EÜR liest ein Kind einer Bankbewegung nach dem EIGENEN Datum des Satzes; „in der EÜR hier“ heißt deshalb für A und B: gelesen über die EÜR (Quelle `euer`), nicht „bezahlt“. Die Kasse sind die Konten, die die EÜR als Kassen
+  liest, ohne Kontofilter dazu das Verrechnungskonto 1460 (`_euer_cash_scope`). Zusätzlich gelesen (e) wird nur ein Kind einer Bankbewegung auf einem eigenen Konto oder ein eigenständiger
+  Satz auf einer Kasse, der Vorsteuer trägt und dessen M im Zeitraum liegt; Sätze mit Status `resolved` und ohne Steuer zählen nie. Die Kandidaten (Sätze mit Datum, Datum der Bankbewegung, gesetztem Datum oder
+  Belegdatum im Zeitraum) wählt EINE Abfrage (CTE `cand`); die Belegdaten je Satz und je Bankbewegung kommen in EINER Abfrage, `BookingTaxDates` wird ganz gelesen
+  (`input_tax_dates.read_input_tax_dates`, streng: nur ein ISO-Datum gilt), ein Datum, das kein Text oder kein UTF-8 ist, gilt als kein Datum.
 - **Rundung:** nur ganze Zahlen (Minor Units), nie `float`. Die Bemessungsgrundlage steht genau und in vollen Euro ohne Cent (`BASE_ROUNDING`, EINE Stelle: zur Null hin, die Richtung ist
   nicht belegt – `docs/fachfragen.md`; aus der Summe je Kennzahl, nie je Konto). Der Vordruck rechnet die Steuer zu 81 und 86 selbst aus den vollen Euro × Satz (eine eigene Kennzahl hat
   die Steuerspalte dort nicht): Die Zeile der Kennzahl zeigt diese Steuer (`Figure.form_tax`, EINE Stelle: `tax_on_whole_euros` mit den ganzen Prozentzahlen `FORM_RATES`; ganzzahlig und ohne
@@ -399,17 +436,27 @@
   (`form_vat_total`) und **Kz 83 ist `form_vat_total` − Kz 66** (`prepayment`). Direkt darunter stehen immer, auch bei 0,00, die gebuchte Umsatzsteuer (`vat_total`, Summe der `Figure.tax`)
   und die Rundungsdifferenz (`rounding_difference` = gebucht − Formular); die Konten darunter zeigen die gebuchte Steuer. Kz 66 steht wie gebucht, auf den Cent (`form_tax` = `tax`). Die
   Abstimmung und die Invarianten rechnen mit der gebuchten Steuer (`Figure.tax`). Seite und PDF zeigen dieselben Zeilen in derselben Reihenfolge.
-- **Abstimmung:** die GEBUCHTE Steuer der Kennzahlen (`vat_total` − Kz 66, nicht die Steuer des Vordrucks) gegen `EuerTotals.vat_minor + input_tax_minor` (Umsatzsteuer und Vorsteuer laut EÜR im selben Zeitraum, Rohvorzeichen) mit
-  der Abweichung (erste Spaltenüberschrift `RECON_COLUMNS[0]`: „Gebuchte Steuer der Kennzahlen (81 + 86 − 66)“). Sie geht auf, wenn nichts unter „Nicht zugeordnet“ steht; ein Posten dort, den die EÜR liest und der Steuer trägt, zeigt sich als Abweichung (so auch ein Satz mit
-  anderem Datum als seine Bankbewegung). 6884–6892 trennt sie nicht: Die EÜR führt die Steuer als Vorsteuer (positiv), die Seite als Kz 81 – dieselbe Summe, andere Einordnung. Ein
+- **Abstimmung:** die GEBUCHTE Steuer der Kennzahlen (`vat_total` − Kz 66, nicht die Steuer des Vordrucks, `recon_page`) gegen `EuerTotals.vat_minor + input_tax_minor` (Umsatzsteuer und Vorsteuer laut EÜR im selben Zeitraum, Rohvorzeichen,
+  `recon_euer`) mit der Abweichung (`RECON_COLUMNS`: die gebuchte Steuer „Gebuchte Steuer der Kennzahlen (81 + 86 − 66)“, `LABEL_INPUT_SHIFT_IN`, `LABEL_INPUT_SHIFT_OUT`, die EÜR, die Abweichung). Die EÜR zählt die Vorsteuer mit der Zahlung, die Seite nach
+  dem Vorsteuer-Datum; den Unterschied gleichen zwei Werte aus: **A** (`input_shift_in`, „Vorsteuer hier gezählt, in der EÜR in einem anderen Zeitraum“) = die Vorsteuer, die tatsächlich in Kz 66 steht (positiv, eine Ausgabe ist positiv), von Sätzen mit einer anderen Quelle als der EÜR; **B**
+  (`input_shift_out`, „Vorsteuer in der EÜR hier, gezählt in einem anderen Zeitraum“) = −Steuer der Sätze unter `input_other_period` mit Quelle EÜR, die ohne die Regel des Vorsteuer-Datums in Kz 66 stünden (`_classify`: Z12, also 19, 16, 7 und 5 %) – nur
+  dann zählt der Satz in einem anderen Zeitraum in Kz 66. Ein Satz, der in seinem Zählzeitraum unter einem Grund der Vorsteuer steht (`input_other_rate`, `tax_without_rate`, `rate_tax_mismatch`), ist weder in A noch in B: Die EÜR hat ihn im Zahlungszeitraum, keine
+  Kennzahl hat ihn – er bleibt dort eine Abweichung (`test_input_tax_that_never_counts_in_kz_66_stays_a_deviation_where_the_euer_has_it`: 120,00 € mit 20,00 € zu 20 %, bezahlt am 10.3., gesetzt auf den 20.4. – März B = 0 und Abweichung 20,00 €, April
+  `input_other_rate`). `recon_difference` = `recon_page` + A − B − `recon_euer` (Beispiel von Hand: 19,00 € Vorsteuer im Dezember gezählt, im Januar
+  bezahlt – Dezember: A = 19,00 €, Januar: B = 19,00 €, beide Monate Abweichung 0,00 €; `test_input_tax_counted_in_december_and_paid_in_january_stands_once_and_both_reconciliations_close`). Sie geht auf, wenn nichts unter „Nicht zugeordnet“ steht; ein Posten dort, den die
+  EÜR liest und der Steuer trägt, zeigt sich als Abweichung (so auch ein Satz mit anderem Datum als seine Bankbewegung, der keine Vorsteuer trägt – `other_date`; Vorsteuer, die mit einem anderen Vorsteuer-Datum in Kz 66 zählt, gleichen A und B aus). 6884–6892 trennt sie nicht: Die EÜR führt die Steuer als Vorsteuer (positiv), die Seite als Kz 81 – dieselbe Summe, andere Einordnung. Ein
   Satz, dessen Betrag, Steuerbetrag oder Steuersatz Text ist, bräche `_euer_totals` ab (wie `get_euer_data`): `get_ustva` lässt ihn in der Gegenrechnung aus; bei Text als Betrag
   oder Steuerbetrag steht er unter `unreadable`, ein Text als Steuersatz zählt wie ein Satz ohne Steuersatz (`tax_without_rate`, ohne Steuerbetrag `zero_rate`) – nie eine Ausnahme.
   Ist die Umsatzsteuer oder Vorsteuer der EÜR keine ganze Zahl (eine Kommazahl als Steuerbetrag im Bestand), bleiben `recon_euer` und `recon_difference` `None`, Seite und PDF
   zeigen dort „–“: nichts wird abgeschnitten.
 - **Invarianten (Pflicht-Tests, `tests/test_ustva.py`) – nicht lockern:** in der SuSa-Welt, in `random_books` (Seeds 1–5) und im Demobestand, für jeden Monat und jedes Quartal: Zahl,
   Netto (die Basis von Kz 66 als −Netto) und Steuer der Kennzahlen, der Gründe (auch `unreadable`) und von `neutral` ergeben genau die der gelesenen Sätze; `neutral` trägt nie
-  Steuer; die Zahl der gelesenen Sätze (EÜR + (a) + (b)) stimmt mit eigener SQL überein. Feste Werte der SuSa-Welt (1. Quartal 2026: 81 = 400,00 €/76,00 €, 86 = 100,00 €/7,00 €,
-  66 = 21,57 €, 83 = 61,43 €, Abweichung 0,00 €) sind der Maßstab. `get_euer_data` ist durch das Herausziehen von `_euer_entries`/`_euer_totals` unverändert (SHA-256-Schnappschüsse –
+  Steuer; die Zahl der gelesenen Sätze (EÜR + (a) + (b) + (e)) stimmt mit eigener SQL überein (die Gegenzählung der Sätze von (e) in `input_date_entries_by_sql` baut den Filter der App
+  nicht nach); `recon_difference` = `recon_page` + A − B − `recon_euer`, B ohne Sätze unter `input_other_period` und A ohne Sätze in Kz 66 sind 0, der Hinweis zählt höchstens die Sätze mit
+  Vorsteuer in Kz 66 und den Gründen der Vorsteuer; B zählt nur Sätze, die ohne die Regel des Vorsteuer-Datums in Kz 66 stünden, A nur Sätze, die darin stehen. Die Gegenzählung in `input_date_entries_by_sql` kennt die
+  Grenze von 366 Tagen und die Jahre 1900 bis 2200 (Belege 365, 366 und 367 Tage vor der Zahlung: `test_receipts_365_366_and_367_days_before_the_payment_count_the_input_tax_once_and_every_month_and_quarter_closes`). Die SuSa-Welt, die Zufallsbestände und der Demobestand lesen keinen Satz zusätzlich (Belege vom Tag der Zahlung, keine gesetzten Daten):
+  A und B sind dort 0. Eine kleine Welt mit jeder Zeile der Tabelle (`input_date_world`): Die Abstimmung geht in jedem Monat und Quartal auf, jeder Satz mit Vorsteuer steht über das Jahr genau
+  einmal in Kz 66. Feste Werte der SuSa-Welt (1. Quartal 2026: 81 = 400,00 €/76,00 €, 86 = 100,00 €/7,00 €, 66 = 21,57 €, 83 = 61,43 €, Abweichung 0,00 €) sind der Maßstab. `get_euer_data` ist durch das Herausziehen von `_euer_entries`/`_euer_totals` unverändert (SHA-256-Schnappschüsse –
   Code ändern, nie den Schnappschuss).
 - **Weitere Proben** (`tests/test_ustva.py`, dieselben Bestände und Zeiträume): Die Gegenzählung in SQL zählt über die Kontonummern und baut den Filter der eigenständigen Sätze nicht nach; unter `rate_tax_mismatch`,
   `input_other_rate` und `tax_account` steht nichts (die Bestände entstehen über Wege der App); Zahl und Summe der unstimmigen Bankbewegungen sind die von `find_unbalanced_splits` über
@@ -419,11 +466,42 @@
   Rundungsdifferenz (`LABEL_VAT_BOOKED`, `LABEL_ROUNDING_DIFFERENCE`) sind zwei einfache Zeilen direkt unter der Summe (ohne Klasse, weder aufklappbar noch versteckt); die Auswahl „Anmeldezeitraum“ steht im
   Inhalt (GET-Formular mit `from`/`to`), nie in der Menüzeile. Unter „Nicht zugeordnet“ stehen hinter den Gründen die Zeilen der Bankbewegungen ohne Satz und der Bankbewegungen, deren Buchungssätze nicht den Betrag ergeben (Zahl und
   Netto bzw. Summe der Reste, ohne Steuer, nicht in der Summe). Hinweise: Zeitraum noch nicht abgelaufen (Ende nach heute), Posten unter „Nicht zugeordnet“, Bankbewegungen
-  ohne Satz oder unstimmige Bankbewegungen (derselbe feste Satz), Kleinunternehmer (nur bei 4184). Die Routen stehen in keiner der Mengen `_ACTION_PATHS`, `_GENERATE_PATHS`, `_JSON_PATHS`, `_POST_ONLY_JSON_PATHS`, `_SEARCH_PATHS`, `_UPLOAD_PATHS`, `_LOCK_FREE_ROUTES`.
-  PDF: A4 hoch, nichts auf der Platte; die beiden Zeilen unter der Summe sind Zeilen der Art `figure` (nicht fett, nicht grau) im Block der Kennzahlen 81 und 86; ein Grund mit langer Bezeichnung wird umbrochen (die Anzahl am Ende bleibt), ein Kontoname gekürzt.
-- **Grenzen:** Vorsteuer mit Zahlungsdatum (nicht mit dem Datum der Rechnung – über den Jahreswechsel kritisch, `docs/fachfragen.md`); Kz 66 nur für 19, 16, 7 und 5 % (jeder andere Satz, z. B.
+  ohne Satz oder unstimmige Bankbewegungen (derselbe feste Satz), Kleinunternehmer (nur bei 4184), Vorsteuer, die hier zählt, deren Vorsteuer-Datum nicht gesetzt ist und deren Zahlung in einem
+  anderen Zeitraum liegt (`warnColor`, `USTVA_INPUT_SHIFT_TEXT` mit Zahl und Vorsteuer: `input_hint_count`, `input_hint_tax`; ohne eigenständige Sätze und Erlöse). Der Link „Vorsteuer-Datum prüfen“ auf
+  `/ustva/input-tax?year=…&month=…&art=…` (`INPUT_TAX_PATH`, `input_tax_address`: jeder Wert kodiert, im Attribut maskiert) steht immer neben dem Knopf zum PDF und im Hinweis; die Seite selbst bleibt rein lesend. Die Abstimmung hat fünf Spalten. Die
+  Routen stehen in keiner der Mengen `_ACTION_PATHS`, `_GENERATE_PATHS`, `_JSON_PATHS`, `_POST_ONLY_JSON_PATHS`, `_SEARCH_PATHS`, `_UPLOAD_PATHS`, `_LOCK_FREE_ROUTES`.
+  PDF: A4 hoch, nichts auf der Platte; die beiden Zeilen unter der Summe sind Zeilen der Art `figure` (nicht fett, nicht grau) im Block der Kennzahlen 81 und 86; die Abstimmung hat fünf Zeilen, der Hinweis zur Vorsteuer steht (grau, nach dem Text zum Datum) nur bei
+  `input_hint_count` > 0; ein Grund mit langer Bezeichnung wird umbrochen (die Anzahl am Ende bleibt), ein Kontoname gekürzt.
+- **Seite für das Vorsteuer-Datum** (`server/pages_input_tax.py`, `Database.get_input_tax_review`, `GET /ustva/input-tax`; gesetzt wird nur über `POST /ustva/input-tax/set`, `handlers.handle_input_tax_date_set`): der EINE Ort, an dem das
+  Vorsteuer-Datum gepflegt wird – Buchungsmasken, Bank-Editor, Import, DATEV-Export, EÜR, BWA, Summen- und Saldenliste, Dashboard und Liquidität kennen es nicht, und die Seite `/ustva` bleibt rein lesend (ein GET, der nichts schreibt).
+  Kein eigener Menüpunkt: erreichbar über den Link der Voranmeldung (`INPUT_TAX_PATH`); im Menü steht dieselbe Markierung wie bei der Voranmeldung (`Header1('bwa')`, `reports_submenu('ustva')`), die dritte Menüzeile bleibt leer.
+  - **Adresse:** Der Zeitraum steht ausdrücklich in der Adresse (`read_input_tax_query`: `year`, `month`, `art` wie beim PDF der Voranmeldung, streng gelesen – ein doppelter oder ungültiger Wert ist 400 „Ungültiger Zeitraum.“, nichts getauscht –, dazu
+    `alle`: fehlt es, stehen nur die Sätze zum Prüfen da; sonst muss es genau einmal und genau `1` sein). Die Seite liest und setzt das Cookie des gemeinsamen Zeitraums nicht. Nur bei Ist-Versteuerung (sonst der feste Satz der Voranmeldung, ohne
+    Abfrage); oben ein fester Erklärtext (was das Vorsteuer-Datum ist, dass die EÜR bei der Zahlung bleibt, dass ein gesetztes Datum auch frühere Zeiträume ändert) und der Link zurück zur Voranmeldung desselben Zeitraums.
+  - **Was sie listet** (`db.ustva.input_tax_entries`, `needs_review`, `build_input_tax_review`): die Sätze mit Vorsteuer, die `_ustva_read` für den Zeitraum liest – dieselben Sätze mit demselben Datum und derselben Herkunft wie die Voranmeldung –, nicht der
+    eigenständige Satz ohne Kasse (`no_bank`: sein Datum bliebe ohne Wirkung). Standard: nur die zu prüfenden – Zahlung und Vorsteuer-Datum liegen in verschiedenen Anmeldezeiträumen (der Art der Seite: Monat oder Quartal), das Datum ist gesetzt, oder ein
+    vorhandenes Belegdatum galt nicht (einer der vier Gründe in E3); mit `alle=1` alle. Je Zeile: Zahlung, Datum des Satzes, Buchungstext und Beleg-Nr. (auf 60 Zeichen gekürzt, in EINER Abfrage für die gezeigten Sätze), Konto, Betrag und Steuer wie gebucht, die Belegdaten, das maßgebliche Datum mit
+    Herkunft (`gesetzt` / `Belegdatum` / `Datum des Satzes`), der Anmeldezeitraum, in dem der Satz zählt, ein Vermerk („Belegdatum nach der Zahlung – nicht übernommen“, „Belege mit verschiedenen Daten – nicht übernommen“, „Belegdatum mehr als ein Jahr vor der Zahlung – nicht übernommen“,
+    „Zahlungsdatum nicht lesbar – Belegdatum nicht übernommen“; steht der Satz unter „Nicht zugeordnet“, dessen Grund), ein Datumsfeld mit „Speichern“ und, wo ein Datum gesetzt ist, „Zurücksetzen“. Ein Satz, dessen gesetztes Datum nicht im Zeitraum liegt und den der Zeitraum auch sonst nicht liest, steht dort nicht: Er steht im Zeitraum seiner
+    Zahlung (unter `input_other_period`) und in dem seines Datums (Kz 66) – in beiden listet ihn die Seite. Der Hinweis der Voranmeldung (`input_hint_*`) zählt nur Sätze, die in der Standardansicht stehen.
+  - **Abschnitt „Gesetztes Datum, das derzeit nicht wirkt“** (`Database._set_date_rows`, `db.ustva.idle_reason`, `set_date_row`): ein gesetztes Datum ist nie unsichtbar. Der Abschnitt nennt über alle Zeiträume jede Zeile von
+    `BookingTaxDates`, deren Datum die Voranmeldung in keinem Zeitraum anwendet – alles, was `_ustva_read` in keinem Zeitraum als Satz mit Vorsteuer in Kz 66 oder einem Grund der Vorsteuer mit diesem Datum liefert –, mit dem Grund (Spalte „Grund“;
+    in dieser Reihenfolge geprüft): eine Bankbewegung statt eines Buchungssatzes (`IDLE_NOT_AN_ENTRY`; nur über die SQL-Konsole möglich, ohne Knopf – `set_input_tax_date` setzt dort nichts zurück), der Satz trägt keine Vorsteuer (`IDLE_NOT_INPUT_TAX`:
+    ohne Steuer, Erlös-, Privat- oder anderes Konto, Umbuchung, Spiegel, Betrag nicht lesbar), er ist `resolved` (`IDLE_RESOLVED`), er hängt an einer Bankbewegung ohne eigenes Zahlungskonto (`IDLE_PARENT_WITHOUT_ACCOUNT`) oder steht eigenständig ohne
+    Bankbewegung und ohne Kasse da (`IDLE_STANDALONE`, etwa ein vom Bank-Editor abgehängter Satz: Die Voranmeldung nennt ihn `no_bank`). Ob sie den Satz nach dem Datum liest, entscheidet `reporting._read_for_input_date` – dieselbe Stelle wie die Ergänzung (e) von
+    `_ustva_read`; `tests/test_input_tax_review.py` prüft den Abschnitt gegen eine eigene Probe über `_ustva_read` (`effective_set_dates`). Wird der Satz einer Bankbewegung oder Kasse zugeordnet oder so geändert, dass er Vorsteuer trägt, wirkt das Datum von selbst.
+    „Zurücksetzen“ entfernt es; höchstens `SET_ROWS_MAX` = 200 Sätze (nach dem Datum des Satzes), der Rest als „und n weitere“.
+  - **Schreiben:** nur `POST /ustva/input-tax/set` (JSON `{"bookingId", "date": "JJJJ-MM-TT" | null}`, `null` setzt zurück; Regeln der Route: `sicherheit.md`): `Database.set_input_tax_date` in EINER Transaktion, 400 bei einem ungültigen Datum, 404 ohne Satz, 409 an einer
+    Bankbewegung, sonst ein fester Satz. Die Route prüft die Besteuerungsart nicht und lässt sich im Demo-Modus benutzen (es geht keine Datei ein). Nach dem Speichern lädt die Seite neu (derselbe Zeitraum, dieselbe Ansicht).
+  - **Das Datum gehört zum Satz** (`ON DELETE CASCADE`): Entfernt der Nutzer im Bank-Editor die Zeile eines Satzes, wird der Satz gelöscht und sein Datum mit ihm; ein behaltener Satz (der Editor schreibt jede vorhandene Zeile per UPDATE auf ihre ID, auch unverändert
+    gespeichert) und ein abgehängter (Import, AfA-Buchung) behalten es – an den Masken ändert sich nichts.
+  - Skript: nur `var`/`function` mit Präfix `ustva`, die ID des Satzes steht als `data-ustva-id` an der Zeile, Meldungen nur über `appMsg`; jeder Wert steht maskiert im HTML (`tests/test_output_sweep.py`), die Seite nennt keine Marke. Die Routen: die Seite in keiner der Mengen
+    `_ACTION_PATHS`, `_GENERATE_PATHS`, `_JSON_PATHS`, `_POST_ONLY_JSON_PATHS`, `_SEARCH_PATHS`, `_UPLOAD_PATHS`, `_LOCK_FREE_ROUTES`; `/ustva/input-tax/set` in `_JSON_PATHS` und `_POST_ONLY_JSON_PATHS`.
+- **Grenzen:** Das Belegdatum ist eine Näherung für den Eingang der Rechnung und kann der Tag des Uploads sein (deshalb gilt es nie nach der Zahlung und höchstens 366 Tage davor); ein später gesetztes Datum oder ein später
+  verknüpfter Beleg ändert auch die Zahlen vergangener Zeiträume (die Seite liest den Stand von heute); die Regel ab 2028 (Rechnungen von Ist-Versteuerern zählen mit der Zahlung) ist nicht abgebildet
+  (`docs/fachfragen.md`); Kz 66 nur für 19, 16, 7 und 5 % (jeder andere Satz, z. B.
   eine ausländische Steuer, steht unter `input_other_rate`) – ob eine Rechnung zu 16 oder 5 % aus dem Inland stammt, prüft die Seite nicht, Kz 81 und 86 nur für 19 und 7 % (16 und 5 % bei Erlösen: `other_rate`); als Steuerkonto
   zählen nur die vier der Summen- und Saldenliste (ein Konto, das ein Eintrag der Steuersätze nennt, ist keines); kein Merkmal „Kleinunternehmer“; keine
   Kennzahlen 43, 48, 87, 41, 35, 36, kein § 13b, keine innergemeinschaftlichen Vorgänge, keine Einfuhrumsatzsteuer, keine Kz 39, 65, 69; steuerfreie Umsätze stehen unter „Nicht
   zugeordnet“. Viele eigenständige, nicht abgeglichene Sätze (Importbestände) ergeben viele Posten `no_bank`.
-- Tests: `tests/test_ustva.py`, `tests/test_ustva_pdf.py`.
+- Tests: `tests/test_ustva.py`, `tests/test_ustva_pdf.py`, `tests/test_input_tax_review.py` (die Seite für das Vorsteuer-Datum, die zwei Routen, der Bank-Editor).

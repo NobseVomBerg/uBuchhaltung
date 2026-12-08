@@ -8,7 +8,7 @@
 * Heruntergeladen wird nur, was abgelegt ist (``/quote/pdf_download``); ``/invoice/xml`` gibt es nicht
   mehr, ``/invoice/xml_download`` liefert die abgelegte Datei.
 * Die JSON-Routen (``app._JSON_PATHS``, seit 2.5.12 auch das Verknüpfen von Belegen, seit 2.5.13 der Neuaufbau einer Zuordnung, seit 2.6.0 das Lesen eines Belegs, seit 2.10.2 das Anlegen eines Artikels
-  aus einer Position, dazu das Verwerfen einer Import-Vorschau) antworten auf unbrauchbare Bodys mit 400 „Ungültige Anfrage.“ und danach weiter.
+  aus einer Position, dazu das Verwerfen einer Import-Vorschau und seit 2.13.0 das Setzen eines Vorsteuer-Datums) antworten auf unbrauchbare Bodys mit 400 „Ungültige Anfrage.“ und danach weiter.
 * Jede Antwort trägt ``X-Content-Type-Options: nosniff`` und ``X-Frame-Options: DENY`` – auch die
   Fehlerantwort auf eine kaputte Anfragezeile.
 * „In Rechnung umwandeln“ (``POST /quote/convert``) schickt das CSRF-Token mit; ohne Token 403.
@@ -298,20 +298,21 @@ HANDLER = {                     # Route -> Handler, den `_post_json_route` aufru
     '/articles/quick-add': 'handle_article_quick_add',
     '/import/discard': 'handle_import_discard',
     '/wiso/fdb-upload-result': 'handle_wiso_upload_result',
+    '/ustva/input-tax/set': 'handle_input_tax_date_set',
 }
 # Feld, das die Beleg-/Zahlungs-ID trägt (die Speichern-Routen lesen invoiceId/quoteId optional)
 ID_FIELD = {'/invoice/send-email': 'invoice_id', '/invoice/link-payment': 'invoice_id',
             '/invoice/delete-payment': 'payment_id', '/invoice/status': 'invoice_id',
             '/quote/status': 'quote_id', '/invoice/rebuild-payments': 'invoiceId',
             '/bookings/link-document': 'bookingId', '/bookings/unlink-document': 'bookingId',
-            '/receipts/read': 'documentId'}
+            '/receipts/read': 'documentId', '/ustva/input-tax/set': 'bookingId'}
 INVALID_REQUEST = {'success': False, 'error': 'Ungültige Anfrage.'}
 
 
 def test_json_route_expectations_cover_all_json_paths():
     # Kommt eine JSON-Route hinzu, braucht sie hier einen Handler und eine Erwartung
     assert set(HANDLER) == set(server_app._JSON_PATHS)
-    assert len(JSON_ROUTES) == 16
+    assert len(JSON_ROUTES) == 17
 
 
 UNUSABLE_BODIES = {
@@ -359,6 +360,7 @@ EMPTY_OBJECT = {
     '/articles/quick-add': (400, ARTICLE_NAME_INVALID),             # ein Objekt ohne Name: der erste Satz der Prüfung
     '/import/discard': (400, 'Ungültige Anfrage.'),                 # ohne Kennung der Vorschau
     '/wiso/fdb-upload-result': (400, 'Ungültige Anfrage.'),         # ohne Kennung des Versuchs
+    '/ustva/input-tax/set': (400, 'Ungültige Anfrage.'),            # ohne ID des Satzes
 }
 
 

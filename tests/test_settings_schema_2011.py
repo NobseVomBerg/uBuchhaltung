@@ -227,7 +227,7 @@ def test_no_existing_table_and_no_existing_index_changes(stock):
 
     _reopen(stock)
 
-    assert _tables(stock) == tables | {NEW_TABLE, 'BookingSources'}                           # die Tabelle von 2.12.0 entsteht beim selben Start: test_booking_sources_schema_2012.py
+    assert _tables(stock) == tables | {NEW_TABLE, 'BookingSources', 'BookingTaxDates'}        # die Tabellen von 2.12.0 und 2.13.0 entstehen beim selben Start: test_booking_sources_schema_2012.py, test_input_tax_dates_schema_2013.py
     assert {table: _info(stock, table) for table in tables} == columns
     assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes} == {NEW_TABLE}
 
@@ -241,7 +241,7 @@ def test_existing_rows_stay_untouched_and_the_new_table_is_empty(stock):
     _reopen(stock)
 
     after = _contents(stock)
-    assert after.pop(NEW_TABLE) == [] and after.pop('BookingSources') == []                  # die neuen Tabellen sind leer (BookingSources seit 2.12.0)
+    assert after.pop(NEW_TABLE) == [] and after.pop('BookingSources') == [] and after.pop('BookingTaxDates') == []      # die neuen Tabellen sind leer (BookingSources seit 2.12.0, BookingTaxDates seit 2.13.0)
     assert after == before                                                                    # jede Zeile jeder Tabelle, auch die Zusatzfelder und die Export-Marke von 2.10.x
 
 

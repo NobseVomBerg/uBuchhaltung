@@ -38,7 +38,7 @@
   passt etwas nicht, hilft die Sicherung davor). `db/reset.py` (nur Datenbank), `server/stock_reset.py` (Sperre, Sicherung, Dateien),
   `handlers.handle_data_reset`, Kasten auf *Daten* (keine Auswahl).
 - **Geleert:** alle Zeilen in `Bookings` (Buchungssätze, Bank- und Kassenbewegungen, auch von Hand erfasste) samt `BankTransactionDetails`,
-  `BookingExports`, `BookingSources`, `BookingDocuments`; alle `InvoicePayments`; Anlagen samt AfA-Plan; alle Rechnungen und Angebote samt Positionen,
+  `BookingExports`, `BookingSources`, `BookingTaxDates`, `BookingDocuments`; alle `InvoicePayments`; Anlagen samt AfA-Plan; alle Rechnungen und Angebote samt Positionen,
   `InvoiceCorrections`, `InvoiceDocumentVersions` – auch versendete/gesperrte; Belege samt Lesungen; Arbeitszeiten; Fahrten; alle Kontakte
   außer `ContactType = 'own'` (eine eigene Person verliert nur die Zuordnung zu einer fremden Firma). Danach ist `Bookings` leer: Der
   WISO-Datenbank-Import fragt nicht nach (`wiso_import_stock`).

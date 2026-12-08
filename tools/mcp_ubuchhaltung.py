@@ -213,7 +213,9 @@ def _keys(*names, period=False):
 # Datei eines Belegs liest und die Lesung speichert, ist keine Anzeigeseite (docs/regeln/belege.md, „Belegerkennung“).
 # /bwa/pdf, /euer/pdf, /susa/pdf, /liquiditaet/pdf und /ustva/pdf fehlen bewusst: Sie liefern Dokumente, keine Anzeigeseiten (die Seiten /bwa,
 # /euer, /susa, /liquiditaet und /ustva schreiben nichts in den Bestand – das Cookie des Zeitraums setzen sie wie jede Seite mit period=True –, Tests in
-# tests/test_bwa.py, tests/test_euer_view.py, tests/test_susa.py, tests/test_liquidity.py und tests/test_ustva.py).
+# tests/test_bwa.py, tests/test_euer_view.py, tests/test_susa.py, tests/test_liquidity.py und tests/test_ustva.py). /ustva/input-tax (die Seite für das Vorsteuer-Datum) ist ein
+# GET, der nichts schreibt und kein Cookie setzt (der Zeitraum steht in der Adresse: year, month, art, alle; Nachweis: tests/test_input_tax_review.py und der Lauf unten in
+# tests/test_mcp_ubuchhaltung.py); das Setzen, POST /ustva/input-tax/set, ist keine Anzeigeseite und fehlt.
 _PAGE_ALLOWLIST = {
     "/": _keys("acct", period=True),
     "/dashboard": _keys("acct", period=True),
@@ -222,6 +224,7 @@ _PAGE_ALLOWLIST = {
     "/susa": _keys(period=True),
     "/liquiditaet": _keys("variant", period=True),
     "/ustva": _keys("art", period=True),
+    "/ustva/input-tax": _keys("year", "month", "art", "alle"),
     "/about": _keys(),
     "/invoice": _keys("search", "status", "id", period=True),
     "/invoice/view": _keys("id"),

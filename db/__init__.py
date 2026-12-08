@@ -31,11 +31,12 @@ from .invoice_storno import InvoiceStornoMixin
 from .invoice_repair import InvoiceRepairMixin
 from .payment_suggestions import PaymentSuggestionsMixin
 from .settings import SettingsMixin
+from .input_tax_dates import InputTaxDatesMixin
 from .reset import StockResetMixin
 from .reporting import ReportingMixin
 
 
-class Database(SchemaMixin, SeedMixin, ReceiptsMixin, DocumentReadingsMixin, WorkTimesMixin, TripsMixin, BookingsMixin, MatchingMixin, AccountsMixin, AssetsMixin, WisoImportMixin, WisoFdbImportMixin, ContactsMixin, ArticlesMixin, NumberRangeMixin, TaxRatesMixin, InvoicePaymentsMixin, InvoicesMixin, InvoiceLockMixin, InvoiceVersionsMixin, InvoiceStornoMixin, InvoiceRepairMixin, PaymentSuggestionsMixin, SettingsMixin, StockResetMixin, ReportingMixin, _CoreMixin):
+class Database(SchemaMixin, SeedMixin, ReceiptsMixin, DocumentReadingsMixin, WorkTimesMixin, TripsMixin, BookingsMixin, MatchingMixin, AccountsMixin, AssetsMixin, WisoImportMixin, WisoFdbImportMixin, ContactsMixin, ArticlesMixin, NumberRangeMixin, TaxRatesMixin, InvoicePaymentsMixin, InvoicesMixin, InvoiceLockMixin, InvoiceVersionsMixin, InvoiceStornoMixin, InvoiceRepairMixin, PaymentSuggestionsMixin, SettingsMixin, InputTaxDatesMixin, StockResetMixin, ReportingMixin, _CoreMixin):
     """Komposition aller Domaenen-Mixins. Siehe db/<domaene>.py."""
     pass
 
