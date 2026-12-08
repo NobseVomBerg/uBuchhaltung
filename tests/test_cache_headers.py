@@ -109,7 +109,8 @@ def test_an_extension_at_the_end_of_the_address_never_makes_a_page_public(server
 
 @pytest.mark.parametrize('route, status', [
     pytest.param('/invoice/pdf_download?id={invoice}&x=.png', 404, id='Rechnung-ohne-Datei'),
-    pytest.param('/worktime/pdf?person=abc&x=.png', 400, id='Stundenzettel-ohne-Person')])
+    pytest.param('/worktime/pdf?person=abc&x=.png', 400, id='Stundenzettel-ohne-Person'),
+    pytest.param('/worktime/zip?person=abc&x=.png', 400, id='Stundenzettel-ZIP-ohne-Person')])
 def test_a_document_route_with_an_extension_in_the_address_is_never_public_either(server_port, books, route, status):
     """Auch die Auslieferung eines Dokuments (hier ohne Datei oder Person: eine Fehlerantwort) trägt genau ``no-cache``."""
     resp = get(server_port, route.format(invoice=books.invoice))

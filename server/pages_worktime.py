@@ -427,6 +427,8 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         'today': today.isoformat(),
         'pdfBase': (f'/worktime/pdf?person={person_id}&from={quote(date_from, safe="")}&to={quote(date_to, safe="")}'
                     f'{customer_query(customer)}'),
+        # das ZIP ist immer „je Kunde“: derselbe Zeitraum, nie der Kundenfilter der Seite
+        'zipBase': f'/worktime/zip?person={person_id}&from={quote(date_from, safe="")}&to={quote(date_to, safe="")}',
         # Kunde des Filters: Ein neuer Eintrag gehört dann zu ihm (wtClear); bei „ohne Kunde“ und ohne Filter leer
         'filterCustomer': str(customer) if isinstance(customer, int) else '',
         # Filter „ohne Kunde“: Die Vorlage des letzten Eintrags setzt dann keinen Kunden ein (wtApplyTemplate)
@@ -484,6 +486,7 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
         <input type="hidden" name="customer" value="{_html.escape(filter_text, quote=True)}">
         <div class="rowWithObjects">
             <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenPdf()" title="Angezeigten Zeitraum als PDF">📄 PDF</button>
+            <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenZip()" title="Je Kunde ein Stundenzettel für den angezeigten Zeitraum, zusammen als ZIP">ZIP je Kunde</button>
             <label title="Die Notiz jedes Eintrags steht in der Info-Spalte des Stundenzettels"><input type="checkbox" id="wtPdfNotes" checked> Mit Notiz</label>
             <label title="Der Arbeitsort jedes Arbeitstags steht in der Info-Spalte des Stundenzettels"><input type="checkbox" id="wtPdfLocation" checked> Mit Arbeitsort</label>
             <label title="Im Monatszettel auch die Tage ohne Eintrag auflisten"><input type="checkbox" id="wtPdfEmptyDays" checked> Mit leeren Tagen</label>
@@ -593,6 +596,14 @@ function wtOpenPdf() {
     url += '&empty=' + (document.getElementById('wtPdfEmptyDays').checked ? '1' : '0');
     // PDF inline in neuem Tab anzeigen (statt die Seite zu ersetzen)
     window.open(url + '&inline=1', '_blank');
+}
+function wtOpenZip() {
+    let url = WT_DATA.zipBase;      // trägt Person und Zeitraum, nie den Kundenfilter: Das ZIP hat je Kunde einen Zettel
+    url += '&notes=' + (document.getElementById('wtPdfNotes').checked ? '1' : '0');
+    url += '&location=' + (document.getElementById('wtPdfLocation').checked ? '1' : '0');
+    url += '&empty=' + (document.getElementById('wtPdfEmptyDays').checked ? '1' : '0');
+    // holen und speichern (appDownload): Die Seite bleibt stehen, eine Ablehnung (keine Arbeitszeiten im Zeitraum) steht als Meldung da
+    appDownload(url);
 }
 function wtSetMode(mode) {
     const r = document.querySelector('input[name="location_mode"][value="'+mode+'"]');

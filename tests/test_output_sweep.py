@@ -362,7 +362,7 @@ NOT_HTML = {
     '/backup/download': 'Download einer Sicherung (Datei)',
     '/receipts/file': 'die Datei eines Belegs',
     '/bwa/pdf': 'PDF', '/bwa/csv': 'CSV', '/euer/pdf': 'PDF', '/susa/pdf': 'PDF', '/susa/csv': 'CSV', '/liquiditaet/pdf': 'PDF',
-    '/ustva/pdf': 'PDF', '/worktime/pdf': 'PDF',
+    '/ustva/pdf': 'PDF', '/worktime/pdf': 'PDF', '/worktime/zip': 'ZIP mit PDF',
     '/invoice/xml_download': 'XML-Datei', '/invoice/version_download': 'abgelegte Fassung (Datei)', '/invoice/pdf_download': 'PDF',
     '/quote/pdf_download': 'PDF',
     '/data/logos/': 'Bilddatei', '/seed_data/private/': 'Bilddatei',

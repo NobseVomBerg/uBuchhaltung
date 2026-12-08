@@ -209,7 +209,7 @@ def test_a_violation_is_a_value_error():
 # GET-Routen der App, die Daten ändern oder PDFs erzeugen und ablegen (server/app.py, do_GET) –
 # sie dürfen nie in die Positivliste.
 SIDE_EFFECT_ROUTES = ("/quote/delete", "/invoice/pdf_generate", "/quote/pdf_generate",
-                      "/quote/pdf_download", "/worktime/pdf")
+                      "/quote/pdf_download", "/worktime/pdf", "/worktime/zip")
 
 
 @pytest.mark.parametrize("path", [
@@ -230,6 +230,7 @@ def test_check_page_path_allows_listed_display_pages(path):
     pytest.param("/quote/pdf_generate?id=1", id="Angebots-PDF-erzeugen"),
     pytest.param("/quote/pdf_download?id=1", id="Angebots-PDF-erzeugt-neu"),
     pytest.param("/worktime/pdf?person=1", id="Stundenzettel-PDF"),
+    pytest.param("/worktime/zip?person=1", id="Stundenzettel-ZIP"),
     pytest.param("/invoice/xml?id=1", id="XRechnung-erzeugen"),
     pytest.param("/invoice/pdf_download?id=1", id="PDF-laden"),
     pytest.param("/setup", id="Einrichtung"),
