@@ -1821,7 +1821,7 @@ def _datev_unkeyed_hint(count):
 class DatevStack(bytes):
     """Der Buchungsstapel (CP1252), den ``handle_datev_export`` bei Erfolg liefert: die Bytes der Datei wie immer – sie sind Byte für Byte die, die ``export_to_datev``
     schreibt –, dazu ``hint``, die Hinweise zum Stapel, die keine Rückfrage auslösen (``DATEV_UNKEYED_RATES_HINT``, ``DATEV_UNSPLIT_HINT``; ``''``, wenn es keinen gibt). Der Hinweis ist nicht
-    Teil der Datei; ``server/app.py`` sendet die Bytes (``isinstance(result[0], bytes)``) und gibt ihn heute nicht weiter."""
+    Teil der Datei; ``server/app.py`` sendet die Bytes (``isinstance(result[0], bytes)``) und den Hinweis prozentkodiert im Kopf ``X-Datev-Hint``, den das Skript der Seite *Daten* unter dem Formular zeigt."""
     hint = ''
 
     def __new__(cls, data, hint=''):

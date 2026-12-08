@@ -178,6 +178,11 @@ DATEV_CONFIRM_LABEL = 'Trotzdem exportieren'
 DATEV_RATE_NOTE = ('Die Stammdaten führen einen Steuersatz, für den der Export keinen BU-Schlüssel ableitet: Buchungssätze mit einem solchen Satz '
                    'tragen ihn nur in der Spalte ‚EU-Steuersatz‘ bzw. gar nicht im Stapel. Bitte mit dem Steuerbüro klären.')
 
+#: Der Stapel ließ sich nicht holen (Netz, Ablehnung ohne Weiterleitung): ein fester Satz, nie der Text der Antwort
+DATEV_FETCH_FAILED = 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
+#: Der Server hat ohne Weiterleitung abgelehnt (403: etwa eine Seite, die seit einer neuen Anmeldung offen steht) – ein neuer Versuch gelingt erst nach dem Laden
+DATEV_FETCH_REFUSED = 'Der Server hat den Export abgelehnt – bitte die Seite neu laden und erneut versuchen.'
+
 DATEV_VAT_SOLL_NOTE = ('Für die eigene Firma ist Soll-Versteuerung eingetragen. Die App weist Erlös und Umsatzsteuer '
                        'weiterhin mit dem Zahlungseingang aus – auch im DATEV-Stapel.')
 
@@ -589,10 +594,56 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             <br>
             <button type="submit" class="coloredButton bg-blue">&#x1F4E5; DATEV-CSV exportieren</button>
         </form>
+        <p class="hint warnColor" id="datevStackHint" hidden></p>
         {datev_hint}
         {vat_hint}
         {rate_hint}
         <script>
+        /* Der Stapel wird geholt und gespeichert, damit die Seite die Hinweise zum Stapel zeigen kann, die keine Rückfrage auslösen
+           (Kopf X-Datev-Hint). Eine Weiterleitung (Ablehnung, Rückfrage, Anmeldung) wird befolgt. Ohne Skript sendet das Formular wie immer. */
+        (function() {{
+            const form = document.querySelector('form[action="/datev/export"]');
+            const note = document.getElementById('datevStackHint');
+            if (!form || !note || !window.fetch) return;
+            const failed = {_script_json(DATEV_FETCH_FAILED)};
+            const denied = {_script_json(DATEV_FETCH_REFUSED)};
+            /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
+            function plain(value) {{
+                try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
+            }}
+            form.addEventListener('submit', function(e) {{
+                e.preventDefault();
+                const button = form.querySelector('button[type="submit"]');
+                button.disabled = true;
+                note.hidden = true;
+                note.textContent = '';
+                fetch(form.action, {{method: 'POST', body: new URLSearchParams(new FormData(form))}}).then(function(r) {{
+                    if (r.redirected) {{ window.location.href = r.url; return null; }}
+                    if (r.status === 403) {{ appMsg(denied, 'error'); return null; }}
+                    if (!r.ok) throw new Error('status');
+                    const hint = plain(r.headers.get('X-Datev-Hint'));
+                    const name = plain(r.headers.get('X-Filename'));
+                    return r.blob().then(function(blob) {{
+                        const objUrl = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = objUrl;
+                        a.download = name || 'datev.csv';
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(function() {{ URL.revokeObjectURL(objUrl); }}, 60000);
+                        if (hint) {{
+                            note.textContent = hint;
+                            note.hidden = false;
+                        }}
+                    }});
+                }}).catch(function() {{
+                    appMsg(failed, 'error');
+                }}).then(function() {{
+                    button.disabled = false;
+                }});
+            }});
+        }})();
         (function() {{
             const p = new URLSearchParams(window.location.search);
             const status = p.get('datev_export');
