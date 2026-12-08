@@ -74,8 +74,8 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
 ## Umsatzsteuer-Voranmeldung
 
 18. **Rundung der Bemessungsgrundlage:** Die Seite zeigt die Bemessungsgrundlage in vollen Euro und lässt
-    die Cent weg (zur Null hin, auch bei negativen Beträgen). Ist das die richtige Richtung – und rechnet
-    das Formular die Steuer selbst aus den vollen Euro? Die App zeigt die Steuer wie gebucht, auf den Cent.
+    die Cent weg (zur Null hin, auch bei negativen Beträgen). Ist das die richtige Richtung? Die Steuer
+    zu Kennzahl 81 und 86 rechnet die Seite nach dem Vordruck aus den vollen Euro.
 19. **Vorsteuer über den Jahreswechsel:** Die App zählt die Vorsteuer mit dem Datum der Zahlung, nicht mit
     dem der Rechnung. Wie ist eine Rechnung vom Dezember zu behandeln, die im Januar bezahlt wird – und
     umgekehrt?

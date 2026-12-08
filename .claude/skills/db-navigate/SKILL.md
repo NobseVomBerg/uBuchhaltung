@@ -50,7 +50,7 @@ NIE alle Module gleichzeitig laden.
 | `liquidity.py` | Liquiditätsrechnung: Bereiche als Daten (`DISPOSAL_RANGES`, `FINANCING_RANGE`, `WITHDRAWAL_RANGE`, `DEPOSIT_RANGE`, `ASSET_LIMIT`), Aufbau der Überleitung vom Ergebnis der BWA zur Veränderung der flüssigen Mittel (`build_liquidity` mit den Zeilen der EÜR und der Umbuchungen ohne Geldfluss, `CashFigures`, „Nicht zugeordnet“ als Differenz), Spalten, Sichtbarkeit, Texte (rein, ohne Datenbank) |
 | `euer.py` | EÜR-Aufbereitung für den Kasten des Dashboards und die Seite `/euer` (`euer_statement`: Abschnitte nach `euer_section`, Summen in Minor Units; `range_label`, `euer_filename`, Texte; rein, ohne Datenbank) |
 | `susa.py` | Summen- und Saldenliste: Kontenklassen und Vortrag (`GROUPS`, `group_key`, `is_carried`), Buchungsregel je Satz mit Steuer (`entry_postings`, `tax_side`, `TAX_ACCOUNTS`), Gruppe buchen (`book_group`, `Tally`), Bericht (`build_susa`), Anzeige und Texte (rein, ohne Datenbank) |
-| `ustva.py` | Umsatzsteuer-Voranmeldung: Zuordnung je Satz zu Kennzahl oder Grund (`assign`, `UNASSIGNED_REASONS`), Bericht (`build_ustva`), Zeitraum, Rundung an einer Stelle (`BASE_ROUNDING`, `whole_euros`), Toleranz (`TAX_TOLERANCE_MINOR`), Texte (rein, ohne Datenbank) |
+| `ustva.py` | Umsatzsteuer-Voranmeldung: Zuordnung je Satz zu Kennzahl oder Grund (`assign`, `UNASSIGNED_REASONS`), Bericht (`build_ustva`), Zeitraum, Rundung an einer Stelle (`BASE_ROUNDING`, `whole_euros`), Steuer des Vordrucks (`FORM_RATES`, `tax_on_whole_euros`), Toleranz (`TAX_TOLERANCE_MINOR`), Texte (rein, ohne Datenbank) |
 
 ## Gezielt navigieren
 

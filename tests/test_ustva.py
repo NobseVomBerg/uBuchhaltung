@@ -3,11 +3,13 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Umsatzsteuer-Voranmeldung (2.10.5, Stufe 1): die Kennzahlen 81, 86, 66 und 83 aus den Buchungen – Seite ``/ustva`` (das PDF: ``test_ustva_pdf.py``).
 
-Sechs Teile.
+Sieben Teile.
 
 * Die reinen Regeln (``db/ustva.py``): ``assign`` mit je einem Fall für jede Zeile der Zuordnungstabelle (Vorprüfung, T1–T11, Z1–Z15, R1–R7, Herkunft
   und Datum, dazu die Grenze von zwei Cent zwischen Steuer und Netto × Satz), die Rundung der Bemessungsgrundlage an EINER Stelle, Zeitraum, Bezeichnung und
   Dateiname, ``build_ustva`` mit von Hand gebauten Sätzen.
+* Die Steuer des Vordrucks (``Figure.form_tax``, Kz 83): volle Euro × Satz, ganzzahlig und an EINER Stelle (``FORM_RATES``); von Hand gerechnete Fälle, die
+  gebuchte Steuer daneben (``tax``, gebuchte Umsatzsteuer, Rundungsdifferenz) und eine Eigenschaft über alle Bestände der Invarianten.
 * **Die Invarianten** (Pflicht, **nicht lockern**): In der SuSa-Welt, in zufälligen Beständen (Seeds 1–5) und im Demobestand steht jeder gelesene Satz in
   genau einer Kennzahl, einem Grund unter „Nicht zugeordnet“ oder bei „neutral“; Betrag und Steuer gehen dabei weder verloren noch doppelt ein, und keine
   Steuer steht bei „neutral“. Die Zahl der Sätze wird mit eigener SQL gegengezählt.
@@ -41,12 +43,13 @@ import auth
 from demo import seed as demo_seed
 import userctx
 from db import Database, ustva
-from db.ustva import (KZ_66, KZ_81, KZ_86, NEUTRAL, RECON_UNKNOWN, TAX_ACCOUNT_NUMBERS, TAX_TOLERANCE_MINOR, UNASSIGNED_REASONS, UNBALANCED_LABEL, UNREADABLE,
+from db.ustva import (FORM_RATES, INPUT_TAX_RATES, KZ_66, KZ_81, KZ_86, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, NEUTRAL, RATE_81, RATE_86,
+                      RECON_COLUMNS, RECON_UNKNOWN, TAX_ACCOUNT_NUMBERS, TAX_TOLERANCE_MINOR, UNASSIGNED_REASONS, UNBALANCED_LABEL, UNREADABLE,
                       USTVA_DATE_TEXT, USTVA_HINT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_OPEN_PERIOD_TEXT, USTVA_PDF_NOT_IST_TEXT, USTVA_RECON_TEXT,
                       USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_SMALL_BUSINESS_TEXT, USTVA_SOLL_TEXT, USTVA_UNASSIGNED_TEXT, USTVA_UNSET_TEXT, Assignment,
-                      UstvaEntry, assign, build_ustva, format_recon, format_whole, is_calendar_quarter, period_label, quarter_end_month, ustva_filename,
-                      ustva_period, whole_euros)
-from money import from_minor, to_minor
+                      UstvaEntry, assign, build_ustva, format_recon, format_whole, is_calendar_quarter, period_label, quarter_end_month, tax_on_whole_euros,
+                      ustva_filename, ustva_period, whole_euros)
+from money import FACTOR, from_minor, to_minor
 from server.pages import Header1
 from server.pages_bwa import REPORT_PAGES, reports_submenu
 from server.pages_ustva import INVALID_PERIOD_ERROR, PageUstva, UstvaQuery, read_kind, read_ustva_pdf_query
@@ -123,8 +126,10 @@ def check_invariants(report, where=''):
         assert group.tax == sum(line.tax for line in group.accounts), (where, group.key)
     for figure in (figure_81, figure_86, report.input_tax):
         assert figure.base == sum(line.base for line in figure.accounts) and figure.tax == sum(line.tax for line in figure.accounts), (where, figure.key)
-    assert report.vat_total == figure_81.tax + figure_86.tax and report.prepayment == report.vat_total - report.input_tax.tax
-    assert report.recon_page == report.vat_total - report.input_tax.tax
+    assert report.vat_total == figure_81.tax + figure_86.tax                                       # die gebuchte Steuer: die Invarianten rechnen mit ``Figure.tax``
+    assert report.form_vat_total == figure_81.form_tax + figure_86.form_tax and report.rounding_difference == report.vat_total - report.form_vat_total
+    assert report.prepayment == report.form_vat_total - report.input_tax.tax and report.input_tax.form_tax == report.input_tax.tax     # Kz 83 aus der Steuer des Vordrucks
+    assert report.recon_page == report.vat_total - report.input_tax.tax                           # die Abstimmung mit der EÜR bleibt bei der gebuchten Steuer
     assert (report.recon_euer is None) == (report.recon_difference is None), where                # die Abstimmung steht ganz da oder gar nicht
     assert report.recon_euer is None or report.recon_difference == report.recon_page - report.recon_euer, where
     assert all(isinstance(number, int) and not isinstance(number, bool) for number in numbers_of(report)), (where, 'nicht nur ganze Zahlen')
@@ -237,9 +242,7 @@ ASSIGNMENTS = [
     ('Z9-tax-without-rate', entry('purpose_first', 6815, 1800, '-58.00', '-8.00'), expect('tax_without_rate', 6815, '-50.00', '-8.00')),
     ('Z10-input-tax-at-5-5-percent', entry('purpose_first', 6815, 1800, '-105.50', '-5.50', 0.055), expect('input_other_rate', 6815, '-100.00', '-5.50')),
     ('Z10-input-tax-at-20-percent', entry('purpose_first', 6815, 1800, '-120.00', '-20.00', 0.2), expect('input_other_rate', 6815, '-100.00', '-20.00')),
-    ('Z10-input-tax-at-16-percent', entry('purpose_first', 6815, 1800, '-116.00', '-16.00', 0.16), expect('input_other_rate', 6815, '-100.00', '-16.00')),
-    ('Z10-input-tax-at-5-percent-money-first', entry('liquid_first', 1800, 6850, '-105.00', '-5.00', 5), expect('input_other_rate', 6850, '-100.00', '-5.00')),
-    ('Z10-asset-purchase-at-16-percent', entry('purpose_first', 520, 1800, '-1160.00', '-160.00', 0.16), expect('input_other_rate', 520, '-1000.00', '-160.00')),
+    ('Z10-input-tax-at-15-percent', entry('purpose_first', 6815, 1800, '-115.00', '-15.00', 0.15), expect('input_other_rate', 6815, '-100.00', '-15.00')),
     ('Z10-refund-at-another-rate', entry('purpose_first', 6815, 1800, '23.00', '3.00', 0.15), expect('input_other_rate', 6815, '20.00', '3.00')),
     ('Z11-signs-differ', entry('purpose_first', 6815, 1800, '-119.00', '19.00', 0.19), expect('rate_tax_mismatch', 6815, '-138.00', '19.00')),
     ('Z11-tiny-amount-opposite-signs', entry('purpose_first', 6815, 1800, '-0.04', '0.01', 0.19), expect('rate_tax_mismatch', 6815, '-0.05', '0.01')),
@@ -250,10 +253,21 @@ ASSIGNMENTS = [
     ('Z11-input-tax-3-cents-less', entry('purpose_first', 6815, 1800, '-118.97', '-18.97', 0.19), expect('rate_tax_mismatch', 6815, '-100.00', '-18.97')),
     ('Z11-input-tax-of-7-percent-3-cents-more', entry('purpose_first', 6850, 1800, '-107.03', '-7.03', 0.07), expect('rate_tax_mismatch', 6850, '-100.00', '-7.03')),
     ('Z11-input-tax-just-over-2-cents', entry('purpose_first', 6815, 1800, '-119.0201', '-19.0201', 0.19), expect('rate_tax_mismatch', 6815, '-100.00', '-19.0201')),
+    ('Z11-input-tax-at-16-percent-too-low', entry('purpose_first', 6815, 1800, '-116.00', '-7.00', 0.16), expect('rate_tax_mismatch', 6815, '-109.00', '-7.00')),
+    ('Z11-input-tax-at-16-percent-signs-differ', entry('purpose_first', 6815, 1800, '-116.00', '16.00', 0.16), expect('rate_tax_mismatch', 6815, '-132.00', '16.00')),
+    ('Z11-input-tax-at-16-percent-3-cents-more', entry('purpose_first', 6815, 1800, '-116.03', '-16.03', 0.16), expect('rate_tax_mismatch', 6815, '-100.00', '-16.03')),
+    ('Z11-input-tax-at-5-percent-too-high-money-first', entry('liquid_first', 1800, 6850, '-105.00', '-9.00', 5), expect('rate_tax_mismatch', 6850, '-96.00', '-9.00')),
+    ('Z11-asset-purchase-at-16-percent-too-low', entry('purpose_first', 520, 1800, '-1160.00', '-60.00', 0.16), expect('rate_tax_mismatch', 520, '-1100.00', '-60.00')),
     ('Z12-input-tax', entry('purpose_first', 6815, 1800, '-119.00', '-19.00', 0.19), expect(KZ_66, 6815, '100.00', '19.00')),
     ('Z12-input-tax-money-first', entry('liquid_first', 1800, 6850, '-53.50', '-3.50', 0.07), expect(KZ_66, 6850, '50.00', '3.50')),
+    ('Z12-input-tax-at-16-percent', entry('purpose_first', 6815, 1800, '-116.00', '-16.00', 0.16), expect(KZ_66, 6815, '100.00', '16.00')),
+    ('Z12-input-tax-at-5-percent-money-first', entry('liquid_first', 1800, 6850, '-105.00', '-5.00', 5), expect(KZ_66, 6850, '100.00', '5.00')),
     ('Z12-asset-purchase', entry('purpose_first', 520, 1800, '-1190.00', '-190.00', 19), expect(KZ_66, 520, '1000.00', '190.00')),
+    ('Z12-asset-purchase-at-16-percent', entry('purpose_first', 520, 1800, '-1160.00', '-160.00', 0.16), expect(KZ_66, 520, '1000.00', '160.00')),
     ('Z12-refund-reduces', entry('purpose_first', 6815, 1800, '23.80', '3.80', 0.19), expect(KZ_66, 6815, '-20.00', '-3.80')),
+    ('Z12-refund-at-16-percent', entry('purpose_first', 6815, 1800, '23.20', '3.20', 0.16), expect(KZ_66, 6815, '-20.00', '-3.20')),
+    ('Z12-refund-at-5-percent', entry('purpose_first', 6850, 1800, '21.00', '1.00', 5), expect(KZ_66, 6850, '-20.00', '-1.00')),
+    ('Z12-input-tax-at-16-percent-2-cents-more', entry('purpose_first', 6815, 1800, '-116.02', '-16.02', 0.16), expect(KZ_66, 6815, '100.00', '16.02')),
     ('Z12-input-tax-2-cents-more', entry('purpose_first', 6815, 1800, '-119.02', '-19.02', 0.19), expect(KZ_66, 6815, '100.00', '19.02')),
     ('Z12-input-tax-2-cents-less', entry('purpose_first', 6815, 1800, '-118.98', '-18.98', 0.19), expect(KZ_66, 6815, '100.00', '18.98')),
     ('Z12-input-tax-of-7-percent-2-cents-more', entry('purpose_first', 6850, 1800, '-107.02', '-7.02', 0.07), expect(KZ_66, 6850, '100.00', '7.02')),
@@ -284,6 +298,9 @@ ASSIGNMENTS = [
     ('R4-16-percent', entry('purpose_first', 4400, 1800, '116.00', '16.00', 0.16), expect('other_rate', 4400, '100.00', '16.00')),
     ('R4-5-percent', entry('purpose_first', 4400, 1800, '105.00', '5.00', 5), expect('other_rate', 4400, '100.00', '5.00')),
     ('R4-5-5-percent', entry('purpose_first', 4400, 1800, '105.50', '5.50', 0.055), expect('other_rate', 4400, '100.00', '5.50')),
+    ('R4-16-percent-refund', entry('purpose_first', 4400, 1800, '-116.00', '-16.00', 0.16), expect('other_rate', 4400, '-100.00', '-16.00')),          # nur die Vorsteuer zählt 16 und 5 %
+    ('R4-5-percent-money-first', entry('liquid_first', 1800, 4300, '105.00', '5.00', 5), expect('other_rate', 4300, '100.00', '5.00')),
+    ('R4-16-percent-does-not-fit-its-tax', entry('purpose_first', 4400, 1800, '116.00', '7.00', 0.16), expect('other_rate', 4400, '109.00', '7.00')),
     ('R5-19-percent-without-tax', entry('purpose_first', 4400, 1800, '119.00', '0', 0.19), expect('rate_tax_mismatch', 4400, '119.00', '0')),
     ('R5-19-percent-opposite-signs', entry('purpose_first', 4400, 1800, '119.00', '-19.00', 0.19), expect('rate_tax_mismatch', 4400, '138.00', '-19.00')),
     ('R5-7-percent-without-tax', entry('purpose_first', 4300, 1800, '107.00', '0', 0.07), expect('rate_tax_mismatch', 4300, '107.00', '0')),
@@ -376,6 +393,22 @@ def test_the_tax_accounts_are_the_ones_of_the_susa_and_the_tolerance_is_two_cent
     assert TAX_TOLERANCE_MINOR == minor('0.02') == 200
 
 
+def test_the_input_tax_counts_the_rates_with_a_fixed_input_tax_account_and_the_revenue_only_19_and_7_percent():
+    """Kz 66 zählt die Sätze, für die die Summen- und Saldenliste ein festes Vorsteuerkonto hat (19, 16, 7 und 5 %: ``INPUT_TAX_RATES``, aus ``susa.TAX_ACCOUNTS``
+    abgeleitet); jeder andere Satz ist ``input_other_rate``. Bei den Erlösen gelten nur 19 und 7 % (``FORM_RATES``, daraus ``RATE_81`` und ``RATE_86``) – 16 und
+    5 % sind dort ``other_rate``."""
+    from db import susa
+    assert INPUT_TAX_RATES == frozenset({19.0, 16.0, 7.0, 5.0}) == frozenset(susa.TAX_ACCOUNTS[susa.TAX_INPUT])
+    assert FORM_RATES == {KZ_81: 19, KZ_86: 7} and (RATE_81, RATE_86) == (19.0, 7.0) and all(type(rate) is int for rate in FORM_RATES.values())
+    for percent, input_target, revenue_target in [(19, KZ_66, KZ_81), (16, KZ_66, 'other_rate'), (7, KZ_66, KZ_86), (5, KZ_66, 'other_rate'),
+                                                  (5.5, 'input_other_rate', 'other_rate'), (15, 'input_other_rate', 'other_rate'), (20, 'input_other_rate', 'other_rate'),
+                                                  (25, 'input_other_rate', 'other_rate'), (0.5, 'input_other_rate', 'other_rate')]:
+        tax = Decimal(str(percent))                                         # die Steuer zu 100,00 € netto, in Euro
+        gross, rate = f'{100 + tax:.2f}', percent / 100
+        assert assign(entry('purpose_first', 6815, 1800, f'-{gross}', f'-{tax:.2f}', rate), *PERIOD).target == input_target, percent
+        assert assign(entry('purpose_first', 4400, 1800, gross, f'{tax:.2f}', rate), *PERIOD).target == revenue_target, percent
+
+
 @pytest.mark.parametrize('rate', [0.19, 19, 19.0, 0.1900001])
 def test_a_rate_of_19_percent_counts_whatever_way_it_is_stored(rate):
     assert assign(entry('purpose_first', 4400, 1800, '119.00', '19.00', rate), *PERIOD).target == KZ_81
@@ -415,25 +448,111 @@ def test_the_base_is_cut_to_whole_euros_toward_zero_and_the_cents_of_the_tax_sta
     assert format_whole(minor('12345.6789')) == '12.345' and format_whole(minor('-12.99')) == '-12' and format_whole(minor('-0.50')) == '0'
     report = build_ustva(2026, 3, 'monat', [entry('purpose_first', 4400, 1800, '120.18', '19.19', 0.19)], {}, 0, 0, (0, 0))
     figure = report.figures[0]
-    assert (figure.base, figure.base_whole, figure.tax) == (minor('100.99'), minor('100.00'), minor('19.19'))      # die Steuer wird nicht neu gerechnet
+    assert (figure.base, figure.base_whole, figure.tax) == (minor('100.99'), minor('100.00'), minor('19.19'))      # die gebuchte Steuer bleibt, wie sie ist
+    assert figure.form_tax == minor('19.00')                                                                      # die Steuer des Vordrucks: aus den vollen Euro
 
 
 def test_the_direction_of_the_rounding_is_set_in_exactly_one_place(monkeypatch):
-    """``BASE_ROUNDING`` ist die EINE Stelle: Ändert man sie, ändern sich ``whole_euros``, ``format_whole`` und die ganzen Euro im Bericht – sonst nichts."""
+    """``BASE_ROUNDING`` ist die EINE Stelle: Ändert man sie, ändern sich ``whole_euros``, ``format_whole`` und die ganzen Euro im Bericht – und was der Vordruck
+    daraus rechnet (``form_tax``, ``form_vat_total``, ``rounding_difference``, Kz 83) –, sonst nichts."""
     items = [entry('purpose_first', 4400, 1800, '120.18', '19.19', 0.19)]
     before = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0))
     monkeypatch.setattr(ustva, 'BASE_ROUNDING', ROUND_HALF_UP)
     assert whole_euros(minor('12345.6789')) == minor('12346') and format_whole(minor('12345.6789')) == '12.346'
     after = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0))
     assert after.figures[0].base_whole == minor('101.00') and before.figures[0].base_whole == minor('100.00')
-    assert dataclasses.replace(after.figures[0], base_whole=before.figures[0].base_whole) == before.figures[0]       # nichts anderes ändert sich
+    assert after.figures[0].form_tax == minor('19.19') and before.figures[0].form_tax == minor('19.00')
+    assert (after.form_vat_total, after.rounding_difference, after.prepayment) == (minor('19.19'), 0, minor('19.19'))
+    assert (before.form_vat_total, before.rounding_difference, before.prepayment) == (minor('19.00'), minor('0.19'), minor('19.00'))
+    restored = dataclasses.replace(after.figures[0], base_whole=before.figures[0].base_whole, form_tax=before.figures[0].form_tax)
+    assert restored == before.figures[0]                                                                              # nichts anderes ändert sich
+    assert dataclasses.replace(after, figures=(restored, after.figures[1]), form_vat_total=before.form_vat_total, rounding_difference=before.rounding_difference,
+                               prepayment=before.prepayment) == before
 
 
 def test_the_whole_euros_come_from_the_sum_never_from_each_account():
-    """Zwei Konten mit 100,60 € ergeben 201 € (aus der Summe 201,20 €), nicht 200 €."""
+    """Zwei Konten mit 100,60 € ergeben 201 € (aus der Summe 201,20 €), nicht 200 € – und die Steuer des Vordrucks 38,19 € (201 € zu 19 %), gebucht sind 38,22 €."""
     items = [entry('purpose_first', 4400, 1800, '119.71', '19.11', 0.19), entry('purpose_first', 4640, 1800, '119.71', '19.11', 0.19)]
     figure = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0)).figures[0]
     assert [line.base for line in figure.accounts] == [minor('100.60')] * 2 and figure.base == minor('201.20') and figure.base_whole == minor('201.00')
+    assert (figure.form_tax, figure.tax) == (minor('38.19'), minor('38.22'))
+
+
+# ═══ Die Steuer des Vordrucks (form_tax, Kz 83) ═══════════════════════════════
+@pytest.mark.parametrize('whole, rate, expected', [
+    ('1000', 19, '190.00'), ('899', 19, '170.81'), ('10', 7, '0.70'), ('-100', 19, '-19.00'), ('-1', 7, '-0.07'), ('0', 19, '0.00'), ('1', 19, '0.19'), ('1', 7, '0.07'),
+    ('99999999999', 19, '18999999999.81'), ('-99999999999', 7, '-6999999999.93'),
+])
+def test_the_tax_of_the_form_is_the_whole_euros_times_the_rate_without_any_rounding(whole, rate, expected):
+    """Volle Euro × 19 bzw. 7 % sind immer ein ganzer Cent-Betrag: Die Division durch 100 geht auf, es wird nie gerundet (auch nicht bei sehr großen und negativen
+    Beträgen)."""
+    assert tax_on_whole_euros(minor(whole), rate) == minor(expected)
+
+
+@pytest.mark.parametrize('not_whole', [minor('10.50'), minor('10.01'), minor('0.99'), 1, 5000])
+def test_the_tax_of_the_form_is_never_rounded_and_a_base_that_is_no_whole_euro_is_refused(not_whole):
+    for rate in FORM_RATES.values():
+        with pytest.raises(ValueError):
+            tax_on_whole_euros(not_whole, rate)
+
+
+def test_the_figures_show_the_tax_of_the_form_and_the_booked_tax_stays_beside_it():
+    """Netto 1.000,49 € zu 19 % (gebucht 190,09 €): Die Basis in vollen Euro ist 1.000,00 €, die Steuer des Vordrucks 190,00 €, gebucht sind 190,09 € – die
+    Rundungsdifferenz ist 0,09 €. Kz 83 ist die Steuer des Vordrucks abzüglich der Vorsteuer (19,00 €); die Abstimmung rechnet mit der gebuchten Steuer."""
+    items = [entry('purpose_first', 4400, 1800, '1190.58', '190.09', 0.19), entry('purpose_first', 6815, 1800, '-119.00', '-19.00', 0.19)]
+    report = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0))
+    figure_81, figure_86 = report.figures
+    assert (figure_81.base, figure_81.base_whole, figure_81.form_tax, figure_81.tax) == (minor('1000.49'), minor('1000.00'), minor('190.00'), minor('190.09'))
+    assert (figure_86.base, figure_86.base_whole, figure_86.form_tax, figure_86.tax) == (0, 0, 0, 0)
+    assert (report.vat_total, report.form_vat_total, report.rounding_difference) == (minor('190.09'), minor('190.00'), minor('0.09'))
+    assert (report.input_tax.tax, report.input_tax.form_tax) == (minor('19.00'), minor('19.00'))
+    assert report.prepayment == minor('190.00') - minor('19.00') == minor('171.00') and report.recon_page == minor('171.09')
+    assert [(line.base, line.tax) for line in figure_81.accounts] == [(minor('1000.49'), minor('190.09'))]               # das Konto zeigt die gebuchte Steuer
+    check_invariants(report)
+
+
+def test_a_credit_note_and_the_input_tax_give_the_figures_of_the_form_and_the_difference():
+    """Dazu eine Gutschrift über −100,50 € netto (Steuer −19,10 €) und 21,57 € Vorsteuer: Basis 899,99 €, in vollen Euro 899,00 €; Steuer des Vordrucks 170,81 €,
+    gebucht 170,99 €, Differenz 0,18 €; Kz 83 = 170,81 € − 21,57 € = 149,24 €."""
+    items = [entry('purpose_first', 4400, 1800, '1190.58', '190.09', 0.19), entry('purpose_first', 4400, 1800, '-119.60', '-19.10', 0.19),
+             entry('purpose_first', 6815, 1800, '-135.10', '-21.57', 0.19)]
+    report = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0))
+    figure_81 = report.figures[0]
+    assert (figure_81.base, figure_81.base_whole, figure_81.form_tax, figure_81.tax) == (minor('899.99'), minor('899.00'), minor('170.81'), minor('170.99'))
+    assert (report.form_vat_total, report.vat_total, report.rounding_difference) == (minor('170.81'), minor('170.99'), minor('0.18'))
+    assert report.input_tax.tax == minor('21.57') and report.prepayment == minor('149.24')
+    check_invariants(report)
+
+
+@pytest.mark.parametrize('number, amount, tax, rate, whole, form_tax', [
+    (4300, '11.76', '0.77', 0.07, '10.00', '0.70'),               # Netto 10,99 € zu 7 %: 10 € → 0,70 € (gebucht 0,77 €)
+    (4400, '-119.60', '-19.10', 0.19, '-100.00', '-19.00'),       # negative Basis −100,50 € → −100 € (zur Null hin) → −19,00 €
+    (4300, '-10.70', '-0.70', 0.07, '-10.00', '-0.70'),
+    (4400, '1.07', '0.17', 0.19, '0.00', '0.00'),                 # Basis unter 1 € (0,90 €): keine Steuer
+    (4400, '-1.07', '-0.17', 0.19, '0.00', '0.00'),               # ebenso negativ: zur Null hin, nicht auf −1 €
+    (4400, '1.18', '0.19', 0.19, '0.00', '0.00'),                 # Netto 0,99 €
+    (4400, '1.19', '0.19', 0.19, '1.00', '0.19'),                 # Netto 1,00 €
+    (4300, '1.07', '0.07', 0.07, '1.00', '0.07'),
+])
+def test_the_form_computes_the_tax_of_81_and_86_from_the_whole_euros_of_the_base(number, amount, tax, rate, whole, form_tax):
+    report = build_ustva(2026, 3, 'monat', [entry('purpose_first', number, 1800, amount, tax, rate)], {}, 0, 0, (0, 0))
+    by_kz = {item.kz: item for item in report.figures}
+    used, other = by_kz['81' if number == 4400 else '86'], by_kz['86' if number == 4400 else '81']
+    assert (used.base_whole, used.form_tax, used.tax) == (minor(whole), minor(form_tax), minor(tax))
+    assert (other.base, other.form_tax, other.tax) == (0, 0, 0)
+    assert report.form_vat_total == minor(form_tax) and report.vat_total == minor(tax) and report.rounding_difference == minor(tax) - minor(form_tax)
+    assert report.prepayment == minor(form_tax)
+    check_invariants(report)
+
+
+def test_the_input_tax_stays_as_booked_to_the_cent_and_the_rate_of_the_form_does_not_touch_it():
+    """Kz 66 hat keinen Satz im Vordruck und keine vollen Euro: ``form_tax`` ist die gebuchte Steuer, auf den Cent – auch bei 16 und 5 %."""
+    items = [entry('purpose_first', 6815, 1800, '-135.10', '-21.57', 0.19), entry('purpose_first', 6815, 1800, '-116.00', '-16.00', 0.16),
+             entry('liquid_first', 1800, 6850, '-105.00', '-5.00', 5), entry('purpose_first', 6850, 1800, '-53.50', '-3.50', 0.07)]
+    report = build_ustva(2026, 3, 'monat', items, {}, 0, 0, (0, 0))
+    assert (report.input_tax.tax, report.input_tax.form_tax, report.input_tax.base_whole) == (minor('46.07'), minor('46.07'), 0)
+    assert report.unassigned == () and report.prepayment == -minor('46.07') and (report.form_vat_total, report.rounding_difference) == (0, 0)
+    check_invariants(report)
 
 
 # ═══ Zeitraum, Bezeichnung, Dateiname ═════════════════════════════════════════
@@ -615,6 +734,30 @@ def test_what_the_app_books_never_lands_in_the_reasons_for_tax_accounts_rates_an
             assert (report.unbalanced_count, report.unbalanced_amount) == (len(unbalanced), sum(abs(to_minor(row[3])) for row in unbalanced)), (name, year_, month, kind)
 
 
+@pytest.mark.parametrize('name', WORLD_NAMES)
+def test_the_tax_of_the_form_is_the_whole_euros_times_the_rate_in_every_month_and_quarter_and_the_difference_stays_within_the_tolerance(worlds, name):
+    """In denselben Beständen und Zeiträumen wie die Invarianten: ``form_tax`` von 81 und 86 ist genau ``base_whole`` × 19 bzw. 7 % (ein ganzer Cent-Betrag, die Basis
+    in vollen Euro zur Null hin), bei 66 die gebuchte Steuer; Kz 83 ist die Steuer des Vordrucks abzüglich Vorsteuer, die Rundungsdifferenz gebucht abzüglich Formular.
+    Die Differenz bleibt unter der Toleranz der Zuordnung: Die Basis weicht je Satz um weniger als einen vollen Euro ab (unter 0,19 € + 0,07 €), dazu höchstens zwei Cent
+    je Satz in 81 und 86 (``TAX_TOLERANCE_MINOR``)."""
+    db = worlds[name]
+    percent = {'81': 19, '86': 7}                                                  # unabhängig von ``FORM_RATES``
+    for year in (2025, 2026) if name == 'demo' else (2026,):
+        for year_, month, kind in every_period(year):
+            report = db.get_ustva(year_, month, kind)
+            where = (name, year_, month, kind)
+            for figure in report.figures:
+                expected = Decimal(figure.base_whole) * percent[figure.kz] / 100
+                assert expected == expected.to_integral_value() and figure.form_tax == expected, where
+                assert figure.form_tax % (FACTOR // 100) == 0 and figure.base_whole % FACTOR == 0 and abs(figure.base - figure.base_whole) < FACTOR, where
+                assert abs(figure.base_whole) <= abs(figure.base), where             # zur Null hin
+            assert report.input_tax.form_tax == report.input_tax.tax, where
+            assert report.prepayment == report.form_vat_total - report.input_tax.tax, where
+            assert report.rounding_difference == report.vat_total - report.form_vat_total, where
+            entries = sum(line.count for figure in report.figures for line in figure.accounts)
+            assert abs(report.rounding_difference) < minor('0.26') + TAX_TOLERANCE_MINOR * entries, where
+
+
 def test_the_literal_form_of_the_count_with_the_unreadable_entries_in_its_own_term_holds_where_there_are_none(worlds):
     """Wo es keinen nicht lesbaren Satz gibt, ist die Zählung auch so zu schreiben: Kennzahlen + Gründe + neutral + ``unreadable_count`` = gelesen."""
     report = worlds['susa'].get_ustva(2026, 3, 'quartal')
@@ -653,6 +796,7 @@ def test_the_first_quarter_of_the_susa_world_in_fixed_values(worlds):
     assert (figure_81.base, figure_81.base_whole, figure_81.tax) == (minor('400.00'), minor('400.00'), minor('76.00'))
     assert (figure_86.base, figure_86.base_whole, figure_86.tax) == (minor('100.00'), minor('100.00'), minor('7.00'))
     assert report.input_tax.tax == minor('21.57') and report.vat_total == minor('83.00') and report.prepayment == minor('61.43')
+    assert (figure_81.form_tax, figure_86.form_tax, report.form_vat_total, report.rounding_difference) == (minor('76.00'), minor('7.00'), minor('83.00'), 0)     # volle Euro: dasselbe
     assert [(line.number, line.name, line.count, line.base, line.tax) for line in figure_81.accounts] == [(4400, 'Erlöse 19% USt', 3, minor('400.00'), minor('76.00'))]
     assert [(line.number, line.count, line.tax) for line in report.input_tax.accounts] == [
         (6805, 1, minor('1.92')), (6815, 3, minor('16.15')), (6850, 1, minor('3.50'))]
@@ -1141,13 +1285,20 @@ def test_a_fractional_tax_amount_in_the_books_gives_a_dash_in_the_reconciliation
     assert (report.recon_page, report.recon_euer, report.recon_difference, report.unreadable_count) == (0, None, None, 1)
     check_invariants(report)
     reconciliation = tables_of(page_of(db, 2026, 3, 'monat'))[1]
-    assert reconciliation == ['Abstimmung', 'Steuer der Kennzahlen (81 + 86 − 66) | Umsatzsteuer abzüglich Vorsteuer laut EÜR | Abweichung', '0,00 | – | –']
+    assert reconciliation == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 − 66) | Umsatzsteuer abzüglich Vorsteuer laut EÜR | Abweichung', '0,00 | – | –']
 
 
 def test_the_fixed_texts_of_the_page():
     assert USTVA_SIGN_TEXT == 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht.'
     assert USTVA_DATE_TEXT == ('Die Seite rechnet nach dem Datum der Bankbewegung bzw. der Kassenbuchung. Auch die Vorsteuer zählt hier mit der Zahlung, '
                                'nicht mit dem Datum der Rechnung.')
+    assert USTVA_ROUNDING_TEXT == ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
+                                   'rechnet; daraus ergibt sich Kennzahl 83. Die gebuchte Umsatzsteuer und die Rundungsdifferenz stehen darunter, die Konten zeigen '
+                                   'die gebuchte Steuer.')
+    assert 'gebuchte Steuer' in USTVA_RECON_TEXT and 'EÜR' in USTVA_RECON_TEXT                                  # die Abstimmung vergleicht die GEBUCHTE Steuer mit der EÜR
+    assert (LABEL_VAT_TOTAL, LABEL_VAT_BOOKED, LABEL_ROUNDING_DIFFERENCE) == (
+        'Umsatzsteuer (81 und 86)', 'Gebuchte Umsatzsteuer (81 und 86)', 'Rundungsdifferenz (gebucht abzüglich Vordruck)')
+    assert RECON_COLUMNS == ('Gebuchte Steuer der Kennzahlen (81 + 86 − 66)', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR', 'Abweichung')
 
 
 # ═══ get_euer_data ist unverändert ════════════════════════════════════════════
@@ -1249,10 +1400,11 @@ def test_the_page_shows_the_figures_of_a_quarter_the_reconciliation_and_no_item(
         '81 | ▶ Steuerpflichtige Umsätze 19 % | 400,00 | 400 | 76,00', ' | 4400 Erlöse 19% USt | 400,00 |  | 76,00',
         '86 | ▶ Steuerpflichtige Umsätze 7 % | 100,00 | 100 | 7,00', ' | 4300 Erlöse 7% USt | 100,00 |  | 7,00',
         ' | Umsatzsteuer (81 und 86) |  |  | 83,00',
+        ' | Gebuchte Umsatzsteuer (81 und 86) |  |  | 83,00', ' | Rundungsdifferenz (gebucht abzüglich Vordruck) |  |  | 0,00',
         '66 | ▶ Vorsteuer aus Rechnungen anderer Unternehmer |  |  | 21,57', ' | 6805 Telefon |  |  | 1,92', ' | 6815 Bürobedarf |  |  | 16,15',
         ' | 6850 Sonstiger Betriebsbedarf |  |  | 3,50',
         '83 | Verbleibende Vorauszahlung (Überschuss mit Minus) |  |  | 61,43']
-    assert reconciliation == ['Abstimmung', 'Steuer der Kennzahlen (81 + 86 − 66) | Umsatzsteuer abzüglich Vorsteuer laut EÜR | Abweichung', '61,43 | 61,43 | 0,00']
+    assert reconciliation == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 − 66) | Umsatzsteuer abzüglich Vorsteuer laut EÜR | Abweichung', '61,43 | 61,43 | 0,00']
     assert unassigned == ['Nicht zugeordnet', 'Grund | Anzahl | Netto € | Steuer €', 'Keine Posten.', 'Summe Nicht zugeordnet |  | 0,00 | 0,00']
     assert 'Umsatzsteuer-Voranmeldung – 1. Quartal 2026 (01.01.2026 – 31.03.2026)' in page
     for text in (USTVA_HINT_TEXT, USTVA_DATE_TEXT, USTVA_ROUNDING_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_SIGN_TEXT, USTVA_RECON_TEXT):
@@ -1267,9 +1419,49 @@ def test_the_page_of_a_month_has_its_title_and_the_empty_figures_stand_there_wit
     assert 'Umsatzsteuer-Voranmeldung – März 2026 (01.03.2026 – 31.03.2026)' in page
     figures, _reconciliation, unassigned = tables_of(page)
     assert figures[1:] == ['81 | ▶ Steuerpflichtige Umsätze 19 % | 0,00 | 0 | 0,00', '86 | ▶ Steuerpflichtige Umsätze 7 % | 0,00 | 0 | 0,00',
-                           ' | Umsatzsteuer (81 und 86) |  |  | 0,00', '66 | ▶ Vorsteuer aus Rechnungen anderer Unternehmer |  |  | 0,00',
+                           ' | Umsatzsteuer (81 und 86) |  |  | 0,00', ' | Gebuchte Umsatzsteuer (81 und 86) |  |  | 0,00',          # die beiden Zeilen stehen immer da
+                           ' | Rundungsdifferenz (gebucht abzüglich Vordruck) |  |  | 0,00', '66 | ▶ Vorsteuer aus Rechnungen anderer Unternehmer |  |  | 0,00',
                            '83 | Verbleibende Vorauszahlung (Überschuss mit Minus) |  |  | 0,00']
     assert unassigned[2:] == ['Keine Posten.', 'Summe Nicht zugeordnet |  | 0,00 | 0,00']
+
+
+def test_the_page_shows_the_tax_of_the_form_on_the_figures_and_the_booked_tax_on_the_accounts_and_below_the_sum(db):
+    """Netto 899,99 € (1.000,49 € abzüglich einer Gutschrift über 100,50 €) zu 19 %, Vorsteuer 21,57 €: Die Zeile von Kz 81 zeigt die Steuer des Vordrucks (899 € × 19 % =
+    170,81 €), die Zeile des Kontos darunter die gebuchte (170,99 €). Unter der Summe der Umsatzsteuer (170,81 €) stehen die gebuchte Umsatzsteuer und die
+    Rundungsdifferenz (0,18 €), Kz 83 rechnet mit der Steuer des Vordrucks (149,24 €), die Abstimmung mit der gebuchten (149,42 €)."""
+    own_company(db)
+    mask(db, 'Probe-Giro', 4400, '1190.58', '2026-03-10', '19', '190.09')
+    mask(db, 'Probe-Giro', 4400, '-119.60', '2026-03-11', '19', '-19.10')
+    mask(db, 'Probe-Giro', 6815, '-135.10', '2026-03-12', '19', '-21.57')
+    page = page_of(db, 2026, 3, 'monat')
+    figures, reconciliation, unassigned = tables_of(page)
+    assert figures[1:] == [
+        '81 | ▶ Steuerpflichtige Umsätze 19 % | 899,99 | 899 | 170,81', ' | 4400 Erlöse 19% USt | 899,99 |  | 170,99',
+        '86 | ▶ Steuerpflichtige Umsätze 7 % | 0,00 | 0 | 0,00',
+        ' | Umsatzsteuer (81 und 86) |  |  | 170,81',
+        ' | Gebuchte Umsatzsteuer (81 und 86) |  |  | 170,99', ' | Rundungsdifferenz (gebucht abzüglich Vordruck) |  |  | 0,18',
+        '66 | ▶ Vorsteuer aus Rechnungen anderer Unternehmer |  |  | 21,57', ' | 6815 Bürobedarf |  |  | 21,57',
+        '83 | Verbleibende Vorauszahlung (Überschuss mit Minus) |  |  | 149,24']
+    assert reconciliation == ['Abstimmung', 'Gebuchte Steuer der Kennzahlen (81 + 86 − 66) | Umsatzsteuer abzüglich Vorsteuer laut EÜR | Abweichung', '149,42 | 149,42 | 0,00']
+    assert unassigned[2:] == ['Keine Posten.', 'Summe Nicht zugeordnet |  | 0,00 | 0,00']
+    table = re.findall(r'<table[^>]*>.*?</table>', page, flags=re.S)[0]
+    plain = [row for row in re.findall(r'<tr[^>]*>.*?</tr>', table, flags=re.S) if row.startswith('<tr><td></td>')]
+    assert plain == [                                                  # einfache Zeilen: weder aufklappbar noch versteckt, ohne Kennzahl und ohne Konten
+        '<tr><td></td><td>Gebuchte Umsatzsteuer (81 und 86)</td><td class="num"></td><td class="num"></td><td class="num">170,99</td></tr>',
+        '<tr><td></td><td>Rundungsdifferenz (gebucht abzüglich Vordruck)</td><td class="num"></td><td class="num"></td><td class="num">0,18</td></tr>']
+    rows = re.findall(r'<tr[^>]*>.*?</tr>', table, flags=re.S)
+    assert rows.index(plain[0]) == rows.index(next(row for row in rows if 'class="bwaSum"' in row)) + 1 and rows.index(plain[1]) == rows.index(plain[0]) + 1
+
+
+def test_the_two_rows_below_the_sum_of_the_vat_are_escaped(db, monkeypatch):
+    """Bezeichnungen und Beträge gehen durch ``_esc`` wie jeder Wert der Seite."""
+    import server.pages_ustva as module
+    own_company(db)
+    monkeypatch.setattr(module, 'LABEL_VAT_BOOKED', HOSTILE)
+    monkeypatch.setattr(module, 'LABEL_ROUNDING_DIFFERENCE', HOSTILE)
+    page = page_of(db, 2026, 3, 'monat')
+    assert HOSTILE not in page and '<script>alert(1)</script>' not in page
+    assert page.count(f'<td>{html_lib.escape(HOSTILE, quote=True)}</td>') == 2
 
 
 def test_the_unassigned_table_lists_every_group_the_bank_line_and_the_sum(db):
@@ -1468,7 +1660,8 @@ def test_the_page_names_no_brand(worlds):
         text = visible_text(page_of(worlds['susa'], 2026, 3, kind)).lower()
         for brand in BRANDS:
             assert brand.lower() not in text, brand
-    for text in (USTVA_SOLL_TEXT, USTVA_UNSET_TEXT, USTVA_PDF_NOT_IST_TEXT, *UNASSIGNED_REASONS.values()):
+    for text in (USTVA_SOLL_TEXT, USTVA_UNSET_TEXT, USTVA_PDF_NOT_IST_TEXT, USTVA_ROUNDING_TEXT, USTVA_RECON_TEXT, LABEL_VAT_BOOKED, LABEL_ROUNDING_DIFFERENCE,
+                 *RECON_COLUMNS, *UNASSIGNED_REASONS.values()):
         assert not [brand for brand in BRANDS if brand.lower() in text.lower()]
 
 

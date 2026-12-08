@@ -5,8 +5,9 @@
 PDF der Umsatzsteuer-Voranmeldung (A4 hoch, mehrseitig).
 
 Die Seite (``server/pages_ustva.py``) und das PDF lesen denselben Bericht (``db.ustva.UstvaReport``); hier steht nur das Layout. Kein amtliches Formular: Die
-Zeilen sind die Kennzahlen 81, 86, 66 und 83 mit Bemessungsgrundlage, vollen Euro und Steuer, darunter die Abstimmung mit der EÜR und alles, was die Seite
-keiner Kennzahl sicher zuordnet („Nicht zugeordnet“); hinter der Tabelle stehen die festen Erläuterungen.
+Zeilen sind die Kennzahlen 81, 86, 66 und 83 mit Bemessungsgrundlage, vollen Euro und Steuer (bei 81 und 86 so, wie der Vordruck sie aus den vollen Euro
+rechnet; unter der Umsatzsteuer stehen die gebuchte Umsatzsteuer und die Rundungsdifferenz, die Konten zeigen die gebuchte Steuer), darunter die Abstimmung mit
+der EÜR und alles, was die Seite keiner Kennzahl sicher zuordnet („Nicht zugeordnet“); hinter der Tabelle stehen die festen Erläuterungen.
 
 Aufbau: Kopf (Titel, Firma, Zeitraum, Spaltenköpfe) und Fuß (zwei Hinweiszeilen, „Seite n von m“) stehen auf jeder Seite. Eine Kennzahl mit ihren Konten bildet
 einen Block, ebenso die Abstimmung und „Nicht zugeordnet“; ein Block wird nicht geteilt, solange er auf eine Seite passt (``pdf_table.page_layout``). Es wird
@@ -20,10 +21,10 @@ from typing import NamedTuple
 
 from db.bwa import format_amount
 from db.euer import german_date
-from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, LABEL_83, LABEL_VAT_TOTAL, RECON_COLUMNS, RECON_HEADING,
-                      UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT, UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL, UNBOOKED_LABEL, USTVA_DATE_TEXT, USTVA_FOOTER,
-                      USTVA_NOT_SHOWN_TEXT, USTVA_PERIOD_LINE, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT, USTVA_TITLE, AccountLine, Figure,
-                      UstvaReport, account_label, format_recon, format_whole, period_label)
+from db.ustva import (COLUMN_BASE, COLUMN_KZ, COLUMN_LABEL, COLUMN_TAX, COLUMN_WHOLE, LABEL_83, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL,
+                      RECON_COLUMNS, RECON_HEADING, UNASSIGNED_HEADING, UNASSIGNED_NONE_TEXT, UNASSIGNED_SUM_LABEL, UNBALANCED_LABEL, UNBOOKED_LABEL,
+                      USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_NOT_SHOWN_TEXT, USTVA_PERIOD_LINE, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT, USTVA_SIGN_TEXT,
+                      USTVA_TITLE, AccountLine, Figure, UstvaReport, account_label, format_recon, format_whole, period_label)
 from . import pdf_table
 from .pdf_core import build_multi_page_pdf
 
@@ -82,9 +83,10 @@ def _account_rows(lines: tuple[AccountLine, ...], with_base: bool, with_count: b
 
 
 def _figure_block(figure: Figure, with_base: bool) -> list[Row]:
-    """Eine Kennzahl und ihre Konten; ohne ``with_base`` (Kz 66) steht nur die Steuer da."""
+    """Eine Kennzahl und ihre Konten; in der Zeile der Kennzahl steht die Steuer des Vordrucks (``form_tax``), in den Zeilen der Konten die gebuchte Steuer. Ohne
+    ``with_base`` (Kz 66) steht nur die Steuer da."""
     head = Row('figure', figure.kz, figure.label, format_amount(figure.base) if with_base else '', format_whole(figure.base) if with_base else '',
-               format_amount(figure.tax))
+               format_amount(figure.form_tax))
     return [head] + _account_rows(figure.accounts, with_base)
 
 
@@ -100,9 +102,13 @@ def _group_rows(label: str, base: str, whole: str, tax: str) -> list[Row]:
 
 
 def _blocks(report: UstvaReport) -> list[list[Row]]:
-    """Die Blöcke der Tabelle: 81 und 86 mit der Umsatzsteuer, 66 mit der Vorauszahlung (Kz 83), die Abstimmung, „Nicht zugeordnet“ und die Erläuterungen."""
+    """Die Blöcke der Tabelle: 81 und 86 mit der Umsatzsteuer, darunter die gebuchte Umsatzsteuer und die Rundungsdifferenz (immer da), 66 mit der Vorauszahlung
+    (Kz 83), die Abstimmung, „Nicht zugeordnet“ und die Erläuterungen."""
     figure_81, figure_86 = report.figures
-    first = _figure_block(figure_81, True) + _figure_block(figure_86, True) + [Row('sum', '', LABEL_VAT_TOTAL, '', '', format_amount(report.vat_total))]
+    first = (_figure_block(figure_81, True) + _figure_block(figure_86, True)
+             + [Row('sum', '', LABEL_VAT_TOTAL, '', '', format_amount(report.form_vat_total)),
+                Row('figure', '', LABEL_VAT_BOOKED, '', '', format_amount(report.vat_total)),
+                Row('figure', '', LABEL_ROUNDING_DIFFERENCE, '', '', format_amount(report.rounding_difference))])
     second = _figure_block(report.input_tax, False) + [Row('sum', '83', LABEL_83, '', '', format_amount(report.prepayment))]
     recon = [Row('heading', '', RECON_HEADING, '', '', ''),
              Row('figure', '', RECON_COLUMNS[0], '', '', format_recon(report.recon_page)),

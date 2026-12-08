@@ -235,7 +235,7 @@
   Umsatzsteuer; zwei Erlöskonten und ein Erlöskonto gegen ein Aufwandskonto lesen sich wie bisher.
 - Gelesen wird der Stand der Stammdaten von heute (verschiebt Steuer früherer Zeiträume zwischen Sammelzeile und Konto; Summen bleiben).
 - Grenzen: Einordnung 6884–6892 (EÜR: Vorsteuer, Liste: Umsatzsteuer) gilt für jeden Satz; Zweckkonten, die kein Aufwand sind (Privat,
-  Darlehen), führen ihre Steuer bei 19 % als Vorsteuer – die Voranmeldung nimmt Vorsteuer auf Privatkonten (`private_tax`) und Vorsteuer zu einem Satz außer 19 und 7 % (`input_other_rate`) aus Kz 66 heraus. Test:
+  Darlehen), führen ihre Steuer bei 19 % als Vorsteuer – die Voranmeldung nimmt Vorsteuer auf Privatkonten (`private_tax`) und Vorsteuer zu einem Satz außer 19, 16, 7 und 5 % (`input_other_rate`) aus Kz 66 heraus. Test:
   `tests/test_tax_accounts_reports.py`.
 
 ## EÜR-Ansicht
@@ -377,13 +377,14 @@
     Erlös `transfer_other` (ohne Steuer neutral); Anlage ↔ Erfolgskonto neutral (mit Steuer `tax_other`); Privat ↔ Erfolgskonto `private_transfer`; jede andere Umbuchung neutral,
     mit Steuer oder Erlöskonto `transfer_other`.
   - Zahlung: ohne Zweckkonto `no_account`; Wartekonto `waiting`; Erlöskonto (4000–4999 und 6884–6892 ohne die Wartekonten) nach den Erlösregeln; Aufwand oder Anlage (5000–7999 ohne
-    6884–6892, 1–999) mit Steuer: ohne Satz `tax_without_rate`, Satz außer 19 und 7 % `input_other_rate` (16, 5, 5,5, 20 % … – nie Kz 66), Vorzeichen von Betrag und Steuer
-    verschieden oder Steuer um mehr als zwei Cent neben Netto × Satz `rate_tax_mismatch`, sonst **Kz 66** (nur 19 und 7 %, die Basis als −Netto: eine Ausgabe ist positiv);
+    6884–6892, 1–999) mit Steuer: ohne Satz `tax_without_rate`, Satz außer 19, 16, 7 und 5 % `input_other_rate` (5,5, 15, 20 % …, z. B. ausländische Steuer – nie Kz 66, sichtbar
+    unter „Nicht zugeordnet“; `INPUT_TAX_RATES`, EINE Stelle: die Sätze mit festem Vorsteuerkonto der Summen- und Saldenliste, abgeleitet aus `susa.TAX_ACCOUNTS`), Vorzeichen von Betrag
+    und Steuer verschieden oder Steuer um mehr als zwei Cent neben Netto × Satz `rate_tax_mismatch`, sonst **Kz 66** (19, 16, 7 und 5 %, die Basis als −Netto: eine Ausgabe ist positiv);
     Privat mit Steuer `private_tax`; ein Steuerkonto der Summen- und Saldenliste (1401, 1406, 3801, 3806: `TAX_ACCOUNT_NUMBERS` aus `susa.TAX_ACCOUNTS`, nicht die Zahllast- und
     Finanzamtskonten 3820 ff.) mit einem Betrag ≠ 0 `tax_account` – auch ohne Steuerbetrag („Satz direkt auf einem Steuerkonto“); Debitor und jedes andere Konto mit Steuer
     `tax_other`; alle ohne Steuer neutral.
   - Erlösregeln: 4185 `account_4185` (gleich welcher Satz); Satz 0 mit Steuer `tax_without_rate`, ohne Steuer `zero_rate` (4184, 4730, 4100 …); Satz außer 19 und 7 %
-    `other_rate`; 19 oder 7 % mit Steuer 0, gegenläufigem Vorzeichen oder einer Steuer, die um mehr als zwei Cent von Netto × Satz abweicht (Netto = Betrag − Steuer; Betrag
+    `other_rate` (auch 16 und 5 %: bei den Erlösen zählen nur 19 und 7 %, `FORM_RATES`); 19 oder 7 % mit Steuer 0, gegenläufigem Vorzeichen oder einer Steuer, die um mehr als zwei Cent von Netto × Satz abweicht (Netto = Betrag − Steuer; Betrag
     gleich Steuer ist so ein Fall), `rate_tax_mismatch`; sonst **Kz 81** bzw. **Kz 86** (auch gewährte Skonti 4736/4731 und Erstattungen mit negativem Vorzeichen, 6885). Die
     Grenze (`TAX_TOLERANCE_MINOR`, ganzzahlig in `Decimal`, kein `float`) gilt für Erlös und Vorsteuer gleich; was die App selbst bucht (Teilzahlung, Skonto, mehrere Sätze), liegt
     darunter (`test_partial_payments_discounts_and_several_rates_booked_by_the_app_fit_their_rates`). Grenze: Bei sehr vielen Teilzahlungen einer Rechnung (ab etwa neun)
@@ -392,10 +393,14 @@
     Bankbewegung außerhalb des Zeitraums liegt, ist `other_date` – er steht in beiden betroffenen Zeiträumen dort und in keiner Kennzahl. Liegen beide Daten im Zeitraum, zählt der
     Satz normal. Die Wartekonten stehen nie im Kontendetail einer Kennzahl; erhaltenes Skonto und Erstattungen auf ein Aufwandskonto mindern 66 über das Vorzeichen (keine Sonderregel).
 - **Rundung:** nur ganze Zahlen (Minor Units), nie `float`. Die Bemessungsgrundlage steht genau und in vollen Euro ohne Cent (`BASE_ROUNDING`, EINE Stelle: zur Null hin, die Richtung ist
-  nicht belegt – `docs/fachfragen.md`; aus der Summe je Kennzahl, nie je Konto); die Steuer wie gebucht, auf den Cent, nie aus den vollen Euro neu gerechnet (das Formular kann
-  um Cent abweichen).
-- **Abstimmung:** die Steuer der Kennzahlen (81 + 86 − 66) gegen `EuerTotals.vat_minor + input_tax_minor` (Umsatzsteuer und Vorsteuer laut EÜR im selben Zeitraum, Rohvorzeichen) mit
-  der Abweichung. Sie geht auf, wenn nichts unter „Nicht zugeordnet“ steht; ein Posten dort, den die EÜR liest und der Steuer trägt, zeigt sich als Abweichung (so auch ein Satz mit
+  nicht belegt – `docs/fachfragen.md`; aus der Summe je Kennzahl, nie je Konto). Der Vordruck rechnet die Steuer zu 81 und 86 selbst aus den vollen Euro × Satz (eine eigene Kennzahl hat
+  die Steuerspalte dort nicht): Die Zeile der Kennzahl zeigt diese Steuer (`Figure.form_tax`, EINE Stelle: `tax_on_whole_euros` mit den ganzen Prozentzahlen `FORM_RATES`; ganzzahlig und ohne
+  Rundung, volle Euro × 19 bzw. 7 % sind immer ein ganzer Cent-Betrag – geht die Division nicht auf, ist es ein Fehler, nie ein gerundeter Wert), die Zeile `LABEL_VAT_TOTAL` ihre Summe
+  (`form_vat_total`) und **Kz 83 ist `form_vat_total` − Kz 66** (`prepayment`). Direkt darunter stehen immer, auch bei 0,00, die gebuchte Umsatzsteuer (`vat_total`, Summe der `Figure.tax`)
+  und die Rundungsdifferenz (`rounding_difference` = gebucht − Formular); die Konten darunter zeigen die gebuchte Steuer. Kz 66 steht wie gebucht, auf den Cent (`form_tax` = `tax`). Die
+  Abstimmung und die Invarianten rechnen mit der gebuchten Steuer (`Figure.tax`). Seite und PDF zeigen dieselben Zeilen in derselben Reihenfolge.
+- **Abstimmung:** die GEBUCHTE Steuer der Kennzahlen (`vat_total` − Kz 66, nicht die Steuer des Vordrucks) gegen `EuerTotals.vat_minor + input_tax_minor` (Umsatzsteuer und Vorsteuer laut EÜR im selben Zeitraum, Rohvorzeichen) mit
+  der Abweichung (erste Spaltenüberschrift `RECON_COLUMNS[0]`: „Gebuchte Steuer der Kennzahlen (81 + 86 − 66)“). Sie geht auf, wenn nichts unter „Nicht zugeordnet“ steht; ein Posten dort, den die EÜR liest und der Steuer trägt, zeigt sich als Abweichung (so auch ein Satz mit
   anderem Datum als seine Bankbewegung). 6884–6892 trennt sie nicht: Die EÜR führt die Steuer als Vorsteuer (positiv), die Seite als Kz 81 – dieselbe Summe, andere Einordnung. Ein
   Satz, dessen Betrag, Steuerbetrag oder Steuersatz Text ist, bräche `_euer_totals` ab (wie `get_euer_data`): `get_ustva` lässt ihn in der Gegenrechnung aus; bei Text als Betrag
   oder Steuerbetrag steht er unter `unreadable`, ein Text als Steuersatz zählt wie ein Satz ohne Steuersatz (`tax_without_rate`, ohne Steuerbetrag `zero_rate`) – nie eine Ausnahme.
@@ -408,13 +413,16 @@
   Code ändern, nie den Schnappschuss).
 - **Weitere Proben** (`tests/test_ustva.py`, dieselben Bestände und Zeiträume): Die Gegenzählung in SQL zählt über die Kontonummern und baut den Filter der eigenständigen Sätze nicht nach; unter `rate_tax_mismatch`,
   `input_other_rate` und `tax_account` steht nichts (die Bestände entstehen über Wege der App); Zahl und Summe der unstimmigen Bankbewegungen sind die von `find_unbalanced_splits` über
-  denselben Zeitraum.
-- **Seite:** vorhandene Klassen (`bwaTable`, `reportTable`, `group-row`, `child-row` …), Skript nur `var`/`function` mit Präfix `ustva`; Konten aufklappbar; die Auswahl „Anmeldezeitraum“ steht im
+  denselben Zeitraum; `form_tax` von 81 und 86 ist genau `base_whole` × 19 bzw. 7 % (ein ganzer Cent-Betrag), Kz 83 = `form_vat_total` − Kz 66, und `|vat_total − form_vat_total|` bleibt unter
+  0,26 € plus 0,02 € je Satz in 81 und 86 (die Basis weicht je Satz um weniger als einen vollen Euro ab, dazu die Toleranz der Zuordnung).
+- **Seite:** vorhandene Klassen (`bwaTable`, `reportTable`, `group-row`, `child-row` …), Skript nur `var`/`function` mit Präfix `ustva`; Konten aufklappbar; die gebuchte Umsatzsteuer und die
+  Rundungsdifferenz (`LABEL_VAT_BOOKED`, `LABEL_ROUNDING_DIFFERENCE`) sind zwei einfache Zeilen direkt unter der Summe (ohne Klasse, weder aufklappbar noch versteckt); die Auswahl „Anmeldezeitraum“ steht im
   Inhalt (GET-Formular mit `from`/`to`), nie in der Menüzeile. Unter „Nicht zugeordnet“ stehen hinter den Gründen die Zeilen der Bankbewegungen ohne Satz und der Bankbewegungen, deren Buchungssätze nicht den Betrag ergeben (Zahl und
   Netto bzw. Summe der Reste, ohne Steuer, nicht in der Summe). Hinweise: Zeitraum noch nicht abgelaufen (Ende nach heute), Posten unter „Nicht zugeordnet“, Bankbewegungen
   ohne Satz oder unstimmige Bankbewegungen (derselbe feste Satz), Kleinunternehmer (nur bei 4184). Die Routen stehen in keiner der Mengen `_ACTION_PATHS`, `_GENERATE_PATHS`, `_JSON_PATHS`, `_POST_ONLY_JSON_PATHS`, `_SEARCH_PATHS`, `_UPLOAD_PATHS`, `_LOCK_FREE_ROUTES`.
-  PDF: A4 hoch, nichts auf der Platte; ein Grund mit langer Bezeichnung wird umbrochen (die Anzahl am Ende bleibt), ein Kontoname gekürzt.
-- **Grenzen:** Vorsteuer mit Zahlungsdatum (nicht mit dem Datum der Rechnung – über den Jahreswechsel kritisch, `docs/fachfragen.md`); Kz 66 nur für 19 und 7 %; als Steuerkonto
+  PDF: A4 hoch, nichts auf der Platte; die beiden Zeilen unter der Summe sind Zeilen der Art `figure` (nicht fett, nicht grau) im Block der Kennzahlen 81 und 86; ein Grund mit langer Bezeichnung wird umbrochen (die Anzahl am Ende bleibt), ein Kontoname gekürzt.
+- **Grenzen:** Vorsteuer mit Zahlungsdatum (nicht mit dem Datum der Rechnung – über den Jahreswechsel kritisch, `docs/fachfragen.md`); Kz 66 nur für 19, 16, 7 und 5 % (jeder andere Satz, z. B.
+  eine ausländische Steuer, steht unter `input_other_rate`), Kz 81 und 86 nur für 19 und 7 % (16 und 5 % bei Erlösen: `other_rate`); als Steuerkonto
   zählen nur die vier der Summen- und Saldenliste (ein Konto, das ein Eintrag der Steuersätze nennt, ist keines); kein Merkmal „Kleinunternehmer“; keine
   Kennzahlen 43, 48, 87, 41, 35, 36, kein § 13b, keine innergemeinschaftlichen Vorgänge, keine Einfuhrumsatzsteuer, keine Kz 39, 65, 69; steuerfreie Umsätze stehen unter „Nicht
   zugeordnet“. Viele eigenständige, nicht abgeglichene Sätze (Importbestände) ergeben viele Posten `no_bank`.

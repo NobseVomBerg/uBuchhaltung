@@ -9,15 +9,17 @@ vier Ergänzungen, damit nichts still fehlt: Kinder einer Bankbewegung im Zeitra
 ohne Bankbewegung, die die EÜR nicht liest (nicht die Forderung einer Rechnung); Bankbewegungen ohne Satz; Bankbewegungen, deren Sätze nicht ihren
 Betrag ergeben (die beiden Letzten nur gezählt). Hier steht nur, wohin ein Satz gehört (``assign``) und wie daraus der Bericht wird (``build_ustva``).
 
-Jeder Satz geht in genau eine Kennzahl (81: Umsätze zu 19 %, 86: zu 7 %, 66: Vorsteuer zu 19 und 7 %), in genau einen Grund unter „Nicht zugeordnet“ oder in
+Jeder Satz geht in genau eine Kennzahl (81: Umsätze zu 19 %, 86: zu 7 %, 66: Vorsteuer zu 19, 16, 7 und 5 %), in genau einen Grund unter „Nicht zugeordnet“ oder in
 „neutral“ (kein Umsatz, keine Steuer: Zahlung auf Debitoren, Spiegel, Privat, Aufwand ohne Steuer, Abschreibung …). Was sich nicht sicher
 zuordnen lässt, bleibt in keiner Kennzahl und steht mit Anzahl, Netto und Steuer da. Die Wartekonten (4340, 4345, 4405) zählen nie: Die Umsatzsteuer
 entsteht mit der Umbuchung auf das Erlöskonto bei der Zahlung (``reporting.NEUTRAL_ACCOUNT_NUMBERS``).
 
-Gerechnet wird nur mit ganzen Zahlen (Minor Units, ``money``), nie mit ``float``. Die Steuer steht wie gebucht, auf den Cent; die Bemessungsgrundlage steht
-genau und in vollen Euro ohne Cent. Die Richtung dieser Rundung ist fachlich nicht belegt (``docs/fachfragen.md``) und steht an EINER Stelle
-(``BASE_ROUNDING``). Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Vorgänge, Einfuhrumsatzsteuer, Kennzahlen 39, 65 und 69 und alle
-steuerfreien Umsätze – sie stehen, soweit buchbar, unter „Nicht zugeordnet“.
+Gerechnet wird nur mit ganzen Zahlen (Minor Units, ``money``), nie mit ``float``. Die Bemessungsgrundlage steht genau und in vollen Euro ohne Cent; die Richtung
+dieser Rundung ist fachlich nicht belegt (``docs/fachfragen.md``) und steht an EINER Stelle (``BASE_ROUNDING``). Der Vordruck rechnet die Steuer zu 81 und 86 selbst
+aus den vollen Euro × Satz: Die Kennzahl zeigt diese Steuer (``Figure.form_tax``, die Sätze an EINER Stelle: ``FORM_RATES``), Kennzahl 83 ergibt sich daraus. Die
+gebuchte Steuer (``Figure.tax``) steht daneben – je Konto, als gebuchte Umsatzsteuer und als Rundungsdifferenz zur Steuer des Vordrucks –, und die Abstimmung mit der
+EÜR rechnet mit ihr. Die Vorsteuer (66) steht wie gebucht, auf den Cent. Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Vorgänge,
+Einfuhrumsatzsteuer, Kennzahlen 39, 65 und 69 und alle steuerfreien Umsätze – sie stehen, soweit buchbar, unter „Nicht zugeordnet“.
 """
 import calendar
 import datetime
@@ -30,7 +32,7 @@ from . import datev_keys
 from .bwa import format_amount, month_label
 from .matching import FORM_PURPOSE_FIRST, FORM_TRANSFER, MIRROR_FORMS
 from .reporting import NEUTRAL_ACCOUNT_NUMBERS
-from .susa import TAX_ACCOUNTS
+from .susa import TAX_ACCOUNTS, TAX_INPUT
 
 # ── Konstanten ────────────────────────────────────────────────────────────────
 
@@ -41,11 +43,17 @@ PRIVATE_RANGE = (2100, 2199)
 PL_RANGE = (4000, 7999)                       # wie matching.PL_ACCOUNT_RANGE
 ACCOUNT_4185 = 4185
 SMALL_BUSINESS_ACCOUNT = 4184
-RATE_81, RATE_86 = 19.0, 7.0                  # die Prozentzahlen von datev_keys.percent
-#: So weit darf die gebuchte Steuer bei 19 und 7 % von Netto × Satz abweichen (zwei Cent: die Steuer ist auf den Cent gerundet, auch bei Teilzahlungen); mehr ist
-#: ``rate_tax_mismatch``. Minor Units, ganzzahlig.
-TAX_TOLERANCE_MINOR = 2 * FACTOR // 100
 KZ_81, KZ_86, KZ_66 = 'kz81', 'kz86', 'kz66'  # Schlüssel der Kennzahlen (auch im HTML)
+#: Die Sätze der Kennzahlen 81 und 86 als ganze Prozentzahlen – die EINE Stelle: Der Vordruck rechnet die Steuer daraus (``Figure.form_tax``), und von hier
+#: kommen die Sätze der Zuordnung der Erlöse (``RATE_81``, ``RATE_86``).
+FORM_RATES = {KZ_81: 19, KZ_86: 7}
+RATE_81, RATE_86 = float(FORM_RATES[KZ_81]), float(FORM_RATES[KZ_86])     # dieselben Sätze als Prozentzahl von datev_keys.percent
+#: Die Sätze, die die Vorsteuer (Kz 66) zählt: die mit festem Vorsteuerkonto der Summen- und Saldenliste (``susa.TAX_ACCOUNTS``: 19, 16, 7 und 5 %); jeder andere
+#: Satz ist ``input_other_rate``. Bei den Erlösen gelten nur 19 und 7 % (``FORM_RATES``).
+INPUT_TAX_RATES = frozenset(TAX_ACCOUNTS[TAX_INPUT])
+#: So weit darf die gebuchte Steuer von Netto × Satz abweichen (bei den Sätzen von 81, 86 und 66; zwei Cent: die Steuer ist auf den Cent gerundet, auch bei
+#: Teilzahlungen); mehr ist ``rate_tax_mismatch``. Minor Units, ganzzahlig.
+TAX_TOLERANCE_MINOR = 2 * FACTOR // 100
 NEUTRAL = 'neutral'
 UNREADABLE = 'unreadable'
 KIND_MONTH, KIND_QUARTER = 'monat', 'quartal'
@@ -90,15 +98,16 @@ USTVA_HINT_TEXT = ('Aus den Buchungen dieser App gerechnet, zum Übertragen in d
                    'Kein amtliches Formular; keine Steuerberatung, ersetzt nicht die Prüfung durch ein Steuerbüro.')
 USTVA_DATE_TEXT = ('Die Seite rechnet nach dem Datum der Bankbewegung bzw. der Kassenbuchung. Auch die Vorsteuer zählt hier mit der Zahlung, '
                    'nicht mit dem Datum der Rechnung.')
-USTVA_ROUNDING_TEXT = ('Bemessungsgrundlage genau und in vollen Euro ohne Cent; Steuer wie gebucht, auf den Cent. Rechnet das Formular die '
-                       'Steuer selbst aus den vollen Euro, kann sie um Cent abweichen.')
+USTVA_ROUNDING_TEXT = ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
+                       'rechnet; daraus ergibt sich Kennzahl 83. Die gebuchte Umsatzsteuer und die Rundungsdifferenz stehen darunter, die Konten zeigen '
+                       'die gebuchte Steuer.')
 USTVA_OPEN_PERIOD_TEXT = 'Der Zeitraum ist noch nicht abgelaufen.'
 USTVA_UNASSIGNED_TEXT = 'Was die Seite keiner Kennzahl sicher zuordnet, steht unter „Nicht zugeordnet“ und zählt in keiner Kennzahl – bitte selbst prüfen.'
 USTVA_NOT_SHOWN_TEXT = ('Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Lieferungen und Erwerbe, Einfuhrumsatzsteuer, die '
                         'Sondervorauszahlung (Kz 39) und die Kennzahlen 65 und 69. Steuerfreie Umsätze ordnet die Seite keiner Kennzahl zu.')
 USTVA_SIGN_TEXT = 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht.'
-USTVA_RECON_TEXT = ('Die Steuer der Kennzahlen steht gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR im selben Zeitraum. Eine Abweichung '
-                    'entsteht durch die Posten unter „Nicht zugeordnet“ und durch Sätze mit anderem Datum als ihre Bankbewegung.')
+USTVA_RECON_TEXT = ('Die gebuchte Steuer der Kennzahlen (nicht die des Vordrucks) steht gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR im selben Zeitraum. '
+                    'Eine Abweichung entsteht durch die Posten unter „Nicht zugeordnet“ und durch Sätze mit anderem Datum als ihre Bankbewegung.')
 USTVA_SMALL_BUSINESS_TEXT = 'Bei Kleinunternehmerregelung ist in der Regel keine Voranmeldung abzugeben.'
 USTVA_SOLL_TEXT = ('Die eigene Firma ist auf Soll-Versteuerung gestellt. Diese Seite rechnet nur nach vereinnahmten Entgelten und zeigt '
                    'deshalb keine Zahlen.')
@@ -110,10 +119,12 @@ COLUMN_KZ, COLUMN_LABEL, COLUMN_BASE, COLUMN_WHOLE, COLUMN_TAX = 'Kz', 'Bezeichn
 LABEL_81 = 'Steuerpflichtige Umsätze 19 %'
 LABEL_86 = 'Steuerpflichtige Umsätze 7 %'
 LABEL_VAT_TOTAL = 'Umsatzsteuer (81 und 86)'
+LABEL_VAT_BOOKED = 'Gebuchte Umsatzsteuer (81 und 86)'
+LABEL_ROUNDING_DIFFERENCE = 'Rundungsdifferenz (gebucht abzüglich Vordruck)'
 LABEL_66 = 'Vorsteuer aus Rechnungen anderer Unternehmer'
 LABEL_83 = 'Verbleibende Vorauszahlung (Überschuss mit Minus)'
 RECON_HEADING = 'Abstimmung'
-RECON_COLUMNS = ('Steuer der Kennzahlen (81 + 86 − 66)', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR', 'Abweichung')
+RECON_COLUMNS = ('Gebuchte Steuer der Kennzahlen (81 + 86 − 66)', 'Umsatzsteuer abzüglich Vorsteuer laut EÜR', 'Abweichung')
 RECON_UNKNOWN = '–'          # steht für einen Wert der Abstimmung, den die EÜR nicht als ganze Zahl liefert
 UNASSIGNED_HEADING = 'Nicht zugeordnet'
 UNASSIGNED_COLUMNS = ('Grund', 'Anzahl', 'Netto €', 'Steuer €')
@@ -184,7 +195,7 @@ def ustva_filename(year: int, month: int, kind: str) -> str:
     return f'USt-Voranmeldung_{year:04d}-{suffix}.pdf'
 
 
-# ── Rundung der Bemessungsgrundlage ───────────────────────────────────────────
+# ── Rundung der Bemessungsgrundlage, Steuer des Vordrucks ─────────────────────
 
 def whole_euros(minor: int) -> int:
     """Der Betrag in vollen Euro (Minor Units mit 0 Cent), gerundet nach ``BASE_ROUNDING`` – exakt in ``Decimal``, nie über ``float``."""
@@ -194,6 +205,16 @@ def whole_euros(minor: int) -> int:
 def format_whole(minor: int) -> str:
     """Der Betrag in vollen Euro, deutsch (``12.345``)."""
     return format_de(whole_euros(minor), 0)
+
+
+def tax_on_whole_euros(whole: int, rate: int) -> int:
+    """Die Steuer, die der Vordruck aus einer Bemessungsgrundlage in vollen Euro (``whole``, Minor Units, ein Vielfaches von ``FACTOR``) und einem ganzen
+    Prozentsatz (``rate``, eine ``int``) rechnet: ``whole`` × ``rate`` / 100, nur mit ganzen Zahlen und ohne Rundung – bei vollen Euro geht die Division immer
+    auf, und das Ergebnis ist ein ganzer Cent-Betrag. ``ValueError``, wenn nicht (``whole`` ist dann kein Vielfaches von ``FACTOR``): Es wird nie gerundet."""
+    quotient, rest = divmod(whole * rate, 100)
+    if rest or quotient % (FACTOR // 100):
+        raise ValueError(f'Die Steuer aus {whole!r} zu {rate!r} % ist kein ganzer Cent-Betrag')
+    return quotient
 
 
 # ── Die Zuordnung eines Satzes ────────────────────────────────────────────────
@@ -312,7 +333,7 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
             return NEUTRAL, None                                                                        # Z8
         if pct == 0:
             return 'tax_without_rate', purpose                                                          # Z9
-        if pct not in (RATE_81, RATE_86):
+        if pct not in INPUT_TAX_RATES:
             return 'input_other_rate', purpose                                                          # Z10
         if not _tax_fits(amount, tax, pct):
             return 'rate_tax_mismatch', purpose                                                         # Z11
@@ -363,13 +384,16 @@ class AccountLine:
 
 @dataclass(frozen=True)
 class Figure:
-    """Eine Kennzahl: ``base`` genau, ``base_whole`` in vollen Euro (aus der Summe gerechnet, nie je Konto; bei 66 unbenutzt: 0), ``tax`` wie gebucht."""
+    """Eine Kennzahl: ``base`` genau, ``base_whole`` in vollen Euro (aus der Summe gerechnet, nie je Konto; bei 66 unbenutzt: 0), ``tax`` die gebuchte Steuer,
+    ``form_tax`` die Steuer des Vordrucks: bei 81 und 86 ``base_whole`` × Satz (``FORM_RATES``) / 100, ganzzahlig, bei 66 gleich ``tax`` (wie gebucht, auf den
+    Cent). Die Invarianten rechnen mit ``tax``."""
     key: str
     kz: str
     label: str
     base: int
     base_whole: int
     tax: int
+    form_tax: int
     accounts: tuple[AccountLine, ...]
 
 
@@ -386,10 +410,12 @@ class UnassignedGroup:
 
 @dataclass(frozen=True)
 class UstvaReport:
-    """Die Voranmeldung eines Zeitraums. ``figures``: 81 und 86 (immer da, auch bei 0); ``input_tax``: 66 (positiv: Vorsteuer); ``prepayment``: Kz 83.
+    """Die Voranmeldung eines Zeitraums. ``figures``: 81 und 86 (immer da, auch bei 0); ``input_tax``: 66 (positiv: Vorsteuer). ``vat_total``: die gebuchte
+    Umsatzsteuer (81 + 86), ``form_vat_total``: die Umsatzsteuer des Vordrucks (die ``form_tax`` von 81 und 86), ``rounding_difference``: ``vat_total`` −
+    ``form_vat_total``; ``prepayment``: Kz 83 = ``form_vat_total`` − die Vorsteuer (66).
     ``unassigned``: nur die Gründe mit Sätzen, in der Reihenfolge von ``UNASSIGNED_REASONS`` – auch ``unreadable``. ``unbooked_*``: Bankbewegungen ohne
     Satz, ``unbalanced_*``: Bankbewegungen, deren Sätze nicht ihren Betrag ergeben (Zahl und Summe der Reste ohne Vorzeichen) – beide kein Satz und nicht in
-    der Invariante. ``recon_*``: die Steuer der Kennzahlen (81 + 86 − 66) gegen Umsatzsteuer plus Vorsteuer laut EÜR; ``None`` bei ``recon_euer`` und
+    der Invariante. ``recon_*``: die GEBUCHTE Steuer der Kennzahlen (``vat_total`` − 66) gegen Umsatzsteuer plus Vorsteuer laut EÜR; ``None`` bei ``recon_euer`` und
     ``recon_difference``, wenn die EÜR die Summe nicht als ganze Zahl liefert (eine Kommazahl im Bestand – nichts wird abgeschnitten).
     ``read_*`` sind alle gelesenen Sätze (``read_net`` und ``read_tax`` nur die lesbaren, wie gebucht); jeder Satz steht in genau einer Kennzahl, einem
     Grund (mit ``unreadable``) oder bei ``neutral_*`` – daraus die Invarianten in ``tests/test_ustva.py``."""
@@ -400,6 +426,8 @@ class UstvaReport:
     date_to: str
     figures: tuple[Figure, ...]
     vat_total: int
+    form_vat_total: int
+    rounding_difference: int
     input_tax: Figure
     prepayment: int
     unassigned: tuple[UnassignedGroup, ...]
@@ -463,8 +491,9 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
     Kontonummer. ``euer_vat_minor`` und ``euer_input_minor``: Umsatzsteuer und Vorsteuer laut EÜR im selben Zeitraum (``EuerTotals``, Minor Units,
     Vorzeichen wie dort) für die Abstimmung; ist einer keine ganze Zahl (eine Kommazahl im Bestand), bleiben ``recon_euer`` und ``recon_difference``
     ``None`` – sie werden nie abgeschnitten. ``unbooked``: ``(Summe, Zahl)`` der Bankbewegungen ohne Satz (``Database._liquidity_unbooked``),
-    ``unbalanced``: ``(Summe der Reste, Zahl)`` der Bankbewegungen, deren Sätze nicht ihren Betrag ergeben (``Database._susa_unbalanced``). Gerechnet wird
-    nur mit ganzen Zahlen."""
+    ``unbalanced``: ``(Summe der Reste, Zahl)`` der Bankbewegungen, deren Sätze nicht ihren Betrag ergeben (``Database._susa_unbalanced``). Die Steuer zu 81
+    und 86 rechnet der Bericht wie der Vordruck aus den vollen Euro (``Figure.form_tax``) und bildet daraus Kz 83; die gebuchte Steuer und die Abstimmung mit der
+    EÜR rechnen mit ``Figure.tax``. Gerechnet wird nur mit ganzen Zahlen."""
     date_from, date_to = ustva_period(year, month, kind)
     sums: dict[str, _Sum] = {}
     read_count = read_net = read_tax = 0
@@ -478,7 +507,9 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
 
     def figure(key: str, kz: str, label: str, whole: bool) -> Figure:
         found = sums.get(key, _Sum())
-        return Figure(key, kz, label, found.base, whole_euros(found.base) if whole else 0, found.tax, found.lines(names))
+        base_whole = whole_euros(found.base) if whole else 0
+        form_tax = tax_on_whole_euros(base_whole, FORM_RATES[key]) if whole else found.tax
+        return Figure(key, kz, label, found.base, base_whole, found.tax, form_tax, found.lines(names))
 
     figure_81 = figure(KZ_81, '81', LABEL_81, True)
     figure_86 = figure(KZ_86, '86', LABEL_86, True)
@@ -487,6 +518,7 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
                    for key, label in UNASSIGNED_REASONS.items() if key in sums)
     neutral = sums.get(NEUTRAL, _Sum())
     vat_total = figure_81.tax + figure_86.tax
+    form_vat_total = figure_81.form_tax + figure_86.form_tax
     recon_page = vat_total - input_tax.tax
     whole = all(isinstance(value, int) and not isinstance(value, bool) for value in (euer_vat_minor, euer_input_minor))
     recon_euer = euer_vat_minor + euer_input_minor if whole else None
@@ -494,7 +526,8 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
     unbalanced_amount, unbalanced_count = unbalanced
     return UstvaReport(
         year=year, month=month, kind=kind, date_from=date_from, date_to=date_to,
-        figures=(figure_81, figure_86), vat_total=vat_total, input_tax=input_tax, prepayment=vat_total - input_tax.tax,
+        figures=(figure_81, figure_86), vat_total=vat_total, form_vat_total=form_vat_total, rounding_difference=vat_total - form_vat_total,
+        input_tax=input_tax, prepayment=form_vat_total - input_tax.tax,
         unassigned=groups, unassigned_net=sum(group.net for group in groups), unassigned_tax=sum(group.tax for group in groups),
         unbooked_count=unbooked_count, unbooked_amount=unbooked_amount, unbalanced_count=unbalanced_count, unbalanced_amount=unbalanced_amount,
         recon_page=recon_page, recon_euer=recon_euer, recon_difference=recon_page - recon_euer if whole else None,
