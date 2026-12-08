@@ -1293,8 +1293,8 @@ def test_the_fixed_texts_of_the_page():
     assert USTVA_DATE_TEXT == ('Die Seite rechnet nach dem Datum der Bankbewegung bzw. der Kassenbuchung. Auch die Vorsteuer zählt hier mit der Zahlung, '
                                'nicht mit dem Datum der Rechnung.')
     assert USTVA_ROUNDING_TEXT == ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
-                                   'rechnet; daraus ergibt sich Kennzahl 83. Die gebuchte Umsatzsteuer und die Rundungsdifferenz stehen darunter, die Konten zeigen '
-                                   'die gebuchte Steuer.')
+                                   'rechnet; daraus ergibt sich Kennzahl 83. In den Vordruck gehören die vollen Euro zu 81 und 86 und die Vorsteuer (66). Die gebuchte Umsatzsteuer und '
+                                   'die Rundungsdifferenz stehen nur zur Abstimmung darunter, die Konten zeigen die gebuchte Steuer.')
     assert 'gebuchte Steuer' in USTVA_RECON_TEXT and 'EÜR' in USTVA_RECON_TEXT                                  # die Abstimmung vergleicht die GEBUCHTE Steuer mit der EÜR
     assert (LABEL_VAT_TOTAL, LABEL_VAT_BOOKED, LABEL_ROUNDING_DIFFERENCE) == (
         'Umsatzsteuer (81 und 86)', 'Gebuchte Umsatzsteuer (81 und 86)', 'Rundungsdifferenz (gebucht abzüglich Vordruck)')

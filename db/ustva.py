@@ -99,8 +99,8 @@ USTVA_HINT_TEXT = ('Aus den Buchungen dieser App gerechnet, zum Übertragen in d
 USTVA_DATE_TEXT = ('Die Seite rechnet nach dem Datum der Bankbewegung bzw. der Kassenbuchung. Auch die Vorsteuer zählt hier mit der Zahlung, '
                    'nicht mit dem Datum der Rechnung.')
 USTVA_ROUNDING_TEXT = ('Bemessungsgrundlage genau und in vollen Euro ohne Cent. Die Steuer zu 81 und 86 steht so, wie der Vordruck sie aus den vollen Euro '
-                       'rechnet; daraus ergibt sich Kennzahl 83. Die gebuchte Umsatzsteuer und die Rundungsdifferenz stehen darunter, die Konten zeigen '
-                       'die gebuchte Steuer.')
+                       'rechnet; daraus ergibt sich Kennzahl 83. In den Vordruck gehören die vollen Euro zu 81 und 86 und die Vorsteuer (66). Die gebuchte Umsatzsteuer und '
+                       'die Rundungsdifferenz stehen nur zur Abstimmung darunter, die Konten zeigen die gebuchte Steuer.')
 USTVA_OPEN_PERIOD_TEXT = 'Der Zeitraum ist noch nicht abgelaufen.'
 USTVA_UNASSIGNED_TEXT = 'Was die Seite keiner Kennzahl sicher zuordnet, steht unter „Nicht zugeordnet“ und zählt in keiner Kennzahl – bitte selbst prüfen.'
 USTVA_NOT_SHOWN_TEXT = ('Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Lieferungen und Erwerbe, Einfuhrumsatzsteuer, die '

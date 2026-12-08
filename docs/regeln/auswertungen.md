@@ -422,7 +422,7 @@
   ohne Satz oder unstimmige Bankbewegungen (derselbe feste Satz), Kleinunternehmer (nur bei 4184). Die Routen stehen in keiner der Mengen `_ACTION_PATHS`, `_GENERATE_PATHS`, `_JSON_PATHS`, `_POST_ONLY_JSON_PATHS`, `_SEARCH_PATHS`, `_UPLOAD_PATHS`, `_LOCK_FREE_ROUTES`.
   PDF: A4 hoch, nichts auf der Platte; die beiden Zeilen unter der Summe sind Zeilen der Art `figure` (nicht fett, nicht grau) im Block der Kennzahlen 81 und 86; ein Grund mit langer Bezeichnung wird umbrochen (die Anzahl am Ende bleibt), ein Kontoname gekürzt.
 - **Grenzen:** Vorsteuer mit Zahlungsdatum (nicht mit dem Datum der Rechnung – über den Jahreswechsel kritisch, `docs/fachfragen.md`); Kz 66 nur für 19, 16, 7 und 5 % (jeder andere Satz, z. B.
-  eine ausländische Steuer, steht unter `input_other_rate`), Kz 81 und 86 nur für 19 und 7 % (16 und 5 % bei Erlösen: `other_rate`); als Steuerkonto
+  eine ausländische Steuer, steht unter `input_other_rate`) – ob eine Rechnung zu 16 oder 5 % aus dem Inland stammt, prüft die Seite nicht, Kz 81 und 86 nur für 19 und 7 % (16 und 5 % bei Erlösen: `other_rate`); als Steuerkonto
   zählen nur die vier der Summen- und Saldenliste (ein Konto, das ein Eintrag der Steuersätze nennt, ist keines); kein Merkmal „Kleinunternehmer“; keine
   Kennzahlen 43, 48, 87, 41, 35, 36, kein § 13b, keine innergemeinschaftlichen Vorgänge, keine Einfuhrumsatzsteuer, keine Kz 39, 65, 69; steuerfreie Umsätze stehen unter „Nicht
   zugeordnet“. Viele eigenständige, nicht abgeglichene Sätze (Importbestände) ergeben viele Posten `no_bank`.
