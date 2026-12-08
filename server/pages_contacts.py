@@ -75,8 +75,8 @@ COUNTRIES = [
 
 ENTITY_TYPES = ('company', 'person')
 
-#: Fester Hinweis unter der Auswahl der Besteuerungsart (Formular eines eigenen Kontakts). Keine Steuerberatung: Er sagt nur,
-#: was die App tut und was nicht.
+#: Fester Hinweis unter der Auswahl der Besteuerungsart (Formular eines eigenen Kontakts und Ersteinrichtung). Keine
+#: Steuerberatung: Er sagt nur, was die App tut und was nicht.
 VAT_METHOD_HINT = ('Die App bucht Erlös und Umsatzsteuer einer Rechnung mit dem Zahlungseingang – so, wie es der '
                    'Ist-Versteuerung entspricht. Bei Soll-Versteuerung entsteht die Umsatzsteuer schon mit der Leistung; '
                    'das bildet die App noch nicht ab. Die Angabe ändert keine Buchung.')
@@ -354,13 +354,16 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             <td><input type="text" name="datev_client_no" value="{datev_client_no}" inputmode="numeric"
                        pattern="[1-9][0-9]{{0,4}}" maxlength="5" placeholder="1–99999"></td></tr>'''
 
-    # Besteuerungsart der Umsatzsteuer: im Formular jedes eigenen Kontakts (Firma wie Person), deshalb in beiden Sektionen
-    # der Entität eingehängt. Der gespeicherte Wert wird streng gelesen: alles außer 'ist'/'soll' zeigt „nicht festgelegt“.
-    vat_section = ''
-    if contact_type == 'own':
-        vat_section = f'''
-        <tr><td>Besteuerungsart (Umsatzsteuer):</td>
-            <td><select name="vat_method">{_vat_method_opts(vat_method(g(34, None)))}</select>
+    # Besteuerungsart der Umsatzsteuer: nur ein eigener Kontakt (Firma wie Person) trägt sie, deshalb in beiden Sektionen der
+    # Entität eingehängt. Die Zeile steht immer im Formular, damit sie erscheint, sobald der Typ „Eigen“ gewählt wird; bei jedem
+    # anderen Typ ist sie versteckt und die Auswahl deaktiviert (ein deaktiviertes Feld geht nicht mit: der Handler lässt die
+    # Angabe dann, wie sie ist). Der gespeicherte Wert wird streng gelesen: alles außer 'ist'/'soll' zeigt „nicht festgelegt“.
+    vat_own = contact_type == 'own'
+    vat_hidden = '' if vat_own else ' hidden'
+    vat_disabled = '' if vat_own else ' disabled'
+    vat_section = f'''
+        <tr id="vat_method_row"{vat_hidden}><td>Besteuerungsart (Umsatzsteuer):</td>
+            <td><select name="vat_method"{vat_disabled}>{_vat_method_opts(vat_method(g(34, None)) if vat_own else None)}</select>
                 <small class="muted">{_esc(VAT_METHOD_HINT, quote=True)}</small></td></tr>'''
 
     # Nur die zur Entität passende Sektion rendern (Handler verträgt fehlende Felder)
@@ -609,6 +612,21 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             const el = document.getElementById(id);
             if (el) el.addEventListener('blur', autoFillAbbreviation);
         }});
+
+        // ── Besteuerungsart: nur beim Typ „Eigen“ sichtbar und gesendet ───────
+
+        (function initVatMethodRow() {{
+            const row    = document.getElementById('vat_method_row');
+            const select = row && row.querySelector('select');
+            const ownBox = document.querySelector('input[name="type_keys"][value="own"]');
+            if (!select || !ownBox) return;
+            function syncVatMethodRow() {{
+                row.hidden = !ownBox.checked;
+                select.disabled = !ownBox.checked;
+            }}
+            ownBox.addEventListener('change', syncVatMethodRow);
+            syncVatMethodRow();
+        }})();
     </script>
     '''
     return s

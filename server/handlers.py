@@ -2965,11 +2965,12 @@ def _datev_number_args(post_data):
 
 
 def _vat_method_arg(post_data):
-    """Besteuerungsart aus dem Formular eines eigenen Kontakts: ``(Wert, Fehler)``.
+    """Besteuerungsart aus dem Formular eines eigenen Kontakts oder der Ersteinrichtung: ``(Wert, Fehler)``.
 
-    Nur das Formular eines eigenen Kontakts (Firma oder Person) führt das Feld ``vat_method``; fehlt es, ist der Wert
-    ``None`` – die Datenbank lässt die gespeicherte Angabe dann, wie sie ist. Ein leeres Feld leert sie. Sonst zählen nur
-    genau ``ist`` und ``soll``; alles andere ist ein Klartext als ``Fehler`` und nichts wird geschrieben."""
+    Der Browser sendet das Feld ``vat_method`` nur für einen eigenen Kontakt (Firma oder Person) und aus der Ersteinrichtung
+    (sonst ist die Auswahl deaktiviert); fehlt es, ist der Wert ``None`` – die Datenbank lässt die gespeicherte Angabe dann,
+    wie sie ist. Ein leeres Feld leert sie. Sonst zählen nur genau ``ist`` und ``soll``; alles andere ist ein Klartext als
+    ``Fehler`` und nichts wird geschrieben."""
     if 'vat_method' not in post_data:
         return None, None
     value = post_data['vat_method'][0]
@@ -6388,6 +6389,10 @@ def handle_setup_save(db: Database, post_data: dict):
     if not company_name:
         return 200, PageSetup(db, message='Bitte gib mindestens den Firmennamen ein.')
 
+    vat, vat_error = _vat_method_arg(post_data)
+    if vat_error:
+        return 200, PageSetup(db, message=vat_error)
+
     try:
         db.insert_contact(
             contact_type='own',
@@ -6402,6 +6407,7 @@ def handle_setup_save(db: Database, post_data: dict):
             company_name=company_name,
             legal_form=g('legal_form').strip(),
             tax_id=g('tax_id').strip(),
+            vat_method=vat,
         )
     except Exception:
         import traceback

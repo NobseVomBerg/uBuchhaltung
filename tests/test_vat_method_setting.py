@@ -9,8 +9,9 @@
 * ``get_vat_method`` liest die Angabe des ersten eigenen Kontakts mit gültigem Wert; ein per SQL-Konsole gesetzter anderer
   Wert gilt als nicht festgelegt.
 * Die Handler lesen das Formularfeld ``vat_method``: Fehlt es, bleibt die Angabe; ein ungültiger Wert lehnt mit Klartext ab.
-* Das Formular eines eigenen Kontakts (Firma wie Person) führt die Auswahl samt Hinweis, jeder andere Kontakt nicht; ein
-  gespeicherter Wert erscheint nie roh in der Seite.
+* Das Formular eines eigenen Kontakts (Firma wie Person) führt die Auswahl samt Hinweis sichtbar und aktiv, jedes andere – auch das
+  eines neuen Kontakts – versteckt und deaktiviert (``tests/test_vat_method_first_entry.py``); ein gespeicherter Wert erscheint
+  nie roh in der Seite.
 * *Sonstiges* nennt unter dem DATEV-Formular nur bei ``soll`` einen Hinweis.
 * **Nichts ändert sich an Buchungen und Auswertungen:** EÜR, Dashboard und DATEV-Stapel sind mit ``ist``, ``soll`` und ohne
   Angabe gleich, und das Speichern der Angabe schreibt keine Buchung.
@@ -403,17 +404,21 @@ def test_a_stored_value_is_never_written_into_the_page_raw(tmp_db):
 
 
 @pytest.mark.parametrize('kind', ['customer', 'supplier', 'other'])
-def test_another_contact_does_not_show_the_select(tmp_db, kind):
+def test_another_contact_has_the_row_hidden_and_the_select_disabled(tmp_db, kind):
     contact = tmp_db.insert_contact(contact_type=kind, entity_type='company', display_name='Anderer', company_name='Anderer')
     _set_raw(tmp_db, contact, 'soll')                                                  # auch nicht, wenn eine Angabe dasteht
     page = PageContacts(tmp_db, edit_contact_id=contact)
-    assert _select(page) is None and 'Besteuerungsart' not in page and html.escape(FORM_HINT, quote=True) not in page
+    assert _select(page) is None                                                       # keine aktive Auswahl
+    assert '<tr id="vat_method_row" hidden>' in page
+    disabled = re.search(r'<select name="vat_method" disabled>(.*?)</select>', page, re.S)
+    assert disabled and re.findall(r'<option value="([^"]*)"\s*selected', disabled.group(1)) == ['']   # nie die Angabe eines Nicht-eigenen
 
 
-def test_the_form_for_a_new_contact_does_not_show_the_select(tmp_db):
-    """Wie die DATEV-Nummern: Das Feld erscheint, sobald der gespeicherte Kontakt ein eigener ist."""
-    assert _select(PageContacts(tmp_db)) is None
-    assert _select(PageContacts(tmp_db, new_entity_type='person')) is None
+def test_the_form_for_a_new_contact_has_the_row_hidden_and_the_select_disabled(tmp_db):
+    """Das Feld erscheint, sobald der Kontakttyp „Eigen“ gewählt wird (``tests/test_vat_method_first_entry.py``)."""
+    for page in (PageContacts(tmp_db), PageContacts(tmp_db, new_entity_type='person')):
+        assert _select(page) is None
+        assert '<tr id="vat_method_row" hidden>' in page and '<select name="vat_method" disabled>' in page
 
 
 # ── Der Hinweis auf der Seite Sonstiges ──────────────────────────────────────
