@@ -703,10 +703,13 @@ def test_erinnerungswert_buchungen_werden_nur_verworfen_solange_sie_geplant_sind
     assert data.memo_rows_skipped == skipped
     rows = [b for b in data.bookings if b.text == 'Afa fuer Inventar']
     assert len(rows) == kept                         # die aus 2024 immer, die aus 2025 ab ihrem Datum
-    assert not any(b.future_depreciation for b in rows)
+    assert not any(b.future_depreciation for b in rows) and data.tax_rows_skipped == 0
+    assert (rows[0].date, rows[0].after_disposal_year) == ('2024-12-31', False)                      # das Abgangsjahr selbst
     if kept == 2:
         later = rows[-1]
-        assert (later.date, later.is_depreciation, later.inventory_id) == ('2025-12-31', True, 7)
+        assert (later.date, later.is_depreciation, later.inventory_id, later.after_disposal_year) == ('2025-12-31', True, 7, True)
+        assert (later.depreciation_year, later.amount) == (2025, 0.01)
+        assert (later.account, later.counter_account) == tuple(reversed((rows[0].account, rows[0].counter_account)))   # umgekehrte Richtung: Anlage an AfA
 
 
 def test_standardrahmen_ergaenzt_fehlende_konten(tmp_path):

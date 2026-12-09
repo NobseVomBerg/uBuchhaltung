@@ -462,9 +462,12 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   = `INVENTORYID` und `INVENTORYAMORTID` oder `ACCOUNTINGKIND = 28`; Spalte da und leer, Art nicht 28 → Abgangsbuchung; kennt der
   Satz die Spalte nicht: gleiche Anlage, Datum, Betrag einer Zeile der AfA-Tabelle. Anlage nur über eindeutige Inventarnummer,
   sonst Warnung.
-- **AfA-Satz nach dem Abgangsjahr einer Anlage:** Nur der künftige bleibt weg (Datum nach dem Importtag, `memo_rows_skipped` – was die Quelle für
-  eine abgegangene Anlage weiterplant). Einen solchen Satz mit erreichtem Datum führt die Quelle in ihren Büchern und schreibt ihn in den Stapel
-  (an ihren Stapeln gemessen): Er wird gelesen und angelegt wie jeder AfA-Satz. Der AfA-Plan der Anlage endet weiter mit dem Abgangsjahr.
+- **Satz einer Anlage nach ihrem Abgangsjahr** (jeder Satz mit `INVENTORYID` einer abgegangenen Anlage, meist die AfA des
+  Erinnerungswerts): Nur der künftige bleibt weg (Datum nach dem Importtag, `memo_rows_skipped` – was die Quelle für eine abgegangene Anlage
+  weiterplant). Einen solchen Satz mit erreichtem Datum führt die Quelle in ihren Büchern und schreibt ihn in den Stapel (an ihren Stapeln
+  gemessen): Er wird gelesen und angelegt wie jeder andere (`WisoBooking.after_disposal_year`) – auch nachgetragen, wenn seine Gruppe schon im
+  Bestand steht (ein Lauf vor seinem Datum hat ihn weggelassen; eine Planzeile gibt es für das Jahr nicht). Der AfA-Plan einer Anlage, die
+  als abgegangen importiert wird, endet weiter mit dem Abgangsjahr.
 - **Der Planstatus folgt der Buchung, nicht dem Datum:** `AssetDepreciations`-Jahr ist `booked`, wenn sein AfA-Satz in den Büchern
   steht, sonst `planned`. `_insert_wiso_bookings` führt den Status in seiner Transaktion mit (`BEGIN IMMEDIATE`; auch bei
   `with_assets=False`), `_insert_wiso_assets` legt neue Planzeilen nach derselben Menge an, hebt/senkt sonst nie. Buchungen vor

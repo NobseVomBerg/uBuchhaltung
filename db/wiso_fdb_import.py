@@ -1599,9 +1599,11 @@ class WisoFdbImportMixin:
                         continue
                     # Sonst bleibt der Satz weg (der Nutzer kann die Buchung gelöscht haben). Nachgetragen wird
                     # nur der AfA-Satz eines geplanten Jahres, dessen Planzeile es in der App gibt – ein früherer
-                    # Lauf hat ihn als künftig übersprungen, die Gruppe trägt mehrere Jahre. Ein von der App
-                    # gebuchtes Jahr ist oben schon abgehandelt.
-                    if not (participates and plan is not None and plan[0] == 'planned'):
+                    # Lauf hat ihn als künftig übersprungen, die Gruppe trägt mehrere Jahre – und der Satz einer
+                    # abgegangenen Anlage nach ihrem Abgangsjahr: Ein Lauf vor seinem Datum hat ihn weggelassen
+                    # (``WisoBooking.after_disposal_year``), eine Planzeile gibt es für das Jahr nicht. Ein von der
+                    # App gebuchtes Jahr ist oben schon abgehandelt.
+                    if not ((participates and plan is not None and plan[0] == 'planned') or booking.after_disposal_year):
                         result['skipped'] += 1
                         continue
                 if booking.account is not None and coa is None:

@@ -370,6 +370,10 @@ class WisoBooking:
     #: Zähler des Lesers. Der Import legt ihn nie an; nur ein vorhandener Satz derselben Gruppe (Bestand aus einem
     #: Import bis 2.2.4) wird wiedererkannt.
     future_depreciation: bool = False
+    #: Der Satz gehört zu einer abgegangenen Anlage und trägt ein Datum nach ihrem Abgangsjahr (und nicht nach dem Stichtag – sonst
+    #: liefert der Leser ihn gar nicht, ``memo_rows_skipped``). Ein früherer Lauf, vor seinem Datum, hat ihn weggelassen: Der Import trägt
+    #: ihn deshalb auch in einer schon bekannten Gruppe nach.
+    after_disposal_year: bool = False
     #: Das Planjahr des AfA-Satzes: das Jahr des ``BOOKINGDATE`` der Zeile, auf die ``INVENTORYAMORTID``
     #: zeigt; sonst (Ersatzweg über die AfA-Tabelle, keine passende Zeile) das Jahr des Satzdatums. ``None``, wenn
     #: der Satz kein AfA-Satz ist oder kein Datum trägt.
@@ -982,7 +986,8 @@ class WisoDatabase:
                 continue                     # reine Steuerzeile, siehe Modulkopf
             date = _date(row.get('ACCOUNTING_DATE'))
             inventory_id = row.get('INVENTORYID')
-            if _after_disposal_year(date, disposed.get(inventory_id)) and date > cutoff:
+            after_disposal = _after_disposal_year(date, disposed.get(inventory_id))
+            if after_disposal and date > cutoff:
                 self._memo_skipped += 1          # nur der künftige: Einen Satz bis zum Stichtag führt die Quelle in ihren Büchern
                 continue
             amort_id = row.get('INVENTORYAMORTID')
@@ -1041,7 +1046,7 @@ class WisoDatabase:
                 inventory_id=inventory_id, source_id=row.get('ID'),
                 unmapped=unmapped, form=form, legacy_amount=legacy_amount,
                 is_depreciation=is_depreciation, depreciation_year=depreciation_year,
-                future_depreciation=future,
+                future_depreciation=future, after_disposal_year=after_disposal,
                 legacy_account=legacy_account, legacy_counter_account=legacy_counter,
                 datev_key=parse_key(row.get('DATEVVATKEY')),
                 stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
