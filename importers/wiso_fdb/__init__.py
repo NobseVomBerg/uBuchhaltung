@@ -311,8 +311,11 @@ def _after_disposal_year(date: Optional[str], sale_date: Optional[str]) -> bool:
     """Liegt ``date`` nach dem Jahr, in dem das Anlagegut abgegangen ist?
 
     Im Abgangsjahr selbst steht die zeitanteilige AfA – die ist echt. Was WISO
-    danach noch plant, ist der Erinnerungswert (0,01 €) und gehört nicht in die
-    Bücher.
+    danach noch PLANT (ein Datum nach dem Stichtag), ist der Erinnerungswert und
+    gehört nicht in die Bücher. Einen Satz nach dem Abgangsjahr mit einem Datum bis
+    zum Stichtag führt die Quelle dagegen in ihren Büchern und schreibt ihn in den
+    Stapel (an ihren Stapeln gemessen): Er wird gelesen wie jeder AfA-Satz
+    (:meth:`WisoDatabase.bookings`).
     """
     return bool(date and sale_date and date[:4] > sale_date[:4])
 
@@ -584,7 +587,7 @@ class WisoData:
     unmapped_labels: Dict[int, str] = field(default_factory=dict)
     #: Übersprungene Steuerzeilen (WISOs DATEV-Darstellung).
     tax_rows_skipped: int = 0
-    #: Übersprungene Erinnerungswert-Buchungen abgegangener Anlagen.
+    #: Übersprungene Erinnerungswert-Buchungen abgegangener Anlagen: die künftigen (Datum nach dem Stichtag) nach dem Abgangsjahr.
     memo_rows_skipped: int = 0
     #: Unterkonten von Zahlungskonten, die in der App keine Zahlungskonten sind: je neuer Kontonummer
     #: (``nummer``) mit dem Konto, unter dem ein Import bis 2.2.4 sie gelesen hat (``basis``, ein
@@ -941,8 +944,10 @@ class WisoDatabase:
 
         ``disposed`` bildet Anlagegut-Id auf Abgangsdatum ab. Damit fallen die
         AfA-Buchungen des Erinnerungswerts weg, die WISO für ein längst
-        verkauftes Anlagegut weiterplant (``memo_rows_skipped``; die Regel hat
-        Vorrang vor der folgenden). :meth:`read` füllt das selbst.
+        verkauftes Anlagegut weiterplant – die mit einem Datum NACH dem Stichtag
+        (``memo_rows_skipped``; die Regel hat dort Vorrang vor der folgenden). Ein
+        Satz nach dem Abgangsjahr mit einem Datum bis zum Stichtag steht in den
+        Büchern der Quelle und wird geliefert. :meth:`read` füllt das selbst.
 
         ``today`` ist der Stichtag (``None``: heute, sonst ein ``date`` oder ein
         ISO-Datum). WISO schreibt den ganzen AfA-Plan sofort als Buchungssätze, auch
@@ -977,8 +982,8 @@ class WisoDatabase:
                 continue                     # reine Steuerzeile, siehe Modulkopf
             date = _date(row.get('ACCOUNTING_DATE'))
             inventory_id = row.get('INVENTORYID')
-            if _after_disposal_year(date, disposed.get(inventory_id)):
-                self._memo_skipped += 1
+            if _after_disposal_year(date, disposed.get(inventory_id)) and date > cutoff:
+                self._memo_skipped += 1          # nur der künftige: Einen Satz bis zum Stichtag führt die Quelle in ihren Büchern
                 continue
             amort_id = row.get('INVENTORYAMORTID')
             is_depreciation = _is_depreciation(row, inventory_id, date, gross, amort_amounts)

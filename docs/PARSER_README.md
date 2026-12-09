@@ -243,7 +243,8 @@ eine Zusicherung, dass die Kanzlei ihn so annimmt, gibt es nicht. Unterschiede (
 
 * Der Vorlauf trägt die Versionsnummer 700, WISO schreibt 510.
 * Spalte 100 „Erlöskonto (Anzahlungen)“ bleibt leer, Spalte 105 „Skontosperre“ trägt „0“; WISO belegt die beiden umgekehrt.
-* Der AfA-Satz des Erinnerungswerts nach dem Abgang einer Anlage wird nicht importiert (`memo_rows_skipped`) und fehlt im Stapel.
+* Ein AfA-Satz nach dem Abgangsjahr einer Anlage wird importiert, sobald sein Datum erreicht ist (die Quelle führt ihn dann in ihren
+  Büchern und im Stapel); ein künftiger bleibt weg (`memo_rows_skipped`).
 * Für ältere Jahre leitet WISO den BU-Schlüssel aus der heutigen Bedeutung neu ab; die App gibt den an der Buchung
   gespeicherten aus und leitet nur ab, wo keiner gespeichert ist.
 * Das Soll/Haben-Kennzeichen folgt der Form des Satzes (`Bookings.EntryForm`).
