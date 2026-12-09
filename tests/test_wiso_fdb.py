@@ -682,8 +682,11 @@ def test_afa_im_abgangsjahr_bleibt_erhalten(tmp_path):
     assert asset.depreciations[-1].book_value == pytest.approx(6707.64)
 
 
-def test_erinnerungswert_buchungen_werden_verworfen(tmp_path):
-    """AfA-Buchungen für ein längst verkauftes Anlagegut sind WISO-Ballast."""
+@pytest.mark.parametrize('today, skipped, kept', [('2025-06-30', 1, 1), ('2025-12-30', 1, 1), ('2025-12-31', 0, 2), ('2026-03-01', 0, 2)],
+                         ids=['kuenftig', 'Vortag', 'am-Tag', 'danach'])
+def test_erinnerungswert_buchungen_werden_nur_verworfen_solange_sie_geplant_sind(tmp_path, today, skipped, kept):
+    """Eine AfA-Buchung nach dem Abgangsjahr ist WISO-Ballast, solange sie nur geplant ist (Datum nach dem Stichtag). Ist ihr Datum
+    erreicht, führt die Quelle sie in ihren Büchern und schreibt sie in den Stapel – dann kommt sie mit."""
     builder, assets, payments, depreciations = _asset_builder()
     _verkauftes_anlagegut(builder, assets, payments, depreciations)
     bookings = next(t for t in builder.tables
@@ -696,10 +699,17 @@ def test_erinnerungswert_buchungen_werden_verworfen(tmp_path):
                  ACCOUNTING_TEXT='Afa fuer Inventar', INVENTORYID=7)
     path = builder.write(str(tmp_path / 'a.fdb'))
 
-    data = read_wiso_database(path)
-    assert data.memo_rows_skipped == 1
-    texte = [b.text for b in data.bookings]
-    assert texte.count('Afa fuer Inventar') == 1     # nur die aus 2024
+    data = read_wiso_database(path, today=today)
+    assert data.memo_rows_skipped == skipped
+    rows = [b for b in data.bookings if b.text == 'Afa fuer Inventar']
+    assert len(rows) == kept                         # die aus 2024 immer, die aus 2025 ab ihrem Datum
+    assert not any(b.future_depreciation for b in rows) and data.tax_rows_skipped == 0
+    assert (rows[0].date, rows[0].after_disposal_year) == ('2024-12-31', False)                      # das Abgangsjahr selbst
+    if kept == 2:
+        later = rows[-1]
+        assert (later.date, later.is_depreciation, later.inventory_id, later.after_disposal_year) == ('2025-12-31', True, 7, True)
+        assert (later.depreciation_year, later.amount) == (2025, 0.01)
+        assert (later.account, later.counter_account) == tuple(reversed((rows[0].account, rows[0].counter_account)))   # umgekehrte Richtung: Anlage an AfA
 
 
 def test_standardrahmen_ergaenzt_fehlende_konten(tmp_path):
