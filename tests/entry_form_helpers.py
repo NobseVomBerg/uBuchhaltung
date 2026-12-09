@@ -100,7 +100,7 @@ def csv_export(*lines):
     return (CSV_HEADER + '\n'.join(rows) + '\n').encode('utf-8')
 
 
-def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, open_rows=(), private_percent=None, bank=None):
+def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, open_rows=(), private_percent=None, bank=None, posting_key=False):
     """Synthetische WISO-Datenbank: Kontenrahmen (SKR03 → SKR04) und Buchungssätze ``rows``.
 
     ``key_column``: Die Tabelle der Buchungen hat die Spalte ``DATEVVATKEY`` (BU-Schlüssel; ein Satz nennt ihn als
@@ -109,7 +109,8 @@ def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, op
     Angabe gibt es die Tabelle nicht. ``open_rows``: Sätze, die nur eine nicht abgeschlossene Transaktion angelegt hat
     (WISO war beim Kopieren der Datei geöffnet): Der Leser liefert sie nicht. ``private_percent``: Der Kontenplan hat die Spalte
     ``PRIVATEPERCENT`` (Privatanteil in Prozent, zwei Nachkommastellen); ``{Konto (SKR03): Wert}``, ein Konto ohne Eintrag trägt NULL.
-    ``bank``: die Tabellen der Kontoumsätze (siehe ``tests/wiso_bank_helpers.py``); die Tabelle der Buchungen bekommt dann die Spalte ``PAYMENTID``."""
+    ``bank``: die Tabellen der Kontoumsätze (siehe ``tests/wiso_bank_helpers.py``); die Tabelle der Buchungen bekommt dann die Spalte ``PAYMENTID``.
+    ``posting_key``: Die Tabelle der Buchungen hat die Spalte ``POSTINGKEYNO`` (Buchungsschlüssel; ein Satz nennt ihn als ``POSTINGKEYNO=22102``)."""
     builder = FdbBuilder(page_size=16384)
     chart = builder.table('BAS_FINACC_PLAN', [
         Column('ID', LONG, 4), Column('SKR04', LONG, 4), Column('BOOKINGYEAR', SHORT, 2),
@@ -126,7 +127,8 @@ def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, op
         Column('TAXRATE', INT64, 8, scale=-2), Column('ACCOUNTNO', LONG, 4),
         Column('CONTRA_ACCOUNTNO', LONG, 4), Column('ACCOUNTING_TEXT', TEXT, 60),
         Column('REFERENCENO', TEXT, 20)] + ([Column('DATEVVATKEY', SHORT, 2)] if key_column else [])
-        + ([Column('PAYMENTID', LONG, 4)] if bank is not None else []))
+        + ([Column('PAYMENTID', LONG, 4)] if bank is not None else [])
+        + ([Column('POSTINGKEYNO', LONG, 4)] if posting_key else []))
     for number, row in enumerate(rows, start=1):
         row = dict(row)
         group = row.pop('ACCOUNTINGID', 700 + number)
