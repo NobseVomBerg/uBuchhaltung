@@ -648,16 +648,15 @@ def test_after_the_import_the_stack_follows_the_source_with_its_text_and_the_mar
     assert len(query(handler_db, 'SELECT Booking_ID FROM BookingExports')) == 3
 
 
-def test_after_the_import_a_payment_with_a_private_share_is_three_rows_with_the_text_of_the_source(handler_db, tmp_path):
+def test_after_the_import_a_payment_with_a_private_share_is_two_rows_with_the_text_of_the_source(handler_db, tmp_path):
     rows = [wiso_row(4980, 1200, 40.37, 'P-1', text='Zahlung\n', ACCOUNTING_DATE=_day('11:00:00'), ACCOUNTINGID=950, AMOUNTNET=33.92, TAXRATE=19.0),
             wiso_row(1800, 8900, 20.18, 'P-1', text='Wertabgabe', ACCOUNTING_DATE=_day('11:00:00'), ACCOUNTINGID=950)]
     path = wiso_database(tmp_path / 'db.fdb', rows, extra_chart=((1800, 2100, 'Privatentnahmen'), (8900, 4640, 'Wertabgabe')), private_percent={4980: 50})
     _import(handler_db, path)
     fields = _stack(handler_db)
 
-    assert [(f[0], f[6], f[7], f[10]) for f in fields] == [('20,19', '6850', '1800', 'P-1'), ('10,09', '2100', '4640', 'P-1'), ('20,18', '2100', '1800', 'P-1')]
-    assert [f[13] for f in fields] == ['Zahlung ', 'Wertabgabe', 'Zahlung ']     # die dritte Zeile trägt den Text des Aufwands samt Leerzeichen
-    assert fields[2][8] == '0'
+    assert [(f[0], f[6], f[7], f[10]) for f in fields] == [('40,37', '6850', '1800', 'P-1'), ('20,18', '2100', '4640', 'P-1')]
+    assert [f[13] for f in fields] == ['Zahlung ', 'Wertabgabe']     # jeder Satz mit seinem Text, der Aufwand samt Leerzeichen
     assert len(query(handler_db, 'SELECT Booking_ID FROM BookingExports')) == 2
 
 
@@ -669,3 +668,21 @@ def test_a_record_without_a_group_of_the_source_never_gets_the_mark():
     assert _source_key(WisoBooking(key_absent=True, group='')) is None
     assert _source_key(WisoBooking(key_absent=False, group='7')) is None
     assert _source_key(WisoBooking(datev_key=401, key_absent=True, group='')) == 401
+
+
+@pytest.mark.parametrize('payment, posting, expected', [
+    (13010, 22102, 490), (3010, 21201, 401),                      # die gemessenen Paare: Die Quelle schreibt den Schlüssel, ohne ihn zu speichern
+    (13010, 21201, 0), (3010, 22102, 0), (13010, None, 0), (2010, 11201, 0), (99999, 22102, 0),      # jedes andere Paar: ohne Schlüssel
+    (None, 22102, 0), (None, 21201, 0), (None, None, 0),                                              # die Zahlung nennt keinen Steuerschlüssel
+])
+def test_the_key_of_the_payment_names_the_key_only_for_the_measured_pairs(payment, posting, expected):
+    """Am Satz ist kein Schlüssel gespeichert: Trägt die Zahlung des Satzes einen Steuerschlüssel, schreibt die Quelle für bestimmte Paare aus
+    ihm und dem Buchungsschlüssel des Satzes doch einen BU-Schlüssel. Nur diese Paare bekommen ihn; alles andere bleibt bei der 0."""
+    from db.wiso_fdb_import import _source_key
+    from importers.wiso_fdb import PAYMENT_KEY_TO_DATEV, WisoBooking
+    booking = WisoBooking(key_absent=True, group='7', payment_tax_key=payment, posting_key=posting)
+
+    assert _source_key(booking) == expected and PAYMENT_KEY_TO_DATEV == {(13010, 22102): 490, (3010, 21201): 401}
+    assert _source_key(WisoBooking(datev_key=402, key_absent=True, group='7', payment_tax_key=payment, posting_key=posting)) == 402   # ein gespeicherter gilt
+    assert _source_key(WisoBooking(key_absent=True, group='', payment_tax_key=payment, posting_key=posting)) is None                  # ohne Gruppe nie
+    assert _source_key(WisoBooking(key_absent=False, group='7', payment_tax_key=payment, posting_key=posting)) is None                # Spalte fehlt: ableiten

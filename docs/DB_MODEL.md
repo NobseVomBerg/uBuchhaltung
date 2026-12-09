@@ -68,7 +68,7 @@ nimmt in SQLite auch Text, auch leeren; ob so ein Wert im Bestand steht, meldet 
 | Name | TEXT | | Kontobezeichnung |
 | Description | TEXT | | Zusatz |
 | IsStandard | INTEGER | DEFAULT 0 | 1 = Standardkonto, 0 = eigene Ergänzung |
-| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt und vom Import aus der Datenbank gesetzt, wo keiner steht; wirkt nur im DATEV-Export (Zahlung mit Privatanteil in drei Zeilen, nur bei 50 %), in keiner Auswertung (EÜR, Dashboard, Abgleich) |
+| PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt und vom Import aus der Datenbank gesetzt, wo keiner steht; wirkt in keiner Auswertung und nicht im DATEV-Export (EÜR, Dashboard, Abgleich, Stapel) |
 | ShowInMenu | INTEGER | DEFAULT 1 | 0 = im Auswahlmenü ausgeblendet |
 
 Ein Konto, das in Buchungen, Anlagen, Steuersätzen oder Rechnungspositionen steht, lässt sich nicht löschen (`Database.coa_is_referenced`).

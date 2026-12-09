@@ -227,10 +227,20 @@ def _source_key(booking):
     UND der Satz eine Gruppe der Quelle trägt; sonst ``None`` (der Export leitet ihn dann ab). Die 0 geht unter denselben Bedingungen an eine Zeile wie ein Schlüssel.
 
     Ohne Gruppe keine 0: Nur einen Satz bekannter Gruppe erkennt der nächste Lauf sicher wieder (``fill_datev_key``) und kann die 0 durch einen später genannten Schlüssel
-    ersetzen – ein Satz ohne Gruppe liefe über die Übernahme, die eine 0 stehen ließe."""
+    ersetzen – ein Satz ohne Gruppe liefe über die Übernahme, die eine 0 stehen ließe.
+
+    Trägt die ZAHLUNG des Satzes einen Steuerschlüssel (``WisoBooking.payment_tax_key``), schreibt die Quelle einen BU-Schlüssel in den Stapel, auch ohne ihn am Satz zu speichern:
+    für die gemessenen Paare aus Steuerschlüssel der Zahlung und Buchungsschlüssel des Satzes der feste Schlüssel (``importers.wiso_fdb.PAYMENT_KEY_TO_DATEV``); jedes andere Paar bleibt bei der 0."""
     if booking.datev_key is not None:
         return booking.datev_key
-    return 0 if booking.key_absent and booking.group else None
+    if not (booking.key_absent and booking.group):
+        return None
+    if booking.payment_tax_key is None:
+        return 0
+    from importers.wiso_fdb import PAYMENT_KEY_TO_DATEV          # hier, nicht oben: das Paket importiert ``db``
+    # Die Zahlung des Satzes trägt einen Steuerschlüssel: Für die gemessenen Paare schreibt die Quelle einen BU-Schlüssel in den Stapel, auch
+    # ohne ihn am Satz zu speichern. Jedes andere Paar schreibt sie ohne Schlüssel (ebenfalls gemessen) – es bleibt bei der 0.
+    return PAYMENT_KEY_TO_DATEV.get((booking.payment_tax_key, booking.posting_key), 0)
 
 
 def _matching_row(rows, counter_coa, text, locked=False, fallback=False):

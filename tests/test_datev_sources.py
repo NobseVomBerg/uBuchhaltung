@@ -7,8 +7,8 @@
   Satznummer)``; ein Zeitpunkt, der nicht die Form ``JJJJ-MM-TT hh:mm:ss`` hat oder an einem anderen Tag liegt, gilt nicht. Gruppe und
   Satznummer zählen nur als ganze Zahl (Gruppe höchstens 18 Ziffern), sonst 0.
 * **Buchungstext:** Ein ``StackText``, dessen ``rstrip()`` dem Text des Satzes entspricht, steht samt Leerzeichen am Ende im Stapel
-  (höchstens 60 Zeichen); jede andere Angabe lässt den Text des Satzes stehen. Die dritte Zeile einer aufgeteilten Zahlung trägt den
-  Text der Aufwandszeile.
+  (höchstens 60 Zeichen); jede andere Angabe lässt den Text des Satzes stehen. Jeder Satz einer Zahlung mit Privatanteil trägt
+  seinen eigenen Text.
 * **Handler:** Der Stapel folgt der Quelle, ``BookingExports`` hat je Satz eine Zeile.
 
 Alle Werte (Beträge, Belegnummern, Konten, Texte) sind erfunden.
@@ -213,18 +213,18 @@ def test_a_booking_without_a_source_has_its_own_text_even_if_others_have_one():
     assert [f[_C_TEXT] for f in fields] == ['Porto', 'Marken ']
 
 
-def test_the_third_row_of_a_split_payment_carries_the_text_of_the_expense_with_the_blank():
+def test_each_row_of_a_payment_with_a_private_share_carries_its_own_text_with_the_blank():
     sources = {1: (STAMP, 1, 'Zahlung '), 2: (STAMP, 2, 'Wertabgabe ')}
     fields, _ids_ = _stack([_cost(text='Zahlung'), _levy(text='Wertabgabe')], sources=sources)
-    assert [f[_C_TEXT] for f in fields] == ['Zahlung ', 'Wertabgabe ', 'Zahlung ']
+    assert [f[_C_TEXT] for f in fields] == ['Zahlung ', 'Wertabgabe ']
     fields, _ids_ = _stack([_cost(text='Zahlung'), _levy(text='Wertabgabe')])
-    assert [f[_C_TEXT] for f in fields] == ['Zahlung', 'Wertabgabe', 'Zahlung']
+    assert [f[_C_TEXT] for f in fields] == ['Zahlung', 'Wertabgabe']
 
 
-def test_a_changed_text_of_the_expense_shows_in_the_third_row_too():
+def test_a_changed_text_of_the_expense_shows_as_the_text_of_the_booking():
     sources = {1: (STAMP, 1, 'Alter Text '), 2: (STAMP, 2, 'Wertabgabe ')}
     fields, _ids_ = _stack([_cost(text='Zahlung'), _levy(text='Wertabgabe')], sources=sources)
-    assert [f[_C_TEXT] for f in fields] == ['Zahlung', 'Wertabgabe ', 'Zahlung']
+    assert [f[_C_TEXT] for f in fields] == ['Zahlung', 'Wertabgabe ']
 
 
 # ── Handler ──────────────────────────────────────────────────────────────────

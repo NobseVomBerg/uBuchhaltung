@@ -205,6 +205,18 @@ def _country(value: Optional[str]) -> str:
     return COUNTRIES.get(code, code if len(code) == 2 else 'DE')
 
 
+#: Der BU-Schlüssel, den die Quelle in den Stapel schreibt, wenn sie am Satz keinen gespeichert hat, die ZAHLUNG des Satzes aber einen
+#: Steuerschlüssel trägt: ``(Steuerschlüssel der Zahlung, Buchungsschlüssel des Satzes) → BU-Schlüssel``. An den Stapeln der Quelle
+#: gemessen – nur diese Paare; jedes andere schreibt sie ohne Schlüssel (``db.wiso_fdb_import._source_key``).
+#: 13010 = „ohne Vorsteuerabzug“ an einer Ausgabe ohne Vorsteuer (22102) → 490; 3010 = Vorsteuer an einer Ausgabe mit 19 % (21201) → 401.
+PAYMENT_KEY_TO_DATEV = {(13010, 22102): 490, (3010, 21201): 401}
+
+
+def _whole(value) -> Optional[int]:
+    """Eine ganze Zahl der Quelle (kein Wahrheitswert), sonst ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _has_columns(catalog, table, columns) -> bool:
     """Führt ``catalog`` die Tabelle mit allen diesen Spalten (im aktuellen Satzformat)?"""
     relation = catalog.relation_id.get(table)
@@ -357,6 +369,11 @@ class WisoBooking:
     #: Die Quelle nennt ausdrücklich keinen BU-Schlüssel: Die Buchungstabelle hat die Spalte ``DATEVVATKEY`` (im Satzformat des Satzes) und der Wert des Satzes ist NULL. 0 und Werte außerhalb
     #: 1–9999 zählen nicht; fehlt die Spalte, bleibt es ``False``.
     key_absent: bool = False
+    #: Der Steuerschlüssel der Zahlung, zu der der Satz gehört (``PAYMENTID`` → ``MOV_PAYMENTS.TAXKEYNO``), und der Buchungsschlüssel des
+    #: Satzes (``POSTINGKEYNO``) – ganze Zahlen oder ``None`` (keine Zahlung, kein Wert, Spalte fehlt). Aus beiden liest der Import, welchen
+    #: BU-Schlüssel die Quelle schreibt, wenn am Satz keiner gespeichert ist (:data:`PAYMENT_KEY_TO_DATEV`).
+    payment_tax_key: Optional[int] = None
+    posting_key: Optional[int] = None
     #: Der Kontoumsatz der Quelle, zu dem der Satz gehört (``PAYMENTID`` → Zahlung → ``BANKINGPAYMENTID``): die Nummer des Umsatzes
     #: (``WisoBankLine.source_id``). ``None``, wenn der Satz keine Zahlung nennt, die Zahlung keinen Umsatz oder die Quelle die Tabellen nicht hat.
     bank_line: Optional[int] = None
@@ -934,6 +951,7 @@ class WisoDatabase:
         self._memo_skipped = 0
         self._negative_gross = 0
         line_of_payment = self._bank_tables()[2]
+        payment_keys = self._payment_tax_keys()
         out = []
         for row in self.catalog.rows(T_BOOKINGS):
             gross = row.get('AMOUNTGROSS')
@@ -1001,6 +1019,7 @@ class WisoDatabase:
                 stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
                 stack_text=_stack_text(row.get('ACCOUNTING_TEXT')),
                 key_absent='DATEVVATKEY' in row and row['DATEVVATKEY'] is None,
+                payment_tax_key=payment_keys.get(row.get('PAYMENTID')), posting_key=_whole(row.get('POSTINGKEYNO')),
                 bank_line=line_of_payment.get(row.get('PAYMENTID')),
             ))
         self._liquid_subaccounts = [
@@ -1455,6 +1474,19 @@ class WisoDatabase:
     # ------------------------------------------------------------------
     # Kontoumsätze
     # ------------------------------------------------------------------
+    def _payment_tax_keys(self) -> Dict[int, int]:
+        """``{Zahlung: ihr Steuerschlüssel}`` (``MOV_PAYMENTS.TAXKEYNO``) – nur Zahlungen mit einem Wert. Leer, wenn die Tabelle oder eine
+        der beiden Spalten fehlt oder sich nicht lesen lässt (außer einer Grenze des Lesers, ``OdsLimit``: Sie bricht ab wie überall)."""
+        if not _has_columns(self.catalog, T_PAYMENTS, ('ID', 'TAXKEYNO')):
+            return {}
+        try:
+            return {row['ID']: row['TAXKEYNO'] for row in self.catalog.rows(T_PAYMENTS)
+                    if _whole(row.get('ID')) is not None and _whole(row.get('TAXKEYNO')) is not None}
+        except OdsLimit:
+            raise
+        except Exception:
+            return {}
+
     def _bank_tables(self):
         """``(Zahlungskonten, Kontoumsätze, {Zahlung: Umsatz})`` der Quelle, einmal gelesen. Alles leer, wenn eine der drei Tabellen
         (:data:`BANK_COLUMNS`) oder eine ihrer Spalten fehlt. Ein Lese- oder Dekodierfehler in diesen Tabellen bricht den Import nicht ab:

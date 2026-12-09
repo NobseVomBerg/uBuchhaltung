@@ -370,18 +370,6 @@ class AccountsMixin:
         result = {row[0]: row[1] for row in cursor.fetchall()}
         conn.close()
         return result
-    def get_private_share_percents(self) -> dict:
-        """``{coa_id: Privatanteil in Prozent}`` der Konten mit einem Privatanteil von 1 bis 100 (``ChartOfAccounts.PrivateSharePercent``)
-        – für den DATEV-Export (``export_to_datev(private_share=…)``). Jeder andere Wert (0, NULL, Text, außerhalb 1–100) gilt als
-        kein Privatanteil."""
-        conn = self._get_connection()
-        try:
-            rows = conn.execute('SELECT ID, PrivateSharePercent FROM ChartOfAccounts WHERE PrivateSharePercent IS NOT NULL').fetchall()
-        finally:
-            conn.close()
-        return {coa_id: percent for coa_id, percent in rows
-                if isinstance(percent, int) and not isinstance(percent, bool) and 1 <= percent <= 100}
-
     def get_booking_sources(self, date_from: str, date_to: str) -> dict:
         """``{Booking_ID: (Stamp, SourceRow, StackText)}`` der Sätze im Zeitraum, zu denen ein Import Angaben der Quelle gespeichert hat
         (``BookingSources``) – für den DATEV-Export (``sort_for_stack``, ``export_to_datev(sources=…)``). Streng gelesen: ``Stamp`` nur als
@@ -405,22 +393,6 @@ class AccountsMixin:
                 stack_text = None
             result[booking_id] = (stamp, row_id, stack_text)
         return result
-
-    def get_source_group_sizes(self, date_from: str, date_to: str) -> dict:
-        """``{Gruppe der Quelle: Zahl ihrer Sätze im ganzen Bestand}`` für jede Gruppe (``Bookings.SourceGroup``, ohne Rand gelesen), die
-        im Zeitraum einen Satz hat – für den DATEV-Export (``export_to_datev(source_group_sizes=…)``): Eine Gruppe wird nur aufgeteilt,
-        wenn sie auch außerhalb des Stapels keinen dritten Satz hat."""
-        conn = self._get_connection()
-        try:
-            rows = conn.execute(
-                """SELECT TRIM(SourceGroup), COUNT(*) FROM Bookings
-                   WHERE SourceGroup IS NOT NULL AND TRIM(SourceGroup) <> ''
-                     AND TRIM(SourceGroup) IN (SELECT TRIM(SourceGroup) FROM Bookings
-                                               WHERE DateBooking >= ? AND DateBooking <= ? AND SourceGroup IS NOT NULL)
-                   GROUP BY TRIM(SourceGroup)""", (date_from, date_to)).fetchall()
-        finally:
-            conn.close()
-        return {str(group): count for group, count in rows}
 
     def get_coa_id_by_account_number(self, account_number, framework: int = None):
         """COA-ID anhand der Kontonummer nachschlagen.
