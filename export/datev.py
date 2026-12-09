@@ -164,6 +164,18 @@ def _fmt_ddmmyyyy(date_str: str) -> str:
         return ''
 
 
+_STACK_CHARS = {chr(byte): bytes([byte]).decode('cp1252') for byte in range(0x80, 0xA0) if byte not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)}
+
+
+def _same_text(stack_text, text) -> bool:
+    """Ist ``stack_text`` (der Text, wie die Quelle ihn in den Stapel schreibt, ``BookingSources.StackText``) noch der Text des Satzes?
+    Verglichen wird ohne Leerraum-Unterschiede und ohne die Zeichen, die die Quelle im Stapel anders schreibt (0x80–0x9F als
+    Windows-1252, Semikolon als Doppelpunkt) – weicht sonst etwas ab, hat jemand den Text geändert, und die Angabe gilt nicht."""
+    def plain(value):
+        return ' '.join(''.join(_STACK_CHARS.get(char, char) for char in str(value or '')).replace(';', ':').split())
+    return plain(stack_text) == plain(text)
+
+
 def _text_field(text) -> str:
     """Buchungstext für Spalte 13: Zeilenumbrüche, Tabulatoren und andere Steuerzeichen (auch die Zeilen- und Absatztrenner
     von Unicode) werden je Zeichen zu einem Leerzeichen – ein Umbruch im Text bräche sonst die Zeile des Stapels –, danach
@@ -285,8 +297,8 @@ def sort_for_stack(bookings, sources) -> list:
     ist (sonst hat jemand das Datum geändert, die Angabe gilt nicht), gilt ``Zeitpunkt = Stamp``, ``Rang = 0``, die Gruppe der Quelle
     (``Bookings.SourceGroup`` als Zahl, sonst 0) und die Satznummer der Quelle; sonst ``Datum 00:00:00``, Rang 1, Gruppe und Satznummer 0.
     Die Gruppe steht vor der Satznummer, damit die Sätze eines Vorgangs beieinander stehen (am gemessenen Stapel ordnen beide Fassungen
-    gleich). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung innerhalb des Tages einordnet, ist nicht bestimmt – sie
-    stehen hier an der Stelle ihrer Sätze. Ohne ``sources`` bleibt die Reihenfolge der Eingabe."""
+    gleich). Grenze: In älteren Jahren ordnet die Quelle einzelne Zeilen eines Tages anders (der Inhalt ist
+    gleich). Ohne ``sources`` bleibt die Reihenfolge der Eingabe."""
     bookings = list(bookings)
     if not sources:
         return bookings
@@ -343,7 +355,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               und Satz jeder Zeile kennt – eine zweite Lesart im Aufrufer könnte von ihr abweichen. Ohne die Liste (``None``, der Standard) und mit
                               ihr ist der Stapel Byte für Byte derselbe: Sie wird nur gefüllt.
     :param sources:           ``{Satz-ID: (Stamp, SourceRow, StackText)}`` (``db.get_booking_sources()``): Hat ein Satz einen ``StackText``, für den
-                              ``StackText.rstrip()`` gleich dem Text des Satzes ist (sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
+                              ``StackText`` noch der Text des Satzes ist (``_same_text``; sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
                               er in Spalte 13 – so schreibt ihn die Quelle (Leerraum zu einem Leerzeichen, rechts mit Rand). Die Reihenfolge ordnet
                               ``sort_for_stack``, nicht diese Funktion.
     :param exported_by:       der Text für das Vorlauf-Feld „Exportiert von“ (Einstellung ``datev_exported_by``): streng geprüft
@@ -413,7 +425,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
         cols[_C_BELEGFELD1]  = datev_keys.beleg_field(doc_number)
         source = sources.get(booking_id)
         stack_text = source[2] if source and len(source) > 2 else None
-        cols[_C_TEXT]        = _text_field(stack_text if isinstance(stack_text, str) and stack_text.rstrip() == text else text)
+        cols[_C_TEXT]        = _text_field(stack_text if isinstance(stack_text, str) and _same_text(stack_text, text) else text)
         # Spalte 40: der Satz an einer Umsatzsteuer-Zeile – auch ohne Schlüssel (Rechnungskette)
         if datev_keys.is_vat_row(key, kind, tax_rate):
             cols[_C_EU_RATE] = _fmt_percent(tax_rate)

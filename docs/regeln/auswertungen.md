@@ -45,9 +45,10 @@
 - Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
 - **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
   (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `SourceRow`, aber nur wenn der Tag des `Stamp` das
-  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: Wo die Quelle die Sätze einer Zahlung mit Privatanteil
-  innerhalb des Tages einordnet, ist nicht bestimmt – sie stehen an der Stelle ihrer Sätze. Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
-  `StackText.rstrip()` gleich dem Text des Satzes ist (sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
+  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: In älteren Jahren ordnet die Quelle einzelne Zeilen
+  eines Tages anders (der Inhalt ist gleich, `docs/aufgaben.md`). Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
+  `StackText` bis auf Leerraum und die Schreibweise der Quelle (Semikolon als Doppelpunkt, Zeichen 0x80–0x9F als Windows-1252) der Text
+  des Satzes ist (`_same_text`; sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
   Saldenliste und andere Aufrufer geben keine `sources`.
 - Vorlauf: Berater- und Mandantennummer der eigenen Firma (`CompanyDetails.DatevConsultantNo`/`DatevClientNo`, ASCII-Ziffern ohne führende
   Null: Berater 1001–9999999, Mandant 1–99999; `Database.get_datev_numbers`), sonst Platzhalter und Hinweis auf *Daten*. Jeder Wert im Stapel

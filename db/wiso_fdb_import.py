@@ -237,10 +237,12 @@ def _source_key(booking):
         return None
     if booking.payment_tax_key is None:
         return 0
-    from importers.wiso_fdb import PAYMENT_KEY_TO_DATEV          # hier, nicht oben: das Paket importiert ``db``
+    from importers.wiso_fdb import PAYMENT_KEY_RATE, PAYMENT_KEY_TO_DATEV          # hier, nicht oben: das Paket importiert ``db``
     # Die Zahlung des Satzes trägt einen Steuerschlüssel: Für die gemessenen Paare schreibt die Quelle einen BU-Schlüssel in den Stapel, auch
     # ohne ihn am Satz zu speichern. Jedes andere Paar schreibt sie ohne Schlüssel (ebenfalls gemessen) – es bleibt bei der 0.
-    return PAYMENT_KEY_TO_DATEV.get((booking.payment_tax_key, booking.posting_key), 0)
+    named = PAYMENT_KEY_TO_DATEV.get((booking.payment_tax_key, booking.posting_key), 0)
+    # Der Schlüssel gehört zu einem Steuersatz: Trägt der Satz einen anderen (401 ohne 19 %, 490 mit Steuer), bleibt es bei der 0
+    return named if named and percent(booking.tax_rate or 0) == PAYMENT_KEY_RATE[named] else 0
 
 
 def _matching_row(rows, counter_coa, text, locked=False, fallback=False):

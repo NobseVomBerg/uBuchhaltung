@@ -190,7 +190,16 @@ def test_a_text_of_59_characters_keeps_the_blank():
     assert _text('x' * 59, 'x' * 59 + ' ') == 'x' * 59 + ' '
 
 
-@pytest.mark.parametrize('stack', ['Anderer Text ', 'Porto  x', ' Porto ', 'porto ', 'Port', '', ' ', 5, 5.0, None, True, b'Porto ', ['Porto ']])
+@pytest.mark.parametrize('text, stack', [('Porto', 'Porto  '), ('Porto  Marke', 'Porto Marke '), ('Porto Marke', 'Porto  Marke'),
+                                         ('Miete; Januar', 'Miete: Januar '), ('Kauf \x93Lampe\x94', 'Kauf \u201cLampe\u201d')],
+                         ids=['zwei-Leerzeichen-am-Ende', 'Leerraum-im-Satz', 'Leerraum-im-Stapeltext', 'Semikolon', 'Anfuehrungszeichen'])
+def test_a_stack_text_that_differs_only_the_way_the_source_writes_it_still_belongs_to_the_text(text, stack):
+    """Leerraum, das Semikolon als Doppelpunkt und die Zeichen 0x80–0x9F als Windows-1252: So schreibt die Quelle den Text in den Stapel –
+    der Text des Satzes ist derselbe, die Angabe gilt."""
+    assert _text(text, stack) == stack
+
+
+@pytest.mark.parametrize('stack', ['Anderer Text ', 'Porto  x', 'porto ', 'Port', '', ' ', 5, 5.0, None, True, b'Porto ', ['Porto ']])
 def test_a_stack_text_that_does_not_belong_to_the_text_leaves_the_text_of_the_booking(stack):
     """Hat jemand den Text geändert (oder ist die Angabe keine Zeichenkette), gilt der Text des Satzes."""
     assert _text('Porto', stack) == 'Porto'
