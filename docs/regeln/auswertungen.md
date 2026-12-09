@@ -12,15 +12,8 @@
 - **Der Betrag (Spalte 1) ist einmal und kaufmännisch auf den Cent gerundet** (`_fmt_amount` → `money.round_to_cent`: 0,125 steht als
   0,13 im Stapel), nie über die Formatierung eines `float`; ein Wert, der kein Betrag ist (unendlich, keine Zahl), bricht den Export ab,
   statt im Stapel zu stehen (`tests/test_datev_export.py`).
-- **Zahlung mit Privatanteil – nur im Stapel** (`export_to_datev(private_share=…)`, `_private_share_plan`): Eine Gruppe der Quelle
-  (`Bookings.SourceGroup`) aus genau zwei Sätzen – im Stapel und im ganzen Bestand (`get_source_group_sizes`) – am selben Tag mit derselben Beleg-Nr. – „Aufwand an Zahlungskonto“ (`purpose_first`,
-  Ausgabe, Konto mit genau 50 % `PrivateSharePercent`, Betrag Z) und „Privatkonto 2100–2199 an Wertabgabe 4600–4699“ (`transfer`, die
-  Hälfte von Z) – steht in drei Zeilen: Aufwand mit Z/2 (kaufmännisch), Wertabgabe mit der Hälfte ihres Betrags (kaufmännisch), danach
-  „Privatkonto an Zahlungskonto“ über den Rest von Z, Schlüssel 0, Text und Belegfeld des Aufwands. Die dritte Zeile hat keinen Satz: jede
-  ID steht einmal in `mark_datev_export`. Jede andere Gestalt und jeder andere Anteil bleibt ungeteilt und wird gezählt
-  (`DATEV_UNSPLIT_HINT`). **Der Stapel weicht hier mit Absicht von EÜR, Voranmeldung und Summen- und Saldenliste ab** (die lesen den
-  Bestand: ganzer Aufwand, halbe Wertabgabe). Grenzen: nur für 50 % und nur mit Privatkonto 2100 und Wertabgabe 4640 belegt; wann WISO selbst aufteilt,
-  ist nicht bestimmt – der Export teilt jede Gruppe dieser Gestalt auf.
+- **Keine Aufteilung im Stapel:** Jeder Satz steht mit seinem Betrag im Stapel, auch auf einem Konto mit Privatanteil – so schreibt es die Quelle (an ihren
+  Stapeln über mehrere Jahre gemessen). Der Stapel stimmt darin mit EÜR, Voranmeldung und Summen- und Saldenliste überein.
 - Soll/Haben-Kennzeichen bezieht sich auf das Feld „Konto“ und folgt der Form (`soll_side`).
 - **Merkmal „exportiert“** (`BookingExports`): `handle_datev_export` ruft `Database.mark_datev_export` – setzt wie bisher das Steuerdatum auf heute und legt
   für jeden Satz **im Stapel** (nicht die weggelassenen und nicht die außerhalb des Zeitraums) eine Zeile an, in EINER Transaktion. Nur der erste Export zählt:
@@ -41,7 +34,7 @@
   - 19 / 7 / 16 / 5 % → Vorsteuer 401/402/7/6, Umsatzsteuer 101/102/5/4; **vom 2020-07-01 bis 2020-12-31 tauschen die Plätze**
     (16/5/19/7 %). Kein Satz, 0 % und jeder andere Satz → 0 (auch AfA); bei Umsatzsteuer steht der Satz in Spalte 40. Solche Zeilen zählt
     der Export (`export_to_datev(rates_without_key=…)`, `DatevStack.hint`; fester Hinweis `DATEV_RATE_NOTE` unter dem Formular).
-- **Hinweise ohne Rückfrage** (`DatevStack.hint`: Sätze mit einem Steuersatz ohne Schlüssel, ungeteilte Sätze auf einem Konto mit Privatanteil) sind nie Teil
+- **Hinweise ohne Rückfrage** (`DatevStack.hint`: Sätze mit einem Steuersatz ohne Schlüssel) sind nie Teil
   der Datei. Die Antwort trägt sie prozentkodiert im Kopf `X-Datev-Hint`, den Dateinamen in `X-Filename`; das Skript der Seite *Daten* holt den Stapel,
   speichert ihn und zeigt den Hinweis als Text unter dem Formular. Einer Weiterleitung (Ablehnung, Rückfrage) folgt es; ohne Skript sendet das Formular
   wie immer. Kommt der Stapel nicht an, steht ein fester Satz da (`DATEV_FETCH_FAILED`, bei 403 `DATEV_FETCH_REFUSED`), nie der Text der Antwort
@@ -52,9 +45,10 @@
 - Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
 - **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
   (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `SourceRow`, aber nur wenn der Tag des `Stamp` das
-  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: Wo die Quelle die drei Zeilen einer aufgeteilten Zahlung
-  innerhalb des Tages einordnet, ist nicht bestimmt – sie stehen an der Stelle ihrer Sätze. Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
-  `StackText.rstrip()` gleich dem Text des Satzes ist (sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
+  Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: In älteren Jahren ordnet die Quelle einzelne Zeilen
+  eines Tages anders (der Inhalt ist gleich, `docs/aufgaben.md`). Der Buchungstext (`export_to_datev(sources=…)`) ist der `StackText` der Quelle, aber nur wenn
+  `StackText` bis auf Leerraum und die Schreibweise der Quelle (Semikolon als Doppelpunkt, Zeichen 0x80–0x9F als Windows-1252) der Text
+  des Satzes ist (`_same_text`; sonst gilt der Text des Satzes). Ohne `sources` bleibt alles wie bisher. Die Summen- und
   Saldenliste und andere Aufrufer geben keine `sources`.
 - Vorlauf: Berater- und Mandantennummer der eigenen Firma (`CompanyDetails.DatevConsultantNo`/`DatevClientNo`, ASCII-Ziffern ohne führende
   Null: Berater 1001–9999999, Mandant 1–99999; `Database.get_datev_numbers`), sonst Platzhalter und Hinweis auf *Daten*. Jeder Wert im Stapel
@@ -258,8 +252,7 @@
 - **Dieselben Zeilen wie der Export für das Steuerbüro:** `accounts.LEDGER_ROWS_WHERE` = `WHERE` von `fetch_bookings_range` (alle Sätze außer
   Bankbewegungen bis Monatsende; Vorjahre bilden den Anfangssaldo); Form und Soll-Seite aus `matching.ledger_form`/`coa_in_soll` wie
   `export_to_datev` (SHA-256-Schnappschüsse des Exports in `tests/test_susa.py`: Code ändern, nie den Schnappschuss; verglichen wird der
-  Stapel in der Schreibweise bis 2.11.27, `tests/datev_helpers.spelling_until_2_11_27`); die Aufteilung der Zahlung mit Privatanteil
-  gibt es nur im Stapel (oben);
+  Stapel in der Schreibweise bis 2.11.27, `tests/datev_helpers.spelling_until_2_11_27`); der Stapel teilt keine Zahlung mit Privatanteil auf (oben);
   Art aus `datev_keys.booking_kind`, Wartekonten aus `get_waiting_account_numbers`; es fehlen die Eingangs-Sätze gepaarter Überträge
   (`settle_transfers(…).omitted`) und gedeckte Bankbewegungen ohne Satz (`.covered`). Ein Test hält für JEDE Zeile der Testwelt und des
   Demobestands fest, dass die Liste dieselbe Seite bucht wie die Exportzeile.

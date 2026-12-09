@@ -175,10 +175,21 @@ def _clean(text) -> str:
     return _flat(text).strip()
 
 
+#: Die Zeichen 0x80–0x9F der Quelle sind Bytes in Windows-1252 (typografische Anführungszeichen, Gedankenstrich …), die der Leser als
+#: Steuerzeichen liefert: So schreibt die Quelle sie in den Stapel. Fünf Bytes sind dort nicht belegt – sie bleiben, wie sie sind.
+C1_AS_CP1252 = {chr(byte): bytes([byte]).decode('cp1252') for byte in range(0x80, 0xA0) if byte not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)}
+
+
 def _stack_text(text) -> Optional[str]:
-    """Der Text, wie die Quelle ihn in den Stapel schreibt: Leerraum zu einem Leerzeichen, links ohne Rand, rechts mit (``_stack_text(t).rstrip() == _clean(t)``).
-    ``None``, wenn nichts als Leerraum bleibt."""
-    flat = _flat(text).lstrip()
+    """Der Text, wie die Quelle ihn in den Stapel schreibt (an ihren Stapeln gemessen): jeder Zeilenwechsel (``CR LF`` als einer) und
+    jeder Tabulator EIN Leerzeichen – nichts wird zusammengezogen, zwei Leerzeichen bleiben zwei –, links ohne Rand, rechts mit; die
+    Zeichen 0x80–0x9F als Windows-1252 (:data:`C1_AS_CP1252`), ein Semikolon als Doppelpunkt. ``None``, wenn nichts als Leerraum bleibt
+    oder der Wert kein Text ist. Bis auf Leerraum und diese Zeichen ist es der Text des Satzes (``_clean``) – daran erkennt der Export,
+    dass niemand ihn geändert hat."""
+    if not isinstance(text, str):
+        return None
+    flat = text.replace('\x00', '').replace('\r\n', ' ')
+    flat = ''.join(' ' if char in '\r\n\t' else C1_AS_CP1252.get(char, char) for char in flat).lstrip().replace(';', ':')
     return flat if flat.strip() else None
 
 
@@ -203,6 +214,25 @@ def _country(value: Optional[str]) -> str:
     """WISOs Länderkürzel (Kfz-Kennzeichen) auf ISO 3166-1 alpha-2."""
     code = _clean(value).upper()
     return COUNTRIES.get(code, code if len(code) == 2 else 'DE')
+
+
+#: Der BU-Schlüssel, den die Quelle in den Stapel schreibt, wenn sie am Satz keinen gespeichert hat, die ZAHLUNG des Satzes aber einen
+#: Steuerschlüssel trägt: ``(Steuerschlüssel der Zahlung, Buchungsschlüssel des Satzes) → BU-Schlüssel``. An den Stapeln der Quelle
+#: gemessen – nur diese Paare; jedes andere schreibt sie ohne Schlüssel (``db.wiso_fdb_import._source_key``).
+#: 13010 = „ohne Vorsteuerabzug“ an einer Ausgabe ohne Vorsteuer (22102) → 490; 3010 = Vorsteuer an einer Ausgabe mit 19 % (21201) → 401.
+PAYMENT_KEY_TO_DATEV = {(13010, 22102): 490, (3010, 21201): 401}
+#: Der Steuersatz in Prozent, den der Satz dafür tragen muss – der Schlüssel gehört zu einem Satz: 490 nur ohne Steuer, 401 nur zu 19 %.
+#: Mit jedem anderen Satz bleibt es bei der 0 (und der Export meldet einen Steuersatz ohne Schlüssel).
+PAYMENT_KEY_RATE = {490: 0, 401: 19}
+#: Die Buchungsschlüssel, bei denen die Quelle für einen Satz OHNE gespeicherten BU-Schlüssel den Text der Zahlung (ihre Notiz) in den
+#: Stapel schreibt statt den des Satzes – gemessen: die Ausgabe ohne Vorsteuer (22102), mit und ohne Steuerschlüssel an der Zahlung,
+#: und die Paare von :data:`PAYMENT_KEY_TO_DATEV`.
+POSTING_KEYS_WITH_PAYMENT_TEXT = frozenset({22102} | {posting for _payment, posting in PAYMENT_KEY_TO_DATEV})
+
+
+def _whole(value) -> Optional[int]:
+    """Eine ganze Zahl der Quelle (kein Wahrheitswert), sonst ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _has_columns(catalog, table, columns) -> bool:
@@ -357,6 +387,11 @@ class WisoBooking:
     #: Die Quelle nennt ausdrücklich keinen BU-Schlüssel: Die Buchungstabelle hat die Spalte ``DATEVVATKEY`` (im Satzformat des Satzes) und der Wert des Satzes ist NULL. 0 und Werte außerhalb
     #: 1–9999 zählen nicht; fehlt die Spalte, bleibt es ``False``.
     key_absent: bool = False
+    #: Der Steuerschlüssel der Zahlung, zu der der Satz gehört (``PAYMENTID`` → ``MOV_PAYMENTS.TAXKEYNO``), und der Buchungsschlüssel des
+    #: Satzes (``POSTINGKEYNO``) – ganze Zahlen oder ``None`` (keine Zahlung, kein Wert, Spalte fehlt). Aus beiden liest der Import, welchen
+    #: BU-Schlüssel die Quelle schreibt, wenn am Satz keiner gespeichert ist (:data:`PAYMENT_KEY_TO_DATEV`).
+    payment_tax_key: Optional[int] = None
+    posting_key: Optional[int] = None
     #: Der Kontoumsatz der Quelle, zu dem der Satz gehört (``PAYMENTID`` → Zahlung → ``BANKINGPAYMENTID``): die Nummer des Umsatzes
     #: (``WisoBankLine.source_id``). ``None``, wenn der Satz keine Zahlung nennt, die Zahlung keinen Umsatz oder die Quelle die Tabellen nicht hat.
     bank_line: Optional[int] = None
@@ -934,6 +969,7 @@ class WisoDatabase:
         self._memo_skipped = 0
         self._negative_gross = 0
         line_of_payment = self._bank_tables()[2]
+        payment_keys, payment_notes = self._payment_tax_keys()
         out = []
         for row in self.catalog.rows(T_BOOKINGS):
             gross = row.get('AMOUNTGROSS')
@@ -984,6 +1020,11 @@ class WisoDatabase:
                     liquid_subaccounts[key] = liquid_subaccounts.get(key, 0) + 1
             group = row.get('ACCOUNTINGID')
             stamp = row.get('ACCOUNTING_DATE')
+            key_absent = 'DATEVVATKEY' in row and row['DATEVVATKEY'] is None
+            payment_key, posting_key = payment_keys.get(row.get('PAYMENTID')), _whole(row.get('POSTINGKEYNO'))
+            # Ohne gespeicherten Schlüssel schreibt die Quelle bei diesen Buchungsschlüsseln die Notiz der Zahlung als Text in den Stapel (gemessen)
+            from_payment = key_absent and posting_key in POSTING_KEYS_WITH_PAYMENT_TEXT
+            stack_text = (_stack_text(payment_notes.get(row.get('PAYMENTID'))) if from_payment else None) or _stack_text(row.get('ACCOUNTING_TEXT'))
             out.append(WisoBooking(
                 date=date,
                 amount=amount, account=account, counter_account=counter,
@@ -999,8 +1040,9 @@ class WisoDatabase:
                 legacy_account=legacy_account, legacy_counter_account=legacy_counter,
                 datev_key=parse_key(row.get('DATEVVATKEY')),
                 stamp=stamp if isinstance(stamp, str) and _STAMP.fullmatch(stamp) else None,
-                stack_text=_stack_text(row.get('ACCOUNTING_TEXT')),
-                key_absent='DATEVVATKEY' in row and row['DATEVVATKEY'] is None,
+                stack_text=stack_text,
+                key_absent=key_absent,
+                payment_tax_key=payment_key, posting_key=posting_key,
                 bank_line=line_of_payment.get(row.get('PAYMENTID')),
             ))
         self._liquid_subaccounts = [
@@ -1455,6 +1497,28 @@ class WisoDatabase:
     # ------------------------------------------------------------------
     # Kontoumsätze
     # ------------------------------------------------------------------
+    def _payment_tax_keys(self):
+        """``({Zahlung: ihr Steuerschlüssel}, {Zahlung: ihre Notiz})`` (``MOV_PAYMENTS.TAXKEYNO``, ``NOTES``) – der Steuerschlüssel nur, wo
+        einer steht, die Notiz nur, wenn die Spalte da ist und Text trägt. Beides leer, wenn die Tabelle oder eine der Spalten ``ID``,
+        ``TAXKEYNO`` fehlt oder sich nicht lesen lässt (außer einer Grenze des Lesers, ``OdsLimit``: Sie bricht ab wie überall)."""
+        if not _has_columns(self.catalog, T_PAYMENTS, ('ID', 'TAXKEYNO')):
+            return {}, {}
+        keys, notes = {}, {}
+        try:
+            for row in self.catalog.rows(T_PAYMENTS):
+                if _whole(row.get('ID')) is None:
+                    continue
+                if _whole(row.get('TAXKEYNO')) is not None:
+                    keys[row['ID']] = row['TAXKEYNO']
+                if isinstance(row.get('NOTES'), str):
+                    notes[row['ID']] = row['NOTES']
+        except OdsLimit:
+            raise
+        except Exception:
+            self._bank_unreadable = True            # dieselbe Tabelle wie die Kette der Kontoumsätze: der Import meldet es (ohne den Fehlertext)
+            return {}, {}
+        return keys, notes
+
     def _bank_tables(self):
         """``(Zahlungskonten, Kontoumsätze, {Zahlung: Umsatz})`` der Quelle, einmal gelesen. Alles leer, wenn eine der drei Tabellen
         (:data:`BANK_COLUMNS`) oder eine ihrer Spalten fehlt. Ein Lese- oder Dekodierfehler in diesen Tabellen bricht den Import nicht ab:

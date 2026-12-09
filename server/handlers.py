@@ -1800,19 +1800,6 @@ DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-
                                 'bitte mit dem Steuerbüro klären.')
 
 
-#: Zweiter Hinweis ohne Rückfrage: Buchungssätze auf einem Konto mit Privatanteil, die der Stapel nicht in Aufwand, Wertabgabe und Privatentnahme
-#: aufteilt (``export_to_datev(private_unsplit=…)``) – nur die Zahl.
-DATEV_UNSPLIT_HINT = '{n} Buchungssätze auf einem Konto mit Privatanteil stehen ungeteilt im Stapel.'
-DATEV_UNSPLIT_HINT_ONE = '1 Buchungssatz auf einem Konto mit Privatanteil steht ungeteilt im Stapel.'
-
-
-def _datev_unsplit_hint(count):
-    """Der Hinweis zu ``count`` ungeteilten Buchungssätzen auf einem Konto mit Privatanteil (``DATEV_UNSPLIT_HINT``, Einzahl bei 1) – leer bei 0."""
-    if not count:
-        return ''
-    return DATEV_UNSPLIT_HINT_ONE if count == 1 else DATEV_UNSPLIT_HINT.format(n=count)
-
-
 def _datev_unkeyed_hint(count):
     """Der Hinweis zu ``count`` Buchungssätzen mit einem Steuersatz ohne BU-Schlüssel (``DATEV_UNKEYED_RATES_HINT``, Einzahl bei 1) – leer bei 0."""
     if not count:
@@ -1822,7 +1809,7 @@ def _datev_unkeyed_hint(count):
 
 class DatevStack(bytes):
     """Der Buchungsstapel (CP1252), den ``handle_datev_export`` bei Erfolg liefert: die Bytes der Datei wie immer – sie sind Byte für Byte die, die ``export_to_datev``
-    schreibt –, dazu ``hint``, die Hinweise zum Stapel, die keine Rückfrage auslösen (``DATEV_UNKEYED_RATES_HINT``, ``DATEV_UNSPLIT_HINT``; ``''``, wenn es keinen gibt). Der Hinweis ist nicht
+    schreibt –, dazu ``hint``, die Hinweise zum Stapel, die keine Rückfrage auslösen (``DATEV_UNKEYED_RATES_HINT``; ``''``, wenn es keinen gibt). Der Hinweis ist nicht
     Teil der Datei; ``server/app.py`` sendet die Bytes (``isinstance(result[0], bytes)``) und den Hinweis prozentkodiert im Kopf ``X-Datev-Hint``, den das Skript der Seite *Daten* unter dem Formular zeigt."""
     hint = ''
 
@@ -1935,9 +1922,7 @@ def handle_datev_export(db: Database, post_data: dict):
     für den der Export keinen BU-Schlüssel ableitet (5,5 % etwa; ``DATEV_UNKEYED_RATES_HINT``). Gezählt wird dort, wo die Zeilen entstehen
     (``export_to_datev(rates_without_key=…)``); er steht am gelieferten Stapel (``DatevStack.hint``).
 
-    Die Zahlung mit Privatanteil steht im Stapel in drei Zeilen (``export_to_datev(private_share=…)``, ``export/datev.py``): Der Bestand bleibt, wie er ist,
-    und jede ID steht einmal in ``mark_datev_export``. Sätze auf einem Konto mit Privatanteil, die der Stapel nicht aufteilt, zählt der zweite Hinweis ohne
-    Rückfrage (``DATEV_UNSPLIT_HINT``).
+    Der Stapel teilt keine Zahlung auf (``export/datev.py``): Jeder Satz steht mit seinem Betrag da, und jede ID steht einmal in ``mark_datev_export``.
 
     Returns:
         (DatevStack, filename) – für einen Datei-Download (der Stapel ist ``bytes``, mit dem Hinweis als ``hint``), oder
@@ -2021,7 +2006,7 @@ def handle_datev_export(db: Database, post_data: dict):
 
         coa_map = db.get_coa_id_to_number_map()
         consultant_no, client_no = db.get_datev_numbers()
-        unkeyed, unsplit = [], []
+        unkeyed = []
         csv_bytes, exported_ids = datev_module.export_to_datev(
             bookings, coa_map, date_from, date_to,
             liquid_coa_ids=db.get_payment_coa_ids(),
@@ -2029,8 +2014,6 @@ def handle_datev_export(db: Database, post_data: dict):
             invoices=db.get_datev_invoice_data(),
             consultant_no=consultant_no, client_no=client_no,
             rates_without_key=unkeyed,
-            private_share=db.get_private_share_percents(), private_unsplit=unsplit,
-            source_group_sizes=db.get_source_group_sizes(date_from, date_to),
             sources=sources,
             exported_by=db.get_setting(SETTING_DATEV_EXPORTED_BY)
         )
@@ -2041,8 +2024,7 @@ def handle_datev_export(db: Database, post_data: dict):
 
         year = date_from[:4]
         filename = f"DATEV_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
-        hint = ' '.join(part for part in (_datev_unkeyed_hint(len(unkeyed)), _datev_unsplit_hint(len(unsplit))) if part)
-        return DatevStack(csv_bytes, hint), filename
+        return DatevStack(csv_bytes, _datev_unkeyed_hint(len(unkeyed))), filename
 
     except Exception:
         traceback.print_exc()

@@ -245,6 +245,20 @@
   zählt nur echte Schlüssel). Fehlt die Spalte, bleibt der Satz unberührt. Die 0 gilt für einen echten Schlüssel als leer: Nennt die Quelle später
   einen, ersetzt er sie am wiedererkannten Satz (`datev_keys_filled`). Bekommt ein Satz mit 0 sein Konto oder seinen Steuersatz erst nachträglich
   (`backfill_booking_fields`), fällt sie.
+- **Schlüssel aus der Zahlung:** Ist am Satz keiner gespeichert, trägt aber die ZAHLUNG des Satzes einen Steuerschlüssel (`PAYMENTID` →
+  `MOV_PAYMENTS.TAXKEYNO`, `WisoBooking.payment_tax_key`), schreibt die Quelle für bestimmte Paare aus diesem Steuerschlüssel und dem
+  Buchungsschlüssel des Satzes (`POSTINGKEYNO`, `WisoBooking.posting_key`) doch einen BU-Schlüssel in den Stapel. Der Import schreibt ihn dann
+  statt der 0 – nur für die an Stapeln der Quelle gemessenen Paare (`importers.wiso_fdb.PAYMENT_KEY_TO_DATEV`: „ohne Vorsteuerabzug“ an einer
+  Ausgabe ohne Vorsteuer → 490, Vorsteuer an einer Ausgabe mit 19 % → 401) **und nur, wenn der Satz den Steuersatz trägt, zu dem der
+  Schlüssel gehört** (`PAYMENT_KEY_RATE`: 490 ohne Steuer, 401 mit 19 %); jedes andere Paar und jeder andere Satz bleibt bei der 0.
+  Bei denselben Buchungsschlüsseln schreibt die Quelle ohne gespeicherten Schlüssel auch den TEXT der Zahlung (`MOV_PAYMENTS.NOTES`) in den
+  Stapel statt den des Satzes (`POSTING_KEYS_WITH_PAYMENT_TEXT`): Er ist dann der Stapeltext. Fehlt die Tabelle der Zahlungen oder die
+  Spalte, gilt jede Zahlung als ohne Steuerschlüssel; lässt sie sich nicht lesen, meldet der Import es wie bei den Kontoumsätzen
+  (`bank_unreadable`). Eine 0 aus einem früheren Lauf ersetzt der
+  nächste Lauf am wiedererkannten Satz (wie ein später genannter Schlüssel). Die Tabelle nicht aus Vermutung erweitern – nur mit einem Stapel.
+- **Stapeltext** (`_stack_text`, an Stapeln der Quelle gemessen): jeder Zeilenwechsel und jeder Tabulator EIN Leerzeichen, nichts wird
+  zusammengezogen; links ohne Rand, rechts mit; die Zeichen 0x80–0x9F als Windows-1252 (typografische Anführungszeichen, Gedankenstrich);
+  ein Semikolon als Doppelpunkt. Der Text des Satzes (`Bookings.Text`) bleibt der auf eine Zeile gebrachte der Quelle.
 - **Angaben der Quelle** (`BookingSources`: Zeitpunkt `ACCOUNTING_DATE`, Satznummer, Stapeltext des Buchungstextes) stehen an neuen, übernommenen und
   wiedererkannten Sätzen, in derselben Transaktion (im Replay-Log nur für vorhandene Sätze – das Anlegen eines Satzes steht dort nicht; fehlt der Satz
   beim Nachspielen, geschieht nichts); `Bookings` bleibt dabei, wie es ist. Ein zweiter Lauf mit derselben Datei schreibt nichts.

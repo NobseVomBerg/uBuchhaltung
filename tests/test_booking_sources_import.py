@@ -78,24 +78,36 @@ def _rated(ref, rate=19.0, gross=119.0, **extra):
 
 # ── Der Leser ────────────────────────────────────────────────────────────────
 
-def test_the_stack_text_has_no_left_edge_but_keeps_one_blank_on_the_right():
+def test_the_stack_text_has_no_left_edge_and_keeps_the_right_one_as_it_is():
     # die Testdatenbank (Textspalte) schneidet Leerzeichen rechts selbst ab, darum der Aufruf ohne Datenbank
-    assert _stack_text("  Porto  ") == "Porto "
-    assert _stack_text("   ") is None
+    assert _stack_text("  Porto  ") == "Porto  "
+    assert _stack_text("   ") is None and _stack_text(None) is None and _stack_text(5) is None and _stack_text(b'Porto') is None
+
+
+@pytest.mark.parametrize('text, stack', [
+    ('Miete; Januar', 'Miete: Januar'), (';', ':'),                                   # ein Semikolon schreibt die Quelle als Doppelpunkt
+    ('Kauf \x93Lampe\x94', 'Kauf \u201cLampe\u201d'), ('A \x96 B', 'A \u2013 B'),      # 0x80–0x9F sind Zeichen in Windows-1252
+    ('A\x81B', 'A\x81B'),                                                             # dort nicht belegt: bleibt
+    ('A  B', 'A  B'), ('A \r\nB', 'A  B'), ('A\r\n B', 'A  B'), ('A\r\n\r\nB', 'A  B'),   # nichts wird zusammengezogen: je Zeilenwechsel ein Leerzeichen
+    ('A\rB\nC\tD', 'A B C D'), ('A\x00B', 'AB'),
+], ids=['Semikolon', 'nur-Semikolon', 'Anfuehrungszeichen', 'Gedankenstrich', 'unbelegt', 'zwei-Leerzeichen', 'Leerzeichen-vor-Umbruch',
+        'Leerzeichen-nach-Umbruch', 'zwei-Umbrueche', 'einzelne-Zeichen', 'Nullzeichen'])
+def test_the_stack_text_follows_the_measured_rule(text, stack):
+    assert _stack_text(text) == stack
 
 
 @pytest.mark.parametrize('text, stack', [
     ('Porto', 'Porto'),
     ('Zeile eins\nZeile zwei', 'Zeile eins Zeile zwei'),
     ('Porto\n', 'Porto '),
-    ('Porto \r\n', 'Porto '),
-    ('A \r\n  B\t C', 'A B C'),
+    ('Porto \r\n', 'Porto  '),
+    ('A \r\n  B\t C', 'A    B  C'),
     ('\nPorto\nMarken\n', 'Porto Marken '),
 ], ids=['einfach', 'mehrzeilig', 'Zeilenwechsel-am-Ende', 'CRLF-am-Ende', 'Leerraum-gemischt', 'Zeilenwechsel-davor-und-dahinter'])
 def test_the_reader_gives_the_text_the_way_the_source_writes_it_into_the_stack(tmp_path, text, stack):
     (booking,) = _read(wiso_database(tmp_path / 'db.fdb', [wiso_row(4980, 1200, 10.0, 'L-1', text=text)]))
     assert booking.stack_text == stack
-    assert booking.stack_text.rstrip() == booking.text                  # der Text des Satzes bleibt der ohne Rand
+    assert ' '.join(booking.stack_text.split()) == booking.text         # der Text des Satzes bleibt der ohne Rand, Leerraum zu einem Leerzeichen
     assert not booking.stack_text.startswith(' ') and '\n' not in booking.stack_text
 
 
@@ -648,16 +660,15 @@ def test_after_the_import_the_stack_follows_the_source_with_its_text_and_the_mar
     assert len(query(handler_db, 'SELECT Booking_ID FROM BookingExports')) == 3
 
 
-def test_after_the_import_a_payment_with_a_private_share_is_three_rows_with_the_text_of_the_source(handler_db, tmp_path):
+def test_after_the_import_a_payment_with_a_private_share_is_two_rows_with_the_text_of_the_source(handler_db, tmp_path):
     rows = [wiso_row(4980, 1200, 40.37, 'P-1', text='Zahlung\n', ACCOUNTING_DATE=_day('11:00:00'), ACCOUNTINGID=950, AMOUNTNET=33.92, TAXRATE=19.0),
             wiso_row(1800, 8900, 20.18, 'P-1', text='Wertabgabe', ACCOUNTING_DATE=_day('11:00:00'), ACCOUNTINGID=950)]
     path = wiso_database(tmp_path / 'db.fdb', rows, extra_chart=((1800, 2100, 'Privatentnahmen'), (8900, 4640, 'Wertabgabe')), private_percent={4980: 50})
     _import(handler_db, path)
     fields = _stack(handler_db)
 
-    assert [(f[0], f[6], f[7], f[10]) for f in fields] == [('20,19', '6850', '1800', 'P-1'), ('10,09', '2100', '4640', 'P-1'), ('20,18', '2100', '1800', 'P-1')]
-    assert [f[13] for f in fields] == ['Zahlung ', 'Wertabgabe', 'Zahlung ']     # die dritte Zeile trägt den Text des Aufwands samt Leerzeichen
-    assert fields[2][8] == '0'
+    assert [(f[0], f[6], f[7], f[10]) for f in fields] == [('40,37', '6850', '1800', 'P-1'), ('20,18', '2100', '4640', 'P-1')]
+    assert [f[13] for f in fields] == ['Zahlung ', 'Wertabgabe']     # jeder Satz mit seinem Text, der Aufwand samt Leerzeichen
     assert len(query(handler_db, 'SELECT Booking_ID FROM BookingExports')) == 2
 
 
@@ -669,3 +680,34 @@ def test_a_record_without_a_group_of_the_source_never_gets_the_mark():
     assert _source_key(WisoBooking(key_absent=True, group='')) is None
     assert _source_key(WisoBooking(key_absent=False, group='7')) is None
     assert _source_key(WisoBooking(datev_key=401, key_absent=True, group='')) == 401
+
+
+@pytest.mark.parametrize('payment, posting, expected', [
+    (13010, 22102, 490), (3010, 21201, 401),                      # die gemessenen Paare: Die Quelle schreibt den Schlüssel, ohne ihn zu speichern
+    (13010, 21201, 0), (3010, 22102, 0), (13010, None, 0), (2010, 11201, 0), (99999, 22102, 0),      # jedes andere Paar: ohne Schlüssel
+    (None, 22102, 0), (None, 21201, 0), (None, None, 0),                                              # die Zahlung nennt keinen Steuerschlüssel
+])
+def test_the_key_of_the_payment_names_the_key_only_for_the_measured_pairs(payment, posting, expected):
+    """Am Satz ist kein Schlüssel gespeichert: Trägt die Zahlung des Satzes einen Steuerschlüssel, schreibt die Quelle für bestimmte Paare aus
+    ihm und dem Buchungsschlüssel des Satzes doch einen BU-Schlüssel. Nur diese Paare bekommen ihn; alles andere bleibt bei der 0."""
+    from db.wiso_fdb_import import _source_key
+    from importers.wiso_fdb import PAYMENT_KEY_TO_DATEV, WisoBooking
+    rate = {490: None, 401: 0.19}.get(expected)                   # der Satz, zu dem der Schlüssel gehört
+    booking = WisoBooking(key_absent=True, group='7', payment_tax_key=payment, posting_key=posting, tax_rate=rate)
+
+    assert _source_key(booking) == expected and PAYMENT_KEY_TO_DATEV == {(13010, 22102): 490, (3010, 21201): 401}
+    assert _source_key(WisoBooking(datev_key=402, key_absent=True, group='7', payment_tax_key=payment, posting_key=posting)) == 402   # ein gespeicherter gilt
+    assert _source_key(WisoBooking(key_absent=True, group='', payment_tax_key=payment, posting_key=posting)) is None                  # ohne Gruppe nie
+    assert _source_key(WisoBooking(key_absent=False, group='7', payment_tax_key=payment, posting_key=posting)) is None                # Spalte fehlt: ableiten
+
+
+@pytest.mark.parametrize('payment, posting, rate, expected', [
+    (3010, 21201, 0.19, 401), (3010, 21201, 0.07, 0), (3010, 21201, None, 0), (3010, 21201, 0.16, 0), (3010, 21201, 0.0, 0),
+    (13010, 22102, None, 490), (13010, 22102, 0.0, 490), (13010, 22102, 0.19, 0), (13010, 22102, 0.07, 0),
+])
+def test_the_key_of_the_payment_needs_the_rate_it_belongs_to(payment, posting, rate, expected):
+    """401 heißt 19 % Vorsteuer, 490 keine Steuer: Trägt der Satz einen anderen Steuersatz, bekommt er den Schlüssel nicht – er bleibt bei der 0,
+    und der Export meldet einen Steuersatz ohne Schlüssel, statt dem Steuerbüro einen falschen Satz zu nennen."""
+    from db.wiso_fdb_import import _source_key
+    from importers.wiso_fdb import WisoBooking
+    assert _source_key(WisoBooking(key_absent=True, group='7', payment_tax_key=payment, posting_key=posting, tax_rate=rate)) == expected

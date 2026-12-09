@@ -224,7 +224,7 @@ Gelesene Tabellen und Felder:
 | Inhalt | Quelle |
 |---|---|
 | Kontenplan | `BAS_FINACC_PLAN` (SKR03/SKR04, Mandant vor Standard), `FINT_ACCOUNTS` (`BASEACCOUNTNO`), `FINT_EXTERNDEFS` (`EXTERNKIND` 82: gespeicherte SKR04-Nummer je Konto, nur Sachkonten unter 10000) |
-| Buchungen | `MOV_FINACC_ACCRECORDS`; `ACCOUNTINGID` → `Bookings.SourceGroup`, `DATEVVATKEY` (optional) → `DatevKey` |
+| Buchungen | `MOV_FINACC_ACCRECORDS`; `ACCOUNTINGID` → `Bookings.SourceGroup`, `DATEVVATKEY` (optional) → `DatevKey`; ohne gespeicherten Schlüssel für bestimmte Paare aus `MOV_PAYMENTS.TAXKEYNO` (über `PAYMENTID`) und `POSTINGKEYNO` der Schlüssel, den die Quelle in den Stapel schreibt, und `MOV_PAYMENTS.NOTES` als Stapeltext |
 | AfA-Sätze | `INVENTORYID`, `INVENTORYAMORTID`, `ACCOUNTINGKIND` (28 = AfA), `BOOKINGKIND`, Plan in `MOV_INVENTORY_AMORTIZATIONS` |
 | Anlagen | `BAS_INVENTORY` (u. a. `INVNO`, `PURCHASEAMOUNTNET`), Zahlungen in `MOV_INVENTORY_BOOKINGS` (positiv = Zahlung, negativ = Abgang) |
 | DATEV-Nummern | `SYS_FINACCSYSTEMS` (Satz „Datev-Format“; nur `NAME`, `CONSULTANT_NO`, `CLIENT_NO`) |

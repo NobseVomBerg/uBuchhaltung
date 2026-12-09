@@ -3,8 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """DATEV-Export: Die Hinweise zum Stapel, die keine Rückfrage auslösen, kommen bei der Seite an.
 
-Der Export liefert die Datei. Der Hinweis (``DatevStack.hint``: Sätze mit einem Steuersatz ohne BU-Schlüssel, ungeteilte Sätze auf einem
-Konto mit Privatanteil) ist nicht Teil der Datei – er reist prozentkodiert im Kopf ``X-Datev-Hint``, daneben der Dateiname in
+Der Export liefert die Datei. Der Hinweis (``DatevStack.hint``: Sätze mit einem Steuersatz ohne BU-Schlüssel) ist nicht Teil der Datei – er reist prozentkodiert im Kopf ``X-Datev-Hint``, daneben der Dateiname in
 ``X-Filename``. Das Skript der Seite *Daten* holt den Stapel, speichert ihn und zeigt den Hinweis als Text unter dem Formular; einer
 Weiterleitung (Ablehnung, Rückfrage) folgt es. Geprüft werden die Köpfe über den echten Server, dass die Bytes der Datei die des Handlers
 sind, die Stellen des Skripts und sein Ablauf in Node (``vm``, ohne Browser; ohne Node entfallen nur diese Läufe). Alle Werte sind
@@ -43,14 +42,10 @@ def _plain_expense(db):
                              document_number='A-1', entry_form='purpose_first')
 
 
-def _unsplit_payment(db):
-    """Eine Zahlung auf einem Konto mit 30 % Privatanteil samt Wertabgabe: Der Stapel teilt sie nicht auf und zählt sie."""
-    cost = db.insert_booking(DAY, -40.37, coa_id=_coa(db, 6805), counter_coa_id=_coa(db, 1800), tax_rate=0.19, text='Zahlung',
-                             document_number='P-1', entry_form='purpose_first')
-    levy = db.insert_booking(DAY, 20.18, coa_id=_coa(db, 2100), counter_coa_id=_coa(db, 4640), tax_rate=0.19, text='Wertabgabe',
-                             document_number='P-1', entry_form='transfer')
-    execute(db, 'UPDATE Bookings SET SourceGroup = ? WHERE ID IN (?, ?)', ('G1', cost, levy))
-    execute(db, 'UPDATE ChartOfAccounts SET PrivateSharePercent = 30 WHERE ID = ?', (_coa(db, 6805),))
+def _unkeyed_rate(db):
+    """Eine Ausgabe mit 5,5 %: Für den Satz leitet der Export keinen BU-Schlüssel ab – der Stapel zählt sie."""
+    return db.insert_booking(DAY, -10.55, coa_id=_coa(db, 6815), counter_coa_id=_coa(db, 1800), tax_rate=0.055, text='Zeitung',
+                             document_number='A-2', entry_form='purpose_first')
 
 
 def _export(server_port, auto_login):
@@ -59,17 +54,17 @@ def _export(server_port, auto_login):
 
 def test_over_http_the_hint_travels_in_a_header_next_to_the_unchanged_file(server_port, auto_login):
     build_world(auto_login.db)
-    _unsplit_payment(auto_login.db)
+    _unkeyed_rate(auto_login.db)
 
     answer = _export(server_port, auto_login)
 
     assert answer.status == 200
-    assert unquote(answer.headers['X-Datev-Hint']) == handlers.DATEV_UNSPLIT_HINT_ONE
+    assert unquote(answer.headers['X-Datev-Hint']) == handlers.DATEV_UNKEYED_RATES_HINT_ONE
     assert answer.headers['X-Datev-Hint'].isascii() and ' ' not in answer.headers['X-Datev-Hint']
     assert unquote(answer.headers['X-Filename']) == NAME
     assert answer.headers['Content-Disposition'] == f'attachment; filename="{NAME}"'
     assert answer.body.decode('cp1252').startswith('"EXTF"')
-    assert handlers.DATEV_UNSPLIT_HINT_ONE.encode('cp1252') not in answer.body          # der Hinweis steht nicht in der Datei
+    assert handlers.DATEV_UNKEYED_RATES_HINT_ONE.encode('cp1252') not in answer.body          # der Hinweis steht nicht in der Datei
 
 
 def test_over_http_a_stack_without_a_hint_carries_no_hint_header(server_port, auto_login):

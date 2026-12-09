@@ -29,7 +29,7 @@ def line(source_id, account_id=1, amount=-10.0, day='2026-01-05 00:00:00', text=
 
 
 def bank_tables(accounts=(), lines=(), payments=(), categories=(), skip=(), drop=None, date_type=TIMESTAMP):
-    """Beschreibung der Tabellen: ``payments`` sind Paare ``(Zahlung, Umsatz)``, ``categories`` Paare ``(Nummer, Bezeichnung)``;
+    """Beschreibung der Tabellen: ``payments`` sind Paare ``(Zahlung, Umsatz)`` – optional mit Steuerschlüssel und Notiz der Zahlung: ``(Zahlung, Umsatz, TAXKEYNO, NOTES)`` –, ``categories`` Paare ``(Nummer, Bezeichnung)``;
     ``skip``: Tabellen, die fehlen; ``drop``: ``{Tabelle: [Spalten]}``, die fehlen; ``date_type``: Typ der Spalte ``BOOKINGDATE``."""
     return dict(accounts=list(accounts), lines=list(lines), payments=list(payments), categories=list(categories), skip=set(skip),
                 drop={key: set(value) for key, value in (drop or {}).items()}, date_type=date_type)
@@ -53,6 +53,11 @@ def add_bank_tables(builder, bank):
                    Column('AMOUNT', DOUBLE, 8), Column('BANKACCOUNT', LONG, 4), Column('CURRENCY', VARYING, 12),
                    Column('PAYMENTTEXT', VARYING, 2600), Column('RECIEVERNAME', VARYING, 2600), Column('RECIEVERBANKACCOUNT', VARYING, 100),
                    Column('GRIDCATEGORY', LONG, 4)], bank['lines'])
-    make(T_PAYMENTS, [Column('ID', LONG, 4), Column('BANKINGPAYMENTID', LONG, 4)],
-         [dict(ID=payment, BANKINGPAYMENTID=movement) for payment, movement in bank['payments']])
+    # Ein Eintrag von ``payments`` darf als dritten und vierten Wert den Steuerschlüssel (``TAXKEYNO``) und die Notiz (``NOTES``) der Zahlung nennen;
+    # nur dann haben die Zahlungen diese Spalten.
+    keyed = any(len(entry) > 2 for entry in bank['payments'])
+    make(T_PAYMENTS, [Column('ID', LONG, 4), Column('BANKINGPAYMENTID', LONG, 4)]
+         + ([Column('TAXKEYNO', LONG, 4), Column('NOTES', VARYING, 2600)] if keyed else []),
+         [dict(ID=payment, BANKINGPAYMENTID=movement, **(dict(zip(('TAXKEYNO', 'NOTES'), rest)) if rest else {}))
+          for payment, movement, *rest in bank['payments']])
     make(T_CATEGORIES, [Column('ID', LONG, 4), Column('LABEL', VARYING, 252)], [dict(ID=number, LABEL=label) for number, label in bank['categories']])
