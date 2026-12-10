@@ -286,11 +286,17 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - **Zahlungskonten zuerst:** Die Zahlungskonten bestimmen Vorzeichen und Form. `_plan_wiso_bank_accounts` plant vor `wiso.read` (rein lesend),
   gelesen wird mit den Zahlungskonten der App und den geplanten Nummern, angelegt erst nach dem Lesen (`_create_wiso_bank_accounts`: eigene
   Transaktion, dieselbe Prüfung im selben Stand, sonst `StockChanged` – Abbruch vor dem Schreiben der Buchungen). Kandidat ist ein eigenes Konto der
-  Quelle mit Sachkonto im Bereich der Banken (`BANK_ACCOUNT_RANGE` 1800–1899) und mindestens einem Umsatz; Kassen und andere Zahlungskonten (das
-  Verrechnungskonto 1460) legt der Import nicht an – ihre Umsätze werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer Nummer führt.
+  Quelle mit mindestens einem Umsatz und einem Sachkonto im Bereich der Banken (`BANK_ACCOUNT_RANGE` 1800–1899: ein Bankkonto) oder dem des
+  Verrechnungskontos (`CLEARING_ACCOUNT_NUMBERS`, 1460: ein Zahlungskonto ohne Bank, `IsCash = 1`, Name der Quelle, sonst „Verrechnungskonto“,
+  ohne Bank, IBAN und BIC). Eine Kasse legt der Import nicht an – ihre Umsätze werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer
+  Nummer führt. Ein angelegtes Verrechnungskonto ist ein eigenes Zahlungskonto wie jedes andere, auch im Abgleich (`docs/regeln/buchungen.md`). Auch ein
+  vorhandenes bekommt nie die Umsätze eines Kontos der Quelle auf 1460, das eine IBAN trägt (`bank_lines_unassigned`). Die Seite nennt ein
+  abgelehntes Verrechnungskonto in einem eigenen Satz (seine Nummer lässt sich in den Stammdaten bei keinem Konto eintragen).
   **Angelegt wird nur, wenn alle Bedingungen gelten – nicht lockern** (`_creatable_bank_accounts`):
   - die App hat zu der Nummer kein Zahlungskonto (`SKRAccount`, auch als Text gespeichert);
-  - es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit dieser Nummer
+  - das Verrechnungskonto: Keines der Konten der Quelle mit dieser Nummer trägt eine IBAN – sonst ist es dort ein Bankkonto und stünde als Konto
+    ohne Bank neben demselben Bankkonto der App;
+  - ein Bankkonto ist sicher ein anderes als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit dieser Nummer
     trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich (ohne Leer- und Trennzeichen verglichen; auch nicht
     mit einem im selben Lauf geplanten Konto). Führt die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe Bankkonto stünde sonst
     zweimal da, seine Umsätze doppelt;

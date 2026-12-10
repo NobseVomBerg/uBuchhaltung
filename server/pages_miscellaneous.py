@@ -18,7 +18,7 @@ from db import Database
 from db import datev_keys as _datev_keys
 from db.settings import SETTING_DATEV_EXPORTED_BY
 from db.tax_rates import FIXED_TAX_BPS
-from db.wiso_fdb_import import MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
+from db.wiso_fdb_import import CLEARING_ACCOUNT_NUMBERS, MAX_ADOPTED_ROWS, MAX_LIQUID_SUBACCOUNTS
 from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
@@ -449,12 +449,23 @@ def _fdb_bank_items(result):
               f'{" (" + _html.escape(numbers) + ")" if numbers else ""} ist in der App kein eindeutiges Zahlungskonto. '
               'Die Buchungssätze dazu bleiben ohne Bankbewegung.</p>')
         items.append(('warn', s))
-    declined = _account_numbers(result.get('bank_accounts_declined'))
+    all_declined = result.get('bank_accounts_declined')
+    all_declined = [number for number in (all_declined if isinstance(all_declined, (list, tuple)) else [])
+                    if isinstance(number, int) and not isinstance(number, bool)]
+    declined = _account_numbers([number for number in all_declined if number not in CLEARING_ACCOUNT_NUMBERS])
     if declined:
         s = ''
         s += (f'<p>⚠️ Konto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(declined)}): Die App führt schon ein '
               'Bankkonto, das dasselbe sein kann, oder Buchungssätze aus einem früheren Import. Ist es dasselbe Bankkonto, beim vorhandenen '
               'Zahlungskonto diese Kontonummer eintragen &ndash; sonst in einen leeren Bestand importieren.</p>')
+        items.append(('warn', s))
+    # Das Verrechnungskonto für sich: Seine Nummer lässt sich in den Stammdaten bei keinem Konto eintragen
+    clearing = _account_numbers([number for number in all_declined if number in CLEARING_ACCOUNT_NUMBERS])
+    if clearing:
+        s = ''
+        s += (f'<p>⚠️ Verrechnungskonto der Datenbank nicht als Zahlungskonto angelegt ({_html.escape(clearing)}): Der Bestand führt schon '
+              'Buchungssätze auf diesem Konto oder aus einem früheren Import. Seine Kontoumsätze bleiben ohne Bewegung &ndash; dafür in '
+              'einen leeren Bestand importieren. Ein Verrechnungskonto, das in der Datenbank eine IBAN trägt, legt der Import nicht an.</p>')
         items.append(('warn', s))
     blocked = _result_count(result.get('bank_lines_blocked'))
     if blocked:
