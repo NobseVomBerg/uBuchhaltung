@@ -10,7 +10,7 @@ from decimal import Decimal
 import demo
 from db import Database
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
-from db.matching import bank_effect, is_bank_effective, is_mirror_row, purpose_in_counter
+from db.matching import bank_effect, is_bank_effective, is_mirror_row, purpose_in_counter, settled_transit_coa_ids
 from db.invoices import InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
@@ -516,6 +516,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     account_coas = db.get_account_coa_sets()
     split_rows = []
     adopt_candidates = []
+    hidden_effect = 0.0            # Wirkung der im Editor ausgeblendeten Spiegel-Sätze auf das Konto der Bewegung (Euro)
     if is_bank_form:
         # Bestehende, noch keiner Bankbewegung zugeordnete Buchungen: können
         # per ID zugeordnet werden (Sammelüberweisung mehrerer Rechnungen mit
@@ -528,10 +529,14 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         detachable = db.detachable_split_rows([c[0] for c in children])
         # Die Sätze einer Rechnungszahlung (Marke) zeigt der Editor schreibgeschützt
         payment_rows = db.payment_row_ids([c[0] for c in children])
+        # Geldtransit: Konten, auf die die Bewegung ihr Geld über einen Spiegel weiterreicht – ein Satz darüber zählt nicht noch einmal
+        transit = settled_transit_coa_ids(((c[9], c[4], c[1], c[2]) for c in children), parent_coas, bank_coa_ids)
         for c in children:
             # Reine Doppik-Spiegel (beide Seiten eigene Bank-/Kassenkonten) gehören nicht in den
-            # Editor – ein Spiegel mit 1460 schon
+            # Editor – ein Spiegel mit 1460 schon. Was der ausgeblendete Spiegel auf dem Konto der Bewegung bewegt, zieht die
+            # Summenzeile vom Betrag ab: Sonst stünde sein Betrag dort als Rest, obwohl die Prüfung die Bewegung aufgehen sieht.
             if is_mirror_row(c[9], c[1], c[2], bank_coa_ids):
+                hidden_effect += float(bank_effect(c[9], c[4] or 0, c[1], c[2], parent_coas, bank_coa_ids))
                 continue
             # Geldkonto vorne („Bank an 1460“, Form liquid_first): das Zweckkonto steht auf der
             # Gegenseite und gehört ins Kontofeld des Editors.
@@ -547,7 +552,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 'nobank': nobank, 'counter_coa_id': c[2] if nobank else None,
                 # Was der Satz auf dem Konto der Bankbewegung bewegt, im Vergleich zum Betrag
                 # (1, -1 oder 0): so rechnet der Editor wie die Prüfung auf dem Server
-                'sign': bank_effect(c[9], 1, c[1], c[2], parent_coas, bank_coa_ids),
+                'sign': bank_effect(c[9], 1, c[1], c[2], parent_coas, bank_coa_ids, transit),
             })
 
     # Rechnungs-Zuordnung: offene Rechnungen fürs Dropdown, bestehende
@@ -906,7 +911,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         # Die Sätze, die diese Maske gezeigt hat (``split_loaded``, die IDs mit Komma getrennt): Steht beim Speichern ein anderer unter der
         # Bewegung, lehnt der Server ab (``handlers._plan_split_rows``) – sonst gälte er als „entfernt“ und würde gelöscht
         loaded_ids = ','.join(str(int(r['id'])) for r in split_rows)
-        bank_amount = float(edit_trans[11] or 0)
+        bank_amount = round(float(edit_trans[11] or 0) - hidden_effect, 4)     # ohne das, was ausgeblendete Spiegel schon bewegen
+        hidden_amount = round(hidden_effect, 4)
         # Als JSON in den Skriptblock (nie nur maskiert in Anführungszeichen): Ein Zeilenumbruch im Verwendungszweck – der Import eines
         # PDF-Auszugs verbindet dessen Zeilen damit – oder ein Backslash am Ende beendete sonst die Zeichenkette, und der ganze Block des
         # Editors fiel mit einem Syntaxfehler aus; ein ``&`` stand als ``&amp;`` in der neuen Zeile
@@ -969,6 +975,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 // geöffneten Maske erneut ein. Ein zweites const im selben
                 // globalen Scope wirft und riss den ganzen Block mit sich.
                 var SPLIT_BANK_AMOUNT = {bank_amount};
+                var SPLIT_HIDDEN_EFFECT = {hidden_amount};
                 var SPLIT_BANK_DOCNR = {bank_docnr_js};
                 var SPLIT_BANK_TEXT = {bank_text_js};
                 var SPLIT_LOCKED_CONFIRM = {script_json(SPLIT_LOCKED_REMOVE_CONFIRM)};
@@ -999,7 +1006,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     // wird in der Übersicht als "Rest" statt Haken angezeigt.
                     var de = {{minimumFractionDigits: 2, maximumFractionDigits: 4}};
                     el.textContent = 'Summe ' + sum.toLocaleString('de-DE', de) + ' von '
-                        + SPLIT_BANK_AMOUNT.toLocaleString('de-DE', de) + (rest === 0 ? ' ✓' : ' — Rest ' + rest.toLocaleString('de-DE', de));
+                        + SPLIT_BANK_AMOUNT.toLocaleString('de-DE', de) + (rest === 0 ? ' ✓' : ' — Rest ' + rest.toLocaleString('de-DE', de))
+                        // der Übertrag zwischen eigenen Konten steht nicht im Editor: sagen, warum „von“ nicht der Betrag der Bewegung ist
+                        + (SPLIT_HIDDEN_EFFECT !== 0 ? ' (ohne den Übertrag von ' + SPLIT_HIDDEN_EFFECT.toLocaleString('de-DE', de) + ')' : '');
                     el.className = rest === 0 ? 'successColor' : 'warnColor';
                 }}
                 function splitTax(input) {{
@@ -1916,9 +1925,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 # Umbuchungen (4405→4400, Privatanteil) gehören zum Beleg,
                 # bewegen aber kein Geld und zählen deshalb nicht mit.
                 parent_coas = account_coas.get(account_id)
+                transit = settled_transit_coa_ids(((ch['booking'][22], ch['booking'][11], ch['booking'][8], ch['booking'][9])
+                                                   for ch in children), parent_coas, bank_coa_ids)
                 child_sum = sum(bank_effect(ch['booking'][22], ch['booking'][11],
                                             ch['booking'][8], ch['booking'][9],
-                                            parent_coas, bank_coa_ids)
+                                            parent_coas, bank_coa_ids, transit)
                                 for ch in children)
                 rest = (amount or 0) - child_sum
                 all_coded = all(ch['booking'][8] is not None for ch in children)

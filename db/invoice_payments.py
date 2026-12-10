@@ -38,7 +38,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from money import SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered
 from tax_groups import (MAX_RATE_BP, MIN_RATE_BP, RateGroupsMismatch, booked_fault, booking_rate, bp_pct, group_label, item_rate_of, mixed_groups,
                         pct_text, rate_pct, refund_pool, split_payment, split_skonto)
-from .matching import FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, receivables_covered
+from .matching import FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, receivables_covered, settled_transit_coa_ids
 from .reporting import is_income_account
 
 PAYMENT_MARK = 'invoice_payment'
@@ -899,7 +899,8 @@ class InvoicePaymentsMixin:
         result = []
         for ident, date, recipient, contact, amount, account_id in movements:
             parent_coas = account_coas.get(account_id)
-            effect = sum(bank_effect(form, row_amount, coa_id, counter_coa_id, parent_coas, bank_coa_ids)
+            transit = settled_transit_coa_ids(rows_of.get(ident, ()), parent_coas, bank_coa_ids)
+            effect = sum(bank_effect(form, row_amount, coa_id, counter_coa_id, parent_coas, bank_coa_ids, transit)
                          for form, row_amount, coa_id, counter_coa_id in rows_of.get(ident, ()))
             # nie mehr frei als der Betrag der Bewegung (eine positive Zuordnung unter einem Ausgang – die Bewegung wurde nach
             # der Zahlung umgedreht – machte ihn sonst „freier“, als er ist)
