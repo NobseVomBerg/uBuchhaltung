@@ -692,9 +692,10 @@ def _account_kind(row):
 
 #: Die Rückfrage vor dem Löschen eines Zahlungskontos ohne Bank (fester Text ohne Anführungszeichen: Er steht im ``onclick`` der Liste)
 CASH_DELETE_QUESTION = 'Konto wirklich löschen? Gibt es danach keine Kasse mehr, legt die App eine neue an.'
-#: Dasselbe für ein Verrechnungskonto (Konto ohne Bank auf 1460): Die Stammdaten können keines anlegen, der Import legt keines an
-CLEARING_DELETE_QUESTION = ('Verrechnungskonto wirklich löschen? Es lässt sich hier nicht wieder anlegen: Umsätze eines Imports auf 1460 '
-                            'bleiben danach ohne Bewegung.')
+#: Dasselbe für ein Verrechnungskonto (Konto ohne Bank auf 1460): Die Stammdaten können keines anlegen; nur der Import aus der Datenbank
+#: legt es an (``db.wiso_fdb_import.CLEARING_ACCOUNT_NUMBERS``), und nur, solange kein Satz 1460 führt
+CLEARING_DELETE_QUESTION = ('Verrechnungskonto wirklich löschen? Es lässt sich hier nicht wieder anlegen: Das kann nur ein Import aus der '
+                            'Datenbank, solange kein Buchungssatz 1460 führt.')
 
 
 def PageBankAccounts(db: Database, edit_id=None, error=None):

@@ -62,6 +62,9 @@ MAX_ORPHANED_ROWS = 50
 #: Import ein fehlendes Zahlungskonto an –, die größte Länge eines Namens (Zahlungskonto, Bank, Kategorie) und die eines Textes an der Bewegung
 #: (Verwendungszweck, Empfänger).
 BANK_ACCOUNT_RANGE = (1800, 1899)
+#: Zahlungskonten ohne Bank, die der Import anlegt, wenn sie fehlen: das Verrechnungskonto – und sein Name ohne Bezeichnung der Quelle.
+CLEARING_ACCOUNT_NUMBERS = frozenset({1460})
+CLEARING_ACCOUNT_NAME = 'Verrechnungskonto'
 MAX_ACCOUNT_NAME = 120
 MAX_BANK_TEXT = 2000
 #: Der Vermerk einer Bankbewegung, die der Import aus einem Kontoumsatz angelegt hat (Alias ``s`` auf ``BookingSources``): die Nummer des Umsatzes,
@@ -762,21 +765,23 @@ class WisoFdbImportMixin:
         return created
 
     def _plan_wiso_bank_accounts(self, accounts, lines):
-        """Welche Bankkonten der Quelle der App als Zahlungskonto fehlen: ``(geplant, abgelehnt)`` – ``geplant`` ist
+        """Welche eigenen Konten der Quelle der App als Zahlungskonto fehlen: ``(geplant, abgelehnt)`` – ``geplant`` ist
         ``{SKR04-Nummer: [WisoBankAccount, …]}`` (die Konten der Quelle mit dieser Nummer, das erste liefert die Stammdaten), ``abgelehnt`` die
         Nummern, zu denen die App kein Zahlungskonto hat und der Import keines anlegt (sortiert). Rein lesend, VOR dem Lesen der Buchungen:
         Vorzeichen und Form eines Satzes hängen davon ab, welche Konten Zahlungskonten sind, also liest der Import mit den Zahlungskonten der
         App UND den geplanten Nummern. Angelegt werden sie erst nach dem Lesen (:meth:`_create_wiso_bank_accounts`).
 
-        Kandidat ist ein eigenes Konto der Quelle mit einem Sachkonto im Bereich der Banken (``BANK_ACCOUNT_RANGE``), auf dem die Quelle
-        mindestens einen Kontoumsatz führt; Kassen und andere Zahlungskonten (das Verrechnungskonto) legt der Import nicht an – ihre Umsätze
-        werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer Nummer führt. Ob es sich anlegen lässt, entscheidet
-        :meth:`_creatable_bank_accounts`."""
+        Kandidat ist ein eigenes Konto der Quelle, auf dem sie mindestens einen Kontoumsatz führt, mit einem Sachkonto im Bereich der
+        Banken (``BANK_ACCOUNT_RANGE``: ein Bankkonto) oder mit dem des Verrechnungskontos (``CLEARING_ACCOUNT_NUMBERS``: ein Zahlungskonto
+        ohne Bank). Eine Kasse legt der Import nicht an – ihre Umsätze werden nur Bewegungen, wenn die App ein Zahlungskonto mit ihrer
+        Nummer führt. Ob es sich anlegen lässt, entscheidet :meth:`_creatable_bank_accounts`."""
         used = {line.account for line in lines if line.account is not None}
         wanted = {}
         for account in accounts:
             number = account.account
-            if number is not None and BANK_ACCOUNT_RANGE[0] <= number <= BANK_ACCOUNT_RANGE[1] and number in used:
+            if number is None or number not in used:
+                continue
+            if BANK_ACCOUNT_RANGE[0] <= number <= BANK_ACCOUNT_RANGE[1] or number in CLEARING_ACCOUNT_NUMBERS:
                 wanted.setdefault(number, []).append(account)
         if not wanted:
             return {}, []
@@ -796,10 +801,13 @@ class WisoFdbImportMixin:
             Stammdaten), und es gibt keinen Satz mit einer leeren Kontoseite (``_OPEN_SIDE_SQL``: ein früherer Import kannte das Konto nicht): Solche
             Sätze stehen in der Lesart ohne dieses Zahlungskonto, ein neu gelesener derselben Buchung stünde in der Lesart mit ihm – der
             Import erkennte ihn nicht wieder und legte ihn doppelt an.
-          * Es ist sicher ein anderes Bankkonto als jedes, das die App schon führt (Zahlungskonto, keine Kasse): Jedes Konto der Quelle mit
-            dieser Nummer trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich (verglichen ohne
-            Leer- und Trennzeichen, Groß- und Kleinschreibung egal). Hat die App noch kein Bankkonto, braucht es die IBAN nicht. Dasselbe
-            Bankkonto stünde sonst zweimal da, seine Umsätze kämen ein zweites Mal in die Bücher.
+          * Ein Bankkonto (``BANK_ACCOUNT_RANGE``) ist sicher ein anderes als jedes, das die App schon führt (Zahlungskonto, keine Kasse):
+            Jedes Konto der Quelle mit dieser Nummer trägt eine IBAN in gültiger Form, jedes Bankkonto der App ebenso, und keine ist gleich
+            (verglichen ohne Leer- und Trennzeichen, Groß- und Kleinschreibung egal). Hat die App noch kein Bankkonto, braucht es die IBAN
+            nicht. Dasselbe Bankkonto stünde sonst zweimal da, seine Umsätze kämen ein zweites Mal in die Bücher.
+          * Das Verrechnungskonto (``CLEARING_ACCOUNT_NUMBERS``) hat keine Bank: Trägt eines der Konten der Quelle mit dieser Nummer
+            eine IBAN (in welcher Form auch immer), ist es dort ein Bankkonto – der Import legt es nicht an, es stünde sonst als Konto
+            ohne Bank neben demselben Bankkonto der App.
         Was fehlt und nicht anlegbar ist, bleibt ohne Zahlungskonto (``bank_accounts_declined``); seine Umsätze zählt
         :meth:`_insert_wiso_bank_movements` (``bank_lines_unassigned``)."""
         numbers, bank_ibans = set(), []
@@ -814,7 +822,10 @@ class WisoFdbImportMixin:
         creatable, taken = {}, set(bank_ibans)
         for number in sorted(missing):
             source_ibans = {_iban_key(account.iban) for account in wanted[number]}
-            if bank_ibans and not all(_valid_iban(iban) for iban in source_ibans | set(bank_ibans)):
+            if number in CLEARING_ACCOUNT_NUMBERS:
+                if any(source_ibans):                                    # in der Quelle ein Bankkonto: nicht als Konto ohne Bank anlegen
+                    continue
+            elif bank_ibans and not all(_valid_iban(iban) for iban in source_ibans | set(bank_ibans)):
                 continue
             if {iban for iban in source_ibans if iban} & taken:          # dieselbe IBAN wie ein Bankkonto der App oder ein schon geplantes
                 continue
@@ -825,13 +836,15 @@ class WisoFdbImportMixin:
         return creatable, missing
 
     def _create_wiso_bank_accounts(self, planned):
-        """Die geplanten Bankkonten (:meth:`_plan_wiso_bank_accounts`) als Zahlungskonten anlegen; liefert ihre SKR04-Nummern (sortiert).
+        """Die geplanten Konten (:meth:`_plan_wiso_bank_accounts`) als Zahlungskonten anlegen; liefert ihre SKR04-Nummern (sortiert).
 
         EINE Transaktion (``BEGIN IMMEDIATE``), die dieselbe Prüfung im selben Stand wiederholt: Lässt sich eines der Konten jetzt nicht
         mehr anlegen (der Bestand hat sich seit dem Planen geändert), bricht der Import mit ``StockChanged`` ab, bevor er Buchungen
         schreibt – die Sätze sind schon mit diesen Zahlungskonten gelesen. Name, Bank, IBAN und BIC kommen aus der Quelle (IBAN und BIC nur in
-        gültiger Form); ein vergebener Name trägt die Kontonummer in Klammern, notfalls mit laufender Zahl. Nichts im Replay-Log (wie die
-        Konten des Kontenrahmens, ``_create_missing_coa``)."""
+        gültiger Form); ein vergebener Name trägt die Kontonummer in Klammern, notfalls mit laufender Zahl. Das Verrechnungskonto
+        (``CLEARING_ACCOUNT_NUMBERS``) entsteht als Zahlungskonto ohne Bank (``IsCash = 1``) mit dem Namen der Quelle, sonst
+        ``CLEARING_ACCOUNT_NAME``, ohne Bank, IBAN und BIC. Nichts im Replay-Log (wie die Konten des Kontenrahmens,
+        ``_create_missing_coa``)."""
         if not planned:
             return []
         with self.transaction() as tx:
@@ -841,15 +854,21 @@ class WisoFdbImportMixin:
             names = {row[0] for row in tx.conn.execute('SELECT Name FROM Accounts').fetchall()}
             for number in sorted(planned):
                 account = planned[number][0]
-                base = (account.label or account.bank_name or f'Bankkonto {number}')[:MAX_ACCOUNT_NAME - 16]
+                clearing = number in CLEARING_ACCOUNT_NUMBERS
+                base = ((account.label or CLEARING_ACCOUNT_NAME) if clearing
+                        else (account.label or account.bank_name or f'Bankkonto {number}'))[:MAX_ACCOUNT_NAME - 16]
                 name, counter = base, 1
                 while name in names:
                     name = f'{base} ({number})' if counter == 1 else f'{base} ({number}/{counter})'
                     counter += 1
-                iban = _iban_key(account.iban) if _valid_iban(_iban_key(account.iban)) else None
-                bic = account.bic if account.bic.isascii() and account.bic.isalnum() and len(account.bic) in (8, 11) else None
-                tx.conn.execute('INSERT INTO Accounts (Name, Number, BIC, BankName, IsCash, SKRAccount, BusinessOnly) VALUES (?,?,?,?,0,?,1)',
-                                (name, iban, bic, account.bank_name[:MAX_ACCOUNT_NAME] or None, number))
+                if clearing:
+                    iban = bic = bank_name = None
+                else:
+                    iban = _iban_key(account.iban) if _valid_iban(_iban_key(account.iban)) else None
+                    bic = account.bic if account.bic.isascii() and account.bic.isalnum() and len(account.bic) in (8, 11) else None
+                    bank_name = account.bank_name[:MAX_ACCOUNT_NAME] or None
+                tx.conn.execute('INSERT INTO Accounts (Name, Number, BIC, BankName, IsCash, SKRAccount, BusinessOnly) VALUES (?,?,?,?,?,?,1)',
+                                (name, iban, bic, bank_name, 1 if clearing else 0, number))
                 names.add(name)
         return sorted(planned)
 
@@ -872,7 +891,9 @@ class WisoFdbImportMixin:
           * ein Umsatz ohne Buchungstag, ohne Betrag oder in einer anderen Währung als Euro (``bank_lines_unusable``);
           * ein Umsatz, dessen Konto in der App kein Zahlungskonto ist (mit einer als Zahl gespeicherten Nummer), dessen Nummer zwei
             Zahlungskonten tragen oder dessen Konto in der Quelle eine andere IBAN trägt als das Zahlungskonto dieser Nummer – beide in
-            gültiger Form: Es ist ein anderes Bankkonto (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
+            gültiger Form: Es ist ein anderes Bankkonto –, und ein Umsatz auf der Nummer des Verrechnungskontos
+            (``CLEARING_ACCOUNT_NUMBERS``), dessen Konto in der Quelle eine IBAN trägt: Dort ist es ein Bankkonto, seine Umsätze kommen
+            nie auf das Konto ohne Bank (``bank_lines_unassigned``, die Nummern in ``bank_accounts_unassigned``);
           * ein Umsatz auf einem Konto, das Bewegungen anderer Herkunft trägt (Kontoauszüge, von Hand, die Buchungsmaske) und noch keine aus der
             Datenbank – und, auf jedem Konto, ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht
             (``bank_lines_blocked``, ``bank_accounts_blocked``): Dieselben Umsätze stünden sonst doppelt in den Büchern;
@@ -933,6 +954,10 @@ class WisoFdbImportMixin:
                 source_iban = _iban_key(line.account_iban)
                 if _valid_iban(target_iban) and _valid_iban(source_iban) and target_iban != source_iban:
                     result['bank_lines_unassigned'] += 1         # dieselbe Nummer, aber ein anderes Bankkonto
+                    unassigned.add(line.account)
+                    continue
+                if line.account in CLEARING_ACCOUNT_NUMBERS and source_iban:
+                    result['bank_lines_unassigned'] += 1         # in der Quelle ein Bankkonto: nie auf das Verrechnungskonto ohne Bank
                     unassigned.add(line.account)
                     continue
                 if account_id in blocked:

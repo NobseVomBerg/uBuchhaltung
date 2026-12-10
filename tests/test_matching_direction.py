@@ -579,3 +579,44 @@ def test_every_link_of_the_matching_leaves_a_balanced_split_sum(db, stage):
     assert db.link_bank_to_entries()['linked'] >= 1
     assert _kids(db, scene.bank) != []
     assert db.find_unbalanced_splits(DAY, DAY) == []
+
+
+# ── ein eigenes Zahlungskonto auf 1460 (Verrechnungskonto) ────────────────────────────
+
+def _clearing_account(db):
+    """Ein Zahlungskonto ohne Bank auf 1460, wie der Import aus der Datenbank es anlegt."""
+    execute(db, "INSERT INTO Accounts (Name, IsCash, SKRAccount, BusinessOnly) VALUES ('Verrechnung', 1, 1460, 1)")
+    return query(db, 'SELECT ID FROM Accounts WHERE SKRAccount = 1460')[0][0]
+
+
+def test_an_expense_over_an_own_clearing_account_is_still_not_linked_to_a_movement_of_the_giro(db):
+    """Auch als eigenes Konto ist 1460 nicht das Konto der Giro-Bewegung: gleicher Tag, gleicher Betrag – keine Verknüpfung."""
+    _clearing_account(db)
+    bank = _bank(db, '-119', text='Lastschrift Muster')
+    entry = _entry(db, 6815, 1460, '-119', text='Einkauf Büro')
+
+    result = db.link_bank_to_entries()
+
+    assert result['linked'] == 0
+    assert _kids(db, bank) == [] and _parent(db, entry) is None
+    assert _text(db, bank) == 'Lastschrift Muster'
+
+
+def test_an_expense_over_an_own_clearing_account_is_linked_to_a_movement_on_that_account(db):
+    """Das eigene Konto auf 1460 gilt im Abgleich wie jedes eigene Konto: Die Geldseite ist das Konto der Bewegung."""
+    account = _clearing_account(db)
+    movement = db.insert_booking(DAY, Decimal('-119'), account_id=account, text='Zahlung Muster', booking_type='bank')
+    entry = _entry(db, 6815, 1460, '-119', text='Einkauf Büro')
+
+    result = db.link_bank_to_entries()
+
+    assert result['linked'] == 1
+    assert _kids(db, movement) == [entry]
+
+
+def test_without_an_own_account_on_1460_a_movement_elsewhere_never_takes_the_expense_over_1460(db):
+    bank = _bank(db, '-119', text='Lastschrift Muster')
+    entry = _entry(db, 6815, 1460, '-119', text='Einkauf Büro')
+
+    assert db.link_bank_to_entries()['linked'] == 0
+    assert _kids(db, bank) == [] and _parent(db, entry) is None
