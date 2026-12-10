@@ -15,7 +15,7 @@ from . import datev_keys
 from .matching import (
     FORM_MIRROR_COA, FORM_MIRROR_COUNTER, FORM_PURPOSE_FIRST, FORM_TRANSFER, MIRROR_FORMS,
     is_asset_transfer, read_entry_form, ASSET_ACCOUNT_RANGE, PL_ACCOUNT_RANGE,
-    REVENUE_ACCOUNT_RANGE, bank_effect, is_mirror_row, _ID_CHUNK,
+    REVENUE_ACCOUNT_RANGE, bank_effect, is_mirror_row, transit_coa_ids, _ID_CHUNK,
 )
 
 # SKR04-Kontenklasse 4 = Betriebliche Erträge (Erlöse). Einzige Quelle für die
@@ -1403,10 +1403,15 @@ class ReportingMixin:
               AND typeof(p.Amount) = 'integer' AND p.Amount BETWEEN ? AND ?
               AND typeof(e.Amount) = 'integer' AND e.Amount BETWEEN ? AND ?
         ''', [start, end, start, end, -bound, bound, -bound, bound])
-        amounts, sums = {}, {}
+        amounts, children = {}, {}
         for bank_id, amount, account_id, child_amount, coa, counter, form in cursor.fetchall():
             amounts[bank_id] = amount
-            sums[bank_id] = sums.get(bank_id, 0) + bank_effect(form, child_amount, coa, counter, account_coas.get(account_id), bank_coa_ids)
+            children.setdefault(bank_id, (account_coas.get(account_id), []))[1].append((form, child_amount, coa, counter))
+        sums = {}
+        for bank_id, (parent_coas, entries) in children.items():                 # wie ``find_unbalanced_splits``, samt Geldtransit
+            transit = transit_coa_ids(((form, coa, counter) for form, _amount, coa, counter in entries), parent_coas, bank_coa_ids)
+            sums[bank_id] = sum(bank_effect(form, child_amount, coa, counter, parent_coas, bank_coa_ids, transit)
+                                for form, child_amount, coa, counter in entries)
         rests = [abs(amount - sums[bank_id]) for bank_id, amount in amounts.items() if amount != sums[bank_id]]
         return len(rests), sum(rests)
 
