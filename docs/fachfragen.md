@@ -91,3 +91,10 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
     gebuchte Steuer höchstens zwei Cent von Netto × Satz abweicht. Bei sehr vielen Teilzahlungen einer
     Rechnung sammelt sich der Rundungsrest im letzten Teil und kann darüber liegen. Welche Abweichung
     ist in der Praxis üblich – wären fünf Cent die bessere Grenze?
+23. **Zurückgenommene Zahlung bei Ist-Versteuerung:** Wird eine Zahlung zurückgezahlt oder ihre Zuordnung
+    zurückgenommen („Erlöskonto an Wartekonto“), nennt die Seite die Rücknahme unter „Nicht zugeordnet“ und
+    lässt die Kennzahl unverändert. Mindert die Rücknahme die Bemessungsgrundlage zu Kennzahl 81 bzw. 86
+    im Zeitraum der Rücknahme – auch wenn die Zahlung in einem früheren Zeitraum lag?
+24. **Privatanteil mit Umsatzsteuer** (z. B. Privatnutzung „2100 an 4640“ zu 19 %): Die Seite nennt die
+    Umbuchung unter „Nicht zugeordnet“. Gehört die unentgeltliche Wertabgabe in Kennzahl 81 bzw. 86, und
+    mit welcher Bemessungsgrundlage?
