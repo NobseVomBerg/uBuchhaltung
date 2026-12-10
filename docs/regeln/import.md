@@ -276,7 +276,7 @@ Führt die Datenbank die Umsätze der Bankkonten selbst (`MOV_BANKINGPAYMENTS`; 
 Umsatz in `MOV_PAYMENTS.BANKINGPAYMENTID`; eigene Konten mit Sachkonto in `BAS_CUSTOMERS_BANKACCOUNTS.FINANCIALACCOUNT`), entstehen daraus die
 Bankbewegungen – ohne Kontoauszüge. Die Auswertungen zählen Geld auf einem Bankkonto nur über Bankbewegungen (`buchungen.md`); ohne diesen
 Schritt stünden die Sätze eines Bestands, der nur aus der Datenbank kommt, frei da und fielen aus Dashboard und EÜR. Das gilt für jedes
-Zahlungskonto, das die App führt – auch eines ohne Bank (`IsCash = 1`: die Kasse, ein Verrechnungskonto auf 1460 aus einem älteren Bestand): Dort
+Zahlungskonto, das die App führt – auch eines ohne Bank (`IsCash = 1`: die Kasse, ein Verrechnungskonto auf 1460): Dort
 entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske), und eine Umbuchung ohne Geldseite, die zu so einem Umsatz gehört
 („Wartekonto an Erlöskonto“), liest die EÜR erst als Kind seiner Bewegung.
 
