@@ -10,7 +10,7 @@ from decimal import Decimal
 import demo
 from db import Database
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
-from db.matching import bank_effect, is_bank_effective, is_mirror_row, purpose_in_counter, transit_coa_ids
+from db.matching import bank_effect, is_bank_effective, is_mirror_row, purpose_in_counter, settled_transit_coa_ids
 from db.invoices import InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
@@ -530,7 +530,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         # Die Sätze einer Rechnungszahlung (Marke) zeigt der Editor schreibgeschützt
         payment_rows = db.payment_row_ids([c[0] for c in children])
         # Geldtransit: Konten, auf die die Bewegung ihr Geld über einen Spiegel weiterreicht – ein Satz darüber zählt nicht noch einmal
-        transit = transit_coa_ids(((c[9], c[1], c[2]) for c in children), parent_coas, bank_coa_ids)
+        transit = settled_transit_coa_ids(((c[9], c[4], c[1], c[2]) for c in children), parent_coas, bank_coa_ids)
         for c in children:
             # Reine Doppik-Spiegel (beide Seiten eigene Bank-/Kassenkonten) gehören nicht in den
             # Editor – ein Spiegel mit 1460 schon. Was der ausgeblendete Spiegel auf dem Konto der Bewegung bewegt, zieht die
@@ -1925,8 +1925,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 # Umbuchungen (4405→4400, Privatanteil) gehören zum Beleg,
                 # bewegen aber kein Geld und zählen deshalb nicht mit.
                 parent_coas = account_coas.get(account_id)
-                transit = transit_coa_ids(((ch['booking'][22], ch['booking'][8], ch['booking'][9]) for ch in children),
-                                          parent_coas, bank_coa_ids)
+                transit = settled_transit_coa_ids(((ch['booking'][22], ch['booking'][11], ch['booking'][8], ch['booking'][9])
+                                                   for ch in children), parent_coas, bank_coa_ids)
                 child_sum = sum(bank_effect(ch['booking'][22], ch['booking'][11],
                                             ch['booking'][8], ch['booking'][9],
                                             parent_coas, bank_coa_ids, transit)

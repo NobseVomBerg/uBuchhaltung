@@ -19,7 +19,7 @@ from decimal import Decimal
 import pytest
 
 from money import to_minor
-from db.matching import bank_effect, transit_coa_ids
+from db.matching import bank_effect, settled_transit_coa_ids, transit_coa_ids
 from server.pages_dashboard import PageDashboard
 from server.pages_transactions import PageTransactions
 from tests.entry_form_helpers import bank_account, coa, execute
@@ -544,3 +544,77 @@ def test_the_page_carries_no_hidden_effect_without_a_hidden_mirror(db):
     bank = _movement(db, '-100')
     _child(db, bank, '-60', 6815, 1800, PAID)
     assert _hidden_effect(db, bank) == 0.0
+
+
+# ── Zwischenkonto nur, wenn es genau aufgeht ────────────────────────────────
+
+# (Sätze als (Form, Betrag, Konto, Gegenkonto)) → Zwischenkonten
+SETTLED = [
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)], {CLEARING}, id='genau'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -60, COST, CLEARING),
+                  ('purpose_first', -40, COST_2, CLEARING)], {CLEARING}, id='genau-in-zwei-teilen'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO)], set(), id='nur-der-spiegel-reicht-nichts-weiter'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -60, COST, CLEARING)], set(), id='teilbetrag'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -10, COST, CLEARING)], set(), id='tippfehler'),
+    pytest.param([('mirror_counter', -100, CASH, GIRO), ('purpose_first', -30, COST, CASH)], set(), id='barbeleg-unter-abhebung'),
+    pytest.param([('mirror_coa', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)], set(), id='spiegel-gegenläufig'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING),
+                  ('mirror_counter', -50, CASH, GIRO), ('purpose_first', -20, COST, CASH)], {CLEARING}, id='eines-von-zweien'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING),
+                  ('purpose_first', -30, COST, GIRO)], {CLEARING}, id='satz-am-konto-der-bewegung-zählt-nicht-zum-transit'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING),
+                  ('purpose_first', -30, COST, None)], {CLEARING}, id='unvollständiger-satz-zählt-nicht-zum-transit'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', None, COST, CLEARING)], set(), id='leerer-betrag'),
+    pytest.param([('purpose_first', -100, COST, CLEARING)], set(), id='ohne-spiegel'),
+    pytest.param([('mirror_counter', -60, CLEARING, GIRO), ('mirror_counter', -40, CLEARING, GIRO),
+                  ('purpose_first', -100, COST, CLEARING)], {CLEARING}, id='zwei-spiegel-zusammen'),
+]
+
+
+@pytest.mark.parametrize('entries, expected', SETTLED)
+def test_an_account_is_a_transit_account_only_if_the_rows_over_it_add_up_to_the_mirror(entries, expected):
+    assert settled_transit_coa_ids(iter(entries), PARENT, OWN) == frozenset(expected)
+    assert settled_transit_coa_ids(entries, PARENT, OWN, known_reading=True) == frozenset(expected)
+
+
+@pytest.mark.parametrize('form', ['mirror_legacy', None])
+def test_a_mirror_of_an_unknown_reading_settles_only_for_the_check(form):
+    entries = [(form, -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)]
+    assert settled_transit_coa_ids(entries, PARENT, OWN) == frozenset({CLEARING})
+    assert settled_transit_coa_ids(entries, PARENT, OWN, known_reading=True) == frozenset()
+    # auch neben einem Spiegel bekannter Lesart zum selben Konto
+    mixed = [('mirror_counter', -60, CLEARING, GIRO), (form, -40, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)]
+    assert settled_transit_coa_ids(mixed, PARENT, OWN) == frozenset({CLEARING})
+    assert settled_transit_coa_ids(mixed, PARENT, OWN, known_reading=True) == frozenset()
+
+
+def test_without_an_account_of_the_movement_nothing_is_settled():
+    entries = [('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)]
+    for parent in (None, frozenset()):
+        assert settled_transit_coa_ids(entries, parent, OWN) == frozenset()
+
+
+@pytest.mark.parametrize('transit, amount', [(1460, '-10'), (1460, '-60'), (1600, '-30')],
+                         ids=['tippfehler', 'teilbetrag', 'barbeleg-unter-abhebung'])
+def test_a_transit_that_does_not_add_up_is_reported_and_counts_in_the_editor(db, transit, amount):
+    """Was nicht genau aufgeht, zählt mit: Die Bewegung fällt in der Prüfung auf, der Editor rechnet den Satz mit."""
+    bank = _movement(db, '-100')
+    _child(db, bank, '-100', transit, 1800, MIRROR)
+    over = _child(db, bank, amount, 6815, transit, PAID)
+
+    assert _unbalanced(db) == [(bank, -Decimal(amount))]
+    rows, _amount = editor_rows(db, bank)
+    (row,) = [r for r in rows if r['id'] == str(over)]
+    assert row['sign'] == 1.0
+    assert editor_rest(db, bank) == float(-Decimal(amount))
+    html = PageTransactions(db, date_from=D1, date_to=D2)
+    assert 'offener Rest' in html and COMPLETE not in html
+
+
+def test_a_group_whose_transit_does_not_add_up_is_not_linked(db):
+    bank = _movement(db, '-100')
+    _group(db, 'G1', [(1460, 1800, '-100', MIRROR), (6300, 1460, '-60', PAID)])
+
+    db.link_bank_to_entries()
+
+    assert _children(db, bank) == []
