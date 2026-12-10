@@ -301,26 +301,18 @@ def purpose_in_counter(stored, coa_id, counter_coa_id, bank_coa_ids) -> bool:
     return coa_id in bank_coa_ids and counter_coa_id not in bank_coa_ids
 
 
-def transit_coa_ids(rows, parent_coa_ids, bank_coa_ids, known_reading=False) -> frozenset:
+def transit_coa_ids(rows, parent_coa_ids, bank_coa_ids) -> frozenset:
     """Die eigenen Konten, auf die eine Bankbewegung ihr Geld weiterreicht (oder von denen sie es bekommt): die Gegenseiten ihrer
     Spiegel-Sätze („1460 an Bank“ unter einer Bewegung der Bank – ``is_mirror_row``, eine Seite das Konto der Bewegung, die andere ein
     anderes eigenes Konto). ``rows``: die Sätze der Bewegung als ``(Form, Konto, Gegenkonto)``. Leer ohne Konto der Bewegung.
 
-    Ein Satz, der über so ein Konto läuft („Aufwand an 1460“ neben „1460 an Bank“), bewegt das Konto der Bewegung nicht noch einmal –
-    das hat der Spiegel schon getan (``bank_effect(…, transit=…)``). Ohne den Spiegel bleibt alles, wie es ist: „Aufwand an Kasse“ als
-    einziger Satz unter einer Bankbewegung zählt weiter mit. Die Aufrufer fragen ``settled_transit_coa_ids``: Zwischenkonto ist ein
-    Konto nur, wenn die Sätze darüber genau aufgehen.
-
-    ``known_reading``: nur Spiegel, deren Lesart feststeht (``mirror_coa``, ``mirror_counter``). So fragt der Abgleich, der eine Verknüpfung
-    erst herstellt – er deutet einen Spiegel unbekannter Lesart nie (``link_effect``). Die Prüfung einer bestehenden Verknüpfung nimmt
-    jeden Spiegel, wie ``bank_effect`` ihn auch zählt."""
+    Das sind die KANDIDATEN für einen Geldtransit; Zwischenkonto ist eines davon nur, wenn die Sätze darüber genau aufgehen
+    (``settled_transit_coa_ids`` – das fragen die Aufrufer)."""
     if not parent_coa_ids:
         return frozenset()
     found = set()
     for stored, coa_id, counter_coa_id in rows:
         if not is_mirror_row(stored, coa_id, counter_coa_id, bank_coa_ids):
-            continue
-        if known_reading and stored not in (FORM_MIRROR_COA, FORM_MIRROR_COUNTER):
             continue
         if coa_id in parent_coa_ids and counter_coa_id not in parent_coa_ids:
             found.add(counter_coa_id)
@@ -329,22 +321,31 @@ def transit_coa_ids(rows, parent_coa_ids, bank_coa_ids, known_reading=False) -> 
     return frozenset(found)
 
 
-def settled_transit_coa_ids(entries, parent_coa_ids, bank_coa_ids, known_reading=False) -> frozenset:
+def settled_transit_coa_ids(entries, parent_coa_ids, bank_coa_ids, known_reading=False):
     """Die Zwischenkonten einer Bankbewegung, über die das Geld GENAU weitergereicht ist: von ``transit_coa_ids`` nur die Konten, bei
-    denen die Sätze darüber zusammen ergeben, was die Spiegel auf dem Konto der Bewegung bewegt haben („1460 an Bank“ −100 und
+    denen die Zahlungen darüber zusammen ergeben, was die Spiegel auf dem Konto der Bewegung bewegt haben („1460 an Bank“ −100 und
     „Aufwand an 1460“ −60 und −40). ``entries``: die Sätze der Bewegung als ``(Form, Betrag, Konto, Gegenkonto)``.
 
-    Geht das nicht genau auf – ein Teilbetrag, ein Tippfehler, ein falsch zugeordneter Barbeleg unter einer Abhebung –, ist das Konto
-    kein Zwischenkonto: Die Sätze darüber zählen dann mit, und die Bewegung fällt in der Prüfung auf (lieber ein Hinweis zu viel).
-    Mit ``known_reading`` scheidet ein Konto auch aus, wenn einer seiner Spiegel eine unbekannte Lesart hat."""
+    Ein Satz über so ein Konto („Aufwand an 1460“) bewegt das Konto der Bewegung nicht noch einmal – das hat der Spiegel schon getan
+    (``bank_effect(…, transit=…)``). Zwischenkonto ist ein Konto aber nur, wenn es sicher aufgeht – sonst zählen die Sätze darüber
+    mit, und die Bewegung fällt in der Prüfung auf (lieber ein Hinweis zu viel):
+
+    - Geht es nicht genau auf (Teilbetrag, Tippfehler, ein falsch zugeordneter Barbeleg unter einer Abhebung): kein Zwischenkonto.
+    - Gezählt wird nur eine Zahlung (``purpose_first``, ``liquid_first``) mit dem Konto auf ihrer Geldseite – nur dort sagt der
+      Betrag, was das Konto abgibt. Berührt ein anderer Satz das Konto (eine Umbuchung, die Zweckseite einer Zahlung zwischen zwei
+      eigenen Konten, ein Satz in Spiegel-Form, der kein Spiegel ist): kein Zwischenkonto.
+
+    ``known_reading`` (der Abgleich, der eine Verknüpfung erst herstellt): Tragen Sätze ein Konto, dessen Spiegel eine unbekannte
+    Lesart hat (``mirror_legacy``, ohne Form), ist das Ergebnis ``None`` – der Abgleich deutet so einen Spiegel nie
+    (``link_effect``) und verknüpft dann nicht. Die Prüfung einer bestehenden Verknüpfung liest ihn roh wie ``bank_effect``."""
     entries = list(entries)
     candidates = transit_coa_ids(((stored, coa_id, counter_coa_id) for stored, _amount, coa_id, counter_coa_id in entries),
-                                 parent_coa_ids, bank_coa_ids, known_reading)
+                                 parent_coa_ids, bank_coa_ids)
     if not candidates:
         return frozenset()
-    moved = dict.fromkeys(candidates, 0)            # was die Spiegel auf dem Konto der Bewegung bewegen, je Zwischenkonto
-    passed = dict.fromkeys(candidates, 0)           # was die Sätze über das Zwischenkonto weiterreichen
-    unread = set()
+    moved = dict.fromkeys(candidates, 0)            # was die Spiegel auf dem Konto der Bewegung bewegen, je Kandidat
+    passed = dict.fromkeys(candidates, 0)           # was die Zahlungen über den Kandidaten weiterreichen
+    unread, used, unsure = set(), set(), set()
     for stored, amount, coa_id, counter_coa_id in entries:
         if is_mirror_row(stored, coa_id, counter_coa_id, bank_coa_ids):
             other = counter_coa_id if coa_id in parent_coa_ids else coa_id if counter_coa_id in parent_coa_ids else None
@@ -352,13 +353,24 @@ def settled_transit_coa_ids(entries, parent_coa_ids, bank_coa_ids, known_reading
                 moved[other] += bank_effect(stored, amount or 0, coa_id, counter_coa_id, parent_coa_ids, bank_coa_ids)
                 if stored not in (FORM_MIRROR_COA, FORM_MIRROR_COUNTER):
                     unread.add(other)
+            else:
+                unsure.update({coa_id, counter_coa_id} & candidates)        # Spiegel zwischen dem Kandidaten und einem dritten Konto
             continue
         if coa_id is None or counter_coa_id is None or coa_id in parent_coa_ids or counter_coa_id in parent_coa_ids:
             continue
-        for account in {coa_id, counter_coa_id} & candidates:
-            passed[account] += amount or 0          # roh, wie ``bank_effect`` den Satz ohne Transit zählt
-    return frozenset(account for account in candidates
-                     if moved[account] == passed[account] and not (known_reading and account in unread))
+        touched = {coa_id, counter_coa_id} & candidates
+        if not touched:
+            continue
+        used |= touched
+        form = read_entry_form(stored, coa_id, counter_coa_id, bank_coa_ids)
+        money = (counter_coa_id if form == FORM_PURPOSE_FIRST else coa_id if form == FORM_LIQUID_FIRST else None)
+        if money in touched and coa_id != counter_coa_id:
+            passed[money] += amount or 0            # roh, wie ``bank_effect`` die Zahlung ohne Transit zählt
+            touched = touched - {money}
+        unsure |= touched
+    if known_reading and unread & used:
+        return None
+    return frozenset(account for account in candidates if moved[account] == passed[account] and account not in unsure)
 
 
 def bank_effect(stored, amount, coa_id, counter_coa_id, parent_coa_ids, bank_coa_ids, transit=()):
@@ -1782,7 +1794,7 @@ class MatchingMixin:
                 if not any(own_coa in (m[2], m[3]) for m in members):
                     continue
                 total = _members_effect(members, account_id)
-                if abs(total - bank_amount) < 50:
+                if total is not None and abs(total - bank_amount) < 50:
                     hits.append(group)
             return hits[0] if len(hits) == 1 else None
 
@@ -1829,24 +1841,27 @@ class MatchingMixin:
             def _together(groups):
                 return _members_effect([m for _gruppe, members in groups for m in members], account_id)
 
-            if abs(_together(kandidaten) - bank_amount) < 50:
+            alle = _together(kandidaten)
+            if alle is not None and abs(alle - bank_amount) < 50:
                 return [k[0] for k in kandidaten]
 
             marke = _norm(recipient)
             if marke:
                 genannt = [k for k in kandidaten
                            if marke in _norm(' '.join(m[4] or '' for m in k[1]))]
-                if len(genannt) >= 2 and \
-                        abs(_together(genannt) - bank_amount) < 50:
+                summe = _together(genannt) if len(genannt) >= 2 else None
+                if summe is not None and abs(summe - bank_amount) < 50:
                     return [k[0] for k in genannt]
             return None
 
         def _members_effect(members, account_id):
-            """Was die Sätze ZUSAMMEN auf dem Konto der Bewegung bewegen (``bank_effect``, samt Geldtransit). Der Transit gilt hier
-            nur über einen Spiegel bekannter Lesart: Eine Verknüpfung entsteht nie aus einem Spiegel, den niemand sicher liest."""
+            """Was die Sätze ZUSAMMEN auf dem Konto der Bewegung bewegen (``bank_effect``, samt Geldtransit) – so rechnet danach auch
+            die Prüfung. ``None``, wo das an einem Spiegel unbekannter Lesart hinge: Daraus entsteht nie eine Verknüpfung."""
             parent_coas = account_coas.get(account_id)
             transit = settled_transit_coa_ids(((m[5], m[1], m[2], m[3]) for m in members), parent_coas, bank_coa_ids,
                                               known_reading=True)
+            if transit is None:
+                return None
             return sum(bank_effect(m[5], m[1], m[2], m[3], parent_coas, bank_coa_ids, transit) for m in members)
 
         def _source_group_members(group):

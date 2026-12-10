@@ -371,31 +371,6 @@ def test_all_of_it_only_reads(db):
 
 # ── bekannte Lesart (Teil 2) ─────────────────────────────────────────────────
 
-KNOWN = ['mirror_coa', 'mirror_counter']
-
-
-@pytest.mark.parametrize('form', SIDES, ids=lambda form: form or 'ohne-Form')
-@pytest.mark.parametrize('coa_id, counter_id', [(CLEARING, GIRO), (GIRO, CLEARING)], ids=['andere-vorne', 'giro-vorne'])
-def test_with_a_known_reading_only_a_mirror_of_a_known_form_names_the_other_account(form, coa_id, counter_id):
-    expected = frozenset({CLEARING}) if form in KNOWN else frozenset()
-    assert transit_coa_ids([(form, coa_id, counter_id)], PARENT, OWN, known_reading=True) == expected
-    # ohne die Angabe (und mit False) wie bisher: jeder Spiegel zählt
-    assert transit_coa_ids([(form, coa_id, counter_id)], PARENT, OWN) == frozenset({CLEARING})
-    assert transit_coa_ids([(form, coa_id, counter_id)], PARENT, OWN, known_reading=False) == frozenset({CLEARING})
-
-
-def test_with_a_known_reading_the_unknown_mirrors_among_known_ones_are_left_out():
-    rows = [('mirror_coa', GIRO, CLEARING), ('mirror_legacy', GIRO, CASH), (None, OTHER, GIRO)]
-    assert transit_coa_ids(rows, PARENT, OWN, known_reading=True) == frozenset({CLEARING})
-    assert transit_coa_ids(rows, PARENT, OWN) == frozenset({CLEARING, CASH, OTHER})
-
-
-@pytest.mark.parametrize('row', [('purpose_first', COST, GIRO), ('transfer', COST, COST_2), (None, GIRO, None), ('mirror_coa', CLEARING, CASH)],
-                         ids=['zahlung', 'umbuchung', 'leere-seite', 'spiegel-anderer-konten'])
-def test_a_known_reading_names_nothing_more_than_before(row):
-    assert transit_coa_ids([row], PARENT, OWN, known_reading=True) == frozenset()
-
-
 # ── der Abgleich über Quellgruppen ───────────────────────────────────────────
 
 def _group(db, name, rows):
@@ -568,6 +543,19 @@ SETTLED = [
     pytest.param([('purpose_first', -100, COST, CLEARING)], set(), id='ohne-spiegel'),
     pytest.param([('mirror_counter', -60, CLEARING, GIRO), ('mirror_counter', -40, CLEARING, GIRO),
                   ('purpose_first', -100, COST, CLEARING)], {CLEARING}, id='zwei-spiegel-zusammen'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('liquid_first', -100, CLEARING, COST)], {CLEARING}, id='geldkonto-vorne'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), (None, -100, COST, CLEARING)], {CLEARING}, id='zahlung-ohne-form'),
+    # nur die Geldseite einer Zahlung sagt, was das Konto abgibt
+    pytest.param([('mirror_coa', -100, GIRO, CASH), ('transfer', -100, COST, CASH)], set(), id='umbuchung-über-das-konto'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING),
+                  ('transfer', 0, COST, CLEARING)], set(), id='umbuchung-daneben'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, CLEARING, COST)], set(), id='konto-auf-der-zweckseite'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('mirror_coa', -100, COST, CLEARING)], set(), id='spiegel-form-ohne-spiegel'),
+    # ein Satz zwischen zwei Kandidaten: Geldseite zählt, das andere Konto scheidet aus
+    pytest.param([('mirror_counter', -60, CLEARING, GIRO), ('mirror_counter', -40, CASH, GIRO), ('purpose_first', -20, CASH, CLEARING),
+                  ('purpose_first', -40, COST, CLEARING), ('purpose_first', -20, COST_2, CASH)], {CLEARING}, id='satz-zwischen-zwei-kandidaten'),
+    pytest.param([('mirror_counter', -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING),
+                  ('mirror_counter', -50, CLEARING, OTHER)], set(), id='spiegel-zu-einem-dritten-konto'),
 ]
 
 
@@ -581,11 +569,16 @@ def test_an_account_is_a_transit_account_only_if_the_rows_over_it_add_up_to_the_
 def test_a_mirror_of_an_unknown_reading_settles_only_for_the_check(form):
     entries = [(form, -100, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)]
     assert settled_transit_coa_ids(entries, PARENT, OWN) == frozenset({CLEARING})
-    assert settled_transit_coa_ids(entries, PARENT, OWN, known_reading=True) == frozenset()
-    # auch neben einem Spiegel bekannter Lesart zum selben Konto
+    assert settled_transit_coa_ids(entries, PARENT, OWN, known_reading=True) is None         # der Abgleich verknüpft dann nicht
+    # auch neben einem Spiegel bekannter Lesart zum selben Konto, und auch, wenn es roh gelesen nicht aufginge
     mixed = [('mirror_counter', -60, CLEARING, GIRO), (form, -40, CLEARING, GIRO), ('purpose_first', -100, COST, CLEARING)]
     assert settled_transit_coa_ids(mixed, PARENT, OWN) == frozenset({CLEARING})
-    assert settled_transit_coa_ids(mixed, PARENT, OWN, known_reading=True) == frozenset()
+    assert settled_transit_coa_ids(mixed, PARENT, OWN, known_reading=True) is None
+    half = [(form, -50, CLEARING, GIRO), ('purpose_first', -20, COST, CLEARING)]
+    assert settled_transit_coa_ids(half, PARENT, OWN) == frozenset()
+    assert settled_transit_coa_ids(half, PARENT, OWN, known_reading=True) is None
+    # der Spiegel allein (kein Satz über das Konto) braucht keine Lesart des Transits
+    assert settled_transit_coa_ids([(form, -100, CLEARING, GIRO)], PARENT, OWN, known_reading=True) == frozenset()
 
 
 def test_without_an_account_of_the_movement_nothing_is_settled():
@@ -618,3 +611,30 @@ def test_a_group_whose_transit_does_not_add_up_is_not_linked(db):
     db.link_bank_to_entries()
 
     assert _children(db, bank) == []
+
+
+def test_a_group_over_a_mirror_of_an_unknown_reading_is_not_linked_even_if_it_adds_up_raw(db):
+    """Roh gelesen ginge es auf (−50 + −50); die Prüfung läse danach einen Geldtransit und meldete einen Rest."""
+    bank = _movement(db, '-100')
+    _group(db, 'G1', [(1800, 1460, '-50', 'mirror_legacy'), (6300, 1460, '-50', PAID)])
+
+    db.link_bank_to_entries()
+
+    assert _children(db, bank) == []
+
+
+@pytest.mark.parametrize('rows, rest', [
+    ([('-100', 1800, 1600, 'mirror_coa'), ('-100', 6300, 1600, 'transfer')], None),
+    ([('-60', 1460, 1800, MIRROR), ('-40', 1600, 1800, MIRROR), ('-20', 1600, 1460, PAID), ('-40', 6300, 1460, PAID),
+      ('-20', 6310, 1600, PAID)], '20'),
+], ids=['umbuchung-über-die-kasse', 'satz-zwischen-zwei-zwischenkonten'])
+def test_a_transit_that_is_not_read_safely_is_reported(db, rows, rest):
+    bank = _movement(db, '-100')
+    for amount, number, counter, form in rows:
+        _child(db, bank, amount, number, counter, form)
+
+    reported = _unbalanced(db)
+
+    assert [ident for ident, _rest in reported] == [bank]
+    if rest is not None:
+        assert reported[0][1] == Decimal(rest)
