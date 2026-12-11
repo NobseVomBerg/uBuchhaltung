@@ -40,6 +40,15 @@ RECEIVABLE_HINT = ('Forderung an einen Kunden: kein Geldeingang und noch keine E
                    'der Zahlungseingang wird später an der Rechnung zugeordnet.')
 
 
+# Hinweistext am Abzeichen „Storno“ in der Liste: die Buchung einer Rechnung mit negativem Brutto (Stornorechnung, Gutschrift) in der Schreibweise
+# „Wartekonto an Debitoren“ (``Database.receivable_reversal_ids``). Gebucht ist ein positiver Betrag (bei Umbuchungen heißt positiv: Konto im Soll) –
+# grün und mit Haken läse er sich wie ein Geldeingang. Die Liste zeigt ihn deshalb wie die Forderung ohne Haken und Farbe und mit Minuszeichen;
+# gespeichert bleibt er, wie er ist: Die Maske zeigt den gebuchten Betrag, und der Betragsfilter der Liste rechnet mit ihm (``data-amount``).
+# Fester Text, wird beim Ausgeben maskiert.
+REVERSAL_HINT = ('Stornorechnung oder Gutschrift: Sie nimmt die Forderung an den Kunden zurück – kein Geldabgang und keine Ausgabe. Gebucht ist die '
+                 'Umbuchung mit positivem Betrag; die Liste zeigt ihn mit Minuszeichen.')
+
+
 # Die Zeile eines Zahlungssatzes (Marke ``invoice_payment``) im Buchungssatz-Editor: Der Hinweis unter dem Text und der Titel des ✕ (feste Sätze, werden beim Ausgeben maskiert).
 # Der Editor schreibt so einen Satz nie (``handlers._plan_split_rows``); das ✕ entfernt die ganze Zuordnung.
 SPLIT_LOCKED_HINT = 'Rechnungszahlung – hier nicht änderbar'
@@ -61,6 +70,11 @@ def is_zero_movement(amount):
 def _zero_movement_badge():
     """Das graue Abzeichen einer Bankbewegung über 0,00 € ohne Buchungssatz (fester Text, maskiert)."""
     return f"<span class='badge bg-gray' title='{_attr(ZERO_MOVEMENT_HINT)}'>0,00</span>"
+
+
+def _reversal_badge():
+    """Das graue Abzeichen „Storno“ – für die Rücknahme einer Forderung als Einzelzeile, als Gruppe und als Kindzeile (fester Text, maskiert)."""
+    return f"<span class='badge bg-gray' title='{_attr(REVERSAL_HINT)}'>Storno</span>"
 
 
 def _receivable_badge():
@@ -1758,6 +1772,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     standalone = [item['booking'] for item in bookings if item['type'] == 'normal']
     standalone += [member['booking'] for item in bookings if item['type'] == 'group' for member in item.get('children', [])]
     receivable_ids = db.receivable_entry_ids(booking[0] for booking in standalone)
+    # Und welche nehmen eine Forderung zurück, ohne selbst eine zu sein (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“)? Nur Anzeige.
+    reversal_ids = db.receivable_reversal_ids(booking[0] for booking in standalone) - receivable_ids
 
     # ROHE Namen: escaped wird erst bei der Ausgabe (die Zellen escapen selbst;
     # doppeltes Escaping machte aus '&' sichtbares '&amp;')
@@ -1832,12 +1848,20 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                             if all_booked else "")
             row_class    = 'transaction-row group-row row-ok' if all_booked else 'transaction-row group-row'
             amount_style = f" style='color:{amount_color}'"
+            shown_amount = amount
             if all_receivables:
                 # Lauter Forderungen (eine Rechnung mit mehreren Steuersätzen bucht je Satz eine): wie die einzelne Forderung weder gebucht noch Geld –
                 # kein Haken, kein grüner Hintergrund, kein Grün/Rot am Betrag. Eine gemischte Gruppe bleibt, wie sie ist.
                 status_badge = _receivable_badge()
                 row_class    = 'transaction-row group-row'
                 amount_style = ''
+            elif bool(children) and all(ch['booking'][0] in reversal_ids for ch in children):
+                # Lauter Rücknahmen (eine Stornorechnung mit mehreren Steuersätzen): wie die einzelne – ohne Haken und Farbe, die Summe mit Minuszeichen.
+                # Eine gemischte Gruppe bleibt in der Kopfzeile, wie sie ist (die Summe der gebuchten Beträge); nur ihre Kindzeilen zeigen das Minuszeichen.
+                status_badge = _reversal_badge()
+                row_class    = 'transaction-row group-row'
+                amount_style = ''
+                shown_amount = -amount
             s+= (f"<tr class='{row_class}' "
                  f"data-group-id='{gid}' "
                  f"data-account-id='{_attr(account_id)}' "
@@ -1852,7 +1876,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             s+= f"<td>{date_booking}</td>"
             s+= f"<td title='{first_recip}'>{first_recip}</td>"
             s+= f"<td title='{first_text}'>{first_text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(amount, symbol=False)}</td>"
+            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
             s+= f"<td>{currency}</td>"
             s+= f"<td></td>"
             s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
@@ -2062,15 +2086,20 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 # Betrag. Die Sätze unter einer Bankbewegung stehen nie in ``receivable_ids`` (nach ihnen fragt die Liste nicht): Sie bleiben, wie sie sind.
                 status_badge = _receivable_badge()
                 amount_style = ''
+            elif booking_id in reversal_ids:
+                # Die Rücknahme einer Forderung als Mitglied einer Gruppe: wie die Einzelzeile – kein Haken, keine Farbe, der Betrag mit Minuszeichen
+                status_badge = _reversal_badge()
+                amount_style = ''
             elif coa_id:
                 status_badge = "<span class='badge bg-green' title='Buchung vollst\u00e4ndig gebucht'>\u2713</span>"
             else:
                 status_badge = ""
+            shown_amount = -(amount or 0) if booking_id in reversal_ids else (amount or 0)
             s+= (f"<tr class='child-row' data-parent-group='{gid}' style='display:none'>")
             s+= f"<td class='child-indent'>{date_booking}</td>"
             s+= f"<td title='{recipient}'>{recipient}</td>"
             s+= f"<td title='{text}'>{text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(amount or 0, symbol=False)}</td>"
+            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
             s+= f"<td>{currency}</td>"
             s+= f"<td>{_fmt_rate(booking[13])}</td>"
             s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
@@ -2108,6 +2137,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 # Die Forderung entsteht mit dem Versenden der Rechnung: weder gebucht noch Geld – kein Haken, kein Grün/Rot am Betrag
                 status_badge = _receivable_badge()
                 amount_style = ''
+            elif booking_id in reversal_ids:
+                # Die Stornorechnung nimmt die Forderung zurück: weder Geld noch Ausgabe – kein Haken, keine Farbe, der Betrag mit Minuszeichen
+                status_badge = _reversal_badge()
+                amount_style = ''
             elif coa_id:
                 status_badge = "<span class='badge bg-green' title='Buchung vollst\u00e4ndig gebucht'>\u2713</span>"
             else:
@@ -2120,10 +2153,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                  f"data-amount='{amount}' "
                  f"data-recipient='{recipient}' "
                  f"data-text='{text}'>")
+            shown_amount = -(amount or 0) if booking_id in reversal_ids else (amount or 0)
             s+= f"<td>{date_booking}</td>"
             s+= f"<td title='{recipient}'>{recipient}</td>"
             s+= f"<td title='{text}'>{text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(amount or 0, symbol=False)}</td>"
+            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
             s+= f"<td>{currency}</td>"
             s+= f"<td>{_fmt_rate(booking[13])}</td>"
             s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"

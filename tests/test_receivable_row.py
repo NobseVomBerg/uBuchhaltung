@@ -32,7 +32,7 @@ import db.matching as matching
 from db import Database
 from server import pages_transactions
 from server.handlers import link_booking_to_invoice_capped
-from server.pages_transactions import RECEIVABLE_HINT, PageTransactions
+from server.pages_transactions import RECEIVABLE_HINT, REVERSAL_HINT, PageTransactions
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.invoice_world import query_rows
 from tests.test_invoice_storno import USER, world   # noqa: F401  (``world`` ist die Fixture)
@@ -758,3 +758,161 @@ def test_list_asks_the_connection_once_for_all_standalone_rows(world, monkeypatc
     assert len(asks) == 1
     asked = [int(booking_id) for booking_id in re.search(r'AND ID IN \(([\d,]+)\)\s*$', asks[0]).group(1).split(',')]
     assert sorted(asked) == sorted([*members, expense])
+
+
+# ── Die Rücknahme einer Forderung: „4405 an 10000“ mit positivem Betrag und der Nummer einer Stornorechnung ─────────────
+
+REVERSAL_DAY = '2026-04-12'            # ein anderer Tag als der der Gegenbuchung der App (2026-04-10): Die Sätze bilden keine gemeinsame Gruppe mit ihr
+REVERSAL_BADGE = ('badge bg-gray', REVERSAL_HINT, 'Storno')
+
+
+def _storno_invoice(db):
+    """Eine versendete und stornierte Rechnung: Die Stornorechnung hat negatives Brutto und eine Nummer. Returns ``(Nummer, Gegenbuchung der App)``."""
+    invoice_id, _receivable = _sent_invoice(db, 'R26-0001', gross=59.50, day='2026-04-01')
+    storno = db.cancel_invoice(invoice_id, '2026-04-10', 'tester', today=storno_today())
+    assert storno.ok and storno.counter_booked, storno.message
+    assert _coa(db, 4405) is not None and _coa(db, 10000) is not None
+    [row] = query_rows(db, 'SELECT SumGross FROM Invoices WHERE ID = ?', storno.storno_id)
+    assert row['SumGross'] < 0
+    assert storno.storno_number
+    return storno.storno_number, db.get_receivable_booking(storno.storno_id)
+
+
+def _reversal(db, number, amount='59.50', day=REVERSAL_DAY, text='Storno Probe', **kwargs):
+    """Ein eigenständiger Satz „4405 an 10000“ – so bucht ein importierter Bestand eine Stornorechnung."""
+    parts = dict(coa_id=_coa(db, 4405), counter_coa_id=_coa(db, 10000), booking_type='entry', document_number=number,
+                 recipient_client='Käufer AG', text=text)
+    parts.update(kwargs)
+    return db.insert_booking(day, Decimal(amount), **parts)
+
+
+def test_reversal_of_a_receivable_is_found_and_is_no_receivable(tmp_db):
+    """„4405 an 10000“ mit positivem Betrag und der Nummer einer Rechnung mit negativem Brutto ist die Rücknahme einer Forderung – keine Forderung."""
+    number, _counter = _storno_invoice(tmp_db)
+    reversal = _reversal(tmp_db, number)
+
+    assert tmp_db.receivable_reversal_ids([reversal]) == {reversal}
+    assert reversal not in tmp_db.receivable_entry_ids([reversal])
+
+
+def test_reversal_ids_ignore_every_other_booking(tmp_db):
+    """Jede Abweichung für sich: gewöhnliche Rechnung, keine Beleg-Nr., Kind einer Bankbewegung, Zahlungskonto, negativer Betrag, die Gegenbuchung der App,
+    Bankzeile – keine ist eine Rücknahme."""
+    number, counter = _storno_invoice(tmp_db)
+    _ordinary_invoice, _ordinary_receivable = _sent_invoice(tmp_db, 'R26-0002', gross=119.00, day='2026-05-02')
+    account = _bank_account(tmp_db)
+    bank = tmp_db.insert_booking('2026-04-12', Decimal('59.50'), account_id=account, booking_type='bank', recipient_client='Käufer AG')
+
+    ordinary = _reversal(tmp_db, 'R26-0002')
+    without_number = _reversal(tmp_db, None)
+    child = _reversal(tmp_db, number, parent_booking_id=bank)
+    payment_account = _reversal(tmp_db, number, coa_id=_coa(tmp_db, 1800))
+    negative = _reversal(tmp_db, number, amount='-59.50')
+    bank_row = _reversal(tmp_db, number, booking_type='bank')
+    everything = [ordinary, without_number, child, payment_account, negative, counter, bank_row, bank]
+
+    assert tmp_db.receivable_reversal_ids(everything) == set()
+    assert negative in tmp_db.receivable_entry_ids([negative])             # „4405 an 10000“ negativ ist nach der Bedingung eine Forderung
+    assert counter in tmp_db.receivable_entry_ids([counter])               # die Gegenbuchung der App („10000 an 4405“, negativ) ebenso
+    assert tmp_db.get_booking_by_id(counter)[11] < 0
+
+
+def test_no_ids_no_reversals(tmp_db):
+    _storno_invoice(tmp_db)
+
+    assert tmp_db.receivable_reversal_ids([]) == set()
+    assert tmp_db.receivable_reversal_ids(iter(())) == set()           # die Liste übergibt einen Generator
+
+
+def test_reversal_hint_wording_and_brand_free():
+    """Der Text am Abzeichen „Storno“ steht fest und nennt keinen Marken- oder Produktnamen."""
+    assert REVERSAL_HINT == ('Stornorechnung oder Gutschrift: Sie nimmt die Forderung an den Kunden zurück – kein Geldabgang und keine Ausgabe. Gebucht ist die '
+                             'Umbuchung mit positivem Betrag; die Liste zeigt ihn mit Minuszeichen.')
+    assert not re.search(r'wiso|datev|lexware|sevdesk|buhl', REVERSAL_HINT, re.I)
+
+
+def test_reversal_row_shows_storno_badge_and_a_minus_sign(tmp_db):
+    """Die Rücknahme steht mit dem Abzeichen „Storno“ da – kein Haken, keine Farbe am Betrag, der Betrag mit Minuszeichen; gebucht bleibt er positiv
+    (``data-amount``). Die Gegenbuchung der App daneben behält ihr Abzeichen „Forderung“."""
+    number, _counter = _storno_invoice(tmp_db)
+    _reversal(tmp_db, number)
+    page = _page(tmp_db)
+    table = Table(page)
+
+    row = table.row('Storno Probe')
+
+    assert _badges(row) == [REVERSAL_BADGE]
+    assert CHECK_MARK not in row.cells[ACTIONS].text
+    assert row.cells[AMOUNT].attrs == {}                                # kein style: nicht grün, nicht rot
+    assert row.cells[AMOUNT].text == '-59,50'
+    assert row.attrs['data-amount'] == '59.5000'                        # gebucht bleibt der Betrag positiv
+    assert row.classes == ['transaction-row']
+    [html] = [html for html in _row_html(page) if 'Storno Probe' in html]
+    assert 'bg-green' not in html and 'color:' not in html
+    assert f"<span class='badge bg-gray' title='{REVERSAL_HINT}'>Storno</span>" in html
+    counter = table.row(f'Stornorechnung {number} Käufer AG')
+    assert _badges(counter) == [RECEIVABLE_BADGE]
+
+
+def test_group_of_reversals_shows_storno_badge_and_minus_sums(tmp_db):
+    """Zwei Rücknahmen derselben Stornorechnung am selben Tag stehen als Gruppe da: Kopfzeile mit „Storno“, ohne ``row-ok``, die Summe mit Minuszeichen;
+    beide Kindzeilen mit „Storno“, ohne Farbe, mit Minuszeichen."""
+    number, _counter = _storno_invoice(tmp_db)
+    _reversal(tmp_db, number, amount='30.00', text='Storno eins')
+    _reversal(tmp_db, number, amount='29.50', text='Storno zwei')
+    table = _table(tmp_db)
+
+    (group,) = [row for row in _groups(table) if row.cells[DOCNR].text == number]
+
+    assert _badges(group) == [REVERSAL_BADGE]
+    assert group.classes == ['transaction-row', 'group-row']              # kein ``row-ok``
+    assert group.cells[AMOUNT].attrs == {}
+    assert group.cells[AMOUNT].text == '-59,50'
+    assert group.cells[SKR].badges[0].text == 'Split 2×'
+    members = _members(table, group)
+    assert sorted(member.cells[AMOUNT].text for member in members) == ['-29,50', '-30,00']
+    for member in members:
+        assert _badges(member) == [REVERSAL_BADGE]
+        assert member.cells[AMOUNT].attrs == {}
+        assert CHECK_MARK not in member.cells[ACTIONS].text
+
+
+def test_mixed_group_with_a_reversal_keeps_its_header(tmp_db):
+    """Eine Rücknahme und ein gewöhnlicher Satz derselben Beleg-Nr. am selben Tag: Die Kopfzeile bleibt, wie sie war (kein „Storno“); nur die Kindzeile der
+    Rücknahme trägt das Abzeichen und den Betrag mit Minuszeichen."""
+    number, _counter = _storno_invoice(tmp_db)
+    _reversal(tmp_db, number, amount='59.50', text='Storno Probe')
+    _expense(tmp_db, day=REVERSAL_DAY, amount='-35.70', number=number, text='Von Hand zum selben Beleg')
+    table = _table(tmp_db)
+
+    (group,) = [row for row in _groups(table) if row.cells[DOCNR].text == number]
+
+    assert 'Storno' not in [badge.text for badge in group.cells[ACTIONS].badges]
+    assert _badges(group) == [CHECKED]
+    members = _members(table, group)
+    assert len(members) == 2
+    reversal = next(member for member in members if member.cells[TEXT].text == 'Storno Probe')
+    other = next(member for member in members if member is not reversal)
+    assert _badges(reversal) == [REVERSAL_BADGE]
+    assert reversal.cells[AMOUNT].attrs == {} and reversal.cells[AMOUNT].text == '-59,50'
+    assert _badges(other) == [CHECKED]
+    assert other.cells[AMOUNT].attrs == {'style': 'color:red'}
+
+
+def test_reversal_hint_is_masked(tmp_db, monkeypatch):
+    """Der Hinweistext des Abzeichens „Storno“ wird maskiert ausgegeben – an der Einzelzeile, an der Gruppe und an ihren Kindzeilen."""
+    number, _counter = _storno_invoice(tmp_db)
+    _reversal(tmp_db, number, text='Storno Einzel', day='2026-04-13')
+    _reversal(tmp_db, number, amount='30.00', text='Storno eins')
+    _reversal(tmp_db, number, amount='29.50', text='Storno zwei')
+    benign = _page(tmp_db)
+    hostile = "x' onmouseover='alert(1)' data-x=\"y\" <b>&amp;"
+    monkeypatch.setattr(pages_transactions, 'REVERSAL_HINT', hostile)
+
+    page = _page(tmp_db)
+
+    assert hostile not in page
+    assert_same_structure(page, benign)
+    badges = [attrs for tag, attrs in Dom(page).tags if tag == 'span' and attrs.get('class') == 'badge bg-gray' and attrs.get('title') == hostile]
+    assert len(badges) == 4                                                # Einzelzeile, Gruppe und ihre beiden Sätze
+    assert all(set(attrs) == {'class', 'title'} for attrs in badges)

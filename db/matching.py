@@ -1230,6 +1230,48 @@ class MatchingMixin:
         finally:
             conn.close()
 
+    def receivable_reversal_ids(self, ids):
+        """Welche dieser Buchungen nehmen die Forderung einer Rechnung zurück, ohne selbst eine Forderung zu sein? Returns die IDs als ``set``.
+
+        Die Buchung einer Rechnung mit negativem Brutto (Stornorechnung, Gutschrift) in der Schreibweise „Wartekonto an Debitoren“ – so führt sie
+        ein importierter Bestand; die App
+        selbst bucht „Debitoren an Wartekonto“ mit negativem Betrag, und das ist eine Forderung nach ``receivable_condition``. Gemeint ist ein
+        eigenständiger Satz (``BookingType = 'entry'``, an keiner Bankbewegung) mit den Debitoren 10000 als Gegenkonto und positivem Betrag
+        (10000 im Haben), einem Konto auf der anderen Seite, auf keiner Seite ein Zahlungskonto, dessen Beleg-Nr. die Nummer einer Rechnung mit
+        negativem Brutto ist. Ohne eine solche Rechnung ist „… an 10000“ eine Erlösminderung oder ein Forderungsverlust und gehört nicht dazu.
+
+        NUR für die Anzeige der Liste der Buchungen (kein Haken, kein Grün, der Betrag mit Minuszeichen): Abgleich, Löschen und Prüflisten
+        fragen weiter allein ``receivable_condition`` – ein solcher Satz ist dort keine Forderung. Rein lesend, EINE Abfrage je Liste."""
+        ids = [int(booking_id) for booking_id in ids]
+        if not ids:
+            return set()
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute('SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?', (self.DEBTOR_ACCOUNT_NUMBER,))
+            debtor_coa_ids = [row[0] for row in cursor.fetchall()]
+            if not debtor_coa_ids:
+                return set()
+            payment_coa_ids = sorted(self._get_payment_coa_ids(cursor))
+            debtor = ','.join('?' * len(debtor_coa_ids))
+            payment = ','.join('?' * len(payment_coa_ids))
+            # COALESCE auf jeder Seite, wie in ``receivable_condition``: Die Bedingung ist nie NULL
+            condition = (f"BookingType = 'entry' AND ParentBooking_ID IS NULL"
+                         f" AND COALESCE(CounterCOA_ID, -1) IN ({debtor}) AND COALESCE(Amount, 0) > 0"
+                         f" AND COA_ID IS NOT NULL AND COALESCE(COA_ID, -1) NOT IN ({debtor})"
+                         f" AND COALESCE(COA_ID, -1) NOT IN ({payment}) AND COALESCE(CounterCOA_ID, -1) NOT IN ({payment})"
+                         f" AND EXISTS (SELECT 1 FROM Invoices cancellation"
+                         f" WHERE cancellation.InvoiceNumber = Bookings.DocumentNumber AND cancellation.SumGross < 0)")
+            params = list(debtor_coa_ids) * 2 + payment_coa_ids * 2
+            found = set()
+            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
+                chunk = ids[start:start + _ID_CHUNK]
+                found.update(row[0] for row in conn.execute(
+                    f"SELECT ID FROM Bookings WHERE {condition} AND ID IN ({','.join('?' * len(chunk))})", params + chunk))
+            return found
+        finally:
+            conn.close()
+
     def find_unbalanced_splits(self, date_from: str, date_to: str):
         """Bankbewegungen im Zeitraum, deren Buchungssätze nicht aufgehen.
 
