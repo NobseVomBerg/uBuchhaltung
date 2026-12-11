@@ -40,6 +40,13 @@
   Brutto – und keine Seite ein Zahlungskonto) schließt sie aus Auto-Abgleich und Editor-Kandidaten aus; `delete_transaction` hängt sie ab statt
   zu löschen. „… an 10000“ (Erlösminderung, Skonto, Forderungsverlust) ist keine Forderung und geht mit seiner Bewegung. Alle Stellen suchen
   die Forderung über diese Bedingung (auch `assign_invoice_payment`, `get_receivable_booking`).
+- **Rücknahme einer Forderung in der Liste – nur Anzeige:** Ein eigenständiger Satz „Wartekonto an 10000“ mit positivem Betrag, dessen Beleg-Nr.
+  die Nummer einer Rechnung mit negativem Brutto ist (die Buchung einer Stornorechnung oder Gutschrift, wie ein importierter Bestand sie führt;
+  keine Seite ein Zahlungskonto), ist nach `receivable_condition` KEINE Forderung und bleibt es für Abgleich, Löschen und Prüflisten. Die Liste der Buchungen
+  erkennt ihn mit `Database.receivable_reversal_ids` (EINE Abfrage je Liste) und zeigt ihn wie die Forderung ohne Haken und Farbe, mit dem
+  Abzeichen „Storno“ und dem Betrag mit Minuszeichen – als Einzelzeile, als Kindzeile und als Gruppe aus lauter solchen Sätzen (eine gemischte
+  Gruppe behält in der Kopfzeile die Summe der gebuchten Beträge). Gespeichert bleibt der Betrag, wie er ist: Die Maske zeigt ihn positiv, und
+  der Betragsfilter der Liste rechnet mit ihm (`data-amount`). `tests/test_receivable_row.py`
 - Buchungsliste: Forderung (eigenständig) trägt graues Abzeichen „Forderung“ statt Haken, ungefärbten Betrag (`Database.receivable_entry_ids`,
   EINE Abfrage je Seite, nie für Sätze unter einer Bankbewegung). Gruppe „Split n×“: Sind ALLE Mitglieder Forderungen, trägt die Kopfzeile das
   Abzeichen (kein `row-ok`, ungefärbter Betrag); gemischte Gruppe behält ihre Kopfzeile, nur Forderungs-Kindzeilen tragen es.
