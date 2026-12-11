@@ -81,6 +81,10 @@ def rows_by_number(db, span, **options):
     return rows
 
 
+#: Die Konten des Lohnblocks (Bereiche einschließlich), noch einmal ausgeschrieben – unabhängig von ``db.reporting``
+PAYROLL = ((3720, 3725), (3727, 3759), (3770, 3785), (3790, 3796))
+
+
 def expected_lines(db, span):
     """Die Werte der Zeilen für eine Spanne, noch einmal gerechnet aus den Zeilen der EÜR, den Umbuchungen ohne Geldfluss (``get_euer_data(…,
     only_asset_transfers=True)``) und den Bereichen – so, wie die Rechenregel sie nennt (nicht mit dem Code von ``build_liquidity``): Ergebnis,
@@ -99,7 +103,8 @@ def expected_lines(db, span):
         'noncash_other': -sum(value for number, value in transfers.items() if not disposal(number) and group_of(number) != 'depreciation'),
         'financing_in_result': -sum(value for number, value in rows.items() if in_result(number) and group_of(number) == 'liabilities'),
         'assets': sum(value for number, value in rows.items() if section[number] is None and number < 1000),
-        'financing': sum(value for number, value in rows.items() if 3000 <= number <= 3799 and section[number] in ('expense', 'other')),
+        'financing': sum(value for number, value in rows.items() if 3000 <= number <= 3799 and not any(low <= number <= high for low, high in PAYROLL)
+                      and section[number] in ('expense', 'other')),
         'withdrawals': sum(value for number, value in rows.items() if 2100 <= number <= 2179),
         'deposits': sum(value for number, value in rows.items() if 2180 <= number <= 2199),
     }

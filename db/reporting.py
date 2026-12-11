@@ -58,8 +58,24 @@ def is_income_account(account_number) -> bool:
     return INCOME_ACCOUNT_RANGE[0] <= nr <= INCOME_ACCOUNT_RANGE[1]
 
 
-# „Sonstige Ausgaben“ der EÜR-Seite: Die Konten werden angezeigt, zählen aber nicht im Ergebnis.
-OTHER_EXPENSE_ACCOUNTS = frozenset({3160, 3720, 3740})
+# „Sonstige Ausgaben“ der EÜR-Seite: Die Konten werden angezeigt, zählen aber nicht im Ergebnis (die Tilgung eines Bankdarlehens).
+OTHER_EXPENSE_ACCOUNTS = frozenset({3160})
+
+# Der Lohnblock des SKR04: Verbindlichkeiten aus Lohn und Gehalt, aus Einbehaltungen, aus Lohn- und Kirchensteuer, im Rahmen der sozialen
+# Sicherheit und aus Vermögensbildung, dazu die Lohn- und Gehaltsverrechnung (3726 Bauabzug, 3760–3769 und 3786–3789 gehören nicht dazu).
+# Wer den Lohn über diese Konten zahlt, hat im Bestand oft nur die Zahlung. Die Zahlung ist der Abfluss: Sie zählt als Betriebsausgabe und steht in
+# der betriebswirtschaftlichen Auswertung unter „Personal“, eine Erstattung mindert sie. Die Einbuchung des Aufwands („Personalkonto an 3720“)
+# zählt nicht doppelt: Eigenständig und ohne Kasse liest die EÜR sie nicht (kein Geldfluss); wo sie sie liest (unter einer Bankbewegung, auf einer
+# Kasse), bucht die Umbuchung beide Seiten gegeneinander, beide unter „Personal“ – netto 0. Ein Konto des Blocks, das zugleich eigenes Geldkonto
+# ist, bleibt wie jedes Geldkonto außerhalb (``euer_section``). EINE Stelle für ``bwa.group_of`` und die Liquiditätsrechnung.
+PAYROLL_ACCOUNT_RANGES = ((3720, 3725), (3727, 3759), (3770, 3785), (3790, 3796))
+
+
+def is_payroll_account(account_number) -> bool:
+    """True für ein Konto des Lohnblocks (``PAYROLL_ACCOUNT_RANGES``). Nur eine ganze Zahl (kein ``bool``) hat einen Bereich."""
+    if isinstance(account_number, bool) or not isinstance(account_number, int):
+        return False
+    return any(low <= account_number <= high for low, high in PAYROLL_ACCOUNT_RANGES)
 
 
 def bank_skr_numbers(accounts) -> set:
@@ -75,7 +91,8 @@ def euer_section(account_number, bank_numbers) -> str | None:
     * ``'other'``   – „Sonstige Ausgaben“ (``OTHER_EXPENSE_ACCOUNTS``): angezeigt, aber nicht im Ergebnis
     * ``'income'``  – Betriebseinnahme: ein Erlöskonto (``is_income_account``) und die virtuelle Zeile 3806, auf der
       ``get_euer_data`` die Umsatzsteuer aus Einnahmen ausweist
-    * ``'expense'`` – Betriebsausgabe: jedes andere Konto ab 1000
+    * ``'expense'`` – Betriebsausgabe: jedes andere Konto ab 1000 – auch die Konten des Lohnblocks (``PAYROLL_ACCOUNT_RANGES``): Die Zahlung von
+      Lohn, Lohnsteuer und Beiträgen ist der Abfluss
     * ``None``      – steht nicht in der EÜR: die Bestandskonten des Offene-Posten-Verfahrens
       (``NEUTRAL_ACCOUNT_NUMBERS``, auch als zweite Sicherung – ``get_euer_data`` liefert sie ohnehin nie, ein neues
       Wartekonto soll aber nicht durchrutschen), die Geldkonten (``bank_numbers``), Privatkonten (2100–2199) und alles

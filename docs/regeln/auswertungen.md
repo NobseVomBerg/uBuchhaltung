@@ -188,7 +188,17 @@
 - `db/bwa.py`, `server/pages_bwa.py`, `export/pdf_bwa.py`, `export/csv_bwa.py`; `GET /bwa`, `/bwa/pdf`, `/bwa/csv`. Reine Umgruppierung von
   `get_euer_data` ohne Kontofilter. Einnahme/Ausgabe/„nicht im Ergebnis“ entscheidet EINE Funktion, `reporting.euer_section` (nutzt auch
   das Dashboard; `tests/test_bwa.py` hält die Regel für alle Kontonummern fest).
-- Gruppen als Daten in `db/bwa.py` (`RANGES`, `EXCEPTIONS`, `group_of`); keine nutzerpflegbaren Gruppen (Schemaänderung). Ein Konto ohne
+- **Lohnblock** (`reporting.PAYROLL_ACCOUNT_RANGES`: 3720–3725, 3727–3759, 3770–3785, 3790–3796 – Verbindlichkeiten aus Lohn und Gehalt, aus
+  Lohn- und Kirchensteuer, im Rahmen der sozialen Sicherheit, aus Vermögensbildung, Lohn- und Gehaltsverrechnung): Die Zahlung ist der Abfluss.
+  Sie zählt als Betriebsausgabe (`euer_section` → `expense`), steht in der BWA unter „Personal“ (`group_of` prüft den Block vor den Bereichen)
+  und in der Liquiditätsrechnung im Ergebnis und in keiner weiteren Zeile (`liquidity._is_financing`); eine Erstattung mindert sie. Die
+  Einbuchung des Aufwands („Personalkonto an 3720“) zählt nicht doppelt: Eigenständig und ohne Kasse liest die EÜR sie nicht; unter einer
+  Bankbewegung oder auf einer Kasse bucht die Umbuchung beide Seiten gegeneinander, beide unter „Personal“ – netto 0. Ein Konto des Blocks,
+  das zugleich eigenes Geldkonto ist, bleibt wie jedes Geldkonto außerhalb. Unter „Sonstige Ausgaben“
+  (angezeigt, nicht im Ergebnis) steht nur 3160 (`OTHER_EXPENSE_ACCOUNTS`). Jedes andere Konto 3000–3799 zählt als Ausgabe der Gruppe
+  „Tilgungen und Verbindlichkeiten“. `tests/test_bwa.py`, `tests/test_euer_view.py`, `tests/test_liquidity.py`
+- Gruppen als Daten in `db/bwa.py` (`RANGES`, `EXCEPTIONS`, `group_of`) und der Lohnblock aus `reporting.PAYROLL_ACCOUNT_RANGES`; keine
+  nutzerpflegbaren Gruppen (Schemaänderung). Ein Konto ohne
   Gruppe steht unter „Nicht zugeordnet“ und zählt im Ergebnis – nie still in einer anderen Gruppe. Konten 3800–3849 außer 3806 gehen je
   Konto und Zeitraum nach Vorzeichen des Saldos zu Erstattungen (> 0, unter Betriebseinnahmen) bzw. Zahlungen.
 - Invarianten (Test, Minor-Wert, Testwelt und Demobestand): Ergebnis = EÜR-Ergebnis; Betriebseinnahmen − Erstattungen = Summe der
@@ -311,9 +321,9 @@
   Umbuchungen Anlage ↔ Erfolgskonto):
   1. Ergebnis = BWA. 2. Abschreibungen = −Σ U der BWA-Gruppe `depreciation` (6200–6299). 3. Anlagenabgänge zum Restbuchwert = −Σ U der Konten
      4855–4858, 6895–6898 (`DISPOSAL_RANGES`). 3a. Übrige Umbuchungen ohne Geldfluss = −Σ U jedes anderen Kontos (nur bei Wert).
-  4. Darlehen/Verbindlichkeiten im Ergebnis = BWA-Gruppe `liabilities` (3000–3799 außer 3160, 3720, 3740), herausgerechnet.
+  4. Darlehen/Verbindlichkeiten im Ergebnis = BWA-Gruppe `liabilities` (3000–3799 ohne 3160 und ohne den Lohnblock), herausgerechnet.
   5. Zwischensumme „Ergebnis vor Abschreibungen und Darlehen“ = 1 + 2 + 3 + 3a + 4.
-  6. Anlagenzugänge = Σ R der Konten unter 1000 außerhalb des Ergebnisses. 7. Darlehen/Verbindlichkeiten = Σ R aller Konten 3000–3799.
+  6. Anlagenzugänge = Σ R der Konten unter 1000 außerhalb des Ergebnisses. 7. Darlehen/Verbindlichkeiten = Σ R aller Konten 3000–3799 außer dem Lohnblock.
   8. Privatentnahmen 2100–2179. 9. Privateinlagen 2180–2199. 10. Übrige Konten außerhalb des Ergebnisses (erwartet 0, nur bei Wert).
   11. Veränderung laut Überleitung = 5 bis 10. 12. Bankbewegungen ohne Buchungssatz (Bezeichnung nennt ihre Zahl).
   13. **Nicht zugeordnet** = Ist − (11 + 12), steht immer da, auch bei 0,00.

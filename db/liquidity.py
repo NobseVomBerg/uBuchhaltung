@@ -21,10 +21,10 @@ Die Rechnung hat keine eigene Lesart der Buchungen. Sie nimmt drei Quellen und s
   + Abschreibungen                                  kein Geldabfluss: Umbuchungen Anlage ↔ Erfolgskonto auf den Konten der BWA-Gruppe ``depreciation``
   + Anlagenabgänge zum Restbuchwert                 kein Geldzufluss: dieselben Umbuchungen auf den Konten von ``DISPOSAL_RANGES``
   + Übrige Umbuchungen ohne Geldfluss               dieselben Umbuchungen auf jedem anderen Konto; steht nur bei einem Wert
-  + Darlehen und Verbindlichkeiten im Ergebnis      herausgerechnet: BWA-Gruppe ``liabilities`` (3000–3799 außer 3160, 3720, 3740)
+  + Darlehen und Verbindlichkeiten im Ergebnis      herausgerechnet: BWA-Gruppe ``liabilities`` (3000–3799 ohne 3160 und ohne den Lohnblock)
   = Ergebnis vor Abschreibungen und Darlehen
   + Anlagenzugänge                                  Zahlungen auf Anlagekonten (unter 1000), nicht im Ergebnis
-  + Darlehen und Verbindlichkeiten                  alle Konten 3000–3799 (Aufnahme +, Tilgung −)
+  + Darlehen und Verbindlichkeiten                  alle Konten 3000–3799 außer dem Lohnblock (Aufnahme +, Tilgung −)
   + Privatentnahmen, + Privateinlagen               2100–2179 bzw. 2180–2199
   + übrige Konten außerhalb des Ergebnisses         erwartet 0, steht nur bei einem Wert
   = Veränderung der flüssigen Mittel laut Überleitung
@@ -44,12 +44,12 @@ from dataclasses import dataclass, field
 
 from money import to_minor
 from .bwa import (VARIANT_PREVIOUS, VARIANT_YEAR, Column, PREVIOUS_OF, change_percent, format_amount, format_percent, group_of, periods_for)
-from .reporting import euer_section
+from .reporting import euer_section, is_payroll_account
 
 # ── Bereiche als Daten ────────────────────────────────────────────────────────
 
 DISPOSAL_RANGES = ((4855, 4858), (6895, 6898))       # Restbuchwert beim Abgang (Buchgewinn, Buchverlust): Ertrag bzw. Aufwand ohne Geldfluss
-FINANCING_RANGE = (3000, 3799)                       # Darlehen und Verbindlichkeiten (die BWA-Gruppe ``liabilities`` plus 3160, 3720, 3740)
+FINANCING_RANGE = (3000, 3799)                       # Darlehen und Verbindlichkeiten (die BWA-Gruppe ``liabilities`` plus 3160) – ohne den Lohnblock, ``_is_financing``
 WITHDRAWAL_RANGE = (2100, 2179)                      # Privatentnahmen
 DEPOSIT_RANGE = (2180, 2199)                         # Privateinlagen
 ASSET_LIMIT = 1000                                   # darunter liegen die Anlagekonten (dieselbe Grenze wie in ``euer_section``)
@@ -65,6 +65,12 @@ def _whole(number) -> bool:
     return isinstance(number, int) and not isinstance(number, bool)
 
 
+def _is_financing(number) -> bool:
+    """Ein Konto der Zeile „Darlehen und Verbindlichkeiten“: im Bereich, aber kein Konto des Lohnblocks (``reporting.is_payroll_account``) – eine
+    Lohnzahlung ist ein Abfluss des laufenden Betriebs, steht im Ergebnis unter „Personal“ und bleibt dort."""
+    return _within(number, FINANCING_RANGE) and not is_payroll_account(number)
+
+
 # ── Texte ─────────────────────────────────────────────────────────────────────
 
 TITLE = 'Liquiditätsrechnung'
@@ -73,7 +79,8 @@ SIGN_TEXT = 'Jeder Wert steht mit seiner Wirkung auf die flüssigen Mittel (Bank
 METHOD_TEXT = ('Ausgangspunkt ist das Ergebnis der betriebswirtschaftlichen Auswertung. Abschreibungen und Anlagenabgänge zum Restbuchwert, '
                'die als Umbuchung zwischen Anlage- und Erfolgskonto gebucht sind, bewegen kein Geld und werden zurückgerechnet – eine direkt '
                'bezahlte Abschreibung bleibt im Ergebnis; Darlehen und Verbindlichkeiten, die schon im Ergebnis stehen, werden herausgenommen '
-               'und als eigene Zeile gezeigt. Dazu kommen Anlagenzugänge, Privatentnahmen und Privateinlagen. Die Veränderung der flüssigen Mittel '
+               'und als eigene Zeile gezeigt – Lohnzahlungen bleiben im Ergebnis. Dazu kommen Anlagenzugänge, Privatentnahmen und Privateinlagen. '
+               'Die Veränderung der flüssigen Mittel '
                'selbst entsteht aus den Bewegungen auf den Bank- und Kassenkonten, ohne Überträge zwischen eigenen Konten.')
 UNASSIGNED_TEXT = ('Diesen Betrag erklärt die Überleitung nicht: Eine Zahlung steht in der Einnahmenüberschussrechnung in einem anderen Monat oder '
                    'mit einem anderen Betrag als auf dem Konto – etwa bei Buchungssätzen mit einem anderen Datum als ihre Bankbewegung oder über '
@@ -203,7 +210,8 @@ def build_liquidity(year: int, month: int, variant: str, periods: dict, euer_row
     Jede Zeile von ``get_euer_data`` steht an genau einer Stelle: Eine Zeile im Ergebnis (``euer_section`` ``income``/``expense``) steckt in der
     ersten Zeile; ``financing_in_result`` hebt nur ihren Anteil aus der BWA heraus. Eine Zeile außerhalb des Ergebnisses steht nach ihrer Nummer unter
     Anlagenzugängen (unter ``ASSET_LIMIT``), Privatentnahmen, Privateinlagen oder – wenn sie in keinen dieser Bereiche passt – unter „Übrige Konten
-    außerhalb des Ergebnisses“; die Konten 3000–3799 (auch 3160, 3720, 3740, die nicht im Ergebnis stehen) stehen unter ``financing``.
+    außerhalb des Ergebnisses“; die Konten 3000–3799 (auch 3160, das nicht im Ergebnis steht) stehen unter ``financing`` – außer denen des
+    Lohnblocks (``_is_financing``): Sie stehen im Ergebnis und nur dort (als eigenes Geldkonto geführt wie jedes Geldkonto unter „Übrige“).
 
     Zurückgerechnet werden nur die Zeilen von ``transfer_rows`` (Vorzeichen −Saldo: ein Aufwand ohne Geldfluss kommt positiv zurück), und nur aus
     ihnen entstehen ``depreciation`` (Konten der BWA-Gruppe ``depreciation``), ``disposals`` (``DISPOSAL_RANGES``) und ``noncash_other`` (jedes andere
@@ -241,9 +249,9 @@ def build_liquidity(year: int, month: int, variant: str, periods: dict, euer_row
         for number, minor in totals[period].items():
             section = sections[number]
             if section in ('income', 'expense'):                 # im Ergebnis: die erste Zeile; hier nur der Teil, der ein anderes Gesicht hat
-                if section == 'expense' and _within(number, FINANCING_RANGE):
+                if section == 'expense' and _is_financing(number):
                     place('financing', number, period, minor, names[number])
-            elif section == 'other' and _within(number, FINANCING_RANGE):
+            elif section == 'other' and _is_financing(number):
                 place('financing', number, period, minor, names[number])
             elif section is None and _whole(number) and number < ASSET_LIMIT:
                 place('assets', number, period, minor, names[number])
