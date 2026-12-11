@@ -1748,8 +1748,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
          "<col class='colActions'></colgroup>")
     s+= ("<tr><th>Datum</th><th>Empfänger/Auftragg.</th><th>Text</th>"
          "<th>Betrag</th><th title='Währung'>Whg.</th>"
-         "<th title='Steuersatz'>St.%</th><th>Konto</th>"
-         "<th>SKR</th><th>Beleg-Nr.</th><th>Aktionen</th></tr>")
+         "<th title='Steuersatz in Prozent'>St.</th><th>Konto</th>"
+         "<th>SKR</th><th title='Belegnummer'>BelegNr.</th><th>Aktionen</th></tr>")
 
     bookings = db.fetch_bookings_grouped(date_from, date_to)
     # Welche eigenständigen Sätze sind die Forderung einer Rechnung – die Einzelzeilen und die Mitglieder einer Gruppe (Beleg ohne Bankbewegung, etwa die

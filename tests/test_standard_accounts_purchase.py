@@ -129,7 +129,7 @@ def data_rows(page):
 
 
 def rate_by_text(db):
-    """Die Spalte „St.%“ der Liste je Text der Zeile (jeder Text steht nur einmal da)."""
+    """Die Spalte „St.“ der Liste je Text der Zeile (jeder Text steht nur einmal da)."""
     shown = {}
     for cells in data_rows(list_page(db)):
         assert cells[TEXT] not in shown, cells[TEXT]
@@ -302,7 +302,7 @@ def test_an_expense_with_7_8_percent_on_5170_through_the_editor_is_saved_as_sent
     assert {cells[SKR]: cells[RATE] for cells in rows if cells[SKR] in ('5170', '5505')} == {'5170': '7,8%', '5505': '5,5%'}
 
 
-# ═══ Die Spalte „St.%“ der Buchungsliste ═════════════════════════════════════
+# ═══ Die Spalte „St.“ der Buchungsliste ═════════════════════════════════════
 
 def test_the_list_shows_every_whole_percent_rate_as_before(tmp_db):
     """Jeder ganzzahlige Satz von 0 bis 100 als Anteil (``p / 100``) steht wie bisher da: die frühere Formel – auf ganze Prozent gerundet – ist hier abgeschrieben."""
