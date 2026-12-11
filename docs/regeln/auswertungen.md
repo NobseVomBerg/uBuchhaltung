@@ -221,8 +221,8 @@
   die Steuer mit dem Nettobetrag des Erlöskontos, gleich welches Vorzeichen: Mit positivem Betrag ist das die zurückgenommene Zahlungsumbuchung
   („Erlöskonto an Wartekonto“ – so schreibt eine Quelle die Rücknahme; die App selbst schreibt die Erstattung als „Wartekonto an Erlöskonto“ mit
   negativem Betrag), sie zieht den Nettobetrag vom Erlöskonto UND ihre Steuer von 3806 ab (`_euer_totals`; `EuerTotals.vat_minor` trägt denselben
-  Summanden). So bucht sie die Summen- und Saldenliste auf der Seite des Erlöskontos (Probe (c)). Die Voranmeldung führt den Satz weiter unter
-  „Nicht zugeordnet“ (T4); die Abstimmung dort zeigt seine Steuer als Abweichung. `tests/test_euer_revenue_reversal.py` (dort auch: die Wartekonten
+  Summanden). So bucht sie die Summen- und Saldenliste auf der Seite des Erlöskontos (Probe (c)). Die Voranmeldung liest den Satz genauso
+  (`ustva.revenue_side`): Er läuft mit umgekehrtem Vorzeichen durch die Erlösregeln und mindert bei 19 oder 7 % die Kennzahl; die Abstimmung dort geht für ihn auf. `tests/test_euer_revenue_reversal.py` (dort auch: die Wartekonten
   sind Bestandskonten der EÜR – sonst griffe der Zweig nicht).
   **Grenzen** (nicht Teil dieser Regel, die Liste liest sie anders als die EÜR): „Erlöskonto an Debitor“ mit Steuer nimmt in der EÜR nur den
   Nettobetrag vom Erlöskonto, die Steuer steht nirgends (die Liste bucht brutto); 6884–6892 gegen ein Wartekonto führt in der EÜR keine
@@ -369,9 +369,16 @@
 - **Zuordnung** (`db.ustva.assign`, rein; jede Regel hat einen Fall in `tests/test_ustva.py`): Jeder Satz steht in genau einer Kennzahl, genau einem Grund unter „Nicht zugeordnet“
   (`UNASSIGNED_REASONS`, in dieser Reihenfolge) oder bei `neutral` – nie mit Steuer. Nicht lesbar (Text, Bruchteil, über 2^63) → `unreadable` (Basis und Steuer 0); Betrag und
   Steuer 0 → neutral. Das Zweckkonto wie in `get_euer_data` (`purpose_first` das Konto, sonst das Gegenkonto; Umbuchung das Gegenkonto).
-  - Spiegel: neutral, mit Steuer `tax_other`. Umbuchung mit Debitor oder Wartekonto auf einer Seite („Rechnungskette“): „4405 an 4400“ nach den Erlösregeln, umgekehrt oder ohne
-    Erlös `transfer_other` (ohne Steuer neutral); Anlage ↔ Erfolgskonto neutral (mit Steuer `tax_other`); Privat ↔ Erfolgskonto `private_transfer`; jede andere Umbuchung neutral,
-    mit Steuer oder Erlöskonto `transfer_other`.
+  - Spiegel: neutral, mit Steuer `tax_other`. Umbuchung mit Debitor oder Wartekonto auf einer Seite („Rechnungskette“): „4405 an 4400“ nach den Erlösregeln. Die zurückgenommene
+    Zahlungsumbuchung „4400 an 4405“ (Erlöskonto 4000–4999 an Wartekonto) ist dieselbe Buchung, von der Seite des Erlöskontos gelesen: „Wartekonto an Erlöskonto“ mit umgekehrtem
+    Vorzeichen von Betrag und Steuer (`revenue_side`, EINE Stelle – auch die Summen der gelesenen Sätze zählen sie so). Sie läuft durch die Erlösregeln und die Regeln zu Herkunft
+    und Datum wie jede Zahlungsumbuchung: Bei 19 oder 7 % mit passender Steuer mindert sie Kz 81 bzw. 86 in dem Zeitraum, in dem sie gebucht ist (die Kennzahl kann negativ werden),
+    sonst steht sie mit Minuszeichen unter ihrem Grund (`other_rate`, `other_date`, `no_bank` …). „Erlöskonto an Debitor“ und 6884–6892 an ein Wartekonto bleiben
+    `transfer_other` (die EÜR liest sie nicht als Rücknahme), ebenso eine Umbuchung der Kette ohne Erlös (ohne Steuer neutral). Anlage ↔ Erfolgskonto neutral (mit Steuer
+    `tax_other`). Privat ↔ Erfolgskonto `private_transfer` – bis auf „Privat an Erlöskonto“ (4000–4999) mit Steuer in einem Satz, den die EÜR liest (unter einer Bankbewegung
+    oder auf einer Kasse), den Privatanteil einer Zahlung („2100 an 4640“): Er zählt nach den Erlösregeln und den Regeln zu Herkunft und Datum, mit dem gebuchten Betrag. Ohne Steuer,
+    in der Gegenrichtung, gegen ein anderes Konto (auch 6884–6892) und eigenständig ohne Kasse bleibt es `private_transfer`. Beide Regeln zählen genau, was die EÜR als Umsatzsteuer führt (`_euer_totals`; `tests/test_euer_revenue_reversal.py`,
+    `test_the_private_share_of_a_payment_counts_in_81_and_the_reconciliation_adds_up`). Jede andere Umbuchung neutral, mit Steuer oder Erlöskonto `transfer_other`.
   - Zahlung: ohne Zweckkonto `no_account`; Wartekonto `waiting`; Erlöskonto (4000–4999 und 6884–6892 ohne die Wartekonten) nach den Erlösregeln; Aufwand oder Anlage (5000–7999 ohne
     6884–6892, 1–999) mit Steuer: ohne Satz `tax_without_rate`, Satz außer 19, 16, 7 und 5 % `input_other_rate` (5,5, 15, 20 % …, z. B. ausländische Steuer – nie Kz 66, sichtbar
     unter „Nicht zugeordnet“; `INPUT_TAX_RATES`, EINE Stelle: die Sätze mit festem Vorsteuerkonto der Summen- und Saldenliste, abgeleitet aus `susa.TAX_ACCOUNTS`), Vorzeichen von Betrag

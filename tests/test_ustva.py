@@ -231,12 +231,30 @@ ASSIGNMENTS = [
     ('T3-4340-to-4185', entry('transfer', 4340, 4185, '100.00'), expect('account_4185', 4185, '100.00', '0')),
     ('T3-4340-to-4184', entry('transfer', 4340, 4184, '100.00'), expect('zero_rate', 4184, '100.00', '0')),
     ('T3-other-rate', entry('transfer', 4405, 4400, '116.00', '16.00', 0.16), expect('other_rate', 4400, '100.00', '16.00')),
-    ('T4-reverse-direction', entry('transfer', 4400, 4405, '-119.00', '-19.00', 0.19), expect('transfer_other', 4400, '-100.00', '-19.00')),
+    # Die zurückgenommene Zahlungsumbuchung „Erlöskonto an Wartekonto“: dieselbe Buchung wie „Wartekonto an Erlöskonto“ mit umgekehrtem Vorzeichen – sie mindert
+    ('T4-reversal-reduces-81', entry('transfer', 4400, 4405, '119.00', '19.00', 0.19), expect(KZ_81, 4400, '-100.00', '-19.00')),
+    ('T4-reversal-reduces-86', entry('transfer', 4300, 4345, '107.00', '7.00', 0.07), expect(KZ_86, 4300, '-100.00', '-7.00')),
+    ('T4-reversal-with-a-negative-amount-is-a-payment', entry('transfer', 4400, 4405, '-119.00', '-19.00', 0.19), expect(KZ_81, 4400, '100.00', '19.00')),
+    ('T4-reversal-other-rate', entry('transfer', 4400, 4405, '116.00', '16.00', 0.16), expect('other_rate', 4400, '-100.00', '-16.00')),
+    ('T4-reversal-without-tax', entry('transfer', 4184, 4340, '100.00'), expect('zero_rate', 4184, '-100.00', '0')),
+    ('T4-reversal-tax-does-not-fit', entry('transfer', 4400, 4405, '119.00', '10.00', 0.19), expect('rate_tax_mismatch', 4400, '-109.00', '-10.00')),
+    ('T4-reversal-in-another-period', entry('transfer', 4400, 4405, '119.00', '19.00', 0.19, parent_date='2026-04-02'), expect('other_date', 4400, '-100.00', '-19.00')),
+    ('T4-revenue-to-debtor-stays', entry('transfer', 4400, 10000, '119.00', '19.00', 0.19), expect('transfer_other', 4400, '100.00', '19.00')),
+    ('T4-asset-sale-to-waiting-stays', entry('transfer', 6885, 4405, '119.00', '19.00', 0.19), expect('transfer_other', 6885, '100.00', '19.00')),
     ('T5-chain-without-tax', entry('transfer', 10000, 4405, '119.00'), expect(NEUTRAL, None, '119.00', '0')),
     ('T6-chain-with-tax', entry('transfer', 10000, 4405, '119.00', '19.00', 0.19), expect('transfer_other', 4405, '100.00', '19.00')),
     ('T7-asset-transfer', entry('transfer', 6220, 520, '400.00', asset_transfer=True), expect(NEUTRAL, None, '400.00', '0')),
     ('T8-asset-transfer-with-tax', entry('transfer', 6220, 520, '400.00', '64.00', 0.16, asset_transfer=True), expect('tax_other', 520, '336.00', '64.00')),
-    ('T9-private-to-loss', entry('transfer', 2100, 4645, '119.00', '19.00', 0.19), expect('private_transfer', 4645, '100.00', '19.00')),
+    # Privat an Erlöskonto mit Steuer (der Privatanteil einer Zahlung): nach den Erlösregeln; ohne Steuer, in der Gegenrichtung und gegen jedes andere Konto bleibt es beim Grund
+    ('T9-private-to-revenue-with-tax', entry('transfer', 2100, 4645, '119.00', '19.00', 0.19), expect(KZ_81, 4645, '100.00', '19.00')),
+    ('T9-private-to-revenue-at-7-percent', entry('transfer', 2100, 4630, '107.00', '7.00', 0.07), expect(KZ_86, 4630, '100.00', '7.00')),
+    ('T9-private-to-revenue-other-rate', entry('transfer', 2100, 4645, '116.00', '16.00', 0.16), expect('other_rate', 4645, '100.00', '16.00')),
+    ('T9-private-to-revenue-tax-without-rate', entry('transfer', 2100, 4645, '119.00', '19.00'), expect('tax_without_rate', 4645, '100.00', '19.00')),
+    ('T9-private-to-revenue-without-tax', entry('transfer', 2100, 4645, '100.00', '0', 0.19), expect('private_transfer', 4645, '100.00', '0')),
+    ('T9-private-to-revenue-in-another-period', entry('transfer', 2100, 4645, '119.00', '19.00', 0.19, parent_date='2026-04-02'), expect('other_date', 4645, '100.00', '19.00')),
+    ('T9-revenue-to-private-with-tax', entry('transfer', 4645, 2100, '-119.00', '-19.00', 0.19), expect('private_transfer', 4645, '-100.00', '-19.00')),
+    ('T9-private-to-expense-with-tax', entry('transfer', 2100, 6815, '119.00', '19.00', 0.19), expect('private_transfer', 6815, '100.00', '19.00')),
+    ('T9-private-to-asset-sale-with-tax', entry('transfer', 2100, 6885, '119.00', '19.00', 0.19), expect('private_transfer', 6885, '100.00', '19.00')),
     ('T9-loss-to-private', entry('transfer', 6815, 2100, '-50.00'), expect('private_transfer', 6815, '-50.00', '0')),
     ('T10-tax', entry('transfer', 3150, 3160, '100.00', '19.00', 0.19), expect('transfer_other', 3160, '81.00', '19.00')),
     ('T10-sales-on-the-coa-side', entry('transfer', 4400, 3150, '-100.00'), expect('transfer_other', 3150, '-100.00', '0')),
@@ -355,6 +373,7 @@ ASSIGNMENTS = [
     ('S-standalone-private-transfer-wins-over-the-chain', entry('transfer', 2100, 4405, '119.00', '19.00', 0.19, source='standalone'),
      expect('private_transfer', 4405, '100.00', '19.00')),
     ('S-standalone-chain-with-revenue', entry('transfer', 4405, 4400, '119.00', '19.00', 0.19, source='standalone'), expect('no_bank', 4400, '100.00', '19.00')),
+    ('S-standalone-reversal', entry('transfer', 4400, 4405, '119.00', '19.00', 0.19, source='standalone'), expect('no_bank', 4400, '-100.00', '-19.00')),
     ('S-standalone-neutral-stays', entry('purpose_first', 6815, 1800, '-50.00', source='standalone'), expect(NEUTRAL, None, '-50.00', '0')),
     ('S-standalone-tax-account', entry('purpose_first', 1406, 1800, '-19.00', source='standalone'), expect('no_bank', 1406, '-19.00', '0')),
     ('S-standalone-input-other-rate', entry('purpose_first', 6815, 1800, '-120.00', '-20.00', 0.2, source='standalone'), expect('no_bank', 6815, '-100.00', '-20.00')),
@@ -727,6 +746,22 @@ def test_the_sums_are_whole_numbers_and_every_entry_stands_in_one_place():
     assert (figure_81.base, figure_81.tax, figure_86.base, figure_86.tax) == (minor('150.00'), minor('28.50'), minor('100.00'), minor('7.00'))
     assert (report.input_tax.tax, report.input_tax.base) == (minor('212.42'), minor('1118.00'))                  # 19 + 190 + 3,42; 100 + 1000 + 18 (eine Ausgabe ist positiv)
     assert report.read_count == len(MIXED) and report.unreadable_count == 1 and report.neutral_count == 2
+
+
+def test_a_reversal_goes_into_the_read_sums_from_the_side_of_the_revenue_account():
+    """Die zurückgenommene Zahlungsumbuchung zählt in den Summen der gelesenen Sätze wie in der Kennzahl – von der Seite des Erlöskontos (``revenue_side``): Die Invarianten
+    halten, ein Paar aus Zahlung und Rücknahme ergibt in beiden 0, und die Rücknahme allein steht in beiden mit Minuszeichen."""
+    pair = [entry('transfer', 4405, 4400, '119.00', '19.00', 0.19), entry('transfer', 4400, 4405, '119.00', '19.00', 0.19, booking_id=2)]
+    report = build_ustva(2026, 3, 'monat', pair, NAMES, 0, 0, (0, 0))
+    check_invariants(report, 'Paar')
+    assert (report.read_count, report.read_net, report.read_tax, report.figures[0].base, report.figures[0].tax, report.unassigned) == (2, 0, 0, 0, 0, ())
+    alone = build_ustva(2026, 3, 'monat', pair[1:], NAMES, minor('-19.00'), 0, (0, 0))
+    check_invariants(alone, 'Rücknahme')
+    assert (alone.read_net, alone.read_tax, alone.figures[0].base, alone.figures[0].tax) == (minor('-100.00'), minor('-19.00'), minor('-100.00'), minor('-19.00'))
+    assert (alone.recon_page, alone.recon_euer, alone.recon_difference) == (minor('-19.00'), minor('-19.00'), 0)
+    other_rate = build_ustva(2026, 3, 'monat', [entry('transfer', 4400, 4405, '116.00', '16.00', 0.16)], NAMES, 0, 0, (0, 0))
+    check_invariants(other_rate, 'anderer Satz')
+    assert groups_of(other_rate) == {'other_rate': (1, minor('-100.00'), minor('-16.00'))} and other_rate.read_net == minor('-100.00')
 
 
 def test_the_groups_stand_in_the_order_of_the_reasons_and_only_with_entries():
@@ -1963,6 +1998,32 @@ def test_a_sale_of_an_asset_on_6885_counts_in_81_and_the_reconciliation_still_ad
     assert (report.recon_page, report.recon_euer, report.recon_difference) == (minor('19.00'), minor('19.00'), 0)
 
 
+def test_the_private_share_of_a_payment_counts_in_81_and_the_reconciliation_adds_up(db):
+    """Der Privatanteil einer bezahlten Rechnung als Umbuchung „2100 an 4645“ mit 19 % unter der Bankbewegung: Die EÜR führt seine Steuer als Umsatzsteuer, die Seite
+    zählt ihn in Kennzahl 81 – nichts steht unter „Nicht zugeordnet“, die Abstimmung zeigt 0,00 €."""
+    bank = raw_bank(db, '2026-03-10', account_id(db, 'Probe-Giro'), minor('-119.00'))
+    raw_entry(db, '2026-03-10', 6815, 1800, minor('-119.00'), form='purpose_first', parent=bank, rate=0.19, tax=minor('-19.00'))
+    raw_entry(db, '2026-03-10', 2100, 4645, minor('23.80'), form='transfer', parent=bank, rate=0.19, tax=minor('3.80'))
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert [(line.number, line.count, line.base, line.tax) for line in report.figures[0].accounts] == [(4645, 1, minor('20.00'), minor('3.80'))]
+    assert (report.figures[1].base, report.input_tax.base, report.input_tax.tax, report.unassigned) == (0, minor('100.00'), minor('19.00'), ())
+    assert (report.recon_page, report.recon_euer, report.recon_difference) == (minor('-15.20'), minor('-15.20'), 0)
+    assert report.prepayment == minor('-15.20')
+
+
+def test_a_private_share_without_a_bank_movement_or_in_the_other_direction_stays_a_reason(db):
+    """Dieselbe Umbuchung ohne Bankbewegung und ohne Kasse liest die EÜR nicht, und die Steuer von „Erlöskonto an Privat“ führt sie nicht als Umsatzsteuer: Beide bleiben unter
+    „Nicht zugeordnet“ – die Seite zählt nur, was auch die EÜR als Umsatzsteuer führt."""
+    raw_entry(db, '2026-03-09', 2100, 4645, minor('119.00'), form='transfer', rate=0.19, tax=minor('19.00'))
+    bank = raw_bank(db, '2026-03-09', account_id(db, 'Probe-Giro'), 0)
+    raw_entry(db, '2026-03-09', 4645, 2100, minor('119.00'), form='transfer', parent=bank, rate=0.19, tax=minor('19.00'))
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert groups_of(report) == {'private_transfer': (2, minor('200.00'), minor('38.00'))}
+    assert (report.figures[0].accounts, report.figures[1].accounts, report.vat_total) == ((), (), 0)
+
+
 def test_the_tax_of_a_group_in_the_euer_but_not_in_a_figure_shows_up_as_the_difference(db):
     """Die Steuer eines Erlöses zu 16 %: Die EÜR rechnet sie in die Umsatzsteuer, die Seite zu „Erlöse zu einem anderen Steuersatz“ – die Abstimmung zeigt sie."""
     mask(db, 'Probe-Giro', 4400, '119.00', '2026-03-10', '19', '19.00')
@@ -2229,7 +2290,7 @@ def test_a_fractional_tax_amount_in_the_books_gives_a_dash_in_the_reconciliation
 
 
 def test_the_fixed_texts_of_the_page():
-    assert USTVA_SIGN_TEXT == 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht.'
+    assert USTVA_SIGN_TEXT == 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht; eine zurückgenommene Zahlung steht dort mit Minuszeichen.'
     assert USTVA_DATE_TEXT == ('Erlöse zählen nach dem Datum der Zahlung (Bankbewegung bzw. Kassenbuchung). Die Vorsteuer zählt nach dem Vorsteuer-Datum: dem gesetzten Datum, '
                                'sonst dem Datum des Belegs, sonst dem Datum des Satzes. Das Datum des Belegs gilt nur, wenn alle verknüpften Belege dasselbe lesbare Datum tragen '
                                'und es höchstens ein Jahr vor und nicht nach der Zahlung liegt. Ein gesetztes Datum, ein nachträglich verknüpfter oder umdatierter Beleg ändert auch die Zahlen '

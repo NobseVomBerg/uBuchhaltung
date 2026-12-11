@@ -29,7 +29,7 @@ Einfuhrumsatzsteuer, Kennzahlen 39, 65 und 69 und alle steuerfreien Umsätze –
 import calendar
 import datetime
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from typing import NamedTuple
 
@@ -38,7 +38,7 @@ from . import datev_keys
 from .bwa import format_amount, month_label
 from .invoice_versions import is_iso_date
 from .matching import FORM_PURPOSE_FIRST, FORM_TRANSFER, MIRROR_FORMS
-from .reporting import NEUTRAL_ACCOUNT_NUMBERS
+from .reporting import INCOME_ACCOUNT_RANGE, NEUTRAL_ACCOUNT_NUMBERS
 from .susa import TAX_ACCOUNTS, TAX_INPUT
 
 # ── Konstanten ────────────────────────────────────────────────────────────────
@@ -128,7 +128,7 @@ USTVA_OPEN_PERIOD_TEXT = 'Der Zeitraum ist noch nicht abgelaufen.'
 USTVA_UNASSIGNED_TEXT = 'Was die Seite keiner Kennzahl sicher zuordnet, steht unter „Nicht zugeordnet“ und zählt in keiner Kennzahl – bitte selbst prüfen.'
 USTVA_NOT_SHOWN_TEXT = ('Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Lieferungen und Erwerbe, Einfuhrumsatzsteuer, die '
                         'Sondervorauszahlung (Kz 39) und die Kennzahlen 65 und 69. Steuerfreie Umsätze ordnet die Seite keiner Kennzahl zu.')
-USTVA_SIGN_TEXT = 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht.'
+USTVA_SIGN_TEXT = 'Vorzeichen unter „Nicht zugeordnet“ wie gebucht; eine zurückgenommene Zahlung steht dort mit Minuszeichen.'
 USTVA_RECON_TEXT = ('Die gebuchte Steuer der Kennzahlen (nicht die des Vordrucks) steht gegen Umsatzsteuer abzüglich Vorsteuer laut EÜR im selben Zeitraum. '
                     'Die EÜR zählt die Vorsteuer mit der Zahlung: Vorsteuer, die hier in Kennzahl 66 zählt, in der EÜR aber in einem anderen Zeitraum steht, wird addiert, '
                     'Vorsteuer, die die EÜR hier hat und die in einem anderen Zeitraum in Kennzahl 66 zählt, abgezogen. Eine Abweichung entsteht durch die Posten unter '
@@ -347,7 +347,8 @@ class UstvaEntry:
 class Assignment:
     """Wohin ein Satz gehört: ``target`` ist ``KZ_81``, ``KZ_86``, ``KZ_66``, ein Schlüssel von ``UNASSIGNED_REASONS`` (auch ``UNREADABLE``) oder
     ``NEUTRAL``; ``account`` das Konto im Kontendetail (``None`` = keines). ``base`` und ``tax`` in Minor Units: bei 81 und 86 netto und Steuer wie
-    gebucht, bei 66 das Negative davon (eine Ausgabe und ihre Vorsteuer sind positiv), sonst wie gebucht; ``UNREADABLE``: 0."""
+    gebucht, bei 66 das Negative davon (eine Ausgabe und ihre Vorsteuer sind positiv), sonst wie gebucht; ``UNREADABLE``: 0. „Wie gebucht“ heißt bei der
+    zurückgenommenen Zahlungsumbuchung: von der Seite des Erlöskontos (``revenue_side``) – sie mindert."""
     target: str
     account: int | None
     base: int
@@ -366,6 +367,22 @@ def in_period(day, date_from, date_to) -> bool:
 def _is_sales(number) -> bool:
     """Ein Erlöskonto (4000–4999 und 6884–6892), das kein Wartekonto ist."""
     return number is not None and datev_keys.is_revenue_number(number) and number not in WAITING_NUMBERS
+
+
+def _is_income(number) -> bool:
+    """Ein Erlöskonto, dessen Steuer die EÜR als Umsatzsteuer führt: 4000–4999 ohne die Wartekonten (``reporting.INCOME_ACCOUNT_RANGE``) – 6884–6892 gehören nicht dazu."""
+    return _is_sales(number) and _within(number, INCOME_ACCOUNT_RANGE)
+
+
+def revenue_side(entry: UstvaEntry) -> UstvaEntry:
+    """Die zurückgenommene Zahlungsumbuchung „Erlöskonto an Wartekonto“ (so schreibt eine Quelle die Rücknahme) in der Schreibweise der App: „Wartekonto an
+    Erlöskonto“ mit umgekehrtem Vorzeichen von Betrag und Steuer. Es ist dieselbe Buchung, von der Seite des Erlöskontos gelesen – so rechnet sie die EÜR
+    (``Database._euer_totals``), und so mindert sie die Kennzahl ihrer Zahlung (T3). Jeder andere Satz bleibt, wie er ist: einer mit nicht lesbarem Betrag,
+    „Erlöskonto an Debitor“ und 6884–6892 gegen ein Wartekonto (beide liest die EÜR anders). Zweimal angewandt ändert sich nichts mehr."""
+    if (entry.form == FORM_TRANSFER and entry.amount is not None and entry.tax is not None
+            and _is_income(entry.coa_number) and entry.counter_number in WAITING_NUMBERS):
+        return replace(entry, coa_number=entry.counter_number, counter_number=entry.coa_number, amount=-entry.amount, tax=-entry.tax)
+    return entry
 
 
 def _is_chain_side(number) -> bool:
@@ -438,6 +455,8 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
         if entry.asset_transfer:
             return (NEUTRAL, None) if tax == 0 else ('tax_other', counter)                              # T7, T8
         if _is_private_transfer(entry):
+            if tax != 0 and _within(coa, PRIVATE_RANGE) and _is_income(counter):
+                return _revenue_target(counter, pct, amount, tax), counter                              # T9 mit Steuer („2100 an 4640“)
             return 'private_transfer', counter if _within(coa, PRIVATE_RANGE) else coa                  # T9 (die Erfolgsseite)
         if tax != 0 or _is_sales(coa) or _is_sales(counter):
             return 'transfer_other', counter if counter is not None else coa                            # T10
@@ -471,7 +490,8 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
 
 def assign(entry: UstvaEntry, date_from: str, date_to: str) -> Assignment:
     """Wohin ein Satz im Zeitraum ``date_from`` bis ``date_to`` gehört: in genau eine Kennzahl, einen Grund unter „Nicht zugeordnet“ oder nach
-    ``NEUTRAL`` (nie mit Steuer). Schritt 1: ein Betrag oder Steuerbetrag, der nicht lesbar ist, gibt ``UNREADABLE`` (Basis und Steuer 0); Betrag und
+    ``NEUTRAL`` (nie mit Steuer). Vorab: die zurückgenommene Zahlungsumbuchung wird von der Seite des Erlöskontos gelesen (``revenue_side``).
+    Schritt 1: ein Betrag oder Steuerbetrag, der nicht lesbar ist, gibt ``UNREADABLE`` (Basis und Steuer 0); Betrag und
     Steuer 0 sind ``NEUTRAL``. Schritt 2: ``_classify``. Schritt 3 (nur bei einer Kennzahl oder einem Grund, ``NEUTRAL`` bleibt): ein eigenständiger Satz
     ist ``private_transfer`` (Umbuchung Privat ↔ Erfolgskonto) oder ``no_bank``; ein Satz mit Vorsteuer (``is_input_tax_entry``) zählt im Zeitraum seines
     Vorsteuer-Datums (``input_date``, ohne Angabe das Datum des Satzes) – liegt es außerhalb, ist er ``input_other_period``, sonst bleibt sein Ziel aus Schritt 2
@@ -479,6 +499,7 @@ def assign(entry: UstvaEntry, date_from: str, date_to: str) -> Assignment:
     liegen beide Daten im Zeitraum, zählt der Satz normal."""
     if entry.amount is None or entry.tax is None:
         return Assignment(UNREADABLE, None, 0, 0)
+    entry = revenue_side(entry)
     net = entry.amount - entry.tax
     if entry.amount == 0 and entry.tax == 0:
         return Assignment(NEUTRAL, None, net, entry.tax)
@@ -530,7 +551,8 @@ class Figure:
 
 @dataclass(frozen=True)
 class UnassignedGroup:
-    """Ein Grund unter „Nicht zugeordnet“ mit Anzahl, Netto und Steuer (Vorzeichen wie gebucht: Einnahmen positiv, Ausgaben negativ)."""
+    """Ein Grund unter „Nicht zugeordnet“ mit Anzahl, Netto und Steuer (Vorzeichen wie gebucht: Einnahmen positiv, Ausgaben negativ; die
+    zurückgenommene Zahlungsumbuchung von der Seite des Erlöskontos, ``revenue_side``: negativ)."""
     key: str
     label: str
     count: int
@@ -555,7 +577,8 @@ class UstvaReport:
     hier als Abweichung (er steht in Kennzahl 66 nirgends). ``input_hint_*``: Zahl und Vorsteuer
     (positiv: eine Ausgabe) der Sätze mit Vorsteuer, die hier zählen (Kennzahl 66 oder ein Grund der Vorsteuer), deren Vorsteuer-Datum nicht gesetzt ist und deren Zahlung
     nicht im Zeitraum liegt – der Hinweis der Seite.
-    ``read_*`` sind alle gelesenen Sätze (``read_net`` und ``read_tax`` nur die lesbaren, wie gebucht); jeder Satz steht in genau einer Kennzahl, einem
+    ``read_*`` sind alle gelesenen Sätze (``read_net`` und ``read_tax`` nur die lesbaren, wie gebucht – die zurückgenommene Zahlungsumbuchung von der Seite
+    des Erlöskontos, ``revenue_side``); jeder Satz steht in genau einer Kennzahl, einem
     Grund (mit ``unreadable``) oder bei ``neutral_*`` – daraus die Invarianten in ``tests/test_ustva.py``."""
     year: int
     month: int
@@ -648,6 +671,7 @@ def build_ustva(year: int, month: int, kind: str, entries, names: dict, euer_vat
     read_count = read_net = read_tax = 0
     input_shift_in = input_shift_out = input_hint_count = input_hint_tax = 0
     for entry in entries:
+        entry = revenue_side(entry)
         assignment = assign(entry, date_from, date_to)
         read_count += 1
         if entry.amount is not None and entry.tax is not None:
