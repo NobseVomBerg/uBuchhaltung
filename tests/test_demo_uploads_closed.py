@@ -199,7 +199,7 @@ def test_in_demo_mode_the_text_import_is_403_and_imports_nothing(server_port, de
     before_all, rows = installation.tree(userctx.DATA_ROOT), row_counts(demo_site.db)
     response = send_upload(server_port, TEXT_IMPORT, demo_site.csrf)
     assert response.status == 403
-    assert response.headers['Content-Type'] == 'text/html'
+    assert response.headers['Content-Type'] == 'text/html; charset=utf-8'
     assert response.text == f'<h1>403</h1><p>{WISO_TEXT_DEMO_REFUSED}</p>'
     assert WISO_TEXT_DEMO_REFUSED == TEXT_SENTENCE
     assert not os.path.exists(os.path.join(demo_site.folder, 'wiso_import_result.json'))

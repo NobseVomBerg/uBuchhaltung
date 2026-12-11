@@ -2636,7 +2636,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._respond_internal_error(db, as_json=route in _JSON_ANSWER_ROUTES)
 
-    def respond(self, status_code, content, headers=None, content_type="text/html"):
+    def respond(self, status_code, content, headers=None, content_type="text/html; charset=utf-8"):
+        # Der Zeichensatz steht im Kopf: Der Body ist immer UTF-8, und eine Fehlerseite ist ein Bruchstück ohne eigenes
+        # <meta charset> – ohne die Angabe rät der Browser und zeigt Umlaute falsch.
         # Send HTTP status and headers
         self.send_response(status_code)
         if headers:

@@ -599,6 +599,8 @@ def test_an_unreadable_config_does_not_open_the_setup_for_a_second_administrator
     for path in ("/", "/setup", "/login", "/users"):
         page = get(server_port, path)
         assert page.status == 503 and "config.json" in page.text
+        # Die Seite ist ein Bruchstück ohne <meta charset>: Der Zeichensatz steht im Kopf, sonst zeigt der Browser „beschädigt“ falsch
+        assert page.headers["Content-Type"] == "text/html; charset=utf-8" and "beschädigt" in page.text
     # Ist die Datei wieder lesbar, läuft die Installation wie zuvor (mit Anmeldung)
     write_config({"mode": "multi"})
     installation.forget_config_cache()
