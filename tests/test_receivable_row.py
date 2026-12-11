@@ -916,3 +916,184 @@ def test_reversal_hint_is_masked(tmp_db, monkeypatch):
     badges = [attrs for tag, attrs in Dom(page).tags if tag == 'span' and attrs.get('class') == 'badge bg-gray' and attrs.get('title') == hostile]
     assert len(badges) == 4                                                # Einzelzeile, Gruppe und ihre beiden Sätze
     assert all(set(attrs) == {'class', 'title'} for attrs in badges)
+
+
+# ── Die Rücknahme unter der Bankbewegung mit derselben Beleg-Nr. (``attach_reversals``, nur Anzeige) ─────────────────────
+
+def _entry(booking_id, number, day=REVERSAL_DAY):
+    """Eine Buchung mit 23 Feldern wie aus ``fetch_bookings_grouped``: Index 0 die ID, 1 das Datum, 16 die Beleg-Nr."""
+    booking = [None] * 23
+    booking[0], booking[1], booking[16] = booking_id, day, number
+    return booking
+
+
+def _normal(booking_id, number, day=REVERSAL_DAY):
+    return {'type': 'normal', 'date': day, 'booking': _entry(booking_id, number, day)}
+
+
+def _bank_item(booking_id, *child_numbers, day=REVERSAL_DAY):
+    """Eine Bankbewegung mit ihren Kindern; gleich danach folgen die Kindzeilen in der flachen Liste. Returns ``(Eintrag, [Eintrag, Kinder…])``."""
+    children = [{'type': 'child', 'group_id': f'b{booking_id}', 'date': day, 'booking': _entry(booking_id * 100 + number, child_number, day)}
+                for number, child_number in enumerate(child_numbers, 1)]
+    item = {'type': 'bank', 'date': day, 'booking': _entry(booking_id, None, day), 'children': children, 'linked': bool(children)}
+    return item, [item, *children]
+
+
+def _group_item(group_id, members, day=REVERSAL_DAY):
+    """Eine Gruppe eigenständiger Sätze (``members``: Buchungen) mit ihren Kindzeilen. Returns ``(Eintrag, [Eintrag, Kinder…])``."""
+    children = [{'type': 'child', 'group_id': group_id, 'date': day, 'booking': booking} for booking in members]
+    item = {'type': 'group', 'group_id': group_id, 'date': day, 'booking': members[0], 'children': children}
+    return item, [item, *children]
+
+
+def _ids(items):
+    return [item['booking'][0] for item in items]
+
+
+def test_attach_without_reversal_ids_returns_the_same_list():
+    bank, rows = _bank_item(1, 'X')
+    items = [*rows, _normal(2, 'X')]
+
+    assert pages_transactions.attach_reversals(items, set()) is items
+    assert pages_transactions.attach_reversals(items, frozenset()) is items
+
+
+def test_attach_puts_the_reversal_under_the_one_bank_movement_with_its_number():
+    bank, rows = _bank_item(1, 'X')
+    reversal = _normal(2, 'X')
+    items = [reversal, *rows]
+    snapshot = list(items)
+
+    result = pages_transactions.attach_reversals(items, {2})
+
+    assert _ids(result) == [1, 101, 2]                                      # die Bewegung, ihr Kind, dann die Rücknahme als weitere Kindzeile
+    assert result[0]['type'] == 'bank' and result[0]['attached'] == [reversal['booking']]
+    assert result[0]['children'] == bank['children']                        # die eigenen Kinder bleiben getrennt von den angehängten
+    assert result[1] is bank['children'][0]
+    assert result[2] == {'type': 'child', 'group_id': 'b1', 'date': REVERSAL_DAY, 'booking': reversal['booking']}
+    assert items == snapshot and all(a is b for a, b in zip(items, snapshot))      # die ursprüngliche Liste bleibt, wie sie war
+    assert 'attached' not in bank                                           # und das ursprüngliche Eintrag der Bewegung auch
+
+
+def test_attach_leaves_the_reversal_alone_when_two_movements_carry_the_number():
+    _first, first_rows = _bank_item(1, 'X')
+    _second, second_rows = _bank_item(3, 'X')
+    items = [_normal(2, 'X'), *first_rows, *second_rows]
+
+    result = pages_transactions.attach_reversals(items, {2})
+
+    assert result == items and all('attached' not in item for item in result)
+
+
+def test_attach_leaves_the_reversal_alone_when_no_movement_carries_the_number():
+    _bank, rows = _bank_item(1, 'Y')
+    items = [_normal(2, 'X'), *rows]
+
+    result = pages_transactions.attach_reversals(items, {2})
+
+    assert result == items and all('attached' not in item for item in result)
+
+
+@pytest.mark.parametrize('number', ['', None, '   '], ids=['empty', 'none', 'blank'])
+def test_attach_leaves_a_reversal_without_a_number_alone(number):
+    _bank, rows = _bank_item(1, 'X', '')
+    items = [_normal(2, number), *rows]
+
+    result = pages_transactions.attach_reversals(items, {2})
+
+    assert result == items and all('attached' not in item for item in result)
+
+
+def test_attach_moves_a_group_of_reversals_with_its_header_and_rows():
+    _bank, rows = _bank_item(1, 'X')
+    members = [_entry(10, 'X'), _entry(11, 'X')]
+    group, group_rows = _group_item('g1', members)
+    items = [*group_rows, *rows]
+
+    result = pages_transactions.attach_reversals(items, {10, 11})
+
+    assert [item['type'] for item in result] == ['bank', 'child', 'child', 'child']          # Kopf und Kindzeilen der Gruppe stehen nicht mehr für sich
+    assert _ids(result) == [1, 101, 10, 11]                                  # Reihenfolge wie in der Gruppe
+    assert result[0]['attached'] == members
+    assert [item['group_id'] for item in result[1:]] == ['b1'] * 3
+
+
+def test_attach_leaves_a_mixed_group_alone():
+    _bank, rows = _bank_item(1, 'X')
+    group, group_rows = _group_item('g1', [_entry(10, 'X'), _entry(11, 'X')])
+    items = [*group_rows, *rows]
+
+    result = pages_transactions.attach_reversals(items, {10})                  # nur einer der beiden Sätze ist eine Rücknahme
+
+    assert result == items and all('attached' not in item for item in result)
+
+
+def test_attach_reads_the_number_without_blanks_at_the_border():
+    _bank, rows = _bank_item(1, ' X ')
+    reversal = _normal(2, 'X')
+
+    result = pages_transactions.attach_reversals([reversal, *rows], {2})
+
+    assert _ids(result) == [1, 101, 2] and result[0]['attached'] == [reversal['booking']]
+    _bank, rows = _bank_item(1, 'X')
+    result = pages_transactions.attach_reversals([_normal(2, ' X '), *rows], {2})
+    assert _ids(result) == [1, 101, 2]
+
+
+def test_attach_keeps_a_normal_row_that_is_no_reversal_even_with_a_matching_number():
+    _bank, rows = _bank_item(1, 'X')
+    other, reversal = _normal(2, 'X'), _normal(3, 'X')
+    items = [other, reversal, *rows]
+
+    result = pages_transactions.attach_reversals(items, {3})
+
+    assert _ids(result) == [2, 1, 101, 3]                                   # nur die Rücknahme wandert; der gewöhnliche Satz bleibt für sich
+    assert result[0] is other and 'attached' not in other
+
+
+# ── In der Liste ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _bank_with_child(db, number, day=REVERSAL_DAY):
+    """Eine Bankbewegung über -59,50 mit einem kontierten Satz darunter, der die Beleg-Nr. trägt (vollständig gebucht). Returns die ID der Bewegung."""
+    account = _bank_account(db)
+    bank = db.insert_booking(day, Decimal('-59.50'), account_id=account, booking_type='bank', recipient_client='Papier Peters', text='Bank Probe')
+    db.insert_booking(day, Decimal('-59.50'), coa_id=_coa(db, 6815), counter_coa_id=_coa(db, 1800), booking_type='entry', parent_booking_id=bank,
+                      document_number=number, text='Satz der Bewegung')
+    return bank
+
+
+def test_reversal_stands_under_the_bank_movement_with_the_same_number(tmp_db):
+    """Die Rücknahme steht nicht mehr für sich, sondern als weitere Kindzeile unter der Bankbewegung mit derselben Beleg-Nr.: mit „Storno“ und
+    Minuszeichen. Der Zähler der Bewegung nennt sie mit, ihr Status bleibt, und gespeichert ändert sich nichts."""
+    number, _counter = _storno_invoice(tmp_db)
+    bank = _bank_with_child(tmp_db, number)
+    before = Table(_page(tmp_db)).row('Bank Probe')
+    assert [badge.text for badge in before.cells[ACTIONS].badges] == [CHECK_MARK]          # vollständig gebucht, ohne Split
+    reversal = _reversal(tmp_db, number)
+
+    table = _table(tmp_db)
+
+    header = table.row_of_group(f'b{bank}')
+    assert header.cells[SKR].badges[0].text == 'Split 2×'                         # ein eigener Satz und die angehängte Rücknahme
+    assert _badges(header) == _badges(before)                                    # Status wie ohne die Rücknahme
+    members = _members(table, header)
+    assert [member.cells[TEXT].text for member in members] == ['Satz der Bewegung', 'Storno Probe']
+    assert _badges(members[1]) == [REVERSAL_BADGE]
+    assert members[1].cells[AMOUNT].text == '-59,50' and members[1].cells[AMOUNT].attrs == {}
+    standing_alone = [row for row in table.data_rows() if row.cells[TEXT].text == 'Storno Probe' and not row.attrs.get('data-parent-group')]
+    assert standing_alone == []                                                  # keine für sich stehende Zeile mit „Storno“
+    assert [row['ParentBooking_ID'] for row in query_rows(tmp_db, 'SELECT ParentBooking_ID FROM Bookings WHERE ID = ?', reversal)] == [None]
+
+
+def test_reversal_stays_alone_when_the_movement_is_outside_the_period(tmp_db):
+    """Liegt die Bankbewegung außerhalb des Zeitraums der Liste, steht die Rücknahme weiter für sich – mit „Storno“."""
+    number, _counter = _storno_invoice(tmp_db)
+    bank = _bank_with_child(tmp_db, number, day='2025-12-30')
+    _reversal(tmp_db, number)
+
+    table = _table(tmp_db)
+
+    row = table.row('Storno Probe')
+    assert _badges(row) == [REVERSAL_BADGE]
+    assert not row.attrs.get('data-parent-group')
+    assert [header for header in table.data_rows() if header.attrs.get('data-group-id') == f'b{bank}'] == []

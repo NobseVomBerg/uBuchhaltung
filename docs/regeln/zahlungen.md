@@ -45,7 +45,10 @@
   keine Seite ein Zahlungskonto), ist nach `receivable_condition` KEINE Forderung und bleibt es für Abgleich, Löschen und Prüflisten. Die Liste der Buchungen
   erkennt ihn mit `Database.receivable_reversal_ids` (EINE Abfrage je Liste) und zeigt ihn wie die Forderung ohne Haken und Farbe, mit dem
   Abzeichen „Storno“ und dem Betrag mit Minuszeichen – als Einzelzeile, als Kindzeile und als Gruppe aus lauter solchen Sätzen (eine gemischte
-  Gruppe behält in der Kopfzeile die Summe der gebuchten Beträge). Gespeichert bleibt der Betrag, wie er ist: Die Maske zeigt ihn positiv, und
+  Gruppe behält in der Kopfzeile die Summe der gebuchten Beträge). **Sie steht beim Vorgang ihrer Stornorechnung:** Trägt in der Liste GENAU
+  EINE Bankbewegung einen Satz mit derselben Beleg-Nr., zeigt die Liste die Rücknahme als weitere Zeile unter dieser Bewegung
+  (`pages_transactions.attach_reversals`; der Zähler „Split n×“ zählt sie mit) und nicht für sich. Auch das ist nur Anzeige: kein
+  `ParentBooking_ID`, Status und Summe der Bewegung rechnen ohne sie. Ohne eine solche Bewegung oder bei mehreren bleibt sie für sich stehen. Gespeichert bleibt der Betrag, wie er ist: Die Maske zeigt ihn positiv, und
   der Betragsfilter der Liste rechnet mit ihm (`data-amount`). `tests/test_receivable_row.py`
 - Buchungsliste: Forderung (eigenständig) trägt graues Abzeichen „Forderung“ statt Haken, ungefärbten Betrag (`Database.receivable_entry_ids`,
   EINE Abfrage je Seite, nie für Sätze unter einer Bankbewegung). Gruppe „Split n×“: Sind ALLE Mitglieder Forderungen, trägt die Kopfzeile das
