@@ -1738,7 +1738,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     s+= '<div id="paySuggest">' + _payment_suggestions_html(pay_overview) + '</div>'
     s+= '<script>var PAY_FAILED = ' + script_json(PAY_FAILED) + ';\n' + PAY_SUGGEST_JS + '</script>'
     # Feste Spaltenbreiten via colgroup (table-layout: fixed in buch.css):
-    # Empfänger bekommt ~26%, Text den gesamten Rest – auf großen Bildschirmen
+    # Empfänger bekommt 20 %, Text den gesamten Rest – auf großen Bildschirmen
     # wächst so automatisch die Textspalte. Kürzung übernimmt CSS (Ellipsis),
     # nicht mehr Python-Slicing (todo Buchungstabelle).
     s+= "<table id='transactionsTable'>"
