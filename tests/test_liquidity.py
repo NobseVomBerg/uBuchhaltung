@@ -948,21 +948,47 @@ def test_a_payroll_account_that_is_a_money_account_stands_under_the_other_accoun
 
 
 def test_the_booking_of_the_payroll_expense_does_not_count_twice(tmp_db):
-    """Die Umbuchung „6020 an 3720“ (Lohnaufwand einbuchen) steht nicht in der EÜR; nur die Zahlung auf 3720 zählt als Ausgabe."""
+    """Die eigenständige Umbuchung „6130 an 3720“ (Aufwand einbuchen, ohne Bank und ohne Kasse) steht nicht in der EÜR; nur die Zahlung auf 3720 zählt
+    als Ausgabe. 6130 ist das Personalkonto, das der Kontenrahmen der Testdaten führt."""
     from db.euer import euer_statement
     from db.reporting import bank_skr_numbers
     two_banks(tmp_db)
-    standalone(tmp_db, '2026-03-02', 6020, 3720, '100.00', 'transfer')
+    assert tmp_db.get_coa_id_by_account_number(6130) and tmp_db.get_coa_id_by_account_number(3720)      # beide Konten gibt es wirklich
+    standalone(tmp_db, '2026-03-02', 6130, 3720, '100.00', 'transfer')
     mask(tmp_db, 'Probe-Giro', 3720, '-100.00', '2026-03-05')
     rows = tmp_db.get_euer_data('2026-01-01', '2026-12-31')
     statement = euer_statement(rows, bank_skr_numbers(tmp_db.fetch_accounts()))
     assert [(line.number, line.minor) for line in statement.expense] == [(3720, -1000000)]
     assert statement.expense_sum == -1000000 and statement.result == -1000000
-    assert 6020 not in [line.number for line in (*statement.income, *statement.expense, *statement.other)]
+    assert 6130 not in [line.number for line in (*statement.income, *statement.expense, *statement.other)]
     report = at(tmp_db, 2026, 3)
     assert values_of(report, 'result') == eur('-100') and balanced(report)
     assert tmp_db.get_bwa(2026, 3, 'jahr').line('personnel').values['month'] == eur('100')
     check_against_sources(tmp_db, report)
+
+
+def test_the_payroll_expense_booked_under_a_bank_movement_nets_out(tmp_db):
+    """Dieselbe Umbuchung als Satz UNTER der Bankbewegung der Zahlung: Die EÜR liest sie und bucht beide Seiten gegeneinander (6130 als Ausgabe, 3720
+    um denselben Betrag entlastet) – beide stehen unter „Personal“, im Ergebnis bleibt genau die Zahlung."""
+    import sqlite3
+    from db.euer import euer_statement
+    from db.reporting import bank_skr_numbers
+    two_banks(tmp_db)
+    standalone(tmp_db, '2026-03-05', 6130, 3720, '100.00', 'transfer')
+    mask(tmp_db, 'Probe-Giro', 3720, '-12.00', '2026-03-05')
+    conn = sqlite3.connect(tmp_db.db_name)
+    try:
+        (movement,) = conn.execute("SELECT ID FROM Bookings WHERE BookingType = 'bank'").fetchone()
+        assert conn.execute("UPDATE Bookings SET ParentBooking_ID = ? WHERE EntryForm = 'transfer'", (movement,)).rowcount == 1
+        conn.commit()
+    finally:
+        conn.close()
+    rows = tmp_db.get_euer_data('2026-01-01', '2026-12-31')
+    statement = euer_statement(rows, bank_skr_numbers(tmp_db.fetch_accounts()))
+    assert sorted((line.number, line.minor) for line in statement.expense) == [(3720, 880000), (6130, -1000000)]
+    assert statement.result == -120000
+    personnel = tmp_db.get_bwa(2026, 3, 'jahr').line('personnel')
+    assert personnel.values['month'] == eur('12') and [account.number for account in personnel.accounts] == [3720, 6130]
 
 
 def test_the_residual_book_value_of_an_asset_goes_back(tmp_db):
