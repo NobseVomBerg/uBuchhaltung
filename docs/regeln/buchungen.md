@@ -32,6 +32,7 @@
   Scheitert sie, öffnet die Datenbank nicht (`MigrationBackupError`). Die Umstellung läuft in EINER Transaktion (`BEGIN` vor `ALTER TABLE`). `_fill_entry_forms` gibt dem Bestand die Form der Zahlungskonten von damals (`_get_legacy_payment_coa_ids`, einschließlich 1000–1099); Spiegel werden `mirror_legacy`.
 - **Ein Spiegel des Bestands wird nie still umgedeutet: Kein Import und keine Maske stellt `mirror_legacy` um.** Die Importe erkennen ihn wieder und zählen ihn (`legacy_mirrors`).
 - Vorzeichen: Bei Zahlungen trägt der Betrag die Richtung der Geldbewegung (Einnahme +), egal auf welcher Seite das Zweckkonto steht. Bei Umbuchungen heißt positiv: `COA` im Soll. Fehlt die liquide Seite, bleibt es eine Zahlung (wie `is_bank_effective`).
+- Die Liste der Buchungen zeigt in der Spalte „SKR“ nur das Feld „Konto“; der Hinweistext der Zelle nennt beide Konten als „Soll an Haben“ mit Nummer und Name (`pages_transactions.sides_title`: gelesen wie der Export, `ledger_form` und `coa_in_soll` – keine eigene Lesart; maskiert). Fehlt eine Seite oder ist der Betrag keine Zahl, steht kein Hinweis da. `tests/test_list_sides_title.py`
 
 ## Zahlungskonten
 

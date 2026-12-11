@@ -10,7 +10,8 @@ from decimal import Decimal
 import demo
 from db import Database
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
-from db.matching import bank_effect, is_bank_effective, is_mirror_row, purpose_in_counter, settled_transit_coa_ids
+from db.matching import (bank_effect, coa_in_soll, is_bank_effective, is_mirror_row, ledger_form, purpose_in_counter,
+                         settled_transit_coa_ids)
 from db.invoices import InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
@@ -75,6 +76,27 @@ def _zero_movement_badge():
 def _reversal_badge():
     """Das graue Abzeichen „Storno“ – für die Rücknahme einer Forderung als Einzelzeile, als Gruppe und als Kindzeile (fester Text, maskiert)."""
     return f"<span class='badge bg-gray' title='{_attr(REVERSAL_HINT)}'>Storno</span>"
+
+
+def sides_title(stored_form, coa_id, counter_coa_id, amount, labels, liquid_coa_ids) -> str:
+    """Der Hinweistext der Zelle „SKR“ in der Liste: beide Konten eines Satzes als „Soll an Haben“ – die Zelle selbst zeigt nur das Feld „Konto“.
+
+    Gelesen wie im Export des Buchungsstapels und in der Summen- und Saldenliste (``matching.ledger_form``, ``matching.coa_in_soll``): keine eigene
+    Lesart. ``labels``: ``{COA-ID: 'Nummer Name'}``, roh – maskiert wird beim Ausgeben; ``liquid_coa_ids``: die Zahlungskonten
+    (``Database.get_payment_coa_ids``), nur für eine Zeile ohne gespeicherte Form. Leer, wenn eine Seite fehlt, ein Konto unbekannt ist oder der
+    Betrag keine Zahl ist: Dann steht kein Hinweis da – nichts wird geraten."""
+    if not coa_id or not counter_coa_id or coa_id not in labels or counter_coa_id not in labels:
+        return ''
+    if isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal)) or amount != amount:
+        return ''
+    _form, side = ledger_form(stored_form, coa_id, counter_coa_id, liquid_coa_ids)
+    soll, haben = (coa_id, counter_coa_id) if coa_in_soll(amount >= 0, side) else (counter_coa_id, coa_id)
+    return f'{labels[soll]} an {labels[haben]}'
+
+
+def _skr_cell(number, title) -> str:
+    """Die Zelle „SKR“: die (schon maskierte) Kontonummer, mit dem Hinweistext „Soll an Haben“, wenn es einen gibt (wird hier maskiert)."""
+    return f"<td title='{_attr(title)}'>{number}</td>" if title else f"<td>{number}</td>"
 
 
 def attach_reversals(bookings, reversal_ids):
@@ -640,6 +662,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     customer_map = {c[0]: _html.escape(str(c[2] or c[3] or '')) for c in customers}
     coa_accounts = db.fetch_chart_of_accounts()
     coa_map      = {c[0]: _html.escape(str(c[2])) for c in coa_accounts}
+    # Für den Hinweistext der Zelle „SKR“ („Soll an Haben“, ``sides_title``): Nummer und Name je Konto, roh, und die Zahlungskonten
+    coa_labels   = {c[0]: f'{c[2]} {c[3] or ""}'.strip() for c in coa_accounts}
+    liquid_coa_ids = db.get_payment_coa_ids()
     private_coa_ids = {c[0] for c in coa_accounts if 2100 <= c[2] < 2200}
 
     # Determine form title and button text
@@ -2081,7 +2106,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     s+= f"<td>{currency}</td>"
                     s+= f"<td>{_fmt_rate(item.get('entry_tax_rate'))}</td>"
                     s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-                    s+= f"<td>{entry_coa_nr}</td>"
+                    entry_src = next((ch['booking'] for ch in children
+                                      if ch['booking'][8] == entry_coa_id and ch['booking'][9] == entry_counter_coa_id), None)
+                    s+= _skr_cell(entry_coa_nr, sides_title(entry_src[22], entry_src[8], entry_src[9], entry_src[11], coa_labels, liquid_coa_ids)
+                                  if entry_src is not None else '')
                     s+= f"<td>{entry_docnr}</td>"
                     s+= (f"<td>{status_badge}"
                          f" <a href='javascript:void(0)' onclick='openEditForm({bank_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
@@ -2166,7 +2194,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             s+= f"<td>{currency}</td>"
             s+= f"<td>{_fmt_rate(booking[13])}</td>"
             s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-            s+= f"<td>{coa_number}</td>"
+            s+= _skr_cell(coa_number, sides_title(booking[22], coa_id, counter_coa_id, amount, coa_labels, liquid_coa_ids))
             s+= f"<td>{doc_number}</td>"
             s+= (f"<td>{status_badge}"
                  f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
@@ -2224,7 +2252,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             s+= f"<td>{currency}</td>"
             s+= f"<td>{_fmt_rate(booking[13])}</td>"
             s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-            s+= f"<td>{coa_number}</td>"
+            s+= _skr_cell(coa_number, sides_title(booking[22], coa_id, counter_coa_id, amount, coa_labels, liquid_coa_ids))
             s+= f"<td>{doc_number}</td>"
             s+= (f"<td>{status_badge}"
                  f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"

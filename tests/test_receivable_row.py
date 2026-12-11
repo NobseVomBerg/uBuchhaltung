@@ -539,12 +539,20 @@ OPEN_RECEIVABLE_ROW = (
     "onclick='appConfirmPost(\"/transactions/delete?id=1\", \"Buchung #1 wirklich löschen?\")'>&#128465;</a></td></tr>")
 
 
+def _without_sides_title(row):
+    """Die Zeile ohne den Hinweistext „Soll an Haben“ der Zelle „SKR“ (``pages_transactions.sides_title``): Die Schnappschüsse sind ohne ihn genommen,
+    den Hinweis selbst prüft ``tests/test_list_sides_title.py``. Entfernt wird nur das ``title`` einer Zelle, die allein eine Kontonummer zeigt."""
+    return re.sub(r"<td title='[^']* an [^']*'>(\d+)</td>", r'<td>\1</td>', row)
+
+
 def test_rows_of_a_world_with_one_rate_are_character_for_character_what_they_were(tmp_db):
     """Forderungen mit EINEM Satz, die Bankbewegung der bezahlten Rechnung mit ihren Sätzen, gewöhnliche Einzelzeilen und eine Gruppe aus Aufwand: Jede Zeile
-    der Liste ist dieselbe wie vor dem Abzeichen für Gruppen – die Einzelzeile der Forderung im Wortlaut, die übrigen als SHA-256."""
+    der Liste ist dieselbe wie vor dem Abzeichen für Gruppen – die Einzelzeile der Forderung im Wortlaut, die übrigen als SHA-256. Verglichen wird ohne den
+    Hinweistext der Zelle „SKR“ (``_without_sides_title``); weicht sonst ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss."""
     _world(tmp_db)
 
-    rows = _row_html(_page(tmp_db))
+    rows = [_without_sides_title(row) for row in _row_html(_page(tmp_db))]
+    assert any(" an " in row for row in _row_html(_page(tmp_db)))           # der Hinweis steht wirklich da und wurde hier nur ausgeblendet
 
     assert len(rows) == len(WORLD_ROW_DIGESTS)
     assert rows[-1] == OPEN_RECEIVABLE_ROW
