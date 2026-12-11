@@ -82,6 +82,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 #transactionsTable th	{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #transactionsTable td	{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #transactionsTable.rows-full td { white-space: normal; overflow-wrap: anywhere; }
+#transactionsTable th:nth-child(4), #transactionsTable td:nth-child(4) { text-align: right; }	/* Betrag: jede Zeile der Liste hat ihn als vierte Zelle */
 #transactionsTable .colDate      { width: 96px; }
 #transactionsTable .colRecipient { width: 20%; }
 #transactionsTable .colAmount    { width: calc(11ch + 16px); }	/* „-123.456,78“ in jeder Schrift: elf Ziffernbreiten und der Zellenrand */
