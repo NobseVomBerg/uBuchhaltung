@@ -77,6 +77,66 @@ def _reversal_badge():
     return f"<span class='badge bg-gray' title='{_attr(REVERSAL_HINT)}'>Storno</span>"
 
 
+def attach_reversals(bookings, reversal_ids):
+    """Die Rücknahmen einer Forderung (``reversal_ids``) in der Liste unter die Bankbewegung stellen, zu der sie gehören – NUR Anzeige.
+
+    ``bookings`` ist die flache Liste von ``Database.fetch_bookings_grouped`` (eine Bewegung, gleich danach ihre Kindzeilen). Eine Rücknahme – als
+    Einzelzeile oder als Gruppe aus lauter Rücknahmen – wandert unter die Bankbewegung, die einen Satz mit derselben Beleg-Nr. trägt, wenn es in der
+    Liste GENAU EINE solche Bewegung gibt: Sie steht dann als weitere Kindzeile dort (``group_id`` der Bewegung) und nicht mehr für sich. Gibt es
+    keine oder mehrere, bleibt sie, wo sie ist – nichts wird geraten.
+
+    Gespeichert ändert sich nichts (kein ``ParentBooking_ID``). Die Bewegung führt die angehängten Zeilen getrennt von ihren Kindern
+    (``item['attached']``): Ihr Status und ihre Summe rechnen ohne sie. Liefert eine neue Liste; die Einträge der Bewegungen werden kopiert."""
+    if not reversal_ids:
+        return bookings
+
+    def number_of(booking):
+        return str(booking[16] or '').strip() if len(booking) > 16 else ''
+
+    movements = {}                                   # Beleg-Nr. -> IDs der Bankbewegungen, die einen Satz mit ihr tragen
+    for item in bookings:
+        if item['type'] == 'bank':
+            for child in item.get('children', ()):
+                number = number_of(child['booking'])
+                if number:
+                    movements.setdefault(number, set()).add(item['booking'][0])
+
+    attached = {}                                    # ID der Bankbewegung -> angehängte Sätze, in der Reihenfolge der Liste
+    moved = set()                                    # die Einträge (``id``), die nicht mehr für sich stehen: Einzelzeile, Gruppe und ihre Kindzeilen
+    for item in bookings:
+        if item['type'] == 'normal' and item['booking'][0] in reversal_ids:
+            members = [item['booking']]
+        elif item['type'] == 'group' and item.get('children') and all(child['booking'][0] in reversal_ids for child in item['children']):
+            members = [child['booking'] for child in item['children']]
+        else:
+            continue
+        numbers = {number_of(booking) for booking in members}
+        targets = movements.get(next(iter(numbers)), ()) if len(numbers) == 1 else ()
+        if len(targets) != 1:
+            continue
+        attached.setdefault(next(iter(targets)), []).extend(members)
+        moved.add(id(item))
+        moved.update(id(child) for child in item.get('children', ()))
+
+    if not attached:
+        return bookings
+    result = []
+    for item in bookings:
+        if id(item) in moved:
+            continue
+        extra = attached.get(item['booking'][0]) if item['type'] == 'bank' else None
+        if not extra:
+            result.append(item)
+            continue
+        children = item.get('children', [])
+        result.append({**item, 'attached': extra})
+        # Die Kindzeilen der Bewegung folgen ihr in der flachen Liste unmittelbar: Sie werden hier übersprungen und mit den angehängten neu eingereiht
+        moved.update(id(child) for child in children)
+        result.extend(children)
+        result.extend({'type': 'child', 'group_id': f"b{item['booking'][0]}", 'date': booking[1] or '', 'booking': booking} for booking in extra)
+    return result
+
+
 def _receivable_badge():
     """Das graue Abzeichen „Forderung“ – für die Einzelzeile, die Gruppe von Forderungen und ihre Kindzeilen EIN Element mit EINEM Hinweistext (maskiert)."""
     return f"<span class='badge bg-gray' title='{_attr(RECEIVABLE_HINT)}'>Forderung</span>"
@@ -1774,6 +1834,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     receivable_ids = db.receivable_entry_ids(booking[0] for booking in standalone)
     # Und welche nehmen eine Forderung zurück, ohne selbst eine zu sein (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“)? Nur Anzeige.
     reversal_ids = db.receivable_reversal_ids(booking[0] for booking in standalone) - receivable_ids
+    # Eine Rücknahme gehört zum Vorgang ihrer Stornorechnung: Sie steht unter der Bankbewegung mit derselben Beleg-Nr., wenn es genau eine gibt
+    bookings = attach_reversals(bookings, reversal_ids)
 
     # ROHE Namen: escaped wird erst bei der Ausgabe (die Zellen escapen selbst;
     # doppeltes Escaping machte aus '&' sichtbares '&amp;')
@@ -1897,7 +1959,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             bank_text    = _attr(booking[15])
             is_linked    = item.get('linked', False)
             children     = item.get('children', [])
-            count        = len(children)
+            attached     = item.get('attached', [])       # Rücknahmen einer Forderung, nur in der Anzeige hier (``attach_reversals``)
+            count        = len(children) + len(attached)
             bid          = f'b{bank_id}'
             account_name = account_map.get(account_id, '') if account_id else ''
             amount_color = 'green' if (amount or 0) > 0 else 'red'
@@ -1969,9 +2032,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 if count > 1:
                     # Split: aufklappbar. Suche über Bank-Text + alle Kinder.
                     search_recip = _attr(' '.join(filter(None,
-                        [booking[6]] + [ch['booking'][6] or '' for ch in children])))
+                        [booking[6]] + [ch['booking'][6] or '' for ch in children] + [extra[6] or '' for extra in attached])))
                     search_text = _attr(' '.join(filter(None,
-                        [booking[15]] + [ch['booking'][15] or '' for ch in children])))
+                        [booking[15]] + [ch['booking'][15] or '' for ch in children] + [extra[15] or '' for extra in attached])))
                     s+= (f"<tr class='transaction-row row-ok' "
                          f"data-group-id='{bid}' "
                          f"data-account-id='{_attr(account_id)}' "
