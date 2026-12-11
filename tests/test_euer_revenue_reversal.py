@@ -22,6 +22,7 @@ from money import to_minor
 from tests import liquidity_helpers
 from tests import susa_helpers as helpers
 from tests.susa_helpers import minor, raw_bank, raw_entry
+from tests.test_ustva import check_invariants
 
 SPAN = ('2026-01-01', '2026-12-31')
 GROSS, TAX = minor('119.00'), minor('19.00')
@@ -145,12 +146,47 @@ def test_the_reconciliation_figure_of_the_advance_return_follows(bank):
     assert (totals.vat_minor, totals.ust_total, totals.input_tax_minor) == (0, 0, 0)
 
 
-def test_the_advance_return_shows_the_tax_of_the_reversal_as_a_difference(bank):
-    """Die Voranmeldung führt die Rücknahme unter „Nicht zugeordnet“: Ihre Kennzahlen tragen die Steuer der Zahlung, die EÜR keine mehr."""
+def _advance_return(db, month):
+    """Die Voranmeldung eines Monats: Kennzahl 81 je Konto, die Gründe unter „Nicht zugeordnet“, Kz 83 und die Abstimmung mit der EÜR."""
+    report = db.get_ustva(2026, month, KIND_MONTH)
+    check_invariants(report, month)
+    accounts = [(line.number, line.count, line.base, line.tax) for line in report.figures[0].accounts]
+    return accounts, [group.key for group in report.unassigned], report.prepayment, (report.recon_page, report.recon_euer, report.recon_difference)
+
+
+def test_the_advance_return_takes_the_reversal_off_the_figure_of_its_payment(bank):
+    """Zahlung und Rücknahme im selben Monat: Kennzahl 81 steht auf 0, nichts steht unter „Nicht zugeordnet“, die Abstimmung geht auf."""
     db, account = bank
     _paid_and_taken_back(db, account)
-    report = db.get_ustva(2026, 3, KIND_MONTH)
-    assert (report.recon_page, report.recon_euer, report.recon_difference) == (TAX, 0, TAX)
+    assert _advance_return(db, 3) == ([(4400, 2, 0, 0)], [], 0, (0, 0, 0))
+
+
+def test_a_reversal_in_a_later_month_makes_the_figure_negative_there_and_leaves_the_month_of_the_payment(bank):
+    """Die Rücknahme mindert im Monat, in dem sie gebucht ist: Der Monat der Zahlung bleibt, der spätere trägt Kennzahl 81 mit Minuszeichen – beide Abstimmungen gehen auf."""
+    db, account = bank
+    _movement(db, account, '2026-03-05', GROSS, 4405, 4400)
+    _movement(db, account, '2026-04-20', -GROSS, 4400, 4405)
+    assert _advance_return(db, 3) == ([(4400, 1, GROSS - TAX, TAX)], [], TAX, (TAX, TAX, 0))
+    assert _advance_return(db, 4) == ([(4400, 1, TAX - GROSS, -TAX)], [], -TAX, (-TAX, -TAX, 0))
+
+
+def test_both_spellings_of_a_refund_give_the_same_advance_return(bank):
+    """„Erlöskonto an Wartekonto“ mit positivem Betrag (so schreibt eine Quelle die Rücknahme) und „Wartekonto an Erlöskonto“ mit negativem (so schreibt die App die Erstattung)
+    sind dieselbe Buchung: Die Voranmeldung zeigt für beide dieselben Zahlen, und die EÜR führt dieselbe Umsatzsteuer."""
+    db, account = bank
+    _movement(db, account, '2026-03-20', -GROSS, 4400, 4405)
+    _movement(db, account, '2026-04-20', -GROSS, 4405, 4400, gross=-GROSS, tax=-TAX)
+    assert _advance_return(db, 3) == _advance_return(db, 4) == ([(4400, 1, TAX - GROSS, -TAX)], [], -TAX, (-TAX, -TAX, 0))
+    assert _euer(db, ('2026-03-01', '2026-03-31')).get(3806, 0) == _euer(db, ('2026-04-01', '2026-04-30')).get(3806, 0) == -TAX
+
+
+@pytest.mark.parametrize('coa, counter', [(4400, 10000), (6885, 4405)], ids=['an-den-Debitor', 'Anlagenverkauf-an-Wartekonto'])
+def test_what_the_statement_reads_differently_stays_unassigned_in_the_advance_return(bank, coa, counter):
+    """„Erlöskonto an Debitor“ und 6884–6892 gegen ein Wartekonto liest die EÜR nicht als Rücknahme (Grenzen): Die Voranmeldung mindert dort keine Kennzahl."""
+    db, account = bank
+    _movement(db, account, '2026-03-20', -GROSS, coa, counter)
+    accounts, reasons, _prepayment, _recon = _advance_return(db, 3)
+    assert (accounts, reasons) == ([], ['transfer_other'])
 
 
 def test_the_liquidity_statement_leaves_nothing_unassigned(bank):

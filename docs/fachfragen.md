@@ -92,9 +92,13 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
     Rechnung sammelt sich der Rundungsrest im letzten Teil und kann darüber liegen. Welche Abweichung
     ist in der Praxis üblich – wären fünf Cent die bessere Grenze?
 23. **Zurückgenommene Zahlung bei Ist-Versteuerung:** Wird eine Zahlung zurückgezahlt oder ihre Zuordnung
-    zurückgenommen („Erlöskonto an Wartekonto“), nennt die Seite die Rücknahme unter „Nicht zugeordnet“ und
-    lässt die Kennzahl unverändert. Mindert die Rücknahme die Bemessungsgrundlage zu Kennzahl 81 bzw. 86
-    im Zeitraum der Rücknahme – auch wenn die Zahlung in einem früheren Zeitraum lag?
-24. **Privatanteil mit Umsatzsteuer** (z. B. Privatnutzung „2100 an 4640“ zu 19 %): Die Seite nennt die
-    Umbuchung unter „Nicht zugeordnet“. Gehört die unentgeltliche Wertabgabe in Kennzahl 81 bzw. 86, und
-    mit welcher Bemessungsgrundlage?
+    zurückgenommen („Erlöskonto an Wartekonto“ oder eine Erstattung mit negativem Betrag), mindert die Seite
+    Kennzahl 81 bzw. 86 in dem Zeitraum, in dem die Rücknahme gebucht ist – auch wenn die Zahlung in einem
+    früheren Zeitraum lag; die Kennzahl kann dadurch negativ werden. Offen: Korrigiert eine Rücknahme ohne
+    Geldfluss nur eine falsche Zuordnung aus einem früheren Zeitraum, wäre dann jener Zeitraum zu
+    berichtigen? Die App unterscheidet das nicht.
+24. **Privatanteil mit Umsatzsteuer** (z. B. „2100 an 4640“ zu 19 % unter der Bankbewegung einer bezahlten
+    Rechnung): Die Seite zählt die Umbuchung in Kennzahl 81 bzw. 86, zum Datum der Buchung und mit dem
+    gebuchten Betrag. Offen: Gehört die unentgeltliche Wertabgabe in den Zeitraum der Nutzung statt der
+    Zahlung, und ist der gebuchte Anteil die richtige Bemessungsgrundlage? Dieselbe Umbuchung ohne
+    Bankbewegung und ohne Kasse (z. B. Kfz-Privatnutzung) steht weiter unter „Nicht zugeordnet“.
