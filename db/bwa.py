@@ -14,7 +14,8 @@ Gerechnet wird in Minor Units (``int``, ``money``). Prozente entstehen erst bei 
 Anzeige-Vorzeichen: Einnahmenzeilen wie in der EÜR (positiv = Einnahme), Ausgabenzeilen negiert (positiv = Ausgabe). Eine
 Erstattung steht also negativ in ihrer Kostengruppe.
 
-Die Gruppen stehen als Daten in ``RANGES`` (Kontonummernbereiche) und ``EXCEPTIONS`` (einzelne Konten). Ein Konto ohne
+Die Gruppen stehen als Daten in ``RANGES`` (Kontonummernbereiche) und ``EXCEPTIONS`` (einzelne Konten), dazu der Lohnblock
+(``reporting.PAYROLL_ACCOUNT_RANGES``, Gruppe „Personal“). Ein Konto ohne
 Gruppe steht unter „Nicht zugeordnet“ und zählt im Ergebnis wie in der EÜR – es wird nie still in eine andere Gruppe
 gelegt. Gruppen, die der Nutzer pflegt, gibt es nicht (das wäre eine Schemaänderung).
 """
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from money import format_de, to_minor
-from .reporting import euer_section
+from .reporting import euer_section, is_payroll_account
 
 # ── Gruppen ───────────────────────────────────────────────────────────────────
 
@@ -64,6 +65,8 @@ GROUPS: dict[str, Group] = {group.key: group for group in (
 # Kontonummernbereiche (einschließlich), aufsteigend und ohne Überschneidung. Was in keinem Bereich liegt, hat keine Gruppe –
 # absichtlich: 1000–1399, 1440–2999 (die Privatkonten 2100–2199 kennt die EÜR nie), 3850–3999 und ab 8000. Auch die Geldkonten
 # (1460, 1600–1699, 1800–1899) gehören nicht dazu: Als Zweckkonto wären sie ein Buchungsfehler, der sichtbar bleiben soll.
+# Die Konten des Lohnblocks (``reporting.PAYROLL_ACCOUNT_RANGES``) liegen in 3000–3799 und gehören zu „Personal“: ``group_of`` prüft sie vor
+# den Bereichen.
 RANGES: tuple[tuple[int, int, str], ...] = (
     (1400, 1439, 'input_vat'),
     (3000, 3799, 'liabilities'),
@@ -104,7 +107,7 @@ _MAX_DIGITS = 9                   # eine längere Ziffernfolge liegt in keinem B
 def group_of(account_number) -> str | None:
     """Der Schlüssel der Gruppe einer Kontonummer oder ``None``. Gelesen werden eine Ganzzahl (kein ``bool``) und ein Text
     aus ASCII-Ziffern; alles andere – Kommazahl, Leerraum, Ziffern anderer Schriften – hat keine Gruppe. Zuerst
-    ``EXCEPTIONS``, dann ``RANGES``."""
+    ``EXCEPTIONS``, dann der Lohnblock (``reporting.is_payroll_account`` → „Personal“), dann ``RANGES``."""
     if isinstance(account_number, bool):
         return None
     if isinstance(account_number, int):
@@ -116,6 +119,8 @@ def group_of(account_number) -> str | None:
         return None
     if number in EXCEPTIONS:
         return EXCEPTIONS[number]
+    if is_payroll_account(number):
+        return 'personnel'
     index = bisect.bisect_right(_RANGE_STARTS, number) - 1
     if index >= 0:
         low, high, key = RANGES[index]

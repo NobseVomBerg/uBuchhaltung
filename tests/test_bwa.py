@@ -6,8 +6,8 @@
 Drei Teile. Der reine Teil (``db/bwa.py``) prüft die Gruppentabelle, die Zeiträume, die Prozent- und Formatregeln und den Aufbau
 des Berichts aus erfundenen EÜR-Zeilen. Der zweite Teil hält die Zusage fest, auf der die Auswertung steht: Sie hat keine eigene
 Lesart der Buchungen. Einnahme, Ausgabe und „nicht im Ergebnis“ entscheidet ``reporting.euer_section`` – dieselbe Funktion wie auf der
-EÜR-Seite des Dashboards (``test_euer_section_equals_the_former_page_rule`` schreibt deren frühere Regel ab und prüft sie für alle
-Kontonummern) –, und in jedem Zeitraum gelten, auf den Minor-Wert genau, vier Invarianten gegen ``get_euer_data`` (Testwelt aus
+EÜR-Seite des Dashboards (``test_euer_section_equals_the_page_rule`` schreibt deren Regel ab und prüft sie für alle
+Kontonummern; Lohnzahlungen der Konten 3720 bis 3796 zählen als Ausgabe, nur 3160 steht unter „Sonstige Ausgaben“) –, und in jedem Zeitraum gelten, auf den Minor-Wert genau, vier Invarianten gegen ``get_euer_data`` (Testwelt aus
 ``tests/entry_form_world.py`` und der Demobestand). Der dritte Teil prüft die Seite und die Adresse: strenges Lesen, Maskieren, nichts
 schreiben, Menü.
 
@@ -32,7 +32,7 @@ from db.bwa import (COST_KEYS, GROUPS, LAYOUT, OPTIONAL_KEYS, PERCENT_TEXT, SIGN
                     bwa_filename, bwa_periods, block_headers, cells, change_percent, column_labels, columns, default_month,
                     format_amount, format_percent, group_of, percent, period_line, periods_for, visible, visible_accounts)
 from db.reporting import (NEUTRAL_ACCOUNT_NUMBERS, OTHER_EXPENSE_ACCOUNTS, bank_skr_numbers, euer_section,
-                          is_income_account)
+                          is_income_account, is_payroll_account)
 from money import from_minor, to_minor
 from server.pages import Header1
 from server.pages_bwa import (INVALID_VARIANT_ERROR, BwaQuery, PageBwa, parse_month, parse_variant, parse_year,
@@ -143,19 +143,19 @@ def test_the_layout_names_each_line_once_and_a_sum_only_reads_lines_above_it():
 @pytest.mark.parametrize('number, banks, expected', [
     (4400, set(), 'income'), (3806, set(), 'income'), (4184, set(), 'income'), (4185, set(), 'income'), (4405, set(), None), (4340, set(), None),
     (10000, set(), None), (6815, set(), 'expense'), (1406, set(), 'expense'), (1050, set(), 'expense'),
-    (3150, set(), 'expense'), (3820, set(), 'expense'), (3160, set(), 'other'), (3720, set(), 'other'), (3740, set(), 'other'),
+    (3150, set(), 'expense'), (3820, set(), 'expense'), (3160, set(), 'other'), (3720, set(), 'expense'), (3740, set(), 'expense'),
     (2100, set(), None), (2199, set(), None), (2200, set(), 'expense'), (520, set(), None), (999, set(), None),
     (1000, set(), 'expense'), (1800, {1800}, None), (1800, set(), 'expense'), (4400, {4400}, None), (3806, {3806}, None),
-    (3160, {3160}, 'other'),                  # „Sonstige Ausgaben“ stehen ohne weitere Prüfung dort, wie bisher auf der Seite
+    (3160, {3160}, 'other'),                  # „Sonstige Ausgaben“ stehen ohne weitere Prüfung dort, wie auf der Seite
 ])
 def test_euer_section_follows_the_page_rule(number, banks, expected):
     assert euer_section(number, banks) == expected
 
 
-def _former_page_rule(number, bank_numbers):
-    """Die Regel der EÜR-Seite vor 2.5.14 (``server/pages_dashboard.py``, damals als Inline-Code), abgeschrieben: die Listen, in
-    denen ein Konto stand – einnahmen, ausgaben, sonstige."""
-    other = {3160, 3720, 3740}
+def _page_rule(number, bank_numbers):
+    """Die Regel der EÜR-Seite (``server/pages_dashboard.py``), abgeschrieben: die Listen, in denen ein Konto steht – einnahmen,
+    ausgaben, sonstige. „Sonstige“ ist allein das Konto 3160."""
+    other = {3160}
     exclude = set(NEUTRAL_ACCOUNT_NUMBERS) | set(bank_numbers)
     is_income_row = is_income_account(number) or number == 3806
     lists = []
@@ -171,12 +171,12 @@ def _former_page_rule(number, bank_numbers):
 
 @pytest.mark.parametrize('banks', [set(), {1800}, {1800, 1600}, {4400}, {3160}, {3806, 1406}],
                          ids=lambda banks: ','.join(map(str, sorted(banks))) or 'ohne')
-def test_euer_section_equals_the_former_page_rule(banks):
-    """``euer_section`` gibt die Regel der EÜR-Seite von vorher für ALLE Kontonummern wieder (0 bis 10999) – die Seite ruft sie
-    nun statt ihres Inline-Codes. Weicht sie irgendwo ab, ist ``euer_section`` zu ändern, nicht dieser Test."""
+def test_euer_section_equals_the_page_rule(banks):
+    """``euer_section`` gibt die Regel der EÜR-Seite für ALLE Kontonummern wieder (0 bis 10999) – die Seite ruft sie auf.
+    Weicht sie irgendwo ab, ist ``euer_section`` zu ändern, nicht dieser Test."""
     for number in range(0, 11000):
-        lists = _former_page_rule(number, banks)
-        assert len(lists) <= 1, number                          # früher stand ein Konto in höchstens einer Liste
+        lists = _page_rule(number, banks)
+        assert len(lists) <= 1, number                          # ein Konto steht in höchstens einer Liste
         assert euer_section(number, banks) == (lists[0] if lists else None), number
 
 
@@ -185,7 +185,47 @@ def test_bank_skr_numbers_are_the_numbers_of_the_own_bank_and_cash_accounts():
                 (3, 'Ohne', 'x', 'DE01', 'B', 'Bank', 0, None, 1), (4, 'Null', 'x', 'DE02', 'B', 'Bank', 0, 0, 1)]
     assert bank_skr_numbers(accounts) == {1600, 1800}
     assert bank_skr_numbers([]) == set()
-    assert OTHER_EXPENSE_ACCOUNTS == frozenset({3160, 3720, 3740})
+    assert OTHER_EXPENSE_ACCOUNTS == frozenset({3160})
+
+
+@pytest.mark.parametrize('number', [3720, 3725, 3727, 3730, 3740, 3759, 3770, 3785, 3790, 3796])
+def test_the_accounts_of_the_payroll_block_belong_to_personnel(number):
+    assert group_of(number) == 'personnel'
+    assert is_payroll_account(number) is True
+
+
+@pytest.mark.parametrize('number', [3719, 3726, 3760, 3769, 3786, 3789, 3797, 3799, 3150, 3160])
+def test_the_other_accounts_from_3000_to_3799_stay_liabilities(number):
+    assert group_of(number) == 'liabilities'
+    assert is_payroll_account(number) is False
+
+
+@pytest.mark.parametrize('text, group', [('3720', 'personnel'), ('03720', 'personnel'), ('3726', 'liabilities')])
+def test_group_of_reads_a_digit_text_like_the_number(text, group):
+    assert group_of(text) == group == group_of(int(text))
+
+
+@pytest.mark.parametrize('value', [True, False, '3720', 3720.0, None, 3726])
+def test_is_payroll_account_wants_a_whole_number_in_the_ranges(value):
+    assert is_payroll_account(value) is False
+
+
+def test_payments_on_the_payroll_block_are_personnel_costs_and_lower_the_result():
+    report = report_from([(4400, 'Erlöse 19% USt', 1000.0), (3720, 'Löhne', -12.0), (3740, 'Sozialversicherung', -8.0), (3160, 'Darlehen', -30.0)])
+    assert account_numbers(report, 'personnel') == [3720, 3740]
+    assert values_of(report, 'personnel') == to_minor(20)                       # positiv als Kosten
+    assert values_of(report, 'total_costs') == to_minor(20)
+    assert values_of(report, 'result') == to_minor(980)
+    assert [a.number for a in report.outside.accounts] == [3160] and report.outside.values['month'] == to_minor(30)
+    everywhere = [account.number for line in report.lines for account in line.accounts]
+    assert 3160 not in everywhere
+
+
+def test_a_refund_on_the_payroll_block_lowers_the_personnel_line():
+    report = report_from([(4400, 'Erlöse 19% USt', 1000.0), (3720, 'Löhne', -12.0), (3740, 'Sozialversicherung', 5.0)])
+    assert values_of(report, 'personnel') == to_minor(7)
+    assert values_of(report, 'total_costs') == to_minor(7)
+    assert values_of(report, 'result') == to_minor(993)
 
 
 # ═══ Zeiträume ════════════════════════════════════════════════════════════════

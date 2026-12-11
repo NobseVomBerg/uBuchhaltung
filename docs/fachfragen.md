@@ -102,3 +102,13 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
     gebuchten Betrag. Offen: Gehört die unentgeltliche Wertabgabe in den Zeitraum der Nutzung statt der
     Zahlung, und ist der gebuchte Anteil die richtige Bemessungsgrundlage? Dieselbe Umbuchung ohne
     Bankbewegung und ohne Kasse (z. B. Kfz-Privatnutzung) steht weiter unter „Nicht zugeordnet“.
+
+## Lohnzahlungen
+
+25. **Erstattungen der Krankenkasse (Umlagen U1/U2):** Die App zählt Zahlungen auf den Konten des Lohnblocks
+    (3720–3725, 3727–3759, 3770–3785, 3790–3796) als Betriebsausgabe und zeigt sie unter „Personal“; eine
+    Erstattung auf demselben Konto mindert diese Ausgabe. Offen: Ist die Erstattung in der Anlage EÜR eine
+    Betriebseinnahme oder eine Minderung der Personalausgaben? Für das Ergebnis ist es gleich, für die Zeilen nicht.
+26. **Lohnsteuer und Beiträge über den Jahreswechsel:** Die App zählt eine Lohnzahlung im Monat der Zahlung.
+    Offen: Für welche dieser Zahlungen (Lohnsteuer, Sozialversicherungsbeiträge, Nettolohn) gilt die Regel der
+    regelmäßig wiederkehrenden Ausgaben in den ersten zehn Tagen des neuen Jahres, und wie wird der Fall gebucht?

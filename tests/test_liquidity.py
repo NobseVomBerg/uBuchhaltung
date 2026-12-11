@@ -106,8 +106,8 @@ PLACEMENT = [
     (3000, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3150, -10.0, True, {'financing': -10, 'financing_in_result': 10}),
     (3159, -10.0, True, {'financing': -10, 'financing_in_result': 10}), (3160, -10.0, False, {'financing': -10}),
     (3161, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3719, 10.0, True, {'financing': 10, 'financing_in_result': -10}),
-    (3720, -10.0, False, {'financing': -10}), (3739, 10.0, True, {'financing': 10, 'financing_in_result': -10}),
-    (3740, -10.0, False, {'financing': -10}), (3799, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3800, -10.0, True, {}),
+    (3720, -10.0, True, {}), (3726, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3739, 10.0, True, {}),
+    (3740, -10.0, True, {}), (3760, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3796, -10.0, True, {}), (3799, 10.0, True, {'financing': 10, 'financing_in_result': -10}), (3800, -10.0, True, {}),
     (4400, 10.0, True, {}), (3806, 10.0, True, {}),
     (4854, 10.0, True, {}), (4855, 10.0, True, {}), (4858, 10.0, True, {}), (4859, 10.0, True, {}),
     (6199, -10.0, True, {}), (6200, -10.0, True, {}), (6299, -10.0, True, {}), (6300, -10.0, True, {}),
@@ -129,7 +129,7 @@ TRANSFER_PLACEMENT = [
 @pytest.mark.parametrize('number, amount, in_result, expected', PLACEMENT, ids=[str(case[0]) for case in PLACEMENT])
 def test_every_euer_row_lands_in_exactly_one_place(number, amount, in_result, expected, flip):
     """Eine Zeile an jeder Grenze der Bereiche (999/1000, 2099/2100, 2179/2180, 2199/2200, 2999/3000, 3799/3800, 4854/4855, 4858/4859, 6894/6895, 6898/6899,
-    3160/3720/3740): Sie steht im Ergebnis oder nicht, hebt nur ihren Anteil heraus und steht sonst in keiner Zeile – mit dem Vorzeichen ihrer Wirkung auf die
+    3160, Lohnblock 3720–3796 und die Verbindlichkeiten 3726/3760 daneben): Sie steht im Ergebnis oder nicht, hebt nur ihren Anteil heraus und steht sonst in keiner Zeile – mit dem Vorzeichen ihrer Wirkung auf die
     flüssigen Mittel (auch mit umgekehrtem Vorzeichen des Saldos)."""
     bwa_report, report = reports_from([(number, f'Konto {number}', amount * flip)])
     assert where_is(report, number) == {key: eur(str(value * flip)) for key, value in expected.items()}
@@ -164,10 +164,10 @@ def test_a_row_of_a_money_account_or_a_waiting_account_stands_under_the_other_ac
 
 
 def test_a_row_of_the_other_expenses_outside_the_financing_range_stands_under_the_other_accounts(monkeypatch):
-    """„Sonstige Ausgaben“ (``OTHER_EXPENSE_ACCOUNTS``) liegen heute alle in 3000–3799; würde ein Konto außerhalb dazukommen, fiele es in „Übrige“, nicht in
-    die Darlehen."""
+    """„Sonstige Ausgaben“ (``OTHER_EXPENSE_ACCOUNTS``) sind heute nur 3160 und liegen in 3000–3799; würde ein Konto außerhalb dazukommen, fiele es in „Übrige“,
+    nicht in die Darlehen."""
     from db import reporting
-    monkeypatch.setattr(reporting, 'OTHER_EXPENSE_ACCOUNTS', frozenset({3160, 3720, 3740, 6999}))
+    monkeypatch.setattr(reporting, 'OTHER_EXPENSE_ACCOUNTS', frozenset({3160, 6999}))
     report = liquidity_from([(6999, 'Sonstiges', -4.0), (3160, 'Darlehen', -6.0)])
     assert where_is(report, 6999) == {'outside_other': eur('-4')} and where_is(report, 3160) == {'financing': eur('-6')}
 
@@ -191,7 +191,7 @@ def test_results_depreciation_and_loans_in_the_result_are_the_lines_of_the_bwa()
     assert values_of(report, 'result') == eur('1000') + eur('190') - eur('100') - eur('250') - eur('40') + eur('900') + eur('20') - eur('15')
     assert values_of(report, 'depreciation') == eur('290') and values_of(report, 'financing_in_result') == eur('-900')
     assert values_of(report, 'disposals') == eur('-20') + eur('15')                                            # der Restbuchwert fällt wieder heraus
-    assert values_of(report, 'financing') == eur('900') - eur('30')                                           # alle Konten 3000–3799, auch 3160
+    assert values_of(report, 'financing') == eur('900') - eur('30')                                           # alle Konten 3000–3799 außer dem Lohnblock, auch 3160
     assert values_of(report, 'assets') == eur('-300')
 
 
@@ -318,8 +318,8 @@ def test_the_overview_holds_for_any_rows_and_figures():
 
 
 def test_the_loan_lines_net_out_to_what_is_not_in_the_result():
-    """Zeile 4 nimmt die Darlehen aus dem Ergebnis, Zeile 7 bringt alle Konten 3000–3799 zurück: Netto bleibt genau der Anteil, der nicht im Ergebnis steht
-    (3160, 3720, 3740) – so ist die Überleitung gleich der Veränderung der flüssigen Mittel, wo Ergebnis und Konten übereinstimmen."""
+    """Zeile 4 nimmt die Darlehen aus dem Ergebnis, Zeile 7 bringt alle Konten 3000–3799 außer dem Lohnblock zurück: Netto bleibt genau der Anteil, der nicht im Ergebnis steht
+    (3160) – so ist die Überleitung gleich der Veränderung der flüssigen Mittel, wo Ergebnis und Konten übereinstimmen."""
     report = liquidity_from([(3150, 'Darlehen', 10000.0), (3150, 'Darlehen', -500.0), (3160, 'Darlehen 1-5 Jahre', -30.0)])
     assert values_of(report, 'financing_in_result') == eur('-9500') and values_of(report, 'financing') == eur('9470')
     assert values_of(report, 'financing') + values_of(report, 'financing_in_result') == eur('-30')
@@ -909,7 +909,7 @@ def test_a_covered_transfer_without_a_booking_and_a_cash_withdrawal_stand_only_a
 
 def test_loans_leave_the_result_and_come_back_as_financing(tmp_db):
     """Darlehen 3150 +10.000 und Tilgung −500 stehen im Ergebnis der BWA (Gruppe „Tilgungen und Verbindlichkeiten“); 3160 (−30) nicht. Zeile 4 nimmt 3150 heraus,
-    Zeile 7 bringt alle Konten 3000–3799 zurück – die Überleitung geht auf."""
+    Zeile 7 bringt alle Konten 3000–3799 außer dem Lohnblock zurück – die Überleitung geht auf."""
     two_banks(tmp_db)
     mask(tmp_db, 'Probe-Giro', 3150, '10000.00', '2026-03-02')
     mask(tmp_db, 'Probe-Giro', 3150, '-500.00', '2026-03-03')
@@ -921,6 +921,47 @@ def test_loans_leave_the_result_and_come_back_as_financing(tmp_db):
     assert [(a.number, a.values['month']) for a in report.line('financing').accounts] == [(3150, eur('9500')), (3160, eur('-30'))]
     assert [(a.number, a.values['month']) for a in report.line('financing_in_result').accounts] == [(3150, eur('-9500'))]
     assert balanced(report)
+    check_against_sources(tmp_db, report)
+
+
+def test_a_payroll_payment_stands_in_the_result_and_in_no_other_line(tmp_db):
+    """Eine Lohnzahlung auf 3720 (Lohnblock) zählt als Ausgabe: Sie steht im Ergebnis, nicht unter den Verbindlichkeiten („financing“, „financing_in_result“);
+    die Überleitung geht auf."""
+    two_banks(tmp_db)
+    mask(tmp_db, 'Probe-Giro', 3720, '-12.00', '2026-03-04')
+    report = at(tmp_db, 2026, 3)
+    assert shown(report) == {'result': eur('-12'), 'computed': eur('-12'), 'actual': eur('-12')}
+    assert values_of(report, 'financing') == 0 and values_of(report, 'financing_in_result') == 0
+    assert where_is(report, 3720) == {}
+    assert unassigned_of(report) == dict.fromkeys(report.periods, 0) and balanced(report)
+    check_against_sources(tmp_db, report)
+
+
+def test_a_payroll_account_that_is_a_money_account_stands_under_the_other_accounts():
+    """Ist ein Konto des Lohnblocks zugleich ein eigenes Geldkonto, ist es weder Ausgabe noch Darlehen: ``euer_section`` gibt ``None``, die Zeile steht unter
+    „Übrige Konten außerhalb des Ergebnisses“, nicht unter den Verbindlichkeiten, und die BWA führt das Konto in keiner Zeile."""
+    assert euer_section(3720, {3720}) is None
+    bwa_report, report = reports_from([(3720, 'Löhne', -10.0)], banks={3720})
+    assert where_is(report, 3720) == {'outside_other': eur('-10')}
+    assert values_of(report, 'financing') == 0 and values_of(report, 'result') == 0
+    assert [a.number for line in bwa_report.lines for a in line.accounts] == [] and bwa_report.outside.accounts == []
+
+
+def test_the_booking_of_the_payroll_expense_does_not_count_twice(tmp_db):
+    """Die Umbuchung „6020 an 3720“ (Lohnaufwand einbuchen) steht nicht in der EÜR; nur die Zahlung auf 3720 zählt als Ausgabe."""
+    from db.euer import euer_statement
+    from db.reporting import bank_skr_numbers
+    two_banks(tmp_db)
+    standalone(tmp_db, '2026-03-02', 6020, 3720, '100.00', 'transfer')
+    mask(tmp_db, 'Probe-Giro', 3720, '-100.00', '2026-03-05')
+    rows = tmp_db.get_euer_data('2026-01-01', '2026-12-31')
+    statement = euer_statement(rows, bank_skr_numbers(tmp_db.fetch_accounts()))
+    assert [(line.number, line.minor) for line in statement.expense] == [(3720, -1000000)]
+    assert statement.expense_sum == -1000000 and statement.result == -1000000
+    assert 6020 not in [line.number for line in (*statement.income, *statement.expense, *statement.other)]
+    report = at(tmp_db, 2026, 3)
+    assert values_of(report, 'result') == eur('-100') and balanced(report)
+    assert tmp_db.get_bwa(2026, 3, 'jahr').line('personnel').values['month'] == eur('100')
     check_against_sources(tmp_db, report)
 
 

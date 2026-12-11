@@ -8,7 +8,7 @@ Fünf Teile.
 * Die Aufbereitung (rein): Abschnitte nach ``reporting.euer_section``, Reihenfolge von ``get_euer_data``, Summen aus Minor Units, die echte
   und die virtuelle 3806 als zwei Zeilen; Zeitraumtext und Dateiname.
 * Der Kasten des Dashboards bleibt zeichengleich – bis auf die eine neue Zeile mit dem Link. Die SHA-256-Schnappschüsse (``BOX_SNAPSHOTS``) sind
-  am Stand 2.5.14 VOR der Umstellung genommen: Testwelt, Demobestand, ein Bestand mit „Sonstigen Ausgaben“ (3160, 3720, 3740) und einer echten UND
+  am Stand 2.5.14 VOR der Umstellung genommen: Testwelt, Demobestand, ein Bestand mit den damaligen „Sonstigen Ausgaben“ (3160, 3720, 3740; heute nur 3160) und einer echten UND
   der virtuellen 3806 samt einem Namen mit Markup, einer mit Beträgen mit Bruchteilen eines Cents. Der Kasten rechnete damals die Summen als
   ``float``, die Aufbereitung rechnet in Minor Units: Die gedruckten Beträge sind dabei in jedem geprüften Fall dieselben (Eigenschaftsprüfung gegen
   eine Abschrift der früheren Rechnung). Die Abweichung im geprüften Bereich: Ein Ergebnis von genau 0 war rot, wenn die float-Summe einen Rest von −5,55e-17
@@ -159,7 +159,7 @@ def _sha(text):
 
 
 def _extra_books(db):
-    """„Sonstige Ausgaben“ (3160, 3720, 3740), eine echte UND die virtuelle 3806 (Umsatzsteuer aus Einnahmen), ein Name mit Markup."""
+    """Die Konten 3160, 3720 und 3740 (die Schnappschüsse zählen sie zu den „Sonstigen Ausgaben“), eine echte UND die virtuelle 3806 (Umsatzsteuer aus Einnahmen), ein Name mit Markup."""
     book(db, 4400, '119.00', '2026-03-10', tax_rate='19', tax_amount='19.00')
     book(db, 4300, '107.00', '2026-03-11', tax_rate='7', tax_amount='7.00')
     book(db, 3806, '40.00', '2026-03-12')
@@ -264,9 +264,11 @@ def test_the_cases_and_the_snapshots_name_the_same_boxes():
 
 
 @pytest.mark.parametrize('case', sorted(BOX_CASES))
-def test_the_dashboard_box_is_unchanged_but_for_the_link(case, request):
+def test_the_dashboard_box_is_unchanged_but_for_the_link(case, request, monkeypatch):
     """Zeichen für Zeichen derselbe Kasten wie vor der Umstellung auf ``db.euer``: Nach Abzug der einen Zeile mit dem Link ergibt der
-    Text denselben SHA-256 wie am Stand 2.5.14. Weicht ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss."""
+    Text denselben SHA-256 wie am Stand 2.5.14. Weicht ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss. Der Vergleich
+    läuft mit der Kontenliste des Schnappschusses (3160, 3720, 3740); die heutige Zuordnung prüft ein eigener Test."""
+    monkeypatch.setattr('db.reporting.OTHER_EXPENSE_ACCOUNTS', frozenset({3160, 3720, 3740}))
     fixture, date_from, date_to, account = BOX_CASES[case]
     db = request.getfixturevalue(fixture)
     account_ids = [_account_id(db, account)] if account else None
@@ -338,8 +340,19 @@ def test_two_lines_of_a_fraction_of_a_cent_print_alike_and_sum_unrounded(fractio
     box = _box(PageDashboard(fractions, '2026-01-01', '2026-12-31'))
     text = re.sub(r'\s+', ' ', html_lib.unescape(re.sub(r'<[^>]+>', ' ', box)))
     assert '4300 Erlöse 7% USt 0,02 € 4400 Erlöse 19% USt 0,02 € Summe Betriebseinnahmen 0,03 €' in text
-    assert 'Summe Betriebsausgaben -0,05 €' in text and 'Ergebnis EÜR -0,02 €' in text
-    assert 'Summe Sonstige Ausgaben -0,03 €' in text
+    assert 'Summe Betriebsausgaben -0,07 €' in text and 'Ergebnis EÜR -0,04 €' in text      # 3720 zählt zu den Ausgaben
+    assert 'Summe Sonstige Ausgaben -0,02 €' in text                                           # nur 3160
+
+
+def test_payroll_accounts_count_as_expenses_and_only_3160_is_other(extra):
+    rows = extra.get_euer_data('2026-01-01', '2026-12-31')
+    statement = euer_statement(rows, bank_skr_numbers(extra.fetch_accounts()))
+    expense = {line.number: line.minor for line in statement.expense}
+    assert expense[3720] == -120000 and expense[3740] == -80000
+    assert [(line.number, line.minor) for line in statement.other] == [(3160, -300000)]
+    assert statement.other_sum == -300000
+    assert statement.result == statement.income_sum + statement.expense_sum
+    assert statement.expense_sum == sum(expense.values())
 
 
 def test_the_box_links_to_the_page_for_its_period_and_names_the_missing_account_filter(world):
