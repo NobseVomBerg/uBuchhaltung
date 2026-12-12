@@ -62,6 +62,13 @@
   - Dieselbe Auswahl an beiden Stellen: `_after_payment_removed` über `_standalone_receivable_rows`; Stufe 7 liest alle Nummern in EINER Abfrage.
   - Die Zeilen werden gemeinsam `resolved`, nie eine für sich; `unassign` setzt sie gemeinsam zurück, sobald die Summe nicht mehr gedeckt ist.
     `tests/test_receivable_resolution.py`
+  - **Nach einer Zuordnung über die Oberfläche** (Zahlung in der Maske oder über „Zuordnen“, Erstattung einer Stornorechnung, ausgeführter
+    Neuaufbau der Zuordnung) läuft dieselbe Auflösung sofort für die betroffene Rechnung (`handlers.resolve_receivable_after_assignment` →
+    `Database.resolve_covered_receivables`, derselbe Baustein `_resolve_covered_receivables` mit `receivables_covered`): Die Forderung einer
+    bezahlten Rechnung steht sonst bis zum nächsten Kontoauszug-Import in der Liste. Ein eigener Schritt NACH der Zuordnung, in eigener
+    Transaktion – `assign_invoice_payment` und `assign_storno_refund` schreiben den Status nicht; scheitert der Schritt, bleibt die Zuordnung,
+    und der nächste Abgleich holt ihn nach. Der Umzug der Zahlungen auf eine Ersatzrechnung (Berichtigen) löst nicht auf; das holt der
+    Abgleich nach. `tests/test_receivable_after_assignment.py`
   - **Robust lesen:** Beträge einzeln und roh, in Python summiert (`matching.receivables_covered`: ganze Zahlen – auch `1190000.0` – und NULL
     zählen; Text, Blob, Bruchteil, Wahrheitswert: keine Antwort, kein Statuswechsel, kein Fehler; keine SQL-Summe wegen Overflow). Beleg-Nr.
     als BLOB nach Bytes gruppiert. Die Verbindung schließt auch bei Fehler (`link_bank_to_entries` ist die Hülle um `_link_bank_to_entries_in`).

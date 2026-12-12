@@ -55,7 +55,13 @@ def _write_case(key, snapshot):
 
 
 @pytest.mark.parametrize('key', sorted(CASES), ids=lambda key: f'satz_{key}')
-def test_what_the_app_books_and_prints_for_one_tax_rate_is_what_it_did_at_2_6_6(key, tmp_db):
+def test_what_the_app_books_and_prints_for_one_tax_rate_is_what_it_did_at_2_6_6(key, tmp_db, monkeypatch):
+    # Die Golden-Datei hält den ganzen Ablauf fest (Zuordnen, Entfernen, Storno, Berichtigen, Neuaufbau, Export), wie er OHNE den Schritt
+    # lief, mit dem die Oberfläche die gedeckte Forderung nach einer Zuordnung sofort als ausgeglichen markiert
+    # (``handlers.resolve_receivable_after_assignment``) – den gab es beim Stand der Datei nicht. Er ist hier für den ganzen Ablauf
+    # abgeschaltet; die Datei selbst bleibt, wie sie ist. Den Schritt und die Abläufe MIT ihm (Entfernen, Storno und Neuaufbau nach einer
+    # aufgelösten Forderung) prüft ``tests/test_receivable_after_assignment.py``.
+    monkeypatch.setattr('server.handlers.resolve_receivable_after_assignment', lambda db, invoice_id: None)
     snapshot = json.loads(helpers.json_text(helpers.build_snapshot(tmp_db, key)))    # die Form der Datei: Schlüssel als Text, Tupel als Listen
     if WRITE:
         _write_case(key, snapshot)
