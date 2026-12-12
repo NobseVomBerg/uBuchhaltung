@@ -1141,13 +1141,58 @@ class MatchingMixin:
         Buchungssatz-Editor zugeordnet werden darf: ein ``entry`` ohne Bankbewegung (``ParentBooking_ID``), ohne eigenes Konto
         (``Account_ID``), nicht vom Abgleich gelöst (``resolved``), kein markierter Satz einer Rechnungszahlung (``invoice_payment``
         – frei gibt es ihn nur nach einem Eingriff an der App vorbei, und er gehörte zu einer Zuordnung, nicht in den Editor) und
-        keine Forderungsbuchung (``receivable_condition``). Die
+        keine Forderungsbuchung (``receivable_condition``). Zwei Arten von Sätzen bewegen nie Geld und werden deshalb keiner
+        Bankbewegung neu zugeordnet – sie sind keine Kandidaten (was schon unter einer Bewegung hängt, bleibt dort und speicherbar): die
+        Umbuchung zwischen Anlage- und Erfolgskonto (AfA, Restbuchwert beim Abgang;
+        ``_asset_transfer_sql``) und die Rücknahme einer Forderung (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“;
+        ``_receivable_reversal_sql``). Die
         EINE Definition für die Kandidaten des Zuordnen-Widgets (``get_unlinked_entry_bookings``) und die Prüfung beim Speichern
         (``adoptable_entry_ids``) – die Abfrage muss auf ``Bookings`` ohne Alias laufen. ``cursor`` wie bei ``_receivable_sql``."""
         receivable_sql, receivable_params = self._receivable_sql(cursor)
+        asset_sql, asset_params = self._asset_transfer_sql(cursor)
+        reversal_sql, reversal_params = self._receivable_reversal_sql(cursor)
         return ("BookingType = 'entry' AND ParentBooking_ID IS NULL AND Account_ID IS NULL "
                 f"AND (Status IS NULL OR Status NOT IN ('resolved', 'invoice_payment')) "
-                f"AND NOT {receivable_sql}"), receivable_params
+                f"AND NOT {receivable_sql} AND NOT {asset_sql} AND NOT {reversal_sql}"), receivable_params + asset_params + reversal_params
+
+    def _asset_transfer_sql(self, cursor):
+        """Die Bedingung „Umbuchung zwischen Anlage- und Erfolgskonto“ (``sql`` in Klammern, ``params``) für ``Bookings`` ohne Alias – dieselbe
+        Lesart wie ``is_asset_transfer``: eine Umbuchung (gespeicherte Form ``transfer``; ohne gespeicherte Form – leer oder ein Wert außerhalb
+        von ``ENTRY_FORMS``, wie ``read_entry_form`` –: beide Seiten kontiert, keine ein Zahlungskonto), eine Seite ein Anlagekonto
+        (``ASSET_ACCOUNT_RANGE``), die andere ein Erfolgskonto (``PL_ACCOUNT_RANGE``). Ein Anlagenkauf (Anlagekonto gegen Geldkonto) ist keine.
+        Nie NULL (COALESCE auf jeder Seite)."""
+        payment_coa_ids = sorted(self._get_payment_coa_ids(cursor))
+        payment = ','.join('?' * len(payment_coa_ids))
+        in_range = '(SELECT ID FROM ChartOfAccounts WHERE AccountNumber BETWEEN ? AND ?)'
+        known_forms = ','.join(f"'{form}'" for form in ENTRY_FORMS)           # feste Namen des Codes, keine Eingabe
+        sql = (f"((COALESCE(EntryForm, '') = '{FORM_TRANSFER}' OR (COALESCE(EntryForm, '') NOT IN ({known_forms})"
+               f" AND COA_ID IS NOT NULL AND CounterCOA_ID IS NOT NULL"
+               f" AND COA_ID NOT IN ({payment}) AND CounterCOA_ID NOT IN ({payment})))"
+               f" AND ((COALESCE(COA_ID, -1) IN {in_range} AND COALESCE(CounterCOA_ID, -1) IN {in_range})"
+               f" OR (COALESCE(COA_ID, -1) IN {in_range} AND COALESCE(CounterCOA_ID, -1) IN {in_range})))")
+        params = payment_coa_ids * 2 + [*ASSET_ACCOUNT_RANGE, *PL_ACCOUNT_RANGE, *PL_ACCOUNT_RANGE, *ASSET_ACCOUNT_RANGE]
+        return sql, params
+
+    def _receivable_reversal_sql(self, cursor):
+        """Die Bedingung „Rücknahme einer Forderung“ (``sql`` in Klammern, ``params``) für ``Bookings`` ohne Alias – die EINE Stelle für
+        ``receivable_reversal_ids`` (Anzeige der Liste) und die Auswahl des Editors (``_unlinked_entry_sql``): ein eigenständiger Satz mit den
+        Debitoren 10000 als Gegenkonto und positivem Betrag, einem Konto auf der anderen Seite, auf keiner Seite ein Zahlungskonto, dessen
+        Beleg-Nr. die Nummer einer Rechnung mit negativem Brutto ist. Ohne Debitorenkonto im Kontenrahmen trifft sie nichts (``(0)``). Nie NULL."""
+        cursor.execute('SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?', (self.DEBTOR_ACCOUNT_NUMBER,))
+        debtor_coa_ids = [row[0] for row in cursor.fetchall()]
+        if not debtor_coa_ids:
+            return '(0)', []
+        payment_coa_ids = sorted(self._get_payment_coa_ids(cursor))
+        debtor = ','.join('?' * len(debtor_coa_ids))
+        payment = ','.join('?' * len(payment_coa_ids))
+        # COALESCE auf jeder Seite, wie in ``receivable_condition``: Die Bedingung ist nie NULL
+        sql = (f"(COALESCE(BookingType, '') = 'entry' AND ParentBooking_ID IS NULL"
+               f" AND COALESCE(CounterCOA_ID, -1) IN ({debtor}) AND COALESCE(Amount, 0) > 0"
+               f" AND COA_ID IS NOT NULL AND COALESCE(COA_ID, -1) NOT IN ({debtor})"
+               f" AND COALESCE(COA_ID, -1) NOT IN ({payment}) AND COALESCE(CounterCOA_ID, -1) NOT IN ({payment})"
+               f" AND EXISTS (SELECT 1 FROM Invoices cancellation"
+               f" WHERE cancellation.InvoiceNumber = Bookings.DocumentNumber AND cancellation.SumGross < 0))")
+        return sql, list(debtor_coa_ids) * 2 + payment_coa_ids * 2
 
     def get_unlinked_entry_bookings(self, around_date=None, limit=50):
         """Noch keiner Bankbewegung zugeordnete Buchungssätze.
@@ -1160,7 +1205,9 @@ class MatchingMixin:
         around_date sortiert die zeitlich nächstliegenden nach vorn.
 
         Forderungsbuchungen (``receivable_condition``) sind keine Kandidaten: Sie gehören
-        zur Rechnung, nicht zu einer Bankbewegung.
+        zur Rechnung, nicht zu einer Bankbewegung. Ebenso wenig, was nie Geld bewegt: die
+        Umbuchung zwischen Anlage- und Erfolgskonto und die Rücknahme einer Forderung
+        (``_unlinked_entry_sql``).
 
         Returns: [(ID, DateBooking, Amount€, DocumentNumber, Text,
                    RecipientClient, COA_ID, CounterCOA_ID, EntryForm, TaxRate, TaxAmount€)]
@@ -1240,29 +1287,15 @@ class MatchingMixin:
         (10000 im Haben), einem Konto auf der anderen Seite, auf keiner Seite ein Zahlungskonto, dessen Beleg-Nr. die Nummer einer Rechnung mit
         negativem Brutto ist. Ohne eine solche Rechnung ist „… an 10000“ eine Erlösminderung oder ein Forderungsverlust und gehört nicht dazu.
 
-        NUR für die Anzeige der Liste der Buchungen (kein Haken, kein Grün, der Betrag mit Minuszeichen): Abgleich, Löschen und Prüflisten
+        Für die Anzeige der Liste der Buchungen (kein Haken, kein Grün, der Betrag mit Minuszeichen); dieselbe Bedingung
+        (``_receivable_reversal_sql``) nimmt den Satz aus der Auswahl „vorhandene Buchung zuordnen“ des Editors. Abgleich, Löschen und Prüflisten
         fragen weiter allein ``receivable_condition`` – ein solcher Satz ist dort keine Forderung. Rein lesend, EINE Abfrage je Liste."""
         ids = [int(booking_id) for booking_id in ids]
         if not ids:
             return set()
         conn = self._get_connection()
         try:
-            cursor = conn.cursor()
-            cursor.execute('SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?', (self.DEBTOR_ACCOUNT_NUMBER,))
-            debtor_coa_ids = [row[0] for row in cursor.fetchall()]
-            if not debtor_coa_ids:
-                return set()
-            payment_coa_ids = sorted(self._get_payment_coa_ids(cursor))
-            debtor = ','.join('?' * len(debtor_coa_ids))
-            payment = ','.join('?' * len(payment_coa_ids))
-            # COALESCE auf jeder Seite, wie in ``receivable_condition``: Die Bedingung ist nie NULL
-            condition = (f"BookingType = 'entry' AND ParentBooking_ID IS NULL"
-                         f" AND COALESCE(CounterCOA_ID, -1) IN ({debtor}) AND COALESCE(Amount, 0) > 0"
-                         f" AND COA_ID IS NOT NULL AND COALESCE(COA_ID, -1) NOT IN ({debtor})"
-                         f" AND COALESCE(COA_ID, -1) NOT IN ({payment}) AND COALESCE(CounterCOA_ID, -1) NOT IN ({payment})"
-                         f" AND EXISTS (SELECT 1 FROM Invoices cancellation"
-                         f" WHERE cancellation.InvoiceNumber = Bookings.DocumentNumber AND cancellation.SumGross < 0)")
-            params = list(debtor_coa_ids) * 2 + payment_coa_ids * 2
+            condition, params = self._receivable_reversal_sql(conn.cursor())
             found = set()
             for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
                 chunk = ids[start:start + _ID_CHUNK]

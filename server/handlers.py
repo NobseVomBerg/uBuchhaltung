@@ -751,7 +751,8 @@ def _split_row_bookings(db, bank_id, own_ids, lines):
     dieselbe Bedingung wie die Kandidaten des Widgets, nur ohne deren Grenze von 50). Abgelehnt werden: eine ID, die keine ganze Zahl
     ist oder die es nicht gibt; dieselbe ID in zwei Zeilen; eine Bankbewegung (auch die eigene); ein Satz, der schon zu einer
     anderen Bankbewegung gehört (auch der markierte Satz einer fremden Zuordnung); eine Forderung, ein Satz mit eigenem Konto
-    (``Account_ID``) und einer, den der Abgleich gelöst hat (``resolved``).
+    (``Account_ID``), einer, den der Abgleich gelöst hat (``resolved``), und was nie Geld bewegt (die Umbuchung zwischen Anlage- und
+    Erfolgskonto, die Rücknahme einer Forderung).
 
     Returns ``{Zeilennummer: (ID, Zeile der Buchung)}`` (die Zeile wie ``Database.get_booking_by_id``) in der Reihenfolge der
     Zeilen; sonst ``_Refused`` mit dem Klartext der ersten abgelehnten Zeile."""

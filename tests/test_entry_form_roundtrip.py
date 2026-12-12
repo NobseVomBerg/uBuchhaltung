@@ -12,8 +12,9 @@ Buchungen** wie vorher:
 * jeder Buchungssatz in der Buchungsmaske (der Satz einer Rechnungszahlung wird abgelehnt: 400, nichts geändert),
 * „vorhandene Buchung zuordnen“ (Konten, Betrag und Form der Buchung bleiben; jede andere Spalte –
   Steuer, Datum, Steuerdatum, Empfänger, Text, Beleg-Nr., Kategorie, Quellgruppe – ebenso, auch beim
-  zweiten Speichern) und die Zeile wieder entfernen (eine importierte oder AfA-Buchung wird nur gelöst und ist
-  danach wie vor dem Zuordnen, jede andere geht; sonst bleibt alles).
+  zweiten Speichern) und die Zeile wieder entfernen (eine importierte Buchung wird nur gelöst und ist
+  danach wie vor dem Zuordnen, jede andere geht; sonst bleibt alles). Die AfA-Buchung der Testwelt ist kein Kandidat
+  (sie bewegt kein Geld); ihr Abhängen prüft ``tests/test_split_editor_removal.py``.
 
 Der Bestand: ein migrierter (alle Schreibwege, Spiegel in beiden Konventionen, Konto 1000–1099, dazu
 Sätze unter einer Bankbewegung, die das Konto der Bank mit 1460 und 1050 zusammenführen) und ein frisch
