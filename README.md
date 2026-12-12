@@ -113,7 +113,7 @@ zwischengespeichert. Die Seite lässt sich als Symbol auf den Startbildschirm le
 | **Auswertung** | Dashboard mit Monatsverlauf, Einnahmen-Überschuss-Rechnung (EÜR), betriebswirtschaftliche Auswertung, Summen- und Saldenliste, Liquiditätsrechnung und Umsatzsteuer-Voranmeldung (Ist-Versteuerung, Zahlen zum Übertragen) – als Seite und PDF, die BWA und die Summen- und Saldenliste auch als CSV |
 | **Rechnungen & Angebote** | PDF als hybride E-Rechnung (ZUGFeRD/Factur-X, EN 16931) und XRechnung, Steuersatz je Position, E-Mail-Versand, Nummernkreise, Stornorechnung, offene Posten, Mahnwesen, Kleinunternehmerregelung |
 | **Anlagen** | Anlagenverzeichnis mit AfA (linear, degressiv, GWG) |
-| **Import & Export** | Kontoauszüge als CAMT.053 (XML oder ZIP, jede Bank), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), [Datenübernahme aus WISO Mein Büro](#datenübernahme-aus-wiso-mein-büro), DATEV-Buchungsstapel |
+| **Import & Export** | Kontoauszüge als CAMT.053 oder CAMT.052 (XML oder ZIP, jede Bank), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), [Datenübernahme aus WISO Mein Büro](#datenübernahme-aus-wiso-mein-büro), DATEV-Buchungsstapel |
 | **Außerdem** | Arbeitszeiten mit Stundenzettel, Fahrtenbuch, [mobile Seiten fürs Handy](#am-handy), ein Benutzer ohne Anmeldung oder mehrere mit Login, Datensicherung, Dark Mode |
 
 Alle Funktionen ausführlich: [Funktionen im Detail](#funktionen-im-detail).
@@ -285,7 +285,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 ### Buchungen (`/transactions`)
 - Bankbewegungen (Import oder Erfassung) und Buchungssätze in einer Liste; Split-Buchungen (mehrere Buchungssätze je Bankbewegung),
   Status „verknüpft/offen“, Filter nach Datum, Konto, Kunde, Währung und Betrag.
-- **Kontoauszug-Import:** CAMT.053 (XML/ZIP, alle Banken), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), mit Vorschau,
+- **Kontoauszug-Import:** CAMT.053 und CAMT.052 (XML/ZIP, alle Banken), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), mit Vorschau,
   Duplikat-Erkennung und Saldo-Prüfung; erst danach wird übernommen. Als Duplikat gilt Konto + Datum + Betrag; trägt ein verworfener Umsatz eine
   andere Bankreferenz als der vorhandene, markiert ihn die Vorschau, und er lässt sich doch importieren. CAMT-Zusatzfelder (Valuta, Bank-, End-to-End-
   und Mandatsreferenz, Gläubiger-ID) stehen an der Bankbewegung. Bei einem **gemischt genutzten Konto** (Haken „Reines Geschäftskonto“

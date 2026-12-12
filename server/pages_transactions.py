@@ -1324,7 +1324,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         s+= f'            <p>{_html.escape(STATEMENTS_DEMO_REFUSED)}</p>\n'
     else:
         s+= '''            <div id="dropZone">
-                <p>Dateien hier ablegen (Drag & Drop) – PDF, CAMT.053 (XML/ZIP) oder CSV (Umsatzliste der DKB)</p>
+                <p>Dateien hier ablegen (Drag & Drop) – PDF, CAMT.053 oder CAMT.052 (XML/ZIP) oder CSV (Umsatzliste der DKB)</p>
                 <input type="file" id="fileInput" multiple accept=".pdf,.xml,.zip,.csv,application/pdf,text/xml,application/zip,text/csv">
                 <button onclick="document.getElementById('fileInput').click()">Oder Dateien auswählen</button>
             </div>

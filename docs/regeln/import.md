@@ -1,6 +1,6 @@
 # Kontoauszug-Import und WISO-Datenübernahme
 
-## Kontoauszug-Import (CAMT.053 + PDF + CSV)
+## Kontoauszug-Import (CAMT + PDF + CSV)
 
 - Ein Weg für alle Formate: `importers/` liefern `BankStatement` (`base.py`) → `server/upload_handler.py` → Vorschau
   `server/import_preview.py` → bestätigen. Nur CAMT füllt die Zusatzfelder einer Bankbewegung (`importers.base.DETAIL_FIELDS`: Valuta, Bankreferenz,
@@ -25,7 +25,14 @@
 
 ### CAMT und PDF
 
-- CAMT (`importers/camt.py`): Storno-Richtung = `CdtDbtInd`; Saldoprüfung exakt in Decimal/Minor Units; DTD/Entities abgelehnt
+- CAMT (`importers/camt.py`): gelesen werden der Kontoauszug camt.053 (`BkToCstmrStmt`/`Stmt`) und der Kontobericht camt.052
+  (`BkToCstmrAcctRpt`/`Rpt`, die Umsatzabfrage zwischen zwei Auszügen) – nur der Rahmen unterscheidet sich (`CONTAINERS`), alles
+  darunter liest `_statement_from` für beide gleich. Ein Dokument mit mehr als einem Rahmen (oder Auszügen der anderen Art im Rahmen) wird
+  abgelehnt. Ein Zwischensaldo eines Berichts wird nie als Anfangs- oder Schlusssaldo gelesen: Fehlt `OPBD`/`PRCD` oder `CLBD`, steht
+  `no_balance`. Gebucht ist nur der Status `BOOK` (`Sts`, `Sts/Cd`, `Sts/Prtry`); ohne Statusangabe gilt ein Umsatz im Auszug als gebucht,
+  im Bericht nicht (`STRICT_STATUS`: er kann vorgemerkte Umsätze tragen) – Befund `skipped_status`. Die Umsätze eines Berichts kommen im
+  Auszug wieder; die Duplikaterkennung fängt sie, soweit Konto, Buchungstag und Betrag gleich sind. `tests/test_camt_report.py`
+- Storno-Richtung = `CdtDbtInd`; Saldoprüfung exakt in Decimal/Minor Units; DTD/Entities abgelehnt
   (`importers/safe_xml.py`, `parse_untrusted_xml`, auch von der Belegerkennung genutzt); ZIP nur im Speicher mit Grenzen;
   Beträge ≥ 10¹² sind Fehler. Diese Schutzmaßnahmen nicht aufweichen.
 - Nennt ein CAMT-Auszug irgendwo eine andere Währung als Euro: keine Umsätze, nur Befund `foreign_currency`

@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Kontoauszug-Import im Format CAMT.053 (ISO 20022, XML).
+"""Kontoauszug-Import im Format CAMT (ISO 20022, XML): der Kontoauszug camt.053 und der Kontobericht camt.052.
 
-Unterstützt camt.053.001.02/.04/.08 – gelesen wird über den *lokalen*
-Elementnamen, der Namespace spielt keine Rolle. Eine Datei darf mehrere
-``<Stmt>`` enthalten, ein ZIP mehrere XML-Dateien. Jedes ``<Stmt>`` wird zu
-einem :class:`~importers.base.BankStatement` (``bank_code`` ``CAMT``).
+Unterstützt camt.053.001.02/.04/.08 und camt.052 in denselben Fassungen – gelesen wird über den *lokalen*
+Elementnamen, der Namespace spielt keine Rolle. Beide Nachrichten tragen dieselben Umsätze, Salden und Kontoangaben;
+sie unterscheiden sich im Rahmen (``CONTAINERS``): ``BkToCstmrStmt``/``Stmt`` beim Auszug, ``BkToCstmrAcctRpt``/``Rpt``
+beim Bericht (die Umsatzabfrage zwischen zwei Auszügen). Eine Datei darf mehrere ``<Stmt>`` bzw. ``<Rpt>`` enthalten,
+ein ZIP mehrere XML-Dateien. Jedes ``<Stmt>``/``<Rpt>`` wird zu einem :class:`~importers.base.BankStatement`
+(``bank_code`` ``CAMT``). Fehlt einem Bericht der Anfangssaldo (``OPBD``/``PRCD``) oder der Schlusssaldo (``CLBD``), bekommt er wie
+jeder Auszug den Befund ``no_balance``: Ein Zwischensaldo wird nie als Anfangs- oder Schlusssaldo gelesen. Im Bericht zählt ein Umsatz nur
+mit ausdrücklichem Status ``BOOK`` (``STRICT_STATUS``).
 
 Dateien sind Nutzereingaben und werden entsprechend behandelt:
 
@@ -56,8 +60,15 @@ MAX_AMOUNT = Decimal('1e12')              # Beträge darüber sind Fehler/Angrif
 MAX_ZIP_RATIO = 200                       # entpackt : gepackt
 
 
+#: Der Rahmen der beiden gelesenen Nachrichten: (Element unter ``Document``, Element je Auszug bzw. Bericht)
+CONTAINERS = (('BkToCstmrStmt', 'Stmt'),            # camt.053, Kontoauszug
+              ('BkToCstmrAcctRpt', 'Rpt'))           # camt.052, Kontobericht
+#: Im Kontobericht zählt ein Umsatz nur mit ausdrücklichem Status ``BOOK`` (``_is_booked``)
+STRICT_STATUS = frozenset({'Rpt'})
+
+
 class CamtError(ValueError):
-    """Datei ist kein (zulässiges) CAMT.053 – Text ist für Nutzer gedacht."""
+    """Datei ist kein (zulässiger) CAMT-Kontoauszug oder -Kontobericht – Text ist für Nutzer gedacht."""
 
 
 # ── XML sicher lesen ─────────────────────────────────────────────────────────
@@ -160,9 +171,15 @@ def _not_euro(currency: Optional[str]) -> bool:
     return currency is not None and currency != 'EUR'
 
 
-def _is_booked(entry) -> bool:
-    status = _text(entry, 'Sts') or _text(entry, 'Sts', 'Cd')
-    return not status or status == 'BOOK'
+def _is_booked(entry, strict: bool = False) -> bool:
+    """Ist der Umsatz gebucht? Der Status steht als Text in ``Sts`` (.02/.04), als ``Sts/Cd`` oder als ``Sts/Prtry`` (.08): Gebucht ist nur
+    ``BOOK``, jeder andere Wert (``PDNG``, ``INFO``, ``FUTR`` …) nicht. Ohne Statusangabe gilt ein Umsatz im Kontoauszug als gebucht – ein
+    Auszug trägt nur gebuchte Umsätze. Im Kontobericht (``strict``) nicht: Er kann vorgemerkte Umsätze tragen, und ohne ausdrückliches
+    ``BOOK`` wird keiner übernommen (Befund ``skipped_status``)."""
+    status = _text(entry, 'Sts') or _text(entry, 'Sts', 'Cd') or _text(entry, 'Sts', 'Prtry')
+    if status:
+        return status == 'BOOK'
+    return not strict
 
 
 def _statement_currency(stmt) -> Tuple[bool, Optional[str]]:
@@ -302,7 +319,7 @@ def _balance(stmt, codes) -> Optional[Decimal]:
     return _signed(_parse_amount(_child(bal, 'Amt')), _text(bal, 'CdtDbtInd'))
 
 
-def _statement_from(stmt) -> BankStatement:
+def _statement_from(stmt, strict_status: bool = False) -> BankStatement:
     iban = (_text(stmt, 'Acct', 'Id', 'IBAN') or _text(stmt, 'Acct', 'Id', 'Othr', 'Id'))
     result = BankStatement(bank_code=BANK_CODE,
                            iban=iban.replace(' ', '').upper() or None)
@@ -313,7 +330,7 @@ def _statement_from(stmt) -> BankStatement:
     skipped_status = False
 
     for entry in _children(stmt, 'Ntry'):
-        if not _is_booked(entry):
+        if not _is_booked(entry, strict_status):
             skipped_status = True
             continue
         try:
@@ -361,17 +378,25 @@ def _statement_from(stmt) -> BankStatement:
 
 
 def parse_xml(data: bytes) -> List[BankStatement]:
-    """Eine CAMT.053-Datei (Bytes) in Kontoauszüge zerlegen."""
+    """Eine CAMT-Datei (Bytes) in Kontoauszüge zerlegen: camt.053 (``Stmt``) oder camt.052 (``Rpt``), siehe ``CONTAINERS``. Das Dokument
+    trägt GENAU EINEN Rahmen mit Auszügen bzw. Berichten seiner Art; alles darunter liest ``_statement_from`` für beide gleich. Ein Dokument
+    mit mehr als einem Rahmen oder mit Auszügen der anderen Art im Rahmen wird abgelehnt – sonst fiele ein Teil der Umsätze still weg."""
     root = _parse_xml(data)
     if _local(root.tag) != 'Document':
-        raise CamtError('Kein CAMT.053-Dokument (Wurzelelement fehlt).')
-    container = _child(root, 'BkToCstmrStmt')
-    if container is None:
-        raise CamtError('Kein CAMT.053-Kontoauszug (BkToCstmrStmt fehlt).')
-    stmts = _children(container, 'Stmt')
+        raise CamtError('Kein CAMT-Dokument (Wurzelelement fehlt).')
+    names = dict(CONTAINERS)
+    frames = [child for child in root if _local(child.tag) in names]
+    if not frames:
+        raise CamtError('Kein CAMT-Kontoauszug (camt.053) und kein CAMT-Kontobericht (camt.052): '
+                        'BkToCstmrStmt bzw. BkToCstmrAcctRpt fehlt.')
+    container = frames[0]
+    statement_name = names[_local(container.tag)]
+    if len(frames) > 1 or any(_children(container, other) for other in names.values() if other != statement_name):
+        raise CamtError('Das CAMT-Dokument trägt mehr als einen Rahmen für Kontoauszüge bzw. Kontoberichte – nicht gelesen.')
+    stmts = _children(container, statement_name)
     if not stmts:
-        raise CamtError('Die Datei enthält keinen Kontoauszug.')
-    return [_statement_from(s) for s in stmts]
+        raise CamtError('Die Datei enthält keinen Kontoauszug und keinen Kontobericht.')
+    return [_statement_from(s, statement_name in STRICT_STATUS) for s in stmts]
 
 
 def _read_zip(data: bytes) -> List[Tuple[str, bytes]]:
