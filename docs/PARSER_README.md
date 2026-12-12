@@ -12,7 +12,7 @@ Schutzregeln und Grenzen dort gelten, sie werden hier nicht wiederholt. Offene P
 Abhängigkeiten (`pip install -r requirements.txt`): `pdfplumber` liest PDF-Kontoauszüge und den Text der Belege,
 `fonttools` erzeugt PDF. Eine Texterkennung (OCR) für gescannte PDFs gibt es nicht.
 
-## 1. Kontoauszüge (PDF, CAMT.053, CSV)
+## 1. Kontoauszüge (PDF, CAMT, CSV)
 
 ### Aufbau
 
@@ -25,7 +25,7 @@ Die Anwendung kennt nur die Abstraktionsschicht; die Eigenheiten einer Bank stec
 | `plausibility.py` | Zentrale Inhaltsprüfung: `check_statement()`, `check_transaction()`, `check_balance()` |
 | `vbr.py`, `dkb.py` | Volksbank Rottweil und DKB als PDF (Registry `IMPORTERS`) |
 | `worker.py`, `wire.py` | Der Kindprozess, in dem PDFs gelesen werden (`python -m importers.worker`), und die Übergabe seines Ergebnisses an den Server (Typen bleiben erhalten) |
-| `camt.py` | CAMT.053 (XML oder ZIP), nur im Speicher: `parse_upload()`, `parse_xml()` |
+| `camt.py` | CAMT.053 und CAMT.052 (XML oder ZIP), nur im Speicher: `parse_upload()`, `parse_xml()` |
 | `dkb_csv.py` | DKB-Umsatzliste als CSV, nur im Speicher: `parse_csv()` |
 | `safe_xml.py` | XML aus Uploads sicher lesen (`parse_untrusted_xml`); gemeinsam mit der Belegerkennung |
 | `__init__.py` | `IMPORTERS` (Erkennungsreihenfolge, das erste passende Modul gewinnt), `find_importer()`, `parse_statement()` |
@@ -42,7 +42,7 @@ nicht über den Text läuft (CAMT, CSV), liest der Upload-Handler selbst (`serve
 
 ### Ablauf
 
-1. Upload auf der Seite *Buchungen* (`POST /upload_receipts`): PDF, CAMT.053 (`.xml`, `.zip`) oder CSV (DKB-Umsatzliste).
+1. Upload auf der Seite *Buchungen* (`POST /upload_receipts`): PDF, CAMT.053 oder CAMT.052 (`.xml`, `.zip`) oder CSV (DKB-Umsatzliste).
 2. Das zuständige Modul erkennt den Beleg selbst und liefert IBAN (Kontozuordnung) und Umsätze; die Plausibilitätsprüfung
    vermerkt Auffälligkeiten. Eine PDF liest dabei nie der Serverprozess: `document_parser.parse_document_isolated` startet
    `python -m importers.worker` (Zeitlimit, Speichergrenze, begrenzte Ausgabe, knappe Umgebung: `childproc.py`) und bekommt das Ergebnis
@@ -80,9 +80,9 @@ Saldoprüfung der PDF-Auszüge: `pdftext.find_balances()` sucht die Zeilen „al
 (Betrag in derselben Zeile, dahinter `S`/`H`, `+`/`-` oder `EUR`), `plausibility.check_balance()` rechnet in ganzen Cent.
 Bestätigt ist das an Volksbank-Auszügen eines Kontos; findet die Suche die Zeilen nicht, steht `no_balance`.
 
-### CAMT.053 (`camt.py`)
+### CAMT (`camt.py`)
 
-Unterstützt camt.053.001.02/.04/.08; gelesen wird über den lokalen Elementnamen, der Namespace spielt keine Rolle.
+Unterstützt den Kontoauszug camt.053.001.02/.04/.08 und den Kontobericht camt.052 (`BkToCstmrAcctRpt`/`Rpt`, die Umsatzabfrage zwischen zwei Auszügen); gelesen wird über den lokalen Elementnamen, der Namespace spielt keine Rolle.
 
 * Je `<Stmt>` ein Beleg; Kontozuordnung über `Stmt/Acct/Id/IBAN`.
 * Nur gebuchte Umsätze (`Sts` = `BOOK`); Vorzeichen aus `CdtDbtInd`; ein Storno (`RvslInd`) bekommt „Storno: “ vor den

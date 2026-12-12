@@ -67,7 +67,7 @@ MAX_RECEIPT_FILES = 100             # so viele Dateien nimmt EIN Upload der Bele
 
 
 def _collect_camt(name, content, statement_files, other_files):
-    """CAMT.053-Upload auswerten und wie einen PDF-Kontoauszug einreihen."""
+    """CAMT-Upload (camt.053, camt.052) auswerten und wie einen PDF-Kontoauszug einreihen."""
     from importers import check_statement
     from importers.camt import CamtError, parse_upload
     try:
@@ -188,7 +188,7 @@ def handle_file_upload(request_handler, db):
             continue
         lower_name = safe_name.lower()
 
-        # CAMT.053 (XML / ZIP): nur im Speicher lesen, nie auf Platte ablegen
+        # CAMT (camt.053, camt.052; XML / ZIP): nur im Speicher lesen, nie auf Platte ablegen
         if lower_name.endswith(('.xml', '.zip')):
             _collect_camt(safe_name, content, statement_files, other_files)
             continue
