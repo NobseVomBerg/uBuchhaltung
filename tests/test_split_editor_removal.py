@@ -6,8 +6,10 @@
 Was nachweislich nicht im Editor entstanden ist, wird **abgehängt statt gelöscht** (``Database.remove_split_row``):
 ein importierter Satz (``SourceGroup``) und eine AfA-Buchung. ``ParentBooking_ID`` wird leer, ein vom Abgleich
 gesetzter Status ``resolved`` zurückgesetzt, jede andere Spalte bleibt. Der Satz ist danach wieder eine
-eigenständige Buchung – in der Liste, als Kandidat des Zuordnen-Widgets, in der EÜR und im DATEV-Export wie vor
-dem Zuordnen; das AfA-Jahr bleibt gebucht, und der nächste Abgleich findet den Importsatz wieder.
+eigenständige Buchung – in der Liste, in der EÜR und im DATEV-Export wie vor dem Zuordnen, der Importsatz auch als
+Kandidat des Zuordnen-Widgets; das AfA-Jahr bleibt gebucht, und der nächste Abgleich findet den Importsatz wieder.
+Eine AfA-Buchung ist selbst kein Kandidat (sie bewegt kein Geld): Unter einer Bankbewegung steht sie nur, wo ein
+Bestand sie so führt.
 
 Alles andere wird wie bisher gelöscht: eine im Editor angelegte Zeile, eine von Hand angelegte und später
 zugeordnete Buchung (von im Editor angelegten Zeilen nicht zu unterscheiden, ``docs/aufgaben.md``) und ein markierter
@@ -109,17 +111,11 @@ def _is_candidate(db, booking_id):
 
 # ── abgehängt: Import und AfA ─────────────────────────────────────────────────
 
-@pytest.mark.parametrize('kind', ['wiso', 'afa'])
-def test_removing_the_row_of_an_assigned_import_or_depreciation_booking_detaches_it(db, tmp_path, kind):
-    if kind == 'wiso':
-        booking = _wiso_booking(db, tmp_path)
-        bank = _movement(db, '-77.00', date='2026-05-06')
-    else:
-        asset, booking = _depreciation_booking(db)
-        bank = _movement(db, '-100.00')
+def test_removing_the_row_of_an_assigned_import_booking_detaches_it(db, tmp_path):
+    booking = _wiso_booking(db, tmp_path)
+    bank = _movement(db, '-77.00', date='2026-05-06')
     before = snapshot(db)
     euer_before, datev_before = euer(db), datev_rows(db)
-    plan_before = query(db, 'SELECT * FROM AssetDepreciations ORDER BY ID')
     assert _is_candidate(db, booking) and _in_the_list(db, booking)
 
     _assign(db, bank, booking)
@@ -134,11 +130,35 @@ def test_removing_the_row_of_an_assigned_import_or_depreciation_booking_detaches
     _post, options = open_form(db, bank)
     assert str(booking) in [option['value'] for option in options]       # und im Zuordnen-Widget wählbar
     assert euer(db) == euer_before and datev_rows(db) == datev_before
+
+
+def test_removing_the_row_of_a_depreciation_booking_under_a_movement_detaches_it(db):
+    """Eine AfA-Buchung („Aufwand an Anlage“) bewegt kein Geld und ist kein Kandidat des Zuordnen-Widgets. Hängt sie trotzdem unter einer
+    Bankbewegung – so führt sie ein Bestand, der sie so mitbringt; hier per SQL gesetzt –, wird sie beim Entfernen ihrer Zeile abgehängt statt
+    gelöscht: jede Spalte wie vorher, das AfA-Jahr bleibt gebucht, EÜR und DATEV-Export wie vor dem Anhängen."""
+    asset, booking = _depreciation_booking(db)
+    bank = _movement(db, '-100.00')
+    before = snapshot(db)
+    euer_before, datev_before = euer(db), datev_rows(db)
+    plan_before = query(db, 'SELECT * FROM AssetDepreciations ORDER BY ID')
+    assert not _is_candidate(db, booking) and _in_the_list(db, booking)
+    _post, options = open_form(db, bank)
+    assert str(booking) not in [option['value'] for option in options]   # im Zuordnen-Widget nicht wählbar
+
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (bank, booking))
+    assert _row(db, booking)[0][0] == bank
+
+    _remove_row(db, bank, booking)
+
+    assert _exists(db, booking)                                          # nicht gelöscht
+    assert differences(before, snapshot(db)) == []                       # jede Spalte jeder Buchung wie vorher
+    assert _children(db, bank) == []
+    assert _in_the_list(db, booking) and not _is_candidate(db, booking)  # wieder eigenständig, weiter kein Kandidat
+    assert euer(db) == euer_before and datev_rows(db) == datev_before
     assert query(db, 'SELECT * FROM AssetDepreciations ORDER BY ID') == plan_before
-    if kind == 'afa':
-        assert 2026 in db.get_booked_depreciation_years(asset)           # das Jahr bleibt gebucht
-        with pytest.raises(ValueError, match='bereits gebucht'):
-            db.book_depreciation(asset, 2026, coa_id_expense=coa(db, 6220), coa_id_asset=coa(db, 520))
+    assert 2026 in db.get_booked_depreciation_years(asset)               # das Jahr bleibt gebucht
+    with pytest.raises(ValueError, match='bereits gebucht'):
+        db.book_depreciation(asset, 2026, coa_id_expense=coa(db, 6220), coa_id_asset=coa(db, 520))
 
 
 def test_the_split_sum_of_the_bank_movement_is_without_a_detached_row(db, tmp_path):
