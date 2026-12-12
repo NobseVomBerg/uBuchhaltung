@@ -1368,6 +1368,7 @@ def handle_add_transaction(db: Database, post_data):
             if not ok:
                 return 303, (f"/transactions/edit?id={int(transaction_id)}"
                              f"&err={quote(PAYMENT_NOT_ASSIGNED.format(reason=message), safe='')}")
+            resolve_receivable_after_assignment(db, invoice_id)
             return 303, f"/invoice/edit?id={invoice_id}"
 
         return 303, "/transactions"
@@ -3569,6 +3570,9 @@ def handle_invoice_rebuild_payments(db, post_body: bytes):
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
         return 500, json.dumps({'success': False, 'error': REBUILD_FAILED})
+    if result.ok and result.executed:
+        # Der Neuaufbau löst die Zuordnungen und legt sie neu an – die Forderung steht danach wieder offen da: wie nach jeder Zuordnung auflösen
+        resolve_receivable_after_assignment(db, invoice_id)
     body = {'success': result.ok, 'executed': result.executed, 'needsRevenueCoa': result.needs_revenue_coa}
     if result.message:
         body['message' if result.ok else 'error'] = result.message
@@ -3957,6 +3961,16 @@ def _backfill_booking_skr(db, booking_id, invoice, revenue_coa_id):
                                contact_id=invoice[13], document_number=invoice[1])
 
 
+def resolve_receivable_after_assignment(db, invoice_id):
+    """Nach einer Zuordnung über die Oberfläche (Zahlung oder Erstattung): Die Forderung der Rechnung gilt sofort als ausgeglichen, wenn die
+    Zahlungen sie decken (``Database.resolve_covered_receivables``) – sonst stünde sie bis zum nächsten Auto-Abgleich weiter in der Liste der
+    Buchungen. Die Zuordnung ist dann schon gespeichert: Ein Fehler hier darf sie nicht kippen, der nächste Abgleich holt den Schritt nach."""
+    try:
+        db.resolve_covered_receivables(invoice_id)
+    except Exception as e:
+        print(f"Error resolving the receivable of invoice {invoice_id}: {e}")
+
+
 def link_booking_to_invoice_capped(db, invoice_id, booking_id, amount=None, revenue_coa_id=None, skonto=False, exact=False):
     """Buchung einer Rechnung als Zahlung zuordnen (idempotent, gekappt).
 
@@ -4041,6 +4055,7 @@ def handle_link_invoice_payment(post_body: bytes):
                                                      amount_paid, revenue_coa_id, skonto, exact)
         if not ok:
             return 400, err
+        resolve_receivable_after_assignment(db, invoice_id)
         return 200, f"/invoice/view?id={invoice_id}"
     except Exception as e:
         print(f"Error linking payment: {e}")

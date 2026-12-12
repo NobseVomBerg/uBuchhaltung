@@ -2419,6 +2419,44 @@ class InvoicePaymentsMixin:
             f"AND (k.SourceGroup IS NULL OR k.SourceGroup = '') AND c.AccountNumber IN ({','.join('?' * len(numbers))}){parent} LIMIT 1",
             (PAYMENT_MARK, number, *numbers, *params)).fetchone() is not None
 
+    # ── Forderung nach dem Zuordnen ──────────────────────────────────────────
+    def resolve_covered_receivables(self, invoice_id) -> int:
+        """Die Forderung dieser Rechnung als ausgeglichen markieren (``resolved``), wenn ihre Zahlungen sie decken – der Schritt, den sonst erst
+        Stufe 7 des nächsten Auto-Abgleichs täte. Die Oberfläche ruft ihn nach einer Zuordnung (Zahlung oder Erstattung einer Stornorechnung):
+        Sonst stünde die Forderung einer bezahlten Rechnung bis zum nächsten Kontoauszug-Import weiter in der Liste der Buchungen. Ein eigener,
+        kurzer Schritt nach der Zuordnung (eigene Transaktion) – ``assign_invoice_payment`` und ``assign_storno_refund`` selbst schreiben den
+        Status nicht. Returns die Zahl der aufgelösten Zeilen (0 bei Teilzahlung, ohne Forderung, ohne Rechnung)."""
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            row = tx.conn.execute('SELECT InvoiceNumber FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
+            return self._resolve_covered_receivables(tx.conn, row[0] if row else None)
+
+    def _resolve_covered_receivables(self, conn, number) -> int:
+        """Das Gegenstück zu ``_reopen_uncovered_receivables``, in der Transaktion von ``conn``: Die Forderung einer Rechnung gilt als ausgeglichen
+        (``resolved``), sobald die Sätze „… an Debitoren“ unter ihren Bankbewegungen die Summe ALLER eigenständigen Forderungszeilen der Nummer
+        erreichen – dieselbe Rechnung wie Stufe 7 des Auto-Abgleichs (``matching.receivables_covered``, ``_standalone_receivable_rows``,
+        ``_debtor_settled_amounts``). Alle noch offenen Zeilen gehen gemeinsam, nie eine für sich; bei einer Teilzahlung bleibt alles offen. Ein
+        Betrag, der keine Zahl ist, entscheidet nichts: Die Zeilen bleiben, wie sie sind. Ohne Nummer oder ohne Forderung geschieht nichts. Kein
+        Eintrag im Replay-Log – wie Stufe 7 und das Zurücksetzen. Returns die Zahl der aufgelösten Zeilen."""
+        if not number:
+            return 0
+        debtor_ids = sorted(self._debtor_coa_ids(conn))
+        if not debtor_ids:
+            return 0
+        standalone = self._standalone_receivable_rows(conn.cursor(), number)
+        if not standalone or all(status == 'resolved' for _id, _amount, status in standalone):
+            return 0
+        covered = receivables_covered([amount for _id, amount, _status in standalone],
+                                      self._debtor_settled_amounts(conn.cursor(), number, debtor_ids))
+        if covered is not True:                  # None: nicht entscheidbar – dann bleibt alles, wie es ist
+            return 0
+        resolved = 0
+        for booking_id, _amount, status in standalone:
+            if status != 'resolved':
+                conn.execute("UPDATE Bookings SET Status = 'resolved' WHERE ID = ?", (booking_id,))
+                resolved += 1
+        return resolved
+
     # ── Entfernen ────────────────────────────────────────────────────────────
     def _reopen_uncovered_receivables(self, conn, number):
         """Die Forderung einer Rechnung gilt wieder als offen, wenn die Sätze „… an Debitoren“ unter ihren Bankbewegungen sie nicht (mehr) ausgleichen (Stufe 7 des Auto-Abgleichs hatte sie auf
