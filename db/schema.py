@@ -135,6 +135,11 @@ BOOKING_SOURCES_SCHEMA = 2012
 #: ``_ensure_input_tax_dates_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
 INPUT_TAX_DATES_SCHEMA = 2013
 
+#: Ab dieser Schema-Zahl (Version 2.14.0) kennt die Datenbank die Jahresbuchungen der App (``YearEndBookings``: welcher Buchungssatz die Buchung der App
+#: zum Ende eines Jahres ist – ``db/year_end.py``). Keine vorhandene Tabelle ändert sich, ``Bookings`` bleibt bei 24 Spalten, der Bestand bekommt keine Zeile.
+#: Die Tabelle entsteht in ``_ensure_year_end_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
+YEAR_END_SCHEMA = 2014
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -976,6 +981,7 @@ class SchemaMixin:
             self._ensure_settings_schema(cursor)
             self._ensure_booking_sources_schema(cursor)
             self._ensure_input_tax_dates_schema(cursor)
+            self._ensure_year_end_schema(cursor)
 
             # Schema-Version in der DB hinterlegen (MAJOR × 1000 + SCHEMA_STEP, siehe
             # version.py). Bei jeder Schema-Änderung SCHEMA_STEP dort erhöhen.
@@ -1190,6 +1196,25 @@ class SchemaMixin:
                 FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
             )
         """)
+
+    def _ensure_year_end_schema(self, cursor):
+        """Die Jahresbuchungen der App (2.14.0, Schema 2014): ``YearEndBookings`` mit einer Zeile je Buchungssatz, den die App selbst zum Ende eines Jahres
+        gebucht hat und weiter pflegt (``db/year_end.py``). Läuft bei der Umstellung in deren Transaktion (nach den Schritten davor), bei einer frischen
+        Datenbank gleich beim Anlegen.
+
+        Die Zeile hängt mit ``ON DELETE CASCADE`` an ``Bookings`` und steht in ``BOOKING_REFERENCES``. Je Art und Jahr gibt es höchstens eine
+        (eindeutiger Index ``idx_yearendbookings_kind_year``). Der Bestand bekommt keine Zeile: Kein vorhandener Satz gilt nachträglich als Jahresbuchung.
+        Es gibt keine CHECK-Regeln; welche Arten es gibt und was als Jahr gilt, prüft die Anwendung, und gelesen wird streng."""
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS YearEndBookings (
+                Booking_ID INTEGER PRIMARY KEY,                -- der Buchungssatz (Bookings.ID), den die App als Jahresbuchung führt
+                Kind TEXT NOT NULL,                            -- die Art der Jahresbuchung ('gwg')
+                Year INTEGER NOT NULL,                         -- das Jahr, zu dessen Ende sie gehört
+                ChangedSinceExport INTEGER NOT NULL DEFAULT 0, -- 1: die App hat sie geändert, nachdem sie in einem Buchungsstapel stand
+                FOREIGN KEY (Booking_ID) REFERENCES Bookings(ID) ON DELETE CASCADE
+            )
+        """)
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_yearendbookings_kind_year ON YearEndBookings(Kind, Year)")
 
     def ensure_kasse_exists(self):
         """Ensure the default 'Kasse' account exists (``delete_account`` hält dasselbe ein: Das letzte Konto ohne Bank geht nur gegen eine neue Kasse).

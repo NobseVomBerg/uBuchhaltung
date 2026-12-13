@@ -10,7 +10,8 @@ from urllib.parse import quote
 from db import Database
 from db.assets import METHOD_BOOKED
 from db.matching import ASSET_ACCOUNT_RANGE
-from money import fmt_eur
+from db.year_end import (GWG_AMBIGUOUS, GWG_EXPENSE_MISSING, GWG_NO_ACCOUNT, GWG_OFF, GWG_OWN_ACCOUNT, GWG_TAX_UNCLEAR, GWG_UNREADABLE)
+from money import fmt_eur, from_minor
 from .pages import Header1, Header2, Header3, Footer, script_json
 
 
@@ -43,6 +44,48 @@ EXTENSION_HINT = ('Eine Erweiterung erhöht den Anschaffungswert dieser Anlage a
                   'ist das Datum, an dem die Kosten entstanden sind, nicht das Zahlungsdatum.')
 EXTENSION_FORM_HINT = ('Nutzungsdauer, Methode und Anlagekonto der Hauptanlage gelten; das Datum ist der Tag, '
                        'an dem die Kosten entstanden sind.')
+
+
+# Die Jahresbuchung der geringwertigen Wirtschaftsgüter (``db/year_end.py``): die Sätze des Kastens im Anlagenverzeichnis
+GWG_TITLE = 'Geringwertige Wirtschaftsgüter (Konto 0670)'
+GWG_LABEL = 'Zum Jahresende automatisch abschreiben (6260 an 0670)'
+GWG_HINT = ('Für jedes abgeschlossene Jahr bucht die App zum 31.12. den Betrag in den Aufwand, der auf dem Konto 0670 stehen geblieben ist, '
+            'und hält ihn aktuell. Ausschalten lässt vorhandene Jahresbuchungen stehen.')
+GWG_NOT_BOOKED = ' Solange das so ist, wird nichts gebucht.'
+GWG_STATE_TEXT = {
+    GWG_NO_ACCOUNT: 'Der Kontenrahmen führt das Konto 0670 nicht – es gibt nichts zu buchen.',
+    GWG_EXPENSE_MISSING: 'Im Kontenrahmen fehlt das Konto 6260.' + GWG_NOT_BOOKED,
+    GWG_AMBIGUOUS: 'Das Konto 0670 oder 6260 steht mehrfach im Kontenrahmen.' + GWG_NOT_BOOKED,
+    GWG_OWN_ACCOUNT: 'Das Konto 0670 oder 6260 ist zugleich ein Zahlungs-, Steuer- oder Wartekonto.' + GWG_NOT_BOOKED,
+    GWG_UNREADABLE: 'Eine Buchung auf dem Konto 0670 lässt sich nicht lesen (Datum, Betrag, Buchungsart oder Richtung).' + GWG_NOT_BOOKED,
+    GWG_TAX_UNCLEAR: 'Eine Buchung auf dem Konto 0670 trägt einen Steuersatz oder Steuerschlüssel, aber keinen Steuerbetrag.' + GWG_NOT_BOOKED,
+}
+GWG_NEGATIVE = ('Ein negativer Betrag nimmt Abschreibung zurück („0670 an 6260“): In dem Jahr wurde mehr ausgebucht, als zugegangen ist.')
+GWG_REEXPORT = 'Seit dem Export des Buchungsstapels geändert: '
+
+
+def _gwg_year_end_box(db: Database):
+    """Der Kasten „Geringwertige Wirtschaftsgüter“: der Schalter der Jahresbuchung (``POST /assets/gwg-year-end``), ihr Zustand und die
+    vorhandenen Jahresbuchungen. Rein lesend (``Database.gwg_year_end_status``)."""
+    status = db.gwg_year_end_status()
+    checked = '' if status.state == GWG_OFF else ' checked'
+    s = (f'<div class="rectRounded" id="gwg_year_end"><h3>{_esc(GWG_TITLE)}</h3>'
+         '<form method="POST" action="/assets/gwg-year-end"><div class="rowWithObjects">'
+         f'<label><input type="checkbox" name="enabled" value="1"{checked}> {_esc(GWG_LABEL)}</label>'
+         '<input type="submit" value="Speichern" class="coloredButton btn-sm bg-indigo"></div></form>'
+         f'<p class="hint">{_esc(GWG_HINT)}</p>')
+    if status.state in GWG_STATE_TEXT:
+        s += f'<p class="hint warnColor">{_esc(GWG_STATE_TEXT[status.state])}</p>'
+    if status.reexport:
+        s += f'<p class="hint warnColor">{_esc(GWG_REEXPORT + ", ".join(str(year) for year in status.reexport))}</p>'
+    if any(amount < 0 for _year, amount in status.entries):
+        s += f'<p class="hint">{_esc(GWG_NEGATIVE)}</p>'
+    if status.entries:
+        s += '<table class="reportTable"><tr><th>Jahr</th><th class="num">Jahresbuchung</th></tr>'
+        for year, amount in status.entries:
+            s += f'<tr><td>{_esc(year)}</td><td class="num">{_esc(_fmt(from_minor(amount)))}</td></tr>'
+        s += '</table>'
+    return s + '</div>'
 
 
 # ─── PageAssets ──────────────────────────────────────────────────────────────
@@ -152,6 +195,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
                   f"<td style='color:{status_color};'>{_status_label(row['status'])}</td>"
                   f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/assets/edit?id={aid}\")' class='action-icon' title='Öffnen / Bearbeiten'>&#9998;</a></td></tr>")
         s += "</table>"
+    s += _gwg_year_end_box(db)
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     s += '''
     <script>

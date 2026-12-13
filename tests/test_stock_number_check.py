@@ -106,6 +106,7 @@ NUMBER_COLUMNS = (
     'TaxRates.RateBp', 'TaxRates.RevenueCoaId', 'TaxRates.VatCoaId', 'TaxRates.InputTaxCoaId', 'TaxRates.Active', 'TaxRates.SortOrder',
     'Trips.DriverID', 'Trips.DistanceKm', 'Trips.StartKm', 'Trips.EndKm', 'Trips.DocumentID',
     'WorkTimes.PersonID', 'WorkTimes.CustomerID', 'WorkTimes.PauseMinutes',
+    'YearEndBookings.Year', 'YearEndBookings.ChangedSinceExport',
 )
 
 #: Je Spalte eine Seite, die mit Text in dieser Spalte abbricht – gefunden mit einer Probe: Text in die Spalte, danach jede Seite von
@@ -179,12 +180,25 @@ def _copy_of_the_stock(base, tmp_path):
     return path
 
 
+def _insert_row(con, table):
+    """Eine Zeile mit den Vorgaben der Tabelle; Pflichtspalten ohne Vorgabe bekommen leeren Text oder eine fortlaufende Zahl (sie tragen mitunter eine Eindeutigkeit)."""
+    count = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+    required = [(name, (declared or '').upper()) for _cid, name, declared, notnull, default, primary in con.execute(f'PRAGMA table_info("{table}")')
+                if notnull and default is None and not primary]
+    if not required:
+        con.execute(f'INSERT INTO "{table}" DEFAULT VALUES')
+        return
+    names = ', '.join(f'"{name}"' for name, _kind in required)
+    values = [('' if _is_text(kind) else count + 1) for _name, kind in required]
+    con.execute(f'INSERT INTO "{table}" ({names}) VALUES ({", ".join("?" for _ in values)})', values)
+
+
 def _put_text(path, table, column):
     """Text in jede Zeile der Spalte: ``'<SECRET> <rowid>'``, je Zeile ein anderer Wert (auch eine eindeutige Spalte nimmt ihn). Eine leere Tabelle bekommt
     vorher eine Zeile. Gibt die Zahl der Zeilen der Tabelle zurück – so viele Funde sind zu erwarten. Geschrieben wird am Programm vorbei, wie über die SQL-Konsole."""
     with contextlib.closing(sqlite3.connect(path)) as con:
         if con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0:
-            con.execute(f'INSERT INTO "{table}" DEFAULT VALUES')
+            _insert_row(con, table)
         con.execute(f'UPDATE "{table}" SET "{column}" = ? || rowid', (SECRET + ' ',))
         con.commit()
         return con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
@@ -199,7 +213,7 @@ def _put_blank(path, table, column, nullable):
     values = [*BLANK_VALUES, *([None] if nullable else [])]
     with contextlib.closing(sqlite3.connect(path)) as con:
         while con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] < len(values):
-            con.execute(f'INSERT INTO "{table}" DEFAULT VALUES')
+            _insert_row(con, table)
         rowids = [row[0] for row in con.execute(f'SELECT rowid FROM "{table}" ORDER BY rowid LIMIT {len(values)}')]
         for rowid, value in zip(rowids, values):
             con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?', (value, rowid))

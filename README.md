@@ -112,7 +112,7 @@ zwischengespeichert. Die Seite lässt sich als Symbol auf den Startbildschirm le
 | **Kontenrahmen** | SKR04 vorbelegt, eigene Konten (auch weiterer Rahmen wie SKR03) anlegbar, DATEV-Steuerschlüssel |
 | **Auswertung** | Dashboard mit Monatsverlauf, Einnahmen-Überschuss-Rechnung (EÜR), betriebswirtschaftliche Auswertung, Summen- und Saldenliste, Liquiditätsrechnung und Umsatzsteuer-Voranmeldung (Ist-Versteuerung, Zahlen zum Übertragen) – als Seite und PDF, die BWA und die Summen- und Saldenliste auch als CSV |
 | **Rechnungen & Angebote** | PDF als hybride E-Rechnung (ZUGFeRD/Factur-X, EN 16931) und XRechnung, Steuersatz je Position, E-Mail-Versand, Nummernkreise, Stornorechnung, offene Posten, Mahnwesen, Kleinunternehmerregelung |
-| **Anlagen** | Anlagenverzeichnis mit AfA (linear, degressiv, GWG) |
+| **Anlagen** | Anlagenverzeichnis mit AfA (linear, degressiv, GWG); auf Wunsch bucht die App geringwertige Wirtschaftsgüter vom Konto 0670 zum Jahresende aus |
 | **Import & Export** | Kontoauszüge als CAMT.053 oder CAMT.052 (XML oder ZIP, jede Bank), PDF (DKB, Volksbank Rottweil) oder CSV (Umsatzliste der DKB), [Datenübernahme aus WISO Mein Büro](#datenübernahme-aus-wiso-mein-büro), DATEV-Buchungsstapel |
 | **Außerdem** | Arbeitszeiten mit Stundenzettel, Fahrtenbuch, [mobile Seiten fürs Handy](#am-handy), ein Benutzer ohne Anmeldung oder mehrere mit Login, Datensicherung, Dark Mode |
 

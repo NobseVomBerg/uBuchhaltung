@@ -250,10 +250,10 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
 
     _reopen(stock)
 
-    assert _tables(stock) == tables | {NEW_TABLE}
+    assert _tables(stock) == tables | {NEW_TABLE, 'YearEndBookings'}                          # die Tabelle von 2.14.0 entsteht beim selben Start: test_year_end_schema_2014.py
     assert {table: _info(stock, table) for table in tables} == columns
     assert len(_info(stock, 'Bookings')) == 24
-    assert _indexes(stock) == indexes                                                         # die Tabelle bringt keinen Index mit (der Schlüssel ist der Primärschlüssel)
+    assert _indexes(stock) - indexes == {('idx_yearendbookings_kind_year', 'YearEndBookings')}      # die Tabelle bringt keinen Index mit (der Schlüssel ist der Primärschlüssel); neu ist nur der Index der Tabelle von 2.14.0
 
 
 # ── Der Bestand bleibt ───────────────────────────────────────────────────────
@@ -265,7 +265,7 @@ def test_existing_rows_stay_untouched_and_the_new_table_is_empty(stock):
     _reopen(stock)
 
     after = _contents(stock)
-    assert after.pop(NEW_TABLE) == []
+    assert after.pop(NEW_TABLE) == [] and after.pop('YearEndBookings') == []                  # die Tabelle von 2.14.0 kommt leer dazu
     assert after == before                                                                    # jede Zeile jeder Tabelle, auch die Quellklammer, die Export-Marke und die Angaben der Quelle
 
 

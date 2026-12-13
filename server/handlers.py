@@ -5126,6 +5126,41 @@ def handle_book_depreciation(db: Database, post_data: dict):
     return 303, f'/assets/view?id={asset_id}'
 
 
+GWG_YEAR_END_FAILED = 'Die Einstellung konnte nicht gespeichert werden.'
+
+
+def handle_set_gwg_year_end(db: Database, post_data: dict):
+    """Die Jahresbuchung der geringwertigen Wirtschaftsgüter ein- oder ausschalten (``POST /assets/gwg-year-end``, Feld ``enabled``: genau ``1`` =
+    ein; das Kästchen schickt sonst nichts). Eingeschaltet läuft sie gleich, damit die Seite danach den Stand zeigt (``sync_year_end_bookings``);
+    ausgeschaltet bleiben vorhandene Jahresbuchungen stehen. Zurück geht es auf das Anlagenverzeichnis; scheitert das Speichern, steht der volle
+    Fehler im Server-Log und die Antwort ist ein fester Satz. Scheitert nur der Lauf, ist die Einstellung gespeichert und die Antwort dieselbe wie
+    sonst – die nächste schreibende Anfrage holt ihn nach."""
+    from db.settings import SETTING_GWG_YEAR_END
+    from db.year_end import GWG_YEAR_END_ON
+    wanted = post_data.get('enabled', [''])[0] == '1'
+    try:
+        if wanted != db.gwg_year_end_enabled():
+            db.set_setting(SETTING_GWG_YEAR_END, GWG_YEAR_END_ON if wanted else None)
+    except Exception:
+        import traceback
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return 500, GWG_YEAR_END_FAILED
+    if wanted:
+        sync_year_end_bookings(db)                  # gespeichert ist die Einstellung schon: Ein Fehler des Laufs ändert die Antwort nicht
+    return 303, '/assets'
+
+
+def sync_year_end_bookings(db: Database):
+    """Die Jahresbuchungen der App auf den Stand des Bestands bringen (``Database.sync_gwg_year_end``) – nach jeder schreibenden Anfrage, gleich
+    welche Buchung sie geändert hat (``server.app._dispatch_post``). Ohne die Einstellung liest der Lauf nur sie. Er ändert nie die Antwort der
+    Anfrage: Sie ist schon gesendet, und ein Fehler steht mit vollem Text nur im Server-Log."""
+    try:
+        db.sync_gwg_year_end()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
 def handle_asset_sale(db: Database, post_data: dict):
     """Anlage verkaufen oder abgehen. Ohne gültige ID: 400; ein ungültiges Datum oder ein ungültiger Erlös lehnt die Anlagenseite mit
     ihrer Meldung ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
