@@ -68,7 +68,7 @@ GWG_PENDING = 'Die Jahresbuchungen sind noch nicht auf dem Stand des Bestands; d
 
 def _gwg_year_end_box(db: Database):
     """Der Kasten „Geringwertige Wirtschaftsgüter“: der Schalter der Jahresbuchung (``POST /assets/gwg-year-end``), ihr Zustand und die
-    vorhandenen Jahresbuchungen. Rein lesend (``Database.gwg_year_end_status``)."""
+    vorhandenen Jahresbuchungen, das neueste Jahr zuerst. Rein lesend (``Database.gwg_year_end_status``)."""
     status = db.gwg_year_end_status()
     checked = '' if status.state == GWG_OFF else ' checked'
     s = (f'<div class="rectRounded" id="gwg_year_end"><h3>{_esc(GWG_TITLE)}</h3>'
@@ -86,7 +86,7 @@ def _gwg_year_end_box(db: Database):
         s += f'<p class="hint">{_esc(GWG_NEGATIVE)}</p>'
     if status.entries:
         s += '<table class="reportTable"><tr><th>Jahr</th><th class="num">Jahresbuchung</th></tr>'
-        for year, amount in status.entries:
+        for year, amount in reversed(status.entries):              # ``entries`` steigt mit dem Jahr; angezeigt wird das neueste zuerst
             s += f'<tr><td>{_esc(year)}</td><td class="num">{_esc(_fmt(from_minor(amount)))}</td></tr>'
         s += '</table>'
     return s + '</div>'
