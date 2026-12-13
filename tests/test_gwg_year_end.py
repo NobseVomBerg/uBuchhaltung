@@ -8,7 +8,8 @@
   Die Buchung ist eine Umbuchung (``transfer``) zum 31.12. ohne Bankkonto und ohne Elternsatz; ``YearEndBookings`` nennt sie.
 * **Nur abgeschlossene Jahre**, ein zweiter Lauf ändert nichts; ein späterer Kauf, ein gelöschter Kauf, eine Erstattung und eine Änderung von Hand führen die Buchung nach.
   Eine Netto-Erstattung (mehr im Haben als im Soll) wird zur Rücknahme „0670 an 6260“: Der Satz trägt den Betrag positiv, in ``entries`` steht er negativ.
-* **Schon exportiert:** Ändert der Lauf eine exportierte Jahresbuchung, verliert sie ihre Zeile in ``BookingExports`` und ``ChangedSinceExport`` wird 1 (``reexport``).
+* **Schon exportiert:** Ändert der Lauf eine exportierte Jahresbuchung, wird ``ChangedSinceExport`` 1 (``reexport``), bis ein Export sie wieder führt; ihre Zeile in ``BookingExports`` bleibt.
+* **Importe und Abgleich** lassen die Jahresbuchungen, wie sie sind; was der Lauf schreibt, steht nach dem Commit im SQL-Protokoll.
 * **Nichts still falsch:** Fehlt ein Konto, lässt sich ein Satz auf 0670 nicht lesen oder trägt einer Steuersatz ohne Steuerbetrag (``tax_unclear``), wird nichts geschrieben und der
   Grund genannt; Konten legt der Lauf nie an.
 * **Die Summen- und Saldenliste** zeigt nach dem Lauf keine Jahresbewegung mehr auf 0670; ``gwg_year_end_status`` liest nur.
@@ -28,7 +29,8 @@ from db.settings import SETTING_GWG_YEAR_END
 from db.year_end import GWG_OFF, GWG_OK, GwgYearEnd, gwg_entry_text
 from money import to_minor
 from server.pages_assets import PageAssets
-from tests.entry_form_helpers import bank_account, coa, execute, query
+from db import Database
+from tests.entry_form_helpers import bank_account, coa, execute, query, wiso_database, wiso_row
 from tests.http_client import get, post
 
 #: Der Tag, an dem gerechnet wird: abgeschlossen sind die Jahre bis 2024
@@ -516,7 +518,7 @@ def test_o_an_exported_booking_that_stays_the_same_keeps_its_export(on):
     assert result.written == 0 and result.reexport == () and _exports(on, booking) == 1 and _changed(on, booking) == 0
 
 
-def test_o_a_changed_exported_booking_loses_its_export_and_is_named(on):
+def test_o_a_changed_exported_booking_keeps_its_export_and_is_named(on):
     _buy(on, '2021-05-10', 100.0)
     on.sync_gwg_year_end(today=TODAY)
     booking = _year_end(on)[2021][0]
@@ -526,7 +528,8 @@ def test_o_a_changed_exported_booking_loses_its_export_and_is_named(on):
     result = on.sync_gwg_year_end(today=TODAY)
 
     assert result.written == 1 and result.entries == ((2021, _minor(130.0)),) and result.reexport == (2021,)
-    assert _exports(on, booking) == 0 and _changed(on, booking) == 1
+    assert _exports(on, booking) == 1 and _changed(on, booking) == 1                 # das Merkmal „exportiert“ bleibt, wie es ist
+    assert query(on, 'SELECT ExportedAt FROM BookingExports WHERE Booking_ID = ?', (booking,)) == [('2026-08-01 10:00:00',)]
     assert on.gwg_year_end_status(today=TODAY).reexport == (2021,)
     assert on.sync_gwg_year_end(today=TODAY).reexport == (2021,)                    # bleibt genannt, bis ein Export sie wieder führt
 
@@ -539,9 +542,24 @@ def test_o_the_note_goes_when_an_export_carries_the_booking_again(on):
     _buy(on, '2021-09-09', 30.0)
     assert on.sync_gwg_year_end(today=TODAY).reexport == (2021,)
 
-    _export(on, booking)
+    on.mark_datev_export([booking], '2026-09-01')                                    # der nächste Stapel führt die Jahresbuchung wieder
 
     assert on.sync_gwg_year_end(today=TODAY).reexport == () and on.gwg_year_end_status(today=TODAY).reexport == ()
+    assert _changed(on, booking) == 0
+    assert query(on, 'SELECT ExportedAt FROM BookingExports WHERE Booking_ID = ?', (booking,)) == [('2026-08-01 10:00:00',)]     # nur der erste Export zählt
+
+
+def test_o_an_export_of_other_bookings_leaves_the_note(on):
+    purchase = _buy(on, '2021-05-10', 100.0)
+    on.sync_gwg_year_end(today=TODAY)
+    booking = _year_end(on)[2021][0]
+    _export(on, booking)
+    _buy(on, '2021-09-09', 30.0)
+    on.sync_gwg_year_end(today=TODAY)
+
+    on.mark_datev_export([purchase], '2026-09-01')
+
+    assert on.gwg_year_end_status(today=TODAY).reexport == (2021,) and _changed(on, booking) == 1
 
 
 def test_o_an_unexported_booking_that_changes_is_not_named(on):
@@ -820,6 +838,203 @@ def test_t_the_page_explains_a_negative_booking_and_names_a_year_changed_since_i
     handlers.sync_year_end_bookings(books.db)
     page = PageAssets(books.db)
 
-    assert 'Seit dem Export des Buchungsstapels geändert: 2019' in page
+    assert 'Seit dem Export des Buchungsstapels geändert oder dazugekommen: 2019' in page
     assert 'nimmt Abschreibung zurück' in page and '-40,00' in page
 
+
+
+# ── u) Import aus der Quelldatenbank, automatischer Abgleich, Kennzeichen −1, Protokoll ──
+
+GWG_CHART = ((480, 670, 'Geringwertige Wirtschaftsgüter'), (4855, 6260, 'Sofortabschreibung'))
+
+
+def _source(tmp_path, name, *more):
+    """Eine synthetische Quelldatenbank mit zwei Käufen auf 0670 (2021 und 2022, je 19 % Vorsteuer) und den Sätzen ``more``."""
+    rows = [wiso_row(480, 1200, 119.0, 'G-1', text='Akkuschrauber', AMOUNTNET=100.0, TAXRATE=19.0, ACCOUNTING_DATE='2021-05-10 00:00:00', ACCOUNTINGID=901),
+            wiso_row(480, 1200, 59.5, 'G-2', text='Leiter', AMOUNTNET=50.0, TAXRATE=19.0, ACCOUNTING_DATE='2022-03-01 00:00:00', ACCOUNTINGID=902), *more]
+    return wiso_database(tmp_path / name, rows, extra_chart=GWG_CHART)
+
+
+def _import(db, path):
+    result = db.import_wiso_fdb(path, with_assets=False, with_invoices=False)
+    assert result['errors'] == [] and result['blocker'] == [], result
+    return result
+
+
+def test_u_a_second_import_from_the_source_database_leaves_the_year_end_bookings_alone(on, tmp_path):
+    assert _import(on, _source(tmp_path, 'eins.fdb'))['imported'] == 2
+    assert on.sync_gwg_year_end(today=TODAY).entries == ((2021, _minor(100.0)), (2022, _minor(50.0)))
+    before, stock = _year_end(on), _snapshot(on)
+
+    again = _import(on, _source(tmp_path, 'zwei.fdb'))
+    on.link_bank_to_entries()
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert again['imported'] == 0 and not again.get('adopted')
+    assert result.state == 'ok' and result.written == 0 and result.removed == 0
+    assert _year_end(on) == before and _snapshot(on) == stock
+    assert query(on, "SELECT COUNT(*) FROM Bookings b JOIN YearEndBookings y ON y.Booking_ID = b.ID WHERE COALESCE(b.SourceGroup, '') <> ''") == [(0,)]
+
+
+def test_u_a_write_off_that_arrives_with_a_later_import_is_not_booked_twice(on, tmp_path):
+    _import(on, _source(tmp_path, 'eins.fdb'))
+    on.sync_gwg_year_end(today=TODAY)
+    own = wiso_row(4855, 480, 100.0, 'AFA-21', text='Ausbuchung im Quellsystem', ACCOUNTING_DATE='2021-12-31 00:00:00', ACCOUNTINGID=950)
+
+    _import(on, _source(tmp_path, 'zwei.fdb', own))                                   # die Quelle bucht 2021 jetzt selbst aus
+    on.link_bank_to_entries()
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.state == 'ok'
+    asset, expense = _susa_account(on, 2021, 670), _susa_account(on, 2021, 6260)
+    assert asset.closing == 0 and expense.ytd_soll - expense.ytd_haben == _minor(100.0)        # einmal im Aufwand, gleich welcher Satz ihn trägt
+    assert on.sync_gwg_year_end(today=TODAY).written == 0
+
+
+def test_u_the_matching_never_hangs_a_year_end_booking_under_a_bank_movement(on):
+    _buy(on, '2021-05-10', 100.0)
+    on.sync_gwg_year_end(today=TODAY)
+    before = _year_end(on)
+    account = query(on, 'SELECT ID FROM Accounts WHERE SKRAccount = 1800')[0][0]
+    for amount in (100.0, -100.0):                                                     # Bewegungen am 31.12. über genau den Betrag der Jahresbuchung
+        on.insert_booking('2021-12-31', amount, account_id=account, booking_type='bank', text='Sammelbewegung')
+
+    on.link_bank_to_entries()
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert _year_end(on) == before and result.written == 0 and result.removed == 0
+    assert query(on, 'SELECT ParentBooking_ID, Status FROM Bookings WHERE ID = ?', (before[2021][0],)) == [(None, 'posted')]
+
+
+def test_u_a_purchase_marked_as_without_tax_statement_is_booked_in_full(on):
+    on.insert_booking('2021-05-10', -238.0, booking_type='entry', coa_id=coa(on, 670), counter_coa_id=coa(on, 1800), entry_form='purpose_first',
+                      tax_rate=-1, tax_amount=None, text='Kleingerät')              # Kennzeichen −1: kein Steuerausweis
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.state == 'ok' and result.entries == ((2021, _minor(238.0)),)
+
+
+def test_u_what_the_run_writes_goes_into_the_log_after_the_commit_and_a_run_without_changes_logs_nothing(on, monkeypatch):
+    entries = []
+    monkeypatch.setattr(Database, '_log_sql', lambda self, sql, params, description: entries.append((sql, params, description)))
+    purchase = _buy(on, '2021-05-10', 100.0)
+    entries.clear()
+
+    on.sync_gwg_year_end(today=TODAY)
+    booking = _year_end(on)[2021][0]
+
+    assert [description for _sql, _params, description in entries] == ['GWG year end: insert booking', 'GWG year end: link']
+    assert entries[1][1] == (booking, 'gwg', 2021)
+    entries.clear()
+    on.sync_gwg_year_end(today=TODAY)
+    assert entries == []
+
+    execute(on, 'DELETE FROM Bookings WHERE ID = ?', (purchase,))
+    on.sync_gwg_year_end(today=TODAY)
+
+    assert [description for _sql, _params, description in entries] == ['GWG year end: unlink', 'GWG year end: delete booking']
+    assert entries[1][:2] == ('DELETE FROM Bookings WHERE ID = ?', (booking,))
+
+
+# ── v) Steuer wie im Export des Buchungsstapels ──────────────────────────────
+
+def _taxed(db, tax_rate, datev_key=None, tax=19.0, gross=119.0):
+    """Ein Kauf auf 0670 über ``gross`` mit gespeichertem Steuerbetrag ``tax`` (``None``: keiner), Steuersatz und BU-Schlüssel wie genannt."""
+    booking = db.insert_booking('2021-05-10', -gross, booking_type='entry', coa_id=coa(db, 670), counter_coa_id=coa(db, 1800), entry_form='purpose_first',
+                                tax_rate=tax_rate, tax_amount=-tax if tax else None, text='Messgerät')
+    execute(db, 'UPDATE Bookings SET TaxRate = ?, DatevKey = ? WHERE ID = ?', (tax_rate, datev_key, booking))
+    return booking
+
+
+@pytest.mark.parametrize('tax_rate, datev_key', [(-1, None), (None, None), (0.055, None), (0.19, 0), (0.19, 40)],
+                         ids=['kennzeichen-ohne-ausweis', 'kein-satz', 'satz-ausserhalb-der-tabelle', 'quelle-nennt-keinen-schluessel', 'schluessel-ohne-satz'])
+def test_v_a_tax_amount_the_export_would_not_show_stops_the_run(on, tax_rate, datev_key):
+    _taxed(on, tax_rate, datev_key)                                                    # die Liste nähme 19 heraus, der Stapel trüge 119 ohne Steuer
+    before = _snapshot(on)
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.state == 'tax_unclear' and _snapshot(on) == before and _count(on, 'YearEndBookings') == 0
+
+
+@pytest.mark.parametrize('tax_rate, datev_key, tax, booked', [
+    (0.19, None, 19.0, 100.0),                # Satz der Tabelle: der Export leitet den Schlüssel ab
+    (0.19, 401, 19.0, 100.0),                 # gespeicherter Schlüssel mit Satz
+    (None, 401, 19.0, 100.0),                 # der Schlüssel allein trägt die Steuer
+    (0.19, 0, None, 119.0),                   # die Quelle nennt keinen Schlüssel, kein Steuerbetrag: beide brutto
+    (None, 40, None, 119.0),                  # Schlüssel ohne Satz, kein Steuersatz, kein Steuerbetrag: beide brutto
+    (-1, None, None, 119.0),                  # ohne Steuerausweis
+], ids=['abgeleitet', 'gespeichert', 'nur-schluessel', 'kein-schluessel-brutto', 'schluessel-ohne-satz-brutto', 'ohne-ausweis'])
+def test_v_where_list_and_export_agree_the_run_books(on, tax_rate, datev_key, tax, booked):
+    _taxed(on, tax_rate, datev_key, tax=tax)
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.state == 'ok' and result.entries == ((2021, _minor(booked)),)
+
+
+def test_v_an_unknown_key_with_a_rate_and_without_a_tax_amount_stops_the_run(on):
+    _taxed(on, 0.19, 94, tax=None)                                                     # was dieser Schlüssel im Stapel bewirkt, kennt die Tabelle nicht
+
+    assert on.sync_gwg_year_end(today=TODAY).state == 'tax_unclear'
+
+
+# ── w) Vermerk beim Anlegen, Lauf vor dem Export, ausstehender Lauf, Schlüssel an der Jahresbuchung ──
+
+def test_w_a_booking_made_in_a_year_that_was_already_exported_is_named(on):
+    purchase = _buy(on, '2021-05-10', 100.0)
+    _export(on, purchase)                                                              # aus 2021 stand schon ein Satz in einem Stapel
+    _buy(on, '2022-02-01', 50.0)                                                       # 2022 noch nicht
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.entries == ((2021, _minor(100.0)), (2022, _minor(50.0))) and result.reexport == (2021,)
+    assert on.gwg_year_end_status(today=TODAY).reexport == (2021,)
+
+    on.mark_datev_export([_year_end(on)[2021][0]], '2026-09-01')
+
+    assert on.gwg_year_end_status(today=TODAY).reexport == ()
+
+
+def test_w_the_export_brings_the_bookings_up_to_date_before_it_reads_the_stack(on, monkeypatch):
+    calls = []
+    monkeypatch.setattr(handlers, 'sync_year_end_bookings', lambda db: calls.append('lauf'))
+    monkeypatch.setattr(on, 'check_transfers', lambda *args: calls.append('stapel') or (_ for _ in ()).throw(RuntimeError('ende')))
+
+    handlers.handle_datev_export(on, {'date_from': ['2021-01-01'], 'date_to': ['2021-12-31']})
+
+    assert calls[:2] == ['lauf', 'stapel']
+
+
+def test_w_the_status_says_when_a_run_is_still_due(on):
+    _buy(on, '2021-05-10', 100.0)
+    assert on.gwg_year_end_status(today=TODAY).pending is True                          # noch kein Lauf
+
+    on.sync_gwg_year_end(today=TODAY)
+    assert on.gwg_year_end_status(today=TODAY).pending is False
+
+    _buy(on, '2021-09-09', 30.0)
+    status = on.gwg_year_end_status(today=TODAY)
+    assert status.pending is True and status.entries == ((2021, _minor(100.0)),)
+
+
+def test_w_the_page_says_when_a_run_is_still_due(books):
+    books.db.set_setting(SETTING_GWG_YEAR_END, '1')                                    # eingeschaltet, aber noch kein Lauf
+
+    page = PageAssets(books.db)
+    assert 'noch nicht auf dem Stand des Bestands' in page
+
+    handlers.sync_year_end_bookings(books.db)
+    assert 'noch nicht auf dem Stand des Bestands' not in PageAssets(books.db)
+
+
+def test_w_a_tax_key_set_on_the_year_end_booking_is_taken_off_again(on):
+    _buy(on, '2021-05-10', 100.0)
+    on.sync_gwg_year_end(today=TODAY)
+    booking = _year_end(on)[2021][0]
+    execute(on, 'UPDATE Bookings SET DatevKey = 401 WHERE ID = ?', (booking,))
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.written == 1 and query(on, 'SELECT DatevKey, Amount FROM Bookings WHERE ID = ?', (booking,)) == [(None, _minor(100.0))]

@@ -1470,8 +1470,8 @@ class ReportingMixin:
     def _yearly_movements(self, cursor, context, coa_ids, number, until, skip_sql='', skip_params=()) -> YearlyMovements:
         """Soll minus Haben je Kalenderjahr auf dem Konto ``number`` – aus den Sätzen bis ``until`` (ISO-Datum, gehört dazu), die eine der
         Kontenrahmen-Zeilen ``coa_ids`` als Konto oder Gegenkonto tragen. Gelesen und gebucht wie in ``get_susa`` (dieselben Zeilen des Exports,
-        dieselbe Gruppierung, ``db.susa.book_group``), nur ist der Zeitraum das Jahr des Satzes. ``skip_sql`` (ein ``AND …`` über den Alias
-        ``e``, mit ``skip_params``) nimmt Sätze aus.
+        ``db.susa.book_group``), nur ist der Zeitraum das Jahr des Satzes; die wenigen Sätze kommen einzeln. ``skip_sql`` (ein ``AND …`` über
+        den Alias ``e``, mit ``skip_params``) nimmt Sätze aus.
 
         Für ein Konto, auf das nur über Konto oder Gegenkonto gebucht wird: kein eigenes Zahlungskonto, kein Steuerkonto, kein Wartekonto –
         das prüft der Aufrufer.
@@ -1479,10 +1479,9 @@ class ReportingMixin:
         Returns ``YearlyMovements``: ``by_year`` ist ``{Jahr: Minor Units}`` (Jahre ohne Bewegung fehlen). ``unreadable`` zählt die Sätze auf
         diesen Zeilen (jedes Datums), die die Liste nicht bucht: Datum kein Kalendertag, Betrag oder Steuerbetrag keine ganze Zahl bis 10^15
         Minor Units, keine Buchungsart, Betrag 0 mit Steuerbetrag, Umbuchung unbekannter Richtung (``legacy_mirror``, nur bis ``until``).
-        ``tax_unclear`` zählt die Sätze mit Betrag, die einen Steuersatz oder einen Steuerschlüssel tragen, aber keinen Steuerbetrag: Die Liste
-        bucht sie brutto, der Export des Buchungsstapels leitet aus Satz oder Schlüssel die Steuer ab."""
-        from .accounts import LEDGER_ROWS_WHERE
-        from .susa import LEGACY_MIRROR, GroupRow, Tally, book_group
+        ``tax_unclear`` zählt die Sätze (jedes Datums), deren Steuer die Liste anders bucht, als der Export des Buchungsstapels sie ausweist
+        (``db.susa.tax_as_exported``): Auf dem Konto stünde dort ein anderer Betrag als hier."""
+        from .susa import LEGACY_MIRROR, GroupRow, Tally, book_group, tax_as_exported
         coa_ids = list(coa_ids)
         marks = ','.join('?' * len(coa_ids))
         touching = f'(e.COA_ID IN ({marks}) OR e.CounterCOA_ID IN ({marks}))'
@@ -1491,23 +1490,24 @@ class ReportingMixin:
                      "AND (e.TaxAmount IS NULL OR (typeof(e.TaxAmount) = 'integer' AND e.TaxAmount BETWEEN ? AND ?))")
         bounds = [-_SUSA_MAX_MINOR, _SUSA_MAX_MINOR, -_SUSA_MAX_MINOR, _SUSA_MAX_MINOR]
         not_read = f'(e.BookingType IS NULL OR NOT ({entry_date} AND {amount_ok}) OR (e.Amount = 0 AND COALESCE(e.TaxAmount, 0) <> 0))'
-        no_tax_amount = ("(e.BookingType IS NOT NULL AND e.Amount <> 0 AND COALESCE(e.TaxAmount, 0) = 0 "
-                         "AND (COALESCE(e.TaxRate, 0) > 0 OR COALESCE(e.DatevKey, 0) > 0))")
-        unreadable, tax_unclear = cursor.execute(
-            f"SELECT COALESCE(SUM({not_read}), 0), COALESCE(SUM({no_tax_amount}), 0) FROM Bookings e "
-            f"WHERE {touching} AND (e.BookingType IS NULL OR e.BookingType != 'bank') {skip_sql}",
-            [*bounds, *coa_ids, *coa_ids, *skip_params]).fetchone()
-        keys = ('e.EntryForm', 'e.COA_ID', 'e.CounterCOA_ID', 'e.Amount > 0', 'e.TaxRate', 'substr(e.DateBooking, 1, 4)', 'p.Account_ID',
-                'CASE WHEN COALESCE(e.TaxAmount, 0) > 0 THEN 1 WHEN COALESCE(e.TaxAmount, 0) < 0 THEN -1 ELSE 0 END')
+        unreadable = cursor.execute(
+            f"SELECT COALESCE(SUM({not_read}), 0) FROM Bookings e WHERE {touching} AND (e.BookingType IS NULL OR e.BookingType != 'bank') {skip_sql}",
+            [*bounds, *coa_ids, *coa_ids, *skip_params]).fetchone()[0]
         # Erst die wenigen Sätze auf diesen Zeilen (eine Unterabfrage, einmal gerechnet), dann die Prüfung von Datum und Betrag: Sonst prüft
         # SQLite das Datum jedes Satzes im Bestand
         chosen = f'e.ID IN (SELECT t.ID FROM Bookings t WHERE t.COA_ID IN ({marks}) OR t.CounterCOA_ID IN ({marks}))'
-        tail = (f"FROM Bookings e LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID AND p.BookingType = 'bank' "
-                f"WHERE {chosen} AND {LEDGER_ROWS_WHERE.format(a='e.')} AND {entry_date} AND e.Amount <> 0 AND {amount_ok} {skip_sql}")
-        tally = Tally()
-        for form, coa_id, counter_id, inflow, rate, bucket, parent, _tax_side, count, amount, tax in _sum_groups(
-                cursor, keys, ('e.Amount', 'COALESCE(e.TaxAmount, 0)'), tail, [*coa_ids, *coa_ids, '', until, *bounds, *skip_params]):
-            book_group(tally, context, GroupRow(form, coa_id, counter_id, bool(inflow), rate, bucket, parent, count, amount, tax))
+        rows = cursor.execute(
+            "SELECT e.EntryForm, e.COA_ID, e.CounterCOA_ID, e.Amount, e.TaxRate, COALESCE(e.TaxAmount, 0), e.DateBooking, p.Account_ID, e.DatevKey "
+            "FROM Bookings e LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID AND p.BookingType = 'bank' "
+            f"WHERE {chosen} AND e.BookingType != 'bank' AND {entry_date} AND e.Amount <> 0 AND {amount_ok} {skip_sql} ORDER BY e.ID",
+            [*coa_ids, *coa_ids, *bounds, *skip_params]).fetchall()
+        tally, tax_unclear = Tally(), 0
+        for form, coa_id, counter_id, amount, rate, tax, day, parent, stored_key in rows:
+            row = GroupRow(form, coa_id, counter_id, amount > 0, rate, day[:4], parent, 1, amount, tax)
+            if not tax_as_exported(context, row, day, stored_key):
+                tax_unclear += 1
+            if day <= until:
+                book_group(tally, context, row)
         unreadable += sum(notice.count for notice in tally.notices() if notice.key == LEGACY_MIRROR)
         movements = {int(bucket): posting.soll - posting.haben for bucket, posting in tally.postings() if posting.key == number}
         return YearlyMovements({year: amount for year, amount in movements.items() if amount}, unreadable, tax_unclear)

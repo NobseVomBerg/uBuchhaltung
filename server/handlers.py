@@ -1935,6 +1935,9 @@ def handle_datev_export(db: Database, post_data: dict):
     from db.settings import SETTING_DATEV_EXPORTED_BY
     from export import datev as datev_module
 
+    # Vor dem Lesen des Stapels: die Jahresbuchungen der App auf den Stand bringen – sonst fehlte dem ersten Export nach dem Jahreswechsel
+    # die Buchung zum 31.12. (der Lauf nach der Anfrage käme zu spät)
+    sync_year_end_bookings(db)
     try:
         date_from = post_data.get('date_from', [''])[0].strip()
         date_to   = post_data.get('date_to',   [''])[0].strip()

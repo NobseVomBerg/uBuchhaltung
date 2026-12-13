@@ -392,7 +392,7 @@ die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht in `BOOKING_REFER
 | Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
 | Kind | TEXT | NOT NULL | die Art der Jahresbuchung (`gwg`) |
 | Year | INTEGER | NOT NULL | das Jahr, zu dessen Ende sie gehört |
-| ChangedSinceExport | INTEGER | NOT NULL DEFAULT 0 | 1: die App hat die Buchung geändert, nachdem sie in einem Buchungsstapel stand (`BookingExports`) |
+| ChangedSinceExport | INTEGER | NOT NULL DEFAULT 0 | 1: die App hat die Buchung geändert, nachdem sie in einem Buchungsstapel stand (`BookingExports`), oder in einem Jahr angelegt, aus dem schon Sätze exportiert waren; der nächste Export, der sie führt, setzt 0 (`mark_datev_export`) |
 
 Eindeutiger Index `idx_yearendbookings_kind_year` (`Kind`, `Year`): je Art und Jahr höchstens eine. Zugriff nur über `db/year_end.py` (`Database.sync_gwg_year_end`, `gwg_year_end_status`): Der Lauf rechnet den Betrag aus den übrigen Sätzen des Jahres auf 0670
 und legt die Buchung an, berichtigt oder löscht sie; eingeschaltet wird er mit der Einstellung `gwg_year_end`. Regeln: `docs/regeln/buchungen.md`.

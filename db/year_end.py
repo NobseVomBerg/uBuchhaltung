@@ -18,15 +18,17 @@ abgeschlossenem Kalenderjahr, zum 31.12., über den Betrag, den alle übrigen S�
 * **Die Buchung gehört der App:** ``YearEndBookings`` nennt sie. Jeder Lauf stellt sie auf den Betrag und die Form, die zum Bestand passen –
   auch nach einer Änderung von Hand; wird der Betrag 0, geht der Satz (mit seinen Belegverknüpfungen). Text und Beleg-Nr. des Satzes bleiben,
   wie sie sind. Wird der Satz gelöscht, legt ihn der nächste Lauf neu an (die Zeile der Tabelle geht per Kaskade mit).
-* **Schon exportiert:** Ändert der Lauf eine Jahresbuchung, die in einem Buchungsstapel stand (``BookingExports``), verliert sie das Merkmal –
-  dieser Stand stand in keinem Stapel – und gilt als „seit dem Export geändert“ (``YearEndBookings.ChangedSinceExport``), bis ein Export sie
-  wieder führt (``GwgYearEnd.reexport``).
+* **Schon exportiert:** Ändert der Lauf eine Jahresbuchung, die in einem Buchungsstapel stand (``BookingExports``), oder legt er eine in
+  einem Jahr an, aus dem schon Sätze in einem Stapel standen, gilt sie als „seit dem Export geändert“
+  (``YearEndBookings.ChangedSinceExport``, ``GwgYearEnd.reexport``), bis ein Export sie führt (``Database.mark_datev_export`` setzt den
+  Vermerk zurück). Das Merkmal „exportiert“ selbst bleibt, wie es ist. Fällt eine exportierte Jahresbuchung ganz weg (Betrag 0), bleibt
+  kein Vermerk.
 * **Nichts still falsch:** Fehlt eines der beiden Konten, ist es mehrfach im Kontenrahmen oder zugleich ein Zahlungs-, Steuer- oder Wartekonto,
-  liest die Liste einen Satz auf 0670 nicht (Datum, Betrag, Buchungsart, Umbuchung unbekannter Richtung) oder trägt einer einen Steuersatz oder
-  Steuerschlüssel ohne Steuerbetrag (die Liste bucht ihn brutto, der Export netto), schreibt der Lauf nichts und meldet den Grund
+  liest die Liste einen Satz auf 0670 nicht (Datum, Betrag, Buchungsart, Umbuchung unbekannter Richtung) oder bucht sie die Steuer eines
+  Satzes anders, als der Export des Buchungsstapels sie ausweist (``db.susa.tax_as_exported``: Steuerbetrag ohne Steuerschlüssel oder
+  umgekehrt – beim Empfänger des Stapels stünde ein anderer Betrag auf 0670), schreibt der Lauf nichts und meldet den Grund
   (``GwgYearEnd.state``). Konten legt er nie an.
-* **Kein Replay-Log:** Die Jahresbuchung ist aus dem Bestand abgeleitet und entsteht bei jedem Lauf neu – stünde sie im Log, gäbe es sie nach
-  einem Nachspielen zweimal.
+* **SQL-Protokoll:** Was der Lauf schreibt, steht nach dem Commit im Protokoll (``Database.transaction``).
 
 Ausschalten lässt vorhandene Jahresbuchungen stehen (sie sind gewöhnliche Buchungssätze und lassen sich löschen)."""
 import datetime
@@ -54,7 +56,7 @@ GWG_EXPENSE_MISSING = 'expense_missing'     # der Kontenrahmen führt 6260 nicht
 GWG_AMBIGUOUS = 'ambiguous'                 # eines der beiden Konten steht mehrfach im Kontenrahmen
 GWG_OWN_ACCOUNT = 'own_account'             # eines der beiden Konten ist zugleich ein Zahlungs-, Steuer- oder Wartekonto
 GWG_UNREADABLE = 'unreadable'               # die Liste liest einen Satz auf 0670 (oder eine Zeile der Tabelle) nicht
-GWG_TAX_UNCLEAR = 'tax_unclear'             # ein Satz auf 0670 trägt Steuersatz oder Steuerschlüssel, aber keinen Steuerbetrag
+GWG_TAX_UNCLEAR = 'tax_unclear'             # die Liste bucht die Steuer eines Satzes auf 0670 anders, als der Export sie ausweist
 GWG_BLOCKERS = frozenset({GWG_EXPENSE_MISSING, GWG_AMBIGUOUS, GWG_OWN_ACCOUNT, GWG_UNREADABLE, GWG_TAX_UNCLEAR})
 
 _INSERT = ("INSERT INTO Bookings (DateBooking, DateTax, Account_ID, COA_ID, CounterCOA_ID, Amount, Currency, Text, BookingType, Status, EntryForm) "
@@ -63,13 +65,15 @@ _UPDATE = ("UPDATE Bookings SET DateBooking = ?, DateTax = ?, Account_ID = NULL,
            "TaxAmount = NULL, BookingType = 'entry', ParentBooking_ID = NULL, EntryForm = ?, DatevKey = NULL WHERE ID = ?")
 _LINK = 'INSERT INTO YearEndBookings (Booking_ID, Kind, Year) VALUES (?, ?, ?)'
 _UNLINK = 'DELETE FROM YearEndBookings WHERE Booking_ID = ? AND Kind = ?'
-_UNMARK_EXPORT = 'DELETE FROM BookingExports WHERE Booking_ID = ?'
 _FLAG_CHANGED = 'UPDATE YearEndBookings SET ChangedSinceExport = 1 WHERE Booking_ID = ? AND Kind = ?'
+# Stand aus diesem Jahr schon ein Satz in einem Buchungsstapel?
+_YEAR_EXPORTED = ("SELECT EXISTS (SELECT 1 FROM BookingExports x JOIN Bookings b ON b.ID = x.Booking_ID "
+                  "WHERE b.DateBooking >= ? AND b.DateBooking <= ? AND b.BookingType != 'bank')")
 # Die Jahresbuchungen samt dem, was an ihrem Satz zur Form gehört (LEFT JOIN: eine Zeile ohne Satz gibt es nur an der Kaskade vorbei)
 _LINKED = ("SELECT y.Booking_ID, typeof(y.Year), y.Year, y.ChangedSinceExport, "
            "EXISTS (SELECT 1 FROM BookingExports x WHERE x.Booking_ID = y.Booking_ID), "
            "b.ID, b.DateBooking, b.Account_ID, b.COA_ID, b.CounterCOA_ID, typeof(b.Amount), b.Amount, "
-           "b.TaxRate, b.TaxAmount, b.BookingType, b.ParentBooking_ID, b.EntryForm "
+           "b.TaxRate, b.TaxAmount, b.BookingType, b.ParentBooking_ID, b.EntryForm, b.DatevKey "
            "FROM YearEndBookings y LEFT JOIN Bookings b ON b.ID = y.Booking_ID WHERE y.Kind = ? ORDER BY y.Booking_ID")
 
 
@@ -77,12 +81,14 @@ class GwgYearEnd(NamedTuple):
     """Das Ergebnis eines Laufs (``sync_gwg_year_end``) oder der Stand (``gwg_year_end_status``): ``state`` (``GWG_OFF``, ``GWG_OK``,
     ``GWG_NO_ACCOUNT`` oder ein Grund aus ``GWG_BLOCKERS``), ``written`` und ``removed`` (angelegte oder geänderte bzw. gelöschte Jahresbuchungen
     dieses Laufs), ``entries`` (die Jahresbuchungen danach als ``(Jahr, Betrag in Minor Units)``, aufsteigend; ein negativer Betrag nimmt
-    Abschreibung zurück: „0670 an 6260“) und ``reexport`` (Jahre, deren Jahresbuchung seit ihrem Export geändert wurde)."""
+    Abschreibung zurück: „0670 an 6260“), ``reexport`` (Jahre, deren Jahresbuchung seit dem Export des Jahres geändert oder angelegt wurde)
+    und ``pending`` (nur im Stand: Ein Lauf hätte jetzt etwas zu schreiben – er steht noch aus oder ist gescheitert)."""
     state: str
     written: int = 0
     removed: int = 0
     entries: tuple = ()
     reexport: tuple = ()
+    pending: bool = False
 
 
 class _Stored(NamedTuple):
@@ -120,7 +126,7 @@ def _entries(stored: dict) -> tuple:
 
 
 def _reexport(stored: dict) -> tuple:
-    return tuple(sorted(year for year, entry in stored.items() if entry.changed and not entry.exported))
+    return tuple(sorted(year for year, entry in stored.items() if entry.changed))
 
 
 def _ids_of(coa_numbers: dict, number: int) -> list:
@@ -132,7 +138,7 @@ def _read_stored(cursor, gwg_ids, expense_ids):
     der Buchung: „6260 an 0670“ positiv, „0670 an 6260“ negativ."""
     stored, orphans, unreadable = {}, [], False
     for (link_id, year_type, year, changed, exported, booking_id, day, account_id, coa_id, counter_id, amount_type, amount, tax_rate, tax_amount,
-         booking_type, parent_id, form) in cursor.execute(_LINKED, (KIND_GWG,)).fetchall():
+         booking_type, parent_id, form, datev_key) in cursor.execute(_LINKED, (KIND_GWG,)).fetchall():
         if booking_id is None:
             orphans.append(link_id)
             continue
@@ -146,7 +152,7 @@ def _read_stored(cursor, gwg_ids, expense_ids):
             elif [coa_id] == gwg_ids and [counter_id] == expense_ids:
                 signed = -amount
         fits = (signed is not None and day == f'{year:04d}-12-31' and account_id is None and not tax_rate and not tax_amount
-                and booking_type == 'entry' and parent_id is None and form == FORM_TRANSFER)
+                and booking_type == 'entry' and parent_id is None and form == FORM_TRANSFER and datev_key is None)
         stored[year] = _Stored(booking_id, signed, fits, bool(exported), changed == 1)
     return stored, tuple(orphans), unreadable
 
@@ -157,17 +163,19 @@ class YearEndMixin:
         return self.get_setting(SETTING_GWG_YEAR_END) == GWG_YEAR_END_ON
 
     def gwg_year_end_status(self, today=None) -> GwgYearEnd:
-        """Der Stand der Jahresbuchungen, rein lesend: der Zustand, den ein Lauf jetzt hätte, die vorhandenen Jahresbuchungen und die Jahre,
-        deren Jahresbuchung seit dem Export geändert wurde. Ohne die Einstellung ``GWG_OFF`` – dann werden nur die vorhandenen Jahresbuchungen
-        gelesen, nicht der Bestand. ``today`` wie bei ``sync_gwg_year_end``."""
+        """Der Stand der Jahresbuchungen, rein lesend: der Zustand, den ein Lauf jetzt hätte, die vorhandenen Jahresbuchungen, die Jahre,
+        deren Jahresbuchung seit dem Export geändert wurde, und ob ein Lauf etwas zu schreiben hätte (``pending``). Ohne die Einstellung
+        ``GWG_OFF`` – dann werden nur die vorhandenen Jahresbuchungen gelesen, nicht der Bestand. ``today`` wie bei ``sync_gwg_year_end``."""
         enabled = self.gwg_year_end_enabled()
         waiting = tuple(self.get_waiting_account_numbers()) if enabled else ()
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
             if enabled:
-                found = self._gwg_read(cursor, waiting, _last_closed_year(today))
-                return GwgYearEnd(found.state, entries=_entries(found.stored), reexport=_reexport(found.stored))
+                last_year = _last_closed_year(today)
+                found = self._gwg_read(cursor, waiting, last_year)
+                return GwgYearEnd(found.state, entries=_entries(found.stored), reexport=_reexport(found.stored),
+                                  pending=bool(self._gwg_changes(found, last_year)))
             numbers = {coa_id: datev_keys.account_number(number)
                        for coa_id, number in cursor.execute('SELECT ID, AccountNumber FROM ChartOfAccounts').fetchall()}
             stored, _orphans, _unreadable = _read_stored(cursor, _ids_of(numbers, GWG_ACCOUNT), _ids_of(numbers, GWG_EXPENSE_ACCOUNT))
@@ -181,8 +189,8 @@ class YearEndMixin:
         die Jahre davor.
 
         Ohne die Einstellung geschieht nichts (``GWG_OFF``, ohne den Bestand zu lesen). Sonst wird erst gelesen; nur wenn etwas zu schreiben ist,
-        beginnt die Transaktion (``BEGIN IMMEDIATE``), liest im selben Stand noch einmal und schreibt danach – alles oder nichts. Ein zweiter
-        Lauf ändert nichts."""
+        beginnt die Transaktion (``BEGIN IMMEDIATE``), liest im selben Stand noch einmal und schreibt danach – alles oder nichts; das
+        SQL-Protokoll folgt nach dem Commit. Ein zweiter Lauf ändert nichts."""
         if not self.gwg_year_end_enabled():
             return GwgYearEnd(GWG_OFF)
         last_year = _last_closed_year(today)
@@ -192,38 +200,46 @@ class YearEndMixin:
             found = self._gwg_read(conn.cursor(), waiting, last_year)
             if not self._gwg_changes(found, last_year):
                 return GwgYearEnd(found.state, entries=_entries(found.stored), reexport=_reexport(found.stored))
-            written = removed = 0
-            conn.execute('BEGIN IMMEDIATE')
-            try:
-                found = self._gwg_read(conn.cursor(), waiting, last_year)
-                for action, year, booking_id, target in self._gwg_changes(found, last_year):
-                    day = f'{year:04d}-12-31'
-                    # „6260 an 0670“ schreibt ab; ein negativer Betrag nimmt zurück: „0670 an 6260“ – der Satz trägt den Betrag immer positiv
-                    coa_id, counter_id = (found.expense_id, found.gwg_id) if target > 0 else (found.gwg_id, found.expense_id)
-                    if action == 'unlink':                      # eine Zeile ohne Satz
-                        conn.execute(_UNLINK, (booking_id, KIND_GWG))
-                    elif action == 'delete':
-                        conn.execute(_UNLINK, (booking_id, KIND_GWG))
-                        self._delete_booking_rows(conn, [booking_id])
-                        removed += 1
-                    elif action == 'update':
-                        conn.execute(_UPDATE, (day, day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id))
-                        if found.stored[year].exported:         # dieser Stand stand in keinem Stapel
-                            conn.execute(_UNMARK_EXPORT, (booking_id,))
-                            conn.execute(_FLAG_CHANGED, (booking_id, KIND_GWG))
-                        written += 1
-                    else:                                       # 'insert'
-                        cursor = conn.execute(_INSERT, (day, day, coa_id, counter_id, abs(target), gwg_entry_text(year), FORM_TRANSFER))
-                        conn.execute(_LINK, (cursor.lastrowid, KIND_GWG, year))
-                        written += 1
-                stored, _orphans, _unreadable = _read_stored(conn.cursor(), [found.gwg_id], [found.expense_id])
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-            return GwgYearEnd(found.state, written, removed, _entries(stored), _reexport(stored))
         finally:
             conn.close()
+        written = removed = 0
+        with self.transaction() as tx:                          # alles oder nichts; das SQL-Protokoll folgt nach dem Commit
+            conn = tx.conn
+
+            def write(sql, params, description):
+                cursor = conn.execute(sql, params)
+                tx.log.append((sql, params, description))
+                return cursor
+
+            conn.execute('BEGIN IMMEDIATE')
+            found = self._gwg_read(conn.cursor(), waiting, last_year)
+            stored = found.stored
+            for action, year, booking_id, target in self._gwg_changes(found, last_year):
+                day = f'{year:04d}-12-31'
+                # „6260 an 0670“ schreibt ab; ein negativer Betrag nimmt zurück: „0670 an 6260“ – der Satz trägt den Betrag immer positiv
+                coa_id, counter_id = (found.expense_id, found.gwg_id) if target > 0 else (found.gwg_id, found.expense_id)
+                if action == 'unlink':                          # eine Zeile ohne Satz
+                    write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: drop a row without booking')
+                elif action == 'delete':
+                    write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: unlink')
+                    self._delete_booking_rows(conn, [booking_id])
+                    tx.log.append(('DELETE FROM Bookings WHERE ID = ?', (booking_id,), 'GWG year end: delete booking'))
+                    removed += 1
+                elif action == 'update':
+                    write(_UPDATE, (day, day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id), 'GWG year end: update booking')
+                    if found.stored[year].exported:             # der Stapel führt einen anderen Stand
+                        write(_FLAG_CHANGED, (booking_id, KIND_GWG), 'GWG year end: changed since export')
+                    written += 1
+                else:                                           # 'insert'
+                    cursor = write(_INSERT, (day, day, coa_id, counter_id, abs(target), gwg_entry_text(year), FORM_TRANSFER),
+                                   'GWG year end: insert booking')
+                    write(_LINK, (cursor.lastrowid, KIND_GWG, year), 'GWG year end: link')
+                    if conn.execute(_YEAR_EXPORTED, (f'{year:04d}-01-01', day)).fetchone()[0]:      # der Stapel des Jahres führt sie nicht
+                        write(_FLAG_CHANGED, (cursor.lastrowid, KIND_GWG), 'GWG year end: added after export')
+                    written += 1
+            if found.gwg_id is not None and found.expense_id is not None:
+                stored, _orphans, _unreadable = _read_stored(conn.cursor(), [found.gwg_id], [found.expense_id])
+        return GwgYearEnd(found.state, written, removed, _entries(stored), _reexport(stored))
 
     @staticmethod
     def _gwg_changes(found: _Found, last_year: int) -> list:

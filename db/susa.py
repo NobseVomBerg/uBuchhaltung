@@ -307,17 +307,10 @@ class Tally:
         return result
 
 
-def book_group(tally: Tally, context: SusaContext, row: GroupRow, sign: int = 1) -> None:
-    """Die Buchungen und Hinweise einer Gruppe gleich gelesener Sätze ins ``tally`` buchen (``sign`` −1: abziehen).
-
-    Form und Soll-Seite liest ``matching.ledger_form``, die Art ``datev_keys.booking_kind`` – wie der Export –, Soll und Haben sowie die Steuer
-    ``entry_postings``. Dazu drei Fälle, die nur diese Liste kennt: Hat ein Satz unter einer Bankbewegung keine Geldseite (``purpose_first``
-    ohne Gegenkonto, ``liquid_first`` ohne Konto), ist es das Konto der Bankbewegung – EÜR und Split-Summe zählen ihn genauso (Hinweis
-    ``money_from_parent``; hat die Bewegung keine Nummer, bleibt die Seite leer und steht auf „Nicht kontiert“). Eine Zeile ohne
-    gespeicherte Form wird mit den Zahlungskonten von heute gelesen, wie im Export (Hinweis ``no_form``). Und ein gebuchter Satz unter einer
-    Bankbewegung, dessen eine Seite die Nummer eines anderen eigenen Kontos trägt (Bank oder Kasse; auch wenn das Konto der Bewegung keine
-    Nummer hat), bucht dorthin – der Abgleich mit den Bankbewegungen kann um ihn abweichen (Hinweis ``child_other_account``); ein Spiegel
-    zwischen eigenen Konten berührt das andere Konto absichtlich und meldet nichts."""
+def read_group(context: SusaContext, row: GroupRow):
+    """Wie eine Gruppe gleich gelesener Sätze gebucht wird: ``(Form, Soll-Seite, Kontonummer, Gegenkontonummer, Nummer des Kontos der
+    Bankbewegung oder None, Art, Hinweise)`` – die Lesart von ``book_group`` an EINER Stelle (Form und Soll-Seite ``matching.ledger_form``,
+    die Geldseite eines Satzes unter einer Bankbewegung, die Art ``datev_keys.booking_kind``)."""
     form, side = ledger_form(row.stored_form, row.coa_id, row.counter_id, context.liquid_coa_ids)
     coa_number = context.coa_numbers.get(row.coa_id)
     counter_number = context.coa_numbers.get(row.counter_id)
@@ -331,6 +324,46 @@ def book_group(tally: Tally, context: SusaContext, row: GroupRow, sign: int = 1)
             coa_number = parent_number
             notices.add(MONEY_FROM_PARENT)
     kind = datev_keys.booking_kind(form, coa_number, counter_number, row.inflow, context.waiting_numbers)
+    return form, side, coa_number, counter_number, parent_number, kind, notices
+
+
+def tax_as_exported(context: SusaContext, row: GroupRow, date, stored_key) -> bool:
+    """Bucht die Liste die Steuer eines Satzes so, wie der Export des Buchungsstapels sie ausweist? ``row`` ist EIN Satz (``count`` 1), ``date``
+    sein Buchungsdatum, ``stored_key`` der gespeicherte BU-Schlüssel (``Bookings.DatevKey``).
+
+    Die Liste nimmt den gespeicherten Steuerbetrag heraus (``entry_postings``); der Stapel trägt nur Brutto und Schlüssel – den gespeicherten,
+    0 („die Quelle nennt keinen“) oder den aus Art, Satz und Datum abgeleiteten (``export.datev``, dieselben Funktionen). ``False``, wenn nur
+    eine der beiden Seiten Steuer führt: ein Steuerbetrag ohne Schlüssel mit Satz (kein Schlüssel, 0, ein Satz außerhalb der Tabelle, ein
+    Schlüssel ohne Satz) – oder ein Schlüssel mit Satz ohne Steuerbetrag bzw. mit einem Steuerbetrag, den die Liste nicht herausnimmt
+    (``tax_not_split``). Ein gespeicherter Schlüssel, den die Tabelle nicht kennt, gilt ohne Steuerbetrag nur dann als steuerfrei, wenn der
+    Satz auch keinen Steuersatz trägt."""
+    form, side, coa_number, counter_number, _parent, kind, _notices = read_group(context, row)
+    _postings, notices = entry_postings(form, side, kind, coa_number, counter_number, row.amount, row.tax, row.tax_rate, context.waiting_numbers,
+                                        extra_tax_accounts=context.tax_accounts)
+    list_splits = bool(row.tax) and TAX_NOT_SPLIT not in notices
+    key = datev_keys.parse_key(stored_key)
+    if key is None:
+        key = 0 if datev_keys.is_no_key(stored_key) else datev_keys.derive_key(kind, row.tax_rate, date)
+        export_taxes = key != 0
+    else:
+        export_taxes = datev_keys.key_rate(key, date) is not None
+        if not export_taxes and not row.tax and datev_keys.percent(row.tax_rate) > 0:
+            return False                                # unbekannter Schlüssel, Steuersatz, kein Steuerbetrag: nicht zu entscheiden
+    return list_splits == export_taxes
+
+
+def book_group(tally: Tally, context: SusaContext, row: GroupRow, sign: int = 1) -> None:
+    """Die Buchungen und Hinweise einer Gruppe gleich gelesener Sätze ins ``tally`` buchen (``sign`` −1: abziehen).
+
+    Form und Soll-Seite liest ``matching.ledger_form``, die Art ``datev_keys.booking_kind`` – wie der Export –, Soll und Haben sowie die Steuer
+    ``entry_postings``. Dazu drei Fälle, die nur diese Liste kennt: Hat ein Satz unter einer Bankbewegung keine Geldseite (``purpose_first``
+    ohne Gegenkonto, ``liquid_first`` ohne Konto), ist es das Konto der Bankbewegung – EÜR und Split-Summe zählen ihn genauso (Hinweis
+    ``money_from_parent``; hat die Bewegung keine Nummer, bleibt die Seite leer und steht auf „Nicht kontiert“). Eine Zeile ohne
+    gespeicherte Form wird mit den Zahlungskonten von heute gelesen, wie im Export (Hinweis ``no_form``). Und ein gebuchter Satz unter einer
+    Bankbewegung, dessen eine Seite die Nummer eines anderen eigenen Kontos trägt (Bank oder Kasse; auch wenn das Konto der Bewegung keine
+    Nummer hat), bucht dorthin – der Abgleich mit den Bankbewegungen kann um ihn abweichen (Hinweis ``child_other_account``); ein Spiegel
+    zwischen eigenen Konten berührt das andere Konto absichtlich und meldet nichts."""
+    form, side, coa_number, counter_number, parent_number, kind, notices = read_group(context, row)
     postings, found = entry_postings(form, side, kind, coa_number, counter_number, row.amount, row.tax, row.tax_rate, context.waiting_numbers,
                                      extra_tax_accounts=context.tax_accounts)
     notices |= found

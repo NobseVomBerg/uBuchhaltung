@@ -149,7 +149,6 @@ NOT_THE_DOCUMENT_RATE = {
     ('db/invoice_repair.py', '_rebuild_plan'): 'Bookings.TaxRate: die neuen Buchungssätze im Plan von „Zuordnung neu aufbauen“',
     ('db/receipt_proposal.py', 'proposal_tax'): 'DocumentReadings.TaxRate: Lesung einer Belegdatei im Buchungsvorschlag (ein Satz oder keiner), nicht der Satz einer Rechnung',
     ('db/reporting.py', 'get_susa'): 'Bookings.TaxRate: Gruppierung der Sätze der Summen- und Saldenliste',
-    ('db/reporting.py', '_yearly_movements'): 'Bookings.TaxRate: Prüfung der Sätze auf 0670 bei der GWG-Jahresbuchung (Zustand tax_unclear)',
     ('server/handlers.py', '<module>'): 'InvoiceItems.TaxRate: Bezeichnung des Positionssatzes in der Fehlermeldung (_NOT_NULL_FIELDS)',
     ('server/receipt_reader.py', '<module>'): 'DocumentReadings.TaxRate: Spaltenzuordnung der Lesung einer Belegdatei, nicht der Satz einer Rechnung',
 }
