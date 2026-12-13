@@ -24,9 +24,9 @@ abgeschlossenem Kalenderjahr, zum 31.12., über den Betrag, den alle übrigen S�
   Vermerk zurück). Das Merkmal „exportiert“ selbst bleibt, wie es ist. Fällt eine exportierte Jahresbuchung ganz weg (Betrag 0), bleibt
   kein Vermerk.
 * **Nichts still falsch:** Fehlt eines der beiden Konten, ist es mehrfach im Kontenrahmen oder zugleich ein Zahlungs-, Steuer- oder Wartekonto,
-  liest die Liste einen Satz auf 0670 nicht (Datum, Betrag, Buchungsart, Umbuchung unbekannter Richtung) oder bucht sie die Steuer eines
-  Satzes anders, als der Export des Buchungsstapels sie ausweist (``db.susa.tax_as_exported``: Steuerbetrag ohne Steuerschlüssel oder
-  umgekehrt – beim Empfänger des Stapels stünde ein anderer Betrag auf 0670), schreibt der Lauf nichts und meldet den Grund
+  liest die Liste einen Satz auf 0670 nicht (Datum, Betrag, Buchungsart, Umbuchung unbekannter Richtung) oder führt sie auf 0670 einen
+  anderen Betrag, als der Empfänger des Buchungsstapels bucht (``db.susa.tax_as_exported``: Steuerbetrag und Steuerschlüssel passen nicht
+  zusammen; eine Rundungsdifferenz bis zu einem Cent je Satz gilt als gleich), schreibt der Lauf nichts und meldet den Grund
   (``GwgYearEnd.state``). Konten legt er nie an.
 * **SQL-Protokoll:** Was der Lauf schreibt, steht nach dem Commit im Protokoll (``Database.transaction``).
 
@@ -61,7 +61,8 @@ GWG_BLOCKERS = frozenset({GWG_EXPENSE_MISSING, GWG_AMBIGUOUS, GWG_OWN_ACCOUNT, G
 
 _INSERT = ("INSERT INTO Bookings (DateBooking, DateTax, Account_ID, COA_ID, CounterCOA_ID, Amount, Currency, Text, BookingType, Status, EntryForm) "
            "VALUES (?, ?, NULL, ?, ?, ?, 'EUR', ?, 'entry', 'posted', ?)")
-_UPDATE = ("UPDATE Bookings SET DateBooking = ?, DateTax = ?, Account_ID = NULL, COA_ID = ?, CounterCOA_ID = ?, Amount = ?, TaxRate = NULL, "
+# Das Steuerdatum bleibt beim Berichtigen, wie es ist: Der Export stempelt es (``mark_datev_export``)
+_UPDATE = ("UPDATE Bookings SET DateBooking = ?, Account_ID = NULL, COA_ID = ?, CounterCOA_ID = ?, Amount = ?, TaxRate = NULL, "
            "TaxAmount = NULL, BookingType = 'entry', ParentBooking_ID = NULL, EntryForm = ?, DatevKey = NULL WHERE ID = ?")
 _LINK = 'INSERT INTO YearEndBookings (Booking_ID, Kind, Year) VALUES (?, ?, ?)'
 _UNLINK = 'DELETE FROM YearEndBookings WHERE Booking_ID = ? AND Kind = ?'
@@ -226,7 +227,7 @@ class YearEndMixin:
                     tx.log.append(('DELETE FROM Bookings WHERE ID = ?', (booking_id,), 'GWG year end: delete booking'))
                     removed += 1
                 elif action == 'update':
-                    write(_UPDATE, (day, day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id), 'GWG year end: update booking')
+                    write(_UPDATE, (day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id), 'GWG year end: update booking')
                     if found.stored[year].exported:             # der Stapel führt einen anderen Stand
                         write(_FLAG_CHANGED, (booking_id, KIND_GWG), 'GWG year end: changed since export')
                     written += 1

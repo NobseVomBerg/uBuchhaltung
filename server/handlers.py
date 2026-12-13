@@ -1802,6 +1802,25 @@ DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-
                                 'bitte mit dem Steuerbüro klären.')
 
 
+#: Hinweis zum Stapel, wenn die Jahresbuchung der geringwertigen Wirtschaftsgüter eingeschaltet, aber nicht auf dem Stand ist (der Lauf vor dem
+#: Export ist gescheitert oder ein Grund hält ihn an – ``Database.gwg_year_end_status``): Im Stapel kann sie fehlen oder veraltet sein.
+DATEV_GWG_HINT = ('Die Jahresbuchung der geringwertigen Wirtschaftsgüter ist nicht auf dem Stand des Bestands (siehe Anlagenverzeichnis) – '
+                  'im Stapel kann sie fehlen oder veraltet sein.')
+
+
+def _datev_gwg_hint(db):
+    """``DATEV_GWG_HINT``, wenn ein Grund die Jahresbuchung anhält oder ein Lauf noch etwas zu schreiben hätte – sonst leer. Lässt sich der Stand
+    nicht lesen, steht der volle Fehler im Server-Log und der Hinweis gilt."""
+    from db.year_end import GWG_BLOCKERS
+    try:
+        status = db.gwg_year_end_status()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return DATEV_GWG_HINT
+    return DATEV_GWG_HINT if status.state in GWG_BLOCKERS or status.pending else ''
+
+
 def _datev_unkeyed_hint(count):
     """Der Hinweis zu ``count`` Buchungssätzen mit einem Steuersatz ohne BU-Schlüssel (``DATEV_UNKEYED_RATES_HINT``, Einzahl bei 1) – leer bei 0."""
     if not count:
@@ -2029,7 +2048,7 @@ def handle_datev_export(db: Database, post_data: dict):
 
         year = date_from[:4]
         filename = f"DATEV_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
-        return DatevStack(csv_bytes, _datev_unkeyed_hint(len(unkeyed))), filename
+        return DatevStack(csv_bytes, ' '.join(filter(None, (_datev_unkeyed_hint(len(unkeyed)), _datev_gwg_hint(db))))), filename
 
     except Exception:
         traceback.print_exc()

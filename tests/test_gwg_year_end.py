@@ -947,8 +947,8 @@ def _taxed(db, tax_rate, datev_key=None, tax=19.0, gross=119.0):
     return booking
 
 
-@pytest.mark.parametrize('tax_rate, datev_key', [(-1, None), (None, None), (0.055, None), (0.19, 0), (0.19, 40)],
-                         ids=['kennzeichen-ohne-ausweis', 'kein-satz', 'satz-ausserhalb-der-tabelle', 'quelle-nennt-keinen-schluessel', 'schluessel-ohne-satz'])
+@pytest.mark.parametrize('tax_rate, datev_key', [(-1, None), (None, None), (0.055, None), (0.19, 0)],
+                         ids=['kennzeichen-ohne-ausweis', 'kein-satz', 'satz-ausserhalb-der-tabelle', 'quelle-nennt-keinen-schluessel'])
 def test_v_a_tax_amount_the_export_would_not_show_stops_the_run(on, tax_rate, datev_key):
     _taxed(on, tax_rate, datev_key)                                                    # die Liste nähme 19 heraus, der Stapel trüge 119 ohne Steuer
     before = _snapshot(on)
@@ -963,9 +963,8 @@ def test_v_a_tax_amount_the_export_would_not_show_stops_the_run(on, tax_rate, da
     (0.19, 401, 19.0, 100.0),                 # gespeicherter Schlüssel mit Satz
     (None, 401, 19.0, 100.0),                 # der Schlüssel allein trägt die Steuer
     (0.19, 0, None, 119.0),                   # die Quelle nennt keinen Schlüssel, kein Steuerbetrag: beide brutto
-    (None, 40, None, 119.0),                  # Schlüssel ohne Satz, kein Steuersatz, kein Steuerbetrag: beide brutto
     (-1, None, None, 119.0),                  # ohne Steuerausweis
-], ids=['abgeleitet', 'gespeichert', 'nur-schluessel', 'kein-schluessel-brutto', 'schluessel-ohne-satz-brutto', 'ohne-ausweis'])
+], ids=['abgeleitet', 'gespeichert', 'nur-schluessel', 'kein-schluessel-brutto', 'ohne-ausweis'])
 def test_v_where_list_and_export_agree_the_run_books(on, tax_rate, datev_key, tax, booked):
     _taxed(on, tax_rate, datev_key, tax=tax)
 
@@ -974,10 +973,25 @@ def test_v_where_list_and_export_agree_the_run_books(on, tax_rate, datev_key, ta
     assert result.state == 'ok' and result.entries == ((2021, _minor(booked)),)
 
 
-def test_v_an_unknown_key_with_a_rate_and_without_a_tax_amount_stops_the_run(on):
-    _taxed(on, 0.19, 94, tax=None)                                                     # was dieser Schlüssel im Stapel bewirkt, kennt die Tabelle nicht
+@pytest.mark.parametrize('tax_rate, datev_key, tax', [(0.19, 94, None), (None, 94, None), (None, 40, None), (0.19, 40, 19.0), (0.19, 94, 19.0)],
+                         ids=['satz-ohne-betrag', 'nur-schluessel', 'schluessel-40-allein', 'schluessel-40-mit-betrag', 'mit-betrag'])
+def test_v_a_stored_key_outside_the_table_always_stops_the_run(on, tax_rate, datev_key, tax):
+    _taxed(on, tax_rate, datev_key, tax=tax)                                           # was dieser Schlüssel im Stapel bewirkt, kennt die Tabelle nicht
 
-    assert on.sync_gwg_year_end(today=TODAY).state == 'tax_unclear'
+    assert on.sync_gwg_year_end(today=TODAY).state == 'tax_unclear' and _count(on, 'YearEndBookings') == 0
+
+
+def test_w_correcting_a_booking_leaves_the_tax_date_the_export_stamped(on):
+    _buy(on, '2021-05-10', 100.0)
+    on.sync_gwg_year_end(today=TODAY)
+    booking = _year_end(on)[2021][0]
+    assert query(on, 'SELECT DateTax FROM Bookings WHERE ID = ?', (booking,)) == [('2021-12-31',)]
+    on.mark_datev_export([booking], '2026-09-01')
+    _buy(on, '2021-09-09', 30.0)
+
+    on.sync_gwg_year_end(today=TODAY)
+
+    assert query(on, 'SELECT DateTax, Amount FROM Bookings WHERE ID = ?', (booking,)) == [('2026-09-01', _minor(130.0))]
 
 
 # ── w) Vermerk beim Anlegen, Lauf vor dem Export, ausstehender Lauf, Schlüssel an der Jahresbuchung ──
@@ -1038,3 +1052,60 @@ def test_w_a_tax_key_set_on_the_year_end_booking_is_taken_off_again(on):
     result = on.sync_gwg_year_end(today=TODAY)
 
     assert result.written == 1 and query(on, 'SELECT DatevKey, Amount FROM Bookings WHERE ID = ?', (booking,)) == [(None, _minor(100.0))]
+
+
+# ── x) Beträge von Liste und Stapel: Satz des Schlüssels, Rundung, Umbuchung; Hinweis am Stapel ──
+
+@pytest.mark.parametrize('tax_rate, datev_key, tax', [
+    (0.19, 402, 19.0),                        # der Schlüssel steht für den ermäßigten Satz, die Steuer für den Regelsatz
+    (0.07, 401, 7.79),                        # umgekehrt
+    (0.19, None, 7.79),                       # abgeleiteter Schlüssel zum Regelsatz, die Steuer zum ermäßigten
+    (0.19, None, 18.98),                      # zwei Cent neben der Steuer, die der Empfänger rechnet
+    (0.19, 401, -19.0),                       # Steuerbetrag mit dem anderen Vorzeichen
+], ids=['schluessel-anderer-satz', 'satz-anderer-schluessel', 'steuer-anderer-satz', 'zwei-cent', 'vorzeichen'])
+def test_x_a_tax_amount_that_does_not_fit_the_rate_of_the_key_stops_the_run(on, tax_rate, datev_key, tax):
+    _taxed(on, tax_rate, datev_key, tax=tax)
+
+    assert on.sync_gwg_year_end(today=TODAY).state == 'tax_unclear' and _count(on, 'YearEndBookings') == 0
+
+
+@pytest.mark.parametrize('tax, booked', [(19.01, 99.99), (18.99, 100.01), (19.0, 100.0)], ids=['ein-cent-mehr', 'ein-cent-weniger', 'genau'])
+def test_x_a_rounding_difference_of_one_cent_is_booked(on, tax, booked):
+    _taxed(on, 0.19, None, tax=tax)
+
+    result = on.sync_gwg_year_end(today=TODAY)
+
+    assert result.state == 'ok' and result.entries == ((2021, _minor(booked)),)
+
+
+def test_x_a_tax_key_on_a_transfer_between_two_ledger_accounts_stops_the_run(on):
+    booking = on.insert_booking('2021-05-10', 119.0, booking_type='entry', coa_id=coa(on, 670), counter_coa_id=coa(on, 6260), entry_form='transfer',
+                                tax_rate=0.19, tax_amount=19.0, text='Umbuchung mit Steuer')
+    execute(on, 'UPDATE Bookings SET DatevKey = 401 WHERE ID = ?', (booking,))
+
+    assert on.sync_gwg_year_end(today=TODAY).state == 'tax_unclear' and _count(on, 'YearEndBookings') == 0
+
+
+def test_x_the_export_names_a_year_end_booking_that_is_not_up_to_date(on):
+    _buy(on, '2021-05-10', 100.0)
+    on.sync_gwg_year_end(today=TODAY)
+    assert handlers._datev_gwg_hint(on) == ''                                          # auf dem Stand: kein Hinweis
+
+    _taxed(on, 0.19, 0)                                                                # hält den Lauf an
+    assert handlers._datev_gwg_hint(on) == handlers.DATEV_GWG_HINT
+
+    on.set_setting(SETTING_GWG_YEAR_END, None)
+    assert handlers._datev_gwg_hint(on) == ''                                          # ausgeschaltet: kein Hinweis
+
+
+def test_x_the_hint_stands_on_the_delivered_stack(on):
+    _buy(on, '2019-05-10', 100.0)
+    blocked = _taxed(on, 0.19, 0)
+
+    stack, _filename = handlers.handle_datev_export(on, {'date_from': ['2019-01-01'], 'date_to': ['2019-12-31']})
+    assert isinstance(stack, bytes) and handlers.DATEV_GWG_HINT in stack.hint
+
+    execute(on, 'DELETE FROM Bookings WHERE ID = ?', (blocked,))
+    stack, _filename = handlers.handle_datev_export(on, {'date_from': ['2019-01-01'], 'date_to': ['2019-12-31']})
+    assert isinstance(stack, bytes) and handlers.DATEV_GWG_HINT not in stack.hint
+    assert _year_end(on)[2019][4] == _minor(100.0)                                     # der Export hat die Jahresbuchung vor dem Lesen angelegt
