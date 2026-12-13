@@ -1109,3 +1109,16 @@ def test_x_the_hint_stands_on_the_delivered_stack(on):
     stack, _filename = handlers.handle_datev_export(on, {'date_from': ['2019-01-01'], 'date_to': ['2019-12-31']})
     assert isinstance(stack, bytes) and handlers.DATEV_GWG_HINT not in stack.hint
     assert _year_end(on)[2019][4] == _minor(100.0)                                     # der Export hat die Jahresbuchung vor dem Lesen angelegt
+
+
+# ── y) Reihenfolge im Kasten ─────────────────────────────────────────────────
+
+def test_y_the_box_lists_the_newest_year_first(books):
+    _buy(books.db, '2021-02-02', 40.0)                                                 # drei Jahre (2019, 2020, 2021), angelegt in steigender Folge
+    handlers.handle_set_gwg_year_end(books.db, {'enabled': ['1']})
+    assert [year for year, _amount in books.db.gwg_year_end_status().entries] == [2019, 2020, 2021]     # der Stand selbst steigt mit dem Jahr
+
+    table = PageAssets(books.db).split('id="gwg_year_end"', 1)[1].split('</table>', 1)[0]
+    rows = [row.split('</td>', 1)[0] for row in table.split('<tr><td>')[1:]]
+
+    assert rows == ['2021', '2020', '2019']
