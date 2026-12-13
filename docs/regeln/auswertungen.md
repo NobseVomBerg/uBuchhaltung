@@ -17,7 +17,7 @@
 - Soll/Haben-Kennzeichen bezieht sich auf das Feld „Konto“ und folgt der Form (`soll_side`).
 - **Merkmal „exportiert“** (`BookingExports`): `handle_datev_export` ruft `Database.mark_datev_export` – setzt wie bisher das Steuerdatum auf heute und legt
   für jeden Satz **im Stapel** (nicht die weggelassenen und nicht die außerhalb des Zeitraums) eine Zeile an, in EINER Transaktion. Nur der erste Export zählt:
-  `ExportedAt` ändert ein späterer nie. Der Stapel selbst bleibt unverändert (`tests/test_datev_export_marks.py`). Das Merkmal wirkt heute so: Das Zurückholen
+  `ExportedAt` ändert ein späterer nie. Eine Jahresbuchung der App, die seit ihrem Export geändert wurde, verliert mit dem Export ihren Vermerk (`YearEndBookings.ChangedSinceExport`, `buchungen.md`). Der Stapel selbst bleibt unverändert (`tests/test_datev_export_marks.py`). Das Merkmal wirkt heute so: Das Zurückholen
   einer Rechnung fragt nach (`rechnungen.md`), und ein exportierter Zahlungssatz zieht beim Umzug der Zahlungen nicht um (`_booking_attachments_exist`,
   `BOOKING_REFERENCES`; der Hinweis nennt den Grund `exported`). Der Stempel `DateTax` bleibt; Wirkungen und Ablösung des Stempels: `docs/aufgaben.md`.
 - **BU-Schlüssel als Daten am Satz** (`Bookings.DatevKey`, ganze Zahl 1–9999, Spalte 23; nur die Importe schreiben ihn): Der Export gibt

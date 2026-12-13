@@ -2341,6 +2341,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if db is False:
             return
         self._answer_failures(db, self._post_routes, db)
+        # Nach jeder schreibenden Anfrage: die Jahresbuchungen der App auf den Stand des Bestands bringen. Die Antwort ist da schon
+        # gesendet – ein Fehler hier steht nur im Server-Log (``handlers.sync_year_end_bookings``). Nicht ohne Datenbank (Ersteinrichtung)
+        # und nicht nach dem Wiederherstellen einer Sicherung: Der wiederhergestellte Stand bleibt, wie er ist, bis zur nächsten Anfrage.
+        if db and self.path.split('?', 1)[0] != '/backup/restore':
+            handlers.sync_year_end_bookings(db)
 
     def _answer_failures(self, db, branch, *args, answered=True):
         """``branch(*args)`` ausführen und seinen Rückgabewert zurückgeben. Scheitert er mit einer unerwarteten Ausnahme, ist der volle Fehler im
@@ -2541,6 +2546,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._respond_form_result(handlers.handle_update_asset(db, post_data))
             elif self.path == "/assets/depreciate":
                 self._respond_form_result(handlers.handle_book_depreciation(db, post_data))
+            elif self.path == "/assets/gwg-year-end":
+                self._respond_form_result(handlers.handle_set_gwg_year_end(db, post_data))
             elif self.path == "/assets/sell":
                 self._respond_form_result(handlers.handle_asset_sale(db, post_data))
             elif self.path == "/asset_categories/add":

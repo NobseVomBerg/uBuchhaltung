@@ -112,3 +112,14 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
 26. **Lohnsteuer und Beiträge über den Jahreswechsel:** Die App zählt eine Lohnzahlung im Monat der Zahlung.
     Offen: Für welche dieser Zahlungen (Lohnsteuer, Sozialversicherungsbeiträge, Nettolohn) gilt die Regel der
     regelmäßig wiederkehrenden Ausgaben in den ersten zehn Tagen des neuen Jahres, und wie wird der Fall gebucht?
+
+## Geringwertige Wirtschaftsgüter
+
+27. **Konto der Jahresbuchung:** Die App bucht geringwertige Wirtschaftsgüter zum Jahresende „6260 an 0670“ aus. Der
+    Kontenrahmen SKR04 kennt daneben das Konto 6262. Offen: Welches der beiden Konten gehört zur Ausbuchung vom
+    Anlagekonto 0670?
+28. **Jahr der Anschaffung:** Die App rechnet mit dem Buchungsjahr des Kaufs. Nach § 9a EStDV ist das Jahr der
+    Anschaffung das Jahr der Lieferung. Offen: Wie wird ein Kauf gebucht, der in einem Jahr geliefert und im
+    anderen bezahlt wird?
+29. **Eine Summe je Jahr:** Die App bucht je Jahr eine Summe. Offen: Genügt das zusammen mit den einzelnen
+    Kaufbuchungen auf 0670, oder braucht jedes Wirtschaftsgut seine eigene Ausbuchung?

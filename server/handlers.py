@@ -1802,6 +1802,25 @@ DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-
                                 'bitte mit dem Steuerbüro klären.')
 
 
+#: Hinweis zum Stapel, wenn die Jahresbuchung der geringwertigen Wirtschaftsgüter eingeschaltet, aber nicht auf dem Stand ist (der Lauf vor dem
+#: Export ist gescheitert oder ein Grund hält ihn an – ``Database.gwg_year_end_status``): Im Stapel kann sie fehlen oder veraltet sein.
+DATEV_GWG_HINT = ('Die Jahresbuchung der geringwertigen Wirtschaftsgüter ist nicht auf dem Stand des Bestands (siehe Anlagenverzeichnis) – '
+                  'im Stapel kann sie fehlen oder veraltet sein.')
+
+
+def _datev_gwg_hint(db):
+    """``DATEV_GWG_HINT``, wenn ein Grund die Jahresbuchung anhält oder ein Lauf noch etwas zu schreiben hätte – sonst leer. Lässt sich der Stand
+    nicht lesen, steht der volle Fehler im Server-Log und der Hinweis gilt."""
+    from db.year_end import GWG_BLOCKERS
+    try:
+        status = db.gwg_year_end_status()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return DATEV_GWG_HINT
+    return DATEV_GWG_HINT if status.state in GWG_BLOCKERS or status.pending else ''
+
+
 def _datev_unkeyed_hint(count):
     """Der Hinweis zu ``count`` Buchungssätzen mit einem Steuersatz ohne BU-Schlüssel (``DATEV_UNKEYED_RATES_HINT``, Einzahl bei 1) – leer bei 0."""
     if not count:
@@ -1935,6 +1954,9 @@ def handle_datev_export(db: Database, post_data: dict):
     from db.settings import SETTING_DATEV_EXPORTED_BY
     from export import datev as datev_module
 
+    # Vor dem Lesen des Stapels: die Jahresbuchungen der App auf den Stand bringen – sonst fehlte dem ersten Export nach dem Jahreswechsel
+    # die Buchung zum 31.12. (der Lauf nach der Anfrage käme zu spät)
+    sync_year_end_bookings(db)
     try:
         date_from = post_data.get('date_from', [''])[0].strip()
         date_to   = post_data.get('date_to',   [''])[0].strip()
@@ -2026,7 +2048,7 @@ def handle_datev_export(db: Database, post_data: dict):
 
         year = date_from[:4]
         filename = f"DATEV_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
-        return DatevStack(csv_bytes, _datev_unkeyed_hint(len(unkeyed))), filename
+        return DatevStack(csv_bytes, ' '.join(filter(None, (_datev_unkeyed_hint(len(unkeyed)), _datev_gwg_hint(db))))), filename
 
     except Exception:
         traceback.print_exc()
@@ -5124,6 +5146,41 @@ def handle_book_depreciation(db: Database, post_data: dict):
     except ValueError as exc:
         return 303, f'/assets/view?id={asset_id}&err={quote(str(exc), safe="")}'
     return 303, f'/assets/view?id={asset_id}'
+
+
+GWG_YEAR_END_FAILED = 'Die Einstellung konnte nicht gespeichert werden.'
+
+
+def handle_set_gwg_year_end(db: Database, post_data: dict):
+    """Die Jahresbuchung der geringwertigen Wirtschaftsgüter ein- oder ausschalten (``POST /assets/gwg-year-end``, Feld ``enabled``: genau ``1`` =
+    ein; das Kästchen schickt sonst nichts). Eingeschaltet läuft sie gleich, damit die Seite danach den Stand zeigt (``sync_year_end_bookings``);
+    ausgeschaltet bleiben vorhandene Jahresbuchungen stehen. Zurück geht es auf das Anlagenverzeichnis; scheitert das Speichern, steht der volle
+    Fehler im Server-Log und die Antwort ist ein fester Satz. Scheitert nur der Lauf, ist die Einstellung gespeichert und die Antwort dieselbe wie
+    sonst – die nächste schreibende Anfrage holt ihn nach."""
+    from db.settings import SETTING_GWG_YEAR_END
+    from db.year_end import GWG_YEAR_END_ON
+    wanted = post_data.get('enabled', [''])[0] == '1'
+    try:
+        if wanted != db.gwg_year_end_enabled():
+            db.set_setting(SETTING_GWG_YEAR_END, GWG_YEAR_END_ON if wanted else None)
+    except Exception:
+        import traceback
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return 500, GWG_YEAR_END_FAILED
+    if wanted:
+        sync_year_end_bookings(db)                  # gespeichert ist die Einstellung schon: Ein Fehler des Laufs ändert die Antwort nicht
+    return 303, '/assets'
+
+
+def sync_year_end_bookings(db: Database):
+    """Die Jahresbuchungen der App auf den Stand des Bestands bringen (``Database.sync_gwg_year_end``) – nach jeder schreibenden Anfrage, gleich
+    welche Buchung sie geändert hat (``server.app._dispatch_post``). Ohne die Einstellung liest der Lauf nur sie. Er ändert nie die Antwort der
+    Anfrage: Sie ist schon gesendet, und ein Fehler steht mit vollem Text nur im Server-Log."""
+    try:
+        db.sync_gwg_year_end()
+    except Exception:
+        import traceback
+        traceback.print_exc()
 
 
 def handle_asset_sale(db: Database, post_data: dict):

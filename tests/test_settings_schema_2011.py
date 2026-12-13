@@ -227,9 +227,9 @@ def test_no_existing_table_and_no_existing_index_changes(stock):
 
     _reopen(stock)
 
-    assert _tables(stock) == tables | {NEW_TABLE, 'BookingSources', 'BookingTaxDates'}        # die Tabellen von 2.12.0 und 2.13.0 entstehen beim selben Start: test_booking_sources_schema_2012.py, test_input_tax_dates_schema_2013.py
+    assert _tables(stock) == tables | {NEW_TABLE, 'BookingSources', 'BookingTaxDates', 'YearEndBookings'}        # die Tabellen von 2.12.0, 2.13.0 und 2.14.0 entstehen beim selben Start: test_booking_sources_schema_2012.py, test_input_tax_dates_schema_2013.py, test_year_end_schema_2014.py
     assert {table: _info(stock, table) for table in tables} == columns
-    assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes} == {NEW_TABLE}
+    assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes} == {NEW_TABLE, 'YearEndBookings'}      # YearEndBookings bringt den Index auf Art und Jahr mit
 
 
 # ── Der Bestand bleibt ───────────────────────────────────────────────────────
@@ -241,7 +241,7 @@ def test_existing_rows_stay_untouched_and_the_new_table_is_empty(stock):
     _reopen(stock)
 
     after = _contents(stock)
-    assert after.pop(NEW_TABLE) == [] and after.pop('BookingSources') == [] and after.pop('BookingTaxDates') == []      # die neuen Tabellen sind leer (BookingSources seit 2.12.0, BookingTaxDates seit 2.13.0)
+    assert after.pop(NEW_TABLE) == [] and after.pop('BookingSources') == [] and after.pop('BookingTaxDates') == [] and after.pop('YearEndBookings') == []      # die neuen Tabellen sind leer (BookingSources seit 2.12.0, BookingTaxDates seit 2.13.0, YearEndBookings seit 2.14.0)
     assert after == before                                                                    # jede Zeile jeder Tabelle, auch die Zusatzfelder und die Export-Marke von 2.10.x
 
 
@@ -334,8 +334,8 @@ def test_a_database_of_a_newer_version_is_not_opened(stock):
 
 # ── Die Namen ────────────────────────────────────────────────────────────────
 
-def test_there_are_three_settings_and_the_database_class_carries_the_mixin():
-    assert SETTING_NAMES == frozenset({'dashboard_view', 'dashboard_basis', 'datev_exported_by'}) and SETTING_DASHBOARD_VIEW == 'dashboard_view' and SETTING_VALUE_MAX == 200
+def test_there_are_four_settings_and_the_database_class_carries_the_mixin():
+    assert SETTING_NAMES == frozenset({'dashboard_view', 'dashboard_basis', 'datev_exported_by', 'gwg_year_end'}) and SETTING_DASHBOARD_VIEW == 'dashboard_view' and SETTING_VALUE_MAX == 200
     assert issubclass(Database, SettingsMixin)
     assert SETTING_NAME_UNKNOWN == 'Unbekannte Einstellung.' and SETTING_VALUE_INVALID == 'Ungültiger Wert für die Einstellung.'
 

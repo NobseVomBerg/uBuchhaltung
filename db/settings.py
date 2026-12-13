@@ -21,8 +21,11 @@ SETTING_DASHBOARD_BASIS = 'dashboard_basis'
 #: Der Text im Vorlauf-Feld „Exportiert von“ des DATEV-Stapels; ohne Eintrag ``uBuchhaltung``.
 SETTING_DATEV_EXPORTED_BY = 'datev_exported_by'
 
+#: Bucht die App die geringwertigen Wirtschaftsgüter zum Jahresende selbst aus (``db/year_end.py``)? Nur der Wert ``1`` heißt ja; ohne Eintrag: nein.
+SETTING_GWG_YEAR_END = 'gwg_year_end'
+
 #: Die Namen, die es gibt (Positivliste).
-SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW, SETTING_DASHBOARD_BASIS, SETTING_DATEV_EXPORTED_BY})
+SETTING_NAMES = frozenset({SETTING_DASHBOARD_VIEW, SETTING_DASHBOARD_BASIS, SETTING_DATEV_EXPORTED_BY, SETTING_GWG_YEAR_END})
 
 #: So viele Zeichen hat ein Wert höchstens.
 SETTING_VALUE_MAX = 200

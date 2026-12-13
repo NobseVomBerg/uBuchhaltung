@@ -182,6 +182,14 @@ def _sum_groups(cursor, keys, values, tail, params):
     return _sum_groups_in_python(cursor, keys, values, tail, params)
 
 
+class YearlyMovements(NamedTuple):
+    """Das Ergebnis von ``ReportingMixin._yearly_movements``: Soll minus Haben je Kalenderjahr auf einem Konto und die Zahl der Sätze, die
+    dabei nicht sicher zu lesen sind."""
+    by_year: dict
+    unreadable: int
+    tax_unclear: int
+
+
 def _name_text(value) -> str:
     """Ein Name aus der Datenbank als Text: NULL ist leer, ein Blob wird als UTF-8 gelesen (was keines ist, als Ersatzzeichen), alles andere gilt als
     sein Text – die Spalte kann per SQL-Konsole jeden Wert tragen, und die Liste sortiert und verbindet Namen."""
@@ -1432,6 +1440,78 @@ class ReportingMixin:
         rests = [abs(amount - sums[bank_id]) for bank_id, amount in amounts.items() if amount != sums[bank_id]]
         return len(rests), sum(rests)
 
+    def _susa_context(self, cursor, waiting):
+        """Was die Buchungsregel der Summen- und Saldenliste nachschlägt (``db.susa.SusaContext``), gelesen über ``cursor`` – im Stand seiner
+        Verbindung, also auch in einer laufenden Transaktion. ``waiting`` sind die Nummern der Wartekonten (``get_waiting_account_numbers``; der
+        Aufrufer liest sie vorher, die Methode öffnet eine eigene Verbindung).
+
+        Returns ``(context, names, accounts)``: ``names`` ist ``{Kontonummer: (Name, ist ein Bankkonto ohne Zeile im Kontenrahmen)}``,
+        ``accounts`` die eigenen Konten als ``(ID, Name, IsCash, SKR-Nummer oder None)``."""
+        from .susa import TAX_INPUT, TAX_VAT, SusaContext
+        liquid = frozenset(self._get_payment_coa_ids(cursor))
+        coa_numbers, names = {}, {}
+        for coa_id, number, name in cursor.execute('SELECT ID, AccountNumber, Name FROM ChartOfAccounts ORDER BY ID').fetchall():
+            number = datev_keys.account_number(number)
+            coa_numbers[coa_id] = number
+            if number is not None:
+                names.setdefault(number, (_name_text(name), False))
+        accounts = [(account_id, _name_text(name), is_cash, datev_keys.account_number(skr))
+                    for account_id, name, is_cash, skr in cursor.execute('SELECT ID, Name, IsCash, SKRAccount FROM Accounts').fetchall()]
+        account_numbers = {account_id: number for account_id, _name, _cash, number in accounts}
+        for _id, name, _cash, number in accounts:
+            if number is not None:
+                names.setdefault(number, (name, True))                  # ein Bankkonto ohne Zeile im Kontenrahmen
+        # Die Steuerkonten der Stammdaten für Sätze außerhalb von 19, 16, 7 und 5 % – als Kontonummern, denn die Liste bucht nach Nummern
+        directory = self._report_tax_accounts(cursor)
+        tax_accounts = {tax_type: {pct: coa_numbers[coa_id] for pct, coa_id in by_rate.items() if coa_numbers.get(coa_id) is not None}
+                        for tax_type, by_rate in ((TAX_VAT, directory.vat), (TAX_INPUT, directory.input))}
+        return SusaContext(liquid, coa_numbers, account_numbers, waiting, tax_accounts), names, accounts
+
+    def _yearly_movements(self, cursor, context, coa_ids, number, until, skip_sql='', skip_params=()) -> YearlyMovements:
+        """Soll minus Haben je Kalenderjahr auf dem Konto ``number`` – aus den Sätzen bis ``until`` (ISO-Datum, gehört dazu), die eine der
+        Kontenrahmen-Zeilen ``coa_ids`` als Konto oder Gegenkonto tragen. Gelesen und gebucht wie in ``get_susa`` (dieselben Zeilen des Exports,
+        ``db.susa.book_group``), nur ist der Zeitraum das Jahr des Satzes; die wenigen Sätze kommen einzeln. ``skip_sql`` (ein ``AND …`` über
+        den Alias ``e``, mit ``skip_params``) nimmt Sätze aus.
+
+        Für ein Konto, auf das nur über Konto oder Gegenkonto gebucht wird: kein eigenes Zahlungskonto, kein Steuerkonto, kein Wartekonto –
+        das prüft der Aufrufer.
+
+        Returns ``YearlyMovements``: ``by_year`` ist ``{Jahr: Minor Units}`` (Jahre ohne Bewegung fehlen). ``unreadable`` zählt die Sätze auf
+        diesen Zeilen (jedes Datums), die die Liste nicht bucht: Datum kein Kalendertag, Betrag oder Steuerbetrag keine ganze Zahl bis 10^15
+        Minor Units, keine Buchungsart, Betrag 0 mit Steuerbetrag, Umbuchung unbekannter Richtung (``legacy_mirror``, nur bis ``until``).
+        ``tax_unclear`` zählt die Sätze (jedes Datums), deren Steuer die Liste anders bucht, als der Export des Buchungsstapels sie ausweist
+        (``db.susa.tax_as_exported``): Auf dem Konto stünde dort ein anderer Betrag als hier."""
+        from .susa import LEGACY_MIRROR, GroupRow, Tally, book_group, tax_as_exported
+        coa_ids = list(coa_ids)
+        marks = ','.join('?' * len(coa_ids))
+        touching = f'(e.COA_ID IN ({marks}) OR e.CounterCOA_ID IN ({marks}))'
+        entry_date = _SUSA_DATE_OK.format(a='e.')
+        amount_ok = ("typeof(e.Amount) = 'integer' AND e.Amount BETWEEN ? AND ? "
+                     "AND (e.TaxAmount IS NULL OR (typeof(e.TaxAmount) = 'integer' AND e.TaxAmount BETWEEN ? AND ?))")
+        bounds = [-_SUSA_MAX_MINOR, _SUSA_MAX_MINOR, -_SUSA_MAX_MINOR, _SUSA_MAX_MINOR]
+        not_read = f'(e.BookingType IS NULL OR NOT ({entry_date} AND {amount_ok}) OR (e.Amount = 0 AND COALESCE(e.TaxAmount, 0) <> 0))'
+        unreadable = cursor.execute(
+            f"SELECT COALESCE(SUM({not_read}), 0) FROM Bookings e WHERE {touching} AND (e.BookingType IS NULL OR e.BookingType != 'bank') {skip_sql}",
+            [*bounds, *coa_ids, *coa_ids, *skip_params]).fetchone()[0]
+        # Erst die wenigen Sätze auf diesen Zeilen (eine Unterabfrage, einmal gerechnet), dann die Prüfung von Datum und Betrag: Sonst prüft
+        # SQLite das Datum jedes Satzes im Bestand
+        chosen = f'e.ID IN (SELECT t.ID FROM Bookings t WHERE t.COA_ID IN ({marks}) OR t.CounterCOA_ID IN ({marks}))'
+        rows = cursor.execute(
+            "SELECT e.EntryForm, e.COA_ID, e.CounterCOA_ID, e.Amount, e.TaxRate, COALESCE(e.TaxAmount, 0), e.DateBooking, p.Account_ID, e.DatevKey "
+            "FROM Bookings e LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID AND p.BookingType = 'bank' "
+            f"WHERE {chosen} AND e.BookingType != 'bank' AND {entry_date} AND e.Amount <> 0 AND {amount_ok} {skip_sql} ORDER BY e.ID",
+            [*coa_ids, *coa_ids, *bounds, *skip_params]).fetchall()
+        tally, tax_unclear = Tally(), 0
+        for form, coa_id, counter_id, amount, rate, tax, day, parent, stored_key in rows:
+            row = GroupRow(form, coa_id, counter_id, amount > 0, rate, day[:4], parent, 1, amount, tax)
+            if not tax_as_exported(context, row, day, stored_key):
+                tax_unclear += 1
+            if day <= until:
+                book_group(tally, context, row)
+        unreadable += sum(notice.count for notice in tally.notices() if notice.key == LEGACY_MIRROR)
+        movements = {int(bucket): posting.soll - posting.haben for bucket, posting in tally.postings() if posting.key == number}
+        return YearlyMovements({year: amount for year, amount in movements.items() if amount}, unreadable, tax_unclear)
+
     def get_susa(self, year: int, month: int):
         """Summen- und Saldenliste bis zum Ende eines Monats (``db.susa.SusaReport``). Rein lesend: Sie stempelt nichts (kein ``DateTax``) und
         schreibt nichts.
@@ -1479,24 +1559,8 @@ class ReportingMixin:
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
-            liquid = frozenset(self._get_payment_coa_ids(cursor))
-            coa_numbers, names = {}, {}
-            for coa_id, number, name in cursor.execute('SELECT ID, AccountNumber, Name FROM ChartOfAccounts ORDER BY ID').fetchall():
-                number = datev_keys.account_number(number)
-                coa_numbers[coa_id] = number
-                if number is not None:
-                    names.setdefault(number, (_name_text(name), False))
-            accounts = [(account_id, _name_text(name), is_cash, datev_keys.account_number(skr))
-                        for account_id, name, is_cash, skr in cursor.execute('SELECT ID, Name, IsCash, SKRAccount FROM Accounts').fetchall()]
-            account_numbers = {account_id: number for account_id, _name, _cash, number in accounts}
-            for _id, name, _cash, number in accounts:
-                if number is not None:
-                    names.setdefault(number, (name, True))                  # ein Bankkonto ohne Zeile im Kontenrahmen
-            # Die Steuerkonten der Stammdaten für Sätze außerhalb von 19, 16, 7 und 5 % – als Kontonummern, denn die Liste bucht nach Nummern
-            directory = self._report_tax_accounts(cursor)
-            tax_accounts = {tax_type: {pct: coa_numbers[coa_id] for pct, coa_id in by_rate.items() if coa_numbers.get(coa_id) is not None}
-                            for tax_type, by_rate in ((TAX_VAT, directory.vat), (TAX_INPUT, directory.input))}
-            context = SusaContext(liquid, coa_numbers, account_numbers, waiting, tax_accounts)
+            context, names, accounts = self._susa_context(cursor, waiting)
+            account_numbers = context.account_numbers
             settlement = self._settle_stock(cursor)
 
             def read_groups(extra='', extra_params=()):

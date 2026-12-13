@@ -22,7 +22,7 @@ uBuchhaltung verwaltet die Buchführung kleiner Unternehmen (SKR03/SKR04, ausgel
 | Bereich | Tabellen |
 |---|---|
 | Stammdaten | `ChartOfAccounts`, `Accounts`, `Contacts`, `ContactAddresses`, `CompanyDetails`, `PersonDetails`, `ContactTypeLinks`, `PersonRoles`, `Articles`, `Categories`, `AssetCategories`, `TaxKeys`, `TaxRates` |
-| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`, `Documents`, `DocumentReadings`, `BookingDocuments` |
+| Geschäftsvorfälle | `Bookings`, `BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`, `YearEndBookings`, `Documents`, `DocumentReadings`, `BookingDocuments` |
 | Rechnungswesen | `NumberRanges`, `Invoices` (Rechnungen **und** Angebote, `DocumentType`), `InvoiceItems`, `InvoicePayments`, `InvoiceCorrections`, `InvoiceDocumentVersions` |
 | Zeiterfassung | `WorkTimes`, `Trips` |
 | Anlagen | `Assets`, `AssetDepreciations` |
@@ -382,6 +382,21 @@ Zugriff nur über `Database.get_input_tax_date`, `get_input_tax_dates` und `set_
 gilt als nicht gesetzt), gesetzt und zurückgesetzt in EINER Transaktion, das Replay-Log folgt nach dem Commit und nur bei einer Änderung. Welcher Satz Vorsteuer trägt und welches Datum zählt, entscheidet `db/ustva.py` (`docs/regeln/auswertungen.md`).
 Gepflegt wird die Tabelle nur über die Seite `/ustva/input-tax` (`POST /ustva/input-tax/set`), die auch jedes Datum nennt, das die Voranmeldung derzeit nicht anwendet; die Zeile geht mit dem Satz: Entfernt der Bank-Editor die Zeile eines Satzes, wird der Satz gelöscht und das Datum mit ihm, ein behaltener oder abgehängter Satz behält es.
 
+### 9g. YearEndBookings (Jahresbuchungen der App)
+
+Eine Zeile je Buchungssatz, den die App selbst zum Ende eines Jahres gebucht hat und weiter pflegt – bisher nur die Ausbuchung der geringwertigen Wirtschaftsgüter („6260 an 0670“, als Rücknahme „0670 an 6260“; `Kind = 'gwg'`). Der Bestand hat keine Zeile. `Bookings` bleibt unverändert;
+die Zeile geht mit der Buchung (`ON DELETE CASCADE`) und steht in `BOOKING_REFERENCES`.
+
+| Spalte | Typ | Constraints | Beschreibung |
+|--------|-----|-------------|--------------|
+| Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
+| Kind | TEXT | NOT NULL | die Art der Jahresbuchung (`gwg`) |
+| Year | INTEGER | NOT NULL | das Jahr, zu dessen Ende sie gehört |
+| ChangedSinceExport | INTEGER | NOT NULL DEFAULT 0 | 1: die App hat die Buchung geändert, nachdem sie in einem Buchungsstapel stand (`BookingExports`), oder in einem Jahr angelegt, aus dem schon Sätze exportiert waren; der nächste Export, der sie führt, setzt 0 (`mark_datev_export`) |
+
+Eindeutiger Index `idx_yearendbookings_kind_year` (`Kind`, `Year`): je Art und Jahr höchstens eine. Zugriff nur über `db/year_end.py` (`Database.sync_gwg_year_end`, `gwg_year_end_status`): Der Lauf rechnet den Betrag aus den übrigen Sätzen des Jahres auf 0670
+und legt die Buchung an, berichtigt oder löscht sie; eingeschaltet wird er mit der Einstellung `gwg_year_end`. Regeln: `docs/regeln/buchungen.md`.
+
 ### 10. BookingDocuments (n:m)
 
 | Spalte | Typ | Constraints | Beschreibung |
@@ -584,7 +599,7 @@ Eine Zeile je Einstellung. Jeder Benutzer hat seine eigene Datenbank, die Tabell
 
 | Spalte | Typ | Constraints | Beschreibung |
 |--------|-----|-------------|--------------|
-| Name | TEXT | PRIMARY KEY | Name der Einstellung, nur aus der Positivliste `db.settings.SETTING_NAMES`: `dashboard_view` = die gewählte Ansicht des Dashboards (ihre Nummer als Text), `dashboard_basis` = die Grundlage seiner Zahlen (`geld`, `euer`, `bwa`) |
+| Name | TEXT | PRIMARY KEY | Name der Einstellung, nur aus der Positivliste `db.settings.SETTING_NAMES`: `dashboard_view` = die gewählte Ansicht des Dashboards (ihre Nummer als Text), `dashboard_basis` = die Grundlage seiner Zahlen (`geld`, `euer`, `bwa`), `gwg_year_end` = die Jahresbuchung der geringwertigen Wirtschaftsgüter (`1` = ein) |
 | Value | TEXT | NOT NULL | der Wert: ein Text von 1 bis 200 Zeichen (`SETTING_VALUE_MAX`), ohne Steuerzeichen |
 
 Gelesen und geschrieben wird allein über `Database.get_setting` und `Database.set_setting` (`db/settings.py`). `set_setting` lehnt einen unbekannten Namen und einen Wert ab, der kein Text von 1 bis 200 Zeichen ohne Steuerzeichen ist
@@ -697,7 +712,7 @@ doppelt gezählt – das prüft das Programm nicht. Regeln: `docs/regeln/buchung
 ### Bestand leeren (`db/reset.py`, `server/stock_reset.py`, Seite *Daten*)
 
 Vor einem Neuaufbau (typisch: erneuter Import der WISO-Datenbank) leert `Database.reset_stock` in EINER Transaktion alles außer der
-Einrichtung: alle `Bookings` samt Zusatzzeilen (`BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`), `InvoicePayments`, `Assets`/`AssetDepreciations`, Rechnungen und Angebote samt `InvoiceItems`,
+Einrichtung: alle `Bookings` samt Zusatzzeilen (`BankTransactionDetails`, `BookingExports`, `BookingSources`, `BookingTaxDates`, `YearEndBookings`), `InvoicePayments`, `Assets`/`AssetDepreciations`, Rechnungen und Angebote samt `InvoiceItems`,
 `InvoiceCorrections`, `InvoiceDocumentVersions`, `Documents`/`DocumentReadings`, `WorkTimes`, `Trips` und alle Kontakte außer `own`; die
 Zähler der Nummernkreise gehen auf 0. Eigene Firma, Konten, Kontenrahmen und Stammdaten bleiben; `db.reset.TABLES` ordnet jede Tabelle zu.
 Vorher eine Vollsicherung, Dateien (auch SQL-Protokoll und Importergebnisse) erst nach dem Commit. Regeln: `docs/regeln/sicherung.md`.

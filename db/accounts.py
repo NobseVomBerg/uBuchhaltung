@@ -441,7 +441,8 @@ class AccountsMixin:
         """Die Sätze eines DATEV-Stapels als exportiert vermerken – in EINER Transaktion (``BEGIN IMMEDIATE``).
 
         Setzt wie ``update_bookings_date_tax_batch`` das Steuerdatum (``date_tax``, ``'YYYY-MM-DD'``) und legt für jeden Satz, der noch keine Zeile hat, eine in ``BookingExports`` an
-        (``ExportedAt`` = jetzt, UTC): Nur der erste Export zählt, ein zweiter ändert den Zeitpunkt nie. Eine ID ohne Buchung wird übergangen, wie beim UPDATE. Die IDs gehen in
+        (``ExportedAt`` = jetzt, UTC): Nur der erste Export zählt, ein zweiter ändert den Zeitpunkt nie. Eine Jahresbuchung der App, die seit ihrem Export geändert wurde, verliert
+        diesen Vermerk (``YearEndBookings.ChangedSinceExport``). Eine ID ohne Buchung wird übergangen, wie beim UPDATE. Die IDs gehen in
         Blöcken zu 500 an die Datenbank; scheitert ein Schritt, ist nichts geändert. Das Replay-Log folgt nach dem Commit.
 
         Args:
@@ -462,6 +463,10 @@ class AccountsMixin:
                          f'WHERE ID IN ({marks})', tuple(block), 'DATEV export: mark as exported')):
                     tx.conn.execute(sql, params)
                     tx.log.append((sql, params, description))
+                # Eine Jahresbuchung der App, die seit ihrem Export geändert wurde (``db/year_end.py``), steht jetzt wieder in einem Stapel
+                sql = f'UPDATE YearEndBookings SET ChangedSinceExport = 0 WHERE ChangedSinceExport <> 0 AND Booking_ID IN ({marks})'
+                if tx.conn.execute(sql, tuple(block)).rowcount:
+                    tx.log.append((sql, tuple(block), 'DATEV export: year-end booking exported again'))
     @staticmethod
     def exported_booking_ids(conn, ids):
         """Welche der Buchungen ``ids`` in einem DATEV-Stapel standen (eine Zeile in ``BookingExports`` haben), als Menge. Rein lesend, in der Transaktion von ``conn``."""
