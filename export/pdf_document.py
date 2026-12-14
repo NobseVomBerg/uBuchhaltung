@@ -207,19 +207,58 @@ def draw_letterhead(ops, image, title, meta_rows, sender_line, address_lines, su
     return min(y, my) - 16 - 26
 
 
+#: Schriftgröße und Spalten der Fußzeile (Anschrift | Kontakt | Bankverbindung), dazu der Abstand zwischen der breitesten Bezeichnung einer
+#: Spalte und ihren Werten (pt). Die Kontaktspalte beginnt bei 195: Platz für lange E-Mail-Adressen samt Bezeichnung (gut 200 pt); die
+#: Anschrift behält 137 pt (ein langer Firmenname wie „Malermeister Pinsel GmbH & Co. KG“ braucht 132), die Bankspalte den Platz einer IBAN
+#: mit Leerzeichen bis zum rechten Rand.
+FOOTER_SIZE = 8
+FOOTER_COLUMNS_X = (LEFT, 195, 410)
+FOOTER_LABEL_GAP = 4
+
+
+def footer_value_offset(lines, size=FOOTER_SIZE):
+    """Wie weit die Werte einer Spalte der Fußzeile vom Spaltenanfang stehen: die breiteste Bezeichnung (Zeilen ``(Bezeichnung, Wert)``) plus
+    ``FOOTER_LABEL_GAP`` – so stehen alle Werte der Spalte bündig untereinander. Eine Spalte ohne Bezeichnungen: 0."""
+    labels = [line[0] for line in lines if isinstance(line, tuple)]
+    return max(text_width(label, size) for label in labels) + FOOTER_LABEL_GAP if labels else 0
+
+
+def shorten_link(value, width, size=FOOTER_SIZE):
+    """Eine Webadresse, die in ``width`` pt passt: wie gespeichert, wenn sie passt; sonst ohne ``https://``/``http://`` am Anfang und
+    Schrägstriche am Ende; reicht das nicht, mit „…“ gekürzt."""
+    value = str(value)
+    if text_width(value, size) <= width:
+        return value
+    short = re.sub(r'^https?://', '', value, flags=re.IGNORECASE).rstrip('/')
+    if text_width(short, size) <= width:
+        return short
+    while short and text_width(short + '…', size) > width:
+        short = short[:-1]
+    return short + '…'
+
+
 def draw_footer_columns(ops, line_ops, columns, y_top=66):
     """Dreispaltige Fußzeile am Seitenfuß (Anschrift | Kontakt | Bankverbindung).
 
-    columns: Liste von 3 Zeilenlisten. Wird tief unten auf der Seite verankert
-    (~3 Zeilen Höhe), sodass sich die Trennlinie nicht verschiebt. Nicht kursiv.
+    columns: Liste von 3 Zeilenlisten. Eine Zeile ist ein Text oder ``(Bezeichnung, Wert)``: Die Bezeichnung steht am Anfang der Spalte, der
+    Wert bündig mit den übrigen Werten der Spalte (``footer_value_offset``). ``(Bezeichnung, Wert, True)`` ist eine Webadresse – passt sie nicht
+    bis zur nächsten Spalte, wird sie gekürzt (``shorten_link``) statt hineinzulaufen. Wird tief unten auf der Seite verankert (~3 Zeilen Höhe),
+    sodass sich die Trennlinie nicht verschiebt. Nicht kursiv.
     """
     line_ops.append(f"{LEFT} {y_top + 8:.1f} m {RIGHT} {y_top + 8:.1f} l S")
-    xs = [LEFT, 235, 410]
-    for x, lines in zip(xs, columns):
+    ends = FOOTER_COLUMNS_X[1:] + (RIGHT + 8,)
+    for x, end, lines in zip(FOOTER_COLUMNS_X, ends, columns):
         yy = y_top - 3            # etwas mehr Abstand unter der Trennlinie
+        offset = footer_value_offset(lines)
         for ln in lines:
-            if ln:
-                text(ops, x, yy, ln, font='/F1', size=8)
+            if isinstance(ln, tuple):
+                label, value = ln[0], ln[1]
+                if len(ln) > 2 and ln[2]:
+                    value = shorten_link(value, end - 8 - x - offset)
+                text(ops, x, yy, label, font='/F1', size=FOOTER_SIZE)
+                text(ops, x + offset, yy, value, font='/F1', size=FOOTER_SIZE)
+            elif ln:
+                text(ops, x, yy, ln, font='/F1', size=FOOTER_SIZE)
             yy -= 11
 
 

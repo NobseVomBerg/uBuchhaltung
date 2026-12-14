@@ -140,6 +140,13 @@ INPUT_TAX_DATES_SCHEMA = 2013
 #: Die Tabelle entsteht in ``_ensure_year_end_schema`` (in der Transaktion der Umstellung, ohne eigenen Schritt in ``_run_migrations``).
 YEAR_END_SCHEMA = 2014
 
+#: Ab dieser Schema-Zahl (Version 2.15.0) trägt ein Kontakt seine Webseite (``Contacts.Website``: freier Text, NULL = keine) und ein Beleg die Webseite
+#: der eigenen Firma als Momentaufnahme wie E-Mail und Telefon (``Invoices.SellerWebsite``, Index 59, NULL = keine): Das PDF einer Rechnung oder eines
+#: Angebots druckt sie im Fuß unter der E-Mail, eine gesperrte Rechnung holt sie nie neu (auch nicht beim Berichtigen); die E-Rechnung hat kein Feld
+#: dafür. Die Spalten fügt ``_run_migrations`` am Ende von ``Contacts`` und ``Invoices`` an, wie das CREATE TABLE der frischen Datenbank sie führt; der
+#: Bestand behält NULL – nichts wird umgedeutet, kein Beleg bekommt nachträglich eine Webseite.
+WEBSITE_SCHEMA = 2015
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -271,6 +278,12 @@ class SchemaMixin:
             # Tabellen und der Index entstehen in ``_ensure_details_schema``.
             for column, definition in _DETAILS_INVOICE_COLUMNS:
                 self._add_column_if_missing(cursor, 'Invoices', column, definition)
+        if from_version < WEBSITE_SCHEMA:
+            # 2.15.0: Webseite eines Kontakts und ihre Momentaufnahme am Beleg. Die Spalten kommen ans Ende (``Invoices``: Index 59), wie im CREATE TABLE
+            # der frischen Datenbank; der Bestand behält NULL
+            # (= keine Webseite: der Fuß der Dokumente bleibt, wie er war) – nichts wird umgedeutet.
+            self._add_column_if_missing(cursor, 'Contacts', 'Website', 'TEXT')
+            self._add_column_if_missing(cursor, 'Invoices', 'SellerWebsite', 'TEXT')
 
     def _correct_tax_keys(self, cursor):
         """Die Zeilen von ``TAX_KEY_CORRECTIONS`` in ``TaxKeys`` berichtigen (eine abweichende Zeile wird überschrieben,
@@ -485,6 +498,8 @@ class SchemaMixin:
                 -- Besteuerungsart der Umsatzsteuer der eigenen Firma/Person (2.4.0, Schema 2004; Reihenfolge wie das
                 -- ALTER TABLE der Migration): 'ist' oder 'soll'; NULL = nicht festgelegt
                 VatMethod      TEXT,
+                -- Webseite (2.15.0, Schema 2015; Reihenfolge wie das ALTER TABLE der Migration): freier Text; NULL = keine
+                Website        TEXT,
                 UNIQUE(CustomerNumber),
                 UNIQUE(Abbreviation)
             )
@@ -807,6 +822,9 @@ class SchemaMixin:
                 ServiceDateEnd DATE,                           -- Ende des Leistungszeitraums; NULL = nur das Leistungsdatum (Bestand)
                 PaymentMeans TEXT,                             -- Zahlungsart, Code nach UNTDID 4461 ('10', '48', '1'); NULL = Überweisung (58, Bestand)
                 QuoteStatusBefore TEXT,                        -- Rechnung aus einem Angebot: dessen Status vor der Umwandlung; NULL = 'accepted' (Bestand)
+
+                -- Webseite der eigenen Firma (Schema 2015, Index 59; Reihenfolge wie das ALTER TABLE der Migration)
+                SellerWebsite TEXT,                            -- Momentaufnahme wie SellerEmail; NULL = keine (Bestand)
 
                 FOREIGN KEY (OwnCompanyId) REFERENCES Contacts(ID),
                 FOREIGN KEY (CustomerId) REFERENCES Contacts(ID),

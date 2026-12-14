@@ -16,7 +16,7 @@ import html
 import os
 from db import Database
 from db.invoice_lock import STORNO_KIND
-from db.invoices import service_period
+from db.invoices import InvoiceCol, service_period
 from money import to_minor
 from .pdf_core import (load_image_xobject, build_multi_page_pdf, resolve_logo_path)
 from .cii_invoice import build_cii
@@ -84,6 +84,8 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     seller_city = invoice[8] or ''
     seller_email = invoice[11] or ''
     seller_phone = invoice[12] or ''
+    # die Webseite der eigenen Firma, wie die Rechnung sie beim Speichern übernommen hat (Momentaufnahme wie E-Mail und Telefon, seit 2.15.0)
+    seller_website = str(invoice[InvoiceCol.SELLER_WEBSITE] or '').strip() if len(invoice) > InvoiceCol.SELLER_WEBSITE else ''
 
     buyer_name = invoice[14] or ''
     buyer_company = invoice[15] or ''
@@ -137,25 +139,28 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     if seller_addr_extra:
         col_address.append(seller_addr_extra)
     col_address += [seller_street, f"{seller_postal} {seller_city}".strip()]
+    # Kontakt und Bank als (Bezeichnung, Wert): Die Werte einer Spalte stehen bündig untereinander (``draw_footer_columns``)
     col_contact = []
     if seller_phone:
-        col_contact.append(f"Tel: {seller_phone}")
+        col_contact.append(("Tel:", seller_phone))
     if seller_email:
-        col_contact.append(f"E-Mail: {seller_email}")
+        col_contact.append(("E-Mail:", seller_email))
+    if seller_website:
+        col_contact.append(("Web:", seller_website, True))
     # USt-IdNr. oder Steuernummer aus der Momentaufnahme der Rechnung (der Kontakt nur, wenn sie leer ist: Import)
     if model.seller.vat_id:
-        col_contact.append(f"USt-IdNr.: {model.seller.vat_id}")
+        col_contact.append(("USt-IdNr.:", model.seller.vat_id))
     elif model.seller.tax_number:
-        col_contact.append(f"Steuer-Nr.: {model.seller.tax_number}")
+        col_contact.append(("Steuer-Nr.:", model.seller.tax_number))
     col_bank = []
     if bank_name or bank_iban or bank_bic:
         col_bank.append("Bankverbindung")
         if bank_name:
-            col_bank.append(f"Bank: {bank_name}")
+            col_bank.append(("Bank:", bank_name))
         if bank_iban:
-            col_bank.append(f"IBAN: {bank_iban}")
+            col_bank.append(("IBAN:", bank_iban))
         if bank_bic:
-            col_bank.append(f"BIC: {bank_bic}")
+            col_bank.append(("BIC:", bank_bic))
 
     # ── Content-Stream aufbauen (seitenfähig) ────────────────────────────────
     flow = D.PageFlow([col_address, col_contact, col_bank])

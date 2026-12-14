@@ -41,6 +41,7 @@ from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002,
                                     to_state_2007, to_state_2008, to_state_2009)
 
 NEW_COLUMNS = ['ServiceDateEnd', 'PaymentMeans', 'QuoteStatusBefore']
+LATER_COLUMNS = ['SellerWebsite']                   # seit 2.15.0 dahinter (test_website_schema_2015.py)
 OLD_INVOICE_COLUMNS = 56                          # Index 0 bis 55 (…, MixedTaxRates) bis 2.9.x
 NEW_TABLES = {'BankTransactionDetails', 'BookingExports'}
 INDEX = 'idx_bookings_sourcegroup'
@@ -145,9 +146,9 @@ def test_this_program_is_a_2_10_x_program():
 
 def test_a_fresh_database_ends_the_invoice_columns_with_the_three_new_ones(tmp_db):
     names = _names(tmp_db.db_name)
-    assert names[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS and len(names) == OLD_INVOICE_COLUMNS + 3
+    assert names[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS and len(names) == OLD_INVOICE_COLUMNS + 3 + len(LATER_COLUMNS)
     assert [names.index(column) for column in NEW_COLUMNS] == [56, 57, 58]
-    assert _info(tmp_db.db_name)[56:] == [('ServiceDateEnd', 'DATE', 0, None, 0), ('PaymentMeans', 'TEXT', 0, None, 0),
+    assert _info(tmp_db.db_name)[56:59] == [('ServiceDateEnd', 'DATE', 0, None, 0), ('PaymentMeans', 'TEXT', 0, None, 0),
                                           ('QuoteStatusBefore', 'TEXT', 0, None, 0)]       # NULL erlaubt, keine Vorgabe: NULL heißt „wie bisher“
 
 
@@ -167,7 +168,7 @@ def test_a_fresh_and_a_migrated_database_have_the_same_columns_tables_and_indexe
     Database(db_name=fresh)
     _reopen(stock)
 
-    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS
+    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS
     assert _info(stock) == _info(fresh)                                                  # Name, Typ, NOT NULL, Vorgabe, PK
     for table in ('BankTransactionDetails', 'BookingExports', 'Bookings'):
         assert _info(stock, table) == _info(fresh, table), table
@@ -197,7 +198,7 @@ def test_older_stocks_end_with_the_same_column_order_as_a_fresh_database(stock, 
     for table in ('Accounts', 'Contacts', 'Bookings', 'CompanyDetails', 'Invoices', 'InvoiceItems', 'InvoicePayments', 'TaxRates',
                   'BankTransactionDetails', 'BookingExports'):
         assert _info(stock, table) == _info(fresh, table), table
-    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS
+    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS
     assert _index_sql(stock, INDEX) == _index_sql(fresh, INDEX) is not None
     assert installation.user_version(stock) == version.SCHEMA_VERSION
 
@@ -220,7 +221,7 @@ def test_the_column_positions_of_the_invoice_readers_stay_where_they_were(stock)
     _reopen(stock)
 
     after = _names(stock)
-    assert after[:OLD_INVOICE_COLUMNS] == before and after[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS
+    assert after[:OLD_INVOICE_COLUMNS] == before and after[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS
     assert (after[35], after[36], after[39], after[40], after[45]) == ('TaxRate', 'SumNet', 'AmountDue', 'Status', 'DocumentType')
     assert after[InvoiceCol.MIXED_TAX_RATES] == 'MixedTaxRates' and InvoiceCol.MIXED_TAX_RATES == 55
     assert (InvoiceCol.SERVICE_DATE_END, InvoiceCol.PAYMENT_MEANS, InvoiceCol.QUOTE_STATUS_BEFORE) == (56, 57, 58)
@@ -246,7 +247,9 @@ def test_existing_rows_stay_untouched_and_the_new_values_are_empty(stock):
 
     after = _contents(stock)
     assert [row[:OLD_INVOICE_COLUMNS] for row in after['Invoices']] == before['Invoices']          # jede Spalte jeder Zeile
-    assert all(row[OLD_INVOICE_COLUMNS:] == (None, None, None) for row in after['Invoices'])        # überall NULL – nichts wird umgedeutet
+    assert all(row[OLD_INVOICE_COLUMNS:] == (None,) * (3 + len(LATER_COLUMNS)) for row in after['Invoices'])        # überall NULL – nichts wird umgedeutet
+    assert all(row[-1] is None for row in after['Contacts'])                       # seit 2.15.0 eine Spalte am Ende, leer (test_website_schema_2015.py)
+    after['Contacts'] = [row[:-1] for row in after['Contacts']]
     for table, rows in before.items():
         if table != 'Invoices':
             assert after[table] == rows, table                                                       # alle anderen Tabellen, Zeile für Zeile
@@ -290,7 +293,7 @@ def test_a_failing_backup_stops_the_opening_and_leaves_the_stock_at_2009(stock):
     assert len(_names(stock)) == OLD_INVOICE_COLUMNS and not NEW_TABLES & _tables(stock)
     (Path(stock).parent / 'backup').unlink()                                         # Ursache behoben: jetzt klappt es
     _reopen(stock)
-    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS
+    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS
 
 
 def test_an_aborted_migration_rolls_everything_back_columns_tables_and_index(stock, monkeypatch):
@@ -316,7 +319,7 @@ def test_an_aborted_migration_rolls_everything_back_columns_tables_and_index(sto
     assert installation.dump(stock) == before                                        # Spalten, Tabellen, Index, Zeilen wie vorher
 
     _reopen(stock)                                                                   # und beim nächsten Start klappt es
-    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS
+    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS
     assert NEW_TABLES <= _tables(stock) and _index_sql(stock, INDEX)
 
 
@@ -328,7 +331,7 @@ def test_a_column_that_is_already_there_does_not_stop_the_migration(stock):
     _reopen(stock)
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
-    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS                        # nicht doppelt, in der Reihenfolge der frischen Datenbank
+    assert _names(stock)[OLD_INVOICE_COLUMNS:] == NEW_COLUMNS + LATER_COLUMNS                        # nicht doppelt, in der Reihenfolge der frischen Datenbank
 
 
 def test_a_database_of_a_newer_version_is_not_opened(stock):

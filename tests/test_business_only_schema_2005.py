@@ -144,7 +144,7 @@ def test_a_2_3_x_stock_goes_through_both_steps_in_one_backed_up_run(stock):
     _reopen(stock)
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
-    assert _names(stock)[-1] == NEW_COLUMN and _names(stock, 'Contacts')[-1] == 'VatMethod'
+    assert _names(stock)[-1] == NEW_COLUMN and _names(stock, 'Contacts')[-2:] == ['VatMethod', 'Website']      # Website seit 2.15.0
     (backup,) = _backups(stock)
     assert installation.user_version(str(backup)) == 2003
 

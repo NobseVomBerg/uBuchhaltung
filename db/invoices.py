@@ -49,6 +49,7 @@ class InvoiceCol:
     SERVICE_DATE_END = 56    # Ende des Leistungszeitraums; NULL = nur das Leistungsdatum (Bestand); gelesen über ``service_period``
     PAYMENT_MEANS = 57       # Zahlungsart (UNTDID 4461); NULL = Überweisung (Bestand); gelesen über ``payment_means_code``
     QUOTE_STATUS_BEFORE = 58     # Rechnung aus einem Angebot: dessen Status vor der Umwandlung; NULL = ``accepted`` (Bestand); gelesen über ``restored_quote_status``
+    SELLER_WEBSITE = 59      # Webseite der eigenen Firma, Momentaufnahme wie SellerEmail; NULL = keine (Bestand, seit 2.15.0)
 
 
 #: Die Standard-Erlöskonten der Sätze, für die es eines gibt – Prozentzahl → Kontonummer (SKR04): 19 % → 4400, 7 % → 4300. ``resolve_revenue_coa`` nimmt sie, wenn
@@ -272,10 +273,10 @@ class InvoicesMixin:
                 TaxCategory, TaxRate, SumNet, TaxAmount, SumGross, AmountDue,
                 Status, PDFPath, XMLPath,
                 DocumentType, ValidUntil, IntroText, ClosingText, SourceQuoteId, MixedTaxRates,
-                ServiceDateEnd, PaymentMeans, QuoteStatusBefore
+                ServiceDateEnd, PaymentMeans, QuoteStatusBefore, SellerWebsite
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
         '''
 
@@ -331,6 +332,7 @@ class InvoicesMixin:
             invoice_data.get('service_date_end'),
             payment_means,
             quote_status_before,
+            invoice_data.get('seller_website') or None,      # leer = keine Webseite (NULL)
         )
         
         refs = {'OwnCompanyId': invoice_data.get('own_company_id'),
@@ -572,6 +574,7 @@ class InvoicesMixin:
                 'seller_street': quote[6], 'seller_postal_code': quote[7],
                 'seller_city': quote[8], 'seller_country': quote[9] or 'DE',
                 'seller_vat_id': quote[10], 'seller_email': quote[11], 'seller_phone': quote[12],
+                'seller_website': quote[InvoiceCol.SELLER_WEBSITE],
                 'customer_id': quote[13],
                 'buyer_name': quote[14], 'buyer_company': quote[15],
                 'buyer_street': quote[16], 'buyer_postal_code': quote[17],

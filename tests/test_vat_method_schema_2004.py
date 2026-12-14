@@ -30,6 +30,7 @@ from tests.document_helpers import add_contacts
 from tests.entry_form_world import to_state_2000, to_state_2001, to_state_2002, to_state_2003
 
 NEW_COLUMN = 'VatMethod'
+LATER_COLUMN = 'Website'                    # seit 2.15.0 hinter ``VatMethod`` am Ende (test_website_schema_2015.py)
 OLD_CONTACT_COLUMNS = ['ID', 'ContactType', 'EntityType', 'DisplayName', 'CustomerNumber', 'Abbreviation', 'Email', 'Phone',
                        'Notes', 'Logo']
 
@@ -98,7 +99,7 @@ def test_a_fresh_and_a_migrated_database_have_the_same_columns_tables_and_indexe
     Database(db_name=fresh)
     _reopen(stock)
 
-    assert _names(stock) == [*OLD_CONTACT_COLUMNS, NEW_COLUMN] == _names(fresh)
+    assert _names(stock) == [*OLD_CONTACT_COLUMNS, NEW_COLUMN, LATER_COLUMN] == _names(fresh)
     assert _info(stock, 'Contacts') == _info(fresh, 'Contacts')                  # Name, Typ, NOT NULL, Vorgabe, PK
     with closing(sqlite3.connect(stock)) as a, closing(sqlite3.connect(fresh)) as b:
         for query in ("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -130,7 +131,7 @@ def test_a_2_2_x_stock_goes_through_both_steps_in_one_backed_up_run(stock):
     _reopen(stock)
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
-    assert _names(stock)[-1] == NEW_COLUMN and 'DatevKey' in _names(stock, 'Bookings')
+    assert _names(stock)[-2:] == [NEW_COLUMN, LATER_COLUMN] and 'DatevKey' in _names(stock, 'Bookings')
     assert _names(stock, 'CompanyDetails')[-2:] == ['DatevConsultantNo', 'DatevClientNo']
     (backup,) = _backups(stock)
     assert installation.user_version(str(backup)) == 2002
@@ -138,10 +139,10 @@ def test_a_2_2_x_stock_goes_through_both_steps_in_one_backed_up_run(stock):
 
 def test_the_column_position_of_the_contact_query_matches_the_schema(stock):
     db = _reopen(stock)
-    assert _names(stock).index(NEW_COLUMN) == len(OLD_CONTACT_COLUMNS)           # die neue Spalte steht ganz am Ende
+    assert _names(stock).index(NEW_COLUMN) == len(OLD_CONTACT_COLUMNS)           # die neue Spalte steht hinter den alten (danach nur noch ``Website``)
     own = next(row for row in db.fetch_contacts(contact_type='own') if row[3] == 'Eigene Firma')
     row = db.get_contact_by_id(own[0])
-    assert len(row) == 35 and row[34] is None and row['vat_method'] is None
+    assert len(row) == 36 and row[34] is None and row['vat_method'] is None
     assert row[3] == 'Eigene Firma' and row[11] == 'DE123456789' and row[32] is None and row[33] is None
 
 
@@ -154,8 +155,8 @@ def test_existing_rows_stay_untouched_and_the_new_value_is_empty(stock):
     _reopen(stock)
 
     after = _contents(stock)
-    assert all(row[-1] is None for row in after['Contacts'])                      # überall NULL – nichts wird umgedeutet
-    assert [row[:-1] for row in after['Contacts']] == before['Contacts']          # jede Spalte jeder Zeile
+    assert all(row[-2:] == (None, None) for row in after['Contacts'])             # überall NULL – nichts wird umgedeutet (auch ``Website`` seit 2.15.0)
+    assert [row[:-2] for row in after['Contacts']] == before['Contacts']          # jede Spalte jeder Zeile
     # Das Öffnen stellt bis auf den heutigen Stand um: Schema 2005 (2.5.0) hängt ``Accounts.BusinessOnly`` an (überall 1 =
     # reines Geschäftskonto), geprüft in ``test_business_only_schema_2005.py``
     assert all(row[-1] == 1 for row in after['Accounts'])
@@ -207,7 +208,7 @@ def test_a_failing_backup_stops_the_opening_and_leaves_the_stock_at_2003(stock):
     assert NEW_COLUMN not in _names(stock)
     (Path(stock).parent / 'backup').unlink()                                    # Ursache behoben: jetzt klappt es
     _reopen(stock)
-    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[-1] == NEW_COLUMN
+    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[-2:] == [NEW_COLUMN, LATER_COLUMN]
 
 
 def test_an_aborted_migration_rolls_the_new_column_back(stock, monkeypatch):
@@ -230,7 +231,7 @@ def test_an_aborted_migration_rolls_the_new_column_back(stock, monkeypatch):
     assert installation.dump(stock) == before                                   # Spalten, Tabellen, Zeilen wie vorher
 
     _reopen(stock)                                                              # und beim nächsten Start klappt es
-    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[-1] == NEW_COLUMN
+    assert installation.user_version(stock) == version.SCHEMA_VERSION and _names(stock)[-2:] == [NEW_COLUMN, LATER_COLUMN]
 
 
 def test_a_column_that_is_already_there_does_not_stop_the_migration(stock):
@@ -241,7 +242,7 @@ def test_a_column_that_is_already_there_does_not_stop_the_migration(stock):
     _reopen(stock)
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
-    assert _names(stock) == [*OLD_CONTACT_COLUMNS, NEW_COLUMN]                  # nicht doppelt
+    assert _names(stock) == [*OLD_CONTACT_COLUMNS, NEW_COLUMN, LATER_COLUMN]    # nicht doppelt
 
 
 def test_the_new_column_takes_no_default_and_no_constraint(stock):

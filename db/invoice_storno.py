@@ -536,7 +536,7 @@ def _copied_head(row):
         'seller_street': row['SellerStreet'], 'seller_postal_code': row['SellerPostalCode'],
         'seller_city': row['SellerCity'], 'seller_country': row['SellerCountry'],
         'seller_vat_id': row['SellerVATID'], 'seller_email': row['SellerEmail'],
-        'seller_phone': row['SellerPhone'],
+        'seller_phone': row['SellerPhone'], 'seller_website': row['SellerWebsite'],
         'customer_id': row['CustomerId'],
         'buyer_name': row['BuyerName'], 'buyer_company': row['BuyerCompany'],
         'buyer_street': row['BuyerStreet'], 'buyer_postal_code': row['BuyerPostalCode'],

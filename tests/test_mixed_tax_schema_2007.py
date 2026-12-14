@@ -37,7 +37,7 @@ from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002,
 
 NEW_COLUMN = 'MixedTaxRates'
 OLD_INVOICE_COLUMNS = 55                    # Index 0 bis 54 (…, DocumentVersion) bis 2.6.x
-LAST_COLUMNS = [NEW_COLUMN, 'ServiceDateEnd', 'PaymentMeans', 'QuoteStatusBefore']      # ab Index 55: diese Spalte, dahinter die drei von 2.10.0 (test_schema_2010.py)
+LAST_COLUMNS = [NEW_COLUMN, 'ServiceDateEnd', 'PaymentMeans', 'QuoteStatusBefore', 'SellerWebsite']      # ab Index 55: diese Spalte, dahinter die drei von 2.10.0 (test_schema_2010.py) und die von 2.15.0 (test_website_schema_2015.py)
 
 
 def _reopen(path):
@@ -113,7 +113,7 @@ def test_this_program_is_a_2_7_x_program():
 def test_a_fresh_database_has_the_column_at_index_55(tmp_db):
     names = _names(tmp_db.db_name)
     assert names[OLD_INVOICE_COLUMNS] == NEW_COLUMN and names.index(NEW_COLUMN) == InvoiceCol.MIXED_TAX_RATES == 55
-    assert names[OLD_INVOICE_COLUMNS:] == LAST_COLUMNS                                 # seit 2.10.0 stehen drei Spalten dahinter, nichts sonst
+    assert names[OLD_INVOICE_COLUMNS:] == LAST_COLUMNS                                 # dahinter die Spalten von 2.10.0 und 2.15.0, nichts sonst
     assert _info(tmp_db.db_name)[OLD_INVOICE_COLUMNS] == (NEW_COLUMN, 'INTEGER', 0, None, 0)       # ganze Zahl, NULL erlaubt, keine Vorgabe
     assert names[InvoiceCol.DOCUMENT_VERSION] == 'DocumentVersion'
 
@@ -171,14 +171,16 @@ def test_existing_rows_stay_untouched_and_the_new_value_is_null(stock):
     db = _reopen(stock)
 
     after = _contents(stock)
-    assert all(row[-3:] == (None, None, None) for row in after['Invoices'])        # seit 2.10.0 drei Spalten am Ende, leer (test_schema_2010.py)
-    after['Invoices'] = [row[:-3] for row in after['Invoices']]
+    assert all(row[-4:] == (None,) * 4 for row in after['Invoices'])               # seit 2.10.0 drei Spalten am Ende, seit 2.15.0 eine vierte, leer (test_schema_2010.py, test_website_schema_2015.py)
+    after['Invoices'] = [row[:-4] for row in after['Invoices']]
     assert all(row[-1] is None for row in after['Invoices'])                       # überall NULL – nichts wird umgedeutet
     assert [row[:-1] for row in after['Invoices']] == before['Invoices']            # jede Spalte jeder Zeile
     assert all(row[-3:] == (None, None, None) for row in after['InvoiceItems'])    # seit 2.8.0 drei Spalten am Ende, leer (test_tax_rates_schema_2008.py)
     after['InvoiceItems'] = [row[:-3] for row in after['InvoiceItems']]
     assert all(row[-1] is None for row in after['InvoicePayments'])                # seit 2.9.0 eine Spalte am Ende, leer (test_skonto_schema_2009.py)
     after['InvoicePayments'] = [row[:-1] for row in after['InvoicePayments']]
+    assert all(row[-1] is None for row in after['Contacts'])                       # seit 2.15.0 eine Spalte am Ende, leer (test_website_schema_2015.py)
+    after['Contacts'] = [row[:-1] for row in after['Contacts']]
     for table, rows in before.items():
         if table != 'Invoices':
             assert after[table] == rows, table                                     # alle anderen Tabellen
@@ -254,7 +256,7 @@ def test_a_column_that_is_already_there_does_not_stop_the_migration(stock):
     _reopen(stock)
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
-    assert _names(stock)[OLD_INVOICE_COLUMNS:] == LAST_COLUMNS                       # nicht doppelt, und dahinter genau die drei von 2.10.0
+    assert _names(stock)[OLD_INVOICE_COLUMNS:] == LAST_COLUMNS                       # nicht doppelt, und dahinter genau die von 2.10.0 und 2.15.0
 
 
 def test_a_database_of_a_newer_version_is_not_opened(stock):
@@ -325,4 +327,4 @@ def test_insert_invoice_with_a_transaction_writes_the_flag_with_it(tmp_db):
         tmp_db.insert_invoice(_head(mixed_tax_rates=1), tx=tx)
         entries = [params for sql, params, _description in tx.log if 'INSERT INTO Invoices' in sql]
 
-    assert _stored(tmp_db) == [1] and entries and entries[0][-4] == 1             # auch im Replay-Log (seit 2.10.0 folgen ihm die drei Parameter ServiceDateEnd, PaymentMeans, QuoteStatusBefore)
+    assert _stored(tmp_db) == [1] and entries and entries[0][-5] == 1             # auch im Replay-Log (es folgen ServiceDateEnd, PaymentMeans, QuoteStatusBefore seit 2.10.0 und SellerWebsite seit 2.15.0)

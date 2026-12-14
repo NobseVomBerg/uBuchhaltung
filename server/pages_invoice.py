@@ -11,6 +11,7 @@ import traceback
 from typing import NamedTuple, Optional
 from urllib.parse import quote
 from db import Database
+from db.contacts import website_of
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_storno_row, payment_means_code
 from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
@@ -1678,6 +1679,12 @@ def _einvoice_notice(db, invoice, invoice_id):
     return f'<tr><td>E-Rechnung:</td><td>{_html.escape(row)}</td></tr>', question
 
 
+def _preview_website(contact):
+    """Die Zeile „Web“ in der Vorschau des Fußes (maskiert, mit Zeilenumbruch) – nur, wenn die eigene Firma eine Webseite hat, wie im PDF."""
+    site = website_of(contact)
+    return f'<span class="footer-label">Web</span> {_html.escape(site)}<br>\n' if site else ''
+
+
 def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     """Generate invoice form HTML block (no page wrapper).
 
@@ -2245,7 +2252,7 @@ function copyInvoiceAsNew(invId) {{
     if own_contact:
         s += f'''                        <span class="footer-label">Tel</span> {_html.escape(str(own_contact[10])) if own_contact[10] else '-'}<br>
                         <span class="footer-label">E-Mail</span> {_html.escape(str(own_contact[9])) if own_contact[9] else '-'}<br>
-                        <span class="footer-label">UStIdNr</span> {_html.escape(str(own_contact[11])) if own_contact[11] else '-'}'''
+                        {_preview_website(own_contact)}                        <span class="footer-label">UStIdNr</span> {_html.escape(str(own_contact[11])) if own_contact[11] else '-'}'''
     else:
         s += '                        <em>Kontaktdaten fehlen</em>'
     
@@ -2374,6 +2381,7 @@ function copyInvoiceAsNew(invId) {{
             'city':    own[7] or '',
             'email':   own[9] or '',
             'phone':   own[10] or '',
+            'website': website_of(own),
             'tax_id':  own[11] or '',
             'logo':    logo_url(own[13]) if len(own) > 13 and own[13] else ''
         }
@@ -2542,9 +2550,11 @@ function copyInvoiceAsNew(invId) {{
                 setLines(footerAddress, addressLines);
                 
                 // Update footer contact
+                // Die Webseite steht wie im PDF nur da, wenn es eine gibt (unter der E-Mail)
                 setLines(footerContact, [
                     ['Tel', company.phone || '-'],
                     ['E-Mail', company.email || '-'],
+                    ...(company.website ? [['Web', company.website]] : []),
                     ['UStIdNr', company.tax_id || '-']
                 ]);
             }

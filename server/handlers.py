@@ -39,7 +39,7 @@ from db import datev_keys
 from db import receipt_proposal
 from importers.base import DETAIL_FIELDS
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
-from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
+from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method, website_of
 from db.core import fk_explained, ForeignKeyError
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
@@ -3059,6 +3059,7 @@ def handle_add_contact(db: Database, post_data):
             customer_number   = _get('customer_number') or None,
             abbreviation      = abbr,
             email             = _get('email'),
+            website           = _get('website'),
             phone             = _get('phone'),
             notes             = _get('notes'),
             logo              = _get('logo'),
@@ -3146,6 +3147,7 @@ def handle_update_contact(db: Database, post_data):
             customer_number   = _get('customer_number') or None,
             abbreviation      = abbr,
             email             = _get('email'),
+            website           = post_data.get('website', [None])[0],    # fehlt das Feld, bleibt die gespeicherte
             phone             = _get('phone'),
             notes             = _get('notes'),
             logo              = _get('logo'),
@@ -4765,6 +4767,7 @@ def _invoice_fields(db, data, stored):
         'seller_vat_id': own_company[11] or '',
         'seller_email': own_company[9] or '',
         'seller_phone': own_company[10] or '',
+        'seller_website': website_of(own_company) or None,
         'customer_id': customer_id,
         **(buyer_snapshot(customer) if not frozen else {}),
         'buyer_vat_id': customer[11] or '',
@@ -5452,6 +5455,7 @@ def handle_quote_save(post_body: bytes):
             'seller_vat_id': own_company[11] or '',
             'seller_email': own_company[9] or '',
             'seller_phone': own_company[10] or '',
+            'seller_website': website_of(own_company) or None,
             'customer_id': customer_id,
             'buyer_name': customer[4] or customer[3] or '',
             'buyer_company': customer[4] or '',
@@ -5531,7 +5535,7 @@ def _save_quote_update(tx, quote_id, doc):
             UPDATE Invoices SET
                 InvoiceNumber=?, InvoiceDate=?, OwnCompanyId=?,
                 SellerName=?, SellerCompany=?, SellerStreet=?, SellerPostalCode=?, SellerCity=?, SellerCountry=?,
-                SellerVATID=?, SellerEmail=?, SellerPhone=?,
+                SellerVATID=?, SellerEmail=?, SellerPhone=?, SellerWebsite=?,
                 CustomerId=?, BuyerName=?, BuyerCompany=?, BuyerStreet=?, BuyerPostalCode=?, BuyerCity=?, BuyerCountry=?, BuyerVATID=?,
                 Currency=?, TaxCategory=?, TaxRate=?, SumNet=?, TaxAmount=?, SumGross=?, AmountDue=?,
                 Status=?, ValidUntil=?, DeliveryDate=?, ServiceDateEnd=?, IntroText=?, ClosingText=?, MixedTaxRates=?
@@ -5539,7 +5543,7 @@ def _save_quote_update(tx, quote_id, doc):
         ''', (
             doc['invoice_number'], doc['invoice_date'], doc['own_company_id'],
             doc['seller_name'], doc['seller_company'], doc['seller_street'], doc['seller_postal_code'], doc['seller_city'], doc['seller_country'],
-            doc['seller_vat_id'], doc['seller_email'], doc['seller_phone'],
+            doc['seller_vat_id'], doc['seller_email'], doc['seller_phone'], doc.get('seller_website'),
             doc['customer_id'], doc['buyer_name'], doc['buyer_company'], doc['buyer_street'], doc['buyer_postal_code'], doc['buyer_city'], doc['buyer_country'], doc['buyer_vat_id'],
             doc['currency'], doc['tax_category'], doc['tax_rate'],
             to_minor(doc['sum_net'] or 0), to_minor(doc['tax_amount'] or 0),

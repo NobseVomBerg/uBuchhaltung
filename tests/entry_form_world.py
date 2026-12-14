@@ -296,9 +296,24 @@ def add_roundtrip_rows(db):
                 conn.commit()
 
 
+def to_state_2014(db_path):
+    """Die Datenbank in den Stand zurückversetzen, den 2.14.x geschrieben hat: die Spalten ``Contacts.Website`` und ``Invoices.SellerWebsite`` entfernt,
+    ``PRAGMA user_version`` = 2014. Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2014``: Er trägt die Spalten nie –
+    sonst wäre er kein Stand von damals, und sie stünden vor den Spalten, die ein älterer Schritt entfernt und die Migration wieder anhängt.)"""
+    with closing(sqlite3.connect(db_path)) as conn:
+        if 'Website' in {row[1] for row in conn.execute('PRAGMA table_info(Contacts)')}:
+            conn.execute('ALTER TABLE Contacts DROP COLUMN Website')
+        if 'SellerWebsite' in {row[1] for row in conn.execute('PRAGMA table_info(Invoices)')}:
+            conn.execute('ALTER TABLE Invoices DROP COLUMN SellerWebsite')
+        conn.execute('PRAGMA user_version = 2014')
+        conn.commit()
+
+
 def to_state_2013(db_path):
-    """Die Datenbank in den Stand zurückversetzen, den 2.13.x geschrieben hat: die Tabelle ``YearEndBookings`` samt ihrem Index entfernt, ``PRAGMA user_version`` = 2013. Wiederholbar: Was
-    schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2013``: Er trägt die Tabelle nie – sonst wäre er kein Stand von damals.)"""
+    """Die Datenbank in den Stand zurückversetzen, den 2.13.x geschrieben hat: zusätzlich zu 2.14.x (``to_state_2014``) die Tabelle ``YearEndBookings`` samt ihrem Index
+    entfernt, ``PRAGMA user_version`` = 2013. Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2013``: Er trägt die Tabelle nie –
+    sonst wäre er kein Stand von damals.)"""
+    to_state_2014(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         conn.execute('DROP INDEX IF EXISTS idx_yearendbookings_kind_year')
         conn.execute('DROP TABLE IF EXISTS YearEndBookings')
