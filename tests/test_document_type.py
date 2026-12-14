@@ -304,6 +304,7 @@ COLUMN_OF = {
     'SERVICE_DATE_END': 'ServiceDateEnd',          # ab 2.10.0 (Schema 2010), Index 56–58
     'PAYMENT_MEANS': 'PaymentMeans',
     'QUOTE_STATUS_BEFORE': 'QuoteStatusBefore',
+    'SELLER_WEBSITE': 'SellerWebsite',            # ab 2.15.0 (Schema 2015), Index 59
 }
 
 

@@ -377,10 +377,12 @@ def test_a_quote_turned_into_an_invoice_keeps_the_flag_and_prints_the_columns(wo
 # ── Schnappschüsse: die Seiten eines Belegs mit Steuersatz je Position ───────────────────────────────────────────────────────────
 
 # SHA-256 der Content-Streams (alle Seiten, wie ``tests/single_rate_helpers.pdf_facts`` sie hasht) – am Stand von 2.7.0 genommen. Ändert sich ein
-# Zeichen der Seite, ist der Code zu ändern, nie die Konstante: Sie hält Spalte, Zeilen und Abstände fest (neu nehmen nur mit Absicht und Ansicht des PDF)
-INVOICE_SNAPSHOT = 'd3b4b15c86ebdaf01b51d7fcad3367a3374e26906db5cf26926249f15aa0d1dd'
-QUOTE_SNAPSHOT = '67fabe200534a4e27b58247236f38a462ddd01012013d2ec75dbfe435db642e9'
-CREDIT_NOTE_SNAPSHOT = 'cca8d397dd0d8c882d5c5b2bef7af183f1325a48634f7e9f511202bf807634db'
+# Zeichen der Seite, ist der Code zu ändern, nie die Konstante: Sie hält Spalte, Zeilen und Abstände fest (neu nehmen nur mit Absicht und Ansicht des PDF).
+# Neu genommen in 2.15.0 für die bündige Fußzeile (Entscheidung des Owners) – im Vergleich der Content-Streams ändert sich nur der Fuß; das gilt
+# ebenso für die Konstanten weiter unten.
+INVOICE_SNAPSHOT = '28e9ec0354af3dc2edb12739dcb8fb2195ce3860ec1ace3cea238cb88f571f67'
+QUOTE_SNAPSHOT = '67d46c6e151b7defd0348d08a3f12a54bb608c30b061b0cbb69278ed010d0a57'
+CREDIT_NOTE_SNAPSHOT = 'd1d2b9cfa1ce19cbb21e5baf4b7b21bdf1d5292d94b64bd486dba75b69d26cb2'
 
 
 def pages_hash(pdf):
@@ -403,11 +405,11 @@ def test_the_pages_of_a_credit_note_with_two_rates_are_what_they_were_at_2_7_0(w
 # Alles, was dort geändert wurde, liegt im Zweig mit dem Kennzeichen. Ein Beleg ohne es druckt Zeichen für Zeichen wie vorher, auch mit einem Wort,
 # das breiter ist als die Spalte, mit breiten Einzelpreisen und mit Positionen zu zwei Sätzen; und ein Beleg mit dem Kennzeichen, dessen Preise
 # gewöhnlich und dessen Wörter schmal sind, ebenso. Ändert sich ein Zeichen, ist der Code zu ändern, nie die Konstante.
-FLAGLESS_LONG_WORD_SNAPSHOT = 'b41b20b6f6912dc9418fb980611ba9d79d3624adf4c6301e68ff2c93cacccef2'
-FLAGLESS_TWO_RATES_INVOICE_SNAPSHOT = '044a759dce017545f6643d0d05ea1d837225f888ccf5ee990cd18fba9bd519a2'
-FLAGLESS_TWO_RATES_QUOTE_SNAPSHOT = 'ae47c3d0ab2141d5f27f2ab4dbe1ecf93d1b04eff090376ff874e2e8f4a8c4d7'
-FLAGLESS_WIDE_PRICES_SNAPSHOT = '8c5201a2ee056f38308d09ee70a21541c903d12e7fa3688c056264ad9ddbba9a'
-FLAGGED_ORDINARY_PRICES_SNAPSHOT = '469280d987e078a833700c0fe16829952f0ffd0cd116473ea33a932ea375a212'
+FLAGLESS_LONG_WORD_SNAPSHOT = '10732e84a2735930abe815dfe79bf4fd88a1cbd1391ad353d4afb041f4cd36d9'
+FLAGLESS_TWO_RATES_INVOICE_SNAPSHOT = '211126d7c736ad625aded70e9219e9f4f4849d6d5c9ee2702332c0ec937290f7'
+FLAGLESS_TWO_RATES_QUOTE_SNAPSHOT = '6a9df049c9ace17e4e59bd75dea9f7b897808970ed07abb6b0d757c0b7c567d1'
+FLAGLESS_WIDE_PRICES_SNAPSHOT = 'ab6dc9f3f04290ac33737c78859c4f4ffc68e1acab3b365b1c45e03674c67089'
+FLAGGED_ORDINARY_PRICES_SNAPSHOT = 'eb53769c5c303ea1286e2d6266aba2ff1e50188ac77819c10cbaa36731e4e080'
 
 
 def flagless_long_word_invoice(world):
