@@ -27,10 +27,18 @@ def vat_method(value):
     return value if isinstance(value, str) and value in VAT_METHODS else None
 
 
+#: Wie lang die Webseite eines Kontakts höchstens sein darf (Zeichen) – und die Meldung, wenn sie länger ist
+WEBSITE_MAX_LENGTH = 200
+WEBSITE_TOO_LONG = f'Die Webseite darf höchstens {WEBSITE_MAX_LENGTH} Zeichen lang sein.'
+
+
 def _website_value(value):
     """Die Webseite eines Kontakts, wie sie gespeichert wird: der Text ohne Leerraum am Rand; ``None``, leer oder nur Leerraum = NULL
-    (keine Webseite). Mehr prüft niemand: Sie steht nur als Text im Formular und im Fuß der Dokumente, nie als Verweis."""
+    (keine Webseite). Länger als ``WEBSITE_MAX_LENGTH``: ``ContactRefused`` mit Klartext, nichts gespeichert. Mehr prüft niemand: Sie steht
+    nur als Text im Formular und im Fuß der Dokumente, nie als Verweis."""
     text = '' if value is None else str(value).strip()
+    if len(text) > WEBSITE_MAX_LENGTH:
+        raise ContactRefused(WEBSITE_TOO_LONG)
     return text or None
 
 

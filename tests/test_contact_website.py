@@ -20,6 +20,7 @@ import io
 import json
 import re
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pdfplumber
 import pytest
@@ -40,7 +41,8 @@ PAYLOAD = '"><img src=x onerror=alert(1)>'
 BANK = {'bank_name': 'Testbank Musterstadt', 'bank_iban': 'DE89370400440532013000', 'bank_bic': 'TESTDEFFXXX'}
 STORNO_TODAY = datetime.date(2026, 11, 21)
 EMAIL_ROW = '<tr><td>E-Mail:</td> <td><input type="email" name="email" value="{email}"></td></tr>'
-WEBSITE_ROW = '<tr><td>Webseite:</td> <td><input type="text" name="website" value="{website}" inputmode="url"></td></tr>'
+WEBSITE_ROW = '<tr><td>Webseite:</td> <td><input type="text" name="website" value="{website}" inputmode="url" maxlength="200"></td></tr>'
+TOO_LONG = 'Die Webseite darf höchstens 200 Zeichen lang sein.'
 CONTACT_COLUMN = [('Tel:', '030 1234567'), ('E-Mail:', 'info@example.com'), ('USt-IdNr.:', 'DE123456789')]     # die eigene Firma aus ``add_contacts``
 
 
@@ -178,6 +180,21 @@ def test_b_changing_without_the_field_keeps_the_stored_website(world):
     assert row[9] == 'neu@example.com' and row[35] == 'www.probe.example'
 
 
+def test_b_a_website_longer_than_200_characters_is_refused_and_nothing_is_saved(world):
+    long_site = 'www.' + 'a' * 194 + '.example'                                         # 206 Zeichen
+    status, location = handlers.handle_add_contact(world.db, _company_form(website=long_site))
+    assert status == 303 and TOO_LONG in unquote(location)
+    assert not any(row[3] == 'Probe GmbH' for row in world.db.fetch_contacts())
+    handlers.handle_add_contact(world.db, _company_form(website='www.probe.example'))
+    contact = _contact_id(world.db, 'Probe GmbH')
+
+    status, location = _update(world.db, contact, website=long_site, email='neu@example.com')
+
+    assert status == 303 and TOO_LONG in unquote(location)
+    assert world.db.get_contact_by_id(contact)[9] == 'probe@example.com' and _website(world.db, contact) == 'www.probe.example'
+    assert _update(world.db, contact, website='w' * 200)[0] == 303 and _website(world.db, contact) == 'w' * 200     # genau 200 geht
+
+
 def test_b_the_database_layer_keeps_the_website_when_asked_without_it(world):
     _set_website(world.db, world.own, SITE)
     own = world.db.get_contact_by_id(world.own)
@@ -311,6 +328,35 @@ def test_d_a_link_is_shortened_only_as_far_as_needed(value):
     short = 'www.mittel-lange-adresse.example'
     width = pdf_document.text_width(short, 8) + 1                                       # die Kurzform passt, die gespeicherte nicht
     assert pdf_document.text_width(value, 8) > width and pdf_document.shorten_link(value, width) == short
+
+
+def test_d_a_very_long_link_costs_only_a_few_measurements(monkeypatch):
+    """Halbierend gesucht: Auch 20.000 Zeichen (nur über die SQL-Konsole möglich) kosten nur eine Handvoll Messungen."""
+    calls, real = [], pdf_document.text_width
+    monkeypatch.setattr(pdf_document, 'text_width', lambda s, size, font='/F1': calls.append(1) or real(s, size, font))
+    short = pdf_document.shorten_link('https://' + 'a' * 20_000, 150)
+    assert short.endswith('…') and real(short, 8) <= 150 and real(short[:-1] + 'a…', 8) > 150
+    assert len(calls) < 40
+
+
+@pytest.mark.parametrize('company, contact_x', [
+    ('Eigene Firma GmbH', 195),                                                         # kurz: die Kontaktspalte steht bei 195
+    ('Mustermann Haustechnik GmbH & Co. KG', None),                                     # braucht mehr: die Kontaktspalte rückt dahinter
+    ('Mustermann Haustechnik und Sanitärbedarf GmbH & Co. KG', 235),                    # noch breiter: höchstens bis zur alten Stelle
+], ids=['kurz', 'lang', 'sehr-lang'])
+def test_d_the_contact_column_moves_right_only_as_far_as_the_address_needs(company, contact_x):
+    xs = pdf_document.footer_columns_x([[company, 'Hauptstr. 1', '10115 Berlin'], [('Tel:', '030 1234567')], [('IBAN:', 'DE00')]])
+    needed = 50 + pdf_document.text_width(company, 8) + 8
+    assert xs[0] == 50 and xs[2] == 410
+    assert xs[1] == (needed if contact_x is None else contact_x) and (contact_x is not None or 195 < needed < 235)
+
+
+def test_d_a_long_company_name_does_not_run_into_the_contact_column(world):
+    company = 'Mustermann Haustechnik GmbH & Co. KG'
+    words = _words(_document(world, 'invoice', seller_company=company, seller_website=SITE))
+    tel = _x(words, 'Tel:')
+    company_end = max(word['x1'] for word in words if word['top'] > 760 and word['x0'] < tel - 4)
+    assert 195 < tel < 235 and company_end < tel - 4
 
 
 def test_d_a_link_that_still_does_not_fit_ends_with_an_ellipsis_inside_the_width():

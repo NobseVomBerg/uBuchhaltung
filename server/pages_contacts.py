@@ -459,7 +459,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         <tr><td>E-Mail:</td>
             <td><input type="email" name="email" value="{email}"></td></tr>
         <tr><td>Webseite:</td>
-            <td><input type="text" name="website" value="{website}" inputmode="url"></td></tr>
+            <td><input type="text" name="website" value="{website}" inputmode="url" maxlength="200"></td></tr>
         <tr><td>Telefon:</td>
             <td><input type="tel" name="phone" value="{phone}"></td></tr>
         <tr><td>Logo / Bild:</td>
