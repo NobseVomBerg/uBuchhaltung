@@ -653,7 +653,7 @@ def test_the_list_calls_an_account_without_bank_on_1460_a_clearing_account(tmp_d
     assert page.count('<td>Kasse</td>') == 2                       # die Kasse der App: ihr Name und ihre Art
     form = PageBankAccounts(tmp_db, edit_id=extra)
     assert '<h2>Verrechnungskonto bearbeiten</h2>' in form and '<tr><td>Typ:</td><td>Verrechnungskonto</td></tr>' in form
-    assert 'Verrechnungskonto: Name und Typ können nicht geändert werden.' in form
+    assert 'Verrechnungskonto: Der Typ kann nicht geändert werden.' in form
     kasse = PageBankAccounts(tmp_db, edit_id=cash(tmp_db))
     assert '<h2>Kasse-Konto bearbeiten</h2>' in kasse and '<tr><td>Typ:</td><td>Kasse</td></tr>' in kasse
 

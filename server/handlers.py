@@ -700,6 +700,10 @@ SKR_NOT_IN_CHART = ('Das Konto {n} steht nicht im Kontenrahmen – bitte eines a
 SKR_OUT_OF_RANGE = (f'Für ein Bankkonto bitte ein Konto von {BANK_SKR_RANGE[0]} bis {BANK_SKR_RANGE[1]} wählen '
                     f'(für die Kasse {CASH_SKR_RANGE[0]} bis {CASH_SKR_RANGE[1]}).')
 SKR_IN_USE = 'Das Konto {n} ist schon einem anderen Bank- oder Kassenkonto zugeordnet.'
+#: Die Bezeichnung eines Zahlungskontos ist Pflicht und eindeutig (``Accounts.Name`` ist ``UNIQUE``): die festen Sätze von
+#: ``_account_name_refusal`` (Stammdaten → Bankkonten); den zweiten nennt auch die Ersteinrichtung
+ACCOUNT_NAME_MISSING = 'Bitte eine Bezeichnung angeben.'
+ACCOUNT_NAME_IN_USE = 'Ein anderes Konto heißt schon so.'
 
 
 def _split_money_text(value):
@@ -1447,9 +1451,22 @@ def _skr_account_refusal(db, number, account_id=None, is_cash=False):
     return None
 
 
+def _account_name_refusal(db, name, account_id=None):
+    """Der feste Satz, mit dem ein Zahlungskonto die Bezeichnung ``name`` nicht bekommt – sonst ``None``: leer (auch nur aus Leerraum) oder
+    schon die eines ANDEREN Kontos (``Accounts.Name`` ist ``UNIQUE``; verglichen wird wie in der Datenbank, Zeichen für Zeichen).
+    ``account_id``: das Konto, das gespeichert wird (keines beim Anlegen) – wer seine eigene Bezeichnung zurückschickt, verstößt nie.
+    Unter ``_BANK_ACCOUNT_LOCK`` aufrufen: Prüfen und Schreiben gehören zusammen."""
+    if not name.strip():
+        return ACCOUNT_NAME_MISSING
+    if any(row[0] != account_id and row[1] == name for row in db.fetch_accounts()):
+        return ACCOUNT_NAME_IN_USE
+    return None
+
+
 def handle_add_bankaccount(db: Database, post_data):
-    """Handle adding new bank account. Ein neues Konto ist ein reines Geschäftskonto, solange das Formular nichts anderes sagt."""
-    name = post_data["name"][0]
+    """Handle adding new bank account. Ein neues Konto ist ein reines Geschäftskonto, solange das Formular nichts anderes sagt. Die
+    Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``)."""
+    name = post_data.get("name", [""])[0]
     holder = post_data.get("holder", [""])[0]
     iban = post_data.get("iban", [""])[0]
     bic = post_data.get("bic", [""])[0]
@@ -1459,21 +1476,27 @@ def handle_add_bankaccount(db: Database, post_data):
     if skr_raw.strip() and skr_account is None:
         return 303, f"/masterdata/bankaccounts?error={quote(SKR_ACCOUNT_ERROR, safe='')}"
     with _BANK_ACCOUNT_LOCK:                        # prüfen und anlegen gehören zusammen
-        if skr_account is not None:
+        refusal = _account_name_refusal(db, name)
+        if refusal is None and skr_account is not None:
             refusal = _skr_account_refusal(db, skr_account)
-            if refusal:
-                return 303, f"/masterdata/bankaccounts?error={quote(refusal, safe='')}"
+        if refusal:
+            return 303, f"/masterdata/bankaccounts?error={quote(refusal, safe='')}"
         business_only = _business_only_from_form(post_data)
-        db.insert_account(name, holder, iban, bic, bank_name, skr_account=skr_account,
-                          business_only=True if business_only is None else business_only)
+        if not db.insert_account(name, holder, iban, bic, bank_name, skr_account=skr_account,
+                                 business_only=True if business_only is None else business_only):
+            # Die Datenbank lehnt die Bezeichnung ab, obwohl die Prüfung sie frei fand (ein Import hat inzwischen ein Konto so benannt)
+            return 303, f"/masterdata/bankaccounts?error={quote(ACCOUNT_NAME_IN_USE, safe='')}"
     return 303, "/masterdata/bankaccounts"
 
 def handle_update_bankaccount(db: Database, post_data):
-    """Handle updating bank account"""
+    """Handle updating bank account. Die Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``). Bei einem Konto ohne Bank
+    (``IsCash = 1``: Kasse, Verrechnungskonto) ändern sich nur Bezeichnung und Konto im Kontenrahmen: Inhaber, IBAN, BIC und Bank bleiben,
+    wie sie gespeichert sind – was das Formular dafür schickt, wird nicht gelesen. Seine Art folgt aus ``IsCash`` und der Nummer, nie aus
+    dem Namen."""
     account_id = _form_id(post_data.get("id", [""])[0])
     if account_id is None:
         return 400, INVALID_REQUEST
-    name = post_data["name"][0]
+    name = post_data.get("name", [""])[0]
     holder = post_data.get("holder", [""])[0]
     iban = post_data.get("iban", [""])[0]
     bic = post_data.get("bic", [""])[0]
@@ -1484,10 +1507,16 @@ def handle_update_bankaccount(db: Database, post_data):
         return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(SKR_ACCOUNT_ERROR, safe='')}"
     with _BANK_ACCOUNT_LOCK:                        # prüfen und ändern gehören zusammen (auch der gespeicherte Stand wird darin gelesen)
         current = db.get_account_by_id(account_id)
+        is_cash = bool(current and current[6] == 1)
+        if is_cash:                                 # ein Konto ohne Bank: seine Bankdaten bleiben, wie sie sind
+            holder, iban, bic, bank_name = current[2], current[3], current[4], current[5]
+        refusal = _account_name_refusal(db, name, account_id)
+        if refusal:
+            return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(refusal, safe='')}"
         old_skr = current[7] if current else None
         if skr_account != old_skr:
             if skr_account is not None:
-                refusal = _skr_account_refusal(db, skr_account, account_id, is_cash=bool(current and current[6] == 1))
+                refusal = _skr_account_refusal(db, skr_account, account_id, is_cash=is_cash)
                 if refusal:
                     return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(refusal, safe='')}"
             # Die Form eines Buchungssatzes (Bookings.EntryForm) steht seit 2.1.0 fest, und EÜR
@@ -1507,8 +1536,10 @@ def handle_update_bankaccount(db: Database, post_data):
             # Ältere Datenbanken kennen das Kassenkonto 1600 noch nicht – ohne das Konto im
             # Kontenrahmen bliebe die Umstellung einer Kasse auf 1600 wirkungslos.
             db.ensure_cash_coa()
-        db.update_account(account_id, name, holder, iban, bic, bank_name, skr_account=skr_account,
-                          business_only=_business_only_from_form(post_data))
+        if not db.update_account(account_id, name, holder, iban, bic, bank_name, skr_account=skr_account,
+                                 business_only=_business_only_from_form(post_data)):
+            # wie beim Anlegen: Die Datenbank lehnt die Bezeichnung ab (inzwischen vergeben) – nichts gespeichert
+            return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(ACCOUNT_NAME_IN_USE, safe='')}"
     return 303, "/masterdata/bankaccounts"
 
 def _skr_redirect(msg, type_='success'):
@@ -6510,7 +6541,7 @@ def handle_setup_save(db: Database, post_data: dict):
         bank_name = g('bank_name').strip()
         try:
             with _BANK_ACCOUNT_LOCK:                # die freie Nummer suchen und das Konto anlegen gehören zusammen
-                db.insert_account(
+                created = db.insert_account(
                     name=bank_name_label,
                     holder=company_name,
                     number=iban,
@@ -6524,6 +6555,8 @@ def handle_setup_save(db: Database, post_data: dict):
             traceback.print_exc()                   # der volle Fehler nur ins Server-Log, nie in die Antwort
             return 200, PageSetup(db, message='Die Kontaktdaten sind gespeichert, aber das Bankkonto konnte nicht angelegt '
                                               'werden. Einzelheiten stehen im Server-Log.')
+        if not created:                             # die Bezeichnung trägt schon ein anderes Konto (``Accounts.Name`` ist ``UNIQUE``)
+            return 200, PageSetup(db, message=f'Die Kontaktdaten sind gespeichert, aber das Bankkonto nicht: {ACCOUNT_NAME_IN_USE}')
 
     return 303, '/'
 

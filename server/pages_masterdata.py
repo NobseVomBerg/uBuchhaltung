@@ -701,8 +701,9 @@ CLEARING_DELETE_QUESTION = ('Verrechnungskonto wirklich löschen? Es lässt sich
 def PageBankAccounts(db: Database, edit_id=None, error=None):
     """Bankkonten (Stammdaten): Übersicht links, Inline-Formular rechts.
 
-    Kasse-Konten sind bis auf das Konto im Kontenrahmen schreibgeschützt (Name/Typ
-    fix); reine Bankkonten sind voll editierbar. Löschbar ist jedes Konto, an dem nichts mehr
+    Bei einem Konto ohne Bank (Kasse, Verrechnungskonto) lassen sich Bezeichnung und Konto im
+    Kontenrahmen ändern, die Art nicht (sie folgt aus ``IsCash`` und der Nummer), Bankdaten hat es
+    keine; Bankkonten sind voll editierbar. Löschbar ist jedes Konto, an dem nichts mehr
     hängt (``Database.delete_account`` prüft und lehnt mit Klartext ab). Das Konto im Kontenrahmen
     wird aus dem Kontenrahmen gewählt (``_skr_select``); die Liste nennt in Warnfarbe,
     wo es fehlt oder der Kontenrahmen die Nummer nicht kennt.
@@ -746,14 +747,10 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
 
     if is_cash:
         kind = _account_kind(edit_acc)
-        note = f'<p class="muted">{"Kasse-Konto" if kind == "Kasse" else kind}: Name und Typ können nicht geändert werden.</p>'
+        # Bankdaten schickt das Formular keine: Bei einem Konto ohne Bank lässt der Handler sie, wie sie gespeichert sind
+        note = f'<p class="muted">{"Kasse-Konto" if kind == "Kasse" else kind}: Der Typ kann nicht geändert werden.</p>'
         fields = (
-            f'<input type="hidden" name="name" value="{ea_name}">'
-            f'<input type="hidden" name="holder" value="{ea_holder}">'
-            f'<input type="hidden" name="iban" value="{ea_iban}">'
-            f'<input type="hidden" name="bic" value="{ea_bic}">'
-            f'<input type="hidden" name="bank_name" value="{ea_bank}">'
-            f'<tr><td>Bezeichnung:</td><td>{ea_name}</td></tr>'
+            f'<tr><td>Bezeichnung:</td><td><input type="text" name="name" value="{ea_name}" required></td></tr>'
             f'<tr><td>Typ:</td><td>{kind}</td></tr>'
             f'{skr_row}'
         )
@@ -804,8 +801,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             skr_display = f'<span class="warnColor">⚠ {_html.escape(SKR_LIST_UNKNOWN.format(n=skr))}</span>'
         s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1] or ''))}</td><td>{_html.escape(str(row[2] or ''))}</td><td>{_html.escape(str(row[3] or ''))}</td>"
               f"<td>{_html.escape(str(row[4] or ''))}</td><td>{_html.escape(str(row[5] or ''))}</td><td>{account_type}</td><td>{skr_display}</td>")
-        edit_title = "SKR zuweisen" if row[6] == 1 else "Bearbeiten"
-        actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='{edit_title}'>&#9998;</a>"
+        actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
         # Die Rückfrage ist ein fester Text; ob sich das Konto löschen lässt, entscheidet ``delete_account`` (Verweise, Sätze auf seiner Nummer)
         question = {'Bank': 'Konto wirklich löschen?', 'Kasse': CASH_DELETE_QUESTION}.get(account_type, CLEARING_DELETE_QUESTION)
         actions += (" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "

@@ -240,7 +240,9 @@ class AccountsMixin:
         return self._ensure_standard_coa(DEFAULT_CASH_ACCOUNT, 'Kasse', 'Umlaufvermögenskonten')
     def insert_account(self, name, holder, number, bic, bank_name, is_cash=0, skr_account=None, business_only=True):
         """Konto anlegen. ``business_only``: Kennzeichen „reines Geschäftskonto“ (Standard ``True``; ``False`` = gemischt
-        genutzt, beim Import lassen sich einzelne Umsätze auswählen) – nur ``True``/``False``/0/1, sonst ``ValueError``."""
+        genutzt, beim Import lassen sich einzelne Umsätze auswählen) – nur ``True``/``False``/0/1, sonst ``ValueError``.
+        Liefert ``True``, wenn das Konto angelegt ist, ``False``, wenn die Datenbank es ablehnt (die Bezeichnung trägt schon ein
+        anderes Konto, ``UNIQUE(Name)``) – dann ist nichts geschrieben."""
         business_only = _business_only_value(business_only)
         # Kassenkonten bekommen standardmäßig SKR 1600 (Kasse); das Konto wird bei Bedarf angelegt
         if is_cash and not skr_account:
@@ -257,14 +259,18 @@ class AccountsMixin:
             conn.commit()
             # Log SQL after successful commit
             self._log_sql(sql_template, params, "Insert new account")
+            return True
         except sqlite3.IntegrityError as e:
             print("Error inserting account:", e)
             conn.rollback()
+            return False
         finally:
             conn.close()
     def update_account(self, account_id, name, holder, number, bic, bank_name, skr_account=None, business_only=None):
         """Konto ändern. ``business_only``: ``None`` lässt das Kennzeichen „reines Geschäftskonto“ unverändert, sonst
-        ``True``/``False``/0/1 (alles andere ist ``ValueError``, nichts wird geschrieben)."""
+        ``True``/``False``/0/1 (alles andere ist ``ValueError``, nichts wird geschrieben). Liefert ``False``, wenn die Datenbank
+        die Änderung ablehnt (die Bezeichnung trägt schon ein anderes Konto, ``UNIQUE(Name)``) – dann bleibt das Konto, wie es war;
+        sonst ``True`` (auch für eine ID, die es nicht gibt: Dann ändert sich nichts)."""
         business_only = None if business_only is None else _business_only_value(business_only)
         conn = self._get_connection()
         cursor = conn.cursor()
@@ -279,9 +285,11 @@ class AccountsMixin:
             conn.commit()
             # Log SQL after successful commit
             self._log_sql(sql_template, params, "Update account")
+            return True
         except sqlite3.IntegrityError as e:
             print("Error updating account:", e)
             conn.rollback()
+            return False
         finally:
             conn.close()
     def delete_account(self, account_id):
