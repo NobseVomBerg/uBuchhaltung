@@ -186,8 +186,10 @@ def test_existing_rows_stay_untouched_and_the_new_value_is_null(stock):
     after = _contents(stock)
     assert [row[:len(OLD_COLUMNS)] for row in after['InvoicePayments']] == before['InvoicePayments']        # jede Spalte jeder Zeile
     assert all(row[-1] is None for row in after['InvoicePayments'])                                           # überall NULL – nichts wird umgedeutet
-    assert all(row[-3:] == (None, None, None) for row in after['Invoices'])                                   # seit 2.10.0 drei Spalten am Ende, leer (test_schema_2010.py)
-    after['Invoices'] = [row[:-3] for row in after['Invoices']]
+    assert all(row[-4:] == (None,) * 4 for row in after['Invoices'])                 # seit 2.10.0 drei Spalten am Ende, seit 2.15.0 eine vierte, leer (test_schema_2010.py, test_website_schema_2015.py)
+    after['Invoices'] = [row[:-4] for row in after['Invoices']]
+    assert all(row[-1] is None for row in after['Contacts'])                       # seit 2.15.0 eine Spalte am Ende, leer (test_website_schema_2015.py)
+    after['Contacts'] = [row[:-1] for row in after['Contacts']]
     for table, rows in before.items():
         if table not in ('InvoicePayments', 'TaxRates'):
             assert after[table] == rows, table                                                               # alle anderen Tabellen, Zeile für Zeile

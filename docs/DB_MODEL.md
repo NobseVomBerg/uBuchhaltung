@@ -106,6 +106,7 @@ die der Bankkonten (`_get_bank_coa_ids`) bestimmen Vorzeichen der Importe, Form 
 | Email, Phone, Notes | TEXT | | |
 | Logo | TEXT | | Pfad zum Firmenlogo (Regeln: `docs/regeln/sicherheit.md`) |
 | VatMethod | TEXT | | `'ist'` oder `'soll'`; NULL und jeder andere Wert = nicht festgelegt (`db.contacts.vat_method`). Nur der eigene Kontakt trägt sie (`get_vat_method`). **Wird gespeichert und angezeigt** – keine Buchung liest sie. Die Seite *Umsatzsteuer-Voranmeldung* zeigt Zahlen nur bei `'ist'`; der DATEV-Export nennt bei `'soll'` einen Hinweis |
+| Website | TEXT | | Webseite (2.15.0), freier Text ohne Leerraum am Rand, höchstens 200 Zeichen (`WEBSITE_MAX_LENGTH`; länger lehnt das Speichern mit Klartext ab); NULL = keine (`db.contacts._website_value`). Das Formular führt sie unter „Kontakt & Sonstiges“ direkt unter der E-Mail; ein Beleg übernimmt die der eigenen Firma beim Speichern als Momentaufnahme (`Invoices.SellerWebsite`). Gelesen über den Namen (`website_of`). `update_contact(website=None)` lässt sie, wie sie ist |
 
 **3b. ContactAddresses** (1:n): `ID`, `ContactID` (NOT NULL, FK → Contacts, CASCADE), `AddressType` (`main`/`billing`/`delivery`, DEFAULT 'main'),
 `AddressLine1` (Zusatz/c/o), `Street`, `PostalCode`, `City`, `Country` (DEFAULT 'DE'). UNIQUE(ContactID, AddressType).
@@ -488,6 +489,7 @@ Momentaufnahme-Prinzip: Verkäufer, Käufer und Bank werden bei der Erstellung k
 | ServiceDateEnd | 56 | DATE | | Ende des Leistungszeitraums; NULL = nur das Leistungsdatum (`DeliveryDate`; der ganze Bestand). Ein Zeitraum gilt nur mit zwei ISO-Daten und einem Ende nach dem Beginn, gelesen über `db.invoices.service_period`, geprüft über `normalize_service_end` |
 | PaymentMeans | 57 | TEXT | | Zahlungsart, Code nach UNTDID 4461: NULL = Überweisung (58; der ganze Bestand), sonst `'10'` bar, `'48'` Karte, `'1'` nicht festgelegt. Geschrieben über `stored_payment_means` (die 58 wird NULL), gelesen streng über `payment_means_code` (alles andere gilt als nicht lesbar) |
 | QuoteStatusBefore | 58 | TEXT | | Rechnung aus einem Angebot: dessen Status vor der Umwandlung (`draft`, `sent`, `accepted`); NULL = `accepted` (der ganze Bestand). `convert_quote_to_invoice` schreibt ihn, `delete_draft_invoice` liest ihn über `restored_quote_status`; kein Feld der Maske |
+| SellerWebsite | 59 | TEXT | | Webseite der eigenen Firma (2.15.0), Momentaufnahme wie `SellerEmail` (`InvoiceCol.SELLER_WEBSITE`, `LOCKED_DERIVED`): beim Speichern aus `Contacts.Website`, bei Sperre nie neu geholt; Umwandlung und Storno übernehmen sie. NULL = keine (der ganze Bestand). Das PDF druckt sie im Fuß (`Web:`) |
 
 Der Bestand behält in den später angehängten Spalten NULL – nichts wird umgedeutet. Zu diesem Abschnitt gehören die Regeln in
 **`docs/regeln/rechnungen.md`**: Dokumente und E-Rechnung (Skonto-Angabe, Pflichtangaben, Steuernummer/USt-IdNr.), mehrere Steuersätze je Beleg

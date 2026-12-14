@@ -28,6 +28,17 @@
   (ohne IBAN kein Element), jeder andere Code als der Code allein, ohne Konto; eine nicht lesbare Zahlungsart schreibt nichts. Das PDF ändert sich nicht. Auswahl in der Maske im Fuß unter der Bankverbindung.
   Lastschrift (59) gibt es nicht. `tests/test_payment_means.py`
 - Kopfblock im PDF folgt der Maske (`tests/test_pdf_header_block.py`); was fehlt, bekommt keine Zeile.
+- **Fuß:** Anschrift | Kontakt | Bank (`pdf_document.draw_footer_columns`). Kontakt und Bank sind Paare (Bezeichnung, Wert): Die Bezeichnungen
+  stehen am Anfang der Spalte, die Werte bündig untereinander, ein Leerzeichen hinter der breitesten Bezeichnung (Entscheidung des Owners; die
+  Golden-Dateien der PDF tragen diesen Stand). Die Kontaktspalte beginnt bei x = 195 (Platz für lange E-Mail-Adressen) und rückt hinter die
+  breiteste Zeile der Anschrift, wenn diese mehr braucht – höchstens bis 235, wo sie bis 2.14.x stand (`footer_columns_x`); die Bank bei 410. Die
+  Kontaktspalte nennt Telefon und E-Mail, darunter die Webseite (`Web:`), dann USt-IdNr. bzw. Steuer-Nr.
+  - **Die Webseite ist Teil der Momentaufnahme des Absenders** (`Invoices.SellerWebsite`, `LOCKED_DERIVED` wie `SellerEmail`): übernommen beim
+    Speichern aus dem Kontakt der eigenen Firma, bei Sperre nie neu geholt – auch nicht beim Berichtigen, das das Dokument neu erzeugt. Angebot,
+    Umwandlung und Storno tragen sie weiter. Ohne Webseite (NULL, leer, nur Leerraum) keine Zeile; die E-Rechnung hat kein Feld dafür.
+  - Eine Webadresse, die nicht bis zur Bankspalte passt, verliert `https://`/`http://` und Schrägstriche am Ende, reicht das nicht, wird sie mit
+    „…“ gekürzt (`shorten_link`) – sie läuft nie in die Bankverbindung. Die Vorschau der Maske zeigt die Webseite des Kontakts unter der E-Mail.
+    `tests/test_contact_website.py`
 - **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`);
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
 - **Erzeugt** wird nur über „PDF + E-Rechnung“ und automatisch beim Wechsel Entwurf/abgeschlossen → versendet. Versendete und

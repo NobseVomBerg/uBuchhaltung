@@ -222,7 +222,10 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
     _reopen(stock)
 
     assert _tables(stock) == tables | {NEW_TABLE}
-    assert {table: _info(stock, table) for table in tables} == columns
+    after = {table: _info(stock, table) for table in tables}
+    for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite')):      # 2.15.0 hängt beim selben Start je eine Spalte an: test_website_schema_2015.py
+        assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
+    assert after == columns
     assert len(_info(stock, 'Bookings')) == 24
     assert _indexes(stock) == indexes | {(NEW_INDEX, NEW_TABLE)}                              # neu ist nur der Index der neuen Tabelle
 

@@ -239,6 +239,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         active_type_keys = [contact_type]
     active_role_keys = [r.strip() for r in role_keys_str.split(',') if r.strip()]
     email            = g(9,  '')
+    website          = g(35, '')
     phone            = g(10, '')
     notes            = g(12, '')
     logo             = g(13, '')
@@ -274,6 +275,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
     display_name_val  = _esc(str(display_name_val))
     abbreviation      = _esc(str(abbreviation))
     email             = _esc(str(email))
+    website           = _esc(str(website))
     phone             = _esc(str(phone))
     notes             = _esc(str(notes))
     address_line1     = _esc(str(address_line1))
@@ -456,6 +458,8 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         <tr><th colspan="2">📞 Kontakt &amp; Sonstiges</th></tr>
         <tr><td>E-Mail:</td>
             <td><input type="email" name="email" value="{email}"></td></tr>
+        <tr><td>Webseite:</td>
+            <td><input type="text" name="website" value="{website}" inputmode="url" maxlength="200"></td></tr>
         <tr><td>Telefon:</td>
             <td><input type="tel" name="phone" value="{phone}"></td></tr>
         <tr><td>Logo / Bild:</td>

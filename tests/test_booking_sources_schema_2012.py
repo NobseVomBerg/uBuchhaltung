@@ -179,7 +179,10 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
     _reopen(stock)
 
     assert _tables(stock) == tables | {NEW_TABLE, 'BookingTaxDates', 'YearEndBookings'}        # die Tabellen von 2.13.0 und 2.14.0 entstehen beim selben Start: test_input_tax_dates_schema_2013.py, test_year_end_schema_2014.py
-    assert {table: _info(stock, table) for table in tables} == columns
+    after = {table: _info(stock, table) for table in tables}
+    for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite')):      # 2.15.0 hängt beim selben Start je eine Spalte an: test_website_schema_2015.py
+        assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
+    assert after == columns
     assert len(_info(stock, 'Bookings')) == 24
 
 

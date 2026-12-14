@@ -54,6 +54,8 @@ def generate_quote_pdf(db: Database, quote_id: int):
     seller_city = quote[8] or ''
     seller_email = quote[11] or ''
     seller_phone = quote[12] or ''
+    # die Webseite der eigenen Firma, wie das Angebot sie beim Speichern übernommen hat (Momentaufnahme wie E-Mail und Telefon, seit 2.15.0)
+    seller_website = str(quote[InvoiceCol.SELLER_WEBSITE] or '').strip() if len(quote) > InvoiceCol.SELLER_WEBSITE else ''
     # USt-IdNr. oder Steuernummer aus der Momentaufnahme des Angebots; der Kontakt nur, wenn sie leer ist (Import)
     tax_kind, tax_number = tax_id_kind(quote[10])
 
@@ -103,13 +105,16 @@ def generate_quote_pdf(db: Database, quote_id: int):
     if seller_addr_extra:
         col_address.append(seller_addr_extra)
     col_address += [seller_street, f"{seller_postal} {seller_city}".strip()]
+    # Kontakt als (Bezeichnung, Wert): Die Werte stehen bündig untereinander (``draw_footer_columns``)
     col_contact = []
     if seller_phone:
-        col_contact.append(f"Tel: {seller_phone}")
+        col_contact.append(("Tel:", seller_phone))
     if seller_email:
-        col_contact.append(f"E-Mail: {seller_email}")
+        col_contact.append(("E-Mail:", seller_email))
+    if seller_website:
+        col_contact.append(("Web:", seller_website, True))
     if tax_number:
-        col_contact.append(f"{'USt-IdNr.' if tax_kind == 'vat' else 'Steuer-Nr.'}: {tax_number}")
+        col_contact.append(("USt-IdNr.:" if tax_kind == 'vat' else "Steuer-Nr.:", tax_number))
 
     # ── Content-Stream (seitenfähig) ──────────────────────────────────────────
     flow = D.PageFlow([col_address, col_contact, []])

@@ -207,19 +207,76 @@ def draw_letterhead(ops, image, title, meta_rows, sender_line, address_lines, su
     return min(y, my) - 16 - 26
 
 
-def draw_footer_columns(ops, line_ops, columns, y_top=66):
-    """Dreispaltige Fußzeile am Seitenfuß (Anschrift | Kontakt | Bankverbindung).
+#: Schriftgröße der Fußzeile (Anschrift | Kontakt | Bankverbindung) und Abstand zwischen zwei Spalten (pt). Die Kontaktspalte beginnt bei
+#: ``FOOTER_CONTACT_X`` – Platz für lange E-Mail-Adressen samt Bezeichnung – und rückt nach rechts, höchstens bis ``FOOTER_CONTACT_X_MAX`` (dort
+#: stand sie bis 2.14.x), wenn eine Zeile der Anschrift den Platz braucht: Kein Firmenname läuft weiter in die Kontaktspalte als bisher. Die
+#: Bankspalte bleibt bei ``FOOTER_BANK_X`` – eine IBAN mit Leerzeichen braucht den Platz bis zum rechten Rand.
+FOOTER_SIZE = 8
+FOOTER_COLUMN_GAP = 8
+FOOTER_CONTACT_X = 195
+FOOTER_CONTACT_X_MAX = 235
+FOOTER_BANK_X = 410
 
-    columns: Liste von 3 Zeilenlisten. Wird tief unten auf der Seite verankert
-    (~3 Zeilen Höhe), sodass sich die Trennlinie nicht verschiebt. Nicht kursiv.
+
+def footer_value_offset(lines, size=FOOTER_SIZE):
+    """Wie weit die Werte einer Spalte der Fußzeile vom Spaltenanfang stehen: die breiteste Bezeichnung (Zeilen ``(Bezeichnung, Wert)``) samt dem
+    Leerzeichen, mit dem sie gezeichnet wird – so stehen alle Werte der Spalte bündig untereinander, und der Wert hinter der breitesten Bezeichnung
+    steht, wo er stand, als Bezeichnung und Wert eine Zeile waren („IBAN: …“). Eine Spalte ohne Bezeichnungen: 0."""
+    labels = [line[0] for line in lines if isinstance(line, tuple)]
+    return max(text_width(label + ' ', size) for label in labels) if labels else 0
+
+
+def footer_columns_x(columns, size=FOOTER_SIZE):
+    """Wo die drei Spalten der Fußzeile beginnen: die Anschrift am linken Rand, der Kontakt bei ``FOOTER_CONTACT_X`` oder – braucht die breiteste
+    Zeile der Anschrift mehr Platz – mit ``FOOTER_COLUMN_GAP`` dahinter, höchstens bei ``FOOTER_CONTACT_X_MAX``; die Bank bei ``FOOTER_BANK_X``."""
+    address = [line for line in (columns[0] if columns else []) if isinstance(line, str) and line]
+    needed = LEFT + max((text_width(line, size) for line in address), default=0) + FOOTER_COLUMN_GAP
+    return (LEFT, min(max(FOOTER_CONTACT_X, needed), FOOTER_CONTACT_X_MAX), FOOTER_BANK_X)
+
+
+def shorten_link(value, width, size=FOOTER_SIZE):
+    """Eine Webadresse, die in ``width`` pt passt: wie gespeichert, wenn sie passt; sonst ohne ``https://``/``http://`` am Anfang und
+    Schrägstriche am Ende; reicht das nicht, mit „…“ gekürzt. Die Kürzung wird halbierend gesucht: Auch ein sehr langer Text kostet nur
+    log n Messungen (das Speichern lässt höchstens 200 Zeichen zu, die SQL-Konsole mehr)."""
+    value = str(value)
+    if text_width(value, size) <= width:
+        return value
+    short = re.sub(r'^https?://', '', value, flags=re.IGNORECASE).rstrip('/')
+    if text_width(short, size) <= width:
+        return short
+    low, high = 0, len(short)                 # die längste Kürzung, die mit „…“ noch passt (die Breite wächst mit der Länge)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if text_width(short[:middle] + '…', size) <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return short[:low] + '…'
+
+
+def draw_footer_columns(ops, line_ops, columns, y_top=66):
+    """Dreispaltige Fußzeile am Seitenfuß (Anschrift | Kontakt | Bankverbindung, ``footer_columns_x``).
+
+    columns: Liste von 3 Zeilenlisten. Eine Zeile ist ein Text oder ``(Bezeichnung, Wert)``: Die Bezeichnung steht am Anfang der Spalte, der
+    Wert bündig mit den übrigen Werten der Spalte (``footer_value_offset``). ``(Bezeichnung, Wert, True)`` ist eine Webadresse – passt sie nicht
+    bis zur nächsten Spalte, wird sie gekürzt (``shorten_link``) statt hineinzulaufen. Wird tief unten auf der Seite verankert (~3 Zeilen Höhe),
+    sodass sich die Trennlinie nicht verschiebt. Nicht kursiv.
     """
     line_ops.append(f"{LEFT} {y_top + 8:.1f} m {RIGHT} {y_top + 8:.1f} l S")
-    xs = [LEFT, 235, 410]
-    for x, lines in zip(xs, columns):
+    xs = footer_columns_x(columns)
+    ends = xs[1:] + (RIGHT + FOOTER_COLUMN_GAP,)
+    for x, end, lines in zip(xs, ends, columns):
         yy = y_top - 3            # etwas mehr Abstand unter der Trennlinie
+        offset = footer_value_offset(lines)
         for ln in lines:
-            if ln:
-                text(ops, x, yy, ln, font='/F1', size=8)
+            if isinstance(ln, tuple):
+                label, value = ln[0], ln[1]
+                if len(ln) > 2 and ln[2]:
+                    value = shorten_link(value, end - FOOTER_COLUMN_GAP - x - offset)
+                text(ops, x, yy, label + ' ', font='/F1', size=FOOTER_SIZE)        # mit Leerzeichen: Wer den Text liest, trennt Bezeichnung und Wert
+                text(ops, x + offset, yy, value, font='/F1', size=FOOTER_SIZE)
+            elif ln:
+                text(ops, x, yy, ln, font='/F1', size=FOOTER_SIZE)
             yy -= 11
 
 

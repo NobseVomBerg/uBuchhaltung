@@ -27,6 +27,30 @@ def vat_method(value):
     return value if isinstance(value, str) and value in VAT_METHODS else None
 
 
+#: Wie lang die Webseite eines Kontakts höchstens sein darf (Zeichen) – und die Meldung, wenn sie länger ist
+WEBSITE_MAX_LENGTH = 200
+WEBSITE_TOO_LONG = f'Die Webseite darf höchstens {WEBSITE_MAX_LENGTH} Zeichen lang sein.'
+
+
+def _website_value(value):
+    """Die Webseite eines Kontakts, wie sie gespeichert wird: der Text ohne Leerraum am Rand; ``None``, leer oder nur Leerraum = NULL
+    (keine Webseite). Länger als ``WEBSITE_MAX_LENGTH``: ``ContactRefused`` mit Klartext, nichts gespeichert. Mehr prüft niemand: Sie steht
+    nur als Text im Formular und im Fuß der Dokumente, nie als Verweis."""
+    text = '' if value is None else str(value).strip()
+    if len(text) > WEBSITE_MAX_LENGTH:
+        raise ContactRefused(WEBSITE_TOO_LONG)
+    return text or None
+
+
+def website_of(contact):
+    """Die Webseite aus einer Zeile der Kontakt-Abfrage (Spalte ``website``, 2.15.0), ohne Leerraum am Rand; ohne Kontakt oder Webseite
+    ``''``. Gelesen über den Namen, nicht über die Stelle: Index 35 ist in einer Zeile von ``Invoices`` der Steuersatz."""
+    try:
+        return str(contact['website'] or '').strip()
+    except (IndexError, KeyError, TypeError):
+        return ''
+
+
 class ContactRefused(ValueError):
     """Ein Kontakt lässt sich nicht speichern, weil die Datenbank den Satz ablehnt (Kunden-/Kontaktnummer oder Kürzel schon
     vergeben). Die Meldung ist Klartext für den Nutzer – nie der Text der SQLite-Meldung."""
@@ -200,11 +224,14 @@ class ContactsMixin:
                        # DATEV-Vorlauf (nur die eigene Firma, sonst ignoriert)
                        datev_consultant_no=None, datev_client_no=None,
                        # Besteuerungsart (nur ein eigener Kontakt, Firma oder Person; sonst NULL)
-                       vat_method=None):
+                       vat_method=None,
+                       # Webseite (freier Text; leer oder nur Leerraum = keine)
+                       website=None):
         """Insert a new contact with sub-table records.
 
         ``vat_method``: ``'ist'`` oder ``'soll'`` (nur ein eigener Kontakt trägt sie, jeder andere bekommt NULL);
-        ``None`` und ein leerer Text lassen sie leer, alles andere ist ein ``ValueError`` mit Klartext."""
+        ``None`` und ein leerer Text lassen sie leer, alles andere ist ein ``ValueError`` mit Klartext.
+        ``website``: gespeichert ohne Leerraum am Rand (``_website_value``); ``None``, leer oder nur Leerraum = NULL."""
         conn = self._get_connection()
         cursor = conn.cursor()
         if not customer_number or not str(customer_number).strip():
@@ -215,10 +242,10 @@ class ContactsMixin:
             vat = self._vat_method_for(contact_type, vat_method)
             cursor.execute(
                 'INSERT INTO Contacts (ContactType, EntityType, DisplayName, CustomerNumber, Abbreviation, Email, Phone, Notes, Logo, '
-                'VatMethod) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'VatMethod, Website) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (contact_type, entity_type, display_name or None, customer_number,
-                 abbreviation or None, email, phone, notes, logo, vat)
+                 abbreviation or None, email, phone, notes, logo, vat, _website_value(website))
             )
             contact_id = cursor.lastrowid
 
@@ -291,7 +318,7 @@ class ContactsMixin:
                        job_title='', department='', is_primary_contact=0,
                        type_keys=None, role_keys=None,
                        datev_consultant_no=None, datev_client_no=None,
-                       vat_method=None):
+                       vat_method=None, website=None):
         """Update an existing contact and all sub-table records.
 
         ``datev_consultant_no``/``datev_client_no`` (nur die eigene Firma trägt sie): ``None`` lässt die
@@ -300,7 +327,10 @@ class ContactsMixin:
 
         ``vat_method`` (nur ein eigener Kontakt, Firma oder Person, trägt die Besteuerungsart): ``None`` lässt die
         gespeicherte Angabe, wie sie ist, ein leerer Text leert sie, ``'ist'``/``'soll'`` setzen sie, alles andere ist
-        ein ``ValueError`` mit Klartext. Wird ein eigener Kontakt zu einem anderen Typ, wird sie NULL."""
+        ein ``ValueError`` mit Klartext. Wird ein eigener Kontakt zu einem anderen Typ, wird sie NULL.
+
+        ``website``: ``None`` lässt die gespeicherte Webseite, wie sie ist (ein Aufrufer, der das Feld nicht führt, löscht sie
+        nicht); sonst gespeichert wie bei ``insert_contact`` – leer oder nur Leerraum leert sie."""
         conn = self._get_connection()
         cursor = conn.cursor()
         if not customer_number or not str(customer_number).strip():
@@ -310,13 +340,14 @@ class ContactsMixin:
                                     (contact_id,)).fetchone() or (None, None)
             datev_numbers = self._datev_numbers_for(contact_type, entity_type,
                                                     datev_consultant_no, datev_client_no, stored)
-            stored_vat = cursor.execute('SELECT VatMethod FROM Contacts WHERE ID=?', (contact_id,)).fetchone()
-            vat = self._vat_method_for(contact_type, vat_method, stored_vat[0] if stored_vat else None)
+            stored_row = cursor.execute('SELECT VatMethod, Website FROM Contacts WHERE ID=?', (contact_id,)).fetchone()
+            vat = self._vat_method_for(contact_type, vat_method, stored_row[0] if stored_row else None)
+            site = (stored_row[1] if stored_row else None) if website is None else _website_value(website)
             cursor.execute(
                 'UPDATE Contacts SET ContactType=?, EntityType=?, DisplayName=?, CustomerNumber=?, Abbreviation=?, '
-                'Email=?, Phone=?, Notes=?, Logo=?, VatMethod=? WHERE ID=?',
+                'Email=?, Phone=?, Notes=?, Logo=?, VatMethod=?, Website=? WHERE ID=?',
                 (contact_type, entity_type, display_name or None, customer_number,
-                 abbreviation or None, email, phone, notes, logo, vat, contact_id)
+                 abbreviation or None, email, phone, notes, logo, vat, site, contact_id)
             )
             # Address: delete + re-insert
             cursor.execute('DELETE FROM ContactAddresses WHERE ContactID=? AND AddressType=\'main\'',

@@ -49,3 +49,9 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
   `_ensure_year_end_schema`, in der Transaktion der Umstellung, ohne eigenen Schritt in `_run_migrations`), Fremdschlüssel auf `Bookings` mit `ON DELETE CASCADE`, eindeutiger Index `idx_yearendbookings_kind_year` (je Art und Jahr höchstens eine). Keine vorhandene Tabelle ändert sich, `Bookings` bleibt bei 24 Spalten,
   der Bestand bekommt keine Zeile: Kein vorhandener Satz gilt nachträglich als Jahresbuchung. **In `BOOKING_REFERENCES`.** Dazu der Name `gwg_year_end` in `SETTING_NAMES` (nur `1` = ein). Zugriff nur über `db/year_end.py` (`docs/regeln/buchungen.md`).
   `tests/test_year_end_schema_2014.py`, `tests/entry_form_world.to_state_2013` – jeder ältere Stand beginnt damit.
+- 2015 (`WEBSITE_SCHEMA`): `Contacts.Website` (Text, NULL = keine) als letzte Spalte; `_CONTACTS_QUERY` Index 35, gelesen über den Namen (`db.contacts.website_of`) –
+  eine `[35]` liest `tests/test_tax_rate_readers.py` als Steuersatz einer Rechnung. Dazu `Invoices.SellerWebsite` (`InvoiceCol.SELLER_WEBSITE` = 59), die Momentaufnahme am
+  Beleg (`docs/regeln/rechnungen.md`, Fuß). Der Bestand behält in beiden NULL – kein Beleg bekommt nachträglich eine Webseite. `Contacts.Website` wird nur über
+  `insert_contact`/`update_contact` geschrieben (ohne Leerraum am Rand, leer = NULL; `website=None` beim Ändern = unverändert).
+  Die älteren Schema-Tests, die ganze Tabellen vergleichen, rechnen mit je einer Spalte am Ende von `Contacts` und `Invoices`.
+  `tests/test_website_schema_2015.py`, `tests/entry_form_world.to_state_2014` – jeder ältere Stand beginnt damit.

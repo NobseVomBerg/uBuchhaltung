@@ -161,9 +161,10 @@ def test_existing_rows_stay_untouched_and_the_new_values_are_empty(stock):
     assert [row[:5] for row in after['CompanyDetails']] == before['CompanyDetails']
     assert all(row[5:] == (None, None) for row in after['CompanyDetails'])
     # Das Öffnen stellt bis auf den heutigen Stand um: Schema 2004 hängt ``Contacts.VatMethod`` an (leer),
-    # geprüft in ``test_vat_method_schema_2004.py``
-    assert all(row[-1] is None for row in after['Contacts'])
-    after['Contacts'] = [row[:-1] for row in after['Contacts']]
+    # geprüft in ``test_vat_method_schema_2004.py``, Schema 2015 (2.15.0) ``Contacts.Website`` (leer), geprüft in
+    # ``test_website_schema_2015.py``
+    assert all(row[-2:] == (None, None) for row in after['Contacts'])
+    after['Contacts'] = [row[:-2] for row in after['Contacts']]
     # … und Schema 2005 (2.5.0) ``Accounts.BusinessOnly`` (überall 1 = reines Geschäftskonto), geprüft in
     # ``test_business_only_schema_2005.py``
     assert all(row[-1] == 1 for row in after['Accounts'])

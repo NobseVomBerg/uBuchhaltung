@@ -107,6 +107,7 @@ FIELDS = (
     ('seller_vat_id', 'SellerVATID', LOCKED_DERIVED, None),
     ('seller_email', 'SellerEmail', LOCKED_DERIVED, None),
     ('seller_phone', 'SellerPhone', LOCKED_DERIVED, None),
+    ('seller_website', 'SellerWebsite', LOCKED_DERIVED, None),
     ('buyer_vat_id', 'BuyerVATID', LOCKED_DERIVED, None),
     ('bank_name', 'BankName', LOCKED_DERIVED, None),
     ('bank_iban', 'BankIBAN', LOCKED_DERIVED, None),
