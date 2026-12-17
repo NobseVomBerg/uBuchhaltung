@@ -1035,15 +1035,15 @@ def test_datev_export_without_a_period_is_an_error(booked_plain, post_data):
 
 def test_datev_export_of_a_valid_period_names_the_file_and_sets_the_tax_date(booked):
     csv_bytes, filename = handlers.handle_datev_export(booked, datev_post('2026-01-01', '2026-12-31'))
-    assert filename == 'DATEV_Buchungsstapel_2026_20260101-20261231.csv'
+    assert filename == 'EXTF_Buchungsstapel_2026_20260101-20261231.csv'
     assert csv_bytes.startswith(b'"EXTF"')
     assert date_taxes(booked, ['D1', 'D2']) and \
         {tax for _, tax in date_taxes(booked, ['D1', 'D2'])} == {datetime.now().date().isoformat()}
 
 
 @pytest.mark.parametrize('date_from, date_to, name', [
-    ('2026-03-01', '2026-03-31', 'DATEV_Buchungsstapel_2026_20260301-20260331.csv'),
-    ('2026-03-10', '2026-03-10', 'DATEV_Buchungsstapel_2026_20260310-20260310.csv'),
+    ('2026-03-01', '2026-03-31', 'EXTF_Buchungsstapel_2026_20260301-20260331.csv'),
+    ('2026-03-10', '2026-03-10', 'EXTF_Buchungsstapel_2026_20260310-20260310.csv'),
 ])
 def test_datev_export_file_name_follows_the_validated_dates(booked, date_from, date_to, name):
     csv_bytes, filename = handlers.handle_datev_export(booked, datev_post(date_from, date_to))
@@ -1081,7 +1081,7 @@ def test_datev_export_of_one_calendar_year_is_not_refused(booked_plain, date_fro
 
 def test_datev_export_of_the_whole_year_still_exports_and_stamps_the_tax_date(booked):
     csv_bytes, filename = handlers.handle_datev_export(booked, datev_post('2026-01-01', '2026-12-31'))
-    assert isinstance(csv_bytes, bytes) and filename == 'DATEV_Buchungsstapel_2026_20260101-20261231.csv'
+    assert isinstance(csv_bytes, bytes) and filename == 'EXTF_Buchungsstapel_2026_20260101-20261231.csv'
     assert {tax for _, tax in date_taxes(booked, ['D1', 'D2'])} == {datetime.now().date().isoformat()}
 
 
@@ -1136,5 +1136,5 @@ def test_datev_http_exports_a_valid_period(server_port, auto_login):
                 form={'date_from': '2026-01-01', 'date_to': '2026-12-31'})
     assert resp.status == 200
     assert resp.headers['Content-Disposition'] == \
-        'attachment; filename="DATEV_Buchungsstapel_2026_20260101-20261231.csv"'
+        'attachment; filename="EXTF_Buchungsstapel_2026_20260101-20261231.csv"'
     assert resp.body.decode('cp1252').startswith('"EXTF"')

@@ -934,7 +934,7 @@
   "datev": {
    "bytes": 21354,
    "confirmation": "Nicht exportiert: 3 Bankbewegungen im Zeitraum haben keinen Buchungssatz und stehen nicht im Stapel (Eingänge 449,98 EUR, Ausgänge 0,00 EUR) – 2025-04-09 199,99 EUR; 2025-04-10 50,00 EUR; 2025-04-16 199,99 EUR. Bitte bestätigen, um trotzdem zu exportieren.",
-   "filename": "DATEV_Buchungsstapel_2025_20250101-20251231.csv",
+   "filename": "EXTF_Buchungsstapel_2025_20250101-20251231.csv",
    "header": "\"EXTF\";700;21;\"Buchungsstapel\";12;20250715093000000;;\"\";\"uBuchhaltung\";\"\";70000;99999;20250101;4;20250101;20251231;\"\";\"\";1;0;0;\"EUR\";;\"\";;;\"\";0;;;\"\"",
    "rows": [
     "0=199,99 | 1=S | 2=EUR | 4=0,00 | 6=10000 | 7=4340 | 8=0 | 9=0303 | 10=25R001 | 12=0,00 | 13=Rechnung 25R001 Malermeister Pinsel | 14=0 | 18=0 | 105=0 | 113=0 | 114=03032025 | 119=DE",
@@ -3041,7 +3041,7 @@
   "datev": {
    "bytes": 21524,
    "confirmation": "Nicht exportiert: 3 Bankbewegungen im Zeitraum haben keinen Buchungssatz und stehen nicht im Stapel (Eingänge 525,98 EUR, Ausgänge 0,00 EUR) – 2025-04-09 237,99 EUR; 2025-04-10 50,00 EUR; 2025-04-16 237,99 EUR. Bitte bestätigen, um trotzdem zu exportieren.",
-   "filename": "DATEV_Buchungsstapel_2025_20250101-20251231.csv",
+   "filename": "EXTF_Buchungsstapel_2025_20250101-20251231.csv",
    "header": "\"EXTF\";700;21;\"Buchungsstapel\";12;20250715093000000;;\"\";\"uBuchhaltung\";\"\";70000;99999;20250101;4;20250101;20251231;\"\";\"\";1;0;0;\"EUR\";;\"\";;;\"\";0;;;\"\"",
    "rows": [
     "0=237,99 | 1=S | 2=EUR | 4=0,00 | 6=10000 | 7=4405 | 8=0 | 9=0303 | 10=25R001 | 12=0,00 | 13=Rechnung 25R001 Malermeister Pinsel | 14=0 | 18=0 | 40=19,00 | 105=0 | 113=0 | 114=03032025 | 119=DE",
@@ -5077,7 +5077,7 @@
   "datev": {
    "bytes": 8253,
    "confirmation": "Nicht exportiert: 3 Bankbewegungen im Zeitraum haben keinen Buchungssatz und stehen nicht im Stapel (Eingänge 469,98 EUR, Ausgänge 0,00 EUR) – 2025-04-09 209,99 EUR; 2025-04-10 50,00 EUR; 2025-04-16 209,99 EUR. Bitte bestätigen, um trotzdem zu exportieren.",
-   "filename": "DATEV_Buchungsstapel_2025_20250101-20251231.csv",
+   "filename": "EXTF_Buchungsstapel_2025_20250101-20251231.csv",
    "header": "\"EXTF\";700;21;\"Buchungsstapel\";12;20250715093000000;;\"\";\"uBuchhaltung\";\"\";70000;99999;20250101;4;20250101;20251231;\"\";\"\";1;0;0;\"EUR\";;\"\";;;\"\";0;;;\"\"",
    "rows": [
     "0=50,00 | 1=H | 2=EUR | 4=0,00 | 6=4400 | 7=1800 | 8=4 | 9=0204 | 10=25R002 | 12=0,00 | 13=Zahlung zu Re. 25R002 | 14=0 | 18=0 | 40=5,00 | 105=0 | 113=0",
@@ -7114,7 +7114,7 @@
   "datev": {
    "bytes": 21490,
    "confirmation": "Nicht exportiert: 3 Bankbewegungen im Zeitraum haben keinen Buchungssatz und stehen nicht im Stapel (Eingänge 477,98 EUR, Ausgänge 0,00 EUR) – 2025-04-09 213,99 EUR; 2025-04-10 50,00 EUR; 2025-04-16 213,99 EUR. Bitte bestätigen, um trotzdem zu exportieren.",
-   "filename": "DATEV_Buchungsstapel_2025_20250101-20251231.csv",
+   "filename": "EXTF_Buchungsstapel_2025_20250101-20251231.csv",
    "header": "\"EXTF\";700;21;\"Buchungsstapel\";12;20250715093000000;;\"\";\"uBuchhaltung\";\"\";70000;99999;20250101;4;20250101;20251231;\"\";\"\";1;0;0;\"EUR\";;\"\";;;\"\";0;;;\"\"",
    "rows": [
     "0=213,99 | 1=S | 2=EUR | 4=0,00 | 6=10000 | 7=4345 | 8=0 | 9=0303 | 10=25R001 | 12=0,00 | 13=Rechnung 25R001 Malermeister Pinsel | 14=0 | 18=0 | 40=7,00 | 105=0 | 113=0 | 114=03032025 | 119=DE",
@@ -9252,7 +9252,7 @@
   "datev": {
    "bytes": 21354,
    "confirmation": "Nicht exportiert: 3 Bankbewegungen im Zeitraum haben keinen Buchungssatz und stehen nicht im Stapel (Eingänge 449,98 EUR, Ausgänge 0,00 EUR) – 2025-04-09 199,99 EUR; 2025-04-10 50,00 EUR; 2025-04-16 199,99 EUR. Bitte bestätigen, um trotzdem zu exportieren.",
-   "filename": "DATEV_Buchungsstapel_2025_20250101-20251231.csv",
+   "filename": "EXTF_Buchungsstapel_2025_20250101-20251231.csv",
    "header": "\"EXTF\";700;21;\"Buchungsstapel\";12;20250715093000000;;\"\";\"uBuchhaltung\";\"\";70000;99999;20250101;4;20250101;20251231;\"\";\"\";1;0;0;\"EUR\";;\"\";;;\"\";0;;;\"\"",
    "rows": [
     "0=199,99 | 1=S | 2=EUR | 4=0,00 | 6=10000 | 7=4340 | 8=0 | 9=0303 | 10=25R001 | 12=0,00 | 13=Rechnung 25R001 Malermeister Pinsel | 14=0 | 18=0 | 105=0 | 113=0 | 114=03032025 | 119=DE",

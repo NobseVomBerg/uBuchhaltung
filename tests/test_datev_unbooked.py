@@ -852,7 +852,7 @@ def test_with_the_confirmation_for_exactly_this_hint_the_batch_is_exported_and_s
 
     csv_bytes, filename = confirmed_export(world.db, *PERIOD)
 
-    assert filename == 'DATEV_Buchungsstapel_2026_20260301-20260331.csv'
+    assert filename == 'EXTF_Buchungsstapel_2026_20260301-20260331.csv'
     assert csv_bytes.startswith(b'"EXTF"') and len(_data_lines(csv_bytes)) == 1          # ein Satz, die sieben fehlen
     assert len([tax for _id, tax in _date_taxes(world.db) if tax]) == 1                  # nur der exportierte Satz
 
@@ -1243,7 +1243,7 @@ def test_over_http_the_export_asks_once_and_then_delivers_the_file(server_port, 
                      form={**form, 'confirm_export': '1', 'confirmed_check': check})
     assert confirmed.status == 200
     assert confirmed.headers['Content-Disposition'] == \
-        'attachment; filename="DATEV_Buchungsstapel_2026_20260301-20260331.csv"'
+        'attachment; filename="EXTF_Buchungsstapel_2026_20260301-20260331.csv"'
     assert confirmed.body.decode('cp1252').startswith('"EXTF"') and len(_data_lines(confirmed.body)) == 1
 
 

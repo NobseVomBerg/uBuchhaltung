@@ -460,7 +460,7 @@ def test_the_hint_never_asks_back_and_the_result_is_the_pair_it_was(db):
 
     result = handlers.handle_datev_export(db, datev_post(FIRST, LAST))
 
-    assert len(result) == 2 and isinstance(result[0], bytes) and result[1] == 'DATEV_Buchungsstapel_2025_20250101-20251231.csv'
+    assert len(result) == 2 and isinstance(result[0], bytes) and result[1] == 'EXTF_Buchungsstapel_2025_20250101-20251231.csv'
     assert result[0].hint == PLURAL.format(n=2)
 
 

@@ -643,7 +643,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                         const objUrl = URL.createObjectURL(blob);
                         const a = document.createElement('a');
                         a.href = objUrl;
-                        a.download = name || 'datev.csv';
+                        a.download = name || 'EXTF_Buchungsstapel.csv';
                         document.body.appendChild(a);
                         a.click();
                         a.remove();

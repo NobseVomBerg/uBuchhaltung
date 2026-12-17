@@ -2078,7 +2078,7 @@ def handle_datev_export(db: Database, post_data: dict):
         db.mark_datev_export(exported_ids, today_iso)
 
         year = date_from[:4]
-        filename = f"DATEV_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
+        filename = f"EXTF_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
         return DatevStack(csv_bytes, ' '.join(filter(None, (_datev_unkeyed_hint(len(unkeyed)), _datev_gwg_hint(db))))), filename
 
     except Exception:
