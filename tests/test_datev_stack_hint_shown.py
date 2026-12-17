@@ -68,12 +68,12 @@ def test_over_http_the_hint_travels_in_a_header_next_to_the_unchanged_file(serve
 
 
 def test_over_http_the_name_starts_with_the_format_mark_and_every_line_ends_with_cr_lf(server_port, auto_login):
-    """Was das einlesende Programm an der Datei verlangt: der Name beginnt mit ``EXTF_``, jede Zeile endet mit CR LF – auch wenn ein Text
-    der Buchung selbst einen Umbruch trägt. Geprüft an den Bytes, die der Server sendet."""
+    """Was das einlesende Programm an der Datei verlangt: der Name beginnt mit ``EXTF_``, jede Zeile endet mit CR LF – auch wenn Text,
+    Belegnummer oder Währung der Buchung selbst einen Umbruch tragen. Geprüft an den Bytes, die der Server sendet."""
     build_world(auto_login.db)
     _plain_expense(auto_login.db)
     auto_login.db.insert_booking(DAY, -5.00, coa_id=_coa(auto_login.db, 6815), counter_coa_id=_coa(auto_login.db, 1800), tax_rate=0.19,
-                                 text='Zeile eins\nZeile zwei\r\nZeile drei', document_number='A\n2', entry_form='purpose_first')
+                                 text='Zeile eins\nZeile zwei\r\nZeile drei', document_number='A\n2', currency='EU\nR\r', entry_form='purpose_first')
 
     answer = _export(server_port, auto_login)
 

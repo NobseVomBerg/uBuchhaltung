@@ -17,7 +17,7 @@ Das Vorlauf-Feld 9 „Exportiert von“ trägt den Text der Einstellung ``datev_
 Spaltenbelegung (0-basiert, 124 Spalten gesamt):
   0  Umsatz (ohne S/H)        – Betrag als dt. Dezimalzahl, kein Vorzeichen
   1  Soll/Haben-Kennzeichen   – "S" oder "H"
-  2  WKZ Umsatz               – Währungscode, z.B. "EUR"
+  2  WKZ Umsatz               – Währungscode, z.B. "EUR"; Steuerzeichen werden wie im Buchungstext zu Leerzeichen
   3  Kurs                     – Wechselkurs (leer = 1,00)
   4  Basis-Umsatz             – dt. Dezimalzahl
   5  WKZ Basis-Umsatz         – Währungscode Basis
@@ -417,7 +417,7 @@ def export_to_datev(bookings, coa_id_to_number: dict,
 
         cols[_C_AMOUNT]      = _fmt_amount(amount)
         cols[_C_SH]          = sh
-        cols[_C_WKZ]         = currency
+        cols[_C_WKZ]         = _text_field(currency)      # wie der Buchungstext: kein Steuerzeichen in der Zeile
         cols[_C_KONTO]       = konto
         cols[_C_GEGENKONTO]  = gegenkonto
         cols[_C_BU]          = str(key)
