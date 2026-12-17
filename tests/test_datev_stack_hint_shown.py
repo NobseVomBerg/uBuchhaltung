@@ -27,7 +27,7 @@ NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert –
 
 DAY = '2026-03-10'
 FORM = {'date_from': '2026-01-01', 'date_to': '2026-12-31'}
-NAME = 'DATEV_Buchungsstapel_2026_20260101-20261231.csv'
+NAME = 'EXTF_Buchungsstapel_2026_20260101-20261231.csv'
 
 
 def _coa(db, number):
@@ -67,6 +67,25 @@ def test_over_http_the_hint_travels_in_a_header_next_to_the_unchanged_file(serve
     assert handlers.DATEV_UNKEYED_RATES_HINT_ONE.encode('cp1252') not in answer.body          # der Hinweis steht nicht in der Datei
 
 
+def test_over_http_the_name_starts_with_the_format_mark_and_every_line_ends_with_cr_lf(server_port, auto_login):
+    """Was das einlesende Programm an der Datei verlangt: der Name beginnt mit ``EXTF_``, jede Zeile endet mit CR LF – auch wenn ein Text
+    der Buchung selbst einen Umbruch trägt. Geprüft an den Bytes, die der Server sendet."""
+    build_world(auto_login.db)
+    _plain_expense(auto_login.db)
+    auto_login.db.insert_booking(DAY, -5.00, coa_id=_coa(auto_login.db, 6815), counter_coa_id=_coa(auto_login.db, 1800), tax_rate=0.19,
+                                 text='Zeile eins\nZeile zwei\r\nZeile drei', document_number='A\n2', entry_form='purpose_first')
+
+    answer = _export(server_port, auto_login)
+
+    assert answer.status == 200
+    assert unquote(answer.headers['X-Filename']).startswith('EXTF_') and unquote(answer.headers['X-Filename']).endswith('.csv')
+    assert answer.headers['Content-Disposition'].startswith('attachment; filename="EXTF_')
+    body = answer.body
+    assert body.endswith(b'\r\n') and not body.endswith(b'\r\n\r\n')
+    assert body.count(b'\r\n') == 4                                    # Vorlauf, Spaltennamen, zwei Buchungen
+    assert body.count(b'\n') == body.count(b'\r') == 4                  # kein einzelnes LF, kein einzelnes CR
+
+
 def test_over_http_a_stack_without_a_hint_carries_no_hint_header(server_port, auto_login):
     build_world(auto_login.db)
     _plain_expense(auto_login.db)
@@ -103,7 +122,7 @@ def test_the_script_fetches_the_stack_follows_a_redirect_and_shows_the_hint_as_t
     assert "fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))})" in script
     assert 'if (r.redirected) { window.location.href = r.url; return null; }' in script
     assert "const hint = plain(r.headers.get('X-Datev-Hint'));" in script and 'note.textContent = hint;' in script
-    assert "const name = plain(r.headers.get('X-Filename'));" in script and "a.download = name || 'datev.csv';" in script
+    assert "const name = plain(r.headers.get('X-Filename'));" in script and "a.download = name || 'EXTF_Buchungsstapel.csv';" in script
     assert "try { return value ? decodeURIComponent(value) : ''; } catch (e) { return ''; }" in script     # ein unlesbarer Kopf ist kein Fehler
     assert 'innerHTML' not in block
     assert DATEV_FETCH_FAILED == 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
@@ -188,7 +207,7 @@ def test_in_node_the_stack_is_saved_and_the_hint_is_shown_as_text(tmp_path, tmp_
 @NO_NODE
 def test_in_node_a_stack_without_a_hint_leaves_the_place_hidden_and_an_unreadable_header_is_no_error(tmp_path, tmp_db):
     state = _run(tmp_path, tmp_db, {'status': 200, 'headers': {'X-Datev-Hint': '%E0%A4%A', 'X-Filename': '%'}})
-    assert state['saved'] == 'datev.csv' and state['note'] == [True, ''] and state['messages'] == []
+    assert state['saved'] == 'EXTF_Buchungsstapel.csv' and state['note'] == [True, ''] and state['messages'] == []
     assert state['disabledAfter'] is False
 
 

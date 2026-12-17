@@ -39,6 +39,8 @@
   speichert ihn und zeigt den Hinweis als Text unter dem Formular. Einer Weiterleitung (Ablehnung, Rückfrage) folgt es; ohne Skript sendet das Formular
   wie immer. Kommt der Stapel nicht an, steht ein fester Satz da (`DATEV_FETCH_FAILED`, bei 403 `DATEV_FETCH_REFUSED`), nie der Text der Antwort
   (`tests/test_datev_stack_hint_shown.py`).
+- **Datei:** Der Name beginnt mit `EXTF_` (`EXTF_Buchungsstapel_<Jahr>_<von>-<bis>.csv`, auch der Ersatzname des Skripts), jede Zeile endet mit
+  CR LF, kein einzelnes LF oder CR in der Datei (`tests/test_datev_stack_hint_shown.py`).
 - **Rechnungskette** (Forderung, „Wartekonto an Erlöskonto“, Gegenbuchung einer Stornorechnung; `booking_kind`): kein Schlüssel, in Spalte 40
   der Satz an jeder Umsatzsteuer-Zeile mit Satz über 0. Leistungsdatum (114) nur an der Forderung – das Ende des Leistungszeitraums der Rechnung, sonst ihr Leistungsdatum (`get_datev_invoice_data`, `service_period`); Land (119) an der Kette (leer/D/Deutschland
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
