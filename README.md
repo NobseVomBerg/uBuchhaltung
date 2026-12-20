@@ -6,8 +6,8 @@
 [![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community%20Apps-f15a2c)](https://ca.unraid.net/apps/ubuchhaltung-1qctvlt0v4igqt)
 
 **Selbst gehostete Buchhaltung für Selbstständige und kleine Unternehmen in
-Deutschland** – Belege, Bankbuchungen, Einnahmen-Überschuss-Rechnung,
-Rechnungen mit XRechnung, Anlagen mit AfA und DATEV-Export. Läuft im eigenen
+Deutschland** – Belege, Kontoauszug-Import (CAMT), Einnahmen-Überschuss-Rechnung,
+E-Rechnungen (ZUGFeRD und XRechnung), Anlagen mit AfA und DATEV-Export. Läuft im eigenen
 Netz (Docker, Unraid, Proxmox oder direkt mit Python); die Daten bleiben bei dir.
 
 > **Status:** In aktiver Weiterentwicklung; neue Versionen erscheinen als
@@ -15,8 +15,8 @@ Netz (Docker, Unraid, Proxmox oder direkt mit Python); die Daten bleiben bei dir
 
 *In English:* uBuchhaltung is a self-hosted bookkeeping web app for freelancers
 and small businesses in Germany – SKR charts of accounts, EÜR (cash-basis
-profit statement), XRechnung e-invoices and DATEV export. The user interface and
-documentation are in German.
+profit statement), CAMT bank statement import, ZUGFeRD and XRechnung
+e-invoices and DATEV export. The user interface and documentation are in German.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">

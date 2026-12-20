@@ -7,7 +7,7 @@
   <Shell>sh</Shell>
   <Support>https://github.com/NobseVomBerg/uBuchhaltung/issues</Support>
   <Project>https://github.com/NobseVomBerg/uBuchhaltung</Project>
-  <Overview>Schlanke, webbasierte Buchhaltungssoftware für Selbstständige und kleine Unternehmen: EÜR, SKR04, Belege, Buchungen, Rechnungen (XRechnung), Angebote, Anlagen/AfA, DATEV-Export. Betrieb für eine Person ohne Anmeldung oder für mehrere Benutzer mit Login (Auswahl bei der Ersteinrichtung im Browser). Alle Daten liegen unter /app/data. – German-language bookkeeping for freelancers and small businesses in Germany.</Overview>
+  <Overview>Buchhaltungssoftware für Selbstständige und kleine Unternehmen: schlank, schnell, selbstgehostet. EÜR, BWA, Umsatzsteuer-Voranmeldung (Werte zum Übertragen), SKR04 (weitere Kontenrahmen anlegbar), Kontoauszug-Import (CAMT, PDF, CSV), Belegerkennung (E-Rechnungen, PDFs mit Text), Rechnungen (ZUGFeRD, XRechnung), Angebote, Anlagen/AfA, Fahrtenbuch, Arbeitszeiten mit Stundenzettel, DATEV-Export, Handy-Seiten für Belege, Zeiten und Fahrten, Einzel- oder Mehrbenutzer. Alle Daten in /app/data und somit leicht zu sichern. – German-language bookkeeping for freelancers and small businesses in Germany.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:2824]</WebUI>
   <Icon>https://raw.githubusercontent.com/NobseVomBerg/uBuchhaltung/main/docs/icon.png</Icon>
