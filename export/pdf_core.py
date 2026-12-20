@@ -13,7 +13,7 @@ Bereitgestellt werden:
   - LOGO_CONTENT_TYPES, logo_extension, logo_content_matches
                                       – Positivliste der Logo-Dateien (Endung, Kennbytes)
   - resolve_logo_path(logo)           – gespeicherten Logo-Wert in eine ladbare Datei auflösen
-  - load_image_xobject(path, ...)     – Bild (Logo) als komprimiertes RGB-XObject laden
+  - load_image_xobject(path, ...)     – Bild (Logo) als komprimiertes RGB-XObject laden (Transparenz auf Weiß)
   - build_single_page_pdf(ops, ...)   – einseitiges A4-PDF/A aus Content-Operatoren bauen
 
 Schriften im erzeugten PDF (eingebettet, PDF/A-3b):  /F1 Liberation Sans ·
@@ -183,6 +183,10 @@ def load_image_xobject(path: str, max_width: int = 600, max_height: int = 320):
     Es werden nur die Formate der Logo-Positivliste geöffnet (``LOGO_PILLOW_FORMATS``: PNG, JPEG,
     GIF, WEBP), gleich wie die Datei heißt: Eine Datei in einem anderen Format ergibt ``None``.
 
+    Ein Bild mit Transparenz (Alphakanal, transparente Palettenfarbe, Farbschlüssel bis 8 Bit)
+    wird auf Weiß gelegt – vor dem Verkleinern nach RGBA, damit der Farbschlüssel nicht in die
+    Ränder gemischt wird. Keine SMask: Das Rechnungs-PDF ist PDF/A-3, ein flaches RGB-Bild genügt.
+
     Returns:
         dict mit Schlüsseln ``data`` (zlib-komprimierte RGB-Bytes), ``width``,
         ``height``, ``filter`` ('/FlateDecode') – oder ``None`` bei Fehler/Datei fehlt.
@@ -193,9 +197,20 @@ def load_image_xobject(path: str, max_width: int = 600, max_height: int = 320):
     try:
         from PIL import Image
         img = Image.open(path, formats=LOGO_PILLOW_FORMATS)
+        # Ein Farbschlüssel bei 16 Bit je Kanal (PNG) bleibt unbeachtet: Pillow vergliche ihn mit dem falschen
+        # Byte und machte falsche Bildpunkte weiß.
+        tile_mode = img.tile[0][3] if img.tile else None
+        sixteen_bit = img.mode.startswith('I') or (isinstance(tile_mode, str) and ';16' in tile_mode)
+        transparent = img.mode in ('RGBA', 'LA', 'PA') or ('transparency' in img.info and not sixteen_bit)
+        if transparent:
+            img = img.convert('RGBA')
         if img.width > max_width or img.height > max_height:
             img.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-        if img.mode != 'RGB':
+        if transparent:
+            flat = Image.new('RGB', img.size, (255, 255, 255))
+            flat.paste(img, mask=img.getchannel('A'))
+            img = flat
+        elif img.mode != 'RGB':
             img = img.convert('RGB')
         rgb_data = img.tobytes()
         return {

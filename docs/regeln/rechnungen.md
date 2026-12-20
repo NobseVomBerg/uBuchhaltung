@@ -9,6 +9,7 @@
   (eingebettet), `xrechnung_invoice.py` (UBL, Download). PDF/A in `export/pdfa.py` für alle PDFs; nur Rechnungen bekommen XML.
 - Schriften: Liberation Sans (OFL 1.1) aus `export/fonts/`, metrisch gleich Helvetica (Layout unverändert), als Untermenge per `fontTools`
   eingebettet, Content-Streams bleiben WinAnsi. Das sRGB-ICC für den OutputIntent erzeugt `tools/make_srgb_icc.py` (Normwerte, keine Fremdlizenz).
+- Logo: Ein Bild mit Transparenz wird auf Weiß gelegt und flach als RGB eingebettet, ohne SMask (`tests/test_pdf_logo_transparency.py`).
 - Validierung: CI-Job `einvoice` prüft `tools/make_einvoice_samples.py`-Beispiele mit Mustang (Version und SHA-256 gepinnt, nur mit
   neuer Prüfsumme ändern); das Werkzeug bricht bei Lücken ab (Prüfung und Mustang müssen übereinstimmen).
 - **Leistungsdatum ist Pflicht** (§ 14 UStG): `handle_invoice_save` lehnt ohne ab (nicht bei Angeboten, versendeten Rechnungen,
