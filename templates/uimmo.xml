@@ -7,7 +7,7 @@
   <Shell>sh</Shell>
   <Support>https://github.com/NobseVomBerg/uImmo/issues</Support>
   <Project>https://github.com/NobseVomBerg/uImmo</Project>
-  <Overview>Selbst gehostete Immobilienverwaltung für das eigene Netz: Objekte und Einheiten, Mietverträge mit Mieterkonto, Kontoauszüge (CAMT, CSV) mit Buchungsvorschlägen, Belege mit Texterkennung, Zählerstände, Nebenkostenabrechnung als PDF. Mehrere Benutzer mit Anmeldung, mehrere Kunden mit getrenntem Bestand; der erste Aufruf im Browser richtet den Administrator ein. Alle Daten liegen unter /data. – Self-hosted property management for landlords in Germany (German-language UI).</Overview>
+  <Overview>Selbst gehostete Immobilienverwaltung für das eigene Netz: Objekte und Einheiten, Mietverträge mit Mieterkonto, Kontoauszüge (CAMT, CSV) mit Buchungsvorschlägen, Belege mit Texterkennung, Zählerstände, Nebenkostenabrechnung als PDF. Mehrere Benutzer mit Anmeldung; auf Wunsch mehrere getrennte Bestände, etwa je Kunde einer Hausverwaltung. Der erste Aufruf im Browser richtet den Administrator und seinen eigenen Bestand ein. Alle Daten liegen unter /data. – Self-hosted property management for landlords in Germany (German-language UI).</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8090]</WebUI>
   <Icon>https://raw.githubusercontent.com/NobseVomBerg/uImmo/main/docs/icon.png</Icon>
