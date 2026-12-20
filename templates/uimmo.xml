@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>uImmo</Name>
+  <Repository>nobsevomberg/uimmo:latest</Repository>
+  <Registry>https://hub.docker.com/r/nobsevomberg/uimmo</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Support>https://github.com/NobseVomBerg/uImmo/issues</Support>
+  <Project>https://github.com/NobseVomBerg/uImmo</Project>
+  <Overview>Selbst gehostete Immobilienverwaltung für das eigene Netz: Objekte und Einheiten, Mietverträge mit Mieterkonto, Kontoauszüge (CAMT, CSV) mit Buchungsvorschlägen, Belege mit Texterkennung, Zählerstände, Nebenkostenabrechnung als PDF. Mehrere Benutzer mit Anmeldung, mehrere Kunden mit getrenntem Bestand; der erste Aufruf im Browser richtet den Administrator ein. Alle Daten liegen unter /data. – Self-hosted property management for landlords in Germany (German-language UI).</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8090]</WebUI>
+  <Icon>https://raw.githubusercontent.com/NobseVomBerg/uImmo/main/docs/icon.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/NobseVomBerg/uBuchhaltung/main/templates/uimmo.xml</TemplateURL>
+  <Config Name="WebUI-Port" Target="8090" Default="8090" Mode="tcp" Description="Port der Weboberfläche" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Daten" Target="/data" Default="/mnt/user/appdata/uimmo" Mode="rw" Description="Alle Nutzdaten: Benutzer, Datenbanken der Kunden, Dokumente, Bilder, Sicherungen" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/uimmo</Config>
+  <Config Name="Demodaten" Target="UIMMO_DEMO" Default="" Mode="" Description="1 = beim Start den Benutzer „demo“ mit erfundenen Demodaten anlegen, falls es ihn noch nicht gibt. Sein Passwort ist öffentlich bekannt: nur zum Ausprobieren, nicht neben echten Daten. Leer lassen für den normalen Betrieb." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Maintainer>
-  <Profile>uBuchhaltung – selbst gehostete Buchhaltung für Selbstständige und kleine Unternehmen in Deutschland: EÜR, BWA, SKR04, Belege, Kontoauszug-Import, E-Rechnungen (ZUGFeRD und XRechnung), Anlagen/AfA, DATEV-Export. Oberfläche auf Deutsch. Entwickelt von unsix IT Engineering.
+  <Profile>uBuchhaltung – selbst gehostete Buchhaltung für Selbstständige und kleine Unternehmen in Deutschland: EÜR, BWA, SKR04, Belege, Kontoauszug-Import, E-Rechnungen (ZUGFeRD und XRechnung), Anlagen/AfA, DATEV-Export. Oberfläche auf Deutsch.
 
-Self-hosted bookkeeping for freelancers and small businesses in Germany (German-language UI).</Profile>
+uImmo – selbst gehostete Immobilienverwaltung für das eigene Netz: Objekte, Mietverträge, Kontoauszüge mit Buchungsvorschlägen, Belege, Nebenkostenabrechnung. Oberfläche auf Deutsch. Fragen und Fehler: https://github.com/NobseVomBerg/uImmo/issues
+
+Entwickelt von unsix IT Engineering.
+
+Self-hosted bookkeeping for freelancers and small businesses, and self-hosted property management for landlords, both for Germany (German-language UI).</Profile>
   <Icon>https://raw.githubusercontent.com/NobseVomBerg/uBuchhaltung/main/docs/icon.png</Icon>
   <WebPage>https://github.com/NobseVomBerg/uBuchhaltung</WebPage>
   <Forum>https://github.com/NobseVomBerg/uBuchhaltung/discussions</Forum>

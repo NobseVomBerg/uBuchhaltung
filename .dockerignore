@@ -18,6 +18,7 @@ tests/
 todo.txt
 license-agpl/
 run_https.ps1
+templates/
 
 # Docker-Dateien selbst
 Dockerfile

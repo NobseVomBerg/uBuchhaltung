@@ -9,6 +9,9 @@
   Das Token geht nur in die Anmelde-Action, der Benutzername wird vor seiner Verwendung geprüft (`tests/test_workflow_docker_hub.py`). Ein abgelaufenes Token lässt den Lauf scheitern – dann entsteht weder Image noch Release.
 - **Release-Images neu bauen** (Sicherheitsupdates des Basis-Images, neuer Ort): den Workflow unter *Actions → Run workflow* auf `main` starten. Er baut `:X.Y.Z`, `:X.Y`, `:X`, `:latest` der aktuellen Version neu und legt keinen zweiten Release an.
   Einen alten Lauf erneut auszuführen ergibt nur `:edge`.
+- **Unraid Community Applications:** Dieses Repo ist bei Unraid das eine Vorlagen-Repository des Kontos (Unraid empfiehlt eines je Konto, kein zweites). `ca_profile.xml` und die Vorlage von uBuchhaltung (`unraid-template.xml`) liegen im Stamm,
+  die Vorlagen weiterer Projekte unter `templates/` – dort `templates/uimmo.xml` für uImmo (Quelltext und Image in `NobseVomBerg/uImmo`, eine gleichlautende Kopie liegt dort als `unraid-template.xml`). Jede Vorlage nennt in `<TemplateURL>` ihre eigene Rohadresse in diesem Repo;
+  Bilder nur von GitHub. `ca_profile.xml` beschreibt alle Apps des Repos (`tests/test_workflow_docker_hub.py`). Geprüft wird über das Portal `ca.unraid.net` (Meine Einsendungen).
 - Container-Standardport 2824; Betriebsdoku in `DEPLOYMENT.md`.
 
 ## Workflows

@@ -106,3 +106,47 @@ def test_the_unraid_template_pulls_from_docker_hub():
     deployment = _read("DEPLOYMENT.md")
     assert "Repository `nobsevomberg/ubuchhaltung:latest`" in deployment
     assert "ghcr.io/nobsevomberg/ubuchhaltung:latest" in deployment
+
+
+RAW = "https://raw.githubusercontent.com/NobseVomBerg/uBuchhaltung/main/"
+
+
+def _templates():
+    """Alle Unraid-Vorlagen des Repos: die eigene im Stamm und die weiterer Projekte unter ``templates/``."""
+    found = ["unraid-template.xml"]
+    folder = os.path.join(ROOT, "templates")
+    found += sorted("templates/" + name for name in os.listdir(folder) if name.endswith(".xml"))
+    return found
+
+
+def test_the_repository_holds_the_templates_of_both_apps():
+    assert _templates() == ["unraid-template.xml", "templates/uimmo.xml"]
+
+
+@pytest.mark.parametrize("path", ["unraid-template.xml", "templates/uimmo.xml"])
+def test_every_unraid_template_has_what_community_applications_checks(path):
+    """Name, Image, Kurztext, Support- und Projektadresse, ein Bild von GitHub – und ab der zweiten Vorlage die eigene Rohadresse."""
+    root = ElementTree.parse(os.path.join(ROOT, *path.split("/"))).getroot()
+    assert root.tag == "Container"
+    for tag in ("Name", "Repository", "Overview", "Category", "Support", "Project", "WebUI"):
+        assert (root.findtext(tag) or "").strip(), tag
+    assert root.findtext("Icon").startswith("https://raw.githubusercontent.com/NobseVomBerg/")
+    if path != "unraid-template.xml":
+        assert root.findtext("TemplateURL") == RAW + path
+
+
+def test_the_uimmo_template_starts_the_uimmo_image():
+    """Die Vorlage unter ``templates/`` gehört zu uImmo: dessen Image von Docker Hub, dessen Port und Datenordner."""
+    root = ElementTree.parse(os.path.join(ROOT, "templates", "uimmo.xml")).getroot()
+    assert root.findtext("Name") == "uImmo"
+    assert root.findtext("Repository") == "nobsevomberg/uimmo:latest"
+    assert root.findtext("Project") == "https://github.com/NobseVomBerg/uImmo"
+    configs = {config.get("Type"): config for config in root.findall("Config")}
+    assert (configs["Port"].get("Target"), configs["Path"].get("Target")) == ("8090", "/data")
+    assert root.findtext("WebUI") == "http://[IP]:[PORT:8090]"
+
+
+def test_the_repository_profile_names_both_apps():
+    """``ca_profile.xml`` liegt im Stamm, hat einen nicht leeren Kurztext und nennt jede App des Repos."""
+    profile = ElementTree.parse(os.path.join(ROOT, "ca_profile.xml")).getroot().findtext("Profile") or ""
+    assert "uBuchhaltung" in profile and "uImmo" in profile
