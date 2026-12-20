@@ -1,18 +1,31 @@
 # Baut das Docker-Image, veröffentlicht es in der GitHub Container Registry
-# (ghcr.io) und legt Releases automatisch an.
+# (ghcr.io) und auf Docker Hub und legt Releases automatisch an.
 #
 #   Push auf main, version.py mit neuer Version   → :1.6.17, :1.6, :1, :latest, :edge
 #     (noch kein Tag v1.6.17)                        danach Tag + GitHub-Release
 #                                                    mit automatischen Release-Notizen
 #   Push auf main ohne neue Version (z. B. Doku)  → nur :edge
 #   Release von Hand veröffentlicht               → :X.Y.Z, :X.Y, :X, :latest
+#   Von Hand gestartet (Actions → Run workflow,   → :X.Y.Z, :X.Y, :X, :latest der
+#     nur auf main)                                  aktuellen Version neu gebaut
 #
 # Ein Versionssprung in version.py ist damit der Release – ohne Klick. Vor dem
 # Bauen laufen Anonymisierungs-Guard und pytest; der Release entsteht erst,
 # wenn das Image gebaut ist. Releases, die ein Workflow mit dem GITHUB_TOKEN
 # anlegt, lösen keine weiteren Workflows aus – deshalb baut dieser Lauf selbst.
-# Neu bauen (z. B. für Sicherheitsupdates des Basis-Images): den Lauf unter
-# Actions erneut ausführen.
+# Die Images eines bestehenden Release neu bauen (z. B. für Sicherheitsupdates
+# des Basis-Images oder um einen neuen Ort zu befüllen): den Workflow unter
+# Actions von Hand auf main starten. Einen alten Lauf erneut auszuführen genügt
+# dafür nicht – der Tag besteht dann schon, es entstünde nur :edge.
+#
+# Docker Hub: Sind im Repo die Variable DOCKERHUB_USERNAME und das Secret
+# DOCKERHUB_TOKEN hinterlegt (Settings -> Secrets and variables -> Actions),
+# geht dasselbe Image mit denselben Tags zusätzlich nach
+# docker.io/<Benutzer>/ubuchhaltung. Ohne beides (etwa in einem Fork) bleibt es
+# bei ghcr.io; ist nur eines von beiden gesetzt, scheitert der Lauf mit einer
+# Meldung. Grund für den zweiten Ort: Die Community Applications von Unraid
+# zeigen als Download-Zahl die Pulls des Docker-Hub-Repositorys – ein Image,
+# das nur auf ghcr.io liegt, hat dort keine Zahl.
 #
 # Einmalig nach dem ersten Lauf: GitHub -> Profil -> Packages -> ubuchhaltung
 # -> Package settings -> "Change visibility" auf Public stellen, damit
@@ -24,6 +37,7 @@ on:
     types: [published]
   push:
     branches: [main]
+  workflow_dispatch:
 
 # Nicht abbrechen: ein laufender Release-Lauf soll sein Image und seinen Tag
 # vollständig anlegen. Weitere Läufe warten.
@@ -99,8 +113,13 @@ jobs:
           APP="$(python3 -c 'import version; print(version.APP_VERSION)')"
           if [ "$EVENT" = "release" ]; then
             TAG="$REL_TAG"; NEW=false; RELEASE=true
+          elif [ "$EVENT" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Von Hand startet der Workflow nur auf main"
+            exit 1
           elif git ls-remote --exit-code --tags origin "refs/tags/v$APP" >/dev/null; then
-            TAG="v$APP"; NEW=false; RELEASE=false
+            # Den Tag gibt es schon: Ein Push veröffentlicht nur :edge, ein Start von Hand baut die Release-Images neu.
+            TAG="v$APP"; NEW=false
+            if [ "$EVENT" = "workflow_dispatch" ]; then RELEASE=true; else RELEASE=false; fi
           else
             TAG="v$APP"; NEW=true; RELEASE=true
           fi
@@ -108,6 +127,32 @@ jobs:
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
           echo "Version $APP – Tag $TAG – Release-Images: $RELEASE – neuer Release: $NEW"
+
+      # Docker Hub ist freiwillig (siehe Kopf der Datei). Der Benutzername wird geprüft,
+      # bevor er Teil eines Image-Namens wird; das Token geht nur in die Anmeldung.
+      - name: Docker Hub eingerichtet?
+        id: hub
+        env:
+          HUB_USER: ${{ vars.DOCKERHUB_USERNAME }}
+          HUB_TOKEN_SET: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          if [ -z "$HUB_USER" ] && [ "$HUB_TOKEN_SET" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "image=docker.io/nicht-eingerichtet/ubuchhaltung" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub ist nicht eingerichtet: Das Image geht nur nach ghcr.io."
+            exit 0
+          fi
+          if [ -z "$HUB_USER" ] || [ "$HUB_TOKEN_SET" != "true" ]; then
+            echo "::error::Docker Hub braucht beides: die Variable DOCKERHUB_USERNAME und das Secret DOCKERHUB_TOKEN"
+            exit 1
+          fi
+          if ! printf '%s' "$HUB_USER" | grep -Eq '^[a-z0-9]{4,30}$'; then
+            echo "::error::DOCKERHUB_USERNAME ist kein Docker-Hub-Benutzername (4 bis 30 Kleinbuchstaben und Ziffern)"
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "image=docker.io/$HUB_USER/ubuchhaltung" >> "$GITHUB_OUTPUT"
+          echo "Docker Hub ist eingerichtet: Das Image geht zusätzlich nach docker.io/$HUB_USER/ubuchhaltung."
 
       - name: Buildx einrichten
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
@@ -118,11 +163,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Bei Docker Hub anmelden
+        if: steps.hub.outputs.enabled == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Tags und Labels ableiten
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5.10.0
         with:
-          images: ghcr.io/nobsevomberg/ubuchhaltung
+          images: |
+            name=ghcr.io/nobsevomberg/ubuchhaltung
+            name=${{ steps.hub.outputs.image }},enable=${{ steps.hub.outputs.enabled }}
           flavor: |
             latest=false
           tags: |

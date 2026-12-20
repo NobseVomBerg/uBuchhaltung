@@ -4,6 +4,11 @@
 
 - Image `ghcr.io/nobsevomberg/ubuchhaltung` (`.github/workflows/docker-publish.yml`). **Ein Versionssprung in `version.py` ist der Release:** Kommt auf `main` eine Version ohne Tag an, baut der Workflow nach den Tests `:X.Y.Z`, `:X.Y`, `:X`, `:latest`
   und legt Tag + GitHub-Release an. Ohne neue Version nur `:edge`. Folge: reine Doku-/CI-Änderungen ohne Versionssprung mergen; jede App-Änderung bekommt ihren PATCH-Sprung und wird mit dem Merge veröffentlicht.
+- **Zwei Orte, ein Image:** Mit der Variable `DOCKERHUB_USERNAME` und dem Secret `DOCKERHUB_TOKEN` im Repo geht dasselbe Image mit denselben Tags zusätzlich nach Docker Hub (`docker.io/<Benutzer>/ubuchhaltung`);
+  ohne beides, etwa in einem Fork, bleibt es bei ghcr.io, mit nur einem von beiden scheitert der Lauf. Grund: Die Community Applications von Unraid zeigen als Download-Zahl die Pulls des Docker-Hub-Repositorys.
+  Das Token geht nur in die Anmelde-Action, der Benutzername wird vor seiner Verwendung geprüft (`tests/test_workflow_docker_hub.py`). Ein abgelaufenes Token lässt den Lauf scheitern – dann entsteht weder Image noch Release.
+- **Release-Images neu bauen** (Sicherheitsupdates des Basis-Images, neuer Ort): den Workflow unter *Actions → Run workflow* auf `main` starten. Er baut `:X.Y.Z`, `:X.Y`, `:X`, `:latest` der aktuellen Version neu und legt keinen zweiten Release an.
+  Einen alten Lauf erneut auszuführen ergibt nur `:edge`.
 - Container-Standardport 2824; Betriebsdoku in `DEPLOYMENT.md`.
 
 ## Workflows
