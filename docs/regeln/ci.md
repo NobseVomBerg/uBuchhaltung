@@ -2,7 +2,7 @@
 
 ## Docker und Release
 
-- Image `ghcr.io/nobsevomberg/ubuchhaltung` (`.github/workflows/docker-publish.yml`). **Ein Versionssprung in `version.py` ist der Release:** Kommt auf `main` eine Version ohne Tag an, baut der Workflow nach den Tests `:X.Y.Z`, `:X.Y`, `:X`, `:latest`
+- Image `nobsevomberg/ubuchhaltung` auf Docker Hub und `ghcr.io/nobsevomberg/ubuchhaltung` (`.github/workflows/docker-publish.yml`); die Unraid-Vorlage und die Beispiele der Doku ziehen von Docker Hub. **Ein Versionssprung in `version.py` ist der Release:** Kommt auf `main` eine Version ohne Tag an, baut der Workflow nach den Tests `:X.Y.Z`, `:X.Y`, `:X`, `:latest`
   und legt Tag + GitHub-Release an. Ohne neue Version nur `:edge`. Folge: reine Doku-/CI-Änderungen ohne Versionssprung mergen; jede App-Änderung bekommt ihren PATCH-Sprung und wird mit dem Merge veröffentlicht.
 - **Zwei Orte, ein Image:** Mit der Variable `DOCKERHUB_USERNAME` und dem Secret `DOCKERHUB_TOKEN` im Repo geht dasselbe Image mit denselben Tags zusätzlich nach Docker Hub (`docker.io/<Benutzer>/ubuchhaltung`);
   ohne beides, etwa in einem Fork, bleibt es bei ghcr.io, mit nur einem von beiden scheitert der Lauf. Grund: Die Community Applications von Unraid zeigen als Download-Zahl die Pulls des Docker-Hub-Repositorys.

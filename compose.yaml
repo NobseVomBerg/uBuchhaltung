@@ -2,7 +2,8 @@
 #   docker compose up -d --build
 #
 # Für Unraid/Proxmox siehe DEPLOYMENT.md – dort wird das fertige Image
-# ghcr.io/nobsevomberg/ubuchhaltung:latest verwendet.
+# nobsevomberg/ubuchhaltung:latest verwendet (Docker Hub; dasselbe Image liegt
+# unter ghcr.io/nobsevomberg/ubuchhaltung).
 #
 # ACHTUNG: ./data ist dasselbe Verzeichnis, das auch ein nativ gestarteter
 # Server (python main.py) benutzt. Container und nativen Server NIE

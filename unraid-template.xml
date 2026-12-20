@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>uBuchhaltung</Name>
-  <Repository>ghcr.io/nobsevomberg/ubuchhaltung:latest</Repository>
-  <Registry>https://ghcr.io</Registry>
+  <Repository>nobsevomberg/ubuchhaltung:latest</Repository>
+  <Registry>https://hub.docker.com/r/nobsevomberg/ubuchhaltung</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Support>https://github.com/NobseVomBerg/uBuchhaltung/issues</Support>

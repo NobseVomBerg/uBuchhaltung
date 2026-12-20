@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/NobseVomBerg/uBuchhaltung/actions/workflows/tests.yml/badge.svg)](https://github.com/NobseVomBerg/uBuchhaltung/actions/workflows/tests.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Docker Ready](https://img.shields.io/badge/Docker-Container-2496ed)](https://github.com/NobseVomBerg/uBuchhaltung/pkgs/container/ubuchhaltung)
+[![Docker Ready](https://img.shields.io/badge/Docker-Container-2496ed)](https://hub.docker.com/r/nobsevomberg/ubuchhaltung)
 [![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community%20Apps-f15a2c)](https://ca.unraid.net/apps/ubuchhaltung-1qctvlt0v4igqt)
 
 **Selbst gehostete Buchhaltung für Selbstständige und kleine Unternehmen in
@@ -31,7 +31,7 @@ Erst einmal ausprobieren – mit erfundenen Beispieldaten, ohne Einrichtung
 (beim Beenden ist alles wieder weg):
 
 ```bash
-docker run --rm -p 2824:2824 -e UBUCHHALTUNG_DEMO=1 ghcr.io/nobsevomberg/ubuchhaltung:latest
+docker run --rm -p 2824:2824 -e UBUCHHALTUNG_DEMO=1 nobsevomberg/ubuchhaltung:latest
 ```
 
 Dann `http://localhost:2824` öffnen: Jeder Besucher arbeitet dort ohne Anmeldung
@@ -45,7 +45,7 @@ Mit Docker (Server, NAS, Unraid, Proxmox & Co.) und eigenem Datenverzeichnis:
 ```bash
 docker run -d --name ubuchhaltung --restart unless-stopped \
   -p 2824:2824 -v /pfad/zu/daten:/app/data \
-  ghcr.io/nobsevomberg/ubuchhaltung:latest
+  nobsevomberg/ubuchhaltung:latest
 ```
 
 Unter Unraid geht es ohne Kommandozeile: im Tab **Apps** (Community Applications)

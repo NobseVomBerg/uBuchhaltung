@@ -170,12 +170,16 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
 
 ## Docker (Unraid, Proxmox, NAS)
 
-Das fertige Image kommt aus der GitHub Container Registry, gebaut und veröffentlicht durch
-`.github/workflows/docker-publish.yml`:
+Das fertige Image baut `.github/workflows/docker-publish.yml` und veröffentlicht es an zwei Orten, mit denselben Tags und
+demselben Inhalt:
 
 ```
-ghcr.io/nobsevomberg/ubuchhaltung:latest
+nobsevomberg/ubuchhaltung:latest            # Docker Hub
+ghcr.io/nobsevomberg/ubuchhaltung:latest    # GitHub Container Registry
 ```
+
+Die Beispiele hier und die Vorlage für Unraid nehmen Docker Hub: Die Community Applications von Unraid zeigen als
+Download-Zahl die Pulls von dort. Wer das Image bisher von ghcr.io zieht, muss nichts ändern.
 
 | Tag | Inhalt |
 |---|---|
@@ -207,7 +211,7 @@ Ein Versionssprung in `version.py` auf `main` ist der Release: Tests, Image, Tag
   (`/mnt/user/appdata/ubuchhaltung`) sind vorbelegt.
 - **Template von Hand:** `unraid-template.xml` aus dem Projektstamm nach `/boot/config/plugins/dockerMan/templates-user/`
   kopieren, dann unter **Docker → Add Container** das Template „uBuchhaltung“ auswählen.
-- **Manuell:** **Docker → Add Container**, Repository `ghcr.io/nobsevomberg/ubuchhaltung:latest`, Port `2824 → 2824`, Pfad
+- **Manuell:** **Docker → Add Container**, Repository `nobsevomberg/ubuchhaltung:latest`, Port `2824 → 2824`, Pfad
   `/mnt/user/appdata/ubuchhaltung → /app/data`.
 
 ### Proxmox
@@ -217,7 +221,7 @@ Docker läuft unter Proxmox üblicherweise in einer VM oder einem LXC mit Docker
 ```bash
 docker run -d --name ubuchhaltung --restart unless-stopped \
   -p 2824:2824 -v /opt/ubuchhaltung/data:/app/data \
-  ghcr.io/nobsevomberg/ubuchhaltung:latest
+  nobsevomberg/ubuchhaltung:latest
 ```
 
 ### Selbst bauen (ohne Registry)
@@ -371,7 +375,7 @@ wieder hinzufügen und das Passwort dann in der Benutzerverwaltung setzen.
 
 `UBUCHHALTUNG_DEMO=1` startet uBuchhaltung mit erfundenen Beispieldaten, ohne Ersteinrichtung:
 
-    docker run -p 2824:2824 -e UBUCHHALTUNG_DEMO=1 ghcr.io/nobsevomberg/ubuchhaltung:latest
+    docker run -p 2824:2824 -e UBUCHHALTUNG_DEMO=1 nobsevomberg/ubuchhaltung:latest
     UBUCHHALTUNG_DEMO=1 python main.py        # Linux/macOS (Windows: $env:UBUCHHALTUNG_DEMO = "1")
 
 - Die Demodaten gehören dem Benutzer `demo` und liegen **ausschließlich unter `data/users/demo/`**. Geladen werden sie nur,

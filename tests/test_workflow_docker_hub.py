@@ -13,6 +13,7 @@ wird, und dass ein Start von Hand die Release-Images neu baut, ohne einen zweite
 """
 import os
 import re
+import xml.etree.ElementTree as ElementTree
 
 import pytest
 
@@ -93,3 +94,15 @@ def test_a_start_by_hand_rebuilds_the_release_images_on_main_only():
     assert ('TAG="v$APP"; NEW=false\n'
             '            if [ "$EVENT" = "workflow_dispatch" ]; then RELEASE=true; else RELEASE=false; fi') in step
     assert "if: needs.build-and-push.outputs.new == 'true'" in workflow      # der Release hängt weiter an NEW
+
+
+def test_the_unraid_template_pulls_from_docker_hub():
+    """Die Vorlage zieht von Docker Hub, weil Unraid die Pulls von dort als Download-Zahl zeigt; README und Betriebsdoku
+    nennen denselben Namen, die Betriebsdoku zusätzlich den zweiten Ort."""
+    root = ElementTree.parse(os.path.join(ROOT, "unraid-template.xml")).getroot()
+    assert root.findtext("Repository") == "nobsevomberg/ubuchhaltung:latest"
+    assert root.findtext("Registry") == "https://hub.docker.com/r/nobsevomberg/ubuchhaltung"
+    assert "docker run --rm -p 2824:2824 -e UBUCHHALTUNG_DEMO=1 nobsevomberg/ubuchhaltung:latest" in _read("README.md")
+    deployment = _read("DEPLOYMENT.md")
+    assert "Repository `nobsevomberg/ubuchhaltung:latest`" in deployment
+    assert "ghcr.io/nobsevomberg/ubuchhaltung:latest" in deployment

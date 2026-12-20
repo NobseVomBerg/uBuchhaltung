@@ -1,5 +1,5 @@
 # uBuchhaltung als Container.
-#   Fertiges Image:  ghcr.io/nobsevomberg/ubuchhaltung   (Build via GitHub Actions)
+#   Fertiges Image:  nobsevomberg/ubuchhaltung (Docker Hub), ghcr.io/nobsevomberg/ubuchhaltung   (Build via GitHub Actions)
 #   Selbst bauen:    docker compose up -d --build        (siehe compose.yaml)
 FROM python:3.13-slim
 
