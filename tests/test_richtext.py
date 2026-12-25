@@ -12,6 +12,7 @@ Der Filter baut seine Ausgabe aus den Tokens von ``html.parser`` neu auf. Für e
 die genaue Ausgabe; bei absichtlich verdrehtem Markup (das ein Parser-Update anders lesen dürfte) zählen
 die Eigenschaften: nur erlaubte Tags, kein Attribut, kein ``<`` oder ``>`` im Text, wohlgeformt, idempotent.
 """
+import html
 import json
 import random
 import re
@@ -22,7 +23,7 @@ import pytest
 from export import richtext
 from export.pdf_document import _richtext_paragraphs
 from export.pdf_invoice import generate_invoice_pdf
-from export.richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext
+from export.richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext, text_as_richtext
 from server import handlers
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document, as_user, row, set_column
@@ -112,6 +113,23 @@ def test_nothing_left_is_none(text):
 
 def test_not_a_string_is_read_as_text():
     assert sanitize_richtext(123) == '123'
+
+
+@pytest.mark.parametrize('text, kept', [
+    ('Mail an <buero@example.com>', 'Mail an &lt;buero@example.com&gt;'), ('<Adresse> und </Adresse>', '&lt;Adresse&gt; und &lt;/Adresse&gt;'),
+    ('5 < 6 und <3', '5 &lt; 6 und &lt;3'), ('<br@x> <big>', '&lt;br@x&gt; &lt;big&gt;'),                   # beginnt wie ein Tag, ist aber keins
+    ('<b>fett</b><BR/>neu <i >kursiv</i>', '<b>fett</b><br>neu <i>kursiv</i>'), ('<b onclick="x">fett</b>', '&lt;b onclick="x"&gt;fett'),       # nur ohne Attribute
+    ('a &amp; b & c&#8364;&#x20ac;&euro;', 'a &amp; b &amp; c€€€'), ('', None), (None, None)])
+def test_the_text_of_a_plain_field_keeps_every_word_and_the_markup_that_is_known(text, kept):
+    assert sanitize_richtext(text_as_richtext(text)) == kept
+
+
+@pytest.mark.parametrize('text', [
+    'Bitte <Object> 7 angeben. Zahlbar bis 20.03.2026.', '<Style> A', 'Maß <svg x="1"> und <math>', '<script>alert(1)</script>Text', '<iframe', 'Preis <i bis 10 Tage',
+    'a <!-- b', '<!-- Notiz -->Text', '<!wichtig> <?> <![CDATA[x]]>', '</object> 7', 'Meier&copy und A&region', 'Bio&regional; frisch', 'A&notiz; B', 'R&D; z', 'x &#1; y', 'x &#; y &#zz; &', 'x &#' + '9' * 5000 + '; y', '1 < 2 > 0 << 3', '<b<c>>'])
+def test_no_character_of_a_plain_field_gets_lost(text):
+    """Auch hinter einem Namen, dessen Inhalt im Editor-Text wegfällt: Das gedruckte Dokument und die E-Rechnung nennen denselben Text."""
+    assert html.unescape(sanitize_richtext(text_as_richtext(text))) == text
 
 
 @pytest.mark.parametrize('text', UNCHANGED + [t for t, _ in REWRITTEN])

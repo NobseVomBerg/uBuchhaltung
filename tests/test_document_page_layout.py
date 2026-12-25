@@ -69,6 +69,14 @@ def test_a_long_customer_name_is_cut_in_the_cell_and_whole_in_the_tooltip(server
     assert '<b>&"x"' not in html
 
 
+@pytest.mark.parametrize('path', ['/invoice', '/invoice?id={invoice}', '/quote', '/quote?id={quote}'])
+def test_every_coloured_button_names_its_colour(server_port, books, path):
+    """Die Schrift dieser Knöpfe ist weiß: Ohne eigene Farbe stünde sie im hellen Schema auf Hellgrau."""
+    html = get(server_port, path.format(invoice=books.invoice, quote=books.quote)).text
+    buttons = [classes.split() for classes in re.findall(r'class="([^"]*\bcoloredButton(?:NoClick)?\b[^"]*)"', html)]
+    assert len(buttons) > 1 and all(any(name.startswith('bg-') for name in classes) for classes in buttons), buttons
+
+
 def test_the_stylesheet_gives_the_form_its_width_and_the_list_the_rest():
     assert rule('.gridDocForm').split() == f'grid-template-columns: minmax(0, 1fr) {FORM_WIDTH};'.split()
     name = rule('.docList td.docName')

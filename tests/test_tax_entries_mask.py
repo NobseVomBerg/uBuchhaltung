@@ -299,12 +299,12 @@ def test_the_entry_script_uses_only_var_and_function_and_sets_values_only_as_val
     code = re.sub(r'//[^\n]*', '', MIXED_ENTRY_JS)
     assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', code)
     assert '=>' not in code and '`' not in code and '${' not in code
-    assert 'textContent' in code and 'createElement' in code
+    assert 'textContent' in code
     for name in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function(', 'dataset'):
         assert name not in MIXED_ENTRY_JS and name not in MIXED_TAX_JS, name                     # ``dataset`` kennt die Attrappe der Tests nicht – getAttribute genügt
     names = set(re.findall(r'function (\w+)\(', code))
     assert names == {'mixOptionRate', 'mixOptionEntry', 'mixOptionExempt', 'mixChosen', 'mixListed', 'mixHeadChosen', 'mixHeadEntry', 'mixRowEntry', 'mixHeadChange',
-                     'mixNote', 'mixHeadTotals'}
+                     'mixNote'}
     assert all(name.startswith('mix') for name in names)
 
 
@@ -1098,7 +1098,7 @@ def test_the_one_step_rounding_of_the_display_is_the_one_of_the_server_and_the_t
 @NO_NODE
 @pytest.mark.parametrize('kind', KINDS)
 def test_with_an_entry_in_the_head_the_tax_line_rounds_once_too_and_with_the_preset_it_stays_as_it_was(world, entries, tmp_path, kind):
-    """0,09 € bei 5,5 %: 0,00 €. 45,00 € bei 10,7 %: 4,815 € ergeben einstufig 4,82 € – die Gleitkomma-Rechnung der Steuerzeile (``calculateTotals``) zeigte 4,81 €."""
+    """0,09 € bei 5,5 %: 0,00 €. 45,00 € bei 10,7 %: 4,815 € ergeben einstufig 4,82 € (als Kommazahl gerechnet 4,81 €)."""
     odd = world.db.insert_tax_rate(label='Satz 10,7 % (erfunden)', bp=1070, kind=STANDARD, revenue_coa_id=entries.coa[4150])
     small = head_doc(kind, world, [item(1, 'Kleinteil', 0.09, 5.5)], entries.reduced, 0.055)
     halves = head_doc(kind, world, [item(1, 'Beratung', 45.0, 10.7)], odd, 0.107, number=number(kind, 101))

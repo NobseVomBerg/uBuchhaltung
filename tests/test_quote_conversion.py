@@ -163,8 +163,7 @@ def test_the_quote_page_shows_the_reason(numbered):
     quote_id = quote(numbered)
     html = PageQuote(numbered, {}, quote_id, err='Dieses Angebot wurde bereits umgewandelt.')
     assert app_msg_arguments(Dom(html)) == ['Dieses Angebot wurde bereits umgewandelt.', 'error']
-    assert 'appMsg(' not in PageQuote(numbered, {}, quote_id).split('Ende gridRightCol')[1].replace(
-        'function appMsg(', '')
+    assert 'function(){appMsg(' in html and 'function(){appMsg(' not in PageQuote(numbered, {}, quote_id)
 
 
 @pytest.fixture
@@ -271,6 +270,39 @@ def test_a_quote_whose_invoice_is_gone_can_change_its_status_again(routed):
     assert status_of(routed, quote_id) == 'accepted'
     routed.update_invoice_status(quote_id, 'converted')       # ein Bestand mit veraltetem Status
     assert quote_status('rejected', quote_id)[0] == 200
+
+
+NOT_CONVERTED = '„Umgewandelt“ wird ein Angebot nur durch „In Rechnung umwandeln“.'
+
+
+@pytest.mark.parametrize('status', ['draft', 'sent', 'accepted', 'rejected'])
+def test_a_quote_becomes_converted_only_with_an_invoice(routed, status):
+    """Von Hand gesetzt gäbe es keine Rechnung dazu – und das Angebot ließe sich nicht mehr umwandeln."""
+    quote_id = quote(routed, status=status)
+    assert quote_status('converted', quote_id) == (409, {'success': False, 'error': NOT_CONVERTED})
+    assert status_of(routed, quote_id) == status
+    quote(routed, '26R900', 'draft', document_type='invoice', source_quote_id=quote_id)
+    assert quote_status('converted', quote_id)[0] == 200 and status_of(routed, quote_id) == 'converted'       # mit einer Rechnung daraus ist es das
+    assert quote_status('converted', quote_id)[0] == 200                                                      # und bleibt es
+
+
+def test_an_outdated_converted_status_can_stay_without_an_invoice(routed):
+    quote_id = quote(routed, status='converted')             # ein Bestand, dessen Rechnung es nicht mehr gibt
+    assert quote_status('converted', quote_id)[0] == 200 and status_of(routed, quote_id) == 'converted'
+
+
+def test_a_new_quote_never_starts_as_converted(routed):
+    resp = quote_save(routed, None, 'converted')
+    assert resp['success'] is True and status_of(routed, resp['quote_id']) == 'draft'
+
+
+@pytest.mark.parametrize('status, offered', [('draft', True), ('sent', True), ('accepted', True), ('rejected', False), ('converted', False)])
+def test_the_page_offers_the_conversion_only_where_the_server_allows_it(numbered, status, offered):
+    quote_id = quote(numbered, status=status)
+    html = PageQuote(numbered, {}, quote_id)
+    assert html.count(f'onclick="convertQuote({quote_id})"') == (2 if offered else 0)                         # das Symbol in der Liste und der Knopf am Angebot
+    choices = html.split('<select id="statusChangeSelect"')[1].split('</select>')[0]
+    assert ('value="converted"' in choices) == (status == 'converted')
 
 
 def test_the_other_quote_statuses_move_freely(routed):

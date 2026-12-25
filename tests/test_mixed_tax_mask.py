@@ -37,7 +37,7 @@ import server.handlers as handlers
 import tax_groups
 from money import round_minor, tax_from_net
 from server import pages_invoice
-from server.pages_invoice import (MIXED_TAX_JS, PageInvoice, mixed_default_key, mixed_rate_choices, mixed_select_html,
+from server.pages_invoice import (MIXED_TAX_JS, ROWS_JS, PageInvoice, mixed_default_key, mixed_rate_choices, mixed_select_html,
                                   mixed_tax_script, rate_key)
 from server.pages_quote import PageQuote
 from tests.document_helpers import post_json
@@ -174,8 +174,8 @@ const vm = require('vm');
 const scenario = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 
 const VOID = new Set(['input', 'br', 'hr', 'img', 'meta', 'link']);
-const ENTITIES = {'&nbsp;': ' ', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#39;': "'", '&amp;': '&'};
-const decode = text => text.replace(/&(?:nbsp|lt|gt|quot|#x27|#39|amp);/g, m => ENTITIES[m]);
+const ENTITIES = {'&nbsp;': ' ', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#39;': "'", '&#10;': '\n', '&#13;': '\r', '&amp;': '&'};
+const decode = text => text.replace(/&(?:nbsp|lt|gt|quot|#x27|#39|#10|#13|amp);/g, m => ENTITIES[m]);
 
 class TextNode {
   constructor(data) { this.data = data; this.parentNode = null; }
@@ -206,6 +206,7 @@ class El {
   set readOnly(v) { if (v) this.attrs.readonly = ''; else delete this.attrs.readonly; }
   get defaultValue() { return this.tag === 'textarea' ? this.textContent : this.attrs.value || ''; }
   focus() { out.focus = this.id || this.className; }
+  scrollIntoView() {}
   get colSpan() { return Number(this.attrs.colspan || 1); }
   set colSpan(v) { this.attrs.colspan = String(v); }
   get options() { return this.children.filter(c => c.tag === 'option'); }
@@ -349,12 +350,12 @@ const document = {
   createElement: tag => new El(String(tag).toLowerCase()), createTextNode: text => new TextNode(String(text)),
 };
 
-const out = {messages: []}, sent = [];
+const out = {messages: []}, sent = [], heard = {};
 const clone = value => JSON.parse(JSON.stringify(value === undefined ? null : value));
 const sandbox = {
-  document, console, window: {location: {href: ''}}, sent,
+  document, console, window: {location: {href: ''}, addEventListener: (type, run) => { heard[type] = run; }}, sent,
   emit: (name, value) => { out[name] = clone(value); },
-  showMessage: (text, type) => out.messages.push([text, type]),
+  record: (text, type) => out.messages.push([text, type]), pageshow: () => heard.pageshow(),
   showConfirm: (text, ok) => ok(), appConfirm: (text, ok) => ok(),
   fetch: (url, options) => {
     sent.push({url, body: JSON.parse(options.body)});
@@ -366,7 +367,7 @@ const run = code => vm.runInContext(code, context);
 sandbox.fire = (el, type) => {
   (el.listeners[type] || []).forEach(fn => fn.call(el, {type, target: el}));
   const inline = el.getAttribute('on' + type);
-  if (inline) run(inline);
+  if (inline) { sandbox.__element = el; run('(function () {' + inline + '\n}).call(__element);'); }        // ``this`` ist das Element
 };
 sandbox.$ = id => document.getElementById(id);
 sandbox.rows = () => document.querySelectorAll('.invoice-item-row');
@@ -389,7 +390,6 @@ sandbox.snap = () => {
 };
 
 (async () => {
-  run('var rowCounter = 1;');
   scenario.sources.forEach(run);
   run(scenario.boot);
   run(scenario.program);
@@ -425,8 +425,6 @@ def extract_function(script, name):
         i += 1
 
 
-PAGE_FUNCTIONS = ('fmtDe', 'parseDe', 'rowQuantity', 'calculateRowTotal', 'calculateTotals', 'attachCalculationListeners', 'addFreeRow',
-                  'addArticleRow', 'removeRow', 'renumberRows')
 SAVE_FUNCTION = {'invoice': 'saveInvoice', 'quote': 'saveQuote'}
 
 # Was die Seite beim Laden verdrahtet (die Zeilen stehen im Skript der Seite; ``page_script`` prüft, dass sie noch dort stehen)
@@ -451,22 +449,21 @@ def page_script(html, kind):
 
 
 def run_mask(tmp_path, html, kind, program, answer=None, real_send=False, zone=None):
-    """Die Maske in Node: das HTML der Seite als DOM, der Block mit den Bausteinen und die Funktionen der Seite (``PAGE_FUNCTIONS``, das Speichern), dazu
+    """Die Maske in Node: das HTML der Seite als DOM, der Block mit den Bausteinen und das Speichern der Seite, dazu
     ``program`` (JavaScript, mit ``emit``, ``fire``, ``tick``, ``type``, ``choose``, ``rows``, ``snap`` …). ``answer``: was ``fetch`` antwortet (ohne:
     keine Antwort). Liefert, was das Programm mit ``emit`` ausgegeben hat, die Meldungen (``messages``) und alles, was die Maske abgeschickt hat
     (``sent``: bei der Rechnung ``sendInvoice(daten, …)`` – es sei denn ``real_send`` –, beim Angebot jede Anfrage an ``fetch``). ``zone``: die Zeitzone
     des Browsers (``TZ`` nur für Node, nie für den Prozess der Tests); ohne Angabe die des Rechners."""
     dom, main, mix = page_script(html, kind)
     body = re.sub(r'<(script|style)\b.*?</\1>', '', html, flags=re.S | re.I)
-    functions = [extract_function(main, name) for name in PAGE_FUNCTIONS + (SAVE_FUNCTION[kind],)]
     prelude = 'var articlesData = ' + json.dumps(data_block(dom, 'articlesData')) + ';'
-    boot = '\n'.join(WIRING) + '\ncalculateTotals();\n'
-    sources = [mix, prelude] + functions
+    boot = 'showMessage = record;\n' + '\n'.join(WIRING) + '\ncalculateTotals();\n'
+    sources = [mix, prelude, extract_function(main, SAVE_FUNCTION[kind])]
     if kind == 'invoice':
         boot += INVOICE_BOOT
-        sources += [extract_function(main, name) for name in ('readPaymentTermDays', 'dueDateAfter')]       # ``saveInvoice`` liest das Zahlungsziel und rechnet die Fälligkeit darüber
+        sources += [extract_function(main, name) for name in ('readPaymentTermDays', 'dueDateAfter', 'dueTooEarly')]       # ``saveInvoice`` liest das Zahlungsziel und rechnet und prüft die Fälligkeit darüber
         if real_send:
-            sources.append(extract_function(main, 'sendInvoice'))
+            sources.append('var initialOpenFields = {};\n' + extract_function(main, 'sendInvoice'))
         else:
             sources.append('function sendInvoice(data) { sent.push(JSON.parse(JSON.stringify(data))); }')
     scenario = {'html': body, 'sources': sources, 'boot': boot, 'program': program, 'answer': answer}
@@ -1028,42 +1025,43 @@ def test_the_rounding_of_the_display_is_the_one_of_the_server(world, tmp_path):
 
 # ── 3. Statisch: kein neues innerHTML mit Daten, nur var und function ────────
 
-# Die bekannten Stellen mit ``innerHTML`` in den Skripten der Masken: feste Vorlagen ohne Daten (``${rowCounter}`` ist eine Zahl), eine leere Anzeige,
-# die ``<strong>``-Zeile des Gesamtbetrags (eine formatierte Zahl) und – beim Angebot – das Lesen der Textfelder. Kommt eine hinzu, ist zu klären, ob sie
-# Daten in Markup setzt.
+# ``innerHTML`` in den Skripten der Masken: gelesen werden die Textfelder des Angebots, gesetzt wird es nirgends – neue Zeilen, Treffer der Suche und Beträge entstehen mit
+# createElement und textContent.
 KNOWN_INNER_HTML = {
-    'invoice': ["addressDisplay.innerHTML = '';", 'newRow.innerHTML = `', 'newRow.innerHTML = `',
-                "document.getElementById('sum_gross').innerHTML = '<strong>' + fmtDe(sumGross) + ' €</strong>';"],
-    'quote': ["if (!id) { disp.innerHTML=''; num.value=''; return; }", 'r.innerHTML = `', 'r.innerHTML = `',
-              "document.getElementById('sum_gross').innerHTML = '<strong>' + fmtDe(net+tax) + ' €</strong>';",
-              "introText: document.getElementById('intro_text_editor').innerHTML || null,",
+    'invoice': [],
+    'quote': ["introText: document.getElementById('intro_text_editor').innerHTML || null,",
               "closingText: document.getElementById('closing_text_editor').innerHTML || null,"],
 }
 
 
 @pytest.mark.parametrize('kind', KINDS)
-def test_the_masks_set_no_new_markup_the_known_templates_carry_no_data(world, kind):
+def test_the_masks_never_set_markup(world, kind):
     _dom, main, mix = page_script(page_of(kind, world), kind)
 
     lines = [line.strip() for line in main.splitlines() if 'innerHTML' in line]
     assert lines == KNOWN_INNER_HTML[kind]
-    for name in ('addFreeRow', 'addArticleRow'):
-        template = re.search(r'innerHTML = `(.*?)`', extract_function(main, name), re.S).group(1)
-        assert re.findall(r'\$\{[^}]*\}', template) == ['${rowCounter}']                 # nur die laufende Nummer, keine Daten
     for name in ('outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function('):
-        assert name not in mix, name
+        assert name not in mix and name not in main, name
     assert not re.search(r'innerHTML\s*[+]?=(?!=)', mix)                                       # gelesen werden darf es (``docState``), gesetzt nie
 
 
-def test_the_new_script_uses_only_var_and_function_and_sets_values_only_as_values_or_text():
-    code = re.sub(r'//[^\n]*', '', MIXED_TAX_JS)
+@pytest.mark.parametrize('source', [MIXED_TAX_JS, ROWS_JS], ids=['Satz je Position', 'Positionen und Summen'])
+def test_the_shared_script_uses_only_var_and_function_and_sets_values_only_as_values_or_text(source):
+    code = re.sub(r'//[^\n]*', '', source)
     assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', code)
     assert '=>' not in code and '`' not in code and '${' not in code
     assert 'textContent' in code and 'createElement' in code and '.value' in code
-    assert '</script' not in MIXED_TAX_JS.lower()
+    assert '</script' not in source.lower()
+
+
+def test_the_functions_of_the_shared_script():
+    code = re.sub(r'//[^\n]*', '', MIXED_TAX_JS)
     assert set(re.findall(r'function (\w+)\(', code)) == {
-        'mixOn', 'mixKey', 'mixKnown', 'mixDefaultRate', 'mixArticleRate', 'mixAddCell', 'mixAttach', 'mixToggle', 'mixSync', 'mixRoundDiv',
+        'mixOn', 'mixKey', 'mixKnown', 'mixDefaultRate', 'mixArticleRate', 'mixAddCell', 'mixAttach', 'mixToggle', 'mixSync',
         'mixTax', 'mixLabel', 'mixGroups', 'mixRateRow', 'mixTotals', 'mixRowRate', 'mixInit'}          # alle mit dem Präfix mix
+    assert set(re.findall(r'function (\w+)\(', re.sub(r'//[^\n]*', '', ROWS_JS))) == {
+        'fmtDe', 'rowQuantity', 'rowPrice', 'rowText', 'rowCents', 'calculateRowTotal', 'showTotals', 'calculateTotals', 'attachCalculationListeners', 'rowField', 'addRow', 'addFreeRow',
+        'addArticleRow', 'removeRow', 'renumberRows', 'filterArticles', 'searchMark', 'searchKey', 'selectArticle'}
 
 
 @pytest.mark.parametrize('kind', KINDS)

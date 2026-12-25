@@ -13,14 +13,14 @@ import datetime
 import html as _html
 from db import Database
 from db.invoice_payments import has_mixed_rates
-from db.invoices import SERVICE_PERIOD_MESSAGE, InvoiceCol
+from db.invoices import QUOTE_CONVERTIBLE_STATUSES, SERVICE_PERIOD_MESSAGE, InvoiceCol
 from money import fmt_eur
 from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
 from .pages import Header1, Header2, Header3, Footer, logo_url, script_json
-from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, _json_for_script, article_json, document_submenu,
-                            entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script, outdated_parts, outdated_text,
-                            saved_state_script)
+from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, _json_for_script, add_rows_html, article_json,
+                            description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
+                            outdated_parts, outdated_text, saved_state_script)
 from .richtext import sanitize_richtext
 
 
@@ -124,7 +124,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             s += (f'<a href="javascript:void(0);" onclick="handleQuotePDF({qid}, {pdf_exists})" '
                   'class="action-icon" title="PDF">&#128196;</a> ')
             s += f"<a href='/quote?id={qid}' class='action-icon' title='Bearbeiten'>&#9998;</a> "
-            if status != 'converted':
+            if (status or 'draft') in QUOTE_CONVERTIBLE_STATUSES:
                 s += (f'<a href="javascript:void(0);" onclick="convertQuote({qid})" '
                       'class="action-icon" title="In Rechnung umwandeln">&#10138;</a> ')
             s += (f'<a href="javascript:void(0);" onclick="deleteQuote({qid})" '
@@ -279,7 +279,9 @@ def _quote_form_html(db: Database, quote_id=None):
         label = _html.escape(str(QUOTE_STATUS_LABELS.get(quote_status, quote_status)))
         status_opts = ''.join(
             f'<option value="{k}"{" selected" if k == quote_status else ""}>{v}</option>'
-            for k, v in QUOTE_STATUS_LABELS.items())
+            for k, v in QUOTE_STATUS_LABELS.items() if k != 'converted' or quote_status == 'converted')     # „Umgewandelt“ wird ein Angebot nur durch eine Rechnung
+        convert_button = (f'<button onclick="convertQuote({quote_id})" class="coloredButton btn-sm bg-orange">➔ In Rechnung umwandeln</button>'
+                          if (quote_status or 'draft') in QUOTE_CONVERTIBLE_STATUSES else '')
         s += f'''
         <table width="100%">
             <tr><td>Status:</td><td>
@@ -294,7 +296,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 <button onclick="saveQuote()" class="coloredButton btn-sm bg-green">💾 Speichern</button>
                 <button onclick="window.location.href='/quote'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
                 <button onclick="generateQuotePDF()" class="coloredButton btn-sm bg-blue">📄 PDF</button>
-                <button onclick="convertQuote({quote_id})" class="coloredButton btn-sm bg-orange">➔ In Rechnung umwandeln</button>
+                {convert_button}
                 <button onclick="appConfirmPost('/quote/delete?id={quote_id}', 'Angebot wirklich löschen?')" class="coloredButton btn-sm bg-red">🗑 Löschen</button>
             </div></td></tr>
         </table>'''
@@ -382,13 +384,13 @@ def _quote_form_html(db: Database, quote_id=None):
     if existing_items:
         for idx, item in enumerate(existing_items, 1):
             quantity = _html.escape(str(item[5])); unit = _html.escape(str(unit_display(item[6])))
-            description = _html.escape(str(item[4] or '')); price = _html.escape(str(item[7])); total = item[8]
+            price = _html.escape(str(item[7])); total = item[8]
             s += f'''
-                <tr class="invoice-item-row" data-row="{idx}">
+                <tr class="invoice-item-row">
                     <td>{idx}</td>
                     <td><input type="number" class="item-quantity" value="{quantity}" min="0" step="0.01" style="width:60px;"></td>
                     <td><input type="text" class="item-unit" value="{unit}" style="width:60px;"></td>
-                    <td><input type="text" class="item-description" value="{description}" style="width:100%;"></td>
+                    <td><input type="text" class="item-description" {description_attrs(item[4])} style="width:100%;"></td>
                     {mixed_cell_html(item[ITEM_TAX_RATE], '', choices, item_snapshot(item))}
                     <td><input type="number" class="item-price" value="{price}" min="0" step="0.01" style="width:80px;"> €</td>
                     <td class="item-total" style="text-align:right;">{fmt_eur(total)}</td>
@@ -396,7 +398,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 </tr>'''
     else:
         s += '''
-                <tr class="invoice-item-row" data-row="1">
+                <tr class="invoice-item-row">
                     <td>1</td>
                     <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width:60px;"></td>
                     <td><input type="text" class="item-unit" value="Stk." style="width:60px;"></td>
@@ -438,19 +440,7 @@ def _quote_form_html(db: Database, quote_id=None):
             </tfoot>
         </table>
 
-        <div style="margin:10px 0;" class="no-pdf">
-            <button type="button" onclick="addFreeRow()" style="margin-right:10px;">+ Position frei editierbar hinzufügen</button>
-            <span style="position:relative; display:inline-block;">
-                <input type="text" id="articleComboInput" placeholder="Artikel suchen …"
-                       style="width:280px; padding:4px 8px;" autocomplete="off"
-                       oninput="filterArticles(this.value)" onfocus="filterArticles(this.value)"
-                       onblur="setTimeout(()=>document.getElementById('articleDropdown').style.display='none',150)">
-                <div id="articleDropdown" style="display:none; position:absolute; top:100%; left:0;
-                     width:440px; background:#fff; border:1px solid #ccc; border-radius:4px;
-                     max-height:280px; overflow-y:auto; z-index:999;
-                     box-shadow:0 2px 8px rgba(0,0,0,0.18);"></div>
-            </span>
-        </div>
+        ''' + add_rows_html() + '''
 
         <!-- Schlusstext -->
         <div class="invoice-richtext-toolbar no-pdf">
@@ -481,7 +471,7 @@ def _quote_form_html(db: Database, quote_id=None):
     s += 'const articlesData = ' + _json_for_script(art_dict) + ';\n'
     s += '''
         if (!document.getElementById('quote_date').value) {
-            document.getElementById('quote_date').valueAsDate = new Date();
+            document.getElementById('quote_date').value = docToday();
         }
         const isEditMode = document.getElementById('is_edit_mode').value === 'true';
 
@@ -500,7 +490,7 @@ def _quote_form_html(db: Database, quote_id=None):
             const id = document.getElementById('customer_select').value;
             const disp = document.getElementById('customer_address_display');
             const num = document.getElementById('customer_number');
-            if (!id) { disp.innerHTML=''; num.value=''; return; }
+            if (!id) { disp.textContent=''; num.value=''; return; }
             const c = customersData[id];
             if (!c) return;
             const dn = c.company || c.name;
@@ -511,124 +501,6 @@ def _quote_form_html(db: Database, quote_id=None):
             disp.textContent = a; num.value = c.customer_number;
         }
 
-        // Name und Einheit der Artikel stammen aus den Stammdaten: Sie kommen als DOM-Knoten
-        // (textContent) in die Seite, nie als Markup.
-        function filterArticles(query) {
-            const dropdown = document.getElementById('articleDropdown');
-            const q = query.toLowerCase();
-            const entries = Object.entries(articlesData).filter(([id, a]) =>
-                !q || a.name.toLowerCase().includes(q)
-            );
-            if (!entries.length) { dropdown.style.display = 'none'; return; }
-            dropdown.textContent = '';
-            entries.forEach(([id, a]) => {
-                const option = document.createElement('div');
-                option.className = 'article-option';
-                option.addEventListener('mousedown', () => selectArticle(id));
-                const name = document.createElement('strong');
-                name.textContent = a.name;
-                const meta = document.createElement('span');
-                meta.className = 'article-option-meta';
-                meta.textContent = a.unit + ' · ' + fmtDe(a.price) + ' € · ' + a.taxRate + '%';
-                option.appendChild(name);
-                option.appendChild(meta);
-                dropdown.appendChild(option);
-            });
-            dropdown.style.display = 'block';
-        }
-        function selectArticle(articleId) {
-            addArticleRow(articleId);
-            document.getElementById('articleComboInput').value = '';
-            document.getElementById('articleDropdown').style.display = 'none';
-        }
-
-        let rowCounter = 1;
-        function addFreeRow() {
-            rowCounter++;
-            const tb = document.getElementById('quote_items_body');
-            const r = document.createElement('tr');
-            r.className='invoice-item-row'; r.setAttribute('data-row', rowCounter);
-            r.innerHTML = `
-                <td>${rowCounter}</td>
-                <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width:60px;"></td>
-                <td><input type="text" class="item-unit" value="Stk." style="width:60px;"></td>
-                <td><input type="text" class="item-description" style="width:100%;"></td>
-                <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width:80px;"> €</td>
-                <td class="item-total" style="text-align:right;">0,00 €</td>
-                <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color:red;">✕</button></td>`;
-            mixAddCell(r, mixDefaultRate());
-            tb.appendChild(r); attachCalculationListeners(r); calculateTotals(); artMark();
-        }
-        function addArticleRow(articleId) {
-            const a = articlesData[articleId]; if (!a) return;
-            rowCounter++;
-            const tb = document.getElementById('quote_items_body');
-            const r = document.createElement('tr');
-            r.className='invoice-item-row'; r.setAttribute('data-row', rowCounter); r.setAttribute('data-article-id', articleId);
-            // Das Gerüst enthält keine Artikeldaten; Einheit, Text und Preis kommen als Wert in die
-            // Felder (in das Markup eingesetzt, bräche ein " im Namen aus dem Attribut)
-            r.innerHTML = `
-                <td>${rowCounter}</td>
-                <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width:60px;"></td>
-                <td><input type="text" class="item-unit" style="width:60px;"></td>
-                <td><input type="text" class="item-description" style="width:100%;"></td>
-                <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width:80px;"> €</td>
-                <td class="item-total" style="text-align:right;">0,00 €</td>
-                <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color:red;">✕</button></td>`;
-            r.querySelector('.item-unit').value = a.unit;
-            r.querySelector('.item-description').value = a.description ? a.name + ' - ' + a.description : a.name;
-            r.querySelector('.item-price').value = a.price;
-            mixAddCell(r, mixArticleRate(a));
-            tb.appendChild(r); attachCalculationListeners(r); calculateTotals(); artMark();
-        }
-        function removeRow(b){ b.closest('tr').remove(); renumberRows(); calculateTotals(); artMark(); }
-        function renumberRows(){
-            const rows = document.querySelectorAll('.invoice-item-row');
-            rows.forEach((row,i)=>{ row.querySelector('td:first-child').textContent=i+1; row.setAttribute('data-row', i+1); });
-            rowCounter = rows.length;
-        }
-        // Betrags-Anzeige/-Parsing im deutschen Format (Tausenderpunkt, Dezimalkomma).
-        // Die Anzeigefelder werden von den Berechnungen zurückgelesen – daher immer
-        // über fmtDe/parseDe, nie nur '.'/',' tauschen.
-        function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
-        function parseDe(t) { return parseFloat(String(t).replace(/<[^>]*>/g, '').replace('€', '').replace(/\\./g, '').replace(',', '.').trim()); }
-        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
-        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
-        function rowQuantity(row){
-            const q = parseFloat(row.querySelector('.item-quantity').value);
-            return Number.isFinite(q) ? q : 1;
-        }
-        function calculateRowTotal(row){
-            const q = rowQuantity(row);
-            const p = parseFloat(row.querySelector('.item-price').value)||0;
-            row.querySelector('.item-total').textContent = fmtDe(q*p) + ' €';
-        }
-        function calculateTotals(){
-            // Der Hinweis „vorbelegt ohne Umsatzsteuer“ gilt nur, solange das Häkchen aus ist
-            const taxNote = document.getElementById('tax_prefill_note');
-            if (taxNote) taxNote.hidden = document.getElementById('show_tax').checked;
-            let net = 0;
-            document.querySelectorAll('.invoice-item-row').forEach(row=>{
-                calculateRowTotal(row);
-                net += parseDe(row.querySelector('.item-total').textContent)||0;
-            });
-            document.getElementById('sum_net').textContent = fmtDe(net) + ' €';
-            document.getElementById('tax_base').textContent = fmtDe(net);
-            const showTax = document.getElementById('show_tax').checked;
-            const taxRow = document.getElementById('tax_row');
-            if (taxRow) taxRow.style.display = showTax ? '' : 'none';
-            const tr = showTax ? (parseFloat(document.getElementById('tax_rate').value)||0) : 0;
-            const tax = net*(tr/100);
-            document.getElementById('tax_amount').textContent = fmtDe(tax) + ' €';
-            document.getElementById('sum_gross').innerHTML = '<strong>' + fmtDe(net+tax) + ' €</strong>';
-            // Steuersatz je Position: eine Steuerzeile je Satz (ohne das Häkchen räumt der Aufruf nur auf)
-            mixTotals();
-        }
-        function attachCalculationListeners(row){
-            row.querySelector('.item-quantity').addEventListener('input', calculateTotals);
-            row.querySelector('.item-price').addEventListener('input', calculateTotals);
-            mixAttach(row);
-        }
         document.getElementById('tax_rate').addEventListener('input', calculateTotals);
         document.querySelectorAll('.invoice-item-row').forEach(attachCalculationListeners);
         calculateTotals();
@@ -636,15 +508,12 @@ def _quote_form_html(db: Database, quote_id=None):
         updateOwnCompany();
         if (isEditMode) { updateCustomerAddress(); }
 
-        function showMessage(text, type){
-            type = type || 'success';
-            const bar = document.getElementById('quote_msg'); if(!bar) return;
-            const st = {success:'background:#d4edda;color:#155724;border:1px solid #c3e6cb',
-                        error:'background:#f8d7da;color:#721c24;border:1px solid #f5c6cb',
-                        warn:'background:#fff3cd;color:#856404;border:1px solid #ffc107'};
-            bar.setAttribute('style', (st[type]||st.success) + ';display:block;padding:10px 16px;border-radius:4px;margin-bottom:10px;');
-            bar.textContent = text;
-            if (type !== 'error') setTimeout(()=>{ bar.style.display='none'; }, 6000);
+        // Was die Maske aus ihren Feldern ableitet, neu bestimmen
+        function docRefresh() {
+            updateOwnCompany();
+            updateCustomerAddress();
+            mixHeadChange();                   // der Satz im Kopf und alle Summen
+            artMark();
         }
 
         function saveQuote(){
@@ -655,7 +524,7 @@ def _quote_form_html(db: Database, quote_id=None):
             if (!ownId) { showMessage('Bitte eigene Firma auswählen.', 'error'); return; }
             const custId = document.getElementById('customer_select').value;
             if (!custId) { showMessage('Bitte Kunde auswählen.', 'error'); return; }
-            const number = document.getElementById('quote_number').value;
+            const number = document.getElementById('quote_number').value.trim();
             if (!number) { showMessage('Bitte Angebotsnummer eingeben.', 'error'); return; }
             const date = document.getElementById('quote_date').value;
             if (!date) { showMessage('Bitte Angebotsdatum wählen.', 'error'); return; }
@@ -677,14 +546,14 @@ def _quote_form_html(db: Database, quote_id=None):
             if (!docRowsReady()) return;
             const items = [];
             document.querySelectorAll('.invoice-item-row').forEach((row,i)=>{
-                const desc = row.querySelector('.item-description').value;
+                const desc = rowText(row);
                 if (!desc.trim()) return;
                 const item = {
                     position: i+1,
                     quantity: rowQuantity(row),
                     unit: row.querySelector('.item-unit').value,
                     description: desc,
-                    unitPrice: parseFloat(row.querySelector('.item-price').value)||0,
+                    unitPrice: rowPrice(row),
                     taxRate: mixed ? mixRowRate(row) : taxRate
                 };
                 // Ein Steuersatz aus den Stammdaten, den der Satz allein nicht trägt, geht mit seiner ID mit (als letzter Schlüssel der Position)
@@ -708,17 +577,22 @@ def _quote_form_html(db: Database, quote_id=None):
             if (isEdit) data.quoteId = parseInt(quoteId);
             // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
             if (!mixed && showTax && mixHeadEntry() !== null) data.taxRateId = mixHeadEntry();
+            const sent = docState();
             fetch('/quote/save', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)})
                 .then(r=>r.json())
                 .then(d=>{
                     if (!d.success) { showMessage('Fehler beim Speichern: '+(d.error||'?'), 'error'); return; }
-                    // Ein zweites Speichern, bevor neu geladen ist, ändert dieses Angebot, statt ein weiteres anzulegen
-                    document.getElementById('quote_id').value = String(d.quote_id);
-                    docSaved();
-                    const target = '/quote?id=' + d.quote_id;
-                    // Gespeichert, aber mit Hinweis (veraltetes PDF): kurz anzeigen, dann weiter
-                    if (d.warning) { showMessage(d.warning, 'warn'); docReload(target, 4000); }
-                    else window.location.href = target;
+                    docSaved(sent, function() {
+                        if (d.quote_number) document.getElementById('quote_number').value = d.quote_number;
+                        // Ein zweites Speichern, bevor neu geladen ist, ändert dieses Angebot, statt ein weiteres anzulegen
+                        document.getElementById('quote_id').value = String(d.quote_id);
+                    });
+                    // Gespeichert, aber mit Hinweis (veraltetes PDF; der Vorschlag war inzwischen vergeben – dann gilt die Nummer des Servers): kurz anzeigen, dann weiter
+                    if (d.quote_number) {
+                        docDone('/quote?id=' + d.quote_id, 'Gespeichert mit der Angebotsnummer ' + d.quote_number + ' (der Vorschlag ' + number + ' war inzwischen vergeben).', 'info', 3500);
+                    } else {
+                        docDone('/quote?id=' + d.quote_id, d.warning, 'warn', 4000);
+                    }
                 })
                 .catch(e=>showMessage('Fehler: '+e, 'error'));
         }

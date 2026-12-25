@@ -109,6 +109,23 @@ def rate_label(key):
     return key.replace('.', ',') + ' %'
 
 
+def one_line(text):
+    """Ein Text für ein einzeiliges Feld: Jeder Zeilenumbruch wird ein Leerzeichen – der Browser ließe ihn weg, und die Zeilen klebten zusammen."""
+    text = str(text)
+    if '\n' not in text and '\r' not in text:
+        return text
+    return ' '.join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def description_attrs(text):
+    """Die Attribute des Felds „Bezeichnung“ einer gespeicherten Position, maskiert: der Text in einer Zeile und, wenn er mehrere hat, der gespeicherte in ``data-text`` – ihn
+    schickt das Speichern zurück, solange niemand das Feld ändert (``rowText``)."""
+    stored = str(text or '')
+    shown = one_line(stored)
+    raw = '' if shown == stored else ' data-text="' + _html.escape(stored).replace('\r', '&#13;').replace('\n', '&#10;') + '"'
+    return f'value="{_html.escape(shown)}"{raw}'
+
+
 def article_json(article):
     """Ein Artikel (eine Zeile von ``Database.fetch_articles`` bzw. ``get_article_by_id``) als Eintrag von ``articlesData`` – für die Masken von Rechnung und Angebot und für die Antwort von
     ``POST /articles/quick-add``: EINE Form für beide. ``mixRate``: der Auswahlwert für „Steuersatz je Position“ (``rate_key``; ``None``, wenn der Satz sich nicht lesen lässt)."""
@@ -119,7 +136,7 @@ def article_json(article):
         'price': float(article[3]) if article[3] is not None else 0,  # Decimal -> JSON-fähig
         'taxRate': article[4] if article[4] is not None else 19,  # 0% nicht zu 19% verfälschen
         'mixRate': rate_key(article[4]),
-        'description': article[5] or ''
+        'description': one_line(article[5] or '')     # sie kommt in das einzeilige Feld „Bezeichnung“
     }
 
 
@@ -310,7 +327,7 @@ TAX_NOTE_HTML = '<p class="hint" id="tax_note" hidden></p>'
 
 
 # Die Bausteine im Browser: Auswahl je Zeile, Häkchen, Summenzeilen je Satz. Nur var und function, Werte nur über .value, .textContent und createElement (nie als
-# HTML-Text). Der Block steht VOR dem Skript der Seite und ruft dessen Funktionen (calculateTotals, fmtDe, parseDe) erst beim Aufruf. ``__MIX_RATES__`` ist die
+# HTML-Text). Der Block steht VOR dem Skript der Seite; Zeilen, Summen und Beträge (``ROWS_JS``) stehen im selben Block. ``__MIX_RATES__`` ist die
 # Liste der wählbaren Steuersätze als JSON (``script_json``).
 #
 # Zwei Teile in EINEM Block (``mixed_tax_script``): ``MIXED_ENTRY_JS`` liest die Angaben der Einträge der Stammdaten von den Optionen (Satz, ID, steuerfrei, Grund) und
@@ -396,22 +413,6 @@ MIXED_ENTRY_JS = r'''
             }
             note.textContent = reasons.length ? 'Grund der Steuerbefreiung (steht so auf der Rechnung): ' + reasons.join(' | ') : '';
             note.hidden = !reasons.length;
-        }
-
-        // Ohne das Häkchen mit einem Eintrag im Kopf (er schickt eine ID: ein Satz mit Nachkommastellen, steuerfrei, mit eigenem Erlöskonto): Die Steuer ist die einer Gruppe mit
-        // Momentaufnahme – das Netto mal der Satz, EINMAL auf den Cent gerundet (EN 16931). Ein Satz ohne Eintrag bleibt bei der Rechnung von calculateTotals, wie sie war.
-        function mixHeadTotals() {
-            var option = mixHeadChosen();
-            var tax = document.getElementById('show_tax');
-            if (!option || !tax || !tax.checked || mixOptionEntry(option) === null) return;
-            var net = Math.round((parseDe(document.getElementById('sum_net').textContent) || 0) * 100);
-            var cents = mixTax(net, parseFloat(mixOptionRate(option)), true);
-            document.getElementById('tax_amount').textContent = fmtDe(cents / 100) + ' €';
-            var gross = document.getElementById('sum_gross');
-            gross.textContent = '';
-            var strong = document.createElement('strong');
-            strong.textContent = fmtDe((net + cents) / 100) + ' €';
-            gross.appendChild(strong);
         }
 '''
 
@@ -541,21 +542,15 @@ MIXED_TAX_JS = r'''
             }
         }
 
-        // ``value`` durch ``divisor`` (ganze Zahlen, nicht negativ), kaufmännisch gerundet (ab der Hälfte auf) – ohne Fließkomma-Division.
-        function mixRoundDiv(value, divisor) {
-            var rest = value % divisor;
-            var quotient = (value - rest) / divisor;
-            return rest * 2 >= divisor ? quotient + 1 : quotient;
-        }
-
-        // Die Steuer einer Satzgruppe in Cent: Nettosumme (Cent) mal Satz, kaufmännisch gerundet (halb weg von null) – so, wie der Server es tut, und nur mit ganzen Zahlen, nie mit
-        // Zwischenwerten als Kommazahl. Zweistufig (money.tax_from_net rundet auf Minor Units, round_minor danach auf den Cent) für eine Gruppe ohne Eintrag der Stammdaten, wie
-        // immer; EINMAL gerundet (``exact``, EN 16931: das Netto mal der Satz, dann auf den Cent) für eine Gruppe, deren Positionen die Momentaufnahme eines Eintrags tragen.
+        // Die Steuer einer Satzgruppe in Cent: Nettosumme (Cent) mal Satz, kaufmännisch gerundet (halb weg von null) – so, wie der Server es tut (tax_groups.group_tax), und nur mit ganzen
+        // Zahlen, nie mit Zwischenwerten als Kommazahl. Zweistufig (money.tax_from_net rundet auf Minor Units, round_minor danach auf den Cent) für eine Gruppe ohne Eintrag der
+        // Stammdaten; EINMAL gerundet (``exact``, EN 16931: das Netto mal der Satz, dann auf den Cent) für eine Gruppe, deren Positionen die Momentaufnahme eines Eintrags tragen.
         function mixTax(net, percent, exact) {
-            if (isNaN(percent)) return 0;
-            var basis = Math.round(percent * 100);
-            var cents = exact ? mixRoundDiv(Math.abs(net) * basis, 10000) : mixRoundDiv(mixRoundDiv(Math.abs(net) * basis, 100), 100);
-            return net < 0 ? -cents : cents;
+            if (isNaN(percent) || !isFinite(net)) return 0;
+            var rate = artDecimal(percent);
+            var product = BigInt(net) * rate.units;
+            var places = rate.places + 2;                      // Nachkommastellen des Produkts in Cent: die des Satzes und zwei für das Prozent
+            return Number(exact ? artRound(product, places, 0) : artRound(artRound(product, places, 2), 2, 0));
         }
 
         // Die Beschriftung des Satzes der gewählten Option in der Summenzeile: „steuerfrei“ für einen steuerfreien Eintrag, sonst der Satz mit Komma (ohne lesbaren Satz der Text
@@ -584,7 +579,7 @@ MIXED_TAX_JS = r'''
                     groups.push(byKey[key]);
                 }
                 if (!option || mixOptionEntry(option) === null) byKey[key].exact = false;
-                byKey[key].net += Math.round((parseDe(rows[i].querySelector('.item-total').textContent) || 0) * 100);
+                byKey[key].net += rowCents(rows[i]);
             }
             groups.sort(function (a, b) {
                 return (isNaN(b.percent) ? -1e9 : b.percent) - (isNaN(a.percent) ? -1e9 : a.percent);
@@ -614,8 +609,7 @@ MIXED_TAX_JS = r'''
 
         // Der Summenblock, den calculateTotals am Ende ruft: Mit dem Häkchen steht an der Stelle der einen Steuerzeile je Satz eine Zeile; Netto, Steuer und
         // Gesamtbetrag kommen aus den Gruppen (die Steuer je Gruppe auf den Cent gerundet, nie je Position). Das ist nur die Anzeige: Maßgeblich rechnet der Server.
-        // Ohne das Häkchen bleibt die Steuerzeile, wie calculateTotals sie rechnet – nur ein Eintrag im Kopf (``mixHeadTotals``) rechnet sie einstufig; der Hinweis zum Grund
-        // einer Steuerbefreiung (``mixNote``) folgt in beiden Fällen dem Stand.
+        // Ohne das Häkchen bleibt die Steuerzeile, wie calculateTotals sie rechnet; der Hinweis zum Grund einer Steuerbefreiung (``mixNote``) folgt in beiden Fällen dem Stand.
         function mixTotals() {
             mixSync();
             var table = document.querySelector('.invoice-items');
@@ -629,10 +623,7 @@ MIXED_TAX_JS = r'''
                 var chosen = mixChosen(selects[k]);
                 selects[k].title = chosen ? chosen.textContent : '';
             }
-            if (!mixOn() || !anchor) {
-                mixHeadTotals();
-                return;
-            }
+            if (!mixOn() || !anchor) return;
             anchor.style.display = 'none';
             var groups = mixGroups();
             var net = 0;
@@ -642,14 +633,7 @@ MIXED_TAX_JS = r'''
                 tax += groups[j].tax;
                 anchor.parentNode.insertBefore(mixRateRow(groups[j]), anchor);
             }
-            document.getElementById('sum_net').textContent = fmtDe(net / 100) + ' €';
-            document.getElementById('tax_base').textContent = fmtDe(net / 100);
-            document.getElementById('tax_amount').textContent = fmtDe(tax / 100) + ' €';
-            var gross = document.getElementById('sum_gross');
-            gross.textContent = '';
-            var strong = document.createElement('strong');
-            strong.textContent = fmtDe((net + tax) / 100) + ' €';
-            gross.appendChild(strong);
+            showTotals(net, tax);
         }
 
         // Der Satz einer Zeile als Zahl (Prozent), so, wie das Formular ihn schickt – ohne Wahl NaN (im JSON null: der Server fragt dann nach).
@@ -786,21 +770,21 @@ ARTICLE_MARK_JS = r'''
             return difference * BigInt(2) >= BigInt('1' + '0'.repeat(places - 2));
         }
 
+        // Eine ganze Zahl (BigInt) mit places Nachkommastellen auf target Stellen gerundet, ab der Hälfte weg von null (ROUND_HALF_UP wie in money.py).
+        function artRound(units, places, target) {
+            if (places <= target) return units * BigInt('1' + '0'.repeat(target - places));
+            var unit = BigInt('1' + '0'.repeat(places - target));
+            var magnitude = units < BigInt(0) ? -units : units;
+            var quotient = magnitude / unit;
+            if (magnitude % unit * BigInt(2) >= unit) quotient = quotient + BigInt(1);
+            return units < BigInt(0) ? -quotient : quotient;
+        }
+
         // Ein Preis auf zwei Nachkommastellen, ab der Hälfte aufgerundet (wie money.round_to_cent auf dem Server: einmal und exakt), als Zahl; leer oder keine Zahl: 0. Das ist der Wert, den das
         // „+“ schickt – und den die Rückfrage zeigt: EINE Funktion für beides.
         function artPrice(value) {
             var decimal = artDecimal(value);
-            var cents = decimal.units;
-            if (decimal.places < 2) {
-                cents = cents * BigInt('1' + '0'.repeat(2 - decimal.places));
-            } else if (decimal.places > 2) {
-                var unit = BigInt('1' + '0'.repeat(decimal.places - 2));
-                var magnitude = cents < BigInt(0) ? -cents : cents;
-                var quotient = magnitude / unit;
-                if (magnitude % unit * BigInt(2) >= unit) quotient = quotient + BigInt(1);
-                cents = cents < BigInt(0) ? -quotient : quotient;
-            }
-            return Number(cents) / 100;
+            return Number(artRound(decimal.units, decimal.places, 2)) / 100;
         }
 
         // Ein Satz (Prozentzahl als Text, wie mixKey ihn schreibt) für einen Tooltip, mit Dezimalkomma.
@@ -934,7 +918,7 @@ ARTICLE_MARK_JS = r'''
                     artMark();
                     appMsg(ART_TEXTS.saved, 'success');
                 })
-                .catch(function () { appMsg(ART_TEXTS.failed, 'error'); });
+                .catch(function (error) { appMsg(appErrorText(error, ART_TEXTS.failed), 'error'); });
         }
 
         // Die Tabelle der Positionen hört auf input und change: Jede Eingabe in einer Zeile und jedes Umschalten im Fuß der Tabelle markiert neu (nach den Zuhörern der Felder selbst).
@@ -946,6 +930,248 @@ ARTICLE_MARK_JS = r'''
         }
         artInit();
 '''
+
+# Positionen und Summen (Rechnung und Angebot), im selben Skript wie die Bausteine oben (``mixed_tax_script``): Mengen, Preise, Summen, neue Zeilen und die Artikelsuche – EINMAL für
+# beide Masken. Gerechnet wird wie beim Speichern (``server.handlers.recompute_invoice_totals``, ``tax_groups.group_tax``): in ganzen Zahlen und mit denselben Rundungen, nie mit einer
+# Kommazahl als Zwischenwert – was die Maske zeigt, wird auf den Cent gespeichert und gedruckt. Nur var und function; neue Zeilen und Treffer der Suche entstehen mit createElement, die
+# Angaben eines Artikels stehen als Wert oder Text darin, nie als Markup. ``artDecimal`` und ``artRound`` stehen in ``ARTICLE_MARK_JS``, ``articlesData`` im Skript der Seite.
+ROWS_JS = r'''
+        // ── Positionen und Summen ──
+        // Ein Betrag in Euro, deutsch geschrieben (Tausenderpunkt, Dezimalkomma): nur für die Anzeige, zurückgelesen wird er nie
+        function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+
+        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
+        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
+        function rowQuantity(row) {
+            var quantity = parseFloat(row.querySelector('.item-quantity').value);
+            return isFinite(quantity) ? quantity : 1;
+        }
+
+        // Der Einzelpreis einer Zeile – Anzeige und Speichern lesen ihn hier; ohne lesbare Zahl 0
+        function rowPrice(row) {
+            return parseFloat(row.querySelector('.item-price').value) || 0;
+        }
+
+        // Die Bezeichnung einer Zeile, wie das Speichern sie schickt: Das einzeilige Feld zeigt einen mehrzeiligen Text mit Leerzeichen (data-text trägt ihn); solange ihn
+        // niemand ändert, geht er so zurück, wie er gespeichert ist
+        function rowText(row) {
+            var field = row.querySelector('.item-description');
+            var stored = field.getAttribute('data-text');
+            return stored !== null && field.value === field.defaultValue ? stored : field.value;
+        }
+
+        // Das Netto einer Zeile in Cent, mit den Rundungen des Servers: der Preis auf vier Nachkommastellen, mal die Menge wieder auf vier, dann auf den Cent
+        function rowCents(row) {
+            var price = artDecimal(rowPrice(row));
+            var quantity = artDecimal(rowQuantity(row));
+            var product = artRound(price.units, price.places, 4) * quantity.units;
+            return Number(artRound(artRound(product, quantity.places, 0), 2, 0));
+        }
+
+        function calculateRowTotal(row) {
+            var cents = rowCents(row);
+            row.querySelector('.item-total').textContent = fmtDe(cents / 100) + ' €';
+            return cents;
+        }
+
+        // Die Summen (Cent) unter der Tabelle; das Speichern einer Rechnung schickt sie in Euro mit, maßgeblich rechnet der Server
+        var docTotals = {net: 0, tax: 0, gross: 0};
+        function showTotals(net, tax) {
+            docTotals = {net: net / 100, tax: tax / 100, gross: (net + tax) / 100};
+            document.getElementById('sum_net').textContent = fmtDe(docTotals.net) + ' €';
+            document.getElementById('tax_base').textContent = fmtDe(docTotals.net);
+            document.getElementById('tax_amount').textContent = fmtDe(docTotals.tax) + ' €';
+            var strong = document.createElement('strong');
+            strong.textContent = fmtDe(docTotals.gross) + ' €';
+            var gross = document.getElementById('sum_gross');
+            gross.textContent = '';
+            gross.appendChild(strong);
+        }
+
+        function calculateTotals() {
+            var shown = document.getElementById('show_tax').checked;
+            // Der Hinweis „vorbelegt ohne Umsatzsteuer“ gilt nur, solange das Häkchen aus ist
+            var note = document.getElementById('tax_prefill_note');
+            if (note) note.hidden = shown;
+            // USt nur ausweisen, wenn das Häkchen gesetzt ist (Kleinunternehmer §19: keine Zeile)
+            var line = document.getElementById('tax_row');
+            if (line) line.style.display = shown ? '' : 'none';
+            var net = 0;
+            var rows = document.querySelectorAll('.invoice-item-row');
+            for (var i = 0; i < rows.length; i++) net += calculateRowTotal(rows[i]);
+            // Trägt der Kopf einen Eintrag der Stammdaten, gilt dessen Satz, und die Steuer wird EINMAL gerundet (wie die Momentaufnahme, die der Server daraus macht)
+            var entry = mixHeadEntry() !== null;
+            var rate = entry ? mixOptionRate(mixHeadChosen()) : document.getElementById('tax_rate').value;
+            showTotals(net, shown ? mixTax(net, parseFloat(rate), entry) : 0);
+            // Steuersatz je Position: eine Steuerzeile je Satz (ohne das Häkchen räumt der Aufruf nur auf)
+            mixTotals();
+        }
+
+        // Eine Zeile einbinden: Menge und Preis rechnen neu, und ihre Felder bekommen einen Namen, den keine andere Zeile trägt (``docNames``)
+        var rowNumber = 0;
+        function attachCalculationListeners(row) {
+            row.querySelector('.item-quantity').addEventListener('input', calculateTotals);
+            row.querySelector('.item-price').addEventListener('input', calculateTotals);
+            mixAttach(row);
+            rowNumber++;
+            ['quantity', 'unit', 'description', 'price', 'tax'].forEach(function (part) {
+                row.querySelector('.item-' + part).setAttribute('name', 'row' + rowNumber + '_' + part);
+            });
+        }
+
+        // Ein Eingabefeld einer neuen Zeile, wie der Server es in die vorhandenen schreibt
+        function rowField(part, type, value, width) {
+            var field = document.createElement('input');
+            field.setAttribute('type', type);
+            field.className = 'item-' + part;
+            if (type === 'number') {
+                field.setAttribute('min', '0');
+                field.setAttribute('step', '0.01');
+            }
+            field.style.width = width;
+            field.value = value;
+            return field;
+        }
+
+        // Eine neue Zeile am Ende der Tabelle; gibt sie zurück
+        function addRow(unit, description, price, rate, articleId) {
+            var remove = document.createElement('button');
+            remove.setAttribute('type', 'button');
+            remove.setAttribute('onclick', 'removeRow(this)');
+            remove.style.color = 'red';
+            remove.textContent = '✕';
+            var row = document.createElement('tr');
+            row.className = 'invoice-item-row';
+            if (articleId !== undefined) row.setAttribute('data-article-id', articleId);
+            var contents = [null, rowField('quantity', 'number', '1', '60px'), rowField('unit', 'text', unit, '60px'), rowField('description', 'text', description, '100%'),
+                            rowField('price', 'number', price, '80px'), null, remove];
+            var cells = contents.map(function (content) {
+                var cell = document.createElement('td');
+                if (content) cell.appendChild(content);
+                row.appendChild(cell);
+                return cell;
+            });
+            cells[4].appendChild(document.createTextNode(' €'));
+            cells[5].className = 'item-total';
+            cells[5].style.textAlign = 'right';
+            cells[6].className = 'no-pdf';
+            mixAddCell(row, rate);
+            document.querySelector('.invoice-items tbody').appendChild(row);
+            attachCalculationListeners(row);
+            renumberRows();
+            calculateTotals();
+            artMark();
+            return row;
+        }
+
+        // Eine freie Zeile
+        function addFreeRow() {
+            return addRow('Stk.', '', '0', mixDefaultRate());
+        }
+
+        // Eine Zeile aus einem Artikel
+        function addArticleRow(articleId) {
+            var article = articlesData[articleId];
+            if (!article) return null;
+            return addRow(article.unit, article.description ? article.name + ' - ' + article.description : article.name, article.price, mixArticleRate(article), articleId);
+        }
+
+        function removeRow(button) {
+            button.closest('tr').remove();
+            renumberRows();
+            calculateTotals();
+            artMark();
+        }
+
+        function renumberRows() {
+            var rows = document.querySelectorAll('.invoice-item-row');
+            for (var i = 0; i < rows.length; i++) rows[i].querySelector('td:first-child').textContent = i + 1;
+        }
+
+        // Die Artikelsuche unter der Tabelle: die Treffer zum getippten Text, zu bedienen mit der Maus oder mit Pfeiltasten, Eingabe und Esc. Der erste Treffer ist
+        // vorgewählt, sobald etwas getippt ist – beim bloßen Hineinklicken noch keiner, damit die Eingabetaste nicht irgendeinen Artikel übernimmt
+        function filterArticles(query) {
+            var dropdown = document.getElementById('articleDropdown');
+            var wanted = query.trim().toLowerCase();
+            dropdown.textContent = '';
+            Object.keys(articlesData).forEach(function (id) {
+                var article = articlesData[id];
+                if (article.name.toLowerCase().indexOf(wanted) < 0) return;
+                var option = document.createElement('div');
+                option.className = 'article-option';
+                option.setAttribute('data-article-id', id);
+                option.addEventListener('mousedown', function () { selectArticle(id); });
+                var name = document.createElement('strong');
+                name.textContent = article.name;
+                var meta = document.createElement('span');
+                meta.className = 'article-option-meta';
+                meta.textContent = article.unit + ' · ' + fmtDe(article.price) + ' € · ' + String(article.taxRate).replace('.', ',') + ' %';
+                option.appendChild(name);
+                option.appendChild(meta);
+                dropdown.appendChild(option);
+            });
+            dropdown.style.display = dropdown.querySelector('.article-option') ? 'block' : 'none';
+            if (wanted) searchMark(0);
+        }
+
+        // Den Treffer an dieser Stelle vorwählen (hinter dem letzten kommt der erste)
+        function searchMark(index) {
+            var options = document.querySelectorAll('#articleDropdown .article-option');
+            if (!options.length) return;
+            var wanted = (index + options.length) % options.length;
+            for (var i = 0; i < options.length; i++) {
+                if (i === wanted) options[i].classList.add('article-option-active'); else options[i].classList.remove('article-option-active');
+            }
+            options[wanted].scrollIntoView({block: 'nearest'});
+        }
+
+        function searchKey(event) {
+            var dropdown = document.getElementById('articleDropdown');
+            var field = document.getElementById('articleComboInput');
+            var options = dropdown.querySelectorAll('.article-option');
+            var marked = -1;
+            for (var i = 0; i < options.length; i++) if (options[i].classList.contains('article-option-active')) marked = i;
+            var open = dropdown.style.display !== 'none';
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (!open) {
+                    filterArticles(field.value);
+                    marked = -1;
+                }
+                searchMark(event.key === 'ArrowDown' ? marked + 1 : Math.max(marked, 0) - 1);
+            } else if (event.key === 'Enter') {
+                event.preventDefault();
+                if (open && marked >= 0) selectArticle(options[marked].getAttribute('data-article-id'));
+            } else if (event.key === 'Escape' && open) {
+                event.preventDefault();
+                dropdown.style.display = 'none';
+            }
+        }
+
+        function selectArticle(articleId) {
+            addArticleRow(articleId);
+            document.getElementById('articleComboInput').value = '';
+            document.getElementById('articleDropdown').style.display = 'none';
+        }
+'''
+
+
+def add_rows_html(lock_attr=''):
+    """Der Knopf für eine freie Position und die Artikelsuche (``ROWS_JS``) unter der Tabelle der Positionen, für beide Masken. ``lock_attr``: ``' disabled'`` oder leer."""
+    return ('''<div style="margin: 10px 0;" class="no-pdf">
+            <button type="button" onclick="addFreeRow()" style="margin-right: 10px;"''' + lock_attr + '''>+ Position frei editierbar hinzufügen</button>
+            <span style="position:relative; display:inline-block;">
+                <input type="text" id="articleComboInput" placeholder="Artikel suchen …"
+                       style="width:280px; padding:4px 8px;" autocomplete="off"
+                       oninput="filterArticles(this.value)" onfocus="filterArticles(this.value)" onkeydown="searchKey(event)"
+                       onblur="setTimeout(()=>document.getElementById('articleDropdown').style.display='none',150)"''' + lock_attr + '''>
+                <div id="articleDropdown" style="display:none; position:absolute; top:100%; left:0;
+                     width:440px; background:#fff; border:1px solid #ccc; border-radius:4px;
+                     max-height:280px; overflow-y:auto; z-index:999;
+                     box-shadow:0 2px 8px rgba(0,0,0,0.18);"></div>
+            </span>
+        </div>''')
+
 
 
 # ── Maske und gespeicherter Stand ───────────────────────────────────────────
@@ -986,13 +1212,31 @@ SAVED_STATE_JS = r'''
             return field.value !== given;
         }
         var docLoaded = null, docTexts = {}, docDirty = docFields().some(docRefilled);
-        function docRemember(texts) { docTexts = texts; docLoaded = docState(); }
-        // Eben gespeichert: Was dasteht, ist der gespeicherte Stand
-        function docSaved() { docDirty = false; docTexts.outdated = null; docLoaded = docState(); }
+        function docRemember(texts) {
+            docTexts = texts;
+            docLoaded = docState();
+            docNames();
+        }
+        // Jedes Feld bekommt einen eigenen Namen: Nach „Zurück“ setzt der Browser frühere Eingaben nach dem Namen wieder ein – ohne einen nach der Reihenfolge, und nach einer neuen
+        // oder entfernten Zeile landete der Text einer Position in der Leitweg-ID. Versteckte Felder bleiben ohne: Welcher Beleg das ist, sagt nur der Server
+        function docNames() {
+            docFields().forEach(function (field) {
+                if (field.id && field.getAttribute('type') !== 'hidden') field.setAttribute('name', field.id);
+            });
+        }
+        // Das geschieht erst nach den Skripten: Summen, Anschrift und Hinweise folgen dann den Eingaben, die dastehen (docRefresh gehört der Seite)
+        window.addEventListener('pageshow', function () { if (docChanged()) docRefresh(); });
+        // Eben gespeichert ist, was beim Absenden dastand (sent: docState() von da). own() setzt danach ein, was der Server vergeben hat (Nummer, ID, Fassung)
+        function docSaved(sent, own) {
+            docDirty = docState() !== sent;
+            own();
+            docTexts.outdated = null;
+            docLoaded = docState();
+        }
+        function docChanged() { return docDirty || (docLoaded !== null && docState() !== docLoaded); }
         // true: Die Aktion wartet, der Grund steht in der Meldung. printed: Sie gibt den Beleg aus – dann zählt auch, was der Server als veraltet nennt
         function docBlocked(printed) {
-            var changed = docDirty || (docLoaded !== null && docState() !== docLoaded);
-            var reason = changed ? docTexts.unsaved : (printed ? docTexts.outdated : null);
+            var reason = docChanged() ? docTexts.unsaved : (printed ? docTexts.outdated : null);
             if (reason) showMessage(reason, 'warn');
             return !!reason;
         }
@@ -1001,9 +1245,36 @@ SAVED_STATE_JS = r'''
             var own = document.getElementById('invoice_id') || document.getElementById('quote_id');
             return own.value === String(id) && docBlocked(printed);
         }
-        // Nach dem Speichern: den Hinweis lesen lassen, dann die Seite neu laden – außer jemand schreibt schon weiter
-        function docReload(target, delay) {
-            setTimeout(function () { if (docState() === docLoaded) window.location.href = target; }, delay);
+        // Heute als „JJJJ-MM-TT“ nach der Uhr des Nutzers: Der Tag in UTC ist nach Mitternacht noch der von gestern
+        function docToday() {
+            var now = new Date();
+            return now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+        }
+        // Nach dem Speichern die Seite neu laden, mit einem Hinweis (text) erst nach delay – außer jemand schreibt schon weiter: Seine Eingaben gingen verloren
+        function docDone(target, text, type, delay) {
+            if (docDirty) {
+                showMessage((text ? text + ' ' : '') + 'Was seit dem Speichern geändert wurde, ist noch nicht gespeichert.', 'warn');
+            } else if (text) {
+                showMessage(text, type);
+                setTimeout(function () { if (docState() === docLoaded) window.location.href = target; }, delay);
+            } else {
+                window.location.href = target;
+            }
+        }
+        // Die Meldungszeile über dem Beleg: Ein Fehler bleibt stehen, bis die nächste Meldung kommt
+        var docMessageTimer = null;
+        function showMessage(text, type) {
+            var bar = document.getElementById('invoice_msg') || document.getElementById('quote_msg');
+            var styles = {
+                success: 'background:#d4edda;color:#155724;border:1px solid #c3e6cb',
+                error:   'background:#f8d7da;color:#721c24;border:1px solid #f5c6cb',
+                warn:    'background:#fff3cd;color:#856404;border:1px solid #ffc107',
+                info:    'background:#d1ecf1;color:#0c5460;border:1px solid #bee5eb'
+            };
+            bar.setAttribute('style', (styles[type] || styles.success) + ';display:block;padding:10px 16px;border-radius:4px;margin-bottom:10px;font-size:14px;');
+            bar.textContent = text;
+            clearTimeout(docMessageTimer);                  // die Uhr der vorigen Meldung blendete sonst diese aus
+            if (type !== 'error') docMessageTimer = setTimeout(function () { bar.style.display = 'none'; }, 6000);
         }
         // Vor dem Speichern: Eine Position mit Preis, aber ohne Bezeichnung ist unvollständig – Meldung, nichts wird geschickt. Fehlt beides, ist die Zeile leer und
         // verschwindet sichtbar, damit Maske und Beleg dieselben Nummern tragen (eine Zeile bleibt immer stehen)
@@ -1026,11 +1297,11 @@ SAVED_STATE_JS = r'''
 
 def mixed_tax_script(choices=None):
     """Der Skriptblock mit den Bausteinen für die Steuersätze der Stammdaten (``MIXED_ENTRY_JS``), für „Steuersatz je Position“ (``MIXED_TAX_JS``), für die Abweichung vom Artikel
-    (``ARTICLE_MARK_JS`` mit seinen Texten ``ARTICLE_TEXTS``) und für den Abgleich mit dem gespeicherten Stand (``SAVED_STATE_JS``) und der Liste der wählbaren Steuersätze
+    (``ARTICLE_MARK_JS`` mit seinen Texten ``ARTICLE_TEXTS``), für Positionen und Summen (``ROWS_JS``) und für den Abgleich mit dem gespeicherten Stand (``SAVED_STATE_JS``) und der Liste der wählbaren Steuersätze
     (``choices``: ``entry_choices(db)``; Vorgabe die Sätze von ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag), vor dem Skript der Maske."""
     rates = script_json([choice_json(choice) for choice in (legacy_choices() if choices is None else choices)])
     return ('<script>' + MIXED_ENTRY_JS + MIXED_TAX_JS.replace('__MIX_RATES__', rates)
-            + ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS)) + SAVED_STATE_JS + '    </script>\n')
+            + ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS)) + ROWS_JS + SAVED_STATE_JS + '    </script>\n')
 
 
 def outdated_parts(document, own_contacts, customers, accounts=()):
@@ -1320,9 +1591,9 @@ _REFUND_SCRIPT = """    <script>
                     showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error');
                 }
             })
-            .catch(() => {
+            .catch(error => {
                 button.disabled = false;
-                showMessage('Fehler: Die Erstattung konnte nicht zugeordnet werden.', 'error');
+                showMessage('Fehler: ' + appErrorText(error, 'Die Erstattung konnte nicht zugeordnet werden.'), 'error');
             });
         }
         function deleteRefund(paymentId) {
@@ -1633,7 +1904,11 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
     storno_count = len(invoices) - len(counted)
     total_count = len(counted)
     total_sum = sum(_gross(inv) for inv in counted)
-    paid_sum = sum(_gross(inv) - _due(inv) for inv in counted if inv[40] != 'cancelled')
+    settled = [inv for inv in counted if inv[40] != 'cancelled']
+    skonto_of = db.get_skonto_by_invoice()
+    skonto_sum = sum(skonto_of.get(inv[0], 0) for inv in settled)
+    paid_sum = sum(_gross(inv) - _due(inv) for inv in settled) - skonto_sum           # was geflossen ist: Skonto erledigt die Rechnung, ist aber kein Geld
+    skonto_note = f' | Skonto: {fmt_eur(skonto_sum)}' if skonto_sum else ''
     open_sum = sum(_due(inv) for inv in counted if inv[40] not in ('paid', 'cancelled'))
     storno_note = (f' | Stornorechnungen (nicht mitgezählt): {storno_count}' if storno_count else '')
 
@@ -1643,7 +1918,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         <strong>Statistik:</strong> 
         {total_count} Rechnung(en) | 
         Gesamtsumme: {fmt_eur(total_sum)} | 
-        Bezahlt: {fmt_eur(paid_sum)} | 
+        Bezahlt: {fmt_eur(paid_sum)}{skonto_note} | 
         Offen: {fmt_eur(open_sum)}{storno_note}
     </div>
     '''
@@ -2267,15 +2542,14 @@ function copyInvoiceAsNew(invId) {{
             # schnitte ihn sonst ab, und der Rest ginge beim Speichern verloren
             quantity = _html.escape(str(item[5]))
             unit = _html.escape(str(unit_display(item[6])))
-            description = _html.escape(str(item[4] or ''))
             price = _html.escape(str(item[7]))
             total = item[8]
             s += f'''
-                <tr class="invoice-item-row" data-row="{idx}">
+                <tr class="invoice-item-row">
                     <td>{idx}</td>
                     <td><input type="number" class="item-quantity" value="{quantity}" min="0" step="0.01" style="width: 60px;"{lock_attr}></td>
                     <td><input type="text" class="item-unit" value="{unit}" style="width: 60px;"{lock_attr}></td>
-                    <td><input type="text" class="item-description" value="{description}" style="width: 100%;"{lock_attr}></td>
+                    <td><input type="text" class="item-description" {description_attrs(item[4])} style="width: 100%;"{lock_attr}></td>
                     {mixed_cell_html(item[ITEM_TAX_RATE], lock_attr, choices, item_snapshot(item))}
                     <td><input type="number" class="item-price" value="{price}" min="0" step="0.01" style="width: 80px;"{lock_attr}> €</td>
                     <td class="item-total" style="text-align: right;">{fmt_eur(total)}</td>
@@ -2283,7 +2557,7 @@ function copyInvoiceAsNew(invId) {{
                 </tr>'''
     else:
         s += '''
-                <tr class="invoice-item-row" data-row="1">
+                <tr class="invoice-item-row">
                     <td>1</td>
                     <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width: 60px;"></td>
                     <td><input type="text" class="item-unit" value="Stk." style="width: 60px;"></td>
@@ -2326,19 +2600,7 @@ function copyInvoiceAsNew(invId) {{
             </tfoot>
         </table>
         
-        <div style="margin: 10px 0;" class="no-pdf">
-            <button type="button" onclick="addFreeRow()" style="margin-right: 10px;"''' + lock_attr + '''>+ Position frei editierbar hinzufügen</button>
-            <span style="position:relative; display:inline-block;">
-                <input type="text" id="articleComboInput" placeholder="Artikel suchen …"
-                       style="width:280px; padding:4px 8px;" autocomplete="off"
-                       oninput="filterArticles(this.value)" onfocus="filterArticles(this.value)"
-                       onblur="setTimeout(()=>document.getElementById('articleDropdown').style.display='none',150)"''' + lock_attr + '''>
-                <div id="articleDropdown" style="display:none; position:absolute; top:100%; left:0;
-                     width:440px; background:#fff; border:1px solid #ccc; border-radius:4px;
-                     max-height:280px; overflow-y:auto; z-index:999;
-                     box-shadow:0 2px 8px rgba(0,0,0,0.18);"></div>
-            </span>
-        </div>
+        ''' + add_rows_html(lock_attr) + '''
     '''
 
     s += '''
@@ -2429,7 +2691,7 @@ function copyInvoiceAsNew(invId) {{
     
     <!-- XRechnung / E-Rechnung Zusatzdaten (optional) -->
     <div class="rectRounded no-pdf">
-        <button type="button" onclick="toggleXRechnungFields()" class="coloredButton">⚙️ XRechnung / E-Rechnung Zusatzdaten (optional) <span id="xrechnung_toggle">&#9654;</span></button>
+        <button type="button" onclick="toggleXRechnungFields()" class="coloredButton bg-gray">⚙️ XRechnung / E-Rechnung Zusatzdaten (optional) <span id="xrechnung_toggle">&#9654;</span></button>
         <div id="xrechnung_fields" style="display: none;">
             <table style="width: 100%; border-collapse: collapse;">
                 <tr>
@@ -2567,7 +2829,7 @@ function copyInvoiceAsNew(invId) {{
         // Set today's date only for new invoices
         const invoiceDate = document.getElementById('invoice_date').value;
         if (!invoiceDate) {
-            document.getElementById('invoice_date').valueAsDate = new Date();
+            document.getElementById('invoice_date').value = docToday();
         }
 
         // Leistungsdatum (Pflicht, § 14 UStG): mit dem Rechnungsdatum vorbelegen
@@ -2703,7 +2965,7 @@ function copyInvoiceAsNew(invId) {{
             buyerRouteIdField.value = ownRouteId || (customer && customerId === loadedCustomerId ? loadedRouteId : '');
 
             if (!customerId) {
-                addressDisplay.innerHTML = '';
+                addressDisplay.textContent = '';
                 customerNumberField.value = '';
                 return;
             }
@@ -2773,17 +3035,39 @@ function copyInvoiceAsNew(invId) {{
             return year + '-' + month + '-' + day;
         }
 
-        // Auto-calculate payment due date when invoice date or payment terms change
+        // Beide stehen als „JJJJ-MM-TT“ da; ein leeres Feld liegt nie davor
+        function dueTooEarly(due) {
+            return due !== '' && due < document.getElementById('invoice_date').value;
+        }
+
+        // Fälligkeit = Rechnungsdatum + Zahlungsziel. Eine Fälligkeit von Hand (data-by-hand) bleibt stehen, und das Zahlungsziel folgt ihr – auch wenn sich danach das
+        // Rechnungsdatum ändert; wer ein Zahlungsziel einträgt, lässt wieder die Maske rechnen
         function updatePaymentDueDate() {
             const invoiceDate = document.getElementById('invoice_date').value;
-            const paymentTermDays = readPaymentTermDays();
-            
-            if (invoiceDate) {
-                document.getElementById('payment_due_date').value = dueDateAfter(invoiceDate, paymentTermDays);
+            const due = document.getElementById('payment_due_date');
+            if (!invoiceDate) return;
+            if (due.hasAttribute('data-by-hand')) {
+                const term = document.getElementById('payment_term_days');
+                term.value = (Date.parse(due.value) - Date.parse(invoiceDate)) / 86400000;       // beide sind Mitternacht UTC: ganze Tage
+                updatePaymentText();
+                updatePaymentHint();
+            } else {
+                due.value = dueDateAfter(invoiceDate, readPaymentTermDays());
             }
         }
-        
-        // Attach listeners for automatic due date calculation
+        document.getElementById('payment_due_date').addEventListener('input', function() {
+            this.removeAttribute('data-by-hand');
+            if (!this.value) {                                // geleert oder halb getippt: nichts einsetzen, solange jemand tippt
+                updatePaymentHint();
+                return;
+            }
+            this.setAttribute('data-by-hand', '1');
+            updatePaymentDueDate();
+        });
+        document.getElementById('payment_term_days').addEventListener('input', function() {
+            document.getElementById('payment_due_date').removeAttribute('data-by-hand');
+        });
+
         document.getElementById('invoice_date').addEventListener('change', updatePaymentDueDate);
         document.getElementById('payment_term_days').addEventListener('input', updatePaymentDueDate);
         
@@ -2805,13 +3089,14 @@ function copyInvoiceAsNew(invId) {{
             terms.value = skontoSet() ? paymentTexts.skonto : days <= 0 ? paymentTexts.now
                           : days === 1 ? paymentTexts.one : paymentTexts.many.replace('{days}', days);
         }
-        // Ein eigener Text, der dem Zahlungsziel oder der Zahlungsart widerspricht: Hinweis darunter (Entwurf)
+        // Ein eigener Text, der dem Zahlungsziel oder der Zahlungsart widerspricht, und eine Fälligkeit vor dem Rechnungsdatum: Hinweis darunter (Entwurf)
         function updatePaymentHint() {
             const text = document.getElementById('payment_terms').value;
             const days = readPaymentTermDays();
             const skontoDays = skontoSet() ? parseInt(document.getElementById('discount_days').value) : null;
             const named = Array.from(text.matchAll(/(\\d+)\\s*(?:Kalender)?Tag/gi), m => parseInt(m[1])).filter(n => n !== skontoDays);
             const notes = [];
+            if (dueTooEarly(document.getElementById('payment_due_date').value)) notes.push('Die Fälligkeit liegt vor dem Rechnungsdatum.');
             if (named.length && !named.includes(days)) {
                 notes.push('Der Zahlungshinweis nennt eine andere Frist als das Zahlungsziel (' + days + (days === 1 ? ' Tag).' : ' Tage).'));
             }
@@ -2845,179 +3130,6 @@ function copyInvoiceAsNew(invId) {{
         });
         updateSkontoHint();
         
-        // Artikel-Combobox. Name und Einheit der Artikel stammen aus den Stammdaten: Sie kommen
-        // als DOM-Knoten (textContent) in die Seite, nie als Markup.
-        function filterArticles(query) {
-            const dropdown = document.getElementById('articleDropdown');
-            const q = query.toLowerCase();
-            const entries = Object.entries(articlesData).filter(([id, a]) =>
-                !q || a.name.toLowerCase().includes(q)
-            );
-            if (!entries.length) { dropdown.style.display = 'none'; return; }
-            dropdown.textContent = '';
-            entries.forEach(([id, a]) => {
-                const option = document.createElement('div');
-                option.className = 'article-option';
-                option.addEventListener('mousedown', () => selectArticle(id));
-                const name = document.createElement('strong');
-                name.textContent = a.name;
-                const meta = document.createElement('span');
-                meta.className = 'article-option-meta';
-                meta.textContent = a.unit + ' · ' + fmtDe(a.price) + ' € · ' + a.taxRate + '%';
-                option.appendChild(name);
-                option.appendChild(meta);
-                dropdown.appendChild(option);
-            });
-            dropdown.style.display = 'block';
-        }
-        function selectArticle(articleId) {
-            addArticleRow(articleId);
-            document.getElementById('articleComboInput').value = '';
-            document.getElementById('articleDropdown').style.display = 'none';
-        }
-        
-        let rowCounter = 1;
-        
-        // Add new free editable row
-        function addFreeRow() {
-            rowCounter++;
-            const tbody = document.getElementById('invoice_items_body');
-            const newRow = document.createElement('tr');
-            newRow.className = 'invoice-item-row';
-            newRow.setAttribute('data-row', rowCounter);
-            newRow.innerHTML = `
-                <td>${rowCounter}</td>
-                <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width: 60px;"></td>
-                <td><input type="text" class="item-unit" value="Stk." style="width: 60px;"></td>
-                <td><input type="text" class="item-description" style="width: 100%;"></td>
-                <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width: 80px;"> €</td>
-                <td class="item-total" style="text-align: right;">0,00 €</td>
-                <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color: red;">✕</button></td>
-            `;
-            mixAddCell(newRow, mixDefaultRate());
-            tbody.appendChild(newRow);
-            attachCalculationListeners(newRow);
-            calculateTotals();
-            artMark();
-        }
-        
-        // Add row from article catalog (only quantity editable)
-        function addArticleRow(articleId) {
-            const article = articlesData[articleId];
-            if (!article) return;
-            
-            rowCounter++;
-            const tbody = document.getElementById('invoice_items_body');
-            const newRow = document.createElement('tr');
-            newRow.className = 'invoice-item-row';
-            newRow.setAttribute('data-row', rowCounter);
-            newRow.setAttribute('data-article-id', articleId);
-
-            // Das Gerüst enthält keine Artikeldaten; Einheit, Text und Preis kommen als Wert in
-            // die Felder (in das Markup eingesetzt, bräche ein " im Namen aus dem Attribut)
-            newRow.innerHTML = `
-                <td>${rowCounter}</td>
-                <td><input type="number" class="item-quantity" value="1" min="0" step="0.01" style="width: 60px;"></td>
-                <td><input type="text" class="item-unit" style="width: 60px;"></td>
-                <td><input type="text" class="item-description" style="width: 100%;"></td>
-                <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width: 80px;"> €</td>
-                <td class="item-total" style="text-align: right;">0,00 €</td>
-                <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color: red;">✕</button></td>
-            `;
-            newRow.querySelector('.item-unit').value = article.unit;
-            newRow.querySelector('.item-description').value =
-                article.description ? article.name + ' - ' + article.description : article.name;
-            newRow.querySelector('.item-price').value = article.price;
-            mixAddCell(newRow, mixArticleRate(article));
-            tbody.appendChild(newRow);
-            attachCalculationListeners(newRow);
-            calculateTotals();
-            artMark();
-        }
-        
-        // Remove row
-        function removeRow(button) {
-            const row = button.closest('tr');
-            row.remove();
-            renumberRows();
-            calculateTotals();
-            artMark();
-        }
-        
-        // Renumber rows
-        function renumberRows() {
-            const rows = document.querySelectorAll('.invoice-item-row');
-            rows.forEach((row, index) => {
-                row.querySelector('td:first-child').textContent = index + 1;
-                row.setAttribute('data-row', index + 1);
-            });
-            rowCounter = rows.length;
-        }
-        
-        // Betrags-Anzeige/-Parsing im deutschen Format (Tausenderpunkt, Dezimalkomma).
-        // Die Anzeigefelder werden von den Berechnungen zurückgelesen – daher immer
-        // über fmtDe/parseDe, nie nur '.'/',' tauschen.
-        function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
-        function parseDe(t) { return parseFloat(String(t).replace(/<[^>]*>/g, '').replace('€', '').replace(/\\./g, '').replace(',', '.').trim()); }
-
-        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
-        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
-        function rowQuantity(row) {
-            const quantity = parseFloat(row.querySelector('.item-quantity').value);
-            return Number.isFinite(quantity) ? quantity : 1;
-        }
-
-        // Calculate row total
-        function calculateRowTotal(row) {
-            const quantity = rowQuantity(row);
-            const price = parseFloat(row.querySelector('.item-price').value) || 0;
-            const total = quantity * price;
-            row.querySelector('.item-total').textContent = fmtDe(total) + ' €';
-        }
-        
-        // Calculate all totals
-        function calculateTotals() {
-            // Der Hinweis „vorbelegt ohne Umsatzsteuer“ gilt nur, solange das Häkchen aus ist
-            const taxNote = document.getElementById('tax_prefill_note');
-            if (taxNote) taxNote.hidden = document.getElementById('show_tax').checked;
-            // Calculate sum of all items
-            let sumNet = 0;
-            document.querySelectorAll('.invoice-item-row').forEach(row => {
-                calculateRowTotal(row);
-                const totalText = row.querySelector('.item-total').textContent;
-                const total = parseDe(totalText) || 0;
-                sumNet += total;
-            });
-            
-            // Update net sum
-            document.getElementById('sum_net').textContent = fmtDe(sumNet) + ' €';
-            document.getElementById('tax_base').textContent = fmtDe(sumNet);
-
-            // USt nur ausweisen, wenn Checkbox aktiv (Kleinunternehmer §19: keine Zeile)
-            const showTax = document.getElementById('show_tax').checked;
-            const taxRow = document.getElementById('tax_row');
-            if (taxRow) taxRow.style.display = showTax ? '' : 'none';
-
-            // Calculate tax
-            const taxRate = showTax ? (parseFloat(document.getElementById('tax_rate').value) || 0) : 0;
-            const taxAmount = sumNet * (taxRate / 100);
-            document.getElementById('tax_amount').textContent = fmtDe(taxAmount) + ' €';
-
-            // Calculate gross sum
-            const sumGross = sumNet + taxAmount;
-            document.getElementById('sum_gross').innerHTML = '<strong>' + fmtDe(sumGross) + ' €</strong>';
-
-            // Steuersatz je Position: eine Steuerzeile je Satz (ohne das Häkchen räumt der Aufruf nur auf)
-            mixTotals();
-        }
-        
-        // Attach listeners to row inputs
-        function attachCalculationListeners(row) {
-            row.querySelector('.item-quantity').addEventListener('input', calculateTotals);
-            row.querySelector('.item-price').addEventListener('input', calculateTotals);
-            mixAttach(row);
-        }
-        
         // Attach listeners to tax rate
         document.getElementById('tax_rate').addEventListener('input', calculateTotals);
         
@@ -3031,22 +3143,20 @@ function copyInvoiceAsNew(invId) {{
         // Initialize own company (load logo and data for preselected company)
         updateOwnCompany();
         
-        // Notification helpers
-        function showMessage(text, type) {
-            type = type || 'success';
-            var bar = document.getElementById('invoice_msg');
-            if (!bar) return;
-            var styles = {
-                success: 'background:#d4edda;color:#155724;border:1px solid #c3e6cb',
-                error:   'background:#f8d7da;color:#721c24;border:1px solid #f5c6cb',
-                warn:    'background:#fff3cd;color:#856404;border:1px solid #ffc107',
-                info:    'background:#d1ecf1;color:#0c5460;border:1px solid #bee5eb'
-            };
-            bar.setAttribute('style', (styles[type] || styles.info)
-                + ';display:block;padding:10px 16px;border-radius:4px;margin-bottom:10px;font-size:14px;');
-            bar.textContent = text;
-            if (type !== 'error') setTimeout(function() { bar.style.display = 'none'; }, 6000);
+        // Was die Maske aus ihren Feldern ableitet, neu bestimmen; eine eingegebene Leitweg-ID bleibt
+        function docRefresh() {
+            const routeId = document.getElementById('buyer_route_id');
+            const typed = routeId.value;
+            updateOwnCompany();
+            updateCustomerAddress();
+            if (!routeId.readOnly) routeId.value = typed;
+            updateBankDetails();
+            mixHeadChange();                   // der Satz im Kopf und alle Summen
+            artMark();
+            updatePaymentHint();
+            updateSkontoHint();
         }
+
         function showConfirm(text, onOk) { appConfirm(text, onOk); }
         
         // Save invoice to database
@@ -3110,7 +3220,7 @@ function copyInvoiceAsNew(invId) {{
             }
             
             // Get invoice number
-            const invoiceNumber = document.getElementById('invoice_number').value;
+            const invoiceNumber = document.getElementById('invoice_number').value.trim();
             if (!invoiceNumber) {
                 showMessage('Bitte geben Sie eine Rechnungsnummer ein.', 'error');
                 return;
@@ -3149,15 +3259,15 @@ function copyInvoiceAsNew(invId) {{
             if (!docRowsReady()) return;
             const items = [];
             document.querySelectorAll('.invoice-item-row').forEach((row, index) => {
-                const description = row.querySelector('.item-description').value;
+                const description = rowText(row);
                 if (description.trim()) {  // Only include rows with description
                     const item = {
                         position: index + 1,
                         quantity: rowQuantity(row),
                         unit: row.querySelector('.item-unit').value,
                         description: description,
-                        unitPrice: parseFloat(row.querySelector('.item-price').value) || 0,
-                        totalPrice: parseDe(row.querySelector('.item-total').textContent) || 0,
+                        unitPrice: rowPrice(row),
+                        totalPrice: rowCents(row) / 100,
                         taxRate: mixed ? mixRowRate(row) : taxRate
                     };
                     // Ein Steuersatz aus den Stammdaten, den der Satz allein nicht trägt, geht mit seiner ID mit (als letzter Schlüssel der Position)
@@ -3173,11 +3283,6 @@ function copyInvoiceAsNew(invId) {{
             
             // Get bank account ID
             const bankAccountId = document.getElementById('bank_account_select').value || null;
-            
-            // Calculate amounts (replace comma with dot for German number format)
-            const netAmount = parseDe(document.getElementById('sum_net').textContent);
-            const taxAmount = parseDe(document.getElementById('tax_amount').textContent);
-            const grossAmount = parseDe(document.getElementById('sum_gross').textContent);
             
             // Get payment terms
             const paymentTermDays = readPaymentTermDays();
@@ -3204,11 +3309,11 @@ function copyInvoiceAsNew(invId) {{
                 paymentTermsDays: paymentTermDays,
                 dueDate: dueDate,
                 bankAccountId: bankAccountId ? parseInt(bankAccountId) : null,
-                netAmount: netAmount,
+                netAmount: docTotals.net,
                 taxRate: taxRate / 100,  // Convert percentage to decimal
                 showTax: showTax,        // false = Kleinunternehmer (§19), keine USt-Zeile
-                taxAmount: taxAmount,
-                grossAmount: grossAmount,
+                taxAmount: docTotals.tax,
+                grossAmount: docTotals.gross,
                 currency: 'EUR',
                 items: items,
                 // XRechnung optional fields
@@ -3232,11 +3337,19 @@ function copyInvoiceAsNew(invId) {{
             // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
             if (!mixed && showTax && mixHeadEntry() !== null) invoiceData.taxRateId = mixHeadEntry();
 
+            // Eine Fälligkeit von Hand bleibt stehen, auch wenn das Rechnungsdatum danach wandert: Liegt sie davor, fragt die Maske und zeigt das Feld (bei den Zusatzdaten)
+            if (dueTooEarly(dueDate)) {
+                if (document.getElementById('xrechnung_fields').style.display === 'none') toggleXRechnungFields();
+                showConfirm('Die Fälligkeit ' + dueDate.split('-').reverse().join('.') + ' liegt vor dem Rechnungsdatum. Trotzdem speichern?',
+                            function() { sendInvoice(invoiceData, isEdit, invoiceId); });
+                return;
+            }
             sendInvoice(invoiceData, isEdit, invoiceId);
         }
 
         // Send to server
         function sendInvoice(invoiceData, isEdit, invoiceId) {
+            const sent = docState();
             fetch('/invoice/save', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -3250,26 +3363,30 @@ function copyInvoiceAsNew(invId) {{
                     const target = '/invoice?id=' + redirectId;
                     // Der Vorschlag war inzwischen vergeben: die Maske zeigt die Nummer, die gilt
                     const otherNumber = !isEdit && data.invoice_number && data.invoice_number !== invoiceData.invoiceNumber;
-                    if (otherNumber) document.getElementById('invoice_number').value = data.invoice_number;
-                    // Ein zweites Speichern, bevor neu geladen ist, ändert diese Rechnung, statt eine weitere anzulegen
-                    document.getElementById('invoice_id').value = redirectId;
-                    // Berichtigt: die Maske kennt jetzt die neue Fassung (die Seite wird gleich neu geladen)
-                    if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;
-                    docSaved();
+                    docSaved(sent, function() {
+                        if (otherNumber) document.getElementById('invoice_number').value = data.invoice_number;
+                        // Ein zweites Speichern, bevor neu geladen ist, ändert diese Rechnung, statt eine weitere anzulegen
+                        document.getElementById('invoice_id').value = redirectId;
+                        // Berichtigt: die Maske kennt jetzt die neue Fassung und vergleicht mit den Werten, die sie geschickt hat
+                        if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;
+                        Object.keys(initialOpenFields).forEach(function(key) { if (key in invoiceData) initialOpenFields[key] = invoiceData[key]; });
+                        // Das bisherige PDF zeigte den alten Stand und ist entfernt: Es gibt nichts mehr herunterzuladen
+                        if (data.documentRemoved) {
+                            document.getElementById('pdf_exists').value = 'false';
+                            document.getElementById('xml_exists').value = 'false';
+                        }
+                    });
                     // Gespeichert, aber mit Hinweis (z. B. veraltetes PDF): kurz anzeigen, dann weiter
                     if (data.warning) {
-                        showMessage(data.warning, 'warn');
-                        docReload(target, 4000);
+                        docDone(target, data.warning, 'warn', 4000);
                     } else if (otherNumber) {
-                        showMessage('Gespeichert mit der Rechnungsnummer ' + data.invoice_number
-                                    + ' (der Vorschlag ' + invoiceData.invoiceNumber + ' war inzwischen vergeben).', 'info');
-                        docReload(target, 3500);
+                        docDone(target, 'Gespeichert mit der Rechnungsnummer ' + data.invoice_number
+                                        + ' (der Vorschlag ' + invoiceData.invoiceNumber + ' war inzwischen vergeben).', 'info', 3500);
                     } else if (data.documentVersion) {
-                        showMessage('Berichtigt: Fassung ' + data.documentVersion
-                                    + '. Die neue Fassung muss dem Kunden erneut zugehen.', 'success');
-                        docReload(target, 2500);
+                        docDone(target, 'Berichtigt: Fassung ' + data.documentVersion
+                                        + '. Die neue Fassung muss dem Kunden erneut zugehen.', 'success', 2500);
                     } else {
-                        window.location.href = target;
+                        docDone(target);
                     }
                 } else {
                     showMessage('Fehler beim Speichern: ' + (data.error || 'Unbekannter Fehler'), 'error');
@@ -3290,7 +3407,9 @@ function copyInvoiceAsNew(invId) {{
             }
             if (docBlocked(true)) return;
             const pdfExists = document.getElementById('pdf_exists').value === 'true';
-            if (pdfExists) {
+            if (pdfExists && document.getElementById('invoice_locked').value === 'true') {
+                downloadPDF();                 // das Dokument einer versendeten Rechnung bleibt, wie es ist
+            } else if (pdfExists) {
                 showConfirm('PDF-Datei existiert bereits. Überschreiben und neu generieren?', function() {
                     _runPDFGeneration(invoiceId);
                 });
@@ -3304,6 +3423,10 @@ function copyInvoiceAsNew(invId) {{
                 .then(data => {
                     if (data.success) {
                         document.getElementById('pdf_exists').value = 'true';
+                        // Ein Entwurf, zu dem keine XRechnung entstand, hat auch keine frühere mehr; eine versendete Rechnung behält ihre
+                        if (data.xml_filename || document.getElementById('invoice_locked').value !== 'true') {
+                            document.getElementById('xml_exists').value = String(!!data.xml_filename);
+                        }
                         showMessage('PDF erstellt: ' + data.filename
                                     + (data.warning ? ' (' + data.warning + ')' : ''), 'success');
                         downloadInvoiceFiles(invoiceId, !!data.xml_filename);
@@ -3335,7 +3458,7 @@ function copyInvoiceAsNew(invId) {{
                 return;
             }
             downloadInvoiceFiles(invoiceId,
-                document.getElementById('xml_exists')?.value === 'true');
+                document.getElementById('xml_exists').value === 'true');
         }
 
         __SAVED_STATE__
@@ -3552,9 +3675,9 @@ function copyInvoiceAsNew(invId) {{
                     showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error');
                 }}
             }})
-            .catch(() => {{
+            .catch(error => {{
                 button.disabled = false;
-                showMessage('Fehler: Die Zahlung konnte nicht verknüpft werden.', 'error');
+                showMessage('Fehler: ' + appErrorText(error, 'Die Zahlung konnte nicht verknüpft werden.'), 'error');
             }});
         }}
         function deletePayment(paymentId) {{
@@ -3633,6 +3756,8 @@ def _version_rows(db, invoice_id):
 
 
 def _protocol_value(field, value):
+    if field == 'PaymentTerms' and not value:            # die beiden sind zweierlei (``db/payment_terms.py``)
+        return 'Standardtext' if value is None else 'kein Zahlungshinweis'
     if value is None or value == '':
         return '–'
     return STATUS_LABELS.get(value, value) if field == 'Status' else value

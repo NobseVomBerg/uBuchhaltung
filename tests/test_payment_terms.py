@@ -105,6 +105,18 @@ def test_the_pdf_and_the_e_invoice_carry_the_same_text(world, stored, due, expec
     assert expected in printed and ('überweisen' in printed) == ('überweisen' in expected)
 
 
+def test_an_angle_bracket_in_the_text_is_printed_and_never_swallows_words(world):
+    """Der Zahlungshinweis ist ein einfaches Textfeld: „Mail an <buero@example.com>“ ist Text. Auszeichnungen, die der Satz kennt, bleiben welche."""
+    text = 'Fragen? Mail an <buero@example.com> oder <Telefon>. Ab 5 < 6 Tagen <b>fett</b> & gut. <Object> 7 angeben, <!wichtig> bis Monatsende.'
+    invoice_id = make_invoice(world, discountPercentage=None, discountDays=None)
+    run_sql(world.db, 'UPDATE Invoices SET PaymentTerms = ? WHERE ID = ?', text, invoice_id)
+
+    printed = pdf_text(world.db, invoice_id)
+
+    assert 'Mail an <buero@example.com> oder <Telefon>. Ab 5 < 6 Tagen fett & gut. <Object> 7 angeben, <!wichtig> bis Monatsende.' in printed
+    assert build_einvoice(world.db, world.db.get_invoice_by_id(invoice_id), world.db.get_invoice_items(invoice_id)).payment_terms == text
+
+
 def test_an_amount_to_pay_without_due_date_and_text_is_a_gap_of_the_e_invoice(world):
     invoice_id = make_invoice(world, discountPercentage=None, discountDays=None)
 

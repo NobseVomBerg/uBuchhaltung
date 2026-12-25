@@ -1119,6 +1119,18 @@ def test_a_date_in_the_future_never_creates_a_circle_for_a_year_that_has_not_beg
     assert tmp_db.peek_next_number('receipt_company', 2062)[0] == '26B002'
 
 
+def test_a_suffix_that_ends_with_a_blank_does_not_stop_the_counter(tmp_db):
+    """Die Maske schickt den Vorschlag zurück: Er muss die Nummer sein, die der Kreis vergibt – sonst bliebe der Zähler stehen, und der nächste Beleg bekäme sie noch einmal."""
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', prefix='_X ')
+    for number in ('26B001_X', '26B002_X'):
+        assert tmp_db.peek_next_number('receipt_company', 2026)[0] == number
+        receipt_id, given = tmp_db.insert_receipt_entry(number, DAY, 'a.pdf', '')
+        assert given == number
+    assert counters(tmp_db) == {2026: 2}
+    tmp_db.delete_receipt(receipt_id)
+    assert counters(tmp_db) == {2026: 1}                                                                 # die letzte kommt zurück
+
+
 def test_a_template_without_a_year_gets_no_second_circle_and_counts_on(tmp_db):
     tmp_db.insert_number_range('receipt_company', 2025, 'B', current_number=5, number_format='{l}{nnn}')
     assert tmp_db.insert_receipt_entry(None, DAY, 'a.pdf', '')[1] == 'B006'                              # der Tag liegt in 2026
@@ -1219,6 +1231,12 @@ def test_a_template_with_the_counter_first_has_no_prefix_to_narrow_the_search_an
     tmp_db.insert_receipt('009/2025', DAY, 'anderes-jahr.pdf', '', '')
     assert tmp_db.peek_next_number('receipt_company', 2026) == ('008/2026', 'new:2026')
     assert tmp_db.insert_receipt_entry(None, DAY, 'neu.pdf', '')[1] == '008/2026' and counters(tmp_db) == {2025: 3, 2026: 8}
+
+
+def test_a_blank_before_the_counter_does_not_hide_the_numbers_that_fit(tmp_db):
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', prefix=' ', number_format='{s}{nnn}/{yyyy}')
+    tmp_db.insert_receipt('004/2026', DAY, 'von-hand.pdf', '', '')
+    assert tmp_db.peek_next_number('receipt_company', 2026) == ('005/2026', 'new:2026')
 
 
 # ── Umnummerieren: in der Reihe des Belegs, mit dem Zähler des Zielkreises, die Datei mit ─────────────────────

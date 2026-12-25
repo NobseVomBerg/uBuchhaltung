@@ -9,6 +9,10 @@
   - `POST /logout` neben `/login` in `_auth_routes_*`.
   - JSON-Routen in `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS` (z. B. `/invoice/cancel`, `/invoice/reissue`, `/bookings/link-document`, `/bookings/unlink-document`, `/invoice/rebuild-payments` – auch der Probelauf ist ein POST – und `/ustva/input-tax/set`: die ID streng über `_json_positive_id`, `date` `null` oder Text, sonst 400; 404/409 und 500 mit festen Sätzen; die Seite dazu, `GET /ustva/input-tax`, steht in keiner Menge, `auswertungen.md`).
   - `/wiso/fdb-upload` in `_UPLOAD_PATHS`: roher Body, JSON-Antwort, CSRF-Token als Header per `XMLHttpRequest`.
+- **Token veraltet** (Neustart, neue Anmeldung): Die Ablehnung (403) trägt `X-CSRF-Stale`; abgelehnt ist die Anfrage, bevor der Server etwas getan hat. Das Skript der Seite (`Footer` in
+  `server/pages.py`) holt dann das Token von `/about` und wiederholt die Anfrage EINMAL – nur wenn Benutzer und Version der App dieselben sind (`page_owner`, Meta-Angabe `page-owner`): Die
+  Eingaben einer offenen Seite gehen nie in die Bücher eines anderen Benutzers und nie an eine andere Version. Sonst sagt eine Meldung, was zu tun ist, und die Eingaben bleiben stehen. Die
+  Prüfung im Server kennt keine Ausnahme dafür. `tests/test_page_requests.py`
 - `send_error` (`server/app.py`) trägt immer Statuszeile und Schutz-Header, auch bei kaputter Anfragezeile.
 
 ## Anmeldung und Einrichtung

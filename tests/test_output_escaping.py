@@ -400,19 +400,16 @@ def test_article_names_reach_the_document_forms_only_as_json_data(tmp_db, page):
     data = data_block(Dom(html), 'articlesData')
     assert data[str(article)]['name'] == '</script>' + IMG and data[str(article)]['description'] == '"><b>'
     # Der Browser baut die Auswahl aus DOM-Knoten (textContent), nicht aus Markup
-    assert "name.textContent = a.name" in html and "'<strong>' + a.name" not in html
+    assert "name.textContent = article.name" in html and "'<strong>' + a" not in html
 
 
 @pytest.mark.parametrize('page', [PageInvoice, PageQuote], ids=['Rechnung', 'Angebot'])
-def test_document_forms_build_rows_without_data_in_the_markup_templates(tmp_db, page):
-    # Zeilen aus einem Artikel: das Gerüst enthält nur den Zähler, Einheit/Text/Preis kommen als Wert
+def test_document_forms_build_rows_from_nodes_and_never_from_markup(tmp_db, page):
+    # Zeilen aus einem Artikel: jedes Feld entsteht mit createElement, Einheit, Text und Preis stehen als Wert darin
     import re
     html = page(tmp_db, {}, None)
-    templates = re.findall(r'\.innerHTML = `(.*?)`', html, re.S)
-    assert templates                                              # es gibt die Zeilenvorlage(n)
-    for template in templates:
-        assert re.findall(r'\$\{(.*?)\}', template) == ['rowCounter']
-    assert '.item-description\').value =' in html and '.item-unit\').value =' in html
+    assert not re.search(r'innerHTML\s*\+?=(?!=)', html)
+    assert 'function addRow(' in html and 'field.value = value;' in html
 
 
 def test_articles_page_error_message_is_data_in_the_script_block(tmp_db):

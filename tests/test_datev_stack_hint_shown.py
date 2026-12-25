@@ -18,6 +18,7 @@ import pytest
 
 from server import handlers
 from server.pages_miscellaneous import DATEV_FETCH_FAILED, DATEV_FETCH_REFUSED, PageMiscellaneous
+from tests.dom_helpers import footer_function
 from tests.entry_form_helpers import execute
 from tests.http_client import own_origin, post
 from tests.invoice_world import build_world
@@ -145,7 +146,7 @@ def test_the_script_fetches_the_stack_follows_a_redirect_and_shows_the_hint_as_t
     assert "try { return value ? decodeURIComponent(value) : ''; } catch (e) { return ''; }" in script     # ein unlesbarer Kopf ist kein Fehler
     assert 'innerHTML' not in block
     assert DATEV_FETCH_FAILED == 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
-    assert "appMsg(failed, 'error');" in script and 'r.text()' not in script             # nie der Text der Antwort
+    assert "appMsg(appErrorText(error, failed), 'error');" in script and 'r.text()' not in script             # nie der Text der Antwort
 
 
 def test_over_http_the_file_is_byte_for_byte_what_the_handler_delivers(server_port, auto_login, monkeypatch):
@@ -187,6 +188,7 @@ const sandbox = {
     state.sent = [url, init.method];
     state.disabledWhileSending = button.disabled;
     if (scenario.network) return Promise.reject(new Error('net'));
+    if (scenario.readable) return Promise.reject(Object.assign(new Error(scenario.readable), {readable: true}));
     return Promise.resolve({redirected: !!scenario.redirected, url: scenario.url || '', status: scenario.status, ok: scenario.status === 200,
                             headers: {get: function (name) { return (scenario.headers || {})[name] || null; }},
                             blob: function () { return Promise.resolve({}); }});
@@ -206,7 +208,7 @@ def _run(tmp_path, tmp_db, scenario):
     block = _block(tmp_db)
     script = block.split('<script>')[1].split('(function() {\n            const p = new URLSearchParams')[0]
     assert script.count('\n        (function() {\n') == 1 and script.rstrip().endswith('})();')         # genau das eine Skript des Holens
-    (tmp_path / 'script.js').write_text(script, encoding='utf-8')
+    (tmp_path / 'script.js').write_text(footer_function('appErrorText') + script, encoding='utf-8')
     (tmp_path / 'harness.js').write_text(HARNESS, encoding='utf-8')
     (tmp_path / 'scenario.json').write_text(json.dumps(scenario), encoding='utf-8')
     done = subprocess.run([NODE, str(tmp_path / 'harness.js'), str(tmp_path / 'script.js'), str(tmp_path / 'scenario.json')],
@@ -242,7 +244,8 @@ def test_in_node_a_redirect_is_followed_and_nothing_is_saved(tmp_path, tmp_db):
     ({'status': 403}, DATEV_FETCH_REFUSED),
     ({'status': 500}, DATEV_FETCH_FAILED),
     ({'network': True}, DATEV_FETCH_FAILED),
-], ids=['refused', 'server_error', 'no_connection'])
+    ({'readable': 'Die Anmeldung ist abgelaufen.'}, 'Die Anmeldung ist abgelaufen.'),
+], ids=['refused', 'server_error', 'no_connection', 'readable_reason'])
 def test_in_node_a_failure_shows_a_fixed_sentence_and_frees_the_button(tmp_path, tmp_db, scenario, sentence):
     state = _run(tmp_path, tmp_db, scenario)
     assert state['messages'] == [[sentence, 'error']] and state['saved'] is None and state['location'] is None

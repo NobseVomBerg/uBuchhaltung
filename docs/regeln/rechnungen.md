@@ -44,7 +44,7 @@
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
 - **Erzeugt** wird nur über „PDF + E-Rechnung“ und automatisch beim Wechsel Entwurf/abgeschlossen → versendet. Versendete und
   stornierte Rechnungen (`db.invoice_lock.FROZEN_STATUSES`) werden nicht neu erzeugt (`overwrite_sent` nur beim Eintritt in
-  „versendet“); fehlt die Datei, darf sie erzeugt werden. Versendet ↔ überfällig erzeugt nichts.
+  „versendet“); fehlt die Datei, darf sie erzeugt werden – liegt sie da, lädt der Knopf sie ohne Rückfrage herunter. Versendet ↔ überfällig erzeugt nichts.
 - **Veraltete Dateien gehen beim Speichern:** Hat sich an einer Rechnung, die sich noch bearbeiten lässt, etwas geändert, das im Dokument steht (jede Spalte
   außer Status, Pfaden und Zeitstempeln, jede Position), entfernt das Speichern PDF und XRechnung (`export/invoice_files.drop_outdated_documents`, nach dem
   Commit; ein Fehler dabei steht im Server-Log und kippt das Speichern nicht) und sagt es (`DOCUMENT_REMOVED`). Unverändert gespeichert bleiben sie. Ein
@@ -70,6 +70,10 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   und Stornieren fragen zuerst `docBlocked` – weicht ein Feld vom geladenen Stand ab, kommt eine Meldung und keine Anfrage. Ein neuer Knopf, der den gespeicherten
   Beleg ausgibt oder weiterverarbeitet, fragt ebenso – ein Symbol der Liste für den Beleg in der Maske (`docOpenBlocked`). Verglichen wird, was in den Feldern
   steht (Zahlen als Zahl); was ein Browser beim Neuladen wieder einsetzt, zählt als Änderung (`docRefilled`).
+- **Gespeichert ist, was beim Absenden dastand** (`docSaved`): Was jemand tippt, während der Server speichert, gilt als ungespeichert, und die Seite lädt dann nicht neu
+  (`docDone`). Nach dem Speichern kennt die Maske Nummer, ID, Fassung und ein entferntes Dokument (`documentRemoved`) – ein zweites Speichern ändert denselben Beleg.
+- **Felder haben Namen** (`docNames`, die Zeilen fortlaufend): Nach „Zurück“ setzt der Browser frühere Eingaben nach dem Namen wieder ein. Kein Name steht zweimal, versteckte
+  Felder (ID, Fassung) haben keinen. Danach leitet die Seite Summen, Anschrift und Hinweise neu ab (`pageshow`, `docRefresh`).
 - **Status eines Angebots:** Speichern ändert ihn nie, auch wenn die Maske einen älteren mitschickt; das tun nur „Status setzen“ und die Umwandlung.
 - **Stammdaten von heute:** Ein Beleg, der sich noch bearbeiten lässt, zeigt die heutigen Angaben von Firma, Kunde und Bankkonto, das Dokument nimmt die gespeicherte
   Momentaufnahme. Weichen sie ab (`outdated_parts`; dazu Leitweg-ID, fehlendes Leistungsdatum, fehlende Fälligkeit und ein Kontakt oder Konto, das in der
@@ -77,13 +81,24 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   ist; PDF, Herunterladen und „Versendet“ warten auf das Speichern. Ein Angebot jenseits des Entwurfs zeigt die Zeile, wartet aber nicht. Was die Momentaufnahme trägt, steht an
   einer Stelle (`seller_snapshot`, `buyer_snapshot`, `bank_snapshot` in `db/invoice_lock.py`); Speichern und Vergleich lesen dieselbe.
 - **Positionen:** Eine Zeile mit Preis, aber ohne Bezeichnung hält das Speichern mit Meldung an; leere Zeilen verschwinden vor dem Senden, die Nummern rücken
-  sichtbar nach (`docRowsReady`).
+  sichtbar nach (`docRowsReady`). Eine mehrzeilige Bezeichnung zeigt das Feld in einer Zeile (`one_line`) und schickt sie unverändert zurück, solange niemand sie ändert
+  (`data-text`, `rowText`).
+- **Die Maske rechnet wie der Server** – auf den Cent, in ganzen Zahlen (`BigInt`) und mit denselben Rundungen (`rowCents`, `mixTax` in `pages_invoice.py` gegen
+  `recompute_invoice_totals` und `tax_groups.group_tax`): Preis auf vier Stellen, Zeile auf vier und dann auf den Cent, Steuer ohne Eintrag der Stammdaten zweistufig, mit
+  Eintrag einmal gerundet (erst ab rund 70 Billionen € zeigt sie einen Cent daneben, gespeichert ist richtig). Wer eine Seite ändert, ändert beide. Zeilen, Summen und
+  Artikelsuche stehen EINMAL für Rechnung und Angebot (`ROWS_JS`, nur `var`/`function`; neue Zeilen und Treffer entstehen mit `createElement`). Die Suche geht auch mit Pfeiltasten, Eingabe und Esc; beim bloßen Hineinklicken ist kein Treffer vorgewählt.
+  `tests/test_document_rows_mask.py`
+- **Fälligkeit:** Rechnungsdatum plus Zahlungsziel. Von Hand eingetragen bleibt sie stehen, und das Zahlungsziel folgt ihr; wer ein Zahlungsziel einträgt, lässt wieder rechnen.
+  Liegt sie vor dem Rechnungsdatum, sagt es die Maske unter dem Zahlungshinweis und fragt vor dem Speichern; der Server nimmt sie an.
+  „Heute“ ist der Tag nach der Uhr des Nutzers (`docToday`), nie der in UTC.
 - **Leitweg-ID:** Hat der Kunde eine, gilt sie und ist im Entwurf nicht änderbar. Hat er keine, ist das Feld frei; die gespeicherte bleibt stehen, solange der
   Kunde derselbe ist.
 - **Zahlungshinweis** (`db/payment_terms.py`, die eine Stelle für Maske, Umwandlung, PDF und E-Rechnung): NULL heißt „nicht festgelegt“ – es gilt der Standardtext mit den Tagen
   zwischen Rechnungsdatum und Fälligkeit (ohne sie 14), bei Skonto ohne Frist und ohne „ohne Abzug“. Leer heißt: kein Hinweis. Im Entwurf folgt der Standardtext Zahlungsziel und
   Skonto; einen eigenen Text ändert die Maske nie, nennt aber eine abweichende Frist und „überweisen“ bei Bar oder Karte. Eine Berichtigung druckt nach
-  denselben Regeln, auch wenn die abgelegte Fassung einen anderen Hinweis oder eine andere Einheit nennt.
+  denselben Regeln, auch wenn die abgelegte Fassung einen anderen Hinweis oder eine andere Einheit nennt. `null` in der Anfrage ist bei einer versendeten Rechnung keine Angabe,
+  der gespeicherte Hinweis bleibt; das Protokoll unterscheidet „Standardtext“ und „kein Zahlungshinweis“. Das Feld ist einfacher Text: Auszeichnung ist nur
+  ein vollständiges bekanntes Tag ohne Attribute (`<b>`), jedes andere `<…>` wird gedruckt, wie die E-Rechnung es nennt (`export.richtext.text_as_richtext`).
 - **Bankkonto:** Eine neue Rechnung beginnt mit dem Konto, wenn es genau eines mit IBAN gibt (`default_bank_account`, nie eine Kasse); bei mehreren rät die Maske nicht.
   Fehlt das Konto bei einer Überweisung mit zu zahlendem Betrag, nennt die Seite es, und vor „Versendet“ fragt sie nach.
 - **Einheit:** leer bleibt leer, nur NULL ist „Stk.“ (`unit_display`).
@@ -556,6 +571,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   (`invoice_number`).
 - **Vergeben wird nach dem Jahr des Rechnungsdatums:** Fehlt der Kreis, entsteht er (Buchstabe, Zusatz, Vorlage des jüngsten). Eine
   eigene Nummer, die zur Vorlage eines Kreises passt, hebt dessen Zähler, nie nach unten. Statuswechsel und spätere Änderungen zählen nie.
+- **Leerraum außen gehört zu keiner Nummer:** Das Speichern schneidet ihn ab, und ein Kreis bildet und erkennt seine Nummern ohne ihn (`_apply_number_format`, `_number_in_range`), auch die der Belege.
+  Der Zusatz im Kreis bleibt, wie er eingegeben ist: Steht er vor der Nummer, trennt sein Leerzeichen.
 - **War die Rechnung schon einmal versendet** (`Database.was_sent_before`), ist die Nummer auch im Entwurf gesperrt (409; Feld
   `readonly`; eine nur durch Leerraum abweichende Nummer bleibt unberührt).
 - `invoiceId` liest `/invoice/save` als Ganzzahl (`"1"` und `1.0` gelten; `"01"`, `1.5`, `true` sind 400): Der Ordner `Fassungen/<ID>`
@@ -566,7 +583,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 - **Angebote auf demselben Weg** (`allocate_document_number(conn, 'quote', Datum, requested)`; `allocate_invoice_number` ist dieselbe
   Funktion für `'invoice'`): Kreis der Art `quote` entsteht beim ersten Speichern (Buchstabe `A`, `DOCUMENT_LETTERS`). Vorschlag
   (`peek_next_number('quote', Jahr)`) = die vom Speichern vergebene Nummer (auch ohne Kreis des Jahres); `/quote/save` antwortet
-  `{success, quote_id}`. Löschen eines Angebots gibt die Nummer nicht zurück, Ändern fasst den Zähler nie an.
+  `{success, quote_id}`, dazu `quote_number`, wenn ein neues Angebot eine andere Nummer bekam als die geschickte (die Maske zeigt und meldet sie). Löschen eines Angebots gibt
+  die Nummer nicht zurück, Ändern fasst den Zähler nie an.
   `tests/test_quote_numbering.py`.
 
 ## Entwurf löschen, Angebot umwandeln
@@ -578,7 +596,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   „Fassungen“ (`remove_document_file`). Ein abgeschlossener Entwurf wird erst auf Entwurf zurückgesetzt.
 - **Angebot → Rechnung** (`convert_quote_to_invoice`): einmal je Angebot, nur aus Entwurf/versendet/angenommen (`UPDATE … WHERE Status IN
   (…)` in einer Transaktion). Ein Angebot **bleibt „umgewandelt“, solange es eine Rechnung daraus gibt**: `/quote/status`
-  (`set_quote_status`) und `/quote/save` (`QUOTE_STAYS_CONVERTED_SQL`) lassen den Status nicht verlassen.
+  (`set_quote_status`) und `/quote/save` (`QUOTE_STAYS_CONVERTED_SQL`) lassen den Status nicht verlassen. Umgekehrt wird es das nur mit einer Rechnung, nie von Hand
+  (`QUOTE_BECOMES_CONVERTED_SQL`; ein neues Angebot mit diesem Status beginnt als Entwurf); die Seite bietet Umwandlung und Status nur an, wo der Server sie zulässt.
   Fälligkeit und Zahlungshinweis (übliches Ziel ab heute), das einzige Bankkonto mit IBAN (`payment_terms.new_invoice_payment`) und die Leitweg-ID des Angebots, sonst die des
   Kunden, schreibt schon die Umwandlung: Die Maske zeigt an der neuen Rechnung nichts, was nicht gespeichert ist. `tests/test_quote_to_invoice_defaults.py`
 

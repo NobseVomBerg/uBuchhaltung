@@ -146,6 +146,10 @@ QUOTE_STAYS_CONVERTED_MESSAGE = ('Aus diesem Angebot wurde schon eine Rechnung e
 # Parameter: der neue Status. Mit der Anweisung zusammen geprüft, nicht davor – zwei Anfragen laufen nacheinander
 QUOTE_STAYS_CONVERTED_SQL = ("(Invoices.Status IS NOT 'converted' OR ? = 'converted' "
                              "OR NOT EXISTS (SELECT 1 FROM Invoices o WHERE o.SourceQuoteId = Invoices.ID))")
+QUOTE_NOT_CONVERTED_MESSAGE = '„Umgewandelt“ wird ein Angebot nur durch „In Rechnung umwandeln“.'
+# Die Gegenrichtung, ebenso mit dem neuen Status als Parameter: „umgewandelt“ wird ein Angebot nicht von Hand, sondern nur, wenn es eine Rechnung daraus gibt
+QUOTE_BECOMES_CONVERTED_SQL = ("(? <> 'converted' OR Invoices.Status = 'converted' "
+                               "OR EXISTS (SELECT 1 FROM Invoices o WHERE o.SourceQuoteId = Invoices.ID))")
 
 
 class InvoiceNotDeletable(ValueError):
@@ -438,21 +442,21 @@ class InvoicesMixin:
             conn.close()
     def set_quote_status(self, quote_id, status):
         """Den Status eines Angebots setzen – der Weg der Angebotsroute. Ein Angebot, aus dem eine Rechnung
-        entstanden ist, bleibt „umgewandelt“ (:class:`QuoteStatusLocked`); ``DocumentNotFound``, wenn es
-        das Angebot nicht gibt (oder die ID eine Rechnung ist). ``update_invoice_status`` bleibt der
-        ungeprüfte Baustein für Seed und Tests."""
+        entstanden ist, bleibt „umgewandelt“, und ohne eine Rechnung wird es das nicht (:class:`QuoteStatusLocked`);
+        ``DocumentNotFound``, wenn es das Angebot nicht gibt (oder die ID eine Rechnung ist). ``update_invoice_status``
+        bleibt der ungeprüfte Baustein für Seed und Tests."""
         conn = self._get_connection()
         try:
             cursor = conn.execute(
                 "UPDATE Invoices SET Status = ?, UpdatedAt = CURRENT_TIMESTAMP "
-                f"WHERE ID = ? AND DocumentType = 'quote' AND {QUOTE_STAYS_CONVERTED_SQL}",
-                (status, quote_id, status))
+                f"WHERE ID = ? AND DocumentType = 'quote' AND {QUOTE_STAYS_CONVERTED_SQL} AND {QUOTE_BECOMES_CONVERTED_SQL}",
+                (status, quote_id, status, status))
             if cursor.rowcount == 0:
                 exists = conn.execute("SELECT 1 FROM Invoices WHERE ID = ? AND DocumentType = 'quote'",
                                       (quote_id,)).fetchone()
                 conn.rollback()
                 if exists:
-                    raise QuoteStatusLocked(QUOTE_STAYS_CONVERTED_MESSAGE)
+                    raise QuoteStatusLocked(QUOTE_NOT_CONVERTED_MESSAGE if status == 'converted' else QUOTE_STAYS_CONVERTED_MESSAGE)
                 raise DocumentNotFound('Angebot nicht gefunden.')
             conn.commit()
         finally:
@@ -711,6 +715,19 @@ class InvoicesMixin:
         finally:
             conn.close()
         return {payment_id: from_minor(minor) for payment_id, minor in rows}
+
+    def get_skonto_by_invoice(self):
+        """Das ausgebuchte Skonto je Rechnung für die ganze Liste: ``{ID der Rechnung: Betrag (Euro, Decimal)}`` – EINE Abfrage, gezählt wie in ``get_invoice_skonto``."""
+        conn = self._get_connection()
+        try:
+            rows = conn.execute(f'SELECT InvoiceID, SkontoAmount FROM InvoicePayments WHERE {_payments.valid_skonto_sql()}').fetchall()
+        finally:
+            conn.close()
+        total = {}
+        for invoice_id, minor in rows:              # nicht mit SUM: Riesige Werte aus der SQL-Konsole ließen sie überlaufen, und die ganze Liste fiele aus
+            total[invoice_id] = total.get(invoice_id, 0) + minor
+        return {invoice_id: from_minor(minor) for invoice_id, minor in total.items()}
+
     def delete_invoice_payment(self, payment_id):
         """Eine Zuordnung samt ihren Buchungssätzen entfernen und die Rechnung neu rechnen –
         siehe ``unassign_invoice_payment``."""

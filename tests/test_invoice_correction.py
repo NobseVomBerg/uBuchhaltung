@@ -165,6 +165,21 @@ def test_the_leitweg_id_is_one_protocol_row_although_two_columns_carry_it(world)
     assert [r['Field'] for r in protocol(world.db, invoice_id, 'correct')] == ['BuyerRouteID']
 
 
+@pytest.mark.parametrize('whole_form', [False, True], ids=['nur-Änderungen', 'ganzes-Formular'])
+def test_a_payment_text_that_was_not_given_stays_and_an_empty_one_is_a_change(world, whole_form):
+    """``null`` hieße in der Datenbank „Standardtext“: Eine versendete Rechnung bekäme einen anderen Zahlungshinweis, ohne dass ihn jemand angefasst hat."""
+    invoice_id = make_invoice(world, 'sent')
+
+    def correct(**fields):
+        answer = save(make_payload(world, invoiceId=invoice_id, documentVersion=document_version(world.db, invoice_id), **fields)) if whole_form \
+            else save_open(world, invoice_id, **fields)
+        assert answer['success'] is True, answer
+        return [r['Field'] for r in protocol(world.db, invoice_id, 'correct')], columns(world.db, invoice_id)['PaymentTerms']
+
+    assert correct(paymentTerms=None, orderNumber='B-1') == (['OrderNumber'], 'Zahlbar in 14 Tagen')
+    assert correct(paymentTerms='', orderNumber='B-1') == (['OrderNumber', 'PaymentTerms'], '')
+
+
 def _rename_customer(world):
     world.db.update_contact(world.cust, contact_type='customer', entity_type='company',
                             display_name='Malermeister Pinsel', company_name='Malermeister Pinsel GmbH',

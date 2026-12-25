@@ -25,6 +25,7 @@ from .einvoice_model import (build_einvoice, correction_note_text, correction_no
                              log_unflagged_rates, per_item_rates, replacement_note, skonto_sentence, small_business_note,
                              snapshot_rate_text, unit_display)
 from .invoice_files import drop_stale_file, invoice_file_path
+from .richtext import text_as_richtext
 from . import pdf_document as D
 
 STORNO_TITLE = 'Stornorechnung'
@@ -106,7 +107,7 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     sum_gross = invoice[38] or 0
 
     # Der Zahlungshinweis wie in Maske und E-Rechnung; ohne festgelegten der Standardtext zum Zahlungsziel (mit Skonto die Fassung ohne „ohne jeden Abzug“)
-    payment_terms = payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None)
+    payment_terms = text_as_richtext(payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None))
 
     # Logo und Adress-Zusatzzeile der eigenen Firma laden (live, wie bisher; die Steuernummer steht in der Momentaufnahme)
     image = None

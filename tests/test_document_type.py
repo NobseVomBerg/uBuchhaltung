@@ -183,7 +183,7 @@ def test_the_right_route_still_works_for_each_kind(server_port, books):
     assert json.loads(saved.text) == {'success': True, 'quote_id': books.quote, 'warning': DOCUMENT_OUTDATED}
     saved = post_json(server_port, '/invoice/save', valid_invoice_payload(books, invoiceId=books.invoice,
                                                                              invoiceNumber=INVOICE_NUMBER), books.csrf)
-    assert json.loads(saved.text) == {'success': True, 'invoice_id': books.invoice, 'warning': DOCUMENT_REMOVED}
+    assert json.loads(saved.text) == {'success': True, 'invoice_id': books.invoice, 'warning': DOCUMENT_REMOVED, 'documentRemoved': True}
 
 
 # ── Formulare: die ID des anderen Belegs ergibt das leere Formular ───────────

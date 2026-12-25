@@ -51,6 +51,14 @@ class Dom(HTMLParser):
         return [a for t, a in self.tags if t == tag]
 
 
+def footer_function(name):
+    """Der Quelltext einer Funktion aus dem Fuß jeder Seite (``server.pages.Footer``) – für Prüfstände, die nur das Skript eines Bereichs ausführen."""
+    from server.pages import Footer
+    script = Footer()
+    start = script.index(f'function {name}(')
+    return script[start:script.index('\n}\n', start) + 3]
+
+
 def data_block(dom, name):
     """Der JSON-Block ``const <name> = {…};`` einer Seite als Python-Objekt."""
     for script in dom.scripts:
