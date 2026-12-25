@@ -202,6 +202,16 @@ _MONEY_SIDES = {
 }
 
 
+def money_side(form, coa_id, counter_coa_id, coa_ids):
+    """Steht eines der Konten ``coa_ids`` auf einer Geldseite des Satzes dieser Form? ``'coa_id'`` oder ``'counter_coa_id'`` – so heißen die Felder in
+    ``update_booking_fields`` –, sonst ``None``; ebenso ``None``, wenn beide Seiten dazugehören (ein Satz mit demselben Konto auf beiden Seiten)."""
+    coa_is_money, counter_is_money = _MONEY_SIDES[form]
+    on_coa, on_counter = coa_is_money and coa_id in coa_ids, counter_is_money and counter_coa_id in coa_ids
+    if on_coa == on_counter:
+        return None
+    return 'coa_id' if on_coa else 'counter_coa_id'
+
+
 def reform(old_form, old_coa_id, old_counter_coa_id, coa_id, counter_coa_id, money_ids, amount):
     """Neue Form samt Betrag, wenn sich Konto oder Gegenkonto eines bestehenden Satzes ändern.
 
@@ -289,13 +299,13 @@ def purpose_in_counter(stored, coa_id, counter_coa_id, bank_coa_ids) -> bool:
     sich der Buchungssatz-Editor (das Feld „SKR-Konto“ zeigt das Zweckkonto), die Maske und der
     Kontovorschlag; speichert die Maske, bleibt das Geldkonto vorne, wie es war.
 
-    ``liquid_first``: ja (sofern ein Konto da ist). ``purpose_first`` und ``transfer``: nein.
+    ``liquid_first``: ja, auch mit leerer Geldseite („— an 4400“). ``purpose_first`` und ``transfer``: nein.
     Alles andere – ein Spiegel (auch einer mit bekannter Lesart) und eine Zeile ohne Form –
     liest sich wie in 2.0.x: Das Konto ist ein eigenes Bankkonto, das Gegenkonto nicht (eigene
     Bank-/Kassenkonten: ``Database.get_bank_coa_ids``). So bleibt „Bank an 1460“ im Editor ein Satz
     mit dem Zweckkonto 1460 und wird beim Speichern nicht zu „Bank an Bank“."""
     if stored == FORM_LIQUID_FIRST:
-        return coa_id is not None
+        return coa_id is not None or counter_coa_id is not None
     if stored in (FORM_PURPOSE_FIRST, FORM_TRANSFER):
         return False
     return coa_id in bank_coa_ids and counter_coa_id not in bank_coa_ids
@@ -992,9 +1002,31 @@ class TransferCheck(NamedTuple):
     trigger: Optional[tuple]    # (Datum, Betrag€) der ältesten Bewegung, die einen dieser Sätze auslöst (Hinweis 3), sonst ``None``
 
 
-#: Die Spalten eines Kandidaten des Auto-Abgleichs, in der Reihenfolge von ``_Cand``.
+class StandalonePayment(NamedTuple):
+    """Ein eigenständiger Satz, der Geld bewegt (``Database.standalone_payments``)."""
+    form: str                       # ``purpose_first`` oder ``liquid_first``
+    money_coa_id: Optional[int]     # das Konto seiner Geldseite; ``None``: Sie fehlt
+    account_id: Optional[int]       # das eigene Bank- oder Kassenkonto dazu; ``None``: keines
+    waits: bool                     # EÜR und Dashboard zählen ihn erst unter seiner Bankbewegung
+
+
+class ClearingTransfer(NamedTuple):
+    """Ein Übertrag zwischen einem Bankkonto und dem Verrechnungskonto (``Database.clearing_transfers_like``)."""
+    amount: int                     # Minor Units ohne Vorzeichen: was davon noch nicht ausgegeben ist
+    date: str                       # das Datum seiner Bankbewegung, ohne sie sein eigenes
+    waits: bool                     # er steht noch unter keiner Bankbewegung
+    days: int                       # so viele Tage nach dem gefragten Datum (negativ: davor)
+
+
+#: So nah am Datum eines Satzes gilt eine Bankbewegung ohne Buchungssatz mit demselben Betrag als dieselbe Zahlung (Tage; ``unbooked_movements_like``)
+SAME_MOVEMENT_DAYS = 14
+#: So lange nach einem Satz über das Verrechnungskonto kann der Übertrag folgen, der ihn bezahlt (Tage; ``clearing_transfers_like``): Eine Kartenabrechnung kommt
+#: Wochen nach dem Kauf
+CLEARING_DAYS = 60
+
 _ID_CHUNK = 500      # so viele IDs je ``IN (…)``: unter der Parametergrenze jeder SQLite-Version
 
+#: Die Spalten eines Kandidaten des Auto-Abgleichs, in der Reihenfolge von ``_Cand``.
 _CAND_COLUMNS = 'ID, Text, COA_ID, CounterCOA_ID, DocumentNumber, RecipientClient, Amount, EntryForm, Account_ID'
 
 
@@ -1136,24 +1168,27 @@ class MatchingMixin:
         conn.close()
         return [self._euro_row(r, 4, 6) for r in rows]  # Amount, TaxAmount
 
-    def _unlinked_entry_sql(self, cursor):
+    def _unlinked_entry_sql(self, cursor, account_id=None):
         """Die Bedingung (``sql`` ohne ``WHERE``, ``params``) dafür, dass ein Buchungssatz einer Bankbewegung im
         Buchungssatz-Editor zugeordnet werden darf: ein ``entry`` ohne Bankbewegung (``ParentBooking_ID``), ohne eigenes Konto
-        (``Account_ID``), nicht vom Abgleich gelöst (``resolved``), kein markierter Satz einer Rechnungszahlung (``invoice_payment``
+        (``Account_ID``; ``account_id``, das Bankkonto der Bewegung, ist erlaubt – die Zuordnung nimmt es dem Satz –, eine Kasse nie: dort zählt er
+        schon selbst), nicht vom Abgleich gelöst (``resolved``), kein markierter Satz einer Rechnungszahlung (``invoice_payment``
         – frei gibt es ihn nur nach einem Eingriff an der App vorbei, und er gehörte zu einer Zuordnung, nicht in den Editor) und
-        keine Forderungsbuchung (``receivable_condition``). Zwei Arten von Sätzen bewegen nie Geld und werden deshalb keiner
+        keine Forderungsbuchung (``receivable_condition``). Drei Arten von Sätzen bewegen nie Geld und werden deshalb keiner
         Bankbewegung neu zugeordnet – sie sind keine Kandidaten (was schon unter einer Bewegung hängt, bleibt dort und speicherbar): die
         Umbuchung zwischen Anlage- und Erfolgskonto (AfA, Restbuchwert beim Abgang;
-        ``_asset_transfer_sql``) und die Rücknahme einer Forderung (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“;
-        ``_receivable_reversal_sql``). Die
+        ``_asset_transfer_sql``), jeder andere Satz, auf den ein Jahr des AfA-Plans verweist (eine AfA älterer Form nennt nur eine Seite), und die
+        Rücknahme einer Forderung (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“; ``_receivable_reversal_sql``). Die
         EINE Definition für die Kandidaten des Zuordnen-Widgets (``get_unlinked_entry_bookings``) und die Prüfung beim Speichern
         (``adoptable_entry_ids``) – die Abfrage muss auf ``Bookings`` ohne Alias laufen. ``cursor`` wie bei ``_receivable_sql``."""
         receivable_sql, receivable_params = self._receivable_sql(cursor)
         asset_sql, asset_params = self._asset_transfer_sql(cursor)
         reversal_sql, reversal_params = self._receivable_reversal_sql(cursor)
-        return ("BookingType = 'entry' AND ParentBooking_ID IS NULL AND Account_ID IS NULL "
-                f"AND (Status IS NULL OR Status NOT IN ('resolved', 'invoice_payment')) "
-                f"AND NOT {receivable_sql} AND NOT {asset_sql} AND NOT {reversal_sql}"), receivable_params + asset_params + reversal_params
+        return ("BookingType = 'entry' AND ParentBooking_ID IS NULL "
+                "AND (Account_ID IS NULL OR Account_ID IN (SELECT ID FROM Accounts WHERE ID = ? AND COALESCE(IsCash, 0) = 0)) "
+                "AND (Status IS NULL OR Status NOT IN ('resolved', 'invoice_payment')) "
+                "AND NOT EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = Bookings.ID) "
+                f"AND NOT {receivable_sql} AND NOT {asset_sql} AND NOT {reversal_sql}"), [account_id] + receivable_params + asset_params + reversal_params
 
     def _asset_transfer_sql(self, cursor):
         """Die Bedingung „Umbuchung zwischen Anlage- und Erfolgskonto“ (``sql`` in Klammern, ``params``) für ``Bookings`` ohne Alias – dieselbe
@@ -1194,7 +1229,7 @@ class MatchingMixin:
                f" WHERE cancellation.InvoiceNumber = Bookings.DocumentNumber AND cancellation.SumGross < 0))")
         return sql, list(debtor_coa_ids) * 2 + payment_coa_ids * 2
 
-    def get_unlinked_entry_bookings(self, around_date=None, limit=50):
+    def get_unlinked_entry_bookings(self, around_date=None, limit=50, account_id=None, amount=None):
         """Noch keiner Bankbewegung zugeordnete Buchungssätze.
 
         Kandidaten für die manuelle Zuordnung im Buchungssatz-Editor: Die
@@ -1202,11 +1237,12 @@ class MatchingMixin:
         von Belegnummern – das deckt auch Sammelüberweisungen mehrerer
         Rechnungen mit je eigener Beleg-Nr. ab.
 
-        around_date sortiert die zeitlich nächstliegenden nach vorn.
+        around_date sortiert die zeitlich nächstliegenden nach vorn, ``amount`` (Euro, der Betrag der Bewegung) davor die mit demselben Betrag – sonst fehlte
+        die gesuchte Buchung, wenn mehr als ``limit`` andere näher liegen. ``account_id`` ist das Bankkonto der Bewegung (``_unlinked_entry_sql``).
 
         Forderungsbuchungen (``receivable_condition``) sind keine Kandidaten: Sie gehören
-        zur Rechnung, nicht zu einer Bankbewegung. Ebenso wenig, was nie Geld bewegt: die
-        Umbuchung zwischen Anlage- und Erfolgskonto und die Rücknahme einer Forderung
+        zur Rechnung, nicht zu einer Bankbewegung. Ebenso wenig, was nie Geld bewegt: AfA und
+        andere Umbuchungen zwischen Anlage- und Erfolgskonto und die Rücknahme einer Forderung
         (``_unlinked_entry_sql``).
 
         Returns: [(ID, DateBooking, Amount€, DocumentNumber, Text,
@@ -1216,10 +1252,13 @@ class MatchingMixin:
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        where, where_params = self._unlinked_entry_sql(cursor)
+        where, where_params = self._unlinked_entry_sql(cursor, account_id)
         order = ("ABS(JULIANDAY(DateBooking) - JULIANDAY(?)), DateBooking DESC"
                  if around_date else "DateBooking DESC")
-        params = where_params + ([around_date] if around_date else []) + [limit]
+        order_params = [around_date] if around_date else []
+        if amount is not None:
+            order, order_params = f'Amount <> ?, {order}', [to_minor(amount), *order_params]
+        params = where_params + order_params + [limit]
         cursor.execute(f'''
             SELECT ID, DateBooking, Amount, DocumentNumber, Text,
                    RecipientClient, COA_ID, CounterCOA_ID, EntryForm, TaxRate, TaxAmount
@@ -1232,11 +1271,11 @@ class MatchingMixin:
         conn.close()
         return [self._euro_row(r, 2, 10) for r in rows]   # Amount, TaxAmount
 
-    def adoptable_entry_ids(self, ids):
+    def adoptable_entry_ids(self, ids, account_id=None):
         """Welche dieser Buchungen darf der Buchungssatz-Editor einer Bankbewegung zuordnen? Returns die IDs als ``set``.
 
         Dieselbe Bedingung wie die Kandidaten des Zuordnen-Widgets (``_unlinked_entry_sql``), aber ohne dessen Begrenzung auf
-        50 Zeilen: Ein freier Satz bleibt zuordenbar, auch wenn er nicht unter den angezeigten Kandidaten steht. Rein lesend.
+        50 Zeilen: Ein freier Satz bleibt zuordenbar, auch wenn er nicht unter den angezeigten Kandidaten steht. Rein lesend. ``account_id`` wie dort.
         Der Editor fragt damit jede ID, die ein Formular mitbringt und die kein Satz unter der Bankbewegung ist – die ID ist
         eine Eingabe des Browsers, kein Beweis, dass der Nutzer die Buchung gesehen hat."""
         ids = [int(booking_id) for booking_id in ids]
@@ -1244,7 +1283,7 @@ class MatchingMixin:
             return set()
         conn = self._get_connection()
         try:
-            where, params = self._unlinked_entry_sql(conn.cursor())
+            where, params = self._unlinked_entry_sql(conn.cursor(), account_id)
             found = set()
             for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
                 chunk = ids[start:start + _ID_CHUNK]
@@ -1253,6 +1292,126 @@ class MatchingMixin:
             return found
         finally:
             conn.close()
+
+    def standalone_payments(self, ids, receivables=None) -> dict:
+        """Welche dieser Buchungen sind ein eigenständiger Satz, der Geld bewegt? Returns ``{ID: StandalonePayment}``. Rein lesend.
+
+        Ein ``entry`` ohne Bankbewegung in der Form einer Zahlung (``purpose_first``, ``liquid_first``; die Geldseite darf fehlen). Nicht dabei ist, was ohne
+        Bankbewegung vollständig ist oder zu etwas anderem gehört: Umbuchung und Spiegel, die Forderung und ihre Rücknahme, eine AfA-Buchung (auch alter Form: Ein
+        Jahr des AfA-Plans verweist auf sie), ein gelöster Satz und einer mit der Marke einer Rechnungszahlung.
+
+        ``account_id``: das eigene Konto, dessen Nummer auf der Geldseite steht; eine Kasse am Satz selbst (``Account_ID``) geht vor. Ein **Bankkonto** in
+        ``Account_ID`` nennt dagegen nur, was eine Maske einmal eingetragen hat – es bewegt kein Geld und zählt hier nicht.
+
+        ``waits``: EÜR und Dashboard zählen den Satz erst unter seiner Bankbewegung. Falsch nur auf einer Kasse und auf dem Verrechnungskonto – dort zählt er ohne
+        Bankbewegung (``_euer_cash_scope``, wie in ``_euer_entries``).
+
+        ``receivables``: die Forderungen und ihre Rücknahmen darunter, wenn der Aufrufer sie schon kennt (``receivable_entry_ids``, ``receivable_reversal_ids``) –
+        die Liste fragt sie für ihre Abzeichen ab. Ohne die Angabe fragt die Methode selbst danach."""
+        ids = [int(booking_id) for booking_id in ids]
+        if receivables is not None:
+            ids = [booking_id for booking_id in ids if booking_id not in receivables]
+        if not ids:
+            return {}
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            others, params = '', []
+            if receivables is None:
+                receivable_sql, receivable_params = self._receivable_sql(cursor)
+                reversal_sql, reversal_params = self._receivable_reversal_sql(cursor)
+                others, params = f'AND NOT {receivable_sql} AND NOT {reversal_sql} ', receivable_params + reversal_params
+            money_ids = self._get_payment_coa_ids(cursor)
+            cash = self._euer_cash_scope(cursor, cursor.execute('SELECT ID, SKRAccount, IsCash FROM Accounts').fetchall(), True)
+            own_accounts = {}                                 # COA-ID → die eigenen Konten mit dieser Nummer
+            for own_id, coa_ids in sorted(self._account_coa_sets(cursor).items()):
+                for coa_id in coa_ids:
+                    own_accounts.setdefault(coa_id, []).append(own_id)
+            found = {}
+            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
+                chunk = ids[start:start + _ID_CHUNK]
+                rows = cursor.execute(
+                    f"SELECT ID, COA_ID, CounterCOA_ID, Account_ID, EntryForm FROM Bookings WHERE BookingType = 'entry' AND ParentBooking_ID IS NULL "
+                    f"AND (Status IS NULL OR Status NOT IN ('resolved', 'invoice_payment')) {others}"
+                    f"AND NOT EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = Bookings.ID) AND ID IN ({','.join('?' * len(chunk))})",
+                    params + chunk).fetchall()
+                for booking_id, coa_id, counter_coa_id, account_id, stored_form in rows:
+                    form = read_entry_form(stored_form, coa_id, counter_coa_id, money_ids)
+                    if form not in (FORM_PURPOSE_FIRST, FORM_LIQUID_FIRST):
+                        continue
+                    money_coa_id = coa_id if form == FORM_LIQUID_FIRST else counter_coa_id
+                    own = own_accounts.get(money_coa_id, [])
+                    on_cash = coa_id in cash.coa_ids or counter_coa_id in cash.coa_ids or account_id in cash.account_ids
+                    found[booking_id] = StandalonePayment(
+                        form, money_coa_id, account_id if account_id in cash.account_ids or account_id in own else next(iter(own), None), not on_cash)
+            return found
+        finally:
+            conn.close()
+
+    def unbooked_movements_like(self, account_id, amount, date):
+        """Die Bankbewegungen ohne Buchungssatz auf diesem Konto mit demselben Betrag, höchstens ``SAME_MOVEMENT_DAYS`` Tage vom Datum entfernt, die nächste zuerst:
+        ``[(ID, DateBooking)]``. Rein lesend. Eine weitere Bewegung für dieselbe Zahlung stünde doppelt auf dem Konto."""
+        conn = self._get_connection()
+        try:
+            return conn.execute(
+                "SELECT b.ID, b.DateBooking FROM Bookings b WHERE b.BookingType = 'bank' AND b.Account_ID = ? AND b.Amount = ? "
+                "AND NOT EXISTS (SELECT 1 FROM Bookings e WHERE e.ParentBooking_ID = b.ID) "
+                "AND ABS(JULIANDAY(b.DateBooking) - JULIANDAY(?)) <= ? ORDER BY ABS(JULIANDAY(b.DateBooking) - JULIANDAY(?)), b.ID",
+                (account_id, to_minor(amount or 0), date, SAME_MOVEMENT_DAYS, date)).fetchall()
+        finally:
+            conn.close()
+
+    def clearing_transfers_like(self, account_id, clearing_coa_id, amount, date):
+        """Die Überträge zwischen diesem Konto und dem Verrechnungskonto ``clearing_coa_id`` („1460 an Bank“), die einen eigenständigen Satz darüber schon bezahlt haben
+        können: ``[ClearingTransfer]``, der gleiche Betrag zuerst (ein wartender vorn), dann nach Abstand. Gleiche Richtung wie ``amount``, höchstens ``SAME_MOVEMENT_DAYS``
+        Tage vor und ``CLEARING_DAYS`` nach dem Datum. Rein lesend.
+
+        Unter einer Bankbewegung zählt nur, was deren eigene Sätze davon nicht schon ausgegeben haben („Aufwand an 1460“). Nicht dabei ist ein Übertrag, dessen Betrag
+        höchstens ``SAME_MOVEMENT_DAYS`` Tage davor oder danach auf einem ANDEREN Konto ankam (Bank → 1460 → andere Bank): Er hat nichts bezahlt."""
+        wanted, asked = to_minor(amount or 0), _iso_day(date)
+        if not wanted or asked is None:
+            return []
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            account_coas, money_ids = self._account_coa_sets(cursor), self._get_payment_coa_ids(cursor)
+            rows = cursor.execute(
+                "SELECT e.ID, b.ID, b.Account_ID, COALESCE(b.DateBooking, e.DateBooking), e.EntryForm, COALESCE(e.Amount, 0), e.COA_ID, e.CounterCOA_ID "
+                "FROM Bookings e LEFT JOIN Bookings b ON b.ID = e.ParentBooking_ID "
+                "WHERE e.BookingType = 'entry' AND ? IN (e.COA_ID, e.CounterCOA_ID) ORDER BY e.ID", (clearing_coa_id,)).fetchall()
+        finally:
+            conn.close()
+        effects, spent = {}, {}                       # (Bewegung, Satz) → Wirkung auf das andere Konto; Bewegung → was ihre Sätze über das Verrechnungskonto ausgaben
+        for entry_id, bank_id, bank_account, booked, stored, row_amount, coa_id, counter_coa_id in rows:
+            other, below = counter_coa_id if coa_id == clearing_coa_id else coa_id, account_coas.get(bank_account, set())
+            if other in below:
+                key, effect = (bank_id, None, other, booked), bank_effect(stored, row_amount, coa_id, counter_coa_id, below, money_ids)
+            elif other in money_ids and other != clearing_coa_id:
+                in_soll = coa_in_soll(row_amount >= 0, ledger_form(stored, coa_id, counter_coa_id, money_ids)[1]) == (other == coa_id)
+                key, effect = (None, entry_id, other, booked), abs(row_amount) if in_soll else -abs(row_amount)
+            else:
+                if money_side(read_entry_form(stored, coa_id, counter_coa_id, money_ids), coa_id, counter_coa_id, {clearing_coa_id}):
+                    spent[bank_id] = spent.get(bank_id, 0) + row_amount
+                continue
+            effects[key] = effects.get(key, 0) + effect
+        transfers, returned = [], {}                  # in der gefragten Richtung; die Gegenrichtung nach Betrag
+        for (bank_id, _entry_id, other, booked), effect in effects.items():
+            rest, day = effect - (spent.get(bank_id, 0) if bank_id else 0), _iso_day(booked)
+            if day is None or rest * effect <= 0:
+                continue
+            if rest * wanted > 0:
+                transfers.append((day, abs(rest), other, booked, bank_id is None))
+            else:
+                returned.setdefault(abs(rest), []).append((day, other))
+        found = []
+        for day, rest, other, booked, waits in sorted(transfers):
+            passed_on = min((arrival for arrival in returned.get(rest, ()) if arrival[1] != other and abs((arrival[0] - day).days) <= SAME_MOVEMENT_DAYS),
+                            key=lambda arrival: abs((arrival[0] - day).days), default=None)
+            if passed_on:
+                returned[rest].remove(passed_on)
+            elif other in account_coas.get(account_id, ()) and -SAME_MOVEMENT_DAYS <= (day - asked).days <= CLEARING_DAYS:
+                found.append(ClearingTransfer(rest, booked, waits, (day - asked).days))
+        return sorted(found, key=lambda transfer: (transfer.amount != abs(wanted), not transfer.waits and transfer.amount == abs(wanted), abs(transfer.days), transfer.date))
 
     def receivable_entry_ids(self, ids):
         """Welche dieser Buchungen sind eine Forderungsbuchung? Returns die IDs als ``set``.

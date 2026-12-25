@@ -332,6 +332,11 @@ def _tax_deviates(kind, key, amount, tax_rate, tax_amount, date) -> bool:
     return rate is not None and abs(tax - tax_from_gross(to_minor(amount), round(rate * 100))) > _TAX_TOLERANCE
 
 
+def lacks_account(row, coa_id_to_number):
+    """Steht die Buchung ``row`` (``fetch_bookings_range``) ohne Konto oder ohne Gegenkonto im Stapel?"""
+    return coa_id_to_number.get(row[8]) is None or coa_id_to_number.get(row[9]) is None
+
+
 def export_to_datev(bookings, coa_id_to_number: dict,
                     date_from: str, date_to: str,
                     liquid_coa_ids=None, *,

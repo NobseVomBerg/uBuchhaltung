@@ -120,8 +120,16 @@ def _not_a_number(db, bank):
     return 'abc', UNKNOWN
 
 
-def _an_entry_with_its_own_account(db, bank):
-    return str(_free_entry(db, account_id=_giro(db))), NOT_ADOPTABLE
+def _an_entry_with_another_account(db, bank):
+    assert db.insert_account('Zweitgiro', 'Test GmbH', 'DE00 0000 0000 0000 0000 09', 'TESTDEXX', 'Testbank', is_cash=0, skr_account=1810)
+    (other,) = [row[0] for row in db.fetch_accounts() if row[1] == 'Zweitgiro']
+    return str(_free_entry(db, account_id=other)), NOT_ADOPTABLE
+
+
+def _a_cash_entry(db, bank):
+    """Ein Satz mit der Kasse als eigenem Konto zählt dort schon selbst."""
+    (cash,) = [row[0] for row in db.fetch_accounts() if row[6]]
+    return str(_free_entry(db, account_id=cash)), NOT_ADOPTABLE
 
 
 def _a_resolved_entry(db, bank):
@@ -160,7 +168,8 @@ HOSTILE = {
     'forderung': (_a_receivable, True),
     'unbekannte-id': (_no_such_booking, True),
     'keine-zahl': (_not_a_number, True),
-    'satz-mit-eigenem-konto': (_an_entry_with_its_own_account, True),
+    'satz-mit-anderem-bankkonto': (_an_entry_with_another_account, True),
+    'satz-mit-kasse': (_a_cash_entry, True),
     'geloester-satz': (_a_resolved_entry, True),
     'freier-markierter-satz': (_a_free_payment_row, True),
     'vom-eingriff-geloester-zahlungssatz': (_a_payment_row_detached_by_sql, True),
@@ -381,12 +390,28 @@ def test_a_free_entry_is_adopted_with_the_option_of_the_widget(db):
     assert query(db, 'SELECT ParentBooking_ID FROM Bookings WHERE ID = ?', (free,)) == [(bank,)]
 
 
+def test_an_entry_that_carries_the_account_of_the_movement_is_adopted_and_loses_it(db):
+    """Trägt ein freier Satz das Bankkonto der Bewegung als eigenes Konto, bietet der Editor ihn an und nimmt es ihm beim Zuordnen: Unter der Bewegung gilt deren
+    Konto. Alles andere bleibt."""
+    bank = _movement(db)
+    stuck = _free_entry(db, account_id=_giro(db))
+    before = snapshot(db)[stuck]
+    post_data, options = open_form(db, bank)
+    option = next(o for o in options if o['value'] == str(stuck))
+
+    submit(db, adopt_row(post_data, option))
+
+    after = snapshot(db)[stuck]
+    assert {name for name in before if before[name] != after[name]} == {'Account_ID', 'ParentBooking_ID'}
+    assert (after['Account_ID'], after['ParentBooking_ID']) == (None, bank)
+
+
 # ── adoptable_entry_ids ─────────────────────────────────────────────────────────────
 
 def test_adoptable_entry_ids_names_exactly_the_candidates_of_the_widget(db):
     free = _free_entry(db)
     unavailable = [int(build(db, None)[0]) for build in (
-        _a_receivable, _a_resolved_entry, _an_entry_with_its_own_account, _child_of_another_movement,
+        _a_receivable, _a_resolved_entry, _an_entry_with_another_account, _a_cash_entry, _child_of_another_movement,
         _another_bank_movement, _no_such_booking)]
     candidates = {row[0] for row in db.get_unlinked_entry_bookings(limit=500)}
     asked = [free, *unavailable]
@@ -397,6 +422,18 @@ def test_adoptable_entry_ids_names_exactly_the_candidates_of_the_widget(db):
     assert db.adoptable_entry_ids([]) == set()
     assert db.adoptable_entry_ids([str(free)]) == {free}           # IDs aus dem Formular sind Text
     assert _everything(db) == before                               # rein lesend
+
+
+def test_an_entry_with_an_account_is_adoptable_only_into_a_movement_of_this_bank_account(db):
+    """Mit dem Bankkonto der Bewegung ist es ein Kandidat; ohne Angabe, mit einem anderen Konto und an der Kasse nie."""
+    giro = _giro(db)
+    stuck, other, cash_entry = _free_entry(db, account_id=giro), int(_an_entry_with_another_account(db, None)[0]), int(_a_cash_entry(db, None)[0])
+    (cash,) = [row[0] for row in db.fetch_accounts() if row[6]]
+    asked = [stuck, other, cash_entry]
+
+    for account_id, expected in ((giro, {stuck}), (None, set()), (cash, set())):
+        assert db.adoptable_entry_ids(asked, account_id) == expected
+        assert {row[0] for row in db.get_unlinked_entry_bookings(limit=500, account_id=account_id)} & set(asked) == expected
 
 
 def test_a_free_payment_row_is_neither_a_candidate_nor_adoptable(db):
@@ -429,9 +466,9 @@ def test_adoptable_entry_ids_over_several_chunks_names_exactly_the_adoptable_one
     Stücke verteilt, das Ergebnis sind genau die zuordenbaren."""
     free = _free_entries(db, 2 * _ID_CHUNK + 200)
     unavailable = [int(build(db, None)[0]) for build in (
-        _a_receivable, _a_resolved_entry, _an_entry_with_its_own_account, _child_of_another_movement,
+        _a_receivable, _a_resolved_entry, _an_entry_with_another_account, _a_cash_entry, _child_of_another_movement,
         _another_bank_movement, _a_free_payment_row)]
-    unknown = [900_000 + n for n in range(4)]
+    unknown = [900_000 + n for n in range(3)]
     asked = list(free)
     for position, other in enumerate(unavailable + unknown):
         asked.insert(position * (len(free) // 10), other)

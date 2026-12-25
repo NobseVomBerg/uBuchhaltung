@@ -102,7 +102,30 @@ def test_the_depreciation_does_not_keep_an_ordinary_entry_out_of_the_list(db):
     assert _adoptable(db, depreciation, free) == {free}
 
 
+def test_an_entry_of_the_same_amount_is_offered_first_and_never_missing(db):
+    """Die Auswahl zeigt höchstens 50 Buchungen: Liegen so viele andere näher am Datum der Bewegung, steht die mit demselben Betrag trotzdem darin – an erster Stelle."""
+    wanted = _entry(db, 6815, 1800, '-119.00')
+    execute(db, "UPDATE Bookings SET DateBooking = '2026-07-01' WHERE ID = ?", (wanted,))
+    for _ in range(55):
+        _entry(db, 6300, 1800, '-20.00')
+
+    _post, options = open_form(db, _movement(db, amount='-119.00', date=DAY))
+
+    offered = [option['value'] for option in options if option['value']]            # ohne „-- vorhandene Buchung zuordnen --“
+    assert (offered[0], len(offered)) == (str(wanted), 50)
+
+
 # ── 3. Abgrenzung: weiter Kandidat ───────────────────────────────────────────────────────────────
+
+def test_a_depreciation_of_an_older_form_is_no_candidate(db):
+    """„6222 an nichts“: Der Form nach eine Zahlung ohne Geldkonto – ein Jahr des AfA-Plans verweist auf den Satz, also bewegt er nie Geld."""
+    depreciation, ordinary = _entry(db, 6222, None, '-600.00'), _entry(db, 6815, None, '-600.00')
+    asset = db.insert_asset('Altlaptop', '2026-01-10', 1800.0, 3, coa_id=coa(db, 520))
+    execute(db, "INSERT INTO AssetDepreciations (Asset_ID, Year, DepreciationAmount, BookValue, Booking_ID, Status) VALUES (?, 2026, 6000000, 12000000, ?, 'posted')",
+            (asset, depreciation))
+
+    assert (_is_candidate(db, depreciation), _is_candidate(db, ordinary)) == (False, True)
+
 
 def test_the_purchase_of_an_asset_against_a_payment_account_stays_a_candidate(db):
     purchase = _entry(db, 520, 1800, '-1200.00')

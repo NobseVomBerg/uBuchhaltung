@@ -1720,7 +1720,7 @@ def test_a_period_without_transfers_and_without_free_movements_exports_the_rows_
     db.insert_booking('2026-03-07', Decimal('-50.00'), coa_id=c(6815), counter_coa_id=c(1600), booking_type='entry',
                       tax_rate=0.07, tax_amount=Decimal('-3.27'))
     db.insert_booking('2026-03-08', Decimal('100.00'), coa_id=c(1810), counter_coa_id=c(1800), booking_type='entry')   # eigenständiger Spiegel
-    db.insert_booking('2026-03-09', Decimal('30.00'), coa_id=c(6220), counter_coa_id=c(800), booking_type='entry',
+    db.insert_booking('2026-03-09', Decimal('30.00'), coa_id=c(6220), counter_coa_id=c(520), booking_type='entry',
                       entry_form='transfer')
     expected_bookings = db.fetch_bookings_range(*PERIOD)
     expected, expected_ids = datev.export_to_datev(

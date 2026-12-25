@@ -237,6 +237,11 @@
 - `SCHLUESSEL` (1–9999) steht am Satz (`DatevKey`). Steuersatz zuerst aus `datev_keys.key_rate`, sonst aus `TaxKeys`. Unbekannter
   Schlüssel wird nicht geraten: Zeile ohne Satz, `unknown_tax_keys`. Die stille 19 % bei „4405 an 4400“ gilt **nur ohne Schlüssel**
   (leer oder 0). Der Import schreibt nur neue Zeilen – ein Duplikat bleibt.
+- **Eine Buchung, deren Bankkonto in der App gewechselt hat, ist ein Duplikat** (`_moved_duplicate`): Beleg-Nr., Datum, Betrag und die eine
+  Seite gleich, auf der anderen zwei verschiedene Zahlungskonten; jede vorhandene Zeile zählt einmal und nicht, wenn die Datei sie selbst
+  nennt. Sie behält das Konto aus der App. Ohne diese Suche stünde „Bank an Erlös“ nach dem nächsten Import doppelt da. Nennt eine Datei nur
+  einen Teil der Buchungen, kann so eine Zeile auch eine zweite Zahlung sein: Die Seite zeigt darum an der übersprungenen Zeile das Konto, mit
+  dem die Buchung in der App steht (`konto_app`; `tests/test_booking_bank_account.py`).
 
 ### BU-Schlüssel und Nummern aus der WISO-Datenbank
 

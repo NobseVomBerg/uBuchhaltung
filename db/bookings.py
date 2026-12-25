@@ -8,14 +8,20 @@ import json
 import re
 from decimal import Decimal
 from typing import NamedTuple
-from money import to_minor, from_minor
+from money import fmt_eur, to_minor, from_minor
 from db import datev_keys
 from db.core import add_fold_function, fold_text, search_limit
 from db.matching import (
-    ENTRY_FORMS, SIDE_COUNTER, derive_entry_form, is_bank_effective, is_mirror_row,
+    ENTRY_FORMS, FORM_LIQUID_FIRST, SAME_MOVEMENT_DAYS, SIDE_COUNTER, derive_entry_form, is_bank_effective, is_mirror_row, money_side,
     purpose_in_counter, read_entry_form, reform,
 )
-from db.invoice_payments import PAYMENT_MARK, BankChangeRefused, PaymentRemovalRefused
+from db.euer import german_date
+from db.invoice_payments import (
+    BANK_ACCOUNT_REQUIRED, BANK_CHANGE_NO_NUMBER, BANK_CHANGE_SAME_ACCOUNT, ENTRY_ACCOUNT_CONFLICT, ENTRY_CHANGED, ENTRY_CLEARING_TRANSFER,
+    ENTRY_CLEARING_TRANSFERS, ENTRY_CLEARING_WAITS, ENTRY_NO_ACCOUNT, ENTRY_PAID_BY_CLEARING, ENTRY_SAME_ACCOUNT, ENTRY_SAME_NUMBER, PAYMENT_MARK,
+    BankChangeRefused, PaymentRemovalRefused,
+)
+from db.reporting import CLEARING_ACCOUNT_NUMBER
 from db import receipt_proposal
 
 # Alle Verweise auf ``Bookings.ID`` im Schema als (Tabelle, Spalte) – das, was ``_delete_booking_rows`` mit einer Buchung
@@ -133,6 +139,27 @@ _NUMBER_IN_USE_SQL = '''
       AND (INSTR(LOWER(TRIM(DocumentNumber)), LOWER(:n)) > 0 OR INSTR(LOWER(:n), LOWER(TRIM(DocumentNumber))) > 0)
     LIMIT 1
 '''
+
+
+def _paid_by_clearing(transfers, amount, unbooked):
+    """Kann einer dieser Überträge (``clearing_transfers_like``) den Satz über das Verrechnungskonto schon bezahlt haben? Der Text für den Nutzer, sonst ``None``.
+
+    ``amount``: der Betrag des Satzes (Minor Units, ohne Vorzeichen), ``unbooked``: so viele Bankbewegungen über diesen Betrag haben noch keinen Buchungssatz. Gibt es solche,
+    gehört der Satz zu einer von ihnen – außer es warten ebenso viele Überträge über denselben Betrag darauf. Gibt es keine, zählt die Summe: Eine Zahlung in Teilen ist auch
+    eine. Im Zweifel lehnt die App ab, statt eine zweite Bewegung für dieselbe Zahlung anzulegen."""
+    waiting = [transfer for transfer in transfers if transfer.waits and transfer.amount == amount and abs(transfer.days) <= SAME_MOVEMENT_DAYS]
+    total = sum(transfer.amount for transfer in transfers)
+    if not transfers or (len(waiting) < unbooked if unbooked else total < amount):
+        return None
+    if transfers[0].waits and transfers[0].amount == amount:
+        return ENTRY_CLEARING_WAITS.format(amount=fmt_eur(from_minor(amount), symbol=False), date=german_date(transfers[0].date))
+    single = next((transfer for transfer in transfers if transfer.amount >= amount), None)
+    if single:
+        text = ENTRY_CLEARING_TRANSFER.format(amount=fmt_eur(from_minor(single.amount), symbol=False), date=german_date(single.date))
+    else:
+        text = ENTRY_CLEARING_TRANSFERS.format(count=len(transfers), amount=fmt_eur(from_minor(total), symbol=False),
+                                               date=german_date(max(transfer.date for transfer in transfers)))
+    return ENTRY_PAID_BY_CLEARING.format(transfers=text)
 
 
 class BookingsMixin:
@@ -857,7 +884,7 @@ class BookingsMixin:
             tax_amount = -sent_tax
         return form, (amount if negated else None), tax_amount
 
-    def update_booking_fields(self, booking_id, log_description=None, tx=None, **fields):
+    def update_booking_fields(self, booking_id, log_description=None, tx=None, keep_datev_key=False, **fields):
         """Nur die genannten Felder einer Buchung ändern; alle anderen bleiben, wie sie sind.
 
         Für Masken, die nicht jede Spalte führen: Was das Formular nicht kennt
@@ -874,6 +901,8 @@ class BookingsMixin:
         Ändern sich Konto, Gegenkonto oder Steuersatz, fällt der mitgebrachte BU-Schlüssel
         (``datev_key``) weg, sofern der Aufrufer ihn nicht selbst nennt (``_datev_key_stale``).
         ``datev_key`` selbst ist ein Schlüssel von 1 bis 9999 oder ``None`` (sonst ``ValueError``).
+        ``keep_datev_key``: Er bleibt, wie er ist, auch das Kennzeichen 0 – nur für einen Wechsel der Geldseite
+        (ein Bankkonto gegen ein anderes): Zweckkonto und Satz, zu denen er gehört, sind dieselben.
 
         ``tx``: optionale :class:`db.core.Transaction` – dann wird darin geschrieben, ohne Commit und ohne die Verbindung zu
         schließen, und der Eintrag im Replay-Log folgt erst nach ihrem Commit (wie bei ``insert_booking``).
@@ -894,7 +923,7 @@ class BookingsMixin:
             values['datev_key'] = datev_keys.checked_key(values['datev_key'])
         conn = tx.conn if tx else self._get_connection()
         try:
-            if self._datev_key_stale(conn, booking_id, values):
+            if not keep_datev_key and self._datev_key_stale(conn, booking_id, values):
                 values['datev_key'] = None
             reformed = self._form_after_accounts_change(conn, booking_id, values)
             if reformed is not None:
@@ -1271,6 +1300,114 @@ class BookingsMixin:
             self.insert_booking(booking_type='entry', parent_booking_id=bank_id, auto_mirror=True,
                                 log_description=description, tx=tx, **mirror)
 
+    def _rows_on_accounts(self, conn, bank_id, coa_ids):
+        """Die Sätze der Bankbewegung, deren Geldseite eines der Konten ``coa_ids`` ist (``money_side``): ``{ID: (Seite, COA-ID dort, COA-ID der anderen
+        Seite)}``. Liest nur, auf ``conn``. Eine Umbuchung und ein Satz über ein anderes Zahlungskonto (Kasse, Verrechnungskonto) sind nicht dabei."""
+        money_ids = self._get_payment_coa_ids(conn.cursor())
+        found = {}
+        for row_id, coa_id, counter_coa_id, stored_form in conn.execute(
+                'SELECT ID, COA_ID, CounterCOA_ID, EntryForm FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID', (bank_id,)):
+            side = money_side(read_entry_form(stored_form, coa_id, counter_coa_id, money_ids), coa_id, counter_coa_id, coa_ids)
+            if side:
+                found[row_id] = (side, *((coa_id, counter_coa_id) if side == 'coa_id' else (counter_coa_id, coa_id)))
+        return found
+
+    def _account_move(self, conn, bank_id, stored_account_id, account_id):
+        """Wechselt die Bankbewegung ihr Bankkonto, folgt die Geldseite ihrer Sätze: ``(IDs dieser Sätze, COA-IDs des bisherigen Kontos, COA-ID des neuen)``;
+        ``None``, wenn kein Satz auf dem bisherigen Konto steht. Hatte die Bewegung noch keines, ist es die Bank, die ihre Sätze nennen – wenn alle dieselbe nennen
+        (eine Kasse zählt nicht: dort sagt der Satz, dass er bar bezahlt wurde). Liest nur, VOR dem ersten Schreiben: Ein Satz, der erst mit diesem Speichern
+        zugeordnet wird, sagt selbst, worüber er bezahlt wurde, und folgt nicht. Ohne neues Konto oder mit einem Konto ohne Nummer im Kontenrahmen:
+        :class:`BankChangeRefused`."""
+        if account_id == stored_account_id:
+            return None
+        if account_id is None:
+            raise BankChangeRefused(BANK_ACCOUNT_REQUIRED)
+        account_coas = self._account_coa_sets(conn.cursor())
+        old_coa_ids, new_coa_ids = account_coas.get(stored_account_id, set()), account_coas.get(account_id, set())
+        if stored_account_id is None:
+            banks = {coa_id for (own_id,) in conn.execute('SELECT ID FROM Accounts WHERE COALESCE(IsCash, 0) = 0') for coa_id in account_coas.get(own_id, ())}
+            named = {coa_id for _side, coa_id, _other in self._rows_on_accounts(conn, bank_id, banks).values()}
+            old_coa_ids = named if len(named) == 1 else set()
+        rows = self._rows_on_accounts(conn, bank_id, old_coa_ids)
+        if not rows or old_coa_ids & new_coa_ids:
+            return None
+        if not new_coa_ids:
+            raise BankChangeRefused(BANK_CHANGE_NO_NUMBER)
+        return set(rows), old_coa_ids, min(new_coa_ids)
+
+    def _follow_account_in(self, tx, bank_id, row_ids, old_coa_ids, new_coa_id):
+        """Der Schritt aus ``_account_move`` in der laufenden Transaktion, NACH den Sätzen des Editors: Was von ``row_ids`` noch auf dem bisherigen Konto steht,
+        kommt auf das neue – auch ein Spiegel, den der Editor nicht zeigt. Zweckkonto, Betrag, Form und ein mitgebrachter BU-Schlüssel bleiben: Es
+        wechselt nur die Bank. Stünde danach dasselbe Konto auf beiden Seiten, ist es :class:`BankChangeRefused`."""
+        for row_id, (side, _old_coa_id, other_coa_id) in self._rows_on_accounts(tx.conn, bank_id, old_coa_ids).items():
+            if row_id not in row_ids:
+                continue
+            if other_coa_id == new_coa_id:
+                raise BankChangeRefused(BANK_CHANGE_SAME_ACCOUNT)
+            self.update_booking_fields(row_id, log_description="Bank account change (entry follows)", tx=tx, keep_datev_key=True, **{side: new_coa_id})
+
+    def save_entry_on_account(self, stored, account_id, fields, movement):
+        """Einen eigenständigen Buchungssatz speichern, für den in seiner Maske ein ANDERES Bankkonto gewählt ist – in EINER Transaktion.
+
+        ``stored``: die Zeile, die die Maske gelesen hat (``get_booking_by_id``); steht sie inzwischen anders da, wird abgelehnt. ``fields``: was die Maske am
+        Satz schreibt (``update_booking_fields``). ``movement``: dieselben Angaben als neue Buchung (``insert_booking``), falls eine Bankbewegung entsteht.
+
+        * **Die Geldseite folgt** dem gewählten Konto; Zweckkonto und Form bleiben.
+        * **Eine Bankbewegung entsteht** dazu, wenn dem Satz die Geldseite fehlt oder wenn er bisher ohne Bankbewegung zählt (Kasse, Verrechnungskonto) und das
+          gewählte Konto eine Bank ist: Sie bekommt den Satz unter sich, wie bei einer neuen Buchung mit Bankkonto.
+        * **Aber nie eine zweite für dieselbe Zahlung.** Steht auf dem Konto schon eine Bewegung ohne Buchungssatz über denselben Betrag
+          (``unbooked_movements_like``), bleibt der Satz eigenständig, und die Antwort nennt sie: Dort ordnet der Nutzer ihn zu. Kann ein Übertrag zwischen diesem
+          Konto und dem Verrechnungskonto einen Satz darüber schon bezahlt haben (``_paid_by_clearing``), wird abgelehnt.
+
+        Ein mitgebrachter BU-Schlüssel bleibt, wenn nur ein Zahlungskonto gegen ein anderes wechselt; mit einer gefüllten Geldseite fällt er wie im Editor.
+
+        Der Satz selbst trägt danach kein Konto in ``Account_ID`` mehr. Abgelehnt (:class:`BankChangeRefused`, nichts geschrieben) wird außerdem ein Satz, der kein
+        Geld bewegt (``standalone_payments`` kennt ihn nicht), ein Konto ohne Nummer im Kontenrahmen oder mit der Nummer des bisherigen und dasselbe Konto auf
+        beiden Seiten.
+
+        Returns die ID der vorhandenen Bankbewegung, zu der der Satz gehört, sonst ``None``."""
+        entry_id = stored[0]
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            if self.get_booking_by_id(entry_id) != stored:
+                raise BankChangeRefused(ENTRY_CHANGED)
+            payment = self.standalone_payments([entry_id]).get(entry_id)
+            if payment is None:
+                raise BankChangeRefused(ENTRY_NO_ACCOUNT)
+            account_coas = self._account_coa_sets(tx.conn.cursor())
+            new_coa_id = min(account_coas.get(account_id, ()), default=None)
+            if new_coa_id is None:
+                raise BankChangeRefused(BANK_CHANGE_NO_NUMBER)
+            side, other = ('coa_id', 'counter_coa_id') if payment.form == FORM_LIQUID_FIRST else ('counter_coa_id', 'coa_id')
+            fields = dict(fields)
+            old_coa_id = payment.money_coa_id
+            if fields.get(side, old_coa_id) not in (old_coa_id, new_coa_id):
+                raise BankChangeRefused(ENTRY_ACCOUNT_CONFLICT)
+            fields[side] = new_coa_id
+            purpose = fields[other] if other in fields else stored[8 if other == 'coa_id' else 9]
+            if purpose == new_coa_id:
+                raise BankChangeRefused(ENTRY_SAME_ACCOUNT)
+            amount, date = movement['amount'], movement['date_booking']
+            unbooked = [booking_id for booking_id, _date in self.unbooked_movements_like(account_id, amount, date)]
+            existing_id = next(iter(unbooked), None)
+            if existing_id is None and new_coa_id in account_coas.get(payment.account_id, ()):
+                raise BankChangeRefused(ENTRY_SAME_NUMBER)
+            is_cash = bool(tx.conn.execute('SELECT IsCash FROM Accounts WHERE ID = ?', (account_id,)).fetchone()[0])
+            if not is_cash and tx.conn.execute('SELECT AccountNumber FROM ChartOfAccounts WHERE ID = ?', (old_coa_id,)).fetchone() == (CLEARING_ACCOUNT_NUMBER,):
+                problem = _paid_by_clearing(self.clearing_transfers_like(account_id, old_coa_id, amount, date), abs(to_minor(amount or 0)), len(unbooked))
+                if problem:
+                    raise BankChangeRefused(problem)
+            bank_id = None
+            if existing_id is None and (old_coa_id is None or not (payment.waits or is_cash)):
+                bank_id = self.insert_booking(**{**movement, 'account_id': account_id, 'coa_id': purpose, 'booking_type': 'bank'},
+                                              log_description="Manual booking entry", tx=tx)
+            # Erst die Geldseite, dann die Maske: So fällt der Schlüssel sonst nur, wenn sich Zweckkonto oder Steuersatz ändern
+            moved = {side: new_coa_id, 'account_id': None, **({'parent_booking_id': bank_id} if bank_id else {})}
+            self.update_booking_fields(entry_id, log_description="Manual booking update (bank account)", tx=tx,
+                                       keep_datev_key=old_coa_id is not None, **moved)
+            self.update_booking_fields(entry_id, log_description="Manual booking update", tx=tx, **fields)
+            return existing_id
+
     def save_bank_with_rows(self, bank_id, bank_fields=None, plan=None, mirror=None):
         """Eine Bankbewegung und ihre Buchungssätze in EINER Transaktion speichern – mit Editor die Sätze des Editors, ohne Editor den
         automatischen Satz (Spiegel oder Kind): ganz oder gar nicht, und ins Replay-Log (``tx.log``) kommt erst etwas, wenn sie
@@ -1306,6 +1443,10 @@ class BookingsMixin:
         Bankzeile, dann die Sätze (``_write_split_rows_in``: neue, geänderte, zugeordnete, entfernte) bzw. der Satz aus ``mirror``
         (``_write_mirror_in``).
 
+        **Wechselt eine vorhandene Bankbewegung ihr Bankkonto, folgen ihre Sätze** (``_account_move``, ``_follow_account_in``): Die Geldseite, die das
+        bisherige Konto nennt, nennt danach das neue – sonst buchte der Stapel das Geld weiter vom alten Konto. Ohne Bankkonto lässt sich eine
+        Bewegung nicht speichern, die eines hat.
+
         Zuletzt prüft ``_assigned_bank_change_blocker``, ob bei einer vorhandenen Bankbewegung Betrag, Bankkonto oder Datum
         geändert wurden, obwohl ihr eine Rechnungszahlung oder Erstattung zugeordnet ist (:class:`BankChangeRefused`): Es zählen die
         Zuordnungen, die nach dem Schreiben noch übrig sind – wer im Editor derselben Anfrage alle Zeilen der Zahlung entfernt, darf
@@ -1323,6 +1464,8 @@ class BookingsMixin:
                                          (bank_id,)).fetchone()
             planned = plan() if plan else None
             mirror_step = self._mirror_step(tx.conn, bank_id, mirror) if mirror is not None else None
+            move = (self._account_move(tx.conn, bank_id, stored[1], bank_fields['account_id'])
+                    if stored is not None and bank_fields and 'account_id' in bank_fields else None)
             if bank_id is None:
                 bank_id = self.insert_booking(**bank_fields, log_description="Manual booking entry", tx=tx)
             elif bank_fields:
@@ -1331,6 +1474,8 @@ class BookingsMixin:
                 self._write_split_rows_in(tx, bank_id, planned)
             if mirror_step is not None:
                 self._write_mirror_in(tx, bank_id, mirror, *mirror_step)
+            if move is not None:
+                self._follow_account_in(tx, bank_id, *move)
             if stored is not None and bank_fields:
                 blocker = self._assigned_bank_change_blocker(tx.conn, bank_id, stored, bank_fields)
                 if blocker:

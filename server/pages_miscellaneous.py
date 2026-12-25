@@ -829,9 +829,14 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
 
         if _skipped_rows:
             s += f'<h3>\u26a0\ufe0f Übersprungene Zeilen (Duplikate) &ndash; {len(_skipped_rows)} Einträge</h3>'
-            s += '<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Referenz</th><th>KONTO</th><th>Betrag</th><th>Text</th></tr>'
+            _keys, _app_account = ('zeile', 'datum', 'ref', 'konto', 'betrag', 'text'), ''
+            if any('konto_app' in _r for _r in _skipped_rows):
+                _keys, _app_account = (*_keys, 'konto_app'), '<th>Konto in der App</th>'
+                s += ('<p>Zeilen mit einem Eintrag in der letzten Spalte stehen in der App mit diesem anderen Bankkonto und gelten als dieselbe Buchung. '
+                      'Ist eine davon eine eigene Zahlung, bitte von Hand buchen.</p>')
+            s += f'<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Referenz</th><th>KONTO</th><th>Betrag</th><th>Text</th>{_app_account}</tr>'
             for _r in _skipped_rows:
-                s += _text_import_row(_r, ('zeile', 'datum', 'ref', 'konto', 'betrag', 'text'))
+                s += _text_import_row(_r, _keys)
             s += '</table>'
 
         if _missing_coa:
