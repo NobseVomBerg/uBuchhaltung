@@ -93,6 +93,12 @@ def _fdb_rows_table(rows):
     return s + '</table>'
 
 
+def _text_import_row(row, keys):
+    """Eine Zeile aus dem Ergebnis des Textimports (``skipped_rows``, ``not_found``) als Tabellenzeile. Die Werte stammen aus der
+    importierten Datei und werden darum alle maskiert – auch die, die sonst nur Zahlen sind."""
+    return '<tr>' + ''.join(f'<td>{_html.escape(str(row.get(key, "")))}</td>' for key in keys) + '</tr>'
+
+
 def _account_numbers(value, limit=30):
     """Kontonummern aus dem Ergebnis des Imports als Text („6805, 6815“, höchstens ``limit``); alles, was keine Liste ganzer Zahlen ist, bleibt leer."""
     if not isinstance(value, (list, tuple)):
@@ -825,9 +831,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             s += f'<h3>\u26a0\ufe0f Übersprungene Zeilen (Duplikate) &ndash; {len(_skipped_rows)} Einträge</h3>'
             s += '<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Referenz</th><th>KONTO</th><th>Betrag</th><th>Text</th></tr>'
             for _r in _skipped_rows:
-                s += (f"<tr><td>{_r.get('zeile','')}</td><td>{_r.get('datum','')}</td>"
-                      f"<td>{_r.get('ref','')}</td><td>{_r.get('konto','')}</td>"
-                      f"<td>{_r.get('betrag','')}</td><td>{_r.get('text','')}</td></tr>")
+                s += _text_import_row(_r, ('zeile', 'datum', 'ref', 'konto', 'betrag', 'text'))
             s += '</table>'
 
         if _missing_coa:
@@ -852,9 +856,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                   'vorhanden sein; bei Bedarf manuell pr\u00fcfen.</p>')
             s += '<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Beleg-Nr.</th><th>Betrag</th><th>Text</th></tr>'
             for _r in _not_found:
-                s += (f"<tr><td>{_html.escape(str(_r.get('zeile','')))}</td><td>{_html.escape(str(_r.get('datum','')))}</td>"
-                      f"<td>{_html.escape(str(_r.get('beleg','')))}</td><td>{_html.escape(str(_r.get('betrag','')))}</td>"
-                      f"<td>{_html.escape(str(_r.get('text','')))}</td></tr>")
+                s += _text_import_row(_r, ('zeile', 'datum', 'beleg', 'betrag', 'text'))
             s += '</table>'
         s += _import_notices(_last_result)
         if _errors:
