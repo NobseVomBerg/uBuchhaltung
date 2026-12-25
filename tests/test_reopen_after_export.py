@@ -265,6 +265,7 @@ const sandbox = {
   },
   appConfirm: (text, onOk) => { confirms.push(text); if (scenario.accept) onOk(undefined); },
   showMessage: (text, kind) => messages.push([text, kind]),
+  docBlocked: printed => scenario.unsaved ? true : false,
   location: {reload: () => { reloads++; }},
   setTimeout: (fn) => 0,
   JSON, console,

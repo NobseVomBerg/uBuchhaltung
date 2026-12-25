@@ -20,7 +20,7 @@ from decimal import Decimal
 import pytest
 
 from db.invoices import InvoiceCol, document_type
-from export.invoice_files import generate_invoice_documents
+from export.invoice_files import DOCUMENT_OUTDATED, DOCUMENT_REMOVED, generate_invoice_documents
 from export.pdf_invoice import generate_invoice_pdf
 from export.pdf_quote import generate_quote_pdf
 from server import handlers
@@ -180,10 +180,10 @@ def test_the_right_route_still_works_for_each_kind(server_port, books):
     assert status.status == 200 and row(books.db, books.quote)[STATUS] == 'sent'
     saved = post_json(server_port, '/quote/save', valid_quote_payload(books, quoteId=books.quote,
                                                                          quoteNumber=QUOTE_NUMBER), books.csrf)
-    assert json.loads(saved.text) == {'success': True, 'quote_id': books.quote}
+    assert json.loads(saved.text) == {'success': True, 'quote_id': books.quote, 'warning': DOCUMENT_OUTDATED}
     saved = post_json(server_port, '/invoice/save', valid_invoice_payload(books, invoiceId=books.invoice,
                                                                              invoiceNumber=INVOICE_NUMBER), books.csrf)
-    assert json.loads(saved.text) == {'success': True, 'invoice_id': books.invoice}
+    assert json.loads(saved.text) == {'success': True, 'invoice_id': books.invoice, 'warning': DOCUMENT_REMOVED}
 
 
 # ── Formulare: die ID des anderen Belegs ergibt das leere Formular ───────────
@@ -288,9 +288,15 @@ COLUMN_OF = {
     'ID': 'ID',
     'NUMBER': 'InvoiceNumber',
     'DATE': 'InvoiceDate',
+    'OWN_COMPANY_ID': 'OwnCompanyId',
+    'CUSTOMER_ID': 'CustomerId',
     'BUYER_NAME': 'BuyerName',
     'BUYER_COMPANY': 'BuyerCompany',
+    'BUYER_ROUTE_ID': 'BuyerRouteID',
+    'DELIVERY_DATE': 'DeliveryDate',
+    'PAYMENT_TERMS': 'PaymentTerms',
     'DUE_DATE': 'PaymentDueDate',
+    'BANK_ACCOUNT_ID': 'BankAccountId',
     'SUM_GROSS': 'SumGross',
     'AMOUNT_DUE': 'AmountDue',
     'STATUS': 'Status',

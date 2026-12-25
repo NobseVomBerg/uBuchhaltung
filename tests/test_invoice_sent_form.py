@@ -77,7 +77,7 @@ UNCHANGED_SHAPES = {
         'paymentTerms': stored['PaymentTerms'], 'orderNumber': stored['OrderNumber'],
         'buyerReference': stored['BuyerReference'], 'deliveryDate': stored['DeliveryDate']},
     'Leerwerte-fuer-NULL': lambda stored: {
-        'paymentTerms': '', 'orderNumber': None, 'buyerReference': None, 'deliveryDate': None},
+        'orderNumber': '', 'buyerReference': '', 'deliveryDate': None},
 }
 
 
@@ -92,6 +92,14 @@ def test_an_unchanged_save_of_an_imported_invoice_changes_no_column(world, shape
     assert save({'invoiceId': invoice_id, **form}) == {'success': True, 'invoice_id': invoice_id}
     assert columns(world.db, invoice_id) == before                       # jede Spalte, auch UpdatedAt
     assert before['CustomerId'] == supplier
+
+
+def test_the_standard_text_of_an_imported_invoice_can_be_cleared(world):
+    """Kein Zahlungshinweis gespeichert heißt: Standardtext. Ihn zu leeren, ist eine Änderung und bleibt."""
+    invoice_id, _ = imported_invoice(world)
+    assert save_open(world, invoice_id, paymentTerms='')['documentVersion'] == 2
+    assert columns(world.db, invoice_id)['PaymentTerms'] == ''
+    assert 'documentVersion' not in save_open(world, invoice_id, paymentTerms='')              # ein zweites Mal ändert nichts
 
 
 def test_an_unchanged_save_of_a_sent_invoice_changes_no_column_although_the_master_data_moved_on(world):
@@ -240,7 +248,7 @@ def test_the_page_of_a_draft_still_follows_the_customer(world):
     invoice_id = make_invoice(world, 'draft')
     html = page(world, invoice_id)
     leitweg = Dom(html).one('input', id='buyer_route_id')
-    assert 'readonly' in leitweg                                           # im Entwurf folgt sie dem Kunden
+    assert 'readonly' not in leitweg and 'disabled' not in leitweg         # ob sie dem Kunden folgt, entscheidet das Skript (tests/test_document_mask_saved.py)
     assert ADDRESS.format('') in html and 'id="refresh_address"' not in html
 
 
@@ -255,8 +263,8 @@ def test_the_script_does_not_overwrite_the_stored_values_of_a_sent_invoice(world
     script = script_of(world)
     guard = script.index("document.getElementById('invoice_locked').value === 'true'", script.index(
         'function updateCustomerAddress'))
-    assert guard < script.index('buyerRouteIdField.value = customer.buyer_route_id')   # vor jedem Überschreiben
-    assert 'return;' in script[guard:script.index('buyerRouteIdField.value = customer.buyer_route_id')]
+    assert guard < script.index('buyerRouteIdField.value = ownRouteId')                # vor jedem Überschreiben
+    assert 'return;' in script[guard:script.index('buyerRouteIdField.value = ownRouteId')]
     # Das Leistungsdatum wird bei einer versendeten Rechnung nicht vorbelegt
     assert "document.getElementById('invoice_locked').value !== 'true') del.value = inv.value" in script
 

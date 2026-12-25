@@ -34,6 +34,7 @@ from typing import List, Optional, Tuple
 
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
+from db.payment_terms import payment_text
 from money import SCALE, format_de, to_minor
 from export.richtext import sanitize_richtext
 from tax_groups import (MAX_RATE_BP, MAX_REASON_LENGTH, MIN_RATE_BP, RateGroup, bp_pct, item_groups, item_rate_of, pct_text, rate_groups,
@@ -110,13 +111,13 @@ def unit_code(text, unknown=None) -> str:
 def unit_display(text, default='Stk.') -> str:
     """Lesbare Einheit für Mensch (PDF, Formulare).
 
-    Gespeicherter Freitext bleibt unverändert („Std.“ → „Std.“). Ein gespeicherter
-    UN/ECE-Code (Demodaten, WISO-Import) wird zur deutschen Kurzform; ein
-    unbekannter Code wird als Code angezeigt. Leer → ``default``.
+    Gespeicherter Freitext bleibt unverändert („Std.“ → „Std.“), auch ein leerer: Eine Position darf
+    ohne Einheit stehen. Ein gespeicherter UN/ECE-Code (Demodaten, WISO-Import) wird zur deutschen
+    Kurzform; ein unbekannter Code wird als Code angezeigt. Keine Angabe (``None``) → ``default``.
     """
-    s = str(text or '').strip()
-    if not s:
+    if text is None:
         return default
+    s = str(text).strip()
     if _UNECE_RE.match(s) and s == s.upper():
         return _UNIT_LABELS.get(s, s)
     return s
@@ -813,7 +814,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
         delivery_date=_iso_date(col('delivery_date')),
         service_end=period[1] if period else None,
         due_date=_iso_date(col('payment_due_date')),
-        payment_terms=_text(col('payment_terms')),
+        # derselbe Zahlungshinweis wie im PDF, auch der Standardtext einer Rechnung ohne festgelegten
+        payment_terms=_text(payment_text(col('payment_terms'), col('date'), col('payment_due_date'), col('sum_gross'), skonto=skonto is not None)),
         bank_name=_text(col('bank_name')),
         iban=_text(col('bank_iban')).replace(' ', ''),
         bic=_text(col('bank_bic')).replace(' ', ''),
@@ -941,10 +943,13 @@ def log_snapshot_findings(document, items, head_rate) -> None:
 # prüft den Fall mit Zeilenanfang oder mit Skonto-Zeile ohnehin als Fehler. Die CII im PDF bleibt davon unberührt.
 HASH_IN_PAYMENT_TERMS_GAP = ('Zahlungshinweis ohne ‚#‘ (das Zeichen ist in der XRechnung der Skonto-Angabe vorbehalten – '
                              'Skonto bitte in die Skonto-Felder eintragen)')
+IBAN_GAP = 'Bankverbindung (IBAN)'
 # Zahlungsart: Eine Karte verlangt in der XRechnung die Ziffern der Kartennummer (BR-DE-24, BG-18/BT-87), die die App nicht führt – das UBL entsteht dann nicht, die CII
 # im PDF schon (EN 16931 verlangt BG-18 dafür nicht). Ein gespeicherter Wert, der keine Zahlungsart ist (SQL-Konsole), schreibt nichts und ist eine Lücke auch der CII
 CARD_XRECHNUNG_GAP = 'Kartenzahlung: Die XRechnung verlangt Ziffern der Kartennummer – das unterstützt die App nicht'
 PAYMENT_MEANS_UNREADABLE_GAP = 'Zahlungsart (der gespeicherte Wert ist nicht lesbar)'
+# Ein Betrag, der zu zahlen ist, braucht eine Fälligkeit oder Zahlungsbedingungen (BR-CO-25)
+DUE_DATE_OR_TERMS_GAP = 'Fälligkeit oder Zahlungshinweis'
 SCOPE_XRECHNUNG = 'xrechnung'     # nur das UBL der XRechnung ist betroffen (die Regeln BR-DE und PEPPOL)
 SCOPE_EN16931 = 'en16931'         # auch die CII im PDF (ZUGFeRD, Profil EN 16931) ist betroffen
 
@@ -971,7 +976,7 @@ def einvoice_gaps(inv: EInvoice) -> List[Gap]:
     seller, buyer = inv.seller, inv.buyer
     need(inv.buyer_reference, 'Leitweg-ID (Käuferreferenz)')                        # BR-DE-15
     if inv.payment_means == '58':                                                   # nur die Überweisung braucht ein Konto
-        need(inv.iban, 'Bankverbindung (IBAN)')                                     # BR-DE-1
+        need(inv.iban, IBAN_GAP)                                                    # BR-DE-1
     elif inv.payment_means == '48':
         gaps.append(Gap(CARD_XRECHNUNG_GAP, SCOPE_XRECHNUNG))                       # BR-DE-24
     need(seller.postal_code, 'PLZ der eigenen Firma')                               # BR-DE-4
@@ -983,6 +988,8 @@ def einvoice_gaps(inv: EInvoice) -> List[Gap]:
     need(buyer.city, 'Ort des Kunden')                                              # BR-DE-8
     need(buyer.email, 'E-Mail des Kunden')                                          # PEPPOL-EN16931-R010 (BT-49)
     need('#' not in inv.payment_terms, HASH_IN_PAYMENT_TERMS_GAP)                   # BR-DE-18
+    need(inv.totals.payable <= 0 or inv.due_date or payment_terms_text(inv),
+         DUE_DATE_OR_TERMS_GAP, SCOPE_EN16931)                                      # BR-CO-25
     need(seller.vat_id or seller.tax_number,
          'Steuernummer oder USt-IdNr. der eigenen Firma', SCOPE_EN16931)            # BR-S-02, BR-Z-02, BR-E-02
     # Eine steuerfreie Gruppe braucht einen Grund (BT-120; ein Code wird nicht geführt). Der Beleg nach § 19 UStG und jede 'E'-Gruppe ohne

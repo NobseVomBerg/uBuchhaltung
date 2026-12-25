@@ -455,7 +455,7 @@ Momentaufnahme-Prinzip: Verkäufer, Käufer und Bank werden bei der Erstellung k
 | Currency | 24 | TEXT | DEFAULT 'EUR' | |
 | DeliveryDate | 25 | DATE | | Leistungsdatum |
 | **Zahlungsbedingungen** | | | | |
-| PaymentTerms | 26 | TEXT | | Zahlungshinweis |
+| PaymentTerms | 26 | TEXT | | Zahlungshinweis; NULL = nicht festgelegt (Standardtext aus `db/payment_terms.py`), leer = keiner |
 | PaymentDueDate | 27 | DATE | | Fälligkeit |
 | SkontoDays | 28 | INTEGER | | Skontofrist in Tagen (1–365) |
 | SkontoPercent | 29 | REAL | | Skonto in Prozent (> 0, < 100, höchstens zwei Nachkommastellen); beide leer oder 0 = kein Skonto |

@@ -1428,8 +1428,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             if result.get('pdf_path'):
                 payload = {
                     'success': True,
-                    'pdf_path': result['pdf_path'],
-                    'filename': result['pdf_filename'],
+                    'filename': result['pdf_filename'],            # nur der Name, nie der Pfad auf dem Server
                     'xml_filename': result.get('xml_filename'),
                     'message': 'PDF erfolgreich erstellt',
                 }
@@ -1443,7 +1442,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         else:
             pdf_bytes, pdf_path = handlers.handle_quote_pdf_generate(doc_id)
             if pdf_bytes and pdf_path:
-                payload, status_code = {'success': True, 'pdf_path': pdf_path}, 200
+                payload, status_code = {'success': True, 'filename': os.path.basename(pdf_path)}, 200
             else:
                 payload, status_code = {'success': False,
                                         'error': 'Fehler beim Erstellen der PDF'}, 500

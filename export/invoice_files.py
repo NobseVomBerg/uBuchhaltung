@@ -31,8 +31,10 @@ darüber jede lesbare Datei (``auth.db``, die Datenbank eines anderen Benutzers)
 ausliefern oder löschen.
 """
 import datetime
+import functools
 import os
 import shutil
+import threading
 
 from db.invoice_lock import FROZEN_STATUSES
 from db.invoices import document_type
@@ -48,6 +50,19 @@ _IDX_BUYER_REFERENCE = 21
 _IDX_ROUTE_ID = 22
 _IDX_PDF_PATH = 41
 _IDX_XML_PATH = 42
+
+
+# Erzeugen und Aufräumen laufen nacheinander: Eine Rechnung, die ein zweites Fenster gerade versendet, verliert so nie ihr neues Dokument, und das PDF eines Stands,
+# den das Speichern eben überholt hat, bleibt nicht liegen
+_DOCUMENTS_LOCK = threading.RLock()
+
+
+def _one_at_a_time(function):
+    @functools.wraps(function)
+    def turn(*args, **kwargs):
+        with _DOCUMENTS_LOCK:
+            return function(*args, **kwargs)
+    return turn
 
 
 def _col(invoice, idx):
@@ -359,6 +374,7 @@ def wants_xrechnung(invoice) -> bool:
 _IDX_STATUS = 40
 
 
+@_one_at_a_time
 def generate_invoice_documents(db, invoice_id: int, with_xml=None,
                                overwrite_sent=False) -> dict:
     """PDF (hybride ZUGFeRD-E-Rechnung) und ggf. UBL-XML erzeugen und ablegen.
@@ -431,7 +447,7 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
     # Kein UBL (keines gewollt oder es fehlt etwas). Eine eingefrorene Rechnung behält ihres: Es ist das, was der Kunde bekam;
     # hier wird nur ein fehlendes PDF ersetzt
     if overwrite_sent or _col(current, _IDX_STATUS) not in FROZEN_STATUSES:
-        _drop_xrechnung(db, invoice, invoice_id)
+        _drop_document(db, invoice, invoice_id, 'xml')
     # Der erste Satz nennt, was nur dem UBL fehlt – und nur, wenn eines entstehen sollte; der zweite, was auch die CII im PDF
     # braucht. Keine Angabe steht in beiden
     problems = []
@@ -459,19 +475,78 @@ def _same_file(first, second) -> bool:
         return False
 
 
-def _drop_xrechnung(db, invoice, invoice_id):
-    """Das abgelegte UBL der Rechnung entfernen: den gespeicherten Pfad UND die Datei am Namensschema – der gespeicherte Pfad kann
-    veraltet sein, und ohne die zweite Datei fände der Download das alte UBL über den Rückfall am Namensschema weiter
-    (:func:`stored_invoice_path`). Entfernt wird nur eine Datei mit der Endung ``.xml`` und nie die PDF dieser Rechnung (``XMLPath``
-    lässt sich per SQL auf sie biegen); ``remove_document_file`` löscht nur im Dokumentordner, nie in „Fassungen“ und nie die Datei
-    eines anderen Belegs. Der gespeicherte Pfad wird in jedem Fall geleert."""
-    stored = _col(invoice, _IDX_XML_PATH)
-    pdf = _col(invoice, _IDX_PDF_PATH)
-    for path in (stored, _stored_by_name(invoice, 'xml', db)):
-        if isinstance(path, str) and os.path.splitext(path)[1].lower() == '.xml' and not _same_file(path, pdf):
-            remove_document_file(path, db, invoice_id)
-    if stored:
-        db.update_invoice_xml_path(invoice_id, None)
+def _name_is_shared(db, invoice):
+    """Ergibt eine andere Rechnung denselben Dateinamen (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem die Datei gehört –
+    ihr gespeicherter Pfad kann veraltet sein."""
+    def name(row):
+        return invoice_file_path(row, 'pdf').casefold()
+    return any(_col(row, 0) != _col(invoice, 0) and name(row) == name(invoice) for row in db.fetch_invoices())
+
+
+def _drop_document(db, invoice, invoice_id, kind, stored=None):
+    """Die abgelegte Datei einer Rechnung entfernen (``kind``: ``'pdf'`` | ``'xml'``): den gespeicherten Pfad UND die Datei am Namensschema – der gespeicherte
+    Pfad kann veraltet sein, und ohne die zweite Datei fände der Download die alte über den Rückfall am Namensschema weiter (:func:`stored_invoice_path`).
+    Entfernt wird nur eine Datei mit der Endung ihrer Art und nie die andere Datei dieses Belegs (ein Pfad lässt sich per SQL auf sie biegen);
+    ``remove_document_file`` löscht nur im Dokumentordner, nie in „Fassungen“ und nie die Datei eines anderen Belegs. Der gespeicherte Pfad wird in jedem
+    Fall geleert. ``invoice``: die Zeile, unter deren Namen die Datei liegt; ``stored``: die Zeile mit den heutigen Pfaden, wenn es eine andere ist."""
+    index, extension, _label = _KINDS[kind]
+    paths = invoice if stored is None else stored
+    filed = _col(paths, index)
+    other = _col(paths, _IDX_PDF_PATH if kind == 'xml' else _IDX_XML_PATH)
+    named = _stored_by_name(invoice, extension, db)
+    if named and not _same_file(named, filed) and _name_is_shared(db, invoice):
+        named = None
+    for path in (filed, named):
+        if isinstance(path, str) and os.path.splitext(path)[1].lower() == '.' + extension and not _same_file(path, other):
+            remove_document_file(path, db, invoice_id, invoice)
+    if filed:
+        (db.update_invoice_xml_path if kind == 'xml' else db.update_invoice_pdf_path)(invoice_id, None)
+
+
+# Spalten, die sich ändern dürfen, ohne dass das Dokument veraltet: Status, die beiden Pfade, CreatedAt, UpdatedAt
+_NOT_IN_DOCUMENT = (_IDX_STATUS, _IDX_PDF_PATH, _IDX_XML_PATH, 43, 44)
+
+DOCUMENT_REMOVED = 'Gespeichert. Das bisherige PDF zeigte den alten Stand und ist entfernt – bitte bei Bedarf neu erzeugen.'
+DOCUMENT_OUTDATED = 'Gespeichert. Das abgelegte PDF zeigt noch den Stand vor dieser Änderung – bitte bei Bedarf neu erzeugen.'
+
+
+def document_state(db, document_id):
+    """Der gespeicherte Stand eines Belegs für :func:`drop_outdated_documents`: ``(Zeile, was sein Dokument zeigt)`` – ``None``, wenn es ihn nicht gibt."""
+    row = db.get_invoice_by_id(document_id)
+    if row is None:
+        return None
+    head = [value for index, value in enumerate(row) if index not in _NOT_IN_DOCUMENT]
+    return row, (head, [tuple(item[2:]) for item in db.get_invoice_items(document_id)])
+
+
+@_one_at_a_time
+def drop_outdated_documents(db, before):
+    """Nach dem Speichern eines Belegs, der sich noch bearbeiten lässt: Hat sich gegenüber ``before`` (:func:`document_state`) etwas geändert, zeigen die
+    abgelegten Dateien (PDF, XRechnung) einen Stand, den es nicht mehr gibt. Die einer Rechnung werden entfernt, damit kein Download sie weitergibt. Ein Angebot
+    behält seine Datei: Sie kann beim Kunden sein, Fassungen gibt es dort nicht, und sein PDF-Knopf erzeugt immer neu.
+
+    Returns den Hinweis für den Nutzer; ``None``, wenn nichts geändert oder nichts abgelegt war. Das Speichern ist hier schon festgeschrieben: Ein Fehler
+    beim Aufräumen steht im Server-Log und ergibt den Hinweis, keine Ausnahme."""
+    old_row, old_state = before
+    document_id = _col(old_row, 0)
+
+    def stored():
+        return any(stored_invoice_path(db, document_id, kind, old_row)[0] for kind in _KINDS)
+
+    try:
+        row, state = document_state(db, document_id)
+        if state == old_state or not stored():
+            return None
+        if is_quote(row):
+            return DOCUMENT_OUTDATED
+        if _col(row, _IDX_STATUS) in FROZEN_STATUSES:          # inzwischen in einem zweiten Fenster versendet
+            return None
+        for kind in _KINDS:
+            _drop_document(db, old_row, document_id, kind, row)
+        return DOCUMENT_OUTDATED if stored() else DOCUMENT_REMOVED
+    except Exception as e:
+        print(f"Veraltete Dokumente zu Beleg {document_id} nicht entfernt: {e}")
+        return DOCUMENT_OUTDATED
 
 
 def _write_xrechnung(db, invoice, invoice_id, model):

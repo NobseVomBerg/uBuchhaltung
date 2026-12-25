@@ -15,17 +15,19 @@ from db.contacts import website_of
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_storno_row, payment_means_code
 from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
-                             buyer_snapshot, canonical_status, status_group)
+                             buyer_snapshot, canonical_status, outdated_bank, outdated_buyer, outdated_seller, status_group)
 from db.invoice_payments import MIXED_REVENUE_MESSAGE, PAYABLE_STATUSES, SKONTO_NO_TERMS, has_mixed_rates, uses_small_business_rule
-from db.invoice_versions import DELIVERY_DATE_MESSAGE, PROTOCOL_LABELS, local_date, local_datetime
+from db.invoice_versions import DELIVERY_DATE_MESSAGE, PROTOCOL_LABELS, is_iso_date, local_date, local_datetime
 from db.payment_matching import reason_text
+from db.payment_terms import (DEFAULT_PAYMENT_DAYS, default_bank_account, payment_days, payment_text, payment_text_templates,
+                              standard_payment_text)
 from db.tax_rates import entry_snapshot, legacy_expressible
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
 import tax_groups
 from tax_groups import EXEMPT, bp_pct, group_label, rate_pct
-from export.einvoice_model import (SCOPE_EN16931, SCOPE_XRECHNUNG, build_einvoice, einvoice_gaps, gap_texts,
+from export.einvoice_model import (IBAN_GAP, SCOPE_EN16931, SCOPE_XRECHNUNG, build_einvoice, einvoice_gaps, gap_texts,
                                    skonto_until, unit_display)
-from export.invoice_files import stored_invoice_path, version_files, wants_xrechnung
+from export.invoice_files import is_quote, stored_invoice_path, version_files, wants_xrechnung
 from .pages import (
     Header1, Header2, Header3, Footer, logo_url, script_json,
 )
@@ -946,13 +948,119 @@ ARTICLE_MARK_JS = r'''
 '''
 
 
+# ── Maske und gespeicherter Stand ───────────────────────────────────────────
+# Dokument, Status, Kopie, Umwandlung und Storno arbeiten mit dem, was gespeichert ist – der Nutzer sieht, was in der Maske steht. Weicht beides ab, warten diese
+# Aktionen, bis gespeichert ist (``docBlocked``). Verglichen wird im Browser mit dem Stand der Felder am Ende des Ladens (``docRemember``, ``saved_state_script``);
+# was schon beim Laden abweicht, weil die Maske heutige Stammdaten zeigt, nennt der Server (``outdated_parts``).
+SAVED_STATE_JS = r'''
+        // ── Maske und gespeicherter Stand ──
+        function docFields() {
+            var fields = [];
+            ['.invoice-container', '#xrechnung_fields'].forEach(function (box) {
+                ['input', 'select', 'textarea', '[contenteditable]'].forEach(function (kind) {
+                    document.querySelectorAll(box + ' ' + kind).forEach(function (field) {
+                        if (field.id !== 'articleComboInput') fields.push(field);
+                    });
+                });
+            });
+            return fields;
+        }
+        function docState() {
+            return JSON.stringify(docFields().map(function (field) {
+                if (field.getAttribute('type') === 'checkbox') return field.checked;
+                if (field.getAttribute('type') === 'number') return parseFloat(field.value);       // 100.0 und 100 sind dieselbe Zahl
+                return field.hasAttribute('contenteditable') ? field.innerHTML : field.value;
+            }));
+        }
+        // Manche Browser setzen beim Neuladen frühere Eingaben wieder ein, noch bevor ein Skript läuft: Auch die sind nicht gespeichert
+        function docRefilled(field) {
+            if (field.readOnly || field.disabled || field.getAttribute('type') === 'hidden' || field.hasAttribute('contenteditable')) return false;
+            if (field.getAttribute('type') === 'checkbox') return field.checked !== field.hasAttribute('checked');
+            if (field.tagName === 'SELECT') {
+                var chosen = Array.prototype.findIndex.call(field.options, function (option) { return option.hasAttribute('selected'); });
+                return field.options.length > 0 && field.selectedIndex !== Math.max(chosen, 0);
+            }
+            // ein einzeiliges Feld zeigt den Zeilenumbruch einer Bezeichnung nie, ein Datumsfeld nur einen Kalendertag: kein Unterschied
+            var given = field.tagName === 'TEXTAREA' ? field.defaultValue : field.defaultValue.replace(/[\r\n]/g, '');
+            if (field.getAttribute('type') === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(given)) given = '';
+            return field.value !== given;
+        }
+        var docLoaded = null, docTexts = {}, docDirty = docFields().some(docRefilled);
+        function docRemember(texts) { docTexts = texts; docLoaded = docState(); }
+        // Eben gespeichert: Was dasteht, ist der gespeicherte Stand
+        function docSaved() { docDirty = false; docTexts.outdated = null; docLoaded = docState(); }
+        // true: Die Aktion wartet, der Grund steht in der Meldung. printed: Sie gibt den Beleg aus – dann zählt auch, was der Server als veraltet nennt
+        function docBlocked(printed) {
+            var changed = docDirty || (docLoaded !== null && docState() !== docLoaded);
+            var reason = changed ? docTexts.unsaved : (printed ? docTexts.outdated : null);
+            if (reason) showMessage(reason, 'warn');
+            return !!reason;
+        }
+        // Dasselbe für ein Symbol der Liste: Nur der Beleg in dieser Maske kann ungespeicherte Änderungen haben
+        function docOpenBlocked(id, printed) {
+            var own = document.getElementById('invoice_id') || document.getElementById('quote_id');
+            return own.value === String(id) && docBlocked(printed);
+        }
+        // Nach dem Speichern: den Hinweis lesen lassen, dann die Seite neu laden – außer jemand schreibt schon weiter
+        function docReload(target, delay) {
+            setTimeout(function () { if (docState() === docLoaded) window.location.href = target; }, delay);
+        }
+        // Vor dem Speichern: Eine Position mit Preis, aber ohne Bezeichnung ist unvollständig – Meldung, nichts wird geschickt. Fehlt beides, ist die Zeile leer und
+        // verschwindet sichtbar, damit Maske und Beleg dieselben Nummern tragen (eine Zeile bleibt immer stehen)
+        function docRowsReady() {
+            var rows = Array.prototype.slice.call(document.querySelectorAll('.invoice-item-row'));
+            var blank = rows.filter(function (row) { return row.querySelector('.item-description').value.trim() === ''; });
+            var priced = blank.filter(function (row) { return parseFloat(row.querySelector('.item-price').value); })[0];
+            if (priced) {
+                showMessage('Position ' + (rows.indexOf(priced) + 1) + ' hat einen Preis, aber keine Bezeichnung – bitte ergänzen oder die Zeile entfernen.', 'error');
+                priced.querySelector('.item-description').focus();
+                return false;
+            }
+            if (blank.length === rows.length) blank.shift();
+            blank.forEach(function (row) { row.remove(); });
+            if (blank.length) { renumberRows(); calculateTotals(); artMark(); }
+            return true;
+        }
+'''
+
+
 def mixed_tax_script(choices=None):
-    """Der Skriptblock mit den Bausteinen für die Steuersätze der Stammdaten (``MIXED_ENTRY_JS``), für „Steuersatz je Position“ (``MIXED_TAX_JS``) und für die Abweichung vom Artikel
-    (``ARTICLE_MARK_JS`` mit seinen Texten ``ARTICLE_TEXTS``) und der Liste der wählbaren Steuersätze (``choices``: ``entry_choices(db)``; Vorgabe die Sätze von
-    ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag), vor dem Skript der Maske."""
+    """Der Skriptblock mit den Bausteinen für die Steuersätze der Stammdaten (``MIXED_ENTRY_JS``), für „Steuersatz je Position“ (``MIXED_TAX_JS``), für die Abweichung vom Artikel
+    (``ARTICLE_MARK_JS`` mit seinen Texten ``ARTICLE_TEXTS``) und für den Abgleich mit dem gespeicherten Stand (``SAVED_STATE_JS``) und der Liste der wählbaren Steuersätze
+    (``choices``: ``entry_choices(db)``; Vorgabe die Sätze von ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag), vor dem Skript der Maske."""
     rates = script_json([choice_json(choice) for choice in (legacy_choices() if choices is None else choices)])
     return ('<script>' + MIXED_ENTRY_JS + MIXED_TAX_JS.replace('__MIX_RATES__', rates)
-            + ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS)) + '    </script>\n')
+            + ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS)) + SAVED_STATE_JS + '    </script>\n')
+
+
+def outdated_parts(document, own_contacts, customers, accounts=()):
+    """Welche Angaben eines gespeicherten Belegs die Maske anders zeigt, weil sie aus den heutigen Stammdaten kommen – als Bezeichnungen, leer: keine. ``document``: die Zeile
+    einer Rechnung, die sich noch bearbeiten lässt, oder eines Angebots. Die Listen sind die der Auswahlfelder: Was dort nicht mehr steht (ein Kontakt, der kein Kunde mehr
+    ist, ein Konto, das zur Kasse wurde), zeigt die Maske nicht. Bei der Rechnung dazu, was die Maske selbst einsetzt (Leistungsdatum, Fälligkeit)."""
+    def chosen(rows, column):
+        return next((row for row in rows if row[0] == document[column]), None)
+
+    customer = chosen(customers, InvoiceCol.CUSTOMER_ID)
+    parts = [('Angaben der eigenen Firma', outdated_seller(document, chosen(own_contacts, InvoiceCol.OWN_COMPANY_ID))),
+             ('Angaben des Kunden', outdated_buyer(document, customer))]
+    if not is_quote(document):
+        account = chosen([account for account in accounts if not account[6]], InvoiceCol.BANK_ACCOUNT_ID)
+        parts += [('Bankverbindung', outdated_bank(document, account)),
+                  ('Leitweg-ID', bool(customer and customer[14]) and customer[14] != (document[InvoiceCol.BUYER_ROUTE_ID] or '')),
+                  ('Leistungsdatum', not is_iso_date(document[InvoiceCol.DELIVERY_DATE])),
+                  ('Fälligkeit', not is_iso_date(document[InvoiceCol.DUE_DATE]))]
+    return [label for label, differs in parts if differs]
+
+
+def outdated_text(parts):
+    return f"Noch nicht gespeichert: {', '.join(parts)}. Bitte einmal speichern, damit das Dokument zeigt, was hier steht." if parts else None
+
+
+def saved_state_script(outdated=None, button='Speichern'):
+    """Der Aufruf am Ende des Skripts der Maske: Der Stand der Felder gilt jetzt als gespeichert. ``outdated``: der Text zu ``outdated_parts``, wenn ein Dokument darauf warten soll;
+    ``button``: die Beschriftung des Knopfs, der hier speichert."""
+    return 'docRemember(' + script_json({
+        'unsaved': f'Es gibt Änderungen, die noch nicht gespeichert sind. Bitte erst „{button}“ – oder „Abbrechen“, um sie zu verwerfen.', 'outdated': outdated}) + ');'
 
 
 # Stornieren (db/invoice_storno.py): Rückfrage mit Stornodatum; eine Stornorechnung lässt sich nicht kopieren
@@ -1002,6 +1110,7 @@ def _address_text(snapshot, separator):
 _CANCEL_SCRIPT = """// Stornieren: Es entsteht eine Stornorechnung (eigener Beleg); danach öffnet sich ihre Seite
 // (mit reissue: die des Entwurfs der neuen Rechnung)
 function cancelInvoice(invId, reissue) {
+  if (docBlocked()) return;
   appConfirm(reissue ? __REISSUE_QUESTION__ : __QUESTION__, function(day) {
     var request = reissue ? {invoiceId: invId, date: day, reissue: true} : {invoiceId: invId, date: day};
     fetch('/invoice/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1601,6 +1710,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         // Vorhandene Dokumente herunterladen - hier wird nichts neu erzeugt
         // (todo #3). Erzeugt wird im Formular bzw. automatisch beim Versenden.
         function downloadInvoiceDocs(invoiceId, hasPdf, hasXml) {
+            if (docOpenBlocked(invoiceId, true)) return;
             if (!hasPdf && !hasXml) {
                 appMsg('Kein PDF vorhanden - bitte in der Rechnung erzeugen.', 'error');
                 return;
@@ -1652,16 +1762,23 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
     s+= Footer()
     return s
 
+NO_ACCOUNT_TEXT = 'Es ist kein Bankkonto mit IBAN gewählt – das Dokument nennt dem Kunden kein Konto für die Überweisung.'
+
+
 def _einvoice_notice(db, invoice, invoice_id):
-    """Was der E-Rechnung einer Rechnung fehlt, die sich noch ändern lässt: ``(Zeile, Rückfrage)``.
+    """Was der E-Rechnung einer Rechnung fehlt, die sich noch ändern lässt: ``(Zeilen, Rückfrage)``.
 
     Die Zeile („Für die XRechnung fehlt: …“ – nur wenn ein UBL entstehen soll, und nur, was allein ihm fehlt – und/oder „Für
     die E-Rechnung im PDF fehlt: …“) steht im Statuskasten und ist maskiert; sie ist leer, wenn nichts zu nennen ist. Die
     Rückfrage – ein Text oder ``None`` – stellt „Versenden“ vorher: Das Versenden erzeugt das Dokument, danach ist die
     Rechnung eingefroren. Die Prüfung ist dieselbe wie beim Erzeugen (``einvoice_gaps``) und die Aufteilung auch (keine Angabe
-    steht doppelt); scheitert sie, lebt die Seite ohne die Zeile weiter."""
+    steht doppelt); scheitert sie, lebt die Seite ohne die Zeile weiter.
+
+    Eine eigene Zeile und ein Satz der Rückfrage nennen das fehlende Bankkonto einer Überweisung: Die EN 16931 verlangt es nicht, aber der
+    Kunde wüsste nicht, wohin er zahlen soll."""
     try:
-        gaps = einvoice_gaps(build_einvoice(db, invoice, db.get_invoice_items(invoice_id)))
+        model = build_einvoice(db, invoice, db.get_invoice_items(invoice_id))
+        gaps = einvoice_gaps(model)
     except Exception as e:
         print(f"E-Rechnung {invoice_id}: Prüfung nicht möglich: {e}")
         return '', None
@@ -1670,13 +1787,17 @@ def _einvoice_notice(db, invoice, invoice_id):
     row = ' '.join(part for part in (
         f"Für die XRechnung fehlt: {', '.join(for_xrechnung)}." if for_xrechnung else '',
         f"Für die E-Rechnung im PDF fehlt: {', '.join(for_pdf)}." if for_pdf else '') if part)
-    if not row:
+    no_account = (model.payment_means == '58' and model.totals.payable > 0 and not model.iban
+                  and IBAN_GAP not in for_xrechnung)
+    if not row and not no_account:
         return '', None
     question = ' '.join(part for part in (
         f"Die XRechnung wird nicht erstellt – es fehlt: {', '.join(for_xrechnung)}." if for_xrechnung else '',
         f"Die E-Rechnung im PDF ist unvollständig – es fehlt: {', '.join(for_pdf)}." if for_pdf else '',
+        NO_ACCOUNT_TEXT if no_account else '',
         'Trotzdem versenden?') if part)
-    return f'<tr><td>E-Rechnung:</td><td>{_html.escape(row)}</td></tr>', question
+    return ((f'<tr><td>Bankverbindung:</td><td>{NO_ACCOUNT_TEXT}</td></tr>' if no_account else '')
+            + (f'<tr><td>E-Rechnung:</td><td>{_html.escape(row)}</td></tr>' if row else '')), question
 
 
 def _preview_website(contact):
@@ -1698,6 +1819,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     today_iso = datetime.date.today().isoformat()
 
     cancel_script = ''           # nur eine versendete Rechnung kann storniert werden (Skript steht hinter dem Formular)
+    outdated = None              # was die Maske anders zeigt als gespeichert (nur an einer Rechnung, die sich noch bearbeiten lässt)
     rebuild_script = ''          # das Skript zum Neuaufbau der Zuordnung: nur mit Befund (steht ebenfalls hinter dem Formular)
     # Load existing invoice if invoice_id is provided
     existing_invoice = None
@@ -1823,12 +1945,12 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     # inzwischen anderweitig berichtigte Rechnung zu überschreiben)
     document_version = (as_document_version(existing_invoice[InvoiceCol.DOCUMENT_VERSION])
                         if is_edit_mode and len(existing_invoice) > InvoiceCol.DOCUMENT_VERSION else '')
-    # Leitweg-ID: im Entwurf folgt sie dem Kunden (schreibgeschützt); bei einer versendeten Rechnung steht
-    # der gespeicherte Wert da und ist ein normales Eingabefeld
-    route_attr = closed_attr if locked else ' readonly'
+    # Leitweg-ID: Im Entwurf gilt die des Kunden (dann schreibgeschützt, ``updateCustomerAddress``); hat er keine, ist das Feld frei und zeigt
+    # den gespeicherten Wert. Bei einer versendeten Rechnung steht der gespeicherte Wert da und ist ein normales Eingabefeld
+    route_attr = closed_attr
     route_help = ('Gespeicherter Wert; bei einer versendeten Rechnung frei änderbar (nur bei B2G-Rechnungen erforderlich)'
                   if locked else
-                  'Wird automatisch vom Kunden übernommen (nur bei B2G-Rechnungen erforderlich)')
+                  'Kommt vom Kunden; hat er keine, lässt sie sich hier eintragen (nur bei B2G-Rechnungen erforderlich)')
 
     # Die ID gehört nur in den Bearbeiten-Modus: ein unbekannter oder fremder Beleg (Angebot)
     # ergibt ein leeres Formular, das beim Speichern eine neue Rechnung anlegt
@@ -1943,6 +2065,9 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
         # Rechnung etwas ändern lässt (Entwurf, abgeschlossen), also nie bei einer versendeten, stornierten oder Stornorechnung
         einvoice_row, einvoice_question = (_einvoice_notice(db, existing_invoice, invoice_id)
                                            if group == EDITABLE else ('', None))
+        # Was die Maske aus den Stammdaten von heute zeigt, der gespeicherte Beleg aber anders trägt: erst speichern, dann ausgeben
+        outdated = outdated_text(outdated_parts(existing_invoice, own_contacts, customers, accounts)) if group == EDITABLE else None
+        outdated_row = f'<tr><td>Hinweis:</td><td class="warnColor">{_html.escape(outdated)}</td></tr>' if outdated else ''
         status_row = '' if is_storno else f'''
             <tr>
                 <td>Neuer Status:</td>
@@ -1970,7 +2095,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
             s += f' &nbsp; &nbsp; &#9888; {_html.escape(SENT_HINT)}</div>'
         s += f'''
                 </div></td>
-            </tr>{storno_row}{status_row}{einvoice_row}
+            </tr>{storno_row}{status_row}{outdated_row}{einvoice_row}
             <tr>
                 <td>Rechnung:</td>
                 <td><div class="rowWithObjects">
@@ -1990,6 +2115,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
 const einvoiceSendQuestion = {script_json(einvoice_question)};
 function setInvoiceStatus(invId) {{
   var ns = document.getElementById('statusChangeSelect').value;
+  if (docBlocked(ns === 'sent')) return;       // „Versendet“ erzeugt das Dokument und sperrt die Rechnung
   var change = function(confirmed) {{
     fetch('/invoice/status', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
       body: JSON.stringify({{invoice_id: invId, status: ns, confirm_exported: confirmed === true}})}}).then(r => r.json())
@@ -2009,6 +2135,7 @@ function setInvoiceStatus(invId) {{
 // Identische Rechnung als neue Rechnung oeffnen - frisches Datum, neue
 // Rechnungsnummer (todo #4)
 function copyInvoiceAsNew(invId) {{
+  if (docBlocked()) return;
   window.location.href = '/invoice?copy_from=' + invId;
 }}
 </script>'''
@@ -2219,8 +2346,13 @@ function copyInvoiceAsNew(invId) {{
         <div class="invoice-payment-terms">'''
     
     # Payment terms text
-    payment_terms_text = _html.escape(str(existing_invoice[26])) if existing_invoice and existing_invoice[26] else 'Bitte überweisen Sie den Gesamtbetrag ohne jeden Abzug unter Angabe der Rechnungsnummer innerhalb von 14 Tagen ab Rechnungsdatum auf das unten angegebene Konto. Vielen Dank.'
+    # Der Zahlungshinweis, den auch das Dokument trägt (``payment_text``: gespeichert, sonst der Standardtext zum Zahlungsziel; ein geleerter bleibt leer)
+    payment_terms_text = _html.escape(
+        payment_text(existing_invoice[InvoiceCol.PAYMENT_TERMS], existing_invoice[InvoiceCol.DATE], existing_invoice[InvoiceCol.DUE_DATE],
+                     existing_invoice[InvoiceCol.SUM_GROSS], skonto=bool(existing_invoice[28] and existing_invoice[29]))
+        if existing_invoice else standard_payment_text())
     s += f'<textarea id="payment_terms" rows="3" style="width: 100%;"{closed_attr}>{payment_terms_text}</textarea>'
+    s += '<div class="no-pdf"><small id="payment_terms_hint" class="warnColor" hidden></small></div>'
     
     s += '''
         </div>
@@ -2276,8 +2408,9 @@ function copyInvoiceAsNew(invId) {{
                             <option value="">-- Konto auswählen --</option>
     '''
     
-    # BankAccountId is now at index 30 (was 28)
-    selected_bank_id = existing_invoice[30] if existing_invoice and len(existing_invoice) > 30 and existing_invoice[30] else None
+    # Eine neue Rechnung ohne Quelle nimmt das einzige Konto mit IBAN; gibt es mehrere, wählt der Nutzer
+    default_account = None if existing_invoice else default_bank_account(accounts)
+    selected_bank_id = existing_invoice[InvoiceCol.BANK_ACCOUNT_ID] if existing_invoice else default_account and default_account[0]
     for account in accounts:
         if not account[6]:  # Skip cash accounts (IsCash=1)
             selected = 'selected' if selected_bank_id and account[0] == selected_bank_id else ''
@@ -2321,18 +2454,9 @@ function copyInvoiceAsNew(invId) {{
                     <td style="padding: 8px; vertical-align: top;"><strong>Zahlungsziel (Tage):</strong></td>
                     <td style="padding: 8px;">
                         <input type="number" id="payment_term_days" value="'''
-    # Calculate payment term days from due date and invoice date if available
-    if existing_invoice and existing_invoice[27] and existing_invoice[2]:  # PaymentDueDate is now at index 27 (was 25)
-        from datetime import datetime
-        try:
-            due_date = datetime.strptime(existing_invoice[27], '%Y-%m-%d')
-            inv_date = datetime.strptime(existing_invoice[2], '%Y-%m-%d')
-            term_days = (due_date - inv_date).days
-            s += str(term_days)
-        except:
-            s += '14'
-    else:
-        s += '14'
+    # Zahlungsziel: die Tage bis zur gespeicherten Fälligkeit; ohne sie die Vorgabe – eine versendete Rechnung zeigt, dass keine da ist
+    term_days = payment_days(existing_invoice[InvoiceCol.DATE], existing_invoice[InvoiceCol.DUE_DATE]) if existing_invoice else None
+    s += str(DEFAULT_PAYMENT_DAYS if term_days is None and not locked else '' if term_days is None else term_days)
     s += '" min="0" style="width: 100px;"' + lock_attr + '''> Tage
                         <br><small style="color: #666;">Anzahl der Tage bis zur Fälligkeit (Standard: 14 Tage)</small>
                     </td>
@@ -2458,6 +2582,10 @@ function copyInvoiceAsNew(invId) {{
             inv.addEventListener('change', () => { if (!touched) del.value = inv.value; });
         })();
         
+        // Die gespeicherte Leitweg-ID gehört zu diesem Kunden
+        const loadedCustomerId = document.getElementById('customer_select').value;
+        const loadedRouteId = document.getElementById('buyer_route_id').value;
+
         // Vorausgewählte Werte beim Laden übernehmen – in JEDEM Modus: auch eine
         // neue Rechnung hat eine vorausgewählte eigene Firma (bisher fehlte dort
         // das Logo), eine Kopie zusätzlich Kunde und Bankverbindung.
@@ -2520,20 +2648,13 @@ function copyInvoiceAsNew(invId) {{
             }
             
             const company = ownCompaniesData[companyId];
-            console.log('Selected company:', company);
-            
             if (company) {
                 // Update logo
                 if (company.logo) {
-                    console.log('Loading logo from:', company.logo);
                     logoImg.src = company.logo;
                     logoImg.style.display = '';
-                    logoImg.onerror = function() {
-                        console.error('Failed to load logo from:', this.src);
-                        this.style.display = 'none';
-                    };
+                    logoImg.onerror = function() { this.style.display = 'none'; };
                 } else {
-                    console.log('No logo specified for this company');
                     logoImg.src = '';
                     logoImg.style.display = 'none';
                 }
@@ -2566,9 +2687,6 @@ function copyInvoiceAsNew(invId) {{
             const addressDisplay = document.getElementById('customer_address_display');
             const customerNumberField = document.getElementById('customer_number');
             const buyerRouteIdField = document.getElementById('buyer_route_id');
-            
-            console.log('updateCustomerAddress called, customerId:', customerId);
-            console.log('customersData:', customersData);
 
             // Eine versendete Rechnung behält ihre gespeicherte Anschrift und Leitweg-ID: Das Formular
             // überschreibt beim Laden nichts aus den Stammdaten (nur die Kundennummer wird angezeigt)
@@ -2578,15 +2696,18 @@ function copyInvoiceAsNew(invId) {{
                 return;
             }
             
+            const customer = customersData[customerId];
+            // Leitweg-ID: Die des Kunden gilt (nicht änderbar). Hat er keine, ist das Feld frei; beim geladenen Kunden steht der gespeicherte Wert darin
+            const ownRouteId = customer ? customer.buyer_route_id : '';
+            buyerRouteIdField.readOnly = !customer || ownRouteId !== '';
+            buyerRouteIdField.value = ownRouteId || (customer && customerId === loadedCustomerId ? loadedRouteId : '');
+
             if (!customerId) {
                 addressDisplay.innerHTML = '';
                 customerNumberField.value = '';
-                if (buyerRouteIdField) buyerRouteIdField.value = '';
                 return;
             }
             
-            const customer = customersData[customerId];
-            console.log('Selected customer:', customer);
             if (customer) {
                 const displayName = customer.company || customer.name;
                 let address = displayName + '\\n';
@@ -2596,11 +2717,6 @@ function copyInvoiceAsNew(invId) {{
                 
                 addressDisplay.textContent = address;
                 customerNumberField.value = customer.customer_number;
-                
-                // Update Leitweg-ID from customer (for B2G invoices)
-                if (buyerRouteIdField) {
-                    buyerRouteIdField.value = customer.buyer_route_id || '';
-                }
             }
         }
         
@@ -2671,16 +2787,55 @@ function copyInvoiceAsNew(invId) {{
         document.getElementById('invoice_date').addEventListener('change', updatePaymentDueDate);
         document.getElementById('payment_term_days').addEventListener('input', updatePaymentDueDate);
         
-        // Initial due date calculation
-        updatePaymentDueDate();
+        // Initial due date calculation (eine versendete Rechnung ohne Fälligkeit bleibt ohne)
+        if (document.getElementById('invoice_locked').value !== 'true') updatePaymentDueDate();
+
+        function skontoSet() {
+            return parseFloat(document.getElementById('discount_percentage').value) > 0
+                   && parseInt(document.getElementById('discount_days').value) > 0;
+        }
+
+        // Der Zahlungshinweis folgt Zahlungsziel und Skonto, solange er ein Standardtext ist (db/payment_terms.py); einen eigenen Text ändert die Maske nie
+        const paymentTexts = __PAYMENT_TEXTS__;
+        function updatePaymentText() {
+            const terms = document.getElementById('payment_terms');
+            const known = terms.value.trim().replace(/von \\d+ Tagen/, 'von {days} Tagen');
+            if (terms.disabled || !Object.values(paymentTexts).includes(known)) return;
+            const days = readPaymentTermDays();
+            terms.value = skontoSet() ? paymentTexts.skonto : days <= 0 ? paymentTexts.now
+                          : days === 1 ? paymentTexts.one : paymentTexts.many.replace('{days}', days);
+        }
+        // Ein eigener Text, der dem Zahlungsziel oder der Zahlungsart widerspricht: Hinweis darunter (Entwurf)
+        function updatePaymentHint() {
+            const text = document.getElementById('payment_terms').value;
+            const days = readPaymentTermDays();
+            const skontoDays = skontoSet() ? parseInt(document.getElementById('discount_days').value) : null;
+            const named = Array.from(text.matchAll(/(\\d+)\\s*(?:Kalender)?Tag/gi), m => parseInt(m[1])).filter(n => n !== skontoDays);
+            const notes = [];
+            if (named.length && !named.includes(days)) {
+                notes.push('Der Zahlungshinweis nennt eine andere Frist als das Zahlungsziel (' + days + (days === 1 ? ' Tag).' : ' Tage).'));
+            }
+            const means = document.getElementById('payment_means');
+            if (['10', '48'].includes(means.value) && /überweis/i.test(text)) {
+                notes.push('Der Zahlungshinweis bittet um eine Überweisung, die Zahlungsart ist „' + means.options[means.selectedIndex].textContent + '“.');
+            }
+            const hint = document.getElementById('payment_terms_hint');
+            hint.textContent = notes.join(' ');
+            hint.hidden = !notes.length || document.getElementById('invoice_locked').value === 'true';
+        }
+        ['payment_term_days', 'discount_percentage', 'discount_days'].forEach(function(id) {
+            document.getElementById(id).addEventListener('input', updatePaymentText);
+        });
+        ['payment_term_days', 'discount_percentage', 'discount_days', 'payment_terms', 'payment_means'].forEach(function(id) {
+            document.getElementById(id).addEventListener('input', updatePaymentHint);
+        });
+        updatePaymentHint();
 
         // Skonto gesetzt, der Zahlungshinweis sagt aber „ohne Abzug“: Hinweis unter dem Skonto-Feld (Text über textContent)
         function updateSkontoHint() {
             const terms = document.getElementById('payment_terms');
             const text = terms.value.toLowerCase();
-            const set = parseFloat(document.getElementById('discount_percentage').value) > 0
-                        && parseInt(document.getElementById('discount_days').value) > 0;
-            const contradicts = set && !terms.disabled && (text.includes('ohne jeden abzug') || text.includes('ohne abzug'));
+            const contradicts = skontoSet() && !terms.disabled && (text.includes('ohne jeden abzug') || text.includes('ohne abzug'));
             const hint = document.getElementById('skonto_hint');
             hint.textContent = contradicts ? 'Der Zahlungshinweis sagt „ohne Abzug“ – bitte zum Skonto passend ändern.' : '';
             hint.hidden = !contradicts;
@@ -2991,10 +3146,11 @@ function copyInvoiceAsNew(invId) {{
             const mixed = mixOn();
 
             // Collect items
+            if (!docRowsReady()) return;
             const items = [];
             document.querySelectorAll('.invoice-item-row').forEach((row, index) => {
                 const description = row.querySelector('.item-description').value;
-                if (description) {  // Only include rows with description
+                if (description.trim()) {  // Only include rows with description
                     const item = {
                         position: index + 1,
                         quantity: rowQuantity(row),
@@ -3092,22 +3248,26 @@ function copyInvoiceAsNew(invId) {{
                     // Stay in grid view with this invoice selected
                     const redirectId = isEdit ? invoiceId : String(data.invoice_id);
                     const target = '/invoice?id=' + redirectId;
+                    // Der Vorschlag war inzwischen vergeben: die Maske zeigt die Nummer, die gilt
+                    const otherNumber = !isEdit && data.invoice_number && data.invoice_number !== invoiceData.invoiceNumber;
+                    if (otherNumber) document.getElementById('invoice_number').value = data.invoice_number;
+                    // Ein zweites Speichern, bevor neu geladen ist, ändert diese Rechnung, statt eine weitere anzulegen
+                    document.getElementById('invoice_id').value = redirectId;
                     // Berichtigt: die Maske kennt jetzt die neue Fassung (die Seite wird gleich neu geladen)
                     if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;
-                    // Gespeichert, aber mit Hinweis (z. B. Nummernkreis): kurz anzeigen, dann weiter
+                    docSaved();
+                    // Gespeichert, aber mit Hinweis (z. B. veraltetes PDF): kurz anzeigen, dann weiter
                     if (data.warning) {
                         showMessage(data.warning, 'warn');
-                        setTimeout(function() { window.location.href = target; }, 4000);
-                    } else if (!isEdit && data.invoice_number && data.invoice_number !== invoiceData.invoiceNumber) {
-                        // Der Vorschlag war inzwischen vergeben: die Maske zeigt die Nummer, die gilt
-                        document.getElementById('invoice_number').value = data.invoice_number;
+                        docReload(target, 4000);
+                    } else if (otherNumber) {
                         showMessage('Gespeichert mit der Rechnungsnummer ' + data.invoice_number
                                     + ' (der Vorschlag ' + invoiceData.invoiceNumber + ' war inzwischen vergeben).', 'info');
-                        setTimeout(function() { window.location.href = target; }, 3500);
+                        docReload(target, 3500);
                     } else if (data.documentVersion) {
                         showMessage('Berichtigt: Fassung ' + data.documentVersion
                                     + '. Die neue Fassung muss dem Kunden erneut zugehen.', 'success');
-                        setTimeout(function() { window.location.href = target; }, 2500);
+                        docReload(target, 2500);
                     } else {
                         window.location.href = target;
                     }
@@ -3128,6 +3288,7 @@ function copyInvoiceAsNew(invId) {{
                 showMessage('Bitte speichern Sie die Rechnung zuerst, bevor Sie ein PDF erstellen.', 'warn');
                 return;
             }
+            if (docBlocked(true)) return;
             const pdfExists = document.getElementById('pdf_exists').value === 'true';
             if (pdfExists) {
                 showConfirm('PDF-Datei existiert bereits. Überschreiben und neu generieren?', function() {
@@ -3168,6 +3329,7 @@ function copyInvoiceAsNew(invId) {{
                 showMessage('Bitte speichern Sie die Rechnung zuerst.', 'warn');
                 return;
             }
+            if (docBlocked(true)) return;
             if (document.getElementById('pdf_exists').value !== 'true') {
                 showMessage('Kein PDF vorhanden - bitte zuerst erzeugen.', 'error');
                 return;
@@ -3175,10 +3337,14 @@ function copyInvoiceAsNew(invId) {{
             downloadInvoiceFiles(invoiceId,
                 document.getElementById('xml_exists')?.value === 'true');
         }
+
+        __SAVED_STATE__
     </script>
     '''.replace('__CORRECT_QUESTION__', script_json(CORRECT_QUESTION)
                 ).replace('__DELIVERY_DATE_MESSAGE__', script_json(DELIVERY_DATE_MESSAGE)
-                ).replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE))
+                ).replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE)
+                ).replace('__PAYMENT_TEXTS__', script_json(payment_text_templates())
+                ).replace('__SAVED_STATE__', saved_state_script(outdated, 'Berichtigen' if locked else 'Speichern'))
 
     # Einer Stornorechnung lassen sich keine Zahlungen zuordnen: statt des Kastens ein Hinweis – solange das Guthaben des
     # Kunden aber offen ist oder es Erstattungen gibt, der Kasten „Erstattung“

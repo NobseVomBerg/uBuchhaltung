@@ -82,7 +82,7 @@ def test_control_characters_do_not_break_ubl(tmp_db):
     ('HUR', 'Std.'), ('C62', 'Stk.'), ('DAY', 'Tag'), ('KMT', 'km'), ('KGM', 'kg'),
     ('MTR', 'm'), ('MTK', 'm²'), ('LTR', 'l'), ('LS', 'pausch.'), ('XBO', 'Fl.'),
     ('ZZZ', 'ZZZ'),                                                        # unbekannter Code
-    ('', 'Stk.'), (None, 'Stk.')])
+    ('', ''), (None, 'Stk.')])                                             # geleert bleibt leer, nur ohne Angabe gilt die Vorgabe
 def test_unit_display(stored, shown):
     from export.einvoice_model import unit_display
     assert unit_display(stored) == shown

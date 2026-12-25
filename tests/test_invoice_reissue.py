@@ -734,7 +734,7 @@ const scenario = JSON.parse(process.argv[3]);
 const log = {asked: [], requests: [], messages: [], redirects: []};
 const location = {};
 Object.defineProperty(location, 'href', {set(v) { log.redirects.push(v); }});
-const sandbox = {JSON, window: {location},
+const sandbox = {JSON, window: {location}, docBlocked: () => false,
   appConfirm: (text, onOk, field) => { log.asked.push({text, field: field === undefined ? null : field}); onOk(scenario.day); },
   fetch: (url, init) => { log.requests.push({url, init});
     return scenario.fail ? Promise.reject(new Error('Netz weg'))

@@ -17,6 +17,7 @@ import os
 from db import Database
 from db.invoice_lock import STORNO_KIND
 from db.invoices import InvoiceCol, service_period
+from db.payment_terms import payment_text
 from money import to_minor
 from .pdf_core import (load_image_xobject, build_multi_page_pdf, resolve_logo_path)
 from .cii_invoice import build_cii
@@ -104,12 +105,8 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     tax_amount = invoice[37] or 0
     sum_gross = invoice[38] or 0
 
-    # Der Standardtext sagt „ohne jeden Abzug“ – das widerspräche dem Skonto, das der Absatz darunter nennt
-    payment_terms = invoice[26] or (
-        'Bitte überweisen Sie den Betrag unter Angabe der Rechnungsnummer auf das unten angegebene Konto. '
-        'Vielen Dank.' if model.skonto else
-        'Bitte überweisen Sie den Gesamtbetrag ohne jeden Abzug unter Angabe der Rechnungsnummer innerhalb von 14 '
-        'Tagen ab Rechnungsdatum auf das unten angegebene Konto. Vielen Dank.')
+    # Der Zahlungshinweis wie in Maske und E-Rechnung; ohne festgelegten der Standardtext zum Zahlungsziel (mit Skonto die Fassung ohne „ohne jeden Abzug“)
+    payment_terms = payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None)
 
     # Logo und Adress-Zusatzzeile der eigenen Firma laden (live, wie bisher; die Steuernummer steht in der Momentaufnahme)
     image = None

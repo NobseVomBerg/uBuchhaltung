@@ -19,7 +19,8 @@ from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
 from .pages import Header1, Header2, Header3, Footer, logo_url, script_json
 from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, _json_for_script, article_json, document_submenu,
-                            entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script)
+                            entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script, outdated_parts, outdated_text,
+                            saved_state_script)
 from .richtext import sanitize_richtext
 
 
@@ -134,12 +135,13 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
     s += '''
     <script>
         function handleQuotePDF(quoteId, pdfExists) {
+            if (docOpenBlocked(quoteId, true)) return;
             function _do() {
                 const viewer = window.open('about:blank', '_blank');  // im Klick-Kontext -> kein Popup-Blocker
                 fetch('/quote/pdf_generate?id=' + quoteId, {method: 'POST'})
                     .then(r => r.json())
                     .then(d => {
-                        appMsg(d.success ? ('PDF erstellt: ' + d.pdf_path) : ('Fehler: ' + (d.error || '?')), d.success ? 'success' : 'error');
+                        appMsg(d.success ? ('PDF erstellt: ' + d.filename) : ('Fehler: ' + (d.error || '?')), d.success ? 'success' : 'error');
                         if (d.success && viewer) viewer.location = '/quote/pdf_download?id=' + quoteId + '&inline=1';
                         else if (viewer) viewer.close();
                     })
@@ -268,7 +270,11 @@ def _quote_form_html(db: Database, quote_id=None):
     # Kopf-Box mit Titel, Status, Buttons
     s += '<div class="rectRounded no-pdf">'
     s += f'<h2>{page_title}</h2>'
+    outdated = None
     if is_edit:
+        # Was die Maske aus den Stammdaten von heute zeigt, das gespeicherte Angebot aber anders trägt
+        outdated = outdated_text(outdated_parts(existing, own_contacts, customers))
+        outdated_row = f'<tr><td>Hinweis:</td><td class="warnColor">{_html.escape(outdated)}</td></tr>' if outdated else ''
         color = QUOTE_STATUS_COLORS.get(quote_status, '#888')
         label = _html.escape(str(QUOTE_STATUS_LABELS.get(quote_status, quote_status)))
         status_opts = ''.join(
@@ -283,6 +289,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 <select id="statusChangeSelect">{status_opts}</select>
                 <button onclick="setQuoteStatus({quote_id})" class="coloredButton btn-sm bg-blue">Status setzen</button>
             </div></td></tr>
+            {outdated_row}
             <tr><td>Angebot:</td><td><div class="rowWithObjects">
                 <button onclick="saveQuote()" class="coloredButton btn-sm bg-green">💾 Speichern</button>
                 <button onclick="window.location.href='/quote'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
@@ -667,10 +674,11 @@ def _quote_form_html(db: Database, quote_id=None):
             const taxRate = showTax ? (isNaN(_tr) ? 19 : _tr) : 0;
             // Steuersatz je Position: Jede Position schickt den Satz ihrer Auswahl, dazu kommt taxMode; ohne das Häkchen bleibt alles, wie es war
             const mixed = mixOn();
+            if (!docRowsReady()) return;
             const items = [];
             document.querySelectorAll('.invoice-item-row').forEach((row,i)=>{
                 const desc = row.querySelector('.item-description').value;
-                if (!desc) return;
+                if (!desc.trim()) return;
                 const item = {
                     position: i+1,
                     quantity: rowQuantity(row),
@@ -702,19 +710,28 @@ def _quote_form_html(db: Database, quote_id=None):
             if (!mixed && showTax && mixHeadEntry() !== null) data.taxRateId = mixHeadEntry();
             fetch('/quote/save', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)})
                 .then(r=>r.json())
-                .then(d=>{ if(d.success){ window.location.href='/quote?id='+(isEdit?quoteId:String(d.quote_id)); }
-                          else showMessage('Fehler beim Speichern: '+(d.error||'?'), 'error'); })
+                .then(d=>{
+                    if (!d.success) { showMessage('Fehler beim Speichern: '+(d.error||'?'), 'error'); return; }
+                    // Ein zweites Speichern, bevor neu geladen ist, ändert dieses Angebot, statt ein weiteres anzulegen
+                    document.getElementById('quote_id').value = String(d.quote_id);
+                    docSaved();
+                    const target = '/quote?id=' + d.quote_id;
+                    // Gespeichert, aber mit Hinweis (veraltetes PDF): kurz anzeigen, dann weiter
+                    if (d.warning) { showMessage(d.warning, 'warn'); docReload(target, 4000); }
+                    else window.location.href = target;
+                })
                 .catch(e=>showMessage('Fehler: '+e, 'error'));
         }
 
         function generateQuotePDF(){
             const id = document.getElementById('quote_id').value;
             if (!id) { showMessage('Bitte Angebot zuerst speichern.', 'warn'); return; }
+            if (docBlocked(true)) return;
             const exists = document.getElementById('pdf_exists').value === 'true';
             function _run() {
                 const viewer = window.open('about:blank', '_blank');  // im Klick-Kontext -> kein Popup-Blocker
                 fetch('/quote/pdf_generate?id='+id, {method:'POST'}).then(r=>r.json())
-                    .then(d=>{ if(d.success){ document.getElementById('pdf_exists').value='true'; showMessage('PDF erstellt: '+d.pdf_path, 'success');
+                    .then(d=>{ if(d.success){ document.getElementById('pdf_exists').value='true'; showMessage('PDF erstellt: '+d.filename, 'success');
                                               if (viewer) viewer.location = '/quote/pdf_download?id='+id+'&inline=1'; }
                               else { if (viewer) viewer.close(); showMessage('Fehler: '+(d.error||'?'), 'error'); } })
                     .catch(e=>{ if (viewer) viewer.close(); showMessage('Fehler: '+e, 'error'); });
@@ -723,16 +740,22 @@ def _quote_form_html(db: Database, quote_id=None):
         }
         function setQuoteStatus(id){
             const ns = document.getElementById('statusChangeSelect').value;
+            if (docBlocked(ns === 'sent')) return;
             fetch('/quote/status', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({quote_id:id, status:ns})})
                 .then(r=>r.json()).then(d=>{ if(d.success) location.reload(); else showMessage('Fehler: '+(d.error||'?'), 'error'); });
         }
         function convertQuote(id){
+            if (docOpenBlocked(id)) return;                    // auch das Symbol der Liste ruft hier
             appConfirm('Aus diesem Angebot eine Rechnung erstellen? Das Angebot wird als "Umgewandelt" markiert.', function() {
                 appPost('/quote/convert', {quote_id: id});
             });
         }
+
+        __SAVED_STATE__
     </script>
-    '''.replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE))      # nur im festen Text des Skripts, nie über die fertige Seite (unten)
+    '''.replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE)
+                # Ein Angebot, das schon beim Kunden ist, darf seinen Stand von damals noch einmal ausgeben: Der Hinweis steht da, hält aber nichts auf
+                ).replace('__SAVED_STATE__', saved_state_script(outdated if quote_status == 'draft' else None))      # nur im festen Text des Skripts, nie über die fertige Seite (unten)
     # Steuersatz-Feld, USt-Häkchen und Vorbelegungshinweis stehen an ihrer Stelle im Formular (oben, beim Aufbau): Eine Ersetzung von Platzhaltern über die fertige
     # Seite träfe auch jeden Wert aus der Datenbank, der einen Platzhaltertext enthält (eine Bezeichnung, einen Kunden, einen Artikel, den Einleitungstext).
     return s

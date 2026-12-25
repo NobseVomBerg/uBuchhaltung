@@ -109,11 +109,11 @@ def test_post_on_generate_path_stores_the_document_and_answers_with_json(
     assert resp.headers['Content-Type'].startswith('application/json')
     payload = json.loads(resp.text)
     assert payload['success'] is True
-    path = payload['pdf_path']
-    assert os.path.basename(path) == f'{number} {CUSTOMER}.pdf'
+    assert payload['filename'] == f'{number} {CUSTOMER}.pdf' and user_dir() not in resp.text     # der Name, nie der Pfad auf dem Server
+    path = row(books.db, doc)[PDF_PATH]                                   # den kennt nur die Datenbank
+    assert os.path.basename(path) == payload['filename']
     assert os.path.dirname(os.path.dirname(path)) == os.path.join(user_dir(), folder)
     assert read_file(path).startswith(b'%PDF')
-    assert row(books.db, doc)[PDF_PATH] == path                           # die Datenbank kennt die Datei
 
 
 @pytest.mark.parametrize('route, kind, number, folder', GENERATE)
