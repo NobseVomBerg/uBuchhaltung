@@ -35,6 +35,7 @@ from db.matching import (
 from db import datev_keys
 from export import datev
 from server.handlers import handle_add_transaction, handle_datev_export
+from tests.datev_helpers import confirmed_export
 
 
 # ── Hilfen ───────────────────────────────────────────────────────────────────
@@ -483,7 +484,7 @@ def test_datev_marker_of_a_mirror_between_two_own_banks(bank_db, form, amount, e
 def test_datev_handler_delivers_the_new_markers(bank_db):
     """Über den echten Handler: Er reicht die Zahlungskonten an den Export weiter."""
     _alle_faelle_buchen(bank_db)
-    result = handle_datev_export(bank_db, {'date_from': ['2026-03-01'], 'date_to': ['2026-03-31']})
+    result = confirmed_export(bank_db, '2026-03-01', '2026-03-31')          # ein Fall ohne Gegenkonto: Der Export fragt nach
     assert isinstance(result[0], bytes), result
     rows = _datev_rows(result[0])
     assert len(rows) == len(DATEV_FAELLE)
@@ -520,7 +521,7 @@ def test_datev_bank_without_skr_saved_through_the_mask(tmp_db, bank_without_skr,
     post = _mask_post(bank_without_skr, _coa(tmp_db, zweck), amount, rate, tax)
     assert handle_add_transaction(tmp_db, post)[0] == 303
 
-    result = handle_datev_export(tmp_db, {'date_from': ['2026-03-01'], 'date_to': ['2026-03-31']})
+    result = confirmed_export(tmp_db, '2026-03-01', '2026-03-31')           # ohne Gegenkonto fragt der Export nach
 
     assert isinstance(result[0], bytes), result
     assert [_feld(fields) for fields in _datev_rows(result[0]).values()] == [expected]

@@ -96,7 +96,7 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 - Bank-Editor: Die Maske eines eigenständigen Satzes mit eigener Zuordnung (WISO-Import) lässt den Betrag ändern, die Zuordnung bleibt stehen
 - Masken prüfen die Richtung teils selbst statt über `classify_entry`; die Split-Summe hängt für Nicht-Spiegel an der aktuellen Bankkontenliste
 - Bankmaske übernimmt den Kontakt des ersten Satzes auf eine Bankbewegung ohne Kontakt
-- Ein eigenständiger Buchungssatz bekommt beim Speichern in der Maske das vorgewählte Bankkonto und gilt danach im Kontoauszug-Import als vorhandene Bankbewegung
+- Kontoauszug-Import: Ein eigenständiger Buchungssatz mit einem Bankkonto am Satz selbst (`Account_ID`, nur aus älteren Ständen) gilt als vorhandene Bankbewegung
 - Kontoauszug-Import: Eine CAMT-Sammelbuchung wird gegen eine PDF-Summenzeile doppelt angelegt (die PDF-Seite trägt keine Bankreferenz). Zwei Auszüge desselben Tags mit je einem echten, gleichen Umsatz verlieren einen: Tragen beide eine verschiedene Bankreferenz, markiert die Vorschau die Zeile und sie lässt sich erzwingen, sonst nicht
 - WISO-Datenbank: Lesen der Satzversionen an einer großen echten Datei bestätigen (mehrere TIP-Seiten, Transaktionsnummern über 2³²) – geprüft an zwei kleinen echten Firebird-3.0-Dateien
 - Saldoprüfung der PDF-Auszüge: noch an keinem echten Auszug gesehen sind ein Soll-Saldo, ein einseitiger Auszug und ein Januar-Auszug mit Dezember-Buchungen des Vorjahres

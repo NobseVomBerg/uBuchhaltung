@@ -42,9 +42,10 @@ from db import Database
 from db.matching import is_asset_transfer
 from money import from_minor
 from server.handlers import (
-    handle_add_transaction, handle_book_depreciation, handle_datev_export,
+    handle_add_transaction, handle_book_depreciation,
 )
 from server.pages_dashboard import PageDashboard
+from tests.datev_helpers import confirmed_export
 from tests.fdb_builder import FdbBuilder, INT64, LONG, SHORT, TEXT, TIMESTAMP, Column
 
 D1, D2 = '2026-01-01', '2026-12-31'
@@ -170,8 +171,8 @@ def _old_depreciation(db, account_id, year=2026):
 
 
 def _datev(db):
-    """Zeilen des DATEV-Stapels als (Umsatz, S/H, Konto, Gegenkonto, BU), über den echten Handler."""
-    result = handle_datev_export(db, {'date_from': [D1], 'date_to': [D2]})
+    """Zeilen des DATEV-Stapels als (Umsatz, S/H, Konto, Gegenkonto, BU), über den echten Handler – bestätigt, wo er nachfragt (Satz ohne Gegenkonto)."""
+    result = confirmed_export(db, D1, D2)
     assert isinstance(result[0], bytes), result
     lines = [line for line in result[0].decode('cp1252').split('\r\n') if line]
     rows = [next(csv.reader([line], delimiter=';', quotechar='"')) for line in lines[2:]]

@@ -201,9 +201,10 @@ def test_a_payment_form_is_never_a_mirror_even_if_the_accounts_look_like_one_tod
 
 @pytest.mark.parametrize('coa, counter', [(GELD, ZWECK), (ZWECK, GELD), (ZWECK, ZWECK2), (GELD, GELD2),
                                           (VERRECHNUNG, ZWECK), (GELD, VERRECHNUNG), (None, ZWECK),
-                                          (GELD, None)])
+                                          (GELD, None), (None, None)])
 def test_the_form_decides_where_the_purpose_account_stands_for_the_payment_forms(coa, counter):
-    assert purpose_in_counter(FORM_LIQUID_FIRST, coa, counter, BANK_IDS) == (coa is not None)
+    # auch mit leerer Geldseite („— an 4400“) steht das Zweckkonto im Gegenkonto – nur ganz ohne Konten gibt es nichts zu lesen
+    assert purpose_in_counter(FORM_LIQUID_FIRST, coa, counter, BANK_IDS) == ((coa, counter) != (None, None))
     assert not purpose_in_counter(FORM_PURPOSE_FIRST, coa, counter, BANK_IDS)
     assert not purpose_in_counter(FORM_TRANSFER, coa, counter, BANK_IDS)
 

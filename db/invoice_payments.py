@@ -466,6 +466,27 @@ BANK_CHANGE_PAYMENT_MESSAGE = ('Dieser Bankbewegung ist eine Rechnungszahlung zu
                                'Zuordnung an der Rechnung entfernen, dann {changes} ändern.')
 BANK_CHANGE_REFUND_MESSAGE = ('Dieser Bankbewegung ist eine Erstattung zugeordnet (Stornorechnung {numbers}). Bitte zuerst die '
                               'Erstattung an der Stornorechnung entfernen, dann {changes} ändern.')
+# Das Bankkonto einer Bankbewegung (``Database.save_bank_with_rows``): Ohne Konto zählt sie in keiner Auswertung, und ihre Sätze folgen einem Wechsel
+BANK_ACCOUNT_REQUIRED = 'Eine Bankbewegung braucht ihr Bankkonto. Bitte eines wählen.'
+BANK_CHANGE_NO_NUMBER = ('Das gewählte Bankkonto hat kein Konto im Kontenrahmen – bitte unter Stammdaten → Bankkonten eines wählen, '
+                         'sonst lässt sich die Buchung nicht umstellen.')
+BANK_CHANGE_SAME_ACCOUNT = ('Ein Buchungssatz dieser Bankbewegung ist ein Übertrag auf das gewählte Bankkonto – Konto und Gegenkonto wären '
+                            'dasselbe. Bitte ein anderes Bankkonto wählen oder den Satz zuerst ändern.')
+# Das Bankkonto eines eigenständigen Buchungssatzes (``Database.save_entry_on_account``)
+ENTRY_CHANGED = 'Diese Buchung wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
+ENTRY_NO_ACCOUNT = 'Dieser Buchungssatz bewegt kein Geld auf einem Bankkonto – ihm lässt sich keines zuordnen.'
+ENTRY_ACCOUNT_CONFLICT = 'SKR-Konto und Bankkonto passen nicht zusammen. Bitte nur eines davon ändern.'
+ENTRY_SAME_ACCOUNT = 'Konto und Gegenkonto wären dasselbe Konto – so ein Satz bucht nichts. Bitte ein anderes Konto wählen.'
+ENTRY_SAME_NUMBER = ('Beide Bankkonten haben dasselbe Konto im Kontenrahmen – an diesem Buchungssatz lassen sie sich nicht unterscheiden. Bitte unter '
+                     'Stammdaten → Bankkonten jedem ein eigenes geben.')
+# Ein Satz über das Verrechnungskonto, den ein Übertrag schon bezahlt haben kann: ``{transfers}`` ist einer der beiden Texte darunter
+ENTRY_PAID_BY_CLEARING = ('Zwischen diesem Bankkonto und dem Verrechnungskonto gibt es schon {transfers}. Das kann die Zahlung dieses Satzes sein, eine zweite stünde '
+                          'doppelt auf dem Konto – nichts wurde gespeichert. Ist es eine andere Zahlung: zuerst eine neue Buchung mit diesem Bankkonto ohne SKR-Konto '
+                          'anlegen, dann hier das Konto wählen.')
+ENTRY_CLEARING_TRANSFER = 'einen Übertrag über {amount} EUR vom {date}'
+ENTRY_CLEARING_TRANSFERS = '{count} Überträge über zusammen {amount} EUR, zuletzt vom {date}'
+ENTRY_CLEARING_WAITS = ('Ein Übertrag zwischen diesem Bankkonto und dem Verrechnungskonto über {amount} EUR vom {date} hat noch keine Bankbewegung. Das kann die Zahlung '
+                        'dieses Satzes sein – nichts wurde gespeichert. Bitte zuerst den Übertrag seiner Bankbewegung zuordnen.')
 
 # Auf diese Status lässt sich eine Zahlung zuordnen: ab „versendet“ ist die Rechnung ein
 # offener Posten. 'partial' ist der Alt-Wert von 'partial_payment'.
@@ -742,10 +763,11 @@ def _id_or_none(value):
 
 
 class BankChangeRefused(ValueError):
-    """Das Ändern von Betrag, Bankkonto oder Datum einer Bankbewegung wird abgelehnt, weil ihr eine Rechnungszahlung oder
-    Erstattung zugeordnet ist (``Database.save_bank_with_rows``, ``_assigned_bank_change_blocker``); ``str(exc)`` ist der Klartext
-    für die Oberfläche. Es wird nichts automatisch umgerechnet: Der Nutzer entfernt erst die Zuordnung. Die Transaktion ist
-    zurückgerollt, nichts ist geändert."""
+    """Das Ändern von Betrag, Bankkonto oder Datum einer Bankbewegung wird abgelehnt (``Database.save_bank_with_rows``); ``str(exc)``
+    ist der Klartext für die Oberfläche. Ihr ist eine Rechnungszahlung oder Erstattung zugeordnet (``_assigned_bank_change_blocker``;
+    es wird nichts automatisch umgerechnet: Der Nutzer entfernt erst die Zuordnung) – oder sie stünde ohne Bankkonto da, oder ihre
+    Sätze können dem neuen Bankkonto nicht folgen (``_account_move``). Ebenso das Bankkonto eines eigenständigen Buchungssatzes
+    (``save_entry_on_account``). Die Transaktion ist zurückgerollt, nichts ist geändert."""
 
 
 def payment_blocker(doc_type, status, gross, kind=None):

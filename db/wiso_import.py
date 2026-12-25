@@ -396,6 +396,54 @@ class WisoImportMixin:
                 return True
             return False
 
+        own_coa_ids = {coa_map[nr] for nr in liquid_account_nrs | DEFAULT_LIQUID_ACCOUNTS if nr in coa_map}
+        dup_cur.execute('SELECT COALESCE(MAX(ID), 0) FROM Bookings')
+        last_id = dup_cur.fetchone()[0]              # was danach kommt, legt dieser Lauf selbst an
+        coa_numbers = {coa_id: number for number, coa_id in coa_map.items()}
+        moved_rows = {}      # (Beleg, Datum) → Sätze des Bestands
+        moved_seen = set()
+
+        def _moved_duplicate(pr, minor_amount):
+            """Der Satz des Bestands, der diese Zeile ist, nur mit einem anderen Geldkonto – oder ``None``: In der App lässt sich das Bankkonto einer
+            Buchung wechseln, und mit dem Geldkonto als KONTO (oder an einem Spiegel) findet die Suche oben sie danach nicht mehr. Mit dem Zweckkonto
+            vorne gehört das Geldkonto ohnehin nicht zum Schlüssel.
+
+            Verlangt: Beleg-Nr., Datum und die eine Seite gleich, auf der anderen in der Datei und im Bestand zwei verschiedene Zahlungskonten, und der
+            Betrag der Datei – oder der, mit dem eine ältere Version die Zeile gespeichert hat (``_legacy_twin``, ``_legacy_stock_duplicate``). Jede
+            vorhandene Zeile zählt höchstens einmal, und nicht die, die eine Zeile der Datei mit ihrem eigenen Konto beansprucht. Geschrieben wird
+            nichts: Die Buchung behält das Konto, das sie in der App bekommen hat. Nennt die Datei nur einen Teil der Buchungen, kann die Zeile auch eine
+            zweite Zahlung sein – das sieht man ihr nicht an; darum nennt die Seite das andere Konto. Returns ``(Betrag, Form, Nummer dieses Kontos)`` der
+            vorhandenen Zeile."""
+            if not {pr['coa_id'], pr['counter_coa_id']} & own_coa_ids:
+                return None
+            place = (pr['doc'], pr['date'])
+            if place not in moved_rows:
+                dup_cur.execute("SELECT ID, COA_ID, CounterCOA_ID, Amount, EntryForm FROM Bookings WHERE BookingType='entry' "
+                                "AND COALESCE(DocumentNumber,'')=? AND DateBooking=? AND ID<=? ORDER BY ID", (*place, last_id))
+                moved_rows[place] = dup_cur.fetchall()
+            legacy_stock = None if pr['legacy_amount'] is None else to_minor(pr['legacy_amount'])
+            for row_id, stored_coa, stored_counter, stored_amount, stored_form in moved_rows[place]:
+                twin = pr['form'] == FORM_MIRROR_COA and stored_form == FORM_MIRROR_LEGACY and stored_amount == -minor_amount
+                changed = [pair for pair in ((pr['coa_id'], stored_coa), (pr['counter_coa_id'], stored_counter)) if pair[0] != pair[1]]
+                if (row_id in moved_seen or not (twin or stored_amount in (minor_amount, legacy_stock))
+                        or len(changed) != 1 or not own_coa_ids.issuperset(changed[0])):
+                    continue
+                own = place + (stored_coa, stored_amount)
+                if _db_dup_count(own) - csv_dup_total[own] > 0:
+                    moved_seen.add(row_id)
+                    db_dup_counts[own] -= 1          # diese Zeile ist verbraucht
+                    return stored_amount, stored_form, coa_numbers[changed[0][1]]
+            return None
+
+        def _skip(pr, app_account=None):
+            """Die Zeile ist schon da: zählen und für die Seite festhalten – mit ``app_account``, wenn die Buchung in der App ein anderes Bankkonto trägt."""
+            nonlocal skipped
+            skipped += 1
+            skipped_rows.append({
+                'zeile': pr['zeile'], 'datum': pr['date'], 'ref': pr['doc'], 'konto': pr['konto_str'],
+                'betrag': float(pr['amount']), 'text': pr['text'][:60], **({'konto_app': app_account} if app_account is not None else {}),
+            })
+
         def _legacy_twin(pr, minor_amount):
             """ID einer Spiegelzeile des Bestands (``mirror_legacy``), die dieselbe Buchung mit
             umgekehrtem Vorzeichen ist, oder ``None``. Der Betrag einer solchen Zeile steht
@@ -447,24 +495,14 @@ class WisoImportMixin:
                 if seen < db_dup_counts[dup_key]:
                     if _legacy_duplicate(pr, minor_amount):
                         legacy_mirrors += 1
-                    skipped += 1
-                    skipped_rows.append({
-                        'zeile': pr['zeile'], 'datum': booking_date,
-                        'ref': doc_number, 'konto': pr['konto_str'],
-                        'betrag': float(amount), 'text': pr['text'][:60],
-                    })
+                    _skip(pr)
                     continue
 
                 # Kein Treffer mit diesem Betrag: Vielleicht hat eine ältere Version die Zeile mit dem
                 # Betrag ihrer Regel gespeichert (Konten 1000–1099 als Kasse) – dann ist sie ein Duplikat.
                 if _legacy_stock_duplicate(pr, minor_amount):
                     legacy_stock_rows += 1
-                    skipped += 1
-                    skipped_rows.append({
-                        'zeile': pr['zeile'], 'datum': booking_date,
-                        'ref': doc_number, 'konto': pr['konto_str'],
-                        'betrag': float(amount), 'text': pr['text'][:60],
-                    })
+                    _skip(pr)
                     continue
 
                 # Kein Treffer mit gleichem Betrag: Vielleicht ist die Zeile ein Spiegel des
@@ -473,12 +511,17 @@ class WisoImportMixin:
                 twin = _legacy_twin(pr, minor_amount)
                 if twin is not None:
                     legacy_mirrors += 1
-                    skipped += 1
-                    skipped_rows.append({
-                        'zeile': pr['zeile'], 'datum': booking_date,
-                        'ref': doc_number, 'konto': pr['konto_str'],
-                        'betrag': float(amount), 'text': pr['text'][:60],
-                    })
+                    _skip(pr)
+                    continue
+
+                # Oder die Buchung hat in der App ein anderes Bankkonto bekommen – auch dann ist die Zeile ein Duplikat.
+                moved = _moved_duplicate(pr, minor_amount)
+                if moved is not None:
+                    if pr['form'] == FORM_MIRROR_COA and moved[1] == FORM_MIRROR_LEGACY:
+                        legacy_mirrors += 1
+                    elif moved[0] != minor_amount:
+                        legacy_stock_rows += 1
+                    _skip(pr, moved[2])
                     continue
 
                 # Mehrzeilige Belege bleiben über DocumentNumber + Datum

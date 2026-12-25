@@ -687,6 +687,9 @@ def _form_int(text, minimum, maximum, default=None):
 
 
 INVALID_REQUEST = 'Ungültige Anfrage.'
+#: Das Feld „Bankkonto“ der Buchungsmaske: der Wert der Wahl „ohne Bankkonto“ und die Ablehnung einer Konto-ID, die es nicht gibt
+NO_ACCOUNT = 'none'
+ACCOUNT_UNKNOWN = 'Dieses Bankkonto gibt es nicht (mehr). Bitte die Seite neu laden.'
 BOOKING_DATE_INVALID = 'Bitte ein gültiges Buchungsdatum angeben.'
 TAX_DATE_INVALID = 'Bitte ein gültiges Steuerdatum angeben oder das Feld leer lassen.'
 _YEAR_RANGE = (1900, 2999)
@@ -764,7 +767,7 @@ def _tax_fits(amount, tax_amount):
     return not tax_amount or ((tax_amount > 0) == (amount > 0) and abs(tax_amount) <= abs(amount))
 
 
-def _split_row_bookings(db, bank_id, own_ids, lines):
+def _split_row_bookings(db, bank_id, own_ids, lines, account_id=None):
     """Die Buchung hinter jeder Zeile des Editors, die eine ``split_id`` mitbringt – geprüft, bevor irgendetwas geschrieben wird.
 
     Die ID kommt aus dem Formular, also vom Browser: Sie beweist nicht, dass der Nutzer die Buchung im Zuordnen-Widget gesehen hat.
@@ -774,8 +777,8 @@ def _split_row_bookings(db, bank_id, own_ids, lines):
     dieselbe Bedingung wie die Kandidaten des Widgets, nur ohne deren Grenze von 50). Abgelehnt werden: eine ID, die keine ganze Zahl
     ist oder die es nicht gibt; dieselbe ID in zwei Zeilen; eine Bankbewegung (auch die eigene); ein Satz, der schon zu einer
     anderen Bankbewegung gehört (auch der markierte Satz einer fremden Zuordnung); eine Forderung, ein Satz mit eigenem Konto
-    (``Account_ID``), einer, den der Abgleich gelöst hat (``resolved``), und was nie Geld bewegt (die Umbuchung zwischen Anlage- und
-    Erfolgskonto, die Rücknahme einer Forderung).
+    (``Account_ID``; das Bankkonto der Bewegung selbst ausgenommen), einer, den der Abgleich gelöst hat (``resolved``), und was nie Geld bewegt (die Umbuchung
+    zwischen Anlage- und Erfolgskonto, die Rücknahme einer Forderung). ``account_id``: das gespeicherte Bankkonto der Bewegung.
 
     Returns ``{Zeilennummer: (ID, Zeile der Buchung)}`` (die Zeile wie ``Database.get_booking_by_id``) in der Reihenfolge der
     Zeilen; sonst ``_Refused`` mit dem Klartext der ersten abgelehnten Zeile."""
@@ -788,7 +791,7 @@ def _split_row_bookings(db, bank_id, own_ids, lines):
             raise _Refused(f'Zeile {number}: Diese Buchung steht schon in einer anderen Zeile.')
         first_seen.add(rid)
         rows[number] = (rid, db.get_booking_by_id(rid))
-    adoptable = db.adoptable_entry_ids([rid for rid, _row in rows.values() if rid not in own_ids])
+    adoptable = db.adoptable_entry_ids([rid for rid, _row in rows.values() if rid not in own_ids], account_id)
     for number, (rid, row) in rows.items():
         if rid in own_ids or rid in adoptable:
             continue
@@ -945,7 +948,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     if len(lines) > MAX_SPLIT_ROWS:
         raise _Refused(f'Zu viele Buchungssätze in einer Bankbewegung (höchstens {MAX_SPLIT_ROWS}).')
     booking_rows = _split_row_bookings(db, bank_id, set(existing_by_id),
-                                       [(i + 1, _at(ids, i).strip()) for i in lines if _at(ids, i).strip()])
+                                       [(i + 1, _at(ids, i).strip()) for i in lines if _at(ids, i).strip()],
+                                       bank_row[4] if bank_row else None)              # 4 = Account_ID
     planned = []
     for i in lines:
         rid, old_row = booking_rows.get(i + 1, (None, None))
@@ -986,9 +990,10 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
                 # Geldkonto vorne (z. B. Einnahmen aus dem WISO-Import, „Bank an 1460“): Das
                 # Geldkonto bleibt, das Feld „SKR-Konto“ meint das Gegenkonto. Steht dort das
                 # Geldkonto selbst (eine Buchung, die der Editor zuordnet, kam mit dem Konto
-                # der Zeile), hat der Nutzer nichts gewählt: der Satz bleibt, wie er ist.
-                new_coa = old_coa
-                new_counter = old_counter if purpose_coa == old_coa else purpose_coa
+                # der Zeile), hat der Nutzer nichts gewählt: der Satz bleibt, wie er ist. Eine
+                # leere Geldseite („— an 4400“) füllt das Konto der Bank.
+                new_coa = old_coa if old_coa is not None else account_coa_id
+                new_counter = old_counter if purpose_coa is not None and purpose_coa == old_coa else purpose_coa
             elif (old_row[22] == FORM_TRANSFER
                     or not is_bank_effective(old_coa, old_counter, bank_coa_ids)):
                 # Umbuchung (4405→4400, Privatanteil 6805→2100): sie hat kein
@@ -1054,6 +1059,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             # gar nicht erst geschrieben (auch ein leeres Feld bleibt leer).
             for name in ('date_booking', 'date_tax', 'recipient_client', 'currency'):
                 del fields[name]
+            if old_row[4] is not None:                  # 4 = Account_ID: Unter der Bankbewegung gilt ihr Konto
+                fields['account_id'] = None
         elif old_row:
             # Satz unter dieser Bankbewegung: Datum, Steuerdatum und Empfänger folgen ihrer Änderung nur, wenn er den Wert mit ihr geteilt hat
             _follow_bank(fields, old_row, bank_row)
@@ -1130,6 +1137,11 @@ def _skonto_from_form(post_data):
 # ``/transactions/edit?id=<ID>&err=<dieser Satz mit dem Grund>`` – der Fehlerweg der Seite (``appMsg``). Platzhalter: der Grund der Zuordnung.
 PAYMENT_NOT_ASSIGNED = 'Die Buchung ist gespeichert, die Zahlung wurde aber nicht zugeordnet: {reason}'
 
+# Zu einem Buchungssatz, der ein Bankkonto bekommen hat, steht dort schon eine Bewegung ohne Buchungssatz über denselben Betrag (``Database.save_entry_on_account``): 303 auf deren
+# Maske mit diesem Satz, auf demselben Weg wie ``PAYMENT_NOT_ASSIGNED``.
+ENTRY_BELONGS_HERE = ('Die Buchung ist gespeichert. Diese Bankbewegung über denselben Betrag hat noch keinen Buchungssatz: Bitte unten über '
+                      '„vorhandene Buchung zuordnen“ die Buchung wählen und speichern.')
+
 # Die Maske eines einzelnen Buchungssatzes (``/transactions/edit?id=<Satz>``) schreibt keinen Satz einer Rechnungszahlung oder Erstattung (Marke ``PAYMENT_MARK``): 400 mit diesem Satz, nichts gespeichert. Die Seite zeigt ihn
 # als Hinweis und lässt „Aktualisieren“ weg; der Buchungssatz-Editor der Bankbewegung sperrt dieselben Sätze (``_plan_split_rows``). Löschen (``handle_delete_transaction``) bleibt, wie es ist.
 PAYMENT_ROW_READONLY = ('Dieser Buchungssatz gehört zu einer Rechnungszahlung und lässt sich hier nicht ändern. '
@@ -1144,6 +1156,12 @@ def handle_add_transaction(db: Database, post_data):
     Sätze – angelegt, geändert, zugeordnet, entfernt –, ohne Editor der automatische Satz der Bankzeile (``mirror``: angleichen,
     anlegen oder nichts, wie ``save_bank_with_rows`` es beschreibt). Eine Bankbewegung, der eine Rechnungszahlung oder Erstattung
     zugeordnet ist, behält Betrag, Bankkonto und Datum (``BankChangeRefused``): erst die Zuordnung an der Rechnung entfernen.
+
+    **Das Bankkonto** (Feld ``account``; fehlt es, bleibt alles, wie es ist): Eine Bankbewegung behält eines, und ihre Sätze folgen einem Wechsel
+    (``save_bank_with_rows``). Ein eigenständiger Buchungssatz bekommt nie ein Konto in ``Account_ID``: Wählt der Nutzer ein anderes, als die Maske gezeigt hat
+    (``Database.standalone_payments``), entsteht die Bankbewegung dazu oder seine Geldseite folgt (``save_entry_on_account``). Ein Satz unter einer Bankbewegung
+    hat ihr Konto, das Feld zählt dort nicht. Eine neue Buchung mit Bankkonto ist eine Bankbewegung; ohne (leer oder ``NO_ACCOUNT``) ist sie ein Buchungssatz, der auf
+    seine Bankbewegung wartet.
 
     **Ein Satz einer Rechnungszahlung** (``Status`` = ``PAYMENT_MARK``) wird hier nie geschrieben: 400 ``PAYMENT_ROW_READONLY``, noch vor jedem Schreiben (der Editor der Bankbewegung sperrt ihn ebenso).
 
@@ -1164,7 +1182,8 @@ def handle_add_transaction(db: Database, post_data):
     text = post_data.get("text", [""])[0]
     amount = post_data.get("amount", ["0"])[0]
     currency = post_data.get("currency", ["EUR"])[0]
-    account_id = post_data.get("account", [""])[0]
+    sent_account = post_data.get("account", [None])[0]       # None: Die Maske zeigt das Feld bei dieser Buchung nicht
+    account_id = '' if sent_account in (None, NO_ACCOUNT) else sent_account
     foreign_account = post_data.get("foreign_account", [""])[0]
     contact_id = post_data.get("contact_id", [""])[0]
     coa_id = post_data.get("coa_id", [""])[0]
@@ -1202,6 +1221,8 @@ def handle_add_transaction(db: Database, post_data):
         if ids is None:
             return 400, INVALID_REQUEST
         account_id, contact_id, coa_id, invoice_id = ids
+        if account_id and db.get_account_by_id(account_id) is None:
+            return 400, ACCOUNT_UNKNOWN
 
         # Convert tax_rate from percentage to decimal
         rate_pct, tax_amount_value = _finite_number(tax_rate, None), _finite_number(tax_amount, None)
@@ -1220,6 +1241,7 @@ def handle_add_transaction(db: Database, post_data):
                 return 400, problem
             coa_id = None
 
+        movement_id = None                                   # die vorhandene Bankbewegung, zu der ein gespeicherter Satz gehört
         # Update or insert booking
         if transaction_id > 0:
             # Check if this is an unlinked bank booking being completed
@@ -1257,11 +1279,10 @@ def handle_add_transaction(db: Database, post_data):
                 tax_rate=tax_rate, tax_amount=tax_amount, text=text,
                 document_number=document_nr or None,
             )
-            # Die Maske wählt das Bankkonto eines Buchungssatzes nur zur Anzeige vor
-            # (abgeleitet aus COA/Gegenkonto). Ein Kind einer Bankbewegung trägt selbst
-            # kein Account_ID – das bleibt so, sonst zählte es in Auswertungen und im
-            # Duplikatabgleich wie eine eigene Bankbewegung.
-            if not (existing and existing[18]):          # 18 = ParentBooking_ID
+            # Ein Buchungssatz trägt selbst kein Account_ID, ob unter einer Bankbewegung oder
+            # eigenständig – sonst zählte er in Auswertungen und im Duplikatabgleich wie eine
+            # eigene Bankbewegung.
+            if is_bank and sent_account is not None:
                 fields['account_id'] = account_id
             if existing and not is_bank:
                 # Geldkonto vorne (COA = Bank/Kasse/Verrechnungskonto, Gegenkonto =
@@ -1306,8 +1327,15 @@ def handle_add_transaction(db: Database, post_data):
                                                   _bank_counter_coa(db, eff_acct_id),
                                                   date, date_tax, recipient, currency))
             elif not is_bank:
-                db.update_booking_fields(transaction_id, log_description="Manual booking update",
-                                         **fields)
+                # Ein anderes Bankkonto als das, das die Maske zeigt? 18 = ParentBooking_ID: Unter einer Bankbewegung gilt deren Konto
+                payment = db.standalone_payments([transaction_id]).get(transaction_id)
+                if account_id and existing[18] is None and account_id != (payment.account_id if payment else None):
+                    movement_id = db.save_entry_on_account(existing, account_id, fields, dict(
+                        date_booking=date, date_tax=date_tax, amount=float(amount), foreign_bank_account=foreign_account,
+                        recipient_client=recipient, contact_id=contact_id, currency=currency, tax_rate=tax_rate,
+                        tax_amount=tax_amount, text=text, document_number=document_nr or None))
+                else:
+                    db.update_booking_fields(transaction_id, log_description="Manual booking update", **fields)
             else:
                 # Ohne Editor: die Bankzeile und ihr automatischer Satz (Spiegel oder Kind) in EINER Transaktion – ganz
                 # oder gar nicht, auch wenn die Prüfung der Zuordnung ablehnt (``BankChangeRefused``). Was mit dem Satz
@@ -1409,6 +1437,8 @@ def handle_add_transaction(db: Database, post_data):
             resolve_receivable_after_assignment(db, invoice_id)
             return 303, f"/invoice/edit?id={invoice_id}"
 
+        if movement_id is not None:
+            return 303, f"/transactions/edit?id={movement_id}&err={quote(ENTRY_BELONGS_HERE, safe='')}"
         return 303, "/transactions"
     except (_Refused, PaymentRemovalRefused, BankChangeRefused) as e:
         # abgelehnt – in jedem Fall ist nichts gespeichert: ``save_bank_with_rows`` läuft in EINER Transaktion, die jede dieser
@@ -1990,13 +2020,20 @@ def _datev_doubtful_hint(doubtful, trigger=None):
     return text
 
 
-def _datev_check(date_from, date_to, check):
+def _datev_incomplete_hint(incomplete):
+    """Hinweis auf Buchungssätze, die ohne Konto oder ohne Gegenkonto im Stapel stehen (``datev.lacks_account``): Anzahl und die ersten fünf."""
+    count = '1 Buchungssatz im Zeitraum hat' if len(incomplete) == 1 else f'{len(incomplete)} Buchungssätze im Zeitraum haben'
+    return (f'{count} kein Konto oder kein Gegenkonto, die Nummer fehlt im Stapel – '
+            + _datev_entries([(day, amount) for _eid, day, amount in incomplete]) + '.')
+
+
+def _datev_check(date_from, date_to, check, incomplete=()):
     """Prüfsumme des Hinweises: der Zeitraum und ALLE Einträge aller Hinweise (je Hinweisart: Satz- bzw. Bankbewegungs-ID, Datum und
     Betrag in Minor Units – auch die, die der Wortlaut nicht nennt, und der Auslöser), nicht der Wortlaut. Die Bestätigung gilt nur,
     solange nichts davon sich ändert: Wird eine Bewegung kontiert und kommt eine andere dazu, kommt der Hinweis neu."""
     parts = [date_from, date_to]
     for kind, rows in (('unbooked', check.unbooked), ('elsewhere', check.elsewhere), ('elsewhere_out', check.elsewhere_out),
-                       ('doubtful', check.doubtful)):
+                       ('doubtful', check.doubtful), *([('incomplete', incomplete)] if incomplete else ())):
         parts.append(kind + ':' + ';'.join(f'{entry_id},{day},{to_minor(amount)}' for entry_id, day, amount in rows))
     parts.append('trigger:' + (f'{check.trigger[0]},{to_minor(check.trigger[1])}' if check.trigger else ''))
     return hashlib.sha256('|'.join(parts).encode()).hexdigest()[:16]
@@ -2011,7 +2048,7 @@ def handle_datev_export(db: Database, post_data: dict):
     den Zeitpunkt nie).
 
     Der Zeitraum liegt in einem Kalenderjahr (``DATEV_YEAR_REFUSED``). Unstimmige Splits sperren den Export. Danach
-    sammelt ``Database.check_transfers`` Hinweise (null bis drei, in dieser Reihenfolge): Bankbewegungen im Zeitraum ohne
+    sammelt ``Database.check_transfers`` Hinweise (null bis drei, in dieser Reihenfolge; dazu die Sätze ohne Konto oder Gegenkonto): Bankbewegungen im Zeitraum ohne
     Buchungssatz, die kein Spiegel der Gegenseite deckt, fehlen im Stapel; Überträge zwischen eigenen Konten, deren
     Eingangs-Satz der Stapel weglässt, weil die Ausgangsseite außerhalb des Zeitraums liegt, fehlen darin ebenfalls (und
     umgekehrt: Steht die Ausgangsseite hier und die Eingangsseite außerhalb, steht der Übertrag vielleicht auch in einem schon
@@ -2089,7 +2126,12 @@ def handle_datev_export(db: Database, post_data: dict):
         # Parallelbetrieb mit einer anderen Buchhaltung), also verlangt der Export eine ausdrückliche Bestätigung, und die gilt
         # nur für genau diesen Hinweis (Prüfsumme über Zeitraum und alle Einträge). Die Meldung nennt weder Text noch Empfänger
         # der Bankbewegungen.
+        # Ein Übertrag zwischen eigenen Konten, auf beiden Bankbewegungen kontiert, steht nur einmal im Stapel: Die Sätze der
+        # Eingangsseite fehlen (gezählt über den ganzen Bestand, nicht nur im Zeitraum) und bekommen kein Steuerdatum.
         check = db.check_transfers(date_from, date_to)
+        bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted]
+        coa_map = db.get_coa_id_to_number_map()
+        incomplete = [(row[0], row[1], row[11]) for row in bookings if datev_module.lacks_account(row, coa_map)]
         hints = []
         if check.unbooked:
             hints.append(_datev_unbooked_hint(check.unbooked))
@@ -2097,23 +2139,21 @@ def handle_datev_export(db: Database, post_data: dict):
             hints.append(_datev_elsewhere_hint(check.elsewhere, check.elsewhere_out))
         if check.doubtful:
             hints.append(_datev_doubtful_hint(check.doubtful, check.trigger))
+        if incomplete:
+            hints.append(_datev_incomplete_hint(incomplete))
         if hints:
-            checksum = _datev_check(date_from, date_to, check)
+            checksum = _datev_check(date_from, date_to, check, incomplete)
             if not (post_data.get('confirm_export', [''])[0] == '1'
                     and post_data.get('confirmed_check', [''])[0] == checksum):
                 msg = 'Nicht exportiert: ' + ' '.join(hints) + ' Bitte bestätigen, um trotzdem zu exportieren.'
                 return 303, ('/miscellaneous?datev_export=confirm'
                              f'&datev_from={date_from}&datev_to={date_to}&datev_check={checksum}&msg={quote(msg)}')
 
-        # Ein Übertrag zwischen eigenen Konten, auf beiden Bankbewegungen kontiert, steht nur einmal im Stapel: Die Sätze der
-        # Eingangsseite fehlen (gezählt über den ganzen Bestand, nicht nur im Zeitraum) und bekommen kein Steuerdatum.
-        bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted]
         if not bookings:
             return 303, f'/miscellaneous?datev_export=error&msg=Keine+Buchungen+im+Zeitraum+{date_from}+bis+{date_to}'
         sources = db.get_booking_sources(date_from, date_to)
         bookings = datev_module.sort_for_stack(bookings, sources)
 
-        coa_map = db.get_coa_id_to_number_map()
         consultant_no, client_no = db.get_datev_numbers()
         unkeyed, deviating = [], []
         csv_bytes, exported_ids = datev_module.export_to_datev(

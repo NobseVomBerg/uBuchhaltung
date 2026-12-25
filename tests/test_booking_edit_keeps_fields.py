@@ -228,7 +228,7 @@ FORMEN = {
 @pytest.mark.parametrize('purpose, amount, rate', SAETZE)
 def test_child_saved_unchanged_keeps_the_whole_row(world, form, purpose, amount, rate):
     """Kindsatz mit Kategorie und Lieferanten-Kontakt: Speichern ohne Änderung lässt die ganze
-    Zeile, wie sie ist – auch das Bankkonto, das die Maske nur zur Anzeige vorwählt."""
+    Zeile, wie sie ist. Das Bankkonto ist das der Bankbewegung, die Maske führt kein Feld dafür."""
     w = world
     coa, counter = FORMEN[form](w.coa(purpose), w.coa(1800))
     bank = _bank_row(w, amount=Decimal(amount))
@@ -238,8 +238,8 @@ def test_child_saved_unchanged_keeps_the_whole_row(world, form, purpose, amount,
     assert before['Account_ID'][0] is None and before['Category_ID'][0] == w.category_two
     assert before['Contact_ID'][0] == w.supplier
     post = _form_post(w.db, child)
-    # die Maske zeigt das Bankkonto und den Lieferanten vorgewählt an und schickt beides mit
-    assert post['account'] == ([''] if form == 'gegenkonto-leer' else [str(w.bank)])
+    # die Maske zeigt den Lieferanten vorgewählt an und schickt ihn mit
+    assert 'account' not in post
     assert post['contact_id'] == [str(w.supplier)]
 
     status, _location = handle_add_transaction(w.db, post)
@@ -538,7 +538,7 @@ def test_clearing_account_front_row_on_a_database_without_any_bank_account(tmp_d
     assert _changed(before, after) == (set() if choice == 'same' else {'CounterCOA_ID'})
 
 
-# ── eigenständige Buchung ohne Bankbewegung: Account_ID kommt aus dem Formular ──
+# ── eigenständige Buchung ohne Bankbewegung ─────────────────────────────────
 
 def _standalone_cash_entry(w):
     entry = w.db.insert_booking(
@@ -564,21 +564,39 @@ def test_standalone_entry_saved_unchanged_keeps_the_whole_row(world):
     assert before['Account_ID'][0] == w.cash
 
 
-@pytest.mark.parametrize('account', ['bank', 'none'])
-def test_standalone_entry_takes_account_id_from_the_form(world, account):
-    """Ohne Bankbewegung (kein Parent) führt die Maske das Konto: Was dort steht, wird übernommen."""
+@pytest.mark.parametrize('sent', [[''], None, ['none']], ids=['leer', 'fehlt', 'ohne-bankkonto'])
+def test_standalone_entry_keeps_its_account_when_none_is_chosen(world, sent):
+    """Ohne ein gewähltes Konto bleibt die Buchung, wo sie ist: Die Maske bietet das bei ihr nicht an, und still wegnehmen gibt es nicht."""
     w = world
     entry = _standalone_cash_entry(w)
     before = _row(w.db, entry)
     post = _form_post(w.db, entry)
-    expected = w.bank if account == 'bank' else None
-    post['account'] = [str(expected) if expected else '']
+    del post['account']
+    if sent is not None:
+        post['account'] = sent
+
+    assert handle_add_transaction(w.db, post)[0] == 303
+
+    assert _row(w.db, entry) == before
+
+
+def test_standalone_cash_entry_moved_to_the_bank_gets_its_movement(world):
+    """Von der Kasse auf ein Bankkonto umgestellt: Die Bankbewegung entsteht, der Satz steht mit dem Konto der Bank darunter, sonst bleibt er."""
+    w = world
+    entry = _standalone_cash_entry(w)
+    before = _row(w.db, entry)
+    post = _form_post(w.db, entry)
+    post['account'] = [str(w.bank)]
 
     assert handle_add_transaction(w.db, post)[0] == 303
 
     after = _row(w.db, entry)
-    assert _changed(before, after) == {'Account_ID'}
-    assert after['Account_ID'][0] == expected
+    assert _changed(before, after) == {'Account_ID', 'CounterCOA_ID', 'ParentBooking_ID'}
+    assert (after['Account_ID'][0], after['CounterCOA_ID'][0]) == (None, w.coa(1800))
+    movement = _row(w.db, after['ParentBooking_ID'][0])
+    assert (movement['BookingType'][0], movement['Account_ID'][0]) == ('bank', w.bank)
+    assert [movement[name] for name in ('DateBooking', 'DateTax', 'Amount', 'RecipientClient', 'Text', 'DocumentNumber')] == \
+        [before[name] for name in ('DateBooking', 'DateTax', 'Amount', 'RecipientClient', 'Text', 'DocumentNumber')]
 
 
 # ── Bankbewegung mit Buchungssätzen über die Bankmaske ───────────────────────

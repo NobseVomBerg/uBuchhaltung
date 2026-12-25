@@ -25,7 +25,7 @@
   leitet nicht ab (für `rates_without_key` zählt der Satz wie einer ohne Schlüssel; `datev_keys.is_no_key`); alles andere (über 9999, Text) gilt als
   nicht gespeichert. Er fällt (NULL), wenn sich Konto,
   Gegenkonto oder Steuersatz ändern: `update_booking_fields`/`update_booking` über EINE Stelle (`_datev_key_stale`, im selben UPDATE),
-  sofern der Aufrufer `datev_key` nicht selbst nennt; ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
+  sofern der Aufrufer `datev_key` nicht selbst nennt oder nur ein Zahlungskonto gegen ein anderes wechselt (`keep_datev_key`: Zweckkonto und Satz sind dieselben); ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
   zurückgeschickter Wert lässt ihn stehen.
 - **Wo keiner gespeichert ist, leitet der Export ihn ab** (`db/datev_keys.py`, rein) nach der **Art des Zweckkontos** statt der Geldrichtung
   und dem exakten Satz:
@@ -72,7 +72,8 @@
     (abzüglich anders kontierter Bewegungen) für ALLE satzlosen ihrer Seite reichen.
 - **Hinweise** (nie mit Text oder Empfänger): (1) Bankbewegungen im Zeitraum ohne Satz, die kein Übertrag deckt; (2) Überträge über die
   Zeitraumgrenze (je Abschnitt gezählt); (3) Sätze, die einen Übertrag möglicherweise doppelt abbilden (nicht zusammengelegt, obwohl im
-  Umfeld Ausgangs-Satz, anders kontierte Gegenbewegung oder eigenständiger Spiegel steht). Mit Hinweisen exportiert der Handler nur mit
+  Umfeld Ausgangs-Satz, anders kontierte Gegenbewegung oder eigenständiger Spiegel steht); (4) Sätze ohne Konto oder Gegenkonto
+  (`datev.lacks_account`), der Stapel führt sie mit leerem Feld. Mit Hinweisen exportiert der Handler nur mit
   `confirm_export` = `1` und `confirmed_check` = Prüfsumme über Zeitraum und alle gemeldeten Einträge.
 - Maßstab: Bei vollständigen Auszügen und höchstens 14 Tagen zwischen beiden Seiten fällt nie ein Übertrag weg und steht keiner doppelt,
   ohne genannt zu sein (`tests/test_datev_transfer_enumeration.py`, Grenzen dort und in `docs/DB_MODEL.md`). **Diese Regeln nicht lockern –

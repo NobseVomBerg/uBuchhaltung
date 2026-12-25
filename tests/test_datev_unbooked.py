@@ -6,15 +6,15 @@
 Der Stapel enthält nur Buchungssätze. Eine Bankbewegung ohne Satz steht deshalb nicht darin, ein Übertrag, dessen Eingangs-Satz
 der Stapel weglässt, weil die Ausgangsseite in einem anderen Zeitraum steht, fehlt in diesem Stapel ebenfalls, und ein Eingangs-Satz,
 den der Stapel behält, obwohl im Umfeld ein Ausgang mit Satz liegt, steht möglicherweise doppelt darin – im Parallelbetrieb mit einer
-anderen Buchhaltung kann das gewollt sein, darf aber nicht still geschehen. Der Export verlangt dann eine Bestätigung, und die gilt nur
-für genau diesen Hinweis (Prüfsumme über Zeitraum und Wortlaut). Geprüft werden
+anderen Buchhaltung kann das gewollt sein, darf aber nicht still geschehen. Ein Satz ohne Konto oder Gegenkonto steht mit leerem Feld darin.
+Der Export verlangt dann eine Bestätigung, und die gilt nur für genau diesen Hinweis (Prüfsumme über Zeitraum und Wortlaut). Geprüft werden
 
 - ``Database.find_unbooked_bank_movements``: was als „ohne Buchungssatz“ zählt (kein einziges Kind; Betrag 0, ein Kind mit Datum
   außerhalb des Zeitraums, eigene Konten) und wann die Gegenseite eines Übertrags die Bewegung deckt – nach der Zählregel
   (``db.matching.settle_transfers``): nur wenn die überschüssigen Spiegel der Gegenseite – gezählt gegen die Sätze der anderen Seite
   im Umfeld – für alle Bewegungen ohne Satz ihrer Seite reichen; nie ein Spiegel unter demselben Konto, nie ``mirror_legacy``,
   nie über 1460, und ein ganz unkontierter Übertrag wird auch zwischen kontierten gemeldet
-- ``handle_datev_export``: Wortlaut der drei Hinweise, die Prüfsumme, nichts exportiert und nichts gestempelt ohne gültige
+- ``handle_datev_export``: Wortlaut der vier Hinweise, die Prüfsumme, nichts exportiert und nichts gestempelt ohne gültige
   Bestätigung, Bestand oder Zeitraum ändern sich zwischen Hinweis und Bestätigung, die Reihenfolge der Prüfungen, keine Texte oder
   Empfänger in der Adresse
 - die Seite *Daten*: Pflicht-Kästchen nur bei gültigen Daten und gültiger Prüfsumme, alles maskiert, GET schreibt nichts
@@ -1078,6 +1078,68 @@ def test_the_message_of_an_unexpected_error_is_a_fixed_sentence(world, monkeypat
     result = handlers.handle_datev_export(world.db, _post())
     assert result[0] == 303 and query_of(result[1])['msg'] == [handlers.DATEV_FAILED]
     assert 'kaputt' not in result[1] and 'kaputt' in capsys.readouterr().err
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# E2. Buchungssätze ohne Konto oder Gegenkonto
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _incomplete(world):
+    """Drei Sätze, denen eine Seite oder beide fehlen (der erste trägt Text und Empfänger, die nirgends auftauchen dürfen), und einer mit beiden."""
+    rows = [('2026-03-02', '-11.90', 6815, None), ('2026-03-03', '23.80', None, 1800), ('2026-03-04', '-5.00', None, None), ('2026-03-05', '-7.00', 6815, 1600)]
+    extra = dict(recipient_client='GEHEIM-EMPFAENGER', text='GEHEIM-TEXT')
+    return [world.db.insert_booking(day_text, Decimal(amount), coa_id=front and _coa(world.db, front), counter_coa_id=counter and _coa(world.db, counter),
+                                    booking_type='entry', **(extra if number == 0 else {})) for number, (day_text, amount, front, counter) in enumerate(rows)]
+
+
+INCOMPLETE_MESSAGE = ('Nicht exportiert: 3 Buchungssätze im Zeitraum haben kein Konto oder kein Gegenkonto, die Nummer fehlt im Stapel – '
+                      '2026-03-02 -11,90 EUR; 2026-03-03 23,80 EUR; 2026-03-04 -5,00 EUR.' + SUFFIX)
+
+
+def test_entries_without_an_account_or_counter_account_need_a_confirmation(world, no_export):
+    _incomplete(world)
+    before = _date_taxes(world.db)
+
+    result = handlers.handle_datev_export(world.db, _post())
+
+    assert is_confirm_redirect(result) and message_of(result) == INCOMPLETE_MESSAGE and 'GEHEIM' not in result[1]
+    assert no_export == [] and _date_taxes(world.db) == before
+
+
+def test_confirmed_the_batch_contains_them_as_they_are(world):
+    """Die Bestätigung ändert am Stapel nichts: vier Zeilen, die fehlenden Nummern bleiben leer, alle vier Sätze sind gestempelt."""
+    _incomplete(world)
+    csv_bytes, _name = confirmed_export(world.db, *PERIOD)
+    accounts = [tuple(field.strip('"') for field in line.split(';')[6:8]) for line in _data_lines(csv_bytes)]
+    assert sorted(accounts) == sorted([('6815', ''), ('', '1800'), ('', ''), ('6815', '1600')])
+    assert all(tax for _id, tax in _date_taxes(world.db))
+
+
+def test_the_confirmation_covers_exactly_these_entries(world, no_export):
+    """Kontiert der Nutzer einen und kommt ein anderer dazu, passt die alte Prüfsumme nicht mehr."""
+    first, *_rest = _incomplete(world)
+    old_check = check_of(handlers.handle_datev_export(world.db, _post()))
+    _execute(world.db, 'UPDATE Bookings SET CounterCOA_ID = ? WHERE ID = ?', (_coa(world.db, 1800), first))
+    world.db.insert_booking('2026-03-02', Decimal('-11.90'), coa_id=_coa(world.db, 6815), booking_type='entry')
+
+    result = handlers.handle_datev_export(world.db, _post(confirm_export='1', confirmed_check=old_check))
+
+    assert is_confirm_redirect(result) and check_of(result) != old_check and message_of(result) == INCOMPLETE_MESSAGE and no_export == []
+
+
+def test_an_entry_outside_the_period_is_not_named(world):
+    _incomplete(world)
+    _execute(world.db, "UPDATE Bookings SET DateBooking = '2026-04-01' WHERE DateBooking < '2026-03-05'")
+    csv_bytes, _name = handlers.handle_datev_export(world.db, _post())
+    assert len(_data_lines(csv_bytes)) == 1
+
+
+def test_one_entry_is_named_in_the_singular_after_the_other_hints(world, no_export):
+    _bank(world, world.a, '2026-03-05', '-1.00')
+    world.db.insert_booking('2026-03-06', Decimal('-2.00'), coa_id=_coa(world.db, 6815), booking_type='entry')
+    message = message_of(handlers.handle_datev_export(world.db, _post()))
+    assert message.index('1 Bankbewegung im Zeitraum') < message.index(
+        '1 Buchungssatz im Zeitraum hat kein Konto oder kein Gegenkonto, die Nummer fehlt im Stapel – 2026-03-06 -2,00 EUR.' + SUFFIX)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

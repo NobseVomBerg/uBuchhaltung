@@ -153,20 +153,6 @@ def test_opening_and_saving_a_bank_movement_without_a_change_changes_nothing(bes
     assert not problems, '\n'.join(problems[:20])
 
 
-# Die Maske trägt das vorgewählte Bankkonto in einen eigenständigen Satz ein (bekannt, ``docs/aufgaben.md``:
-# „Ein eigenständiger Buchungssatz bekommt beim Speichern in der Maske das vorgewählte Bankkonto“) –
-# das ist nicht die Form und bleibt hier außen vor.
-MASK_SETS_ACCOUNT = ('Account_ID',)
-
-
-def _restore_account(db, booking_id, account_id):
-    """Den Nebeneffekt der Maske zurücknehmen, damit er die nächsten Schritte nicht stört (ein
-    Bankkonto lässt sich nicht löschen, solange ein Satz es führt)."""
-    with closing(db._get_connection()) as conn:
-        conn.execute('UPDATE Bookings SET Account_ID = ? WHERE ID = ?', (account_id, booking_id))
-        conn.commit()
-
-
 def test_opening_and_saving_an_entry_in_the_mask_without_a_change_changes_nothing(bestand):
     """Der Satz einer Rechnungszahlung (Marke) lässt sich in der Maske eines einzelnen Satzes nicht speichern: Sie lehnt ab (400 ``PAYMENT_ROW_READONLY``) und schreibt nichts – dasselbe Ergebnis."""
     db = bestand
@@ -181,9 +167,8 @@ def test_opening_and_saving_an_entry_in_the_mask_without_a_change_changes_nothin
                 refused += 1
             else:
                 submit(db, post)
-            for line in differences(before, snapshot(db), _names(db), ignore=MASK_SETS_ACCOUNT):
+            for line in differences(before, snapshot(db), _names(db)):
                 problems.append(f'[{step}] Satz {entry_id}: {line}')
-            _restore_account(db, entry_id, before[entry_id]['Account_ID'])
         if problems:
             break
     assert not problems, '\n'.join(problems[:20])

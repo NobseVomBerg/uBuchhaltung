@@ -37,10 +37,11 @@ import pytest
 
 from money import from_minor
 from server.handlers import (
-    handle_asset_sale, handle_book_depreciation, handle_datev_export, handle_execute_sql,
+    handle_asset_sale, handle_book_depreciation, handle_execute_sql,
 )
 from server.pages_assets import PageAssets, PageAssetView
 from server.pages import PageAbout
+from tests.datev_helpers import confirmed_export
 from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure
 from tests.http_client import get, own_origin, post
 
@@ -113,7 +114,7 @@ def _console(db, *commands):
 
 
 def _datev(db):
-    result = handle_datev_export(db, {'date_from': [D1], 'date_to': [D2]})
+    result = confirmed_export(db, D1, D2)                # eine AfA-Buchung alter Form hat kein Gegenkonto: Der Export fragt nach
     assert isinstance(result[0], bytes), result
     lines = [line for line in result[0].decode('cp1252').split('\r\n') if line]
     rows = [next(csv.reader([line], delimiter=';', quotechar='"')) for line in lines[2:]]
