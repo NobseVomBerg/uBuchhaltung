@@ -29,7 +29,7 @@ gedacht (:meth:`WisoFdbImportMixin.wiso_import_stock`).
 import datetime
 import os
 import traceback
-from collections import namedtuple
+from collections import Counter, defaultdict, namedtuple
 
 from db.accounts import iban_key as _iban_key, valid_iban as _valid_iban
 from db.contacts import ContactRefused
@@ -43,8 +43,8 @@ from db.matching import (
 from db.wiso_assets import (
     APP_ASSETS_SQL, ASSET_WITHOUT_DATE, DEFAULT_LIFE, DEFAULT_NAME, AppAsset, asset_replaced, depreciation_after_sale, equal_assets,
     equal_assets_left, inventory_number, match_assets, merge_asset, number_taken, replaced_assets, sold_only_in_app)
-from db.wiso_payments import (INVOICE_TWICE, Link, SourcePayment, Split, other_invoices, payment_beside, payment_of_other, payment_shared,
-                              payment_stray, per_booking, plan_payments, same_amount, split_bookings, strays)
+from db.wiso_payments import (INVOICE_TWICE, Link, SourcePayment, Split, come_back, other_invoices, overbooked, payment_beside, payment_of_other,
+                              payment_overbooked, payment_shared, payment_stray, per_booking, plan_payments, same_amount, split_bookings, strays)
 from money import FACTOR, PAID_RESIDUE, format_de, from_minor, to_minor
 
 #: uBuchhaltung rechnet in SKR04.
@@ -191,15 +191,21 @@ _CSV_ROWS_SQL = ("BookingType = 'entry' AND COALESCE(SourceGroup, '') = '' AND C
 _NOTED_ROWS_SQL = ("SELECT b.ID, b.DateBooking, b.COA_ID, b.CounterCOA_ID, b.Amount, b.EntryForm, b.Text, b.TaxRate, b.DatevKey, s.SourceRow "
                    "FROM Bookings b LEFT JOIN BookingSources s ON s.Booking_ID = b.ID")
 
-#: Ein Buchungssatz aus der Quelle, wie ihn die Zuordnung der Zahlungen braucht: ``source_row`` ist die Nummer aus dem Vermerk (``BookingSources``)
-_PaymentRow = namedtuple('_PaymentRow', 'booking_id parent minor coa counter group source_row')
+#: Ein Buchungssatz aus der Quelle, wie ihn die Zuordnung der Zahlungen braucht: ``source_row`` ist die Nummer aus dem Vermerk (``BookingSources``), ``by_app``:
+#: Die App hat ihn für eine Zuordnung geschrieben, der Import hat ihn übernommen
+_PaymentRow = namedtuple('_PaymentRow', 'booking_id parent minor coa counter group source_row by_app')
 
-#: Alle Zuordnungen des Bestands (``wiso_payments.Link``), je mit dem Tag ihrer Buchung und dem Kontoumsatz, dessen Bewegung sie ist. Ob die App sie geschrieben
-#: hat, sagen ihre Sätze unter der Bewegung (dieselbe Regel wie ``InvoicePaymentsMixin._payment_children``)
+#: Die Sätze unter einer Bewegung in der Gegenrichtung, an denen keine Rechnung hängt und die nicht die App für eine Zuordnung geschrieben hat (Erstattung, Skonto)
+_OPPOSITE_ROWS_SQL = ("SELECT k.ID, b.ID, k.Amount, k.COA_ID, k.CounterCOA_ID FROM Bookings k JOIN Bookings b ON b.ID = k.ParentBooking_ID "
+                      f"WHERE k.BookingType = 'entry' AND k.Amount * b.Amount < 0 AND COALESCE(k.Status, '') <> '{PAYMENT_MARK}' "
+                      "AND k.ID NOT IN (SELECT BookingID FROM InvoicePayments)")
+#: Alle Zuordnungen des Bestands (``wiso_payments.Link``), je mit dem Tag und dem Betrag ihrer Buchung und dem Kontoumsatz, dessen Bewegung sie ist, dazu die
+#: Bewegung, unter der ein Satz steht. Ob die App sie geschrieben hat, sagen ihre Sätze unter der Bewegung (dieselbe Regel wie
+#: ``InvoicePaymentsMixin._payment_children``)
 _PAYMENT_LINKS_SQL = (f"SELECT p.ID, p.InvoiceID, p.BookingID, COALESCE(p.Amount, 0), {settled_sql('p')}, b.DateBooking, "
                       f"CASE WHEN b.BookingType = 'bank' AND {_OWN_MOVEMENT_MARK} THEN s.SourceRow END, COALESCE(b.Amount, 0), "
                       "EXISTS (SELECT 1 FROM Bookings k JOIN Invoices i ON i.InvoiceNumber = k.DocumentNumber WHERE k.ParentBooking_ID = p.BookingID "
-                      f"AND i.ID = p.InvoiceID AND k.Status = '{PAYMENT_MARK}' AND COALESCE(k.SourceGroup, '') = '') "
+                      f"AND i.ID = p.InvoiceID AND k.Status = '{PAYMENT_MARK}' AND COALESCE(k.SourceGroup, '') = ''), b.ParentBooking_ID "
                       "FROM InvoicePayments p LEFT JOIN Bookings b ON b.ID = p.BookingID LEFT JOIN BookingSources s ON s.Booking_ID = b.ID ORDER BY p.ID")
 
 #: SKR04-Konten 1000–1099 (Vorräte): Ältere Versionen haben sie als Kasse gelesen.
@@ -2059,7 +2065,8 @@ class WisoFdbImportMixin:
 
         Verknüpft wird bevorzugt die **Bankbewegung** des Vorgangs – sie ist
         das, was der Kontoauszug zeigt. Fehlt sie (für alte Jahre gibt es
-        keine Auszüge), tritt der Buchungssatz selbst an ihre Stelle.
+        keine Auszüge) oder hat die App dieser Rechnung schon ihren Rest
+        zugeordnet, tritt der Buchungssatz selbst an ihre Stelle.
 
         Der Betrag ist der des Buchungssatzes, wie der Import ihn gespeichert hat: Bei genau
         einer liquiden Seite trägt er die Richtung der Geldbewegung (``WisoDatabase._signed``).
@@ -2073,6 +2080,7 @@ class WisoFdbImportMixin:
         (:func:`db.wiso_payments.other_invoices`). **Hat die Quelle eine Zahlung umgehängt oder gelöst**, bleibt die alte Zuordnung stehen und wird
         genannt, auch an einer Rechnung, der die Datei keine Zahlung mehr gibt (:func:`db.wiso_payments.strays`). Alles, was der Nutzer nachsehen soll,
         steht in ``payment_warnings``; zum Entfernen einer Zuordnung rät es nur, wenn danach keine Zahlung fehlt oder der nächste Import sie wieder zuordnet.
+        Zum Schluss prüft :meth:`_overbooked_payments` den fertigen Stand: Hängt an einer Buchung mehr, als sie hat, steht auch das dort.
 
         **Eine in der App entfernte Zuordnung kommt zurück**: Die Datenbank ist maßgeblich, und von Hand ließe sie sich nicht wieder anlegen (die Bewegung
         hat ihre Sätze schon). Damit das nicht still geschieht, nennt ``payments_added`` jede neue Zuordnung an einer Rechnung, die in der App schon
@@ -2100,11 +2108,6 @@ class WisoFdbImportMixin:
             places, named = self._payment_places(conn.cursor(), data.bookings, liquid)
             stock = {row[0]: row[1:] for row in conn.execute('SELECT InvoiceNumber, ID, COALESCE(SumGross, 0), Status, UpdatedAt FROM Invoices')}
             numbers = {row[0]: number for number, row in stock.items()}
-            links, held = {}, {}                      # Rechnung -> ihre Zuordnungen; Buchung -> {Rechnung: zugeordnet}
-            for link in map(Link._make, conn.execute(_PAYMENT_LINKS_SQL)):
-                links.setdefault(link.invoice_id, []).append(link)
-                there = held.setdefault(link.booking_id, {})
-                there[link.invoice_id] = there.get(link.invoice_id, 0) + link.minor
             stornos, successors = {}, {}              # stornierte Rechnung -> Stornorechnungen; dazu die Rechnungen, die sie ersetzen
             for invoice_id, cancelled, replaced in conn.execute(
                     'SELECT ID, CancelsInvoiceId, ReplacesInvoiceId FROM Invoices WHERE CancelsInvoiceId IS NOT NULL OR ReplacesInvoiceId IS NOT NULL'):
@@ -2126,11 +2129,28 @@ class WisoFdbImportMixin:
                 invoice_id = stock[invoice.number][0]
                 split = split_bookings(bookings, liquid, DEFAULT_LIQUID_ACCOUNTS, source_gross[invoice_id])
                 in_file[invoice_id] = invoice, Split(*(list(map(places, rows)) for rows in split))
+            payments = [payment for _invoice, rows in in_file.values() for part in rows for payment in part]
+            due = defaultdict(Counter)                # Buchung -> {Rechnung: was ihr die Datei dort gibt}
+            astray = set()                            # (Bewegung, Rechnung), wie es nur die App führt: Ihr Satz steht darunter, oder sie hat zugeordnet
+            for invoice_id, (_invoice, rows) in in_file.items():
+                for payment in rows.payments + rows.assumed:
+                    for booking_id in payment.own:
+                        due[booking_id][invoice_id] += payment.minor
+                    astray.add((payment.astray, invoice_id))
+            kept = self._kept_back(conn, liquid, {payment.entry for payment in payments})
+            line_of = {payment.entry: movement for payment in payments for movement in payment.own - {payment.entry}}             # Satz -> Bewegung nach der Datei
+            links, held = {}, defaultdict(Counter)    # Rechnung -> ihre Zuordnungen; Buchung -> {Rechnung: zugeordnet}, an einer Bewegung mit ihren Sätzen
+            for *row, parent in conn.execute(_PAYMENT_LINKS_SQL):
+                link = Link(*row)
+                links.setdefault(link.invoice_id, []).append(link._replace(room=link.room - kept[link.booking_id]))
+                for booking_id in {link.booking_id, parent or line_of.get(link.booking_id, link.booking_id)}:
+                    held[booking_id][link.invoice_id] += link.minor
             fixed = {invoice_id for invoice_id, gross, status, _changed_at in stock.values()                  # an diese ordnet kein Import eine Zahlung zu
                      if status == 'cancelled' or invoice_id not in source_gross or abs(gross - source_gross[invoice_id]) >= PAID_RESIDUE}
+            every_link = [link for rows in links.values() for link in rows]
+            staying = {link.id: link for link in every_link if link.by_app or link.invoice_id in fixed}   # zu entfernen rät sie niemand
 
-            planned = {}                              # Rechnung -> (sie und ihre Nachfolger, der Plan, ``foreign``)
-            explained, in_place = set(), set()        # die Zuordnungen, die aus der Datei folgen; davon die an ihrer eigenen Buchung
+            sources = {}                              # Rechnung -> (sie und ihre Nachfolger, die Angaben für ``plan_payments``)
             for invoice_id, (invoice, rows) in in_file.items():
                 _id, gross, status, _changed_at = stock[invoice.number]
                 ours = [invoice_id]
@@ -2141,40 +2161,50 @@ class WisoFdbImportMixin:
                     credit = sum(link.minor for other in (invoice_id, *stornos.get(invoice_id, ())) for link in links.get(other, ()))
                 standing = [link for other in ours for link in links.get(other, ())]
                 foreign = frozenset(link.booking_id for link in strays(standing, ours, given))
-                plan = plan_payments(rows, standing, gross, source_gross[invoice_id], credit, foreign)
-                explained.update({link.id for link in standing} - {link.id for link in plan.unknown})
-                in_place.update({link.id for link in standing} - {link.id for link in plan.unknown + plan.moved})
-                planned[invoice_id] = set(ours), plan, foreign
-            every_link = [link for rows in links.values() for link in rows]
-            unknown, loose = {}, {}                   # wie ``held``: was die Datei so nicht kennt; dazu, was an einer anderen Buchung hängen müsste
+                sources[invoice_id] = set(ours), (rows, standing, gross, source_gross[invoice_id], credit, foreign)
+            planned = self._plan_invoices(sources, staying)
+            explained, in_place = set(), set()        # die Zuordnungen, die aus der Datei folgen; davon die an ihrer eigenen Buchung
+            for invoice_id, plan in planned.items():
+                standing = {link.id for link in sources[invoice_id][1][1]}
+                explained |= standing - {link.id for link in plan.unknown}
+                in_place |= standing - {link.id for link in plan.unknown + plan.moved}
+            unknown, loose = {}, {}                   # Buchung -> {Rechnung: zugeordnet}: was die Datei so nicht kennt; dazu, was an einer anderen hängen müsste
             for link in every_link:
                 for table, known in ((unknown, explained), (loose, in_place)):
                     if link.id not in known:
                         table.setdefault(link.booking_id, {})[link.invoice_id] = link.minor
-            amounts = {link.booking_id: link.amount for link in every_link}
-            told = set()                              # (Buchung, Rechnung) der Zuordnungen, die schon der Hinweis einer anderen Rechnung nennt
+            room = {link.booking_id: link.room for link in every_link}
+            told = set()                              # die Zuordnungen, die schon der Hinweis einer anderen Rechnung nennt
+            noted = {link.id for plan in planned.values() for link in plan.named}       # die, die der eigene Hinweis nennt
 
-            for invoice_id, (ours, plan, foreign) in planned.items():
-                invoice, rows = in_file[invoice_id]
+            def links_there(payment, others):         # die Zuordnungen dieser Rechnungen an den Buchungen der Zahlung
+                return {link.id for other in others for link in links.get(other, ()) if link.booking_id in payment.own}
+
+            for invoice_id, plan in planned.items():
+                invoice, (ours, (*_, foreign)) = in_file[invoice_id][0], sources[invoice_id]
                 changed_at = stock[invoice.number][3]
                 notes, new, shared = list(plan.notes), [], {}
                 for payment in plan.new:
-                    others = other_invoices(payment, ours, held, loose, amounts)
-                    told.update((booking_id, other) for booking_id in payment.own for other in others)
+                    others = other_invoices(payment, ours, held, loose, room, new=True)
+                    there = links_there(payment, others)
+                    told |= there
                     if others:
-                        notes.append(payment_of_other(payment.minor, sorted(numbers[other] for other in others), again=not others & fixed))
+                        notes.append(payment_of_other(payment.minor, sorted(numbers[other] for other in others), again=not there & staying.keys()))
                     else:
                         new.append(payment)
-                for payment in per_booking([*rows.payments, *rows.assumed]):       # die schon zugeordneten, deren Buchung noch an einer anderen Rechnung hängt
-                    if any(other in ours for booking_id in payment.own for other in held.get(booking_id, ())):
-                        others = other_invoices(payment, ours, held, unknown, amounts)
-                        told.update((booking_id, other) for booking_id in payment.own for other in others)
-                        if others:
-                            theirs = fixed.union(*(given.get(booking_id, ()) for booking_id in payment.own))
-                            place = tuple(sorted(numbers[other] for other in others)), not others & theirs
-                            shared[place] = shared.get(place, 0) + payment.minor
+                        for booking_id in payment.own:
+                            held[booking_id][invoice_id] += payment.minor
+                for payment in per_booking(plan.done):                             # deren Buchung noch an einer anderen Rechnung hängt
+                    others = other_invoices(payment, ours, held, unknown, room)
+                    there = links_there(payment, others)
+                    told |= there
+                    if others:
+                        theirs = set().union(*(given.get(booking_id, ()) for booking_id in payment.own))
+                        place = tuple(sorted(numbers[other] for other in others)), not others & theirs and not there & staying.keys()
+                        shared[place] = shared.get(place, 0) + payment.minor
                 notes += [payment_shared(minor, *place) for place, minor in shared.items()]
-                notes += filter(None, [payment_beside(new, [link for link in plan.strange if link.booking_id not in foreign])])
+                if note := payment_beside(new, [link for link in plan.strange if link.booking_id not in foreign]):
+                    notes.append(note)
                 for payment in new:
                     conn.execute('SAVEPOINT wiso_payment')
                     try:
@@ -2184,21 +2214,96 @@ class WisoFdbImportMixin:
                         conn.execute('ROLLBACK TO wiso_payment')
                         notes.append(PAYMENT_FAILED)
                     else:
-                        held.setdefault(payment.target, {})[invoice_id] = payment.minor
                         result['payments_linked'] += 1
                         if changed_at is not None:
                             result['payments_added'].append(f'{invoice.number}: {format_de(payment.minor)} €')
                     conn.execute('RELEASE wiso_payment')
                 result['payment_warnings'] += [f'Rechnung {invoice.number}: {note}' for note in notes]
+            known = explained | told
             for invoice_id in app_ids.values():       # auch die, denen die Datei keine Zahlung mehr gibt
-                rest = [link for link in links.get(invoice_id, ()) if link.id not in explained and (link.booking_id, invoice_id) not in told]
-                result['payment_warnings'] += [f'Rechnung {numbers[invoice_id]}: {payment_stray(link.minor)}'
-                                               for link in strays(rest, {invoice_id}, given)]
+                for link in strays([link for link in links.get(invoice_id, ()) if link.id not in known], {invoice_id}, given):
+                    result['payment_warnings'].append(f'Rechnung {numbers[invoice_id]}: {payment_stray(link.minor)}')
+                    noted.add(link.id)
+            strange = {link.id for link in every_link} - explained
+            astray |= {(link.booking_id, link.invoice_id) for link in every_link if link.by_app}
+            result['payment_warnings'] += self._overbooked_payments(conn, line_of, strange, astray, in_file.keys(), noted | told, due, numbers, kept)
+
+    @staticmethod
+    def _plan_invoices(sources, staying):
+        """Der Plan jeder Rechnung der Datei (:func:`db.wiso_payments.plan_payments`): ``{Rechnung: Plan}``.
+
+        ``sources``: ``{Rechnung: (sie und die Belege an ihrer Stelle, die Angaben für den Plan)}``, ``staying``: ``{Nummer: Zuordnung}``, zu deren Entfernen niemand
+        rät. Hier kommen die dazu, ohne die ihrer Rechnung nach dem nächsten Import eine Zahlung fehlte (:func:`db.wiso_payments.come_back`): Auch der Hinweis einer
+        anderen Rechnung sagt dann „bitte prüfen“, und ihre Buchung bleibt für deren Zahlung besetzt – vielleicht fehlte die dann ebenso, darum die Wiederholung."""
+        places = {invoice_id: {booking_id for part in data[0] for payment in part for booking_id in payment.own}
+                  for invoice_id, (_ours, data) in sources.items()}
+        planned, before = {}, {}
+        while True:
+            taken, stuck = {}, {}                     # Buchung -> die Rechnungen, die daran bleiben; die Zuordnungen, die dazukommen
+            for link in staying.values():
+                taken.setdefault(link.booking_id, set()).add(link.invoice_id)
+            for invoice_id, (ours, data) in sources.items():
+                occupied = frozenset(booking_id for booking_id in places[invoice_id] if taken.get(booking_id, ours) - ours)
+                if before.get(invoice_id) == occupied:
+                    continue
+                before[invoice_id] = occupied
+                plan = planned[invoice_id] = plan_payments(*data, occupied)
+                stuck.update({link.id: link for link in plan.unknown + plan.moved if link.id not in staying
+                              and not come_back(data[0].payments + data[0].assumed, [link], *data, occupied)})
+            if not stuck:
+                return planned
+            staying.update(stuck)
+
+    def _kept_back(self, conn, liquid, paid):
+        """Was Sätze unter einer Bewegung von ihr einbehalten haben (eine Gebühr): ``{Bewegung: Betrag in Minor Units}``, mit dem Vorzeichen der Sätze. Soviel mehr kann
+        sie an Rechnungen verteilen, als auf dem Konto ankam.
+
+        Es sind Sätze in der Gegenrichtung mit genau einer Seite auf einem Zahlungskonto (``liquid``) – kein zurückgebuchter Erlös, keine Umbuchung. Und keine, die
+        selbst einer Rechnung zugeordnet sind oder nach der Datei zu einer gehören (``paid``): Eine Erstattung zählt an der Bewegung schon mit."""
+        coa_map = self._coa_map(conn.cursor())
+        liquid_ids = {coa_map[number] for number in liquid if number in coa_map}
+        kept = Counter()
+        for booking_id, movement, minor, *sides in conn.execute(_OPPOSITE_ROWS_SQL):
+            if booking_id not in paid and sum(side in liquid_ids for side in sides) == 1:
+                kept[movement] += minor
+        return kept
+
+    @staticmethod
+    def _overbooked_payments(conn, line_of, strange, astray, in_file, noted, due, numbers, kept):
+        """Die Hinweise zu den Buchungen, an denen nach dem Lauf mehr hängt, als sie verteilen können (:func:`db.wiso_payments.overbooked`) – am
+        fertigen Stand, wie immer er entstand: Hat der Nutzer einen Satz von seiner Bewegung gelöst, ist deren Geld in der App wieder frei.
+
+        Zu einer Bewegung zählen auch die Zuordnungen an den Sätzen darunter und an denen, die die Datei ihr gibt (``line_of``). Genannt wird sie nur, wenn eine
+        Rechnung der Datei daran hängt (``in_file``) und eine Zuordnung, die nicht aus der Datei folgt (``strange``) oder die nur die App so führt (``astray``: Sie
+        hat sie geschrieben, oder deren Satz steht nur in der App unter dieser Bewegung) – und nicht, wenn die anderen Hinweise sie erklären: Trügen die
+        Rechnungen der Zuordnungen, die sie nennen (``noted``), was ihnen die Datei dort gibt (``due``), wäre für alles Platz. ``kept``: was je Bewegung
+        einbehalten ist (:meth:`_kept_back`)."""
+        places = {}                                   # Bewegung (oder Satz ohne Bewegung) -> ihre Zuordnungen
+        for link_id, invoice_id, booking_id, parent, minor in conn.execute(
+                'SELECT p.ID, p.InvoiceID, p.BookingID, b.ParentBooking_ID, COALESCE(p.Amount, 0) FROM InvoicePayments p '
+                'LEFT JOIN Bookings b ON b.ID = p.BookingID ORDER BY p.ID'):
+            places.setdefault(parent or line_of.get(booking_id, booking_id), []).append((link_id, invoice_id, minor))
+        notes, unnamed = [], strange - noted
+        for place, there in places.items():
+            foreign = [link for link in there if link[0] in strange] + [link for link in there if (place, link[1]) in astray]
+            invoices = list(dict.fromkeys(invoice_id for _link_id, invoice_id, _minor in foreign + there))     # zuerst die, der die Datei das Geld nicht gibt
+            if not foreign or in_file.isdisjoint(invoices):
+                continue
+            amounts = [minor for _link_id, _invoice_id, minor in there]
+            named = {invoice_id for link_id, invoice_id, _minor in there if link_id in noted}
+            after = [due[place][invoice_id] for invoice_id in named] + [
+                minor for link_id, invoice_id, minor in there if invoice_id not in named or link_id in unnamed]
+            for amount, day in conn.execute('SELECT COALESCE(Amount, 0), DateBooking FROM Bookings WHERE ID = ?', (place,)).fetchall():
+                if overbooked(amounts, amount - kept[place]) and overbooked(after, amount - kept[place]):
+                    first, *others = (numbers[invoice_id] for invoice_id in invoices)
+                    notes.append(f'Rechnung {first}: {payment_overbooked(sum(amounts), amount, day, others)}')
+        return notes
 
     def _payment_places(self, cursor, bookings, liquid):
         """Wo eine Zahlung der Datei in den Büchern steht: eine Funktion, die aus ihrem Satz (``WisoBooking``) eine
-        :data:`db.wiso_payments.SourcePayment` macht, dazu ``{Buchung: die INVIDs der Sätze, die dort stehen}`` – für die Zeilen, deren Vermerk einen Satz der
-        Datei nennt, und ihre Bewegungen. Gelesen wird einmal, mit ``cursor`` der schreibenden Transaktion.
+        :data:`db.wiso_payments.SourcePayment` macht, dazu ``{Buchung: die INVIDs der Sätze, die dort hingehören}`` – für die Zeilen, deren Vermerk einen Satz der
+        Datei nennt, ihre Bewegungen und die ihrer Kontoumsätze: Dort kann der Nutzer den Satz gelöst haben. Gelesen wird einmal, mit ``cursor`` der schreibenden
+        Transaktion.
 
         Die Zeile eines Satzes nennt der Vermerk der Quelle (``BookingSources.SourceRow``) – zuerst die in seiner Gruppe, dann eine ohne Gruppe (die Quelle
         nennt keine, oder ein Satz des Vorgangs blieb draußen), unter mehreren die mit seinem Betrag. Ohne Vermerk – ein Satz, der auf dem Basiskonto eines
@@ -2210,7 +2315,7 @@ class WisoFdbImportMixin:
         file_rows = {booking.source_id: booking.invoice_id for booking in bookings if booking.source_id is not None}
         by_source, by_group, named = {}, {}, {}
         for row in cursor.execute(
-                "SELECT b.ID, b.ParentBooking_ID, b.Amount, b.COA_ID, b.CounterCOA_ID, COALESCE(b.SourceGroup, ''), s.SourceRow "
+                f"SELECT b.ID, b.ParentBooking_ID, b.Amount, b.COA_ID, b.CounterCOA_ID, COALESCE(b.SourceGroup, ''), s.SourceRow, b.Status = '{PAYMENT_MARK}' "
                 "FROM Bookings b LEFT JOIN BookingSources s ON s.Booking_ID = b.ID "
                 "WHERE b.BookingType = 'entry' AND (s.SourceRow IS NOT NULL OR COALESCE(b.SourceGroup, '') <> '') ORDER BY b.ID").fetchall():
             entry = _PaymentRow(*row)
@@ -2224,6 +2329,11 @@ class WisoFdbImportMixin:
         movement_of = dict(cursor.execute(
             f"SELECT s.SourceRow, b.ID FROM BookingSources s JOIN Bookings b ON b.ID = s.Booking_ID "
             f"WHERE b.BookingType = 'bank' AND {_OWN_MOVEMENT_MARK}").fetchall())
+        owners = {}                                   # Bewegung eines Kontoumsatzes -> die Vorgänge, deren Sätze ihn nennen (ohne Vorgangsnummer der Satz selbst)
+        for booking in bookings:
+            if booking.bank_line in movement_of:
+                named.setdefault(movement_of[booking.bank_line], set()).add(booking.invoice_id)
+                owners.setdefault(movement_of[booking.bank_line], set()).add(booking.group or booking.source_id)
         used = set()
 
         def places(booking):
@@ -2239,10 +2349,12 @@ class WisoFdbImportMixin:
             if entry is not None:
                 used.add(entry.booking_id)
             stands = entry is not None and same_amount(entry.minor or 0, minor)
-            own = {movement_of.get(booking.bank_line)} | ({entry.booking_id, entry.parent} if entry is not None else set())
+            entry_id, movement = (entry.booking_id, entry.parent) if entry is not None else (None, None)
+            own = {entry_id, movement, movement_of.get(booking.bank_line)}
             near = {other.booking_id for other in alike} | {other.parent for other in alike}
-            return SourcePayment(minor, (entry.parent or entry.booking_id) if stands else None, frozenset(own - {None}), frozenset(near - {None}),
-                                 booking.date, booking.bank_line)
+            theirs = movement in owners and (booking.group or booking.source_id) not in owners[movement]
+            return SourcePayment(minor, (movement or entry_id) if stands else None, entry_id, None if entry is not None and entry.by_app else movement,
+                                 frozenset(own - {None}), frozenset(near - {None}), booking.date, booking.bank_line, movement if theirs else None)
         return places, named
 
     def _insert_wiso_assets(self, assets, result, booked_amounts=None):

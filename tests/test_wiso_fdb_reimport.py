@@ -275,19 +275,36 @@ def test_a_payment_booked_cancelled_and_booked_again_under_one_movement_counts_o
     assert payments['payments_linked'] == 1 and [row[1] for row in payments_of(db, '2026001')] == [1190000] and open_amount(db, '2026001') == 0
 
 
-def test_a_payment_with_a_part_of_the_sum_stays_and_is_reported(db, tmp_path):
-    """Eine ältere Version hat von zwei Sätzen unter einer Bewegung nur den ersten zugeordnet: Der Import ändert die Zuordnung nicht, er nennt sie."""
+def test_the_part_that_an_older_version_left_out_is_assigned(db, tmp_path):
+    """Eine ältere Version hat von zwei Sätzen unter einer Bewegung nur den ersten zugeordnet: Der zweite kommt an seinen Satz, die Zuordnung bleibt."""
     path = split_payment(**with_line()).write(tmp_path / 'a.fdb')
     run(db, path)
+    ((movement, _day, _amount),) = movements(db)
     execute(db, 'UPDATE InvoicePayments SET Amount = 1000000')
     execute(db, "UPDATE Invoices SET AmountDue = 190000, Status = 'partial_payment'")
+
+    _result, payments = run(db, path)
+
+    assert payments['payments_linked'] == 1 and payments['payment_warnings'] == [] and open_amount(db, '2026001') == 0
+    assert payments_of(db, '2026001') == [(movement, 1000000, 'bank'), (entry_id(db, 'Zahlung Teil 2'), 190000, 'entry')]
+    stock = snapshot(db)
+    _result, payments = run(db, path)
+    assert payments['payment_warnings'] == [] and snapshot(db) == stock
+
+
+def test_a_payment_with_an_unknown_part_of_the_sum_stays_and_is_reported(db, tmp_path):
+    """Zu diesem Betrag passt keiner der beiden Sätze: Der Import ändert die Zuordnung nicht, er nennt sie."""
+    path = split_payment(**with_line()).write(tmp_path / 'a.fdb')
+    run(db, path)
+    execute(db, 'UPDATE InvoicePayments SET Amount = 900000')
+    execute(db, "UPDATE Invoices SET AmountDue = 290000, Status = 'partial_payment'")
     stock = snapshot(db)
 
     _result, payments = run(db, path)
 
     assert payments['payments_linked'] == 0 and snapshot(db) == stock
     assert payments['payment_warnings'] == [
-        'Rechnung 2026001: Zugeordnet sind 100,00 €, nach der Datenbank müssten es 119,00 € sein – die Zuordnung entfernen und den Import '
+        'Rechnung 2026001: Zugeordnet sind 90,00 €, nach der Datenbank müssten es 119,00 € sein – die Zuordnung entfernen und den Import '
         'wiederholen.']
 
 
@@ -583,8 +600,8 @@ def test_money_that_went_back_does_not_take_the_place_of_the_payment(db, tmp_pat
 
 
 def unclear(number, counted=True):
-    return (f'Rechnung {number}: Die Umbuchung über 119,00 € zwischen zwei Zahlungskonten zählt {"" if counted else "nicht "}als Zahlung – kein anderer '
-            'Buchungssatz der Rechnung zeigt dieses Geld, bitte prüfen.')
+    return (f'Rechnung {number}: Die Umbuchung über 119,00 € zwischen zwei Zahlungskonten zählt {"" if counted else "nicht "}als Zahlung – ob sie eine ist, '
+            'zeigen die anderen Buchungssätze der Rechnung nicht, bitte prüfen.')
 
 
 @pytest.mark.parametrize('first', [[(BANK, DEBTORS, 119.0)], [(CLEARING, DEBTORS, 119.0), (BANK, CLEARING, 115.5)]], ids=['auf der Bank', 'über das Verrechnungskonto'])
@@ -630,6 +647,17 @@ def test_a_transfer_whose_money_no_entry_shows_does_not_overpay_the_invoice(db, 
     stock = snapshot(db)
     assert run(db, path)[1]['payment_warnings'] == [
         'Rechnung 2026001: Zugeordnet ist auch die Umbuchung über 119,00 € zwischen zwei Zahlungskonten – bitte prüfen.'] and snapshot(db) == stock
+
+
+def test_money_that_goes_on_with_other_money_is_no_second_payment(db, tmp_path):
+    """Nur Umbuchungen nennen die Rechnung: 119 € kommen auf das zweite Konto und gehen von dort mit anderem Geld weiter."""
+    bank_account(db, 'Zweitkonto', 1810)
+    path = (WisoFile().invoice(1, '2026001').booking(1210, CLEARING, 119.0, 'Auszahlung', group=900, day=PAID, invoice=1)
+            .booking(BANK, 1210, 500.0, 'Weiter', group=901, day=PAID, invoice=1)).write(tmp_path / 'a.fdb')
+    for linked in (1, 0):
+        _result, payments = run(db, path)
+        assert (payments['payments_linked'], payments['payment_warnings']) == (linked, [])
+        assert payments_of(db, '2026001') == [(entry_id(db, 'Auszahlung'), 1190000, 'entry')] and open_amount(db, '2026001') == 0
 
 
 INSTALMENTS = dict(accounts=[GIRO], payments=[(51, 1), (52, 2)],
@@ -731,13 +759,19 @@ def misplaced(number, advice='die Zuordnung entfernen und den Import wiederholen
             f'{advice}.')
 
 
-def of_other(number, other, advice='Dort entfernen und den Import wiederholen'):
-    return f'Rechnung {number}: Die Zahlung über 119,00 € ist nicht zugeordnet – ihre Buchung ist noch der Rechnung {other} zugeordnet. {advice}.'
+def of_other(number, other, advice='Dort entfernen und den Import wiederholen', amount='119,00'):
+    return f'Rechnung {number}: Die Zahlung über {amount} € ist nicht zugeordnet – ihre Buchung ist noch der Rechnung {other} zugeordnet. {advice}.'
 
 
 def both_paid(first, second, second_group=901, **bank):
     """Zwei Zahlungen und zwei Rechnungen; ``first`` und ``second`` sagen, zu welcher Rechnung sie in der Datei gehören."""
     return moved_payment(first, **bank).booking(BANK, DEBTORS, 119.0, 'Zahlung 2', group=second_group, number=2, day='2026-02-25', invoice=second, payment=52)
+
+
+def detach(db, text):
+    """Einen Satz von seiner Bewegung lösen, wie im Bank-Editor."""
+    db.remove_split_row(entry_id(db, text))
+    assert parent_of(db, entry_id(db, text)) is None
 
 
 def unassign(db, number):
@@ -765,6 +799,16 @@ def stray(number, amount='119,00'):
     return f'Rechnung {number}: Zugeordnet sind {amount} € an einer Buchung, die nach der Datenbank nicht zu ihr gehört – bitte prüfen.'
 
 
+def test_a_payment_that_the_source_took_from_its_invoice_is_named_at_the_movement_of_the_statement(db, tmp_path):
+    """Die Datei kennt keine Kontoumsätze; zugeordnet ist die Bewegung aus dem Kontoauszug, unter der ihr Satz steht."""
+    run(db, moved_payment(None).write(tmp_path / 'a.fdb'))
+    bank = statement(db)
+    db.link_bank_to_entries()
+    run(db, moved_payment(1).write(tmp_path / 'b.fdb'))
+    assert payments_of(db, '2026001') == [(bank, 1190000, 'bank')]              # Vorbedingung
+    assert run(db, moved_payment(None).write(tmp_path / 'c.fdb'))[1]['payment_warnings'] == [stray('2026001')]
+
+
 def test_a_payment_that_the_source_took_from_its_invoice_is_named(db, tmp_path):
     """In der Quelle gelöst: Die Zuordnung der App bleibt, steht aber im Ergebnis, bis der Nutzer sie entfernt."""
     run(db, both_paid(1, 2).write(tmp_path / 'a.fdb'))
@@ -777,6 +821,13 @@ def test_a_payment_that_the_source_took_from_its_invoice_is_named(db, tmp_path):
     unassign(db, '2026001')
     _result, payments = run(db, path)
     assert (payments['payments_linked'], payments['payment_warnings']) == (0, []) and payments_of(db, '2026001') == []
+
+
+def test_a_payment_taken_away_from_two_invoices_is_named_at_each_of_them_only(db, tmp_path):
+    """Der Bestand einer älteren Version: dieselbe Buchung an zwei Rechnungen, und die Datei gibt sie jetzt keiner. Dass sie mehr trägt, als sie hat, ist dasselbe."""
+    run(db, both_paid(1, 1).write(tmp_path / 'a.fdb'))
+    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Zahlung'), 119.0)
+    assert run(db, both_paid(None, 1).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [stray('2026001'), stray('2026002')]
 
 
 def test_the_only_payment_that_the_source_took_away_is_named(db, tmp_path):
@@ -856,6 +907,16 @@ def test_the_part_that_the_user_has_assigned_does_not_hide_the_one_of_the_source
     assert run(db, source(None).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [stray('2026001')]
 
 
+def test_an_entry_of_the_source_makes_no_assignment_one_of_the_app(db, tmp_path):
+    """Auch dann nicht, wenn er die Marke der App und die Rechnungsnummer trägt (dieselbe Regel wie ``_payment_children``): Die Zahlung ist zugeordnet, es ist
+    nicht der Rest neben ihr."""
+    path = part_beside_the_rest(1).write(tmp_path / 'a.fdb')
+    run(db, path)
+    execute(db, "UPDATE Bookings SET Status = 'invoice_payment', DocumentNumber = '2026001' WHERE Text = 'Teil'")
+    stock = snapshot(db)
+    assert run(db, path)[1]['payment_warnings'] == [] and snapshot(db) == stock
+
+
 def test_a_payment_moved_on_a_movement_with_room_is_named(db, tmp_path):
     """Die Bewegung trägt mehr, als die Datei dort bucht: Beide Rechnungen sehen bezahlt aus, das Geld ist aber nur einmal gebucht."""
     run(db, moved_payment(2, **with_line(238.0)).write(tmp_path / 'a.fdb'))
@@ -863,6 +924,84 @@ def test_a_payment_moved_on_a_movement_with_room_is_named(db, tmp_path):
     _result, payments = run(db, moved_payment(1, **with_line(238.0)).write(tmp_path / 'b.fdb'))
     assert payments_of(db, '2026001') == payments_of(db, '2026002') == [(movement, 1190000, 'bank')]
     assert payments['payment_warnings'] == [stray('2026002')]
+
+
+@pytest.mark.parametrize('rest', [False, True], ids=['Rest frei', 'Rest zugeordnet'])
+def test_a_payment_moved_after_its_entry_was_detached_is_named_at_the_old_invoice(db, tmp_path, rest):
+    """Unter der Bewegung steht kein Satz mehr, der sagte, wem sie gehört. Die Datei kennt aber ihren Umsatz – auch wenn der Nutzer den Rest daneben schon der
+    anderen Rechnung zugeordnet hat."""
+    def source(invoice):
+        return (WisoFile(**with_line(200.0)).invoice(1, '2026001', gross=81.0).invoice(2, '2026002', gross=238.0, paystate=20)
+                .booking(BANK, DEBTORS, 81.0, 'Zahlung', group=900, day=PAID, invoice=invoice, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    if rest:
+        assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok and payments_of(db, '2026002') == [(movement, 1190000, 'bank')]
+    detach(db, 'Zahlung')
+    path = source(2).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [
+            *['Rechnung 2026002: Zugeordnet sind 119,00 €, nach der Datenbank müssten es 81,00 € sein – bitte prüfen.'] * rest, stray('2026001', '81,00')]
+
+
+def differs(number, there, wanted, advice='bitte prüfen'):
+    return f'Rechnung {number}: Zugeordnet sind {there} €, nach der Datenbank müssten es {wanted} € sein – {advice}.'
+
+
+@pytest.mark.parametrize('detached', [False, True], ids=['Satz an der Bewegung', 'Satz gelöst'])
+@pytest.mark.parametrize('moved', [1, None], ids=['andere Rechnung', 'keine Rechnung'])
+def test_a_payment_moved_while_the_new_one_of_its_invoice_was_left_out_is_named(db, tmp_path, moved, detached):
+    """Die Quelle nimmt der Rechnung eine Zahlung und gibt ihr am selben Umsatz eine andere. Deren Satz bleibt draußen (die App hat die Bewegung gebucht): Die alte
+    Zuordnung steht dann für keine von beiden."""
+    def source(invoice, more):
+        file = WisoFile(**with_line(400.0))
+        for number in (1, 2, 3):
+            file.invoice(number, f'202600{number}', gross=60.0, paystate=10)
+        file.booking(BANK, DEBTORS, 60.0, 'Teil 1', group=900, day=PAID, invoice=invoice, payment=51)
+        return file.booking(BANK, DEBTORS, 19.0, 'Teil 2', group=901, day=PAID, invoice=2, payment=51) if more else file
+    run(db, source(2, False).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    if detached:
+        detach(db, 'Teil 1')
+    assert db.assign_invoice_payment(invoice_id(db, '2026003'), movement).ok
+    path = source(moved, True).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        result, payments = run(db, path)
+        assert result['bank_booked_in_app'] == 1 and payments_of(db, '2026002') == [(movement, 600000, 'bank')]
+        assert payments['payment_warnings'] == [differs('2026002', '60,00', '19,00')]
+
+
+@pytest.mark.parametrize('sign', [1, -1], ids=['Zahlung', 'Gutschrift'])
+def test_a_payment_moved_while_the_entry_of_the_other_was_deleted_is_named(db, tmp_path, sign):
+    """Eine Zuordnung steht für zwei Zahlungen. Den Satz der einen hat der Nutzer gelöscht, die andere gibt die Quelle einer anderen Rechnung."""
+    sides = (BANK, DEBTORS) if sign > 0 else (DEBTORS, BANK)
+
+    def source(invoice):
+        return (WisoFile(**with_line(400.0 * sign)).invoice(1, '2026001', gross=238.0 * sign, paystate=10).invoice(2, '2026002', gross=119.0 * sign, paystate=10)
+                .booking(*sides, 119.0, 'Teil 1', group=900, day=PAID, invoice=1, payment=51)
+                .booking(REVENUE, WAITING, 5.0, 'Rest des Vorgangs', group=900, day=PAID, payment=51)
+                .booking(*sides, 119.0, 'Teil 2', group=901, day=PAID, invoice=invoice, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    assert payments_of(db, '2026001') == [(movement, 2380000 * sign, 'bank')]
+    db.delete_transaction(entry_id(db, 'Teil 1'))
+    minus = '-' if sign < 0 else ''
+    path = source(2).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [differs('2026001', f'{minus}238,00', f'{minus}119,00')]
+        assert payments_of(db, '2026002') == [(movement, 1190000 * sign, 'bank')]
+
+
+@pytest.mark.parametrize('changed, wanted', [(100.0, '100,00'), (0.0, '0,00')])
+def test_an_amount_changed_in_the_source_is_named(db, tmp_path, changed, wanted):
+    """Den geänderten Betrag eines bekannten Satzes übernimmt kein Import. An der Rechnung steht darum weiter der alte. Der Satz in den Büchern trägt ihn auch:
+    Nach dem Entfernen käme nichts zurück, auch nicht, wenn die Quelle die Zahlung auf 0 gesetzt hat."""
+    def source(amount):
+        return WisoFile(**with_line()).invoice(1, '2026001').booking(BANK, DEBTORS, amount, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)
+    run(db, source(119.0).write(tmp_path / 'a.fdb'))
+    path = source(changed).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [differs('2026001', '119,00', wanted)]
 
 
 def test_payments_exchanged_in_the_source_are_named_and_not_linked_again(db, tmp_path):
@@ -897,6 +1036,81 @@ def shared(number, other, advice=', nach der Datenbank gehört sie nur hierher �
     return f'Rechnung {number}: Die Buchung ihrer Zahlung über 119,00 € ist auch der Rechnung {other} zugeordnet{advice}.'
 
 
+def test_what_the_user_assigned_to_the_other_invoice_elsewhere_changes_no_advice(db, tmp_path):
+    """Die Quelle hat die Zahlung umgehängt. Die andere Rechnung trägt dazu eine Zuordnung von Hand, aber an einer anderen Bewegung: Um die geht es nicht."""
+    def source(invoice):
+        return (WisoFile().invoice(1, '2026001').invoice(2, '2026002', gross=238.0, paystate=20)
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, number=1, day=PAID, invoice=invoice))
+    run(db, source(2).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), statement(db, day='2026-04-20', text='Rest')).ok
+    assert run(db, source(1).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [of_other('2026001', '2026002')]
+
+
+@pytest.mark.parametrize('counter', [DEBTORS, CLEARING], ids=['Zahlung', 'ungewisse Umbuchung'])
+def test_no_advice_costs_the_other_invoice_a_payment_whose_entry_is_gone(db, tmp_path, counter):
+    """Die Quelle hat die Zahlungen zweier Rechnungen getauscht, und der Satz, der jetzt zur ersten gehört, ist in der App gelöscht: Wer deren Zuordnung entfernt,
+    bekäme dafür keine andere."""
+    def source(first, second):
+        return (WisoFile().invoice(1, '2026001', gross=238.0).invoice(2, '2026002').booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=first)
+                .booking(BANK, counter, 119.0, 'Zahlung 2', group=901, day='2026-02-25', invoice=second)
+                .booking(BANK, DEBTORS, 60.0, 'Teilzahlung', group=902, day=PAID, invoice=1).booking(SUPPLIES, 1400, 5.0, 'Anderes', group=901, day=PAID))
+    run(db, source(1, 2).write(tmp_path / 'a.fdb'))
+    db.delete_transaction(entry_id(db, 'Zahlung 2'))
+    assert sorted(run(db, source(2, 1).write(tmp_path / 'b.fdb'))[1]['payment_warnings']) == [
+        *[unclear('2026001')] * (counter == CLEARING), misplaced('2026001', 'bitte prüfen'), of_other('2026002', '2026001', 'Bitte prüfen')]
+
+
+def test_no_advice_costs_the_other_invoice_a_payment_whose_movement_is_taken(db, tmp_path):
+    """Die Zahlung der zweiten Rechnung gehört in der Datei jetzt der ersten, und die zweite hat ihre eigene bekommen. Deren Bewegung hat der Nutzer aber der
+    dritten gegeben: Wer die alte Zuordnung entfernt, bekäme an der zweiten keine andere. Beide Hinweise sagen dasselbe."""
+    lines = [line(1, amount=119.0, day=f'{PAID} 00:00:00', text='Eins'), line(2, amount=119.0, day='2026-02-25 00:00:00', text='Zwei')]
+    bank = dict(accounts=[GIRO], lines=lines, payments=[(51, 1), (52, 2)])
+    run(db, both_paid(2, None, **bank).invoice(3, '2026003', paystate=10).write(tmp_path / 'a.fdb'))
+    detach(db, 'Zahlung 2')
+    assert db.assign_invoice_payment(invoice_id(db, '2026003'), movements(db)[1][0]).ok
+    path = both_paid(1, 2, **bank).invoice(3, '2026003', paystate=10).write(tmp_path / 'b.fdb')
+    assert run(db, path)[1]['payment_warnings'] == [of_other('2026001', '2026002', 'Bitte prüfen'), misplaced('2026002', 'bitte prüfen')]
+
+
+def test_no_advice_starts_a_chain_that_ends_at_a_booking_that_is_taken(db, tmp_path):
+    """Jede Zahlung ist in der Quelle eine Rechnung weitergerückt. Die Buchung der letzten hält eine Rechnung, die nicht mehr in der Datei steht: Damit fände
+    keine der Rechnungen ihre neue Zahlung."""
+    def source(*invoices):
+        file = WisoFile()
+        for number in sorted({*invoices, 1, 2}):
+            file.invoice(number, f'202600{number}', paystate=10)
+        for number, invoice in enumerate(invoices, 1):
+            file.booking(BANK, DEBTORS, 119.0, f'Zahlung {number}', group=900 + number, number=number, day=f'2026-02-2{number}', invoice=invoice)
+        return file
+    run(db, source(1, 2, 3).write(tmp_path / 'a.fdb'))
+    assert run(db, source(4, 1, 2).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [
+        of_other('2026004', '2026001', 'Bitte prüfen'), misplaced('2026001', 'bitte prüfen'), misplaced('2026002', 'bitte prüfen')]
+
+
+def test_no_advice_costs_the_other_invoice_the_rest_that_another_payment_filled(db, tmp_path):
+    """Wie im nächsten Test, und eine zweite Rechnung braucht den Platz an der Bewegung: Auch ihr Hinweis rät nicht, dort zu entfernen."""
+    def source(fee, second):
+        return (paid_invoice(**with_line(219.0)).invoice(2, '2026002', paystate=10).invoice(3, '2026003', paystate=10)
+                .booking(SUPPLIES, BANK, 19.0, 'Gebühr', group=900, day=PAID, invoice=fee, payment=51)
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung 2', group=900, day=PAID, invoice=second, payment=51))
+    run(db, source(1, 2).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), statement(db, 19.0, '2026-04-20', 'Nachzahlung')).ok and open_amount(db, '2026001') == 0
+    assert run(db, source(None, 3).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [
+        'Rechnung 2026001: Zugeordnet sind 100,00 €, nach der Datenbank müssten es 119,00 € sein – bitte prüfen.',
+        of_other('2026003', '2026001, 2026002', 'Bitte prüfen')]
+
+
+def test_no_advice_costs_an_invoice_the_part_that_another_payment_filled(db, tmp_path):
+    """100 € kamen an, 19 € hielt eine Gebühr zurück: Solange die Quelle sie der Rechnung zuschrieb, waren 100 € zugeordnet, und die fehlenden 19 € hat der Nutzer
+    von einer anderen Bewegung zugeordnet. Jetzt gehören der Rechnung die vollen 119 €: Neben den 19 € fänden sie keinen Platz mehr."""
+    def source(fee):
+        return paid_invoice(**with_line(100.0)).booking(SUPPLIES, BANK, 19.0, 'Gebühr', group=900, day=PAID, invoice=fee, payment=51)
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), statement(db, 19.0, '2026-04-20', 'Nachzahlung')).ok and open_amount(db, '2026001') == 0
+    assert run(db, source(None).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [
+        'Rechnung 2026001: Zugeordnet sind 100,00 €, nach der Datenbank müssten es 119,00 € sein – bitte prüfen.']
+
+
 @pytest.mark.parametrize('cancelled', [False, True])
 def test_a_booking_that_an_earlier_import_linked_to_two_invoices_is_named(db, tmp_path, cancelled):
     """Der Bestand einer älteren Version: dieselbe Buchung an zwei Rechnungen, eine davon kennt die Datei nicht (mehr) als bezahlt. Ist sie in der App storniert,
@@ -912,6 +1126,517 @@ def test_a_booking_that_an_earlier_import_linked_to_two_invoices_is_named(db, tm
 
     assert payments['payments_linked'] == 0 and snapshot(db) == stock
     assert payments['payment_warnings'] == [shared('2026001', '2026002', *[' – bitte prüfen'] * cancelled)]
+
+
+def overbooked(number, amount, total, other=None):
+    return (f'Rechnung {number}: Von der Buchung vom 20.02.2026 über {amount} € sind {total} € zugeordnet' + (f', auch der Rechnung {other}' if other else '')
+            + ' – bitte prüfen.')
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_the_money_of_a_detached_entry_that_the_user_gave_to_another_invoice_is_named(db, tmp_path, changed):
+    """Die Zahlung hängt am Satz, die Bewegung hat der Nutzer danach einer anderen Rechnung zugeordnet. Trägt der Satz in der App einen anderen Betrag, sagt die
+    Datei nicht sicher, wem das Geld gehört."""
+    def source(**bank):
+        return paid_invoice(**bank).invoice(2, '2026002', paystate=10)
+    run(db, source().write(tmp_path / 'a.fdb'))
+    entry, path = entry_id(db, 'Zahlung Re 2026001'), source(**with_line()).write(tmp_path / 'b.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = NULL, Amount = Amount - ? WHERE ID = ?', (10000 * changed, entry))
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+
+    assert run(db, path)[1]['payment_warnings'] == [
+        overbooked('2026002', '119,00', '238,00', '2026001') if changed else shared('2026001', '2026002', ' – bitte prüfen')]
+
+
+def test_the_money_of_a_payment_assigned_at_its_claim_that_the_user_gave_to_another_invoice_is_named(db, tmp_path):
+    """Eine ältere Version hat die Zahlung am ersten gleich hohen Satz ihres Vorgangs zugeordnet, an der Forderung. Die Bewegung dazu hat der Nutzer einer anderen
+    Rechnung gegeben: Beide sehen bezahlt aus, gekommen ist das Geld einmal."""
+    path = (WisoFile(**with_line()).invoice(1, '2026001').invoice(2, '2026002', paystate=10)
+            .booking(DEBTORS, WAITING, 119.0, 'Forderung', group=900, day='2026-01-10', invoice=1)
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    execute(db, 'UPDATE InvoicePayments SET BookingID = ?', (entry_id(db, 'Forderung'),))
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = 'Zahlung'")
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    assert run(db, path)[1]['payment_warnings'] == [shared('2026001', '2026002', ' – bitte prüfen')]
+
+
+def test_the_money_of_a_payment_given_to_an_invoice_whose_own_entry_is_gone_is_named(db, tmp_path):
+    """Den Satz der ersten Rechnung hat der Nutzer gelöscht, den der zweiten von seiner Bewegung gelöst und diese dann der ersten zugeordnet. Für deren Zahlung
+    steht sie jetzt – das Geld der zweiten ist es trotzdem."""
+    def source(**bank):
+        return (WisoFile(**bank).invoice(1, '2026001').invoice(2, '2026002')
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung 1', group=900, day=PAID, invoice=1).booking(SUPPLIES, 1400, 5.0, 'Anderes', group=900, day=PAID)
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung 2', group=901, day=PAID, invoice=2, payment=51))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line()).write(tmp_path / 'b.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    assert parent_of(db, entry_id(db, 'Zahlung 2')) == movement                 # Vorbedingung
+    db.delete_transaction(entry_id(db, 'Zahlung 1'))
+    detach(db, 'Zahlung 2')
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [shared('2026002', '2026001', ' – bitte prüfen')]
+
+
+def test_a_note_about_something_else_does_not_hide_the_overbooked_movement(db, tmp_path):
+    """Der anderen Rechnung fehlt außerdem eine Anzahlung, deren Satz die App geändert hat: Beides steht im Ergebnis."""
+    def source(**bank):
+        return (paid_invoice(**bank).invoice(2, '2026002', gross=300.0, paystate=20)
+                .booking(BANK, DEBTORS, 50.0, 'Anzahlung', group=901, day=PAID, invoice=2))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line()).write(tmp_path / 'b.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026002')
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL, Amount = Amount - 10000 WHERE Text IN ('Zahlung Re 2026001', 'Anzahlung')")
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [
+            'Rechnung 2026002: Die Zahlung über 50,00 € ist nicht zugeordnet – ihr Buchungssatz steht nicht (mehr) so in den Büchern.',
+            overbooked('2026002', '119,00', '238,00', '2026001')]
+
+
+def test_a_new_payment_beside_it_does_not_hide_the_overbooked_movement(db, tmp_path):
+    """Die Zahlung der ersten Rechnung hängt am Satz, ihre Bewegung hat der Nutzer der zweiten gegeben – und die bekommt in der Datei eine eigene."""
+    def source(second, **bank):
+        return (paid_invoice(**bank).invoice(2, '2026002', gross=300.0, paystate=20)
+                .booking(BANK, DEBTORS, 50.0, 'Anzahlung', group=901, day=PAID, invoice=second))
+    run(db, source(None).write(tmp_path / 'a.fdb'))
+    run(db, source(None, **with_line()).write(tmp_path / 'b.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL, Amount = Amount - 10000 WHERE Text = 'Zahlung Re 2026001'")
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    named = overbooked('2026002', '119,00', '238,00', '2026001')
+    path = source(2, **with_line()).write(tmp_path / 'c.fdb')
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026002: Neu zugeordnet sind 50,00 €; daneben sind 119,00 € zugeordnet, die nicht in der Datenbank stehen – bitte prüfen, ob eine Zahlung '
+        'doppelt gebucht ist.', named]
+    assert run(db, path)[1]['payment_warnings'] == [named]
+
+
+@pytest.mark.parametrize('in_the_books', [False, True], ids=['Satz mit altem Betrag', 'Satz geändert'])
+@pytest.mark.parametrize('transfer', [False, True], ids=['Zahlung', 'ungewisse Umbuchung'])
+def test_a_note_about_the_amount_does_not_hide_the_overbooked_movement(db, tmp_path, transfer, in_the_books):
+    """Die Zahlung hängt am Satz, die ganze Bewegung hat der Nutzer danach einer anderen Rechnung gegeben. Ändert die Quelle den Betrag, sagt der Hinweis dazu
+    nichts über die andere: Auch mit dem neuen Betrag hat die Bewegung keinen Platz für beide."""
+    def source(amount, **bank):
+        file = WisoFile(**bank).invoice(1, '2026001', gross=139.0, paystate=10).invoice(2, '2026002', gross=150.0, paystate=10)
+        file.booking(BANK, DEBTORS, 10.0, 'Anzahlung', group=890, day='2026-01-20', invoice=1)
+        return file.booking(BANK, CLEARING if transfer else DEBTORS, amount, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)
+    run(db, source(129.0).write(tmp_path / 'a.fdb'))
+    run(db, source(129.0, **with_line(150.0)).write(tmp_path / 'b.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    detach(db, 'Zahlung')
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    if in_the_books:
+        execute(db, 'UPDATE Bookings SET Amount = 1190000 WHERE ID = ?', (entry_id(db, 'Zahlung'),))
+    path = source(119.0, **with_line(150.0)).write(tmp_path / 'c.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [unclear('2026001')] * transfer + [
+            differs('2026001', '129,00', '119,00'), overbooked('2026001', '150,00', '279,00', '2026002')]
+
+
+def test_a_note_about_the_amount_does_not_hide_what_the_same_invoice_has_beside_it(db, tmp_path):
+    """Neben der Zahlung an ihrem Satz trägt die Rechnung aus einem alten Stand die ganze Bewegung noch einmal. Der Hinweis zum Betrag spricht nur von der
+    ersten Zuordnung."""
+    def source(amount):
+        return (WisoFile(**with_line(100.0)).invoice(1, '2026001', gross=160.0, paystate=10)
+                .booking(BANK, DEBTORS, amount, 'Zahlung', group=900, day=PAID, invoice=1, payment=51))
+    run(db, source(60.0).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026001')
+    entry = entry_id(db, 'Zahlung')
+    detach(db, 'Zahlung')
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    db.link_invoice_to_transaction(invoice_id(db), entry, 60.0)
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (movement, entry))
+    path = source(50.0).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [differs('2026001', '60,00', '50,00'), overbooked('2026001', '100,00', '160,00')]
+
+
+def test_a_note_that_explains_the_overbooked_movement_is_enough(db, tmp_path):
+    """Eine ältere Version hat die Zahlung der ersten Rechnung zweimal zugeordnet, an der Bewegung und an ihrem Satz. Den Rest der Bewegung hat der Nutzer der
+    zweiten gegeben: Trägt die erste, was ihr die Datei gibt, ist für beide Platz."""
+    path = (WisoFile(**with_line(238.0)).invoice(1, '2026001').invoice(2, '2026002', paystate=10)
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Zahlung'), 119.0)
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [
+            'Rechnung 2026001: Die Zahlung über 119,00 € ist doppelt zugeordnet (Buchungssatz und Bankbewegung) – bitte eine der Zuordnungen entfernen.']
+
+
+@pytest.mark.parametrize('assigned,with_its_own,groups', [(True, False, (900, 901)), (True, False, (NO_GROUP, NO_GROUP)), (False, False, (900, 901)),
+                                                          (False, True, (900, 901))],
+                         ids=['zugeordnet', 'ohne Vorgangsnummer', 'noch nicht zugeordnet', 'mit eigenem Umsatz'])
+def test_a_movement_that_took_the_entry_of_another_payment_is_overbooked(db, tmp_path, assigned, with_its_own, groups):
+    """Zwei gleich hohe Zahlungen am selben Tag, zur zweiten nennt die Quelle keinen Kontoumsatz oder einen eigenen. Steht in der App ihr Satz unter der Bewegung der
+    ersten statt deren Satz, hängen beide Rechnungen am selben Geld – die Datei führt es so nicht."""
+    tables = with_line()
+    if with_its_own:
+        tables['lines'].append(line(2, amount=119.0, day=f'{PAID} 00:00:00', text='Re 2026002', recipient='Beispiel GmbH'))
+        tables['payments'].append((52, 2))
+    path = (WisoFile(**tables).invoice(1, '2026001').invoice(2, '2026002')
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung 1', group=groups[0], day=PAID, invoice=1, payment=51)
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung 2', group=groups[1], day=PAID, invoice=2, payment=52)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    movement = movements(db)[0][0]
+    for text, parent in (('Zahlung 1', None), ('Zahlung 2', movement)):
+        execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (parent, entry_id(db, text)))
+    if not assigned:
+        execute(db, 'DELETE FROM InvoicePayments WHERE InvoiceID = ?', (invoice_id(db, '2026002'),))
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [overbooked('2026002', '119,00', '238,00', '2026001')]
+    assert [open_amount(db, number) for number in ('2026001', '2026002')] == [0, 0]
+
+
+def test_a_movement_that_the_user_gave_again_to_the_same_invoice_is_overbooked(db, tmp_path):
+    """Zwei Raten, zur zweiten kennt der erste Import nur die Auszahlung vom Verrechnungskonto. Der Nutzer löst deren Satz von seiner Bewegung und ordnet sie der
+    Rechnung noch einmal zu. Mit der neueren Datei sehen beide Raten bezahlt aus – gekommen ist an der Bewegung nur eine."""
+    def source(whole, **bank):
+        file = WisoFile(**bank).invoice(1, '2026001', gross=238.0)
+        if whole:
+            file.booking(BANK, DEBTORS, 119.0, 'Rate 1', group=900, number=1, day='2026-02-10', invoice=1)
+            file.booking(CLEARING, DEBTORS, 119.0, 'Rate 2', group=901, number=2, day=PAID, invoice=1)
+        return file.booking(BANK, CLEARING, 119.0, 'Auszahlung', group=902, number=3, day=PAID, invoice=1, payment=51)
+    run(db, source(False).write(tmp_path / 'a.fdb'))
+    run(db, source(False, **with_line()).write(tmp_path / 'b.fdb'))
+    detach(db, 'Auszahlung')
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    path = source(True, **with_line()).write(tmp_path / 'c.fdb')
+    for _again in range(2):
+        _result, payments = run(db, path)
+        assert payments['payments_linked'] == 0 and payments['payment_warnings'] == [overbooked('2026001', '119,00', '238,00')]
+
+
+def test_a_second_run_adds_nothing_after_both_entries_of_a_movement_were_removed_in_the_editor(db, tmp_path):
+    """Eine Bewegung für zwei Rechnungen. Im Bank-Editor hat der Nutzer beide Zeilen entfernt – den Satz ohne Vorgangsnummer gibt es damit nicht mehr –, und in der
+    Quelle gehört inzwischen alles der zweiten. Was der erste Lauf an der Bewegung zuordnet, ist die Zahlung des Satzes, den er wieder anlegt."""
+    def source(first, **bank):
+        return (WisoFile(**bank).invoice(1, '2026001').invoice(2, '2026002', gross=238.0)
+                .booking(BANK, DEBTORS, 119.0, 'Teil 1', group=900, day=PAID, invoice=first, payment=51)
+                .booking(BANK, DEBTORS, 119.0, 'Teil 2', group=NO_GROUP, day=PAID, invoice=2, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    run(db, source(1, **with_line(238.0)).write(tmp_path / 'b.fdb'))
+    db.remove_split_row(entry_id(db, 'Teil 2'))
+    detach(db, 'Teil 1')
+    path = source(2, **with_line(238.0)).write(tmp_path / 'c.fdb')
+    ((movement, _day, _amount),) = movements(db)
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [of_other('2026002', '2026001')]
+        assert payments_of(db, '2026002') == [(movement, 1190000, 'bank')]
+    unassign(db, '2026001')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == []
+        assert payments_of(db, '2026002') == [(movement, 1190000, 'bank'), (entry_id(db, 'Teil 1'), 1190000, 'entry')]
+
+
+@pytest.mark.parametrize('groups', [(900, 901), (NO_GROUP, NO_GROUP)], ids=['zwei Vorgänge', 'ohne Vorgangsnummer'])
+def test_a_movement_that_the_file_itself_gives_twice_is_not_named(db, tmp_path, groups):
+    """Zwei Zahlungen über 119 € nennen in der Quelle denselben Kontoumsatz über 119 €: In der App gibt es daran nichts zu berichtigen."""
+    path = (WisoFile(**with_line()).invoice(1, '2026001').invoice(2, '2026002')
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung 1', group=groups[0], day=PAID, invoice=1, payment=51)
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung 2', group=groups[1], day=PAID, invoice=2, payment=51)).write(tmp_path / 'a.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == []
+    ((movement, _day, _amount),) = movements(db)
+    assert payments_of(db, '2026001') == payments_of(db, '2026002') == [(movement, 1190000, 'bank')]
+
+
+def test_an_open_movement_that_got_its_entries_in_the_app_is_not_overbooked(db, tmp_path):
+    """119 € kamen auf das Verrechnungskonto, 9 € Gebühr bucht ein eigener Vorgang, 110 € gingen auf die Bank. Zu dem Kontoumsatz nennt die Quelle keinen Satz,
+    erst der Abgleich der App hängt den Vorgang darunter: Einer anderen Zahlung gehört er nicht, und die 9 € führt die Datei so."""
+    path = (WisoFile(**dict(with_line(110.0), payments=[])).invoice(1, '2026001')
+            .booking(CLEARING, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1)
+            .booking(SUPPLIES, CLEARING, 9.0, 'Gebühr', group=901, day=PAID)
+            .booking(BANK, CLEARING, 110.0, 'Auszahlung', group=900, day=PAID, invoice=1)).write(tmp_path / 'a.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == []
+        ((movement, _day, _amount),) = movements(db)
+        assert parent_of(db, entry_id(db, 'Zahlung')) == movement                   # Vorbedingung: Der Satz steht unter der Bewegung
+
+
+@pytest.mark.parametrize('before,now,fee', [(60.0, 50.0, 0.0), (60.0, 50.0, 9.0), (50.0, 60.0, 9.0)], ids=['ohne Gebühr', 'mit Gebühr', 'noch nicht überbucht'])
+def test_with_the_amount_of_the_file_there_is_room_for_the_rest(db, tmp_path, before, now, fee):
+    """Zwei Zahlungen der ersten Rechnung hängen an ihren Sätzen, eine mit einem alten Betrag, und 10 € hat der Nutzer der zweiten gegeben. Mit dem neuen Betrag
+    passt alles auf die Bewegung und auf das, was eine Gebühr von ihr zurückhielt – oder es passt schon mit dem alten."""
+    def source(amount, **bank):
+        file = WisoFile(**bank).invoice(1, '2026001', gross=179.0, paystate=20).invoice(2, '2026002', paystate=10)
+        file.booking(BANK, DEBTORS, 119.0, 'Teil 1', group=900, day=PAID, invoice=1, payment=51)
+        if fee:
+            file.booking(SUPPLIES, BANK, fee, 'Gebühr', group=900, day=PAID, payment=51)
+        return file.booking(BANK, DEBTORS, amount, 'Teil 2', group=901, day=PAID, invoice=1, payment=51)
+    run(db, source(before).write(tmp_path / 'a.fdb'))
+    run(db, source(before, **with_line(179.0 - fee)).write(tmp_path / 'b.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    detach(db, 'Teil 2')
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement, amount=10.0).ok
+    path = source(now, **with_line(179.0 - fee)).write(tmp_path / 'c.fdb')
+    there, wanted = (f'{amount:.2f}'.replace('.', ',') for amount in (before, now))
+    lost = [f'Rechnung 2026001: Die Zahlung über {wanted} € ist nicht zugeordnet – ihr Buchungssatz steht nicht (mehr) so in den Büchern.'] * (now > before)
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [differs('2026001', there, wanted), *lost]
+
+
+def test_a_payment_assigned_elsewhere_does_not_hide_that_the_booking_there_is_overbooked(db, tmp_path):
+    """Die Rechnung hängt an einer Bewegung aus einem Kontoauszug, die Datei führt ihre Zahlung an einem eigenen Satz – und an derselben Bewegung hängt aus einer
+    älteren Version noch eine andere Rechnung."""
+    def source(paid):
+        file = WisoFile().invoice(1, '2026001', paystate=10).invoice(2, '2026002', paystate=10)
+        return file.booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day='2026-02-25', invoice=1) if paid else file
+    run(db, source(False).write(tmp_path / 'a.fdb'))
+    movement = statement(db)
+    assert db.assign_invoice_payment(invoice_id(db, '2026001'), movement).ok
+    db.link_invoice_to_transaction(invoice_id(db, '2026002'), movement, 119.0)
+    path = source(True).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        assert run(db, path)[1]['payment_warnings'] == [
+            'Rechnung 2026001: Die Zahlung über 119,00 € ist schon einer anderen Buchung zugeordnet – nicht noch einmal zugeordnet, bitte prüfen, ob sie doppelt '
+            'gebucht ist.', overbooked('2026002', '119,00', '238,00', '2026001')]
+
+
+def test_what_hangs_on_the_entries_below_a_movement_fills_it_too(db, tmp_path):
+    """100 € kamen an: 119 € der ersten Rechnung, davon 19 € der zweiten zurückgezahlt. Daneben hat der Nutzer 10 € gebucht, und der Bestand einer älteren Version
+    führt sie als Zahlung der dritten. Die Erstattung macht nicht noch einmal Platz: Sie ist selbst zugeordnet."""
+    def source(**bank):
+        return (paid_invoice(**bank).invoice(2, '2026002', gross=-19.0).invoice(3, '2026003', paystate=10)
+                .booking(DEBTORS, BANK, 19.0, 'Rückzahlung', group=901, day=PAID, invoice=2, payment=51))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line(100.0)).write(tmp_path / 'b.fdb')
+    assert run(db, path)[1]['payment_warnings'] == []
+    ((movement, _day, _amount),) = movements(db)
+    by_hand = db.insert_booking(PAID, 10.0, text='Von Hand', booking_type='entry')
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (movement, by_hand))
+    db.link_invoice_to_transaction(invoice_id(db, '2026003'), by_hand, 10.0)
+    assert run(db, path)[1]['payment_warnings'] == [
+        overbooked('2026003', '100,00', '110,00', '2026001, 2026002')]
+
+
+def test_an_overbooked_movement_without_an_invoice_paid_in_the_file_is_no_matter_of_the_import(db, tmp_path):
+    path = WisoFile().invoice(1, '2026001', paystate=10).invoice(2, '2026002', paystate=10).write(tmp_path / 'a.fdb')
+    run(db, path)
+    movement = statement(db)
+    for number in ('2026001', '2026002'):
+        db.link_invoice_to_transaction(invoice_id(db, number), movement, 119.0)
+    assert run(db, path)[1]['payment_warnings'] == []
+
+
+def test_no_advice_to_import_again_while_the_user_gave_a_part_of_the_movement_to_another_invoice(db, tmp_path):
+    """Neben dieser Zuordnung fände die Zahlung keinen Platz mehr: Wer beide Zuordnungen der ersten Rechnung entfernte, bekäme keine zurück. Auch mit ihrem
+    richtigen Betrag passen die beiden Rechnungen nicht auf die Bewegung, darum steht das dabei."""
+    path = (WisoFile(**with_line(149.0)).invoice(1, '2026001', gross=300.0, paystate=20).invoice(2, '2026002', gross=50.0, paystate=10)
+            .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026001')
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = 'Zahlung'")
+    assert run(db, path)[1]['payments_linked'] == 1                             # an ihrem Satz
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok and db.assign_invoice_payment(invoice_id(db), movement).ok
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026001: Zugeordnet sind 218,00 €, nach der Datenbank müssten es 119,00 € sein – bitte prüfen.',
+        overbooked('2026001', '149,00', '268,00', '2026002')]
+
+
+def test_the_part_that_the_invoice_has_already_leaves_less_room(db, tmp_path):
+    """Eine Bewegung für zwei Rechnungen, in der Quelle gehört dann alles der zweiten: Neben ihrem Teil und der alten Zuordnung der ersten ist kein Platz."""
+    def source(first):
+        return (WisoFile(**with_line(178.5)).invoice(1, '2026001', gross=59.5, paystate=10).invoice(2, '2026002', gross=178.5, paystate=20)
+                .booking(BANK, DEBTORS, 59.5, 'Teil 1', group=900, day=PAID, invoice=first, payment=51)
+                .booking(BANK, DEBTORS, 119.0, 'Teil 2', group=900, day=PAID, invoice=2, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    path = source(2).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        _result, payments = run(db, path)
+        assert payments['payments_linked'] == 0 and payments['payment_warnings'] == [of_other('2026002', '2026001', amount='59,50')]
+    unassign(db, '2026001')
+    assert run(db, path)[1]['payment_warnings'] == [] and open_amount(db, '2026002') == 0
+    assert payments_of(db, '2026002') == [(movement, 1190000, 'bank'), (entry_id(db, 'Teil 1'), 595000, 'entry')]
+
+
+def test_what_is_assigned_at_the_entries_of_a_movement_leaves_less_room(db, tmp_path):
+    """238 € auf der Bewegung: Die zweite Rechnung hat einen Teil an ihr und einen am Satz darunter. Für den ersten, den die Quelle von der ersten zur dritten
+    umgehängt hat, ist neben der alten Zuordnung kein Platz."""
+    def source(first, late):
+        file = WisoFile(**with_line(238.0))
+        for number, gross in ((1, 59.5), (2, 178.5), (3, 59.5)):
+            file.invoice(number, f'202600{number}', gross=gross, paystate=10)
+        file.booking(BANK, DEBTORS, 59.5, 'Teil 1', group=900, day=PAID, invoice=first, payment=51)
+        file.booking(BANK, DEBTORS, 59.5, 'Teil 2', group=900, day=PAID, invoice=2, payment=51)
+        return file.booking(BANK, DEBTORS, 119.0, 'Teil 3', group=901, day=PAID, invoice=2, payment=51) if late else file
+    run(db, source(1, False).write(tmp_path / 'a.fdb'))
+    assert run(db, source(1, True).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == []
+    assert payments_of(db, '2026002') == [(movements(db)[0][0], 595000, 'bank'), (entry_id(db, 'Teil 3'), 1190000, 'entry')]                # Vorbedingung
+    _result, payments = run(db, source(3, True).write(tmp_path / 'c.fdb'))
+    assert payments['payments_linked'] == 0 and payments['payment_warnings'] == [of_other('2026003', '2026001', amount='59,50')]
+
+
+def test_the_rest_of_a_movement_makes_no_room_at_an_entry_that_is_assigned(db, tmp_path):
+    """Die Zahlung hängt an ihrem Satz, der erst später unter eine Sammelzahlung kam. Gibt die Quelle sie einer anderen Rechnung, zählt der Platz am Satz."""
+    def source(first, **bank):
+        return (WisoFile(**bank).invoice(1, '2026001').invoice(2, '2026002')
+                .booking(BANK, DEBTORS, 119.0, 'Teil 1', group=900, day=PAID, invoice=first, payment=51)
+                .booking(BANK, DEBTORS, 381.0, 'Teil 2', group=900, day=PAID, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    path = source(2, **with_line(500.0)).write(tmp_path / 'b.fdb')
+    for _again in range(2):
+        _result, payments = run(db, path)
+        assert payments['payments_linked'] == 0 and payments['payment_warnings'] == [of_other('2026002', '2026001')]
+    assert payments_of(db, '2026001') == [(entry_id(db, 'Teil 1'), 1190000, 'entry')] and parent_of(db, entry_id(db, 'Teil 1')) == movements(db)[0][0]
+
+
+def test_two_payments_of_one_movement_do_not_pass_the_part_that_the_user_gave_to_another_invoice(db, tmp_path):
+    """Jede für sich fände neben der Zuordnung des Nutzers Platz, beide zusammen nicht."""
+    def source(second):
+        return (WisoFile(**with_line(182.0)).invoice(1, '2026001', gross=162.0).invoice(2, '2026002', gross=300.0, paystate=10)
+                .booking(BANK, DEBTORS, 81.0, 'Teil 1', group=900, day=PAID, invoice=1, payment=51)
+                .booking(BANK, DEBTORS, 81.0, 'Teil 2', group=901, day=PAID, invoice=second, payment=51))
+    run(db, source(None).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026001')
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = 'Teil 1'")
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    assert [row[1] for row in payments_of(db, '2026002')] == [1010000]          # was der Satz darunter frei lässt
+
+    path = source(1).write(tmp_path / 'b.fdb')
+    for linked in (1, 0):
+        _result, payments = run(db, path)
+        assert payments['payments_linked'] == linked and payments['payment_warnings'] == [of_other('2026001', '2026002', 'Bitte prüfen', '81,00')]
+
+
+def test_a_payment_without_room_beside_another_of_its_invoice_is_named_once(db, tmp_path):
+    """Den einen Satz hat der Nutzer von der Bewegung gelöst und ihren Rest einer anderen Rechnung zugeordnet: Zugeordnet wird nur der, der noch darunter steht."""
+    path = (WisoFile(**with_line(171.0)).invoice(1, '2026001', gross=90.0).invoice(2, '2026002', paystate=10)
+            .booking(BANK, DEBTORS, 30.0, 'Teil 1', group=900, day=PAID, invoice=1, payment=51)
+            .booking(BANK, DEBTORS, 60.0, 'Teil 2', group=901, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026001')
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = 'Teil 2'")
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    for linked in (1, 0):
+        _result, payments = run(db, path)
+        assert payments['payments_linked'] == linked and payments['payment_warnings'] == [
+            'Rechnung 2026001: Die Zahlung über 60,00 € ist nicht zugeordnet – ihre Buchung ist noch der Rechnung 2026002 zugeordnet. Bitte prüfen.']
+
+
+def test_one_invoice_does_not_get_the_money_of_a_movement_twice_unnamed(db, tmp_path):
+    """Die Zahlung hängt an ihrem Satz, den der Nutzer geändert und gelöst hat; dann ordnet er derselben Rechnung die Bewegung zu."""
+    def source(**bank):
+        return (WisoFile(**bank).invoice(1, '2026001', gross=300.0, paystate=20)
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line(149.0)).write(tmp_path / 'b.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = NULL, Amount = 1180000 WHERE ID = ?', (entry_id(db, 'Zahlung'),))
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    assert run(db, path)[1]['payment_warnings'] == [overbooked('2026001', '149,00', '268,00')]
+
+
+def test_a_fee_kept_back_makes_room_for_the_whole_payments(db, tmp_path):
+    """Angekommen sind 300 €: 119 € und 190 €, davon 9 € Gebühr."""
+    def source(**bank):
+        return (paid_invoice(**bank).invoice(2, '2026002', gross=300.0, paystate=10)
+                .booking(SUPPLIES, BANK, 9.0, 'Gebühr', group=900, day=PAID, payment=51))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line(300.0)).write(tmp_path / 'b.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
+    assert [row[1] for row in payments_of(db, '2026002')] == [1900000]
+    assert run(db, path)[1]['payment_warnings'] == []
+    execute(db, 'UPDATE InvoicePayments SET Amount = 1910000 WHERE BookingID = ?', (movement,))
+    assert run(db, path)[1]['payment_warnings'] == [shared('2026001', '2026002', ' – bitte prüfen')]
+
+
+@pytest.mark.parametrize('first,second', [((DEBTORS, BANK), (REVENUE, WAITING)), ((DEBTORS, CLEARING), (CLEARING, BANK))],
+                         ids=['Erlös zurückgebucht', 'über das Verrechnungskonto'])
+@pytest.mark.parametrize('whole', [True, False])
+def test_a_refund_moved_to_another_credit_note_is_not_counted_twice(db, tmp_path, first, second, whole):
+    """Unter der Erstattung steht noch ein Satz mit dem umgekehrten Vorzeichen, der die Gutschrift nennt oder nicht (``whole``). Eine Gebühr ist er nicht: Platz
+    für zwei macht er nicht."""
+    def source(invoice):
+        return (WisoFile(**with_line(-119.0)).invoice(1, '2026001', gross=-119.0).invoice(2, '2026002', gross=-119.0, paystate=10)
+                .booking(*first, 119.0, 'Satz 1', group=900, day=PAID, invoice=invoice, payment=51)
+                .booking(*second, 119.0, 'Satz 2', group=900, day=PAID, invoice=invoice if whole else None, payment=51))
+    run(db, source(1).write(tmp_path / 'a.fdb'))
+    assert len(children(db, movements(db)[0][0])) == 2 and len(payments_of(db, '2026001')) == 1             # Vorbedingung
+    _result, payments = run(db, source(2).write(tmp_path / 'b.fdb'))
+    assert payments['payments_linked'] == 0 and payments_of(db, '2026002') == []
+    assert payments['payment_warnings'] == [
+        'Rechnung 2026002: Die Zahlung über -119,00 € ist nicht zugeordnet – ihre Buchung ist noch der Rechnung 2026001 zugeordnet. Dort entfernen und den '
+        'Import wiederholen.']
+
+
+def test_a_refund_on_the_movement_makes_no_room_for_a_payment(db, tmp_path):
+    """100 € kamen an: 100 € und 19 €, davon 19 € der zweiten Rechnung zurückgezahlt und an der Bewegung zugeordnet. Die anderen 19 € hat der Nutzer gelöst und der
+    vierten gegeben; dann nennt die Quelle für sie die dritte."""
+    def source(invoice):
+        return (WisoFile(**with_line(100.0)).invoice(1, '2026001', gross=100.0).invoice(2, '2026002', gross=50.0, paystate=20)
+                .invoice(3, '2026003', gross=19.0).invoice(4, '2026004', gross=19.0, paystate=10)
+                .booking(BANK, DEBTORS, 100.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)
+                .booking(BANK, DEBTORS, 19.0, 'Kleine Zahlung', group=900, day=PAID, invoice=invoice, payment=51)
+                .booking(DEBTORS, BANK, 19.0, 'Rückzahlung', group=900, day=PAID, invoice=2, payment=51))
+    run(db, source(None).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    assert payments_of(db, '2026002') == [(movement, -190000, 'bank')]          # Vorbedingung
+    detach(db, 'Kleine Zahlung')
+    assert db.assign_invoice_payment(invoice_id(db, '2026004'), movement).ok
+    _result, payments = run(db, source(3).write(tmp_path / 'b.fdb'))
+    assert payments['payments_linked'] == 0 and payments_of(db, '2026003') == []
+    assert payments['payment_warnings'] == [
+        'Rechnung 2026003: Die Zahlung über 19,00 € ist nicht zugeordnet – ihre Buchung ist noch der Rechnung 2026004 zugeordnet. Bitte prüfen.']
+
+
+def test_a_refund_assigned_at_its_entry_makes_no_room_for_a_payment(db, tmp_path):
+    """100 € kamen an: 219 € und eine Rückzahlung von 119 €, die der Nutzer an ihrem Satz zugeordnet hat. Jetzt gehören die 219 € der dritten Rechnung, an der
+    Bewegung hängen aber noch 50 € der ersten; die Rückzahlung nennt keine Rechnung mehr."""
+    def source(first, second, refund):
+        file = WisoFile(**with_line(100.0)).invoice(1, '2026001', gross=50.0, paystate=10).invoice(2, '2026002', gross=-119.0, paystate=10)
+        return (file.invoice(3, '2026003', gross=219.0, paystate=10).booking(BANK, DEBTORS, 50.0, 'Teil 1', group=900, day=PAID, invoice=first, payment=51)
+                .booking(BANK, DEBTORS, 169.0, 'Teil 2', group=900, day=PAID, invoice=second, payment=51)
+                .booking(DEBTORS, BANK, 119.0, 'Rückzahlung', group=900, day=PAID, invoice=refund, payment=51))
+    run(db, source(1, None, None).write(tmp_path / 'a.fdb'))
+    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Rückzahlung'), -119.0)
+    _result, payments = run(db, source(3, 3, None).write(tmp_path / 'b.fdb'))
+    assert payments['payments_linked'] == 0
+    assert payments['payment_warnings'] == [of_other('2026003', '2026001', amount='219,00'), stray('2026002', '-119,00')]
+
+
+def test_an_overbooked_movement_is_named_with_the_amount_of_the_books(db, tmp_path):
+    """100 € kamen an, 19 € hielt eine Gebühr zurück. Zu viel ist erst, was über 119 € zugeordnet ist; in den Büchern steht die Buchung aber mit 100 €."""
+    path = (WisoFile(**with_line(100.0)).invoice(1, '2026001', gross=300.0, paystate=20)
+            .booking(SUPPLIES, BANK, 19.0, 'Gebühr', group=900, day=PAID, payment=51)
+            .booking(BANK, DEBTORS, 50.0, 'Anzahlung', group=901, day=PAID, invoice=1)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    for amount, named in ((1190000, []), (1300000, [overbooked('2026001', '100,00', '130,00')])):
+        execute(db, 'UPDATE InvoicePayments SET Amount = ? WHERE BookingID = ?', (amount, movement))
+        assert run(db, path)[1]['payment_warnings'] == named
+
+
+def test_the_discount_that_the_app_booked_makes_no_room(db, tmp_path):
+    """Skonto hat niemand einbehalten: 116,62 € kamen an, und mehr hat die Bewegung nicht zu verteilen."""
+    path = (WisoFile(**with_line(116.62)).invoice(1, '2026001', day='2026-02-15', paystate=10).invoice(2, '2026002', gross=300.0, paystate=20)
+            .booking(BANK, DEBTORS, 50.0, 'Anzahlung', group=901, day=PAID, invoice=2)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    execute(db, 'UPDATE Invoices SET SkontoDays = 14, SkontoPercent = 2')
+    assert db.assign_invoice_payment(invoice_id(db), movement, skonto=True).ok and open_amount(db, '2026001') == 0
+    assert run(db, path)[1]['payment_warnings'] == []
+    db.link_invoice_to_transaction(invoice_id(db, '2026002'), movement, 2.38)
+    assert run(db, path)[1]['payment_warnings'] == [overbooked('2026001', '116,62', '119,00', '2026002')]
 
 
 def test_a_transfer_that_counts_as_a_payment_is_named_at_two_invoices_too(db, tmp_path):
@@ -1019,6 +1744,175 @@ def test_the_free_rest_that_the_user_has_assigned_is_no_finding(db, tmp_path, fi
     _result, payments = run(db, path)
 
     assert (payments['payments_linked'], payments['payment_warnings']) == (0, []) and snapshot(db) == stock
+
+
+@pytest.mark.parametrize('removed', ['bank', 'entry'])
+def test_a_movement_that_the_app_has_booked_alone_is_no_rest(db, tmp_path, removed):
+    """Die Zahlung ist an ihrem Satz zugeordnet, und der Nutzer hat ihre Bewegung noch einmal zugeordnet. Dass beide eins sind, sagt erst die nächste Datei: Unter der
+    Bewegung steht kein Satz der Datei, neben dem etwas frei wäre."""
+    def source(payment):
+        return (WisoFile(**with_line()).invoice(1, '2026001', gross=238.0, paystate=20)
+                .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day='2026-02-02', invoice=1, payment=payment))
+    run(db, source(None).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), movements(db)[0][0]).ok and open_amount(db, '2026001') == 0
+    path = source(51).write(tmp_path / 'b.fdb')
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026001: Die Zahlung über 119,00 € ist doppelt zugeordnet (Buchungssatz und Bankbewegung) – bitte eine der Zuordnungen entfernen.']
+
+    ((link,),) = query(db, 'SELECT p.ID FROM InvoicePayments p JOIN Bookings b ON b.ID = p.BookingID WHERE b.BookingType = ?', (removed,))
+    db.unassign_invoice_payment(link)
+
+    assert run(db, path)[1]['payment_warnings'] == [] and len(payments_of(db, '2026001')) == 1 and open_amount(db, '2026001') == minor('119.00')
+
+
+def test_a_payment_detached_from_its_movement_and_assigned_there_again_is_named(db, tmp_path):
+    """Unter der Bewegung steht noch ein anderer Satz; den der Zahlung hat der Nutzer von ihr gelöst und dann den Rest der Rechnung zugeordnet – dasselbe Geld."""
+    def source(**bank):
+        payment = 51 if bank else None
+        return (WisoFile(**bank).invoice(1, '2026001', gross=238.0, paystate=20).booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=payment)
+                .booking(BANK, 8400, 81.0, 'Anderes', group=901, day=PAID, payment=payment))
+    run(db, source().write(tmp_path / 'a.fdb'))
+    path = source(**with_line(200.0)).write(tmp_path / 'b.fdb')
+    assert run(db, path)[1]['payment_warnings'] == []
+    ((movement, _day, _amount),) = movements(db)
+    assert parent_of(db, entry_id(db, 'Zahlung')) == parent_of(db, entry_id(db, 'Anderes')) == movement
+    execute(db, 'UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = ?', ('Zahlung',))
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok and open_amount(db, '2026001') == 0
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026001: Die Zahlung über 119,00 € ist doppelt zugeordnet (Buchungssatz und Bankbewegung) – bitte eine der Zuordnungen entfernen.']
+
+
+def test_a_payment_of_the_app_that_the_source_books_in_the_same_words_stays_single(db, tmp_path):
+    """Der Nutzer hat der Rechnung einen Teil der Bewegung zugeordnet, und die Quelle bucht später dieselbe Zahlung mit genau dem Text der App: Der Import
+    übernimmt deren Satz. Die Zuordnung gehört zu ihm, nicht zu einem Rest neben ihm."""
+    def source(paid):
+        file = (WisoFile(**with_line(300.0)).invoice(1, '2026001', gross=238.0, paystate=10)
+                .booking(DEBTORS, WAITING, 238.0, 'Forderung', group=700, day='2026-01-10', invoice=1, ref='2026001'))
+        return file.booking(BANK, DEBTORS, 119.0, 'Zahlung zu Re. 2026001', group=900, day=PAID, invoice=1, payment=51, ref='2026001') if paid else file
+    run(db, source(False).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), movements(db)[0][0], amount=119.0).ok
+    there, path = payments_of(db, '2026001'), source(True).write(tmp_path / 'b.fdb')
+    for adopted in (1, 0):
+        result, payments = run(db, path)
+        assert (result['adopted'], payments['payments_linked'], payments['payment_warnings']) == (adopted, 0, [])
+        assert payments_of(db, '2026001') == there and open_amount(db, '2026001') == minor('119.00')
+
+
+def test_the_entries_of_the_app_that_the_import_took_over_belong_to_the_source(db, tmp_path):
+    """Der Import hat alle Sätze übernommen, die die App für eine Zuordnung geschrieben hat. Nimmt die Quelle die Zahlung der Rechnung wieder weg, steht das im
+    Ergebnis wie bei jeder anderen."""
+    def source(booked, invoice=1):
+        file = (WisoFile(**with_line()).invoice(1, '2026001', paystate=10)
+                .booking(DEBTORS, WAITING, 119.0, 'Forderung', group=700, day='2026-01-10', invoice=1, ref='2026001'))
+        for sides, words in (((BANK, DEBTORS), 'Zahlung'), ((WAITING, REVENUE), 'Umb.')) if booked else ():
+            file.booking(*sides, 119.0, f'{words} zu Re. 2026001', group=900, day=PAID, invoice=invoice, payment=51, ref='2026001')
+        return file
+    run(db, source(False).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), movements(db)[0][0]).ok
+    result, payments = run(db, source(True).write(tmp_path / 'b.fdb'))
+    assert (result['adopted'], payments['payments_linked'], payments['payment_warnings']) == (2, 0, [])
+    assert run(db, source(True, None).write(tmp_path / 'c.fdb'))[1]['payment_warnings'] == [stray('2026001')]
+
+
+def test_what_the_user_assigned_of_the_payment_itself_makes_way_for_it(db, tmp_path):
+    """Den Satz hat der Nutzer von der Bewegung gelöst und ihr Geld selbst zugeordnet, aber nur, was der Rechnung fehlte: Dem Rat zu folgen, kostet nichts."""
+    path = (WisoFile(**with_line()).invoice(1, '2026001', gross=100.0).booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)
+            .write(tmp_path / 'a.fdb'))
+    run(db, path)
+    unassign(db, '2026001')
+    execute(db, "UPDATE Bookings SET ParentBooking_ID = NULL WHERE Text = 'Zahlung'")
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026001: Zugeordnet sind 100,00 €, nach der Datenbank müssten es 119,00 € sein – die Zuordnung entfernen und den Import wiederholen.']
+    unassign(db, '2026001')
+    assert run(db, path)[1]['payment_warnings'] == [] and payments_of(db, '2026001') == [(movement, 1190000, 'bank')]
+
+
+def test_the_rest_beside_an_entry_changed_in_the_app_is_other_money(db, tmp_path):
+    """181 € auf dem Konto, davon bucht die Datei 81 €. Der Nutzer hat den Satz auf 100 € geändert und die übrigen 81 € zugeordnet: Gleich hoch, aber daneben."""
+    path = (WisoFile(**with_line(181.0)).invoice(1, '2026001', gross=300.0, paystate=20)
+            .booking(BANK, DEBTORS, 81.0, 'Teil', group=900, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, _day, _amount),) = movements(db)
+    unassign(db, '2026001')
+    execute(db, "UPDATE Bookings SET Amount = 1000000 WHERE Text = 'Teil'")
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok and payments_of(db, '2026001') == [(movement, 810000, 'bank')]
+    assert run(db, path)[1]['payment_warnings'] == [
+        'Rechnung 2026001: Die Zahlung über 81,00 € ist nicht zugeordnet – ihr Buchungssatz steht nicht (mehr) so in den Büchern.']
+
+
+def test_a_payout_that_the_app_has_booked_alone_is_no_rest(db, tmp_path):
+    """Der Nutzer hat die Auszahlung zugeordnet, 115,50 € nach Abzug der Gebühr. Die neuere Datei führt die Zahlung auf dem zweiten Konto und die Auszahlung."""
+    bank_account(db, 'Zweitkonto', 1810)
+    run(db, WisoFile(**with_line(115.5)).invoice(1, '2026001', gross=238.0, paystate=10).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), movements(db)[0][0]).ok
+    path = (WisoFile(**with_line(115.5)).invoice(1, '2026001', gross=238.0, paystate=20)
+            .booking(1210, DEBTORS, 119.0, 'Zahlung', group=900, day='2026-02-18', invoice=1)
+            .booking(BANK, 1210, 115.5, 'Auszahlung', group=901, day=PAID, invoice=1, payment=51)).write(tmp_path / 'b.fdb')
+    twice = ('Rechnung 2026001: Zugeordnet ist auch die Umbuchung über 115,50 € zwischen zwei Zahlungskonten – das ist dieselbe Zahlung noch einmal, bitte diese '
+             'Zuordnung entfernen.')
+
+    result, payments = run(db, path)
+
+    assert result['bank_booked_in_app'] == 1 and payments['payments_linked'] == 1 and payments['payment_warnings'][0] == twice
+    assert run(db, path)[1]['payment_warnings'] == [twice]
+    db.unassign_invoice_payment(query(db, 'SELECT ID FROM InvoicePayments ORDER BY ID')[0][0])
+    assert run(db, path)[1]['payment_warnings'] == [] and open_amount(db, '2026001') == minor('119.00')
+
+
+def part_beside_the_rest(invoice, gross=200.0):
+    """200 € auf dem Konto, davon bucht die Datei 81 €; ``invoice``: die Rechnung, die ihr Satz nennt."""
+    return (WisoFile(**with_line(200.0)).invoice(1, '2026001', gross=gross, paystate=10)
+            .booking(BANK, DEBTORS, 81.0, 'Teil', group=900, day=PAID, invoice=invoice, payment=51))
+
+
+def test_a_payment_beside_the_assigned_rest_goes_to_its_entry(db, tmp_path):
+    """Den Rest des Umsatzes hat der Nutzer zugeordnet; dann nennt die Quelle an ihrem Satz dieselbe Rechnung. Beides ist Geld für sie."""
+    run(db, part_beside_the_rest(None).write(tmp_path / 'a.fdb'))
+    ((movement, _day, _amount),) = movements(db)
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok and open_amount(db, '2026001') == minor('81.00')
+    path = part_beside_the_rest(1).write(tmp_path / 'b.fdb')
+
+    _result, payments = run(db, path)
+
+    both = [(movement, 1190000, 'bank'), (entry_id(db, 'Teil'), 810000, 'entry')]
+    assert (payments['payments_added'], payments['payment_warnings']) == (['2026001: 81,00 €'], [])
+    assert payments_of(db, '2026001') == both and open_amount(db, '2026001') == 0
+    stock = snapshot(db)
+    assert run(db, path)[1]['payment_warnings'] == [] and snapshot(db) == stock
+    db.unassign_invoice_payment(query(db, 'SELECT ID FROM InvoicePayments WHERE BookingID = ?', (movement,))[0][0])
+    assert run(db, path)[1]['payment_warnings'] == [] and open_amount(db, '2026001') == minor('119.00')
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok                 # der Rest lässt sich von Hand wieder zuordnen
+    assert payments_of(db, '2026001') == both[::-1] and open_amount(db, '2026001') == 0
+
+
+def test_the_assigned_rest_stands_for_the_part_that_the_user_has_deleted(db, tmp_path):
+    """Zwei Teile einer Zahlung unter einem Umsatz: Den zweiten Satz hat der Nutzer gelöscht und seinen Betrag selbst zugeordnet. Der erste kommt an seinen Satz."""
+    path = split_payment(**with_line()).write(tmp_path / 'a.fdb')
+    run(db, path)
+    ((movement, minor_there, _type),) = payments_of(db, '2026001')
+    (first, second) = query(db, "SELECT ID, Amount FROM Bookings WHERE BookingType = 'entry' ORDER BY ID")
+    assert minor_there == first[1] + second[1] == 1190000
+    db.delete_transaction(second[0])
+    unassign(db, '2026001')
+    assert db.assign_invoice_payment(invoice_id(db), movement).ok
+
+    _result, payments = run(db, path)
+
+    assert payments['payment_warnings'] == [] and payments_of(db, '2026001') == [(movement, second[1], 'bank'), (first[0], first[1], 'entry')]
+    assert open_amount(db, '2026001') == 0
+    stock = snapshot(db)
+    assert run(db, path)[1]['payment_warnings'] == [] and snapshot(db) == stock
+
+
+def test_a_payment_beside_the_assigned_rest_does_not_overpay_the_invoice(db, tmp_path):
+    run(db, part_beside_the_rest(None, 119.0).write(tmp_path / 'a.fdb'))
+    assert db.assign_invoice_payment(invoice_id(db), movements(db)[0][0]).ok
+    stock = snapshot(db)[-1]
+    assert run(db, part_beside_the_rest(1, 119.0).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [
+        'Rechnung 2026001: Die Zahlung über 81,00 € ist nicht zugeordnet – mit den schon zugeordneten wäre die Rechnung überzahlt.']
+    assert snapshot(db)[-1] == stock
 
 
 def test_only_entries_that_move_the_bank_fill_a_movement(db, tmp_path):

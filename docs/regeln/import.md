@@ -535,22 +535,34 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   seine Bewegung, die Bewegung ihres Umsatzes), bevor eine neue entsteht – sonst stünde sie doppelt an der Rechnung. Nicht lockern.
   - Eine **Umbuchung** zwischen zwei Zahlungskonten (Verrechnungskonto an Bank) ist keine zweite Zahlung, soweit ein anderer Satz der Rechnung ihr Geld zeigt;
     zeigt kein Satz eine Zahlung, ist sie es selbst (`split_bookings`). Bleibt es ungewiss, zählt sie, soweit die Rechnung damit nicht überzahlt ist – und
-    steht in jedem Fall im Ergebnis.
+    steht in jedem Fall im Ergebnis. Über den Rechnungsbetrag hinaus zählt keine Umbuchung, ohne genannt zu werden.
   - **Keine Buchung bezahlt zwei Rechnungen** (`other_invoices`): Hängt sie schon an einer anderen, der die Datei sie nicht gibt, und hat sie keinen Platz für
-    beide, wird nicht zugeordnet.
+    beide, wird nicht zugeordnet. Belegt ist, was an ihr und an ihren Sätzen hängt, auch von derselben Rechnung. Platz sind ihr Betrag und was davon einbehalten
+    wurde (`_kept_back`): Sätze in der Gegenrichtung mit genau einer Seite auf einem Zahlungskonto, die zu keiner Rechnung gehören. Skonto und Erstattung der
+    App, ein zurückgebuchter Erlös und eine Umbuchung machen keinen Platz. Zum Schluss prüft `_overbooked_payments` den fertigen Stand: Hängt an einer Buchung
+    mehr, als sie hat, steht es im Ergebnis – außer die Datei selbst führt es so (nicht, wenn die App eine der Zuordnungen geschrieben hat, und nicht, wenn ein
+    Satz nur in der App unter der Bewegung steht und die Datei deren Kontoumsatz einem anderen Vorgang gibt) oder die anderen Hinweise erklären es (trügen
+    deren Rechnungen, was ihnen die Datei dort gibt, wäre für alles Platz).
   - Eine gleich hohe Zuordnung an einer fremden Buchung gilt als dieselbe Zahlung, außer es sind zwei verschiedene Kontoumsätze der Datei oder mehr als
     `SAME_MOVEMENT_DAYS` Tage dazwischen (Raten).
   - **In der Quelle umgehängt oder gelöst** (`strays`): Eine Zuordnung an einer Buchung, die die Datei selbst gebucht hat und dieser Rechnung nicht gibt, steht im
-    Ergebnis – die Rechnung sähe sonst still bezahlt aus. Kein Hinweis an einer Rechnung, die die Datei nicht kennt.
-  - **In der App zugeordnet** (`Link.by_app`, erkannt an den markierten Sätzen unter der Bewegung wie in `_payment_children`): Das ist der freie Rest der
-    Bewegung, anderes Geld als das der Datei. Ein solcher Rest gilt nie als doppelt oder umgehängt.
-  - **Zum Entfernen rät ein Hinweis nur, wenn danach keine Zahlung fehlt oder der nächste Import sie wieder zuordnet.** Verloren wäre sie an einer in der App
-    stornierten Rechnung, an einer mit anderem Betrag, an einer, die die Datei nicht kennt, und wenn ihr Satz nicht in den Büchern steht.
+    Ergebnis – die Rechnung sähe sonst still bezahlt aus. Das gilt auch an der Bewegung ihres Kontoumsatzes, von der der Satz in der App gelöst wurde. Kein
+    Hinweis an einer Rechnung, die die Datei nicht kennt.
+  - **In der App zugeordnet** (`Link.by_app`, erkannt an den markierten Sätzen unter der Bewegung wie in `_payment_children`) ist, was die Sätze unter einer
+    Bewegung frei lassen. Neben einer Zahlung, deren Satz dort steht, ist es also anderes Geld (`_can_stand_for`): nie doppelt, nie umgehängt, und die Zahlung
+    selbst kommt daneben an ihren Satz. Steht ihr Satz woanders oder nicht in den Büchern, kann es ihr Geld sein – dann ist es eine Zuordnung wie jede andere.
+    Ebenso, wenn der Import den Satz übernommen hat, den die App für diese Zuordnung geschrieben hat (gleicher Tag, Betrag und Text wie in der Datei).
+  - **Zum Entfernen rät ein Hinweis nur, wenn danach keine Zahlung fehlt oder der nächste Import sie wieder zuordnet.** Das zeigt ein Probelauf ohne die
+    Zuordnung (`come_back`), auch für die andere Rechnung, bei der etwas zu entfernen wäre (`_plan_invoices`). Verloren wäre die Zahlung zum Beispiel an einer
+    in der App stornierten Rechnung, an einer mit anderem Betrag, ohne ihren Satz und neben einer anderen Rechnung, die an ihrer Buchung bleibt. Was die App
+    zugeordnet hat, bringt kein Import zurück: Dazu rät er nur, wenn es sicher dasselbe Geld ist, sonst heißt es „bitte prüfen“.
   - Rechnung **in der App storniert:** gelesen zusammen mit Stornorechnung und Ersatzrechnung; zugeordnet wird nur noch eine Erstattung bis zum Guthaben.
   - Vorhandene Zuordnungen ändert, versetzt oder löscht der Import nie. Was nicht zusammenpasst (doppelt zugeordnet, anderer Betrag, an einer anderen
     Buchung, die Rechnung wäre überzahlt, Satz fehlt, Rechnung in der App storniert oder mit anderem Betrag), steht in `payment_warnings` – eine Erstattung
-    ohne Satz auch, wenn die Rechnung gedeckt aussieht.
-  - Mehrere Sätze einer Rechnung unter einer Bewegung ergeben EINE Zuordnung mit ihrer Summe.
+    ohne Satz auch, wenn die Rechnung gedeckt aussieht, und eine Zuordnung aus einem früheren Import, deren Betrag nicht zur Datei passt, auch, wenn kein Satz
+    ihrer Zahlung in den Büchern steht (gelöscht, ausgelassen, Betrag in der Quelle geändert).
+  - Mehrere Sätze einer Rechnung unter einer Bewegung ergeben EINE Zuordnung mit ihrer Summe. Trägt die Bewegung schon einen Teil davon, kommen die übrigen an
+    ihren Satz (`_paid_by`, `per_booking`).
   - **Eine in der App entfernte Zuordnung kommt zurück**, wenn die Datenbank die Zahlung führt: Von Hand ließe sie sich nicht wieder anlegen (die Bewegung hat ihre
     Sätze schon). `payments_added` nennt jede neue Zuordnung an einer Rechnung, die in der App schon geändert war.
   - `tests/test_wiso_payments.py` (die Regeln), `tests/test_wiso_fdb_reimport.py`, Anlagen: `tests/test_wiso_fdb_reimport_assets.py`
