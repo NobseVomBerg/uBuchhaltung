@@ -1482,7 +1482,7 @@ def test_the_count_of_unbalanced_movements_is_zero_when_the_entries_add_up_and_f
 
 FULL = {'bank_accounts_created': [1800, 1810], 'bank_movements': 7, 'bank_entries_linked': 5, 'bank_movements_open': 2, 'bank_lines_unassigned': 4,
         'bank_accounts_unassigned': [1500, 1505], 'bank_lines_blocked': 6, 'bank_accounts_blocked': [1810], 'bank_lines_unusable': 8, 'bank_accounts_declined': [1820, 1830],
-        'bank_lines_booked': 9, 'bank_movements_differ': 10, 'bank_entries_missing': 11, 'bank_unbalanced': 12}
+        'bank_lines_booked': 9, 'bank_movements_differ': 10, 'bank_entries_missing': 11, 'bank_unbalanced': 12, 'bank_booked_in_app': 13}
 
 
 def test_the_page_names_every_count_of_the_step():
@@ -1497,7 +1497,8 @@ def test_the_page_names_every_count_of_the_step():
     assert '9 Kontoumsätze nicht übernommen: Ihre Buchungssätze hängen schon an einer Bankbewegung' in html
     assert '10 Kontoumsätze treffen auf eine früher angelegte Bankbewegung mit anderem Konto oder Betrag' in html
     assert '11 Buchungssätze ließen sich nicht an ihre neue Bankbewegung hängen' in html
-    assert 'Bei 12 neuen Bankbewegungen ergeben die Buchungssätze nicht den Betrag' in html
+    assert 'Bei 12 Bankbewegungen dieses Imports ergeben die Buchungssätze nicht den Betrag' in html
+    assert '13 Buchungssätze der Datenbank nicht angelegt: Ihr Kontoumsatz oder ein anderer desselben Vorgangs ist in der App schon gebucht.' in html
     assert _import_notices(FULL).count('Kontoumsätze') == html.count('Kontoumsätze')          # die Ergebnisseite zeigt dieselben Zeilen
 
 
@@ -1506,7 +1507,7 @@ def test_the_page_names_every_count_of_the_step():
                                            ('bank_lines_blocked', 'Bewegungen anderer Herkunft (Kontoauszüge oder von Hand gebucht)'), ('bank_lines_unusable', 'ohne Buchungstag'),
                                            ('bank_accounts_declined', 'nicht als Zahlungskonto angelegt (1820, 1830)'), ('bank_lines_booked', 'hängen schon an einer Bankbewegung'),
                                            ('bank_movements_differ', 'mit anderem Konto oder Betrag'), ('bank_entries_missing', 'ließen sich nicht an ihre neue Bankbewegung'),
-                                           ('bank_unbalanced', 'ergeben die Buchungssätze nicht den Betrag')])
+                                           ('bank_unbalanced', 'ergeben die Buchungssätze nicht den Betrag'), ('bank_booked_in_app', 'ist in der App schon gebucht')])
 def test_each_line_stands_alone_and_only_with_its_own_count(key, fragment):
     html = _fdb_bank_lines({key: FULL[key]})
     assert fragment in html and html.count('<p>') == 1
@@ -1523,7 +1524,7 @@ def test_the_removed_counter_of_cash_lines_gives_no_line():
 
 
 @pytest.mark.parametrize('key', ['bank_movements', 'bank_lines_unassigned', 'bank_lines_blocked', 'bank_lines_unusable', 'bank_lines_booked',
-                                 'bank_movements_differ', 'bank_entries_missing', 'bank_unbalanced'])
+                                 'bank_movements_differ', 'bank_entries_missing', 'bank_unbalanced', 'bank_booked_in_app'])
 @pytest.mark.parametrize('value', ['3', [3], -1, True, False, 0, None, 2.5, {}], ids=repr)
 def test_a_broken_count_gives_no_line_and_no_error(key, value):
     assert _fdb_bank_lines({key: value}) == ''

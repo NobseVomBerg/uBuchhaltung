@@ -1389,13 +1389,14 @@ def test_a_payment_that_cannot_be_linked_gives_the_fixed_sentence(db, monkeypatc
         'buyer_name': 'Kim Käufer', 'buyer_company': 'Käufer AG', 'tax_rate': 0.19, 'sum_net': 100.0, 'tax_amount': 19.0,
         'sum_gross': 119.0, 'amount_due': 119.0, 'status': 'sent'})
     execute(db, "INSERT INTO Bookings (DateBooking, Amount, BookingType, SourceGroup) VALUES ('2026-01-02', 1190000, 'entry', 'G1')")
-    data = SimpleNamespace(invoices=[SimpleNamespace(source_id=7, number='W-1')],
-                           bookings=[SimpleNamespace(invoice_id=7, account=1460, counter_account=10000, group='G1', amount=119.0)])
+    data = SimpleNamespace(invoices=[SimpleNamespace(source_id=7, number='W-1', sum_gross=119.0)],
+                           bookings=[SimpleNamespace(source_id=None, invoice_id=7, account=1460, counter_account=10000, group='G1', amount=119.0,
+                                                     date='2026-01-02', bank_line=None)])
 
     def failing(self, *args):
         raise ValueError('Booking 1 is already linked to invoice 1 in /geheim/pfad')
-    monkeypatch.setattr(type(db), 'link_invoice_to_transaction', failing)
-    result = {'payments_linked': 0, 'payment_warnings': [], 'errors': []}
+    monkeypatch.setattr(type(db), '_link_payment', failing)
+    result = {'payments_linked': 0, 'payments_added': [], 'payment_warnings': [], 'errors': []}
 
     db._link_wiso_invoice_payments(data, result)
 

@@ -78,6 +78,20 @@ def _fdb_result_rows(rows):
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _fdb_texts(value):
+    """Die Sätze einer gespeicherten Ergebnisliste (``payment_warnings``, ``payments_added``): Was keine Liste ist, gilt als leer, und Einträge, die kein
+    Text sind, übergeht die Seite (die Datei kann von Hand verändert sein)."""
+    return [text for text in value if isinstance(text, str)] if isinstance(value, list) else []
+
+
+def _text_list(texts, limit=40):
+    """Sätze als Aufzählung, höchstens ``limit``, der Rest als Zahl – alles maskiert."""
+    s = '<ul>' + ''.join(f'<li>{_html.escape(str(text))}</li>' for text in texts[:limit])
+    if len(texts) > limit:
+        s += f'<li>… und {len(texts) - limit} weitere</li>'
+    return s + '</ul>'
+
+
 def _fdb_rows_table(rows):
     """Datum, Betrag, Text und Buchungs-ID der Zeilen aus :func:`_fdb_result_rows` als Tabelle."""
     s = '<table><tr><th>Datum</th><th>Betrag</th><th>Text</th><th>Buchungs-ID</th></tr>'
@@ -113,12 +127,12 @@ def _result_count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _orphaned_rows_table(rows):
-    """Die verwaisten Zeilen eines WISO-Imports (``orphaned_rows``: ``id``, ``date``, ``amount``, ``account``,
-    ``counter_account``, ``text``) als Tabelle; die Buchungs-ID führt zur Buchung. Alles maskiert: Die ID wird nur
-    dann ein Link, wenn sie eine ganze Zahl ist."""
+def _entry_rows_table(rows, with_id=True):
+    """Buchungssätze aus dem Ergebnis eines WISO-Imports (``date``, ``amount``, ``account``, ``counter_account``, ``text``) als Tabelle – die
+    verwaisten Zeilen (``orphaned_rows``) mit ihrer ``id``, die zur Buchung führt; Sätze, die der Import nicht angelegt hat
+    (``bank_booked_in_app_rows``), haben keine (``with_id=False``). Alles maskiert: Die ID wird nur dann ein Link, wenn sie eine ganze Zahl ist."""
     s = ('<table><tr><th>Datum</th><th>Betrag</th><th>Konto</th><th>Gegenkonto</th><th>Text</th>'
-         '<th>Buchungs-ID</th></tr>')
+         f'{"<th>Buchungs-ID</th>" if with_id else ""}</tr>')
     for row in rows:
         try:
             amount = fmt_eur(row.get('amount'))
@@ -134,7 +148,7 @@ def _orphaned_rows_table(rows):
               f'<td>{_html.escape(str(row.get("account") if row.get("account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("counter_account") if row.get("counter_account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
-              f'<td>{id_cell}</td></tr>')
+              f'{f"<td>{id_cell}</td>" if with_id else ""}</tr>')
     return s + '</table>'
 
 
@@ -152,7 +166,7 @@ STOCK_NOTICE_WISO_ROWS = ('Es gibt bereits {n} Buchungen aus einem Import der WI
                           'sie wieder – auch Sätze, die WISO inzwischen neu angelegt hat (etwa nach einem '
                           'DATEV-Export). Buchungen, die es in WISO nicht mehr gibt, stehen danach in einer Liste und '
                           'müssen von Hand bereinigt werden; in WISO nachträglich geänderte Beträge übernimmt der Import '
-                          'nicht.')
+                          'nicht. In der App gelöschte Buchungen kann er wieder anlegen.')
 STOCK_CONFIRM_LABEL = 'Trotzdem in den vorhandenen Bestand importieren'
 
 
@@ -331,11 +345,11 @@ def _import_notice_items(result):
     if orphan_count:
         s = ''
         s += (f'<h3>\u26a0\ufe0f Nicht mehr in WISO vorhandene Buchungen &ndash; {orphan_count}</h3>'
-              f'<p>{orphan_count} Buchungen aus einem früheren Import stehen nicht mehr in der WISO-Datenbank '
-              '(dort gelöscht oder mit anderem Inhalt neu angelegt). Sie zählen in den Auswertungen weiter mit '
+              f'<p>{orphan_count} Buchungen aus einem früheren Import stehen so nicht mehr in der WISO-Datenbank '
+              '(dort gelöscht, geändert oder neu angelegt). Sie zählen in den Auswertungen weiter mit '
               '&ndash; bitte prüfen und löschen, was doppelt ist.</p>')
         if orphans:
-            s += _orphaned_rows_table(orphans)
+            s += _entry_rows_table(orphans)
             if orphan_count > len(orphans):
                 s += f'<p>Genannt werden die ersten {len(orphans)}.</p>'
         items.append(('warn', s))
@@ -492,6 +506,18 @@ def _fdb_bank_items(result):
         s = ''
         s += (f'<p>ℹ️ {booked} Kontoumsätze nicht übernommen: Ihre Buchungssätze hängen schon an einer Bankbewegung.</p>')
         items.append(('info', s))
+    in_app_rows = _fdb_result_rows(result.get('bank_booked_in_app_rows'))
+    in_app = _result_count(result.get('bank_booked_in_app')) or len(in_app_rows)
+    if in_app:
+        s = ''
+        s += (f'<p>⚠️ {in_app} Buchungssätze der Datenbank nicht angelegt: Ihr Kontoumsatz oder ein anderer desselben Vorgangs ist in der App schon '
+              'gebucht. Soll die Buchung der Datenbank gelten, die der App löschen und den Import wiederholen.</p>')
+        if in_app_rows:
+            s += '<details><summary>Welche Buchungssätze das sind</summary>' + _entry_rows_table(in_app_rows, with_id=False)
+            if in_app > len(in_app_rows):
+                s += f'<p>Genannt werden die ersten {len(in_app_rows)}.</p>'
+            s += '</details>'
+        items.append(('warn', s))
     differ = _result_count(result.get('bank_movements_differ'))
     if differ:
         s = ''
@@ -507,7 +533,7 @@ def _fdb_bank_items(result):
     unbalanced = _result_count(result.get('bank_unbalanced'))
     if unbalanced:
         s = ''
-        s += (f'<p>⚠️ Bei {unbalanced} neuen Bankbewegungen ergeben die Buchungssätze nicht den Betrag der Bewegung '
+        s += (f'<p>⚠️ Bei {unbalanced} Bankbewegungen dieses Imports ergeben die Buchungssätze nicht den Betrag der Bewegung '
               '&ndash; bitte in der Buchungsliste prüfen.</p>')
         items.append(('warn', s))
     return items
@@ -1153,9 +1179,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         if _possible_rows:
             h = ''
             _possible_count = _fdb.get('possible_duplicates_count', len(_possible_rows))
-            h += ('<p>Diese Buchungen gleichen einem neu angelegten Satz in Datum, Konto und '
-                  'Betrag, aber nicht im Text bzw. Gegenkonto. Bitte prüfen und eine von beiden '
-                  'löschen, falls es derselbe Vorgang ist.</p>'
+            h += ('<p>Diese Buchungen gleichen einem neu angelegten Satz in Datum und Betrag, aber nicht in Konto, Gegenkonto oder Text. '
+                  'Bitte prüfen und eine von beiden löschen, falls es derselbe Vorgang ist.</p>'
                   f'<details><summary>Möglicherweise doppelt ({_html.escape(str(_possible_count))})'
                   '</summary>' + _fdb_rows_table(_possible_rows))
             if len(_possible_rows) >= MAX_ADOPTED_ROWS:
@@ -1209,26 +1234,24 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             _items.append(('info', h))
         _invoice_warnings = _fdb.get('invoice_warnings') or []
         if _invoice_warnings:
-            h = ''
-            h += (f'<h3>⚠️ Auffälligkeiten bei Rechnungen '
-                  f'&ndash; {len(_invoice_warnings)}</h3>'
-                  '<p>Die Rechnungen sind übernommen; diese Punkte lohnen '
-                  'einen Blick:</p><ul>')
-            for _w in _invoice_warnings[:40]:
-                h += f'<li>{_html.escape(str(_w))}</li>'
-            if len(_invoice_warnings) > 40:
-                h += f'<li>… und {len(_invoice_warnings) - 40} weitere</li>'
-            h += '</ul>'
-            _items.append(('warn', h))
+            _items.append(('warn', f'<h3>⚠️ Auffälligkeiten bei Rechnungen &ndash; {len(_invoice_warnings)}</h3>'
+                           '<p>Die Rechnungen sind übernommen; diese Punkte lohnen einen Blick:</p>' + _text_list(_invoice_warnings)))
+        _payment_warnings = _fdb_texts(_fdb.get('payment_warnings'))
+        if _payment_warnings:
+            _items.append(('warn', f'<h3>⚠️ Zahlungen zu Rechnungen &ndash; {len(_payment_warnings)}</h3>'
+                           '<p>Vorhandene Zuordnungen ändert der Import nicht. Bei diesen Rechnungen ist etwas zu prüfen:</p>'
+                           + _text_list(_payment_warnings)))
+        _payments_added = _fdb_texts(_fdb.get('payments_added'))
+        if _payments_added:
+            _items.append(('info', f'<h3>ℹ️ Zahlungen an schon vorhandenen Rechnungen zugeordnet &ndash; {len(_payments_added)}</h3>'
+                           '<p>Auch eine in der App entfernte Zuordnung ist wieder da, wenn die Datenbank die Zahlung führt:</p>'
+                           + _text_list(_payments_added)))
         _asset_warnings = _fdb.get('asset_warnings') or []
         if _asset_warnings:
             h = ''
-            h += (f'<h3>\u26a0\ufe0f Auff\u00e4lligkeiten im Anlagenverzeichnis '
-                  f'&ndash; {len(_asset_warnings)}</h3>'
-                  '<p>Diese Anlageg\u00fcter sind in WISO in sich nicht stimmig oder lassen sich '
-                  'nicht mit dem AfA-Plan der App abgleichen. Wo ein Wert gerechnet werden '
-                  'musste, wurde der gerechnete \u00fcbernommen; nachsehen lohnt sich '
-                  'trotzdem:</p><ul>')
+            h += (f'<h3>⚠️ Auffälligkeiten im Anlagenverzeichnis &ndash; {len(_asset_warnings)}</h3>'
+                  '<p>Diese Anlagegüter sind in WISO in sich nicht stimmig, stehen in der App anders oder lassen sich nicht mit dem AfA-Plan der '
+                  'App abgleichen. Wo ein Wert gerechnet werden musste, wurde der gerechnete übernommen; nachsehen lohnt sich trotzdem:</p><ul>')
             for _w in _asset_warnings:
                 h += f'<li>{_html.escape(str(_w))}</li>'
             h += '</ul>'

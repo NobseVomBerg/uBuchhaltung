@@ -2461,8 +2461,8 @@ def handle_wiso_fdb_import(db: Database, post_data):
                 # Erst jetzt: die Zahlung soll an der Bankbewegung hängen, und die
                 # steht erst nach dem Abgleich an den Buchungssätzen.
                 payments = _without_upload_path(db.link_wiso_invoice_payments(client, standard), token)
-                result['payments_linked'] = payments['payments_linked']
-                result['payment_warnings'] = payments['payment_warnings']
+                for key in ('payments_linked', 'payments_added', 'payment_warnings'):
+                    result[key] = payments[key]
                 result['errors'] += payments['errors']
             _store_fdb_result(result)
 

@@ -1457,11 +1457,11 @@ def test_the_asset_step_books_the_plan_of_assets_the_booking_step_cannot_match(d
                   number=1)
     path = _fdb(tmp_path / 'a.fdb', _afa_records(first) + _afa_records(second), assets=[first, second])
     run(db_with_coa, path, today='2025-06-30')
-    assert _statuses(db_with_coa) == ['planned', 'planned']
+    assert _statuses(db_with_coa) == ['planned'] * 4                       # zwei Anlagen mit je zwei Jahren
 
     run(db_with_coa, path, today=YEAR_END)
 
-    assert _statuses(db_with_coa) == ['booked', 'booked']
+    assert _statuses(db_with_coa) == ['booked'] * 4
 
 
 def test_after_the_app_booking_is_deleted_the_next_import_books_the_year_from_wiso(db_with_coa, tmp_path):

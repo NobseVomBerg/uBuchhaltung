@@ -59,7 +59,7 @@ def test_the_items_joined_are_the_text_the_other_box_shows():
     ('datev_keys_filled', 'info'), ('datev_key_rate_mismatches', 'info'), ('datev_no_key_marked', 'info'), ('private_shares_set', 'info'),
     ('private_share_conflicts', 'info'), ('datev_numbers_set', 'info'), ('bank_movements', 'info'),
     ('bank_lines_unassigned', 'warn'), ('bank_lines_blocked', 'warn'), ('bank_lines_unusable', 'warn'), ('bank_lines_booked', 'info'),
-    ('bank_movements_differ', 'warn'), ('bank_entries_missing', 'warn'), ('bank_unbalanced', 'warn')])
+    ('bank_booked_in_app', 'warn'), ('bank_movements_differ', 'warn'), ('bank_entries_missing', 'warn'), ('bank_unbalanced', 'warn')])
 def test_each_counter_gives_one_item_of_its_kind(key, kind):
     (item,) = _import_notice_items({key: 2})
     assert item[0] == kind and item[1].startswith('<') and item[1].endswith('>')
@@ -110,7 +110,7 @@ def test_the_box_shows_the_file_and_the_counts_and_folds_the_rest(tmp_db):
     warnings, notes = _group(box, WARN_OPEN), _group(box, INFO_OPEN)
     assert warnings.startswith(WARN_OPEN + '3)</summary>') and notes.startswith(INFO_OPEN + '4)</summary>')
     assert box.index(WARN_OPEN) < box.index(INFO_OPEN)
-    for fragment in ('Bei 1 neuen Bankbewegungen', 'Auffälligkeiten bei Rechnungen', 'Rechnung 1: &lt;i&gt;Hinweis&lt;/i&gt;', 'Anlage B'):
+    for fragment in ('Bei 1 Bankbewegungen dieses Imports', 'Auffälligkeiten bei Rechnungen', 'Rechnung 1: &lt;i&gt;Hinweis&lt;/i&gt;', 'Anlage B'):
         assert fragment in warnings and fragment not in notes
     for fragment in ('Zahlungskonto aus der Datenbank angelegt: 1800', '7 Bankbewegungen aus den Kontoumsätzen',
                      '4 vorausgeplante AfA-Sätze', 'Neu angelegte SKR-Konten'):
