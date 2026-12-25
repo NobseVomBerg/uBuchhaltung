@@ -464,7 +464,7 @@ const meta = {content: 'token-4711'};
 const sandbox = {
   document: {getElementById: id => elements[id], createElement: tag => new Fake(tag), body: new Fake('body'),
              querySelector: selector => (selector === 'meta[name="csrf-token"]' ? meta : null), addEventListener() {}},
-  window: {fetch() {}}, Headers: class {}, setTimeout() {}, URL: {},
+  window: {fetch() {}, addEventListener() {}}, Headers: class {}, setTimeout() {}, URL: {},
 };
 vm.createContext(sandbox);
 vm.runInContext(footer, sandbox);

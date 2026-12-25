@@ -4575,7 +4575,7 @@ def _open_invoice_fields(data):
     fields = {}
     for key, field in (('paymentTerms', 'payment_terms'), ('orderNumber', 'order_number'),
                        ('deliveryDate', 'delivery_date'), ('serviceDateEnd', 'service_date_end')):
-        if key in data:
+        if key in data and not (key == 'paymentTerms' and data[key] is None):       # ``null`` ist beim Zahlungshinweis keine Angabe: NULL hieße „Standardtext“
             fields[field] = data[key]
     if 'buyerReference' in data:
         fields['buyer_reference'] = fields['buyer_route_id'] = data['buyerReference']
@@ -4593,6 +4593,11 @@ QUOTE_DATE_INVALID = 'Bitte ein gültiges Angebotsdatum angeben.'
 def _blank(value):
     """Leer im Sinn des Formulars: nichts oder Text nur aus Leerraum."""
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _trimmed(value):
+    """Die Nummer eines Belegs ohne Leerraum außen; was kein Text ist, bleibt, wie es kam."""
+    return value.strip() if isinstance(value, str) else value
 
 
 def _check_optional_day(value, refusal):
@@ -4760,7 +4765,7 @@ def _invoice_fields(db, data, stored):
     als Zahl da (``_skonto_columns``, ``_bank_account_id``), die Kontakte als IDs (``_contact_id``), Position, Menge und Steuersätze
     als Zahlen (``_store_as_numbers``; was sich nicht als die Zahl speichern lässt, mit der gerechnet wurde, lehnt ab), die Fälligkeit ist leer oder ein Kalendertag
     (``_check_optional_day``), Rechnungs- und Leistungsdatum sind ein Kalendertag (``_check_day``) – nur bei einer Rechnung, die sich schreiben lässt (nicht eingefroren)."""
-    invoice_number = data.get('invoiceNumber')
+    invoice_number = _trimmed(data.get('invoiceNumber'))
     invoice_date = data.get('invoiceDate')
     customer_id = data.get('customerId')
     own_company_id = data.get('ownCompanyId')
@@ -4790,6 +4795,8 @@ def _invoice_fields(db, data, stored):
     # Leistungsdatum ist Pflicht (§ 14 UStG). Bereits versendete Rechnungen
     # sind eingefroren und werden nicht nachträglich geprüft.
     frozen = stored is not None and status_group(stored[InvoiceCol.STATUS]) != 'editable'
+    if frozen and payment_terms is None:
+        payment_terms = stored[InvoiceCol.PAYMENT_TERMS]           # nicht angegeben ist keine Änderung (NULL hieße „Standardtext“)
     if delivery_date in (None, '') and not frozen:
         raise _SaveRefused('Leistungsdatum fehlt – Pflichtangabe nach § 14 UStG '
                            '(Datum der Lieferung/Leistung).')
@@ -4923,7 +4930,7 @@ def _invoice_id(data):
 
 
 def _save_invoice(data):
-    from export.invoice_files import document_state, drop_outdated_documents
+    from export.invoice_files import DOCUMENT_REMOVED, document_state, drop_outdated_documents
 
     # Check if this is an update (invoiceId present) or new invoice
     invoice_id = _invoice_id(data)
@@ -4974,6 +4981,8 @@ def _save_invoice(data):
     warning = drop_outdated_documents(db, before) if before else None
     if warning:
         result['warning'] = warning
+        if warning == DOCUMENT_REMOVED:
+            result['documentRemoved'] = True
     return _json_body(result)
 
 
@@ -5459,7 +5468,7 @@ _QUOTE_STATUSES = {'draft', 'sent', 'accepted', 'rejected', 'converted'}
 
 
 def handle_quote_save(post_body: bytes):
-    """Angebot speichern/aktualisieren. Returns JSON (success, quote_id).
+    """Angebot speichern/aktualisieren. Returns JSON (success, quote_id; quote_number, wenn eine andere Nummer vergeben wurde als die geschickte).
 
     Kopf und Positionen werden in EINER Transaktion geschrieben: scheitert ein Schritt (auch
     eine unvollständige Position), bleibt nichts halb gespeichert zurück – auch keine verbrauchte
@@ -5476,7 +5485,7 @@ def handle_quote_save(post_body: bytes):
         quote_id = _document_id(data, 'quoteId', QUOTE_ID_INVALID)
         is_update = quote_id is not None
 
-        quote_number = data.get('quoteNumber')
+        quote_number = _trimmed(data.get('quoteNumber'))
         quote_date = data.get('quoteDate')
         customer_id = data.get('customerId')
         own_company_id = data.get('ownCompanyId')
@@ -5488,7 +5497,7 @@ def handle_quote_save(post_body: bytes):
         tax_rate = data.get('taxRate')
         show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
         status = data.get('status', 'draft')
-        if status not in _QUOTE_STATUSES:
+        if status not in _QUOTE_STATUSES or (status == 'converted' and not is_update):      # „Umgewandelt“ ist ein Angebot erst durch eine Rechnung
             status = 'draft'
         items = data.get('items', [])
 
@@ -5587,7 +5596,12 @@ def handle_quote_save(post_body: bytes):
             return json.dumps({'success': False, 'error': str(e)}).encode()
 
         warning = drop_outdated_documents(db, before) if before else None
-        return _json_body({'success': True, 'quote_id': quote_id, **({'warning': warning} if warning else {})})
+        result = {'success': True, 'quote_id': quote_id}
+        if warning:
+            result['warning'] = warning
+        if not is_update and doc['invoice_number'] != str(quote_number):
+            result['quote_number'] = doc['invoice_number']          # der Vorschlag der Maske war inzwischen verbraucht: die Nummer, die gilt
+        return _json_body(result)
     except _SaveRefused as refusal:
         return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:

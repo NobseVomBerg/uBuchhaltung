@@ -35,7 +35,7 @@ from export.pdf_quote import generate_quote_pdf
 from server.pages_invoice import PageInvoice
 from tests.dom_helpers import Dom
 from tests.invoice_world import build_world, columns, force_status, query_rows
-from tests.test_mixed_tax_mask import KINDS, NO_NODE, SAVE_FUNCTION, item, make_doc, page_of, page_script, run_mask
+from tests.test_mixed_tax_mask import KINDS, NO_NODE, SAVE_FUNCTION, extract_function, item, make_doc, page_of, page_script, run_mask
 
 USER = 'anna'
 DAY = datetime.date(2026, 8, 1)                  # der Tag, den Stornierung, Ersatzrechnung und Umwandlung als „heute“ nehmen – fest, nie die Uhr
@@ -330,8 +330,9 @@ def test_with_a_rate_per_position_a_zero_line_keeps_its_group_with_a_net_of_zero
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_only_the_reader_of_the_quantity_touches_the_field_and_the_display_and_the_save_both_use_it(world, kind):
-    _dom, main, _mix = page_script(page_of(kind, world), kind)
+    _dom, main, mix = page_script(page_of(kind, world), kind)
 
-    assert re.search(r'function rowQuantity\(row\)\s*\{', main)
-    assert main.count(".item-quantity').value") == 1                                          # nur die Lesefunktion liest das Feld
-    assert len(re.findall(r'(?<!function )rowQuantity\(row\)', main)) == 2                    # die Zeilensumme und das Speichern
+    for field, reader in (('quantity', 'rowQuantity'), ('price', 'rowPrice')):
+        assert re.search(rf'function {reader}\(row\)\s*\{{', mix)
+        assert main.count(f".item-{field}').value") == 0 and len(re.findall(rf'(?<!function ){reader}\(row\)', main)) == 1       # das Speichern liest über die Lesefunktion ...
+        assert f'{reader}(row)' in extract_function(mix, 'rowCents')                                                             # ... und die Zeilensumme ebenso

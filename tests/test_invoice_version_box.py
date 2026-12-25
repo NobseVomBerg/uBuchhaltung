@@ -280,6 +280,17 @@ def test_the_protocol_shows_unknown_fields_and_empty_values_in_plain_words(world
 
 
 @pytest.mark.skipif(not hasattr(time, 'tzset'), reason='Zeitzone lässt sich nur unter Unix umstellen')
+def test_the_protocol_tells_a_missing_payment_text_from_an_empty_one(world):
+    """Ohne eigenen Text trägt das Dokument den Standardtext, ein geleertes Feld heißt: kein Zahlungshinweis."""
+    invoice_id = sent_invoice(world)
+    run_sql(world.db, 'UPDATE Invoices SET PaymentTerms = NULL WHERE ID = ?', invoice_id)
+    save_open(world, invoice_id, paymentTerms='')
+    save_open(world, invoice_id, paymentTerms='Danke')
+
+    assert [row[2:] for row in rows_of(box(world, invoice_id), 'Protokoll')][-2:] == [
+        ['Zahlungshinweis', 'Standardtext → kein Zahlungshinweis'], ['Zahlungshinweis', 'kein Zahlungshinweis → Danke']]
+
+
 def test_times_are_shown_in_local_time(world, monkeypatch):
     invoice_id = sent_invoice(world)
     save_open(world, invoice_id, orderNumber='B-2')

@@ -53,7 +53,7 @@ from server.pages import script_json
 from server.pages_invoice import PageInvoice
 from server.pages_transactions import PAY_BADGE_LIMIT, PAY_FAILED, PAY_SUGGEST_JS, PAY_SUGGEST_LIMIT, PageTransactions
 from tests.document_helpers import post_json, state, table_rows
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure
+from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure, footer_function
 from tests.entry_form_roundtrip import differences, open_form, snapshot
 from tests.http_client import get, own_origin
 from tax_groups import rate_groups
@@ -830,6 +830,7 @@ const context = {
   fetch: (url, init) => {
     calls.fetch.push({url, method: init.method, headers: init.headers, body: init.body, disabledWhileSending: button.disabled});
     if (scenario.reject) return Promise.reject(new Error('Netz'));
+    if (scenario.readable) return Promise.reject(Object.assign(new Error(scenario.readable), {readable: true}));
     return Promise.resolve({json: () => scenario.badJson ? Promise.reject(new Error('kein JSON')) : Promise.resolve(scenario.data)});
   },
   appMsg: (text, type) => calls.msg.push([text, type]),
@@ -845,7 +846,7 @@ PAGE = {'pathname': '/transactions', 'search': '?from=2026-01-01&to=2026-12-31'}
 
 
 def run_script(scenario):
-    source = f'var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
+    source = f'{footer_function("appErrorText")}var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
     result = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'source': source, 'scenario': {**PAGE, **scenario}}), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -895,10 +896,12 @@ def test_assign_shows_the_reason_of_the_answer_as_an_error_and_keeps_the_row_usa
 
 
 @NO_NODE
-@pytest.mark.parametrize('scenario', [{'reject': True}, {'badJson': True}], ids=['kein-Netz', 'kein-JSON'])
-def test_assign_names_a_failure_without_an_answer_with_the_fixed_sentence(scenario):
+@pytest.mark.parametrize('scenario, sentence', [({'reject': True}, PAY_FAILED), ({'badJson': True}, PAY_FAILED), ({'readable': 'Die Anmeldung ist abgelaufen.'}, 'Die Anmeldung ist abgelaufen.')],
+                         ids=['kein-Netz', 'kein-JSON', 'lesbarer-Grund'])
+def test_assign_names_a_failure_without_an_answer_with_the_fixed_sentence(scenario, sentence):
+    """Den Text eines Fehlers zeigt der Kasten nur, wenn die Seite selbst ihn für den Nutzer geschrieben hat (``appReadable``)."""
     calls = run_script(scenario)
-    assert calls['msg'] == [[PAY_FAILED, 'error']] and calls['navigations'] == [] and calls['reload'] == 0 and calls['disabledAtEnd'] is False
+    assert calls['msg'] == [[sentence, 'error']] and calls['navigations'] == [] and calls['reload'] == 0 and calls['disabledAtEnd'] is False
 
 
 @NO_NODE
@@ -1109,7 +1112,7 @@ THREE = [[11, 21, '116.62'], [12, 22, '238.00'], [13, 23, '1190.50']]           
 
 
 def run_all(rows, answers, **scenario):
-    source = f'var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
+    source = f'{footer_function("appErrorText")}var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
     scenario = {**PAGE, 'rows': rows, 'answers': answers, 'label': f'Alle eindeutigen zuordnen ({len(rows)})', **scenario}
     result = subprocess.run([NODE, '-e', ALL_HARNESS], input=json.dumps({'source': source, 'scenario': scenario}), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr

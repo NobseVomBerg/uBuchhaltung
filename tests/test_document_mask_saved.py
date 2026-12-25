@@ -7,6 +7,7 @@ Geprüft wird am ganzen Skript der ausgelieferten Seite: in Node mit der DOM-Att
 Aufzeichnungen (``run_page``). Ohne Node überspringen sich diese Tests, die Prüfungen am HTML laufen immer. Alle Namen, Adressen und Nummern sind erfundene Testwerte.
 """
 import json
+import os
 import re
 import subprocess
 
@@ -27,9 +28,9 @@ ROUTE = '04011000-1234512345-35'
 PRELUDE = r"""
 var calls = [], asked = [], opened = 0, waiting = [];
 var setTimeout = function (run, delay) { waiting.push([run, delay]); return waiting.length; };
+var clearTimeout = function (id) { if (id) waiting[id - 1] = [function () {}, null]; };
 var location = window.location; location.reload = function () { calls.push('reload'); };
 window.open = function () { opened++; return {close: function () {}}; };
-window.addEventListener = function () {};
 document.addEventListener = function () {};
 """
 AFTER_LOAD = r"""
@@ -60,19 +61,20 @@ def world(tmp_db, monkeypatch):
     return build_world(tmp_db)
 
 
-def run_page(tmp_path, html, kind, program, before='', answer=None):
-    """Alle Skripte der Seite in ihrer Reihenfolge, danach ``program``. ``before``: JavaScript vor den Skripten der Seite (was ein Browser beim Neuladen wieder einsetzt)."""
+def run_page(tmp_path, html, kind, program, before='', answer=None, zone=None):
+    """Alle Skripte der Seite in ihrer Reihenfolge, danach ``program``. ``before``: JavaScript vor den Skripten der Seite (was ein Browser beim Neuladen wieder einsetzt),
+    ``zone``: die Zeitzone des Browsers (``TZ`` nur für Node)."""
     body = re.sub(r'<(script|style)\b.*?</\1>', '', html, flags=re.S | re.I)
     box = IDS[kind]
     scenario = {'html': body, 'sources': [PRELUDE, before] + Dom(html).scripts, 'boot': AFTER_LOAD % (box, box), 'program': program, 'answer': answer}
     harness, data = tmp_path / 'harness.js', tmp_path / 'scenario.json'
     source = HARNESS
-    for old, new in (("run('var rowCounter = 1;');", ''), ('JSON.parse(options.body)', 'JSON.parse(options.body || null)')):   # die Seite bringt den Zähler selbst mit; ein POST ohne Body
-        assert old in source, old
-        source = source.replace(old, new)
+    assert 'JSON.parse(options.body)' in source
+    source = source.replace('JSON.parse(options.body)', 'JSON.parse(options.body || null)')           # ein POST ohne Body
     harness.write_text(source, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')
-    done = subprocess.run([NODE, str(harness), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    done = subprocess.run([NODE, str(harness), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60,
+                          env=None if zone is None else {**os.environ, 'TZ': zone})
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -176,15 +178,24 @@ def test_a_stored_date_with_a_time_is_no_change(world, tmp_path):
 
 
 @NO_NODE
-def test_a_line_break_in_an_imported_description_is_no_change(world, tmp_path):
-    """Ein einzeiliges Feld zeigt den Umbruch nicht – ohne eine Eingabe ist trotzdem nichts ungespeichert."""
-    doc_id = document(world)
-    run_sql(world.db, 'UPDATE InvoiceItems SET Description = ? WHERE InvoiceId = ? AND Position = 1', 'Beratung\nvor Ort', doc_id)
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_text_of_several_lines_stays_one_until_somebody_edits_it(world, tmp_path, kind):
+    """Das Feld „Bezeichnung“ ist einzeilig und ließe jeden Umbruch weg („Beratungvor Ort“): Es zeigt stattdessen Leerzeichen, und ungeändert geht der Text so zurück, wie er da
+    ist. Erst eine Eingabe macht eine Zeile daraus; wer sie zurücknimmt, hat wieder den alten Text."""
+    doc_id = document(world, kind)
+    stored = 'Beratung \r\nvor Ort\n– "Etage 2" & <Hof>'
+    run_sql(world.db, 'UPDATE InvoiceItems SET Description = ? WHERE InvoiceId = ? AND Position = 1', stored, doc_id)
+    html, save_call = page_of(kind, world, doc_id), 'saveInvoice()' if kind == 'invoice' else 'saveQuote()'
+    assert Dom(html).one('input', **{'class': 'item-description', 'data-text': stored})['value'] == 'Beratung vor Ort – "Etage 2" & <Hof>'
 
-    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', "emit('message', press('generatePDF()')[0]);",
-                   before="rows()[0].querySelector('.item-description').value = 'Beratungvor Ort';")
+    out = run_page(tmp_path, html, kind, f"""
+        var field = rows()[0].querySelector('.item-description'), shown = field.value;
+        var described = function (text) {{ if (text !== undefined) type(field, text); sent.length = 0; press({save_call!r}); return sent[0].body.items[0].description; }};
+        emit('untouched', press({actions(kind, doc_id)[0]!r})[0]);
+        emit('descriptions', [described(), described('Beratung vor Ort!'), described(shown)]);""")
 
-    assert out['message'] == ''
+    assert out['untouched'] == ''                                             # ohne eine Eingabe ist nichts ungespeichert
+    assert out['descriptions'] == [stored, 'Beratung vor Ort!', stored]
 
 
 @NO_NODE
@@ -234,6 +245,92 @@ def test_a_new_invoice_saved_twice_before_the_reload_stays_one_invoice(world, tm
         }})();""", answer={'success': True, 'invoice_id': 77, 'invoice_number': '26R200'})
 
     assert out['target'] == '' and out['ids'] == [None, 77] and out['number'] == '26R200'
+
+
+@NO_NODE
+def test_a_new_quote_shows_the_number_it_really_got(world, tmp_path):
+    out = run_page(tmp_path, page_of('quote', world), 'quote', f"""
+        $('customer_select').value = '{world.cust}'; fire($('customer_select'), 'change'); $('quote_date').value = '2026-06-07';
+        $('quote_number').value = '26A199'; type(rows()[0].querySelector('.item-description'), 'Beratung');
+        (async function () {{
+            saveQuote(); await settle(); emit('saved', [message(), $('quote_number').value, $('quote_id').value]); emit('target', later(3500));
+        }})();""", answer={'success': True, 'quote_id': 77, 'quote_number': '26A200'})
+
+    assert out['saved'] == ['Gespeichert mit der Angebotsnummer 26A200 (der Vorschlag 26A199 war inzwischen vergeben).', '26A200', '77'] and out['target'] == '/quote?id=77'
+
+
+@NO_NODE
+@pytest.mark.parametrize('kind', KINDS)
+def test_blanks_around_a_typed_number_are_not_reported_as_another_number(world, tmp_path, kind):
+    answer = {'invoice': {'success': True, 'invoice_id': 77, 'invoice_number': '26X050'}, 'quote': {'success': True, 'quote_id': 77}}[kind]
+    out = run_page(tmp_path, page_of(kind, world), kind, f"""
+        $('customer_select').value = '{world.cust}'; fire($('customer_select'), 'change'); $('{kind}_date').value = '2026-06-07'; $('delivery_date').value = '2026-06-01';
+        $('{kind}_number').value = ' 26X050 '; type(rows()[0].querySelector('.item-description'), 'Beratung');
+        (async function () {{ {'saveInvoice()' if kind == 'invoice' else 'saveQuote()'}; await settle(); emit('saved', [sent[0].body.{kind}Number, message(), window.location.href]); }})();""",
+                   answer=answer)
+
+    assert out['saved'] == ['26X050', '', f'/{kind}?id=77']
+
+
+NOT_SAVED_YET = 'Was seit dem Speichern geändert wurde, ist noch nicht gespeichert.'
+
+
+@NO_NODE
+@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('note', ['', 'Das Dokument ist entfernt.'], ids=['ohne-Hinweis', 'mit-Hinweis'])
+def test_what_somebody_types_while_the_server_saves_is_not_taken_for_saved(world, tmp_path, kind, note):
+    doc_id = document(world, kind)
+
+    out = run_page(tmp_path, page_of(kind, world, doc_id), kind, f"""
+        (async function () {{
+            type(rows()[0].querySelector('.item-price'), '7'); {'saveInvoice()' if kind == 'invoice' else 'saveQuote()'};       // die Anfrage läuft …
+            type(rows()[0].querySelector('.item-price'), '8'); await settle();
+            emit('saved', [message(), window.location.href, waiting.filter(function (w) {{ return w[1] === 4000; }}).length]);
+            emit('next', press('{actions(kind, doc_id)[0]}')[0]);
+        }})();""", answer={'success': True, 'invoice_id': doc_id, 'quote_id': doc_id, **({'warning': note} if note else {})})
+
+    assert out['saved'] == [f'{note} {NOT_SAVED_YET}'.strip(), '', 0]                          # die Seite lädt nicht neu: Die Eingabe bliebe nicht erhalten
+    assert out['next'] == UNSAVED
+
+
+@NO_NODE
+def test_a_second_correction_sends_only_what_changed_since_the_first(world, tmp_path):
+    doc_id = document(world, status='sent')
+
+    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', """
+        (async function () {
+            type($('order_number'), 'B-99'); saveInvoice(); await settle();
+            type($('payment_terms'), 'Danke'); saveInvoice(); await settle();
+            emit('bodies', sent.map(function (s) { return s.body; }));
+        })();""", answer={'success': True, 'invoice_id': doc_id, 'documentVersion': 2})
+
+    assert out['bodies'] == [{'invoiceId': doc_id, 'documentVersion': 1, 'orderNumber': 'B-99'}, {'invoiceId': doc_id, 'documentVersion': 2, 'paymentTerms': 'Danke'}]
+
+
+@NO_NODE
+def test_a_removed_document_is_no_longer_offered(world, tmp_path):
+    doc_id = document(world)
+
+    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', f"""
+        (async function () {{
+            emit('before', press('downloadPDF()')[1]); saveInvoice(); await settle(); emit('after', press('downloadPDF()'));
+            emit('flags', [$('pdf_exists').value, $('xml_exists').value]);
+        }})();""", before="$('pdf_exists').value = 'true'; $('xml_exists').value = 'true';",
+                   answer={'success': True, 'invoice_id': doc_id, 'warning': 'Das bisherige PDF ist entfernt.', 'documentRemoved': True})
+
+    assert out['before'] == [f'/invoice/pdf_download?id={doc_id}', f'/invoice/xml_download?id={doc_id}']
+    assert out['after'][1] == [] and 'PDF' in out['after'][0] and out['flags'] == ['false', 'false']
+
+
+@NO_NODE
+@pytest.mark.parametrize('kind', KINDS)
+def test_the_clock_of_an_earlier_message_does_not_hide_a_later_one(world, tmp_path, kind):
+    out = run_page(tmp_path, page_of(kind, world), kind, f"""
+        var bar = $('{IDS[kind]}'), all = function () {{ waiting.splice(0).forEach(function (w) {{ w[0](); }}); return [message(), bar.style.display]; }};
+        showMessage('gespeichert', 'success'); showMessage('abgelehnt', 'error'); emit('error', all());
+        showMessage('fertig', 'info'); emit('info', all());""")
+
+    assert out['error'][0] == 'abgelehnt' and out['error'][1] != 'none' and out['info'] == ['fertig', 'none']
 
 
 @NO_NODE
@@ -344,6 +441,21 @@ def test_a_document_waits_for_that_save_the_other_actions_do_not(world, tmp_path
 
     assert out['printed'] == [[text, [], []]] * 2 and out['send'] == [text, [], []]            # „Versendet“ erzeugt das Dokument
     assert out['finalized'] == ['', ['/invoice/status'], []] and out['copy'] == ['', [f'/invoice?copy_from={doc_id}'], []]
+
+
+@NO_NODE
+@pytest.mark.parametrize('kind', KINDS)
+def test_once_saved_the_document_waits_no_longer_even_before_the_page_reloads(world, tmp_path, kind):
+    doc_id = document(world, kind)
+    change_masterdata(world, doc_id, STALE[4][2])
+    print_call = actions(kind, doc_id)[0]
+
+    out = run_page(tmp_path, page_of(kind, world, doc_id), kind, f"""
+        (async function () {{
+            emit('before', press('{print_call}')[0]); {'saveInvoice()' if kind == 'invoice' else 'saveQuote()'}; await settle(); emit('after', press('{print_call}')[0]);
+        }})();""", answer={'success': True, 'invoice_id': doc_id, 'quote_id': doc_id, 'warning': 'Das Dokument ist entfernt.'})
+
+    assert out['before'] == outdated_text(['Angaben des Kunden']) and out['after'] == ''
 
 
 @NO_NODE
@@ -545,7 +657,42 @@ def test_a_sent_invoice_without_a_due_date_shows_none(world, tmp_path):
     assert out['due'] == ['', ''] and out['pdf'] == ['', [f'/invoice/pdf_generate?id={doc_id}'], []]
 
 
-# ── 6. Das Bankkonto ─────────────────────────────────────────────────────────
+# ── 6. Der Knopf „PDF“ ───────────────────────────────────────────────────────
+
+@NO_NODE
+@pytest.mark.parametrize('xml', [True, False], ids=['mit-XRechnung', 'ohne'])
+def test_the_document_of_a_sent_invoice_is_fetched_without_a_question(world, tmp_path, xml):
+    """Der Server erzeugt es nicht neu – die Frage „Überschreiben?“ führte zu nichts."""
+    doc_id = document(world, status='sent')
+
+    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', "emit('pressed', press('generatePDF()'));",
+                   before=f"$('pdf_exists').value = 'true'; $('xml_exists').value = '{str(xml).lower()}';")
+
+    assert out['pressed'] == ['', [f'/invoice/pdf_download?id={doc_id}'] + [f'/invoice/xml_download?id={doc_id}'] * xml, []]
+
+
+@NO_NODE
+def test_the_document_of_a_draft_is_written_again_only_after_a_question(world, tmp_path):
+    doc_id = document(world)
+
+    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', "emit('pressed', press('generatePDF()'));", before="$('pdf_exists').value = 'true';")
+
+    assert out['pressed'][1] == [f'/invoice/pdf_generate?id={doc_id}'] and len(out['pressed'][2]) == 1
+
+
+@NO_NODE
+@pytest.mark.parametrize('status, before, written, offered', [('draft', 'false', 'r.xml', True), ('draft', 'true', None, False), ('sent', 'false', 'r.xml', True), ('sent', 'true', None, True)])
+def test_after_writing_the_document_the_page_knows_whether_there_is_an_xrechnung(world, tmp_path, status, before, written, offered):
+    """Ein Entwurf ohne neue XRechnung hat auch keine alte mehr, eine versendete Rechnung behält ihre."""
+    doc_id = document(world, status=status)
+
+    out = run_page(tmp_path, page_of('invoice', world, doc_id), 'invoice', "(async function () { press('generatePDF()'); await settle(); emit('next', press('downloadPDF()')[1]); })();",
+                   before=f"$('pdf_exists').value = 'false'; $('xml_exists').value = '{before}';", answer={'success': True, 'filename': 'r.pdf', 'xml_filename': written})
+
+    assert out['next'] == [f'/invoice/pdf_download?id={doc_id}'] + [f'/invoice/xml_download?id={doc_id}'] * offered
+
+
+# ── 7. Das Bankkonto ─────────────────────────────────────────────────────────
 
 def chosen_account(html):
     select = re.search(r'<select id="bank_account_select".*?</select>', html, re.S).group(0)

@@ -6,6 +6,10 @@
 - **Rechnungen und Angebote:** Das Belegformular rechts ist fest 820px breit (bildet das Blatt nach); das Raster trägt die Breite (`.gridDocForm` neben `.grid2Cols`: `minmax(0, 1fr) 820px`), **nie ein Inline-`min-width`**.
   Liste links (`.docList`): jede Spalte so schmal wie der Inhalt, Kunde bekommt den Rest (gekürzt, ganzer Name im Tooltip); 1441–1700px: Netto und „gültig bis“ entfallen (`.docWide`); bis 1440px steht das Formular unter der niedrigen Liste.
   Gerechnet wird in CSS-Pixeln – die Seite nie selbst gegen die Skalierung verkleinern (`zoom`, `devicePixelRatio`). `tests/test_document_page_layout.py`
+- **Meldungen:** `fetch` sagt auf jeder Seite für den PC, was los ist (`Footer`): Anmeldung abgelaufen, Server nicht erreichbar, unerwartete Antwort. Bleibt bei einer Anfrage, die etwas
+  ändert, die Antwort aus, kann sie angekommen sein – der Satz bittet nachzusehen, statt zum zweiten Versuch einzuladen. Wer einen Fehler abfängt, zeigt
+  `appErrorText(error, 'fester Satz')` – diesen Text, wenn es einer davon ist, sonst den festen Satz, nie den Text der Ausnahme. Eine Meldung verschwindet nach ihrer eigenen Uhr, ein Fehler
+  bleibt stehen. `tests/test_page_requests.py`
 - **Dritte Menüzeile (Zeitraum):** Auf jeder Seite mit Zeitraum (Dashboard, Buchungen, Rechnungen, Belege, Arbeitszeiten, Fahrten, die fünf Auswertungen) entsteht sie allein aus `period.period_filter_widget`
   (Von/Bis, fünf Jahresknöpfe in eigenem Block, Monatsknöpfe) und **nie als eigenes Formular einer Seite** (sonst springt die Querlinie unter den drei Menüzeilen von Seite zu Seite).
   Je Seite hält ein Test fest, dass der Inhalt von `.header3` genau das Ergebnis der Hilfsfunktion ist (`tests/test_period_menu_row.py`, für die Voranmeldung `tests/test_ustva.py`).

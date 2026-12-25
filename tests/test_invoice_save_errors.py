@@ -439,4 +439,4 @@ def test_a_failed_save_does_not_use_the_number(tmp_db, monkeypatch):
 
 def test_invoice_form_shows_the_warning_before_it_leaves_the_page(db_with_coa):
     html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
-    assert "if (data.warning)" in html and "showMessage(data.warning, 'warn')" in html
+    assert "if (data.warning)" in html and "docDone(target, data.warning, 'warn', 4000)" in html

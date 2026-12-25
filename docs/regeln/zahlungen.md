@@ -246,6 +246,7 @@
   `skonto=1`, Vorprüfung vor dem Schreiben), Kasten der Zahlungseingänge („Mit Skonto zuordnen“). `POST /invoice/link-payment` liest `skonto`
   streng als Wahrheitswert; an einer Stornorechnung 400 (`SKONTO_REFUND`). Keine Steuerberatung in Texten. `tests/test_skonto_*.py` (mehrere Steuersätze:
   `tests/test_skonto_mixed_pure.py`, `tests/test_skonto_mixed_booking.py`, `tests/test_skonto_mixed_storno.py`, `tests/test_skonto_mixed_reports.py`)
+- Die Statistik der Rechnungsliste zählt Skonto nicht als Geld: „Bezahlt“ ist, was angekommen ist, das ausgebuchte Skonto steht eigens daneben (`get_skonto_by_invoice`).
 
 ## Zahlungsvorschläge (`db/payment_matching.py` rein, `db/payment_suggestions.py` nur lesend)
 

@@ -25,6 +25,7 @@ from .einvoice_model import (build_einvoice, correction_note_text, correction_no
                              log_unflagged_rates, per_item_rates, replacement_note, skonto_sentence, small_business_note,
                              snapshot_rate_text, unit_display)
 from .invoice_files import drop_stale_file, invoice_file_path
+from .richtext import text_as_richtext
 from . import pdf_document as D
 
 STORNO_TITLE = 'Stornorechnung'
@@ -106,7 +107,8 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     sum_gross = invoice[38] or 0
 
     # Der Zahlungshinweis wie in Maske und E-Rechnung; ohne festgelegten der Standardtext zum Zahlungsziel (mit Skonto die Fassung ohne „ohne jeden Abzug“)
-    payment_terms = payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None)
+    terms_text = payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None)
+    payment_terms = text_as_richtext(terms_text)
 
     # Logo und Adress-Zusatzzeile der eigenen Firma laden (live, wie bisher; die Steuernummer steht in der Momentaufnahme)
     image = None
@@ -209,11 +211,13 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     else:
         log_unflagged_rates(invoice, invoice_items, tax_rate)        # nur das Log; gedruckt wird wie immer
     log_snapshot_findings(invoice, invoice_items, tax_rate)          # ebenso: nur das Log
-    # Ohne Umsatzsteuerausweis (§ 19 UStG) steht der Hinweis unter den Summen – es sei denn, der Zahlungshinweis (ein
-    # Richtext, samt Standardtext) zitiert das Gesetz schon; Positionstexte zählen nicht. Derselbe Wortlaut steht als
+    # Ohne Umsatzsteuerausweis (§ 19 UStG) steht der Hinweis unter den Summen – es sei denn, der Zahlungshinweis (samt
+    # Standardtext) zitiert das Gesetz schon: im gedruckten Wortlaut UND als Richtext gelesen – in einem Kommentar oder
+    # Attribut zitiert er nichts, auch wenn es wörtlich dasteht; Positionstexte zählen nicht. Derselbe Wortlaut steht als
     # BT-120 in der E-Rechnung. Mit Steuerausweis steht dort, wenn die steuerfreien Positionen die Momentaufnahme eines Steuersatzes
     # der Stammdaten tragen, deren Befreiungsgrund (``exemption_note``, ebenso BT-120 und derselbe Text); der Hinweis nach § 19 hat Vorrang
-    tax_note = small_business_note(tax_rate, payment_terms) or (exemption_note(invoice_items) if show_tax else None)
+    tax_note = (small_business_note(tax_rate, payment_terms) or small_business_note(tax_rate, terms_text)
+                or (exemption_note(invoice_items) if show_tax else None))
     # Beleg mit EINEM Satz und Momentaufnahme: der Satz in der Steuerzeile mit Dezimalkomma wie in jeder Satzgruppe; sonst wie immer
     rate_text = snapshot_rate_text(invoice_items, tax_rate)
     D.draw_item_table(flow, items, tax_rate_pct=_pct(tax_rate) if rate_text is None else rate_text,

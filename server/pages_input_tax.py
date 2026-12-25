@@ -206,9 +206,9 @@ function ustvaInputSet(button, clear) {
         appMsg(data && data.error ? data.error : 'Der Server hat die Anfrage abgelehnt (Status ' + response.status + ').', 'error');
       });
     })
-    .catch(function () {
+    .catch(function (error) {
       ustvaInputBusy(row, false);
-      appMsg('Die Verbindung zum Server ist fehlgeschlagen.', 'error');
+      appMsg(appErrorText(error, 'Die Verbindung zum Server ist fehlgeschlagen.'), 'error');
     });
 }
 '''

@@ -29,6 +29,7 @@ import sqlite3
 import subprocess
 import urllib.parse
 from contextlib import closing
+from decimal import Decimal
 from html import unescape
 
 import pytest
@@ -137,6 +138,42 @@ def test_true_assigns_the_payment_and_books_the_rest_as_the_discount(routes):
     assert (code, text) == (200, f'/invoice/view?id={invoice_id}')
     assert assigned(routes, invoice_id) == [(1166200, 23800)] and status_of(routes, invoice_id) == ('paid', 0)
     assert [row[0] for row in raw(routes, "SELECT c.AccountNumber FROM Bookings b JOIN ChartOfAccounts c ON c.ID = b.COA_ID WHERE b.Text LIKE 'Skonto%'")] == [4736]
+
+
+def test_the_tile_of_the_invoice_list_counts_the_discount_apart_from_the_money(routes):
+    """Skonto erledigt die Rechnung, geflossen ist es nicht: „Bezahlt“ nennt, was angekommen ist."""
+    account, buyer, invoice_id = discount_world(routes)
+    add_invoice(routes, 'R26002', 50.00, customer_id=buyer)
+
+    def tile():
+        return ' '.join(re.search(r'Gesamtsumme: .*?</div>', PageInvoice(routes, {}), re.S).group(0).replace('</div>', '').split())
+
+    assert tile() == 'Gesamtsumme: 169,00 € | Bezahlt: 0,00 € | Offen: 169,00 €' and routes.get_skonto_by_invoice() == {}
+    payment = add_payment(routes, account, 116.62, '2026-03-10', 'Käufer AG', 'Danke')
+    assert link({'invoice_id': invoice_id, 'transaction_id': payment, 'skonto': True})[0] == 200
+    assert tile() == 'Gesamtsumme: 169,00 € | Bezahlt: 116,62 € | Skonto: 2,38 € | Offen: 50,00 €'
+    assert routes.get_skonto_by_invoice() == {invoice_id: sum(routes.get_invoice_skonto(invoice_id).values())}
+
+
+def test_the_list_reads_the_discount_like_the_page_of_an_invoice(routes):
+    """Auch wo die SQL-Konsole etwas Unlesbares hinterlassen hat: Nur eine positive ganze Zahl zählt, mehrere Zuordnungen einer Rechnung zusammen."""
+    account, buyer, first = discount_world(routes)
+    second = add_invoice(routes, 'R26002', 50.00, customer_id=buyer)
+    for invoice_id, value in ((first, 23800), (first, 100), (first, 'abc'), (first, -5), (first, None), (second, 0), (second, 1.5)):
+        payment = add_payment(routes, account, 1.00, '2026-03-10', 'Käufer AG', 'Danke')
+        raw(routes, "INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate, SkontoAmount) VALUES (?, ?, 10000, '2026-03-10', ?)", invoice_id, payment, value)
+
+    assert routes.get_skonto_by_invoice() == {first: Decimal('2.39')} == {first: sum(routes.get_invoice_skonto(first).values())} and routes.get_invoice_skonto(second) == {}
+
+
+def test_two_huge_discounts_do_not_take_the_list_away(routes):
+    """Zusammen passen sie in keine Ganzzahl von SQLite: ``SUM`` bräche ab, und die Seite aller Rechnungen fiele aus."""
+    account, buyer, invoice_id = discount_world(routes)
+    for _ in range(2):
+        payment = add_payment(routes, account, 1.00, '2026-03-10', 'Käufer AG', 'Danke')
+        raw(routes, "INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate, SkontoAmount) VALUES (?, ?, 10000, '2026-03-10', ?)", invoice_id, payment, 2 ** 63 - 1)
+
+    assert routes.get_skonto_by_invoice() == {invoice_id: Decimal(2 * (2 ** 63 - 1)).scaleb(-4)} and 'Gesamtsumme: ' in PageInvoice(routes, {})
 
 
 @pytest.mark.parametrize('value', ['true', 'false', '1', '0', 1, 0, None, [], [True], {}, 'ja', ''], ids=lambda value: repr(value))

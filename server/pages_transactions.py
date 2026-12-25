@@ -421,7 +421,7 @@ function payLink(invoiceId, bookingId, skonto, exactAmount) {
         body: JSON.stringify(request)
     }).then(function (r) { return r.json(); }).then(function (data) {
         return data.success ? '' : (data.error || PAY_FAILED);
-    }).catch(function () { return PAY_FAILED; });
+    }).catch(function (error) { return appErrorText(error, PAY_FAILED); });
 }
 function payAssign(invoiceId, bookingId, button, skonto) {
     var cell = button.parentNode, buttons = cell && cell.querySelectorAll ? cell.querySelectorAll('button') : [button];
@@ -1291,7 +1291,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                                         + (!SUGGEST_IS_BANK && rows.length > 1 ? ' Sie war eine Aufteilung – hier steht nur ihre erste Zahlung.' : ''),
                                         'successColor');
                         }})
-                        .catch(() => suggestNote('Vorschlag konnte nicht geladen werden.', 'errorColor'));
+                        .catch(error => suggestNote(appErrorText(error, 'Vorschlag konnte nicht geladen werden.'), 'errorColor'));
                 }}
 
                 function suggestFillForm(row) {{

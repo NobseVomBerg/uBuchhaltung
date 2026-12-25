@@ -659,8 +659,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                             note.hidden = false;
                         }}
                     }});
-                }}).catch(function() {{
-                    appMsg(failed, 'error');
+                }}).catch(function(error) {{
+                    appMsg(appErrorText(error, failed), 'error');
                 }}).then(function() {{
                     button.disabled = false;
                 }});

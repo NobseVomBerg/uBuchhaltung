@@ -44,7 +44,7 @@ from server.pages_contacts import PageContacts
 from server.pages_invoice import PageInvoice, REFUND_CONFIRM_QUESTION, revenue_coa_choice
 from server.pages_transactions import PageTransactions
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, app_msg_arguments, footer_function
 from tests.entry_form_roundtrip import add_row, differences, drop_row, open_form, snapshot as bookings_snapshot, submit
 from tests.http_client import FOREIGN_ORIGIN, get, post
 from tests.invoice_world import add_payment, columns, make_invoice, query_rows, run_sql, set_invoice_status
@@ -2183,7 +2183,7 @@ def _run(world, tmp_path, call, fields=None, answer=None, fail=False, number='T-
     outgoing(world, 50.0, '2026-07-10')
     refund(world, s1, outgoing(world, 5.0, '2026-07-11'), 5.0)                                 # damit deleteRefund da ist
     script = next(s for s in Dom(PageInvoice(world.db, {}, s1)).scripts if 'function linkRefund(' in s)
-    return s1, _node(tmp_path, script, REFUND_RUNNER, {'call': call, 'fields': fields or {}, 'answer': answer, 'fail': fail})
+    return s1, _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': call, 'fields': fields or {}, 'answer': answer, 'fail': fail})
 
 
 @NO_NODE

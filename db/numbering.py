@@ -100,6 +100,9 @@ class NumberRangeMixin:
           {s}     - suffix (appended as-is, empty when not set)
 
         Default template '{yy}{l}{nnn}{s}' produces '26F001' or '26F002_A'.
+
+        Leerraum außen gehört nicht zur Nummer (ein Zusatz, der auf ein Leerzeichen endet): Man sähe ihn nicht, und die Masken schneiden ihn ab –
+        der Vorschlag wäre sonst nicht die Nummer, die zurückkommt. Im Kreis bleibt er stehen: Mit ``{s}{yy}{l}{nnn}`` trennt er („RE 26R001“).
         """
         DEFAULT_FORMAT = '{yy}{l}{nnn}{s}'
         template = fmt if fmt else DEFAULT_FORMAT
@@ -111,7 +114,7 @@ class NumberRangeMixin:
         result = result.replace('{nn}', f'{number:02d}')
         result = result.replace('{n}', str(number))
         result = result.replace('{s}', suffix or '')
-        return result
+        return result.strip()
     def fetch_number_ranges(self, range_type=None):
         """Fetch all number ranges, optionally filtered by type
         
@@ -374,24 +377,17 @@ class NumberRangeMixin:
 
     def _number_in_range(self, rng, text):
         """Die laufende Nummer, wenn ``text`` zur Formatvorlage des Kreises passt (Jahr, Buchstabe
-        und Zusatz wie im Kreis), sonst ``None``."""
-        parts, numeric = _NUMBER_TOKENS.split(rng.fmt), 0
-        pattern = ''
-        for part in parts:
-            if part == '{yyyy}':
-                pattern += re.escape(str(rng.year))
-            elif part == '{yy}':
-                pattern += re.escape(str(rng.year)[-2:])
-            elif part == '{l}':
-                pattern += re.escape(rng.letter.upper())
-            elif part == '{s}':
-                pattern += re.escape(rng.suffix)
-            elif part in ('{nnn}', '{nn}', '{n}'):
-                numeric += 1
-                pattern += {'{nnn}': r'(\d{3,})', '{nn}': r'(\d{2,})', '{n}': r'(\d+)'}[part]
+        und Zusatz wie im Kreis), sonst ``None``. Leerraum außen zählt nicht, wie beim Bilden der Nummer (``_apply_number_format``)."""
+        values = {'{yyyy}': str(rng.year), '{yy}': str(rng.year)[-2:], '{l}': rng.letter.upper(), '{s}': rng.suffix}
+        counters, around = [], ['', '']                 # der Zähler und der feste Text davor und dahinter
+        for part in _NUMBER_TOKENS.split(rng.fmt):
+            if part in _COUNTER_TOKENS:
+                counters.append({'{nnn}': r'(\d{3,})', '{nn}': r'(\d{2,})', '{n}': r'(\d+)'}[part])
             else:
-                pattern += re.escape(part)
-        match = re.fullmatch(pattern, text) if numeric == 1 else None
+                around[bool(counters)] += values.get(part, part)
+        if len(counters) != 1:
+            return None
+        match = re.fullmatch(re.escape(around[0].lstrip()) + counters[0] + re.escape(around[1].rstrip()), text.strip())
         return int(match.group(1)) if match else None
 
     def _take_next_number(self, conn, rng, range_type='invoice'):

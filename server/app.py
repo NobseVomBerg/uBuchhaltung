@@ -881,7 +881,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # Header-Check-Pfad: Body wurde noch nicht gelesen → verwerfen
                 # (mit post_data ist er bereits konsumiert; erneutes read blockiert)
                 self._drain_body()
-            self.respond(403, "<h1>403</h1><p>Ungültiges oder fehlendes Sicherheits-Token.</p>")
+            # Der Kopf nennt der Seite den Grund (``Footer``: neues Token holen, einmal wiederholen); abgelehnt ist die Anfrage so oder so
+            self.respond(403, "<h1>403</h1><p>Ungültiges oder fehlendes Sicherheits-Token.</p>", headers={'X-CSRF-Stale': '1'})
             return False
         return True
 

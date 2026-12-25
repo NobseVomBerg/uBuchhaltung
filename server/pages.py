@@ -5,6 +5,7 @@
 HTML page generation functions
 All functions return complete HTML strings
 """
+import hashlib
 import html as _html
 import json
 from db import Database
@@ -87,6 +88,14 @@ def logo_on_server(logo):
     return False
 
 
+def page_owner():
+    """Für wen und von welcher Version der App eine Seite ist – als Fingerabdruck. Nur wenn er gleich geblieben ist, schickt die Seite eine Anfrage mit neuem Token noch einmal
+    (``Footer``): Die Eingaben einer offenen Seite gehören nicht in die Bücher eines anderen Benutzers und nicht an eine andere Version."""
+    from version import APP_VERSION
+    import userctx as _userctx
+    return hashlib.sha256(f'{APP_VERSION} {_userctx.get_user()}'.encode()).hexdigest()[:16]
+
+
 def Header1(active_page=None):
     """Generate main header with navigation
     
@@ -101,10 +110,11 @@ def Header1(active_page=None):
     s+= "  <title>uBuchhaltung</title>\n"
     # CSRF-Token für Formulare/fetch (leer in der Ersteinrichtung: noch keine Sitzung)
     s+= f"  <meta name='csrf-token' content='{_userctx.get_csrf_token()}'>\n"
+    s+= f"  <meta name='page-owner' content='{page_owner()}'>\n"
     # ?v=… als Cache-Buster: erlaubt langes Browser-Caching (kein Flackern durch
     # Revalidierung beim Seitenwechsel), Updates kommen per Versions-Bump an
     s+= f"  <link rel='stylesheet' href='/buch.css?v={APP_VERSION}'>\n"
-    s+= "  <link rel='icon' sizes='32x32' href='favicon.ico'>\n"
+    s+= "  <link rel='icon' sizes='32x32' href='/favicon.ico'>\n"
     s+= " </head>\n <body>"
     import demo as _demo
     if _demo.is_active():
@@ -275,6 +285,7 @@ function appConfirmPost(url, text, fields) {
 }
 /* Meldung am Seitenrand. Sie verschwindet nach 5 Sekunden (Fehler nie) – mit ``stay`` auch nicht: Dann bleibt sie, bis man sie anklickt
    oder die Seite verlässt (so bleibt eine Meldung nach einer Aktion lesbar, die zu einer anderen Seite führte). */
+var appMsgTimer = null;
 function appMsg(text, type, stay) {
   type = type || 'info';
   var styles = {
@@ -290,7 +301,8 @@ function appMsg(text, type, stay) {
     + 'box-shadow:0 2px 10px rgba(0,0,0,.2);z-index:10000;');
   bar.textContent = text;
   bar.onclick = function() { bar.style.display = 'none'; };
-  if (type !== 'error' && !stay) setTimeout(function() { bar.style.display = 'none'; }, 5000);
+  clearTimeout(appMsgTimer);                           /* die Uhr der vorigen Meldung blendete sonst diese aus */
+  if (type !== 'error' && !stay) appMsgTimer = setTimeout(function() { bar.style.display = 'none'; }, 5000);
 }
 
 /* Echter Datei-Download (todo #1): Datei holen und über einen temporaeren
@@ -366,15 +378,35 @@ function appUploadReason(attempt) {
   });
 }
 
+/* Ein Fehler, dessen Text der Nutzer lesen kann (auch als 'Fehler: ' + error), und der Satz zu einem Fehler: seiner, wenn er lesbar ist, sonst fallback. */
+function appReadable(text) {
+  var error = new Error(text);
+  error.name = '';
+  error.readable = true;
+  return error;
+}
+function appErrorText(error, fallback) {
+  return error && error.readable ? error.message : fallback;
+}
+window.addEventListener('unhandledrejection', function(event) {
+  if (!event.reason || !event.reason.readable) return;        /* eine Anfrage, deren Fehler niemand zeigt */
+  event.preventDefault();
+  appMsg(event.reason.message, 'error');
+});
+
 /* CSRF: Token aus dem Meta-Tag automatisch an alle POSTs anhängen.
    - Formulare: hidden-Feld 'csrf' beim Submit ergänzen (Capture-Phase,
      erfasst auch dynamisch nachgeladene Formulare)
    - fetch: X-CSRF-Token-Header für alle nicht-GET-Requests
-   Ist der Token leer (Ersteinrichtung), passiert nichts. */
+   Ist der Token leer (Ersteinrichtung), passiert nichts.
+   Außerdem sagt fetch, was los ist, statt technisch zu scheitern: Anmeldung abgelaufen (der Server leitet zur Anmeldeseite), Server nicht erreichbar,
+   eine Antwort, die kein JSON ist. Nach einem Neustart des Servers oder einer neuen Anmeldung gilt das Token der Seite nicht mehr: Es wird neu geholt und
+   die Anfrage EINMAL wiederholt (abgelehnt hat der Server sie, bevor er etwas getan hat) – nur für denselben Benutzer und dieselbe Version (page-owner). */
 (function() {
   var meta = document.querySelector('meta[name="csrf-token"]');
   var token = meta ? meta.content : '';
   if (!token) return;
+  var changed = 'Die Seite passt nicht mehr zur Anmeldung oder zur Version der App. Bitte in einem neuen Tab öffnen – die Eingaben stehen noch hier.';
   document.addEventListener('submit', function(e) {
     var f = e.target;
     if (!f || (f.method || '').toLowerCase() !== 'post') return;
@@ -386,17 +418,51 @@ function appUploadReason(attempt) {
     }
     i.value = token;
   }, true);
-  var _fetch = window.fetch;
-  window.fetch = function(input, init) {
-    init = init || {};
-    var method = (init.method || 'GET').toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD') {
-      var h = new Headers(init.headers || {});
-      if (!h.has('X-CSRF-Token')) h.set('X-CSRF-Token', token);
-      init.headers = h;
+  var plainFetch = window.fetch;
+  function answered(response) {
+    if (response.redirected && new URL(response.url).pathname === '/login') {
+      throw appReadable('Die Anmeldung ist abgelaufen. Bitte in einem neuen Tab anmelden und es dann hier noch einmal versuchen – die Eingaben stehen noch hier.');
     }
-    return _fetch(input, init);
-  };
+    return response;
+  }
+  function noAnswer(text) {
+    return function(error) { throw error && error.name === 'AbortError' ? error : appReadable(text); };
+  }
+  var offline = noAnswer('Der Server ist nicht erreichbar – die Eingaben stehen noch hier.');
+  /* Was etwas ändert, kann angekommen sein: Dann ging nur die Antwort verloren, und ein zweiter Versuch legte es doppelt an */
+  var unanswered = noAnswer('Keine Antwort vom Server – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.');
+  function renew() {
+    var owner = document.querySelector('meta[name="page-owner"]').content;
+    return plainFetch('/about').then(answered, offline).then(function(response) { return response.text(); }).then(function(page) {
+      var fresh = /<meta name='csrf-token' content='([0-9a-f]+)'>/.exec(page);
+      if (!fresh || page.indexOf("<meta name='page-owner' content='" + owner + "'>") < 0) throw appReadable(changed);
+      token = meta.content = fresh[1];
+    });
+  }
+  function send(input, init, again) {
+    var options = Object.assign({}, init);
+    var method = (options.method || 'GET').toUpperCase();
+    var changes = method !== 'GET' && method !== 'HEAD';
+    if (changes) {
+      var headers = new Headers(options.headers || {});
+      if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
+      options.headers = headers;
+      /* ein Formular trägt das Token auch als Feld */
+      if (again && options.body && typeof options.body.has === 'function' && options.body.has('csrf')) options.body.set('csrf', token);
+    }
+    return plainFetch(input, options).then(answered, changes ? unanswered : offline).then(function(response) {
+      if (response.status === 403 && response.headers.get('X-CSRF-Stale')) {
+        if (again) throw appReadable(changed);
+        return renew().then(function() { return send(input, init, true); });
+      }
+      var json = response.json;
+      response.json = function() {
+        return json.call(response).catch(function() { throw appReadable('Der Server hat unerwartet geantwortet (Status ' + response.status + ').'); });
+      };
+      return response;
+    });
+  }
+  window.fetch = function(input, init) { return send(input, init, false); };
 })();
 </script>
 </body></html>'''

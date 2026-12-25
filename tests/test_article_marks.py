@@ -34,7 +34,7 @@ from server.pages import script_json
 from server.pages_invoice import ARTICLE_MARK_JS, ARTICLE_TEXTS, PageInvoice, mixed_tax_script
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts
-from tests.dom_helpers import Dom, assert_same_structure, data_block
+from tests.dom_helpers import Dom, assert_same_structure, data_block, footer_function
 from tests.invoice_world import build_world, force_status
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, SAVE_FUNCTION, extract_function, make_doc, page_of, page_script, run_mask, sent_payload
 
@@ -76,7 +76,7 @@ def assert_no_marker_in_markup(html):
 # Ereignis-Delegation an der Tabelle an). ``look`` fasst eine Zeile zusammen: die Felder mit ``itemDeviates`` und ihr Tooltip, die Klassen der Zeile (ohne ``invoice-item-row``, sortiert)
 # und die Zahl der „+“.
 
-JS = r"""
+JS = footer_function('appErrorText') + r"""
 var asked = [], notes = [], calls = [];
 appConfirm = function (text, ok) { asked.push(text); ok(); };
 function appMsg(text, type) { notes.push([text, type]); }
@@ -861,11 +861,13 @@ def test_the_block_is_in_both_masks_exactly_once_inside_the_shared_script_block_
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_the_scripts_of_the_masks_call_artMark_after_loading_and_after_adding_and_removing_a_row(world, kind):
-    _dom, main, _mix = page_script(page_of(kind, world), kind)
+    _dom, main, mix = page_script(page_of(kind, world), kind)
 
-    for name in ('addFreeRow', 'addArticleRow', 'removeRow'):
-        assert 'artMark();' in extract_function(main, name), name
-    assert main.count('artMark();') == 4                                                                              # die drei Funktionen und einmal nach dem Laden
+    for name in ('addRow', 'removeRow'):
+        assert 'artMark();' in extract_function(mix, name), name
+    for name in ('addFreeRow', 'addArticleRow'):
+        assert 'return addRow(' in extract_function(mix, name), name
+    assert main.count('artMark();') == 2 and 'artMark();' in extract_function(main, 'docRefresh')                     # nach dem Laden und nach „Zurück“ im Browser
     assert re.search(r'calculateTotals\(\);\s*artMark\(\);\s*(?://[^\n]*\s*)?updateOwnCompany\(\);', main)           # nach dem ersten Rechnen beim Laden (articlesData steht dann längst da)
     assert main.index('const articlesData') < main.index('artMark();')
 
@@ -931,7 +933,7 @@ def test_the_block_uses_only_var_and_function_with_the_prefix_art_and_sets_value
     assert 'textContent' in CODE and 'createElement' in CODE and '.title =' in CODE
     assert '.style' not in CODE and "'style'" not in CODE and '"style"' not in CODE                                  # kein Inline-Stil: Die Optik steht in buch.css
     names = set(re.findall(r'function (\w+)\(', CODE))
-    assert names == {'artNorm', 'artLow', 'artWordStart', 'artStarts', 'artNames', 'artFind', 'artDecimal', 'artScale', 'artPriceDiffers', 'artPrice', 'artRateText',
+    assert names == {'artNorm', 'artLow', 'artWordStart', 'artStarts', 'artNames', 'artFind', 'artDecimal', 'artScale', 'artPriceDiffers', 'artRound', 'artPrice', 'artRateText',
                      'artArticleRate', 'artOptionLabel', 'artSet', 'artDeviations', 'artMarkRow', 'artButton', 'artMark', 'artRowRate', 'artAdd', 'artSend', 'artInit'}
     assert all(name.startswith('art') for name in names)
     assert set(re.findall(r'(?<![\w.])var (\w+)', CODE)) >= {'ART_TEXTS'}

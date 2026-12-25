@@ -49,7 +49,7 @@ from server.pages_input_tax import (INPUT_TAX_ALL_LABEL, INPUT_TAX_BACK_LABEL, I
                                     SET_ROWS_HEADING, SET_ROWS_MORE_TEXT, SET_ROWS_REASONS, SET_ROWS_TEXT, TEXT_MAX, InputTaxQuery, PageInputTax, read_input_tax_query, review_address)
 from server.pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR
 from tests import installation
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import Dom, assert_same_structure, footer_function
 from tests.entry_form_helpers import query
 from tests.entry_form_roundtrip import add_row, drop_row, open_form, submit
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
@@ -911,7 +911,7 @@ def run_script(tmp_path, **scenario):
     ``reloads``, ``busy`` (die Knöpfe, während die Anfrage lief) und ``disabled`` (danach)."""
     harness, script, data = (tmp_path / name for name in ('harness.js', 'page.js', 'scenario.json'))
     harness.write_text(MINI_DOM_JS + HARNESS, encoding='utf-8')
-    script.write_text(INPUT_TAX_JS, encoding='utf-8')
+    script.write_text(footer_function('appErrorText') + INPUT_TAX_JS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')
     done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert done.returncode == 0, done.stderr

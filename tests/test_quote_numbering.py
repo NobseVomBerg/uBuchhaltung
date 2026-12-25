@@ -43,12 +43,13 @@ def _payload(own_id, cust_id, **over):
 
 
 def _save(payload):
-    """Speichern wie die Maske. Die Antwort nennt die Nummer nicht (die Maske lädt das Angebot danach neu): Für ein neues Angebot
-    liest die Hilfe sie aus der Datenbank dazu (``quote_number``)."""
+    """Speichern wie die Maske. Die Antwort nennt die Nummer nur, wenn der Server eine andere vergeben hat als die geschickte; für ein neues Angebot liest die Hilfe
+    sie immer aus der Datenbank dazu (``quote_number``)."""
     resp = json.loads(handlers.handle_quote_save(json.dumps(payload).encode()))
     if resp.get('success') and payload.get('quoteId') is None:
-        assert set(resp) == {'success', 'quote_id'}
-        resp['quote_number'] = handlers.Database().get_invoice_by_id(resp['quote_id'])[1]
+        number = handlers.Database().get_invoice_by_id(resp['quote_id'])[1]
+        assert resp == {'success': True, 'quote_id': resp['quote_id'], **({'quote_number': number} if number != payload['quoteNumber'] else {})}
+        resp['quote_number'] = number
     return resp
 
 
@@ -106,6 +107,12 @@ def test_the_proposal_is_the_number_the_save_hands_out(world):
         quote_id, number, proposal = _new_quote(world)
         assert _number(db, quote_id) == number == proposal         # keine Abweichung zwischen Maske und Speichern
         assert db.peek_next_number('quote', 2026)[0] != proposal
+
+
+def test_a_suffix_that_ends_with_a_blank_does_not_stop_the_counter(world):
+    db = world[0]
+    db.insert_number_range('quote', 2026, 'A', prefix='_X ')
+    assert [_new_quote(world)[1:] for _ in range(2)] == [('26A001_X', '26A001_X'), ('26A002_X', '26A002_X')] and _counter(db) == 2
 
 
 # ── Kreis nach dem Jahr des Datums, fehlender Kreis ──────────────────────────
@@ -237,6 +244,25 @@ def test_a_number_the_user_typed_stays_an_own_number(world):
     taken = _save(_payload(own, cust, quoteNumber='26A050', numberSuggestion=proposal))
     assert taken == {'success': False, 'error': TAKEN}                      # eine eigene Nummer bleibt eigen
     assert _counter(db) == 50
+
+
+@pytest.mark.parametrize('typed', [' 26A050 ', '26A050\u00a0', '\t26A050'], ids=repr)
+def test_blanks_around_a_number_do_not_belong_to_it(world, typed):
+    db, own, cust = world
+    form = _payload(own, cust, quoteNumber=typed)
+    created = json.loads(handlers.handle_quote_save(json.dumps(form).encode()))
+    quote_id = created['quote_id']
+    assert created == {'success': True, 'quote_id': quote_id} and _number(db, quote_id) == '26A050'          # dieselbe Nummer: Die Antwort nennt keine andere
+    assert _save({**form, 'quoteId': quote_id})['success'] is True and _number(db, quote_id) == '26A050'     # auch beim Bearbeiten
+    for empty in ({'quoteId': quote_id}, {}):
+        assert _save({**form, **empty, 'quoteNumber': ' '}) == {'success': False, 'error': 'Pflichtfelder fehlen'}
+    assert _save(form) == {'success': False, 'error': TAKEN} and _number(db, quote_id) == '26A050'
+
+
+def test_a_number_sent_as_a_json_number_is_the_same_number(world):
+    db, own, cust = world
+    created = json.loads(handlers.handle_quote_save(json.dumps(_payload(own, cust, quoteNumber=26050)).encode()))
+    assert created == {'success': True, 'quote_id': created['quote_id']} and _number(db, created['quote_id']) == '26050'
 
 
 # ── zwei Fenster ─────────────────────────────────────────────────────────────

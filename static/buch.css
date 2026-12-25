@@ -299,9 +299,6 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 	#dropZone 			{ background-color: #222; }
 	#dropZone:hover 	{ background-color: #444; }
 	.modalBox			{ background: #222; color: #DDD; }
-	.article-option		{ background: #222; }
-	.article-option:hover { background: #333; }
-	.article-option-meta { color: #aaa; }
 
 	/* Splitbuchungen (Gruppenansicht in PageTransactions) */
 	.group-row			{ background: #111; }
@@ -338,6 +335,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 /* Invoice page styles - use white backgrounds even in dark mode */
 .invoice-container 		{ margin: 10px 0; padding: 20px; background-color: #FFF !important; color: #000 !important; }
 .invoice-container *	{ background-color: #FFF !important; color: #000 !important; }
+.invoice-container .warnColor	{ color: #e69500 !important; }	/* ein Hinweis auf dem Blatt */
 .invoice-container input, .invoice-container textarea, .invoice-container select 	{ border: 1px solid #ccc !important; }
 .invoice-container input[readonly] 	{ background-color: #f0f0f0 !important; }
 .invoice-header 		{ display: flex; justify-content: space-between; margin-bottom: 30px; }
@@ -384,7 +382,9 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 
 /* Modal styles */
 .article-option			{ padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: baseline; }
-.article-option:hover	{ background: #f0f4ff; }
+/* Die Trefferliste liegt auf dem Blatt, das in beiden Farbschemata weiß ist: !important gegen .invoice-container *, auch für den Text im Treffer */
+.article-option:hover, .article-option:hover *	{ background-color: #f0f4ff !important; }
+.article-option.article-option-active, .article-option.article-option-active *	{ background-color: #cfdeff !important; }
 .article-option-meta	{ color: #888; font-size: 12px; margin-left: 8px; white-space: nowrap; }
 .invoice-footer hr		{ border: none; border-top: 1px solid #666; margin-bottom: 15px; }
 .footer-table 			{ width: 100%; border: none !important; }

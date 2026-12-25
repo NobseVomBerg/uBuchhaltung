@@ -12,6 +12,7 @@ ohne jedes Attribut, Text maskiert. Liest der Parser etwas anders als ein Browse
 an der Sicherheit – heraus kommt ausschließlich Markup, das hier erzeugt wurde.
 """
 import html
+import re
 from collections import Counter
 from html.parser import HTMLParser
 
@@ -70,6 +71,22 @@ class _Cleaner(HTMLParser):
 
     # Kommentare, <!DOCTYPE>, <?…?> und CDATA-Abschnitte übernimmt niemand (die Voreinstellung
     # von HTMLParser ist, sie zu ignorieren).
+
+
+# Ein „<“, das kein vollständiges Tag der Positivliste (ohne Attribute) beginnt, und jedes „&“ mit dem, was eine Entität sein könnte
+_PLAIN_CHARACTER = re.compile(r'<(?!/?(?:' + '|'.join(sorted(ALLOWED_TAGS)) + r')\s*/?>)|&(#?[0-9a-z]{1,32};)?', re.IGNORECASE)
+
+
+def _as_text(found):
+    known = found.group(1) and 0 < len(html.unescape(found.group())) <= 2          # „&amp;“ nennt ein Zeichen; „&regional;“ läse der Parser als „®ional;“
+    return found.group() if known else html.escape(found.group())
+
+
+def text_as_richtext(text):
+    """Der Text eines einfachen Textfelds (Zahlungshinweis) für den Richtext-Satz: Auszeichnung ist nur ein vollständiges Tag der Positivliste ohne Attribute (``<b>``,
+    ``<br/>``). Jedes andere ``<…>`` ist Text und bleibt lesbar („Mail an <Adresse>“, „<Object> 7“) – ``sanitize_richtext`` hielte es für ein Element und ließe es weg,
+    bei manchen Namen samt allem, was folgt."""
+    return _PLAIN_CHARACTER.sub(_as_text, text or '')
 
 
 def sanitize_richtext(html_text):

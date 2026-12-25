@@ -18,6 +18,7 @@ import threading
 import pytest
 
 import server.handlers as handlers
+from tests.invoice_world import run_sql
 from tests.test_invoice_recompute import _make_contacts
 
 
@@ -157,6 +158,30 @@ def test_template_and_suffix_of_the_range_are_used(tmp_db, monkeypatch):
     assert _counter(tmp_db) == 15
     assert _save(_payload(own, cust, invoiceNumber='2026-R30'))['success'] is True
     assert _counter(tmp_db) == 15
+
+
+@pytest.mark.parametrize('template, suffix, first, second, tenth', [
+    ('{yy}{l}{nnn}{s}', '_a ', '26R001_A', '26R002_A', '26R010_A'),
+    ('{yy}{l}{nnn} {s}', '', '26R001', '26R002', '26R010'),
+    ('{s}{yy}{l}{nnn}', 're ', 'RE 26R001', 'RE 26R002', 'RE 26R010'),
+    ('{s}{nnn}', ' ', '001', '002', '010')])
+def test_a_blank_at_the_edge_of_suffix_or_template_does_not_stop_the_counter(tmp_db, monkeypatch, template, suffix, first, second, tenth):
+    """Der Zusatz bleibt, wie er eingegeben ist (vor der Nummer trennt sein Leerzeichen), die Nummer trägt außen keins: Vorschlag, Vergabe, eigene Nummer und
+    Rückgabe meinen dieselbe."""
+    own, cust = _make_contacts(tmp_db)
+    monkeypatch.setattr(handlers, 'Database', lambda *a, **k: tmp_db)
+    form = {'type': ['invoice'], 'year': ['2026'], 'letter': ['R'], 'prefix': [suffix], 'current_number': ['0'], 'number_format': [template]}
+    assert handlers.handle_add_number_range(tmp_db, form) == (303, '/masterdata/numberranges')
+    for count, number in enumerate((first, second), 1):
+        assert tmp_db.peek_next_number('invoice', 2026)[0] == number
+        resp = _save(_payload(own, cust, invoiceNumber=number, numberSuggestion=number))
+        assert resp['success'] is True and resp['invoice_number'] == _number(tmp_db, resp['invoice_id']) == number
+        assert _counter(tmp_db) == count
+    invoice_id = _save(_payload(own, cust, invoiceNumber=tenth))['invoice_id']                  # eine eigene Nummer in der Vorlage hebt den Zähler
+    assert _counter(tmp_db) == 10
+    run_sql(tmp_db, 'UPDATE Invoices SET InvoiceNumber = ? WHERE ID = ?', f' {tenth} ', invoice_id)      # auch, wenn sie im Bestand noch Leerraum trägt
+    tmp_db.delete_draft_invoice(invoice_id)                                                     # und die letzte kommt zurück
+    assert _counter(tmp_db) == 9
 
 
 def test_the_proposal_skips_numbers_that_are_already_taken(world):
@@ -325,6 +350,8 @@ def test_a_template_without_one_counter_gives_no_proposal_instead_of_an_error(wo
     _break_the_template(db, fmt)
     number, range_id = db.peek_next_number('invoice', 2026)
     assert number is None and range_id is not None
+    assert _save(_payload(own, cust, invoiceNumber='26R007'))['success'] is True                # eine eigene Nummer geht, sie zählt aber nichts
+    assert _counter(db) == 0
 
 
 def test_the_invoice_page_stays_usable_with_a_template_without_a_counter(world):
@@ -420,6 +447,30 @@ def test_without_a_suggestion_the_number_is_an_own_number_as_before(world):
     assert _save(_payload(own, cust, invoiceNumber='26R001'))['invoice_number'] == '26R001'
     assert _save(_payload(own, cust, invoiceNumber='26R001')) == {
         'success': False, 'error': 'Diese Nummer ist bereits vergeben.'}
+
+
+@pytest.mark.parametrize('typed', [' 26R050 ', '26R050\u00a0', '\t26R050'], ids=repr)
+def test_blanks_around_a_number_do_not_belong_to_it(world, typed):
+    db, own, cust = world
+    form = _payload(own, cust, invoiceNumber=typed)
+    created = _save(form)
+    invoice_id = created['invoice_id']
+    assert created == {'success': True, 'invoice_id': invoice_id, 'invoice_number': '26R050'}
+    assert _save({**form, 'invoiceId': invoice_id})['success'] is True and _number(db, invoice_id) == '26R050'
+    for empty in ({'invoiceId': invoice_id}, {}):
+        assert _save({**form, **empty, 'invoiceNumber': ' '}) == {'success': False, 'error': 'Pflichtfelder fehlen'}
+    assert _save(form) == {'success': False, 'error': 'Diese Nummer ist bereits vergeben.'} and _number(db, invoice_id) == '26R050'
+
+
+def test_an_old_number_with_blanks_does_not_block_a_sent_invoice(world):
+    """Die Sperre vergleicht ohne Leerraum außen: Zurückgeschickt gilt die Nummer nicht als geändert, und sie bleibt, wie sie ist."""
+    db, own, cust = world
+    invoice_id = _save(_payload(own, cust))['invoice_id']
+    run_sql(db, "UPDATE Invoices SET InvoiceNumber = ' 26R100 ', Status = 'sent' WHERE ID = ?", invoice_id)
+    form = _payload(own, cust, invoiceId=invoice_id, documentVersion=1)
+    for number in (' 26R100 ', '26R100'):
+        assert _save({**form, 'invoiceNumber': number}) == {'success': True, 'invoice_id': invoice_id} and _number(db, invoice_id) == ' 26R100 '
+    assert _save({**form, 'invoiceNumber': '26R101'})['success'] is False
 
 
 def test_the_response_names_the_number_for_a_new_invoice_only(world):

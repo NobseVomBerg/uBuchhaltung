@@ -353,7 +353,7 @@ const bar = {style: {}, attributes: {}, textContent: '', setAttribute(name, valu
 const delays = [];
 const sandbox = {document: {getElementById: id => (id === 'app_msg' ? bar : null), createElement: () => ({}), body: {},
                             querySelector: () => null, addEventListener() {}},
-                 window: {fetch() {}}, Headers: class {}, URL: {}, setTimeout: (fn, delay) => { delays.push(delay); }};
+                 window: {fetch() {}, addEventListener() {}}, Headers: class {}, URL: {}, setTimeout: (fn, delay) => { delays.push(delay); }, clearTimeout() {}};
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const out = {};
