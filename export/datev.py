@@ -64,7 +64,7 @@ import unicodedata
 
 from db import datev_keys
 from db.matching import coa_in_soll, ledger_form
-from money import round_to_cent
+from money import round_to_cent, tax_from_gross, to_minor
 
 # ─── Spaltenindizes ───────────────────────────────────────────────────────────
 _C_AMOUNT      = 0
@@ -316,12 +316,28 @@ def sort_for_stack(bookings, sources) -> list:
     return sorted(bookings, key=order)
 
 
+#: So weit (Minor Units: zwei Cent) darf die gebuchte Steuer von der des BU-Schlüssels abweichen: Rundung der Quelle, etwa je Position
+_TAX_TOLERANCE = 200
+
+
+def _tax_deviates(kind, key, amount, tax_rate, tax_amount, date) -> bool:
+    """Bucht der Empfänger des Stapels zu diesem Satz eine andere Steuer, als an ihm gespeichert ist? Der Stapel trägt nur Brutto und Schlüssel; die Steuer
+    rechnet der Empfänger daraus (``datev_keys.key_rate``). Ohne Schlüssel bucht er keine: Dann zählt jeder Steuerbetrag eines Satzes mit Umsatz- oder
+    Vorsteuer – der mit einem Steuersatz steht schon in ``rates_without_key``. Welche Steuer ein Schlüssel außerhalb der Tabelle meint, ist nicht zu
+    entscheiden: ``False``."""
+    tax = to_minor(tax_amount or 0)
+    if not key:
+        return tax != 0 and datev_keys.percent(tax_rate) <= 0 and kind in (datev_keys.KIND_VAT, datev_keys.KIND_INPUT)
+    rate = datev_keys.key_rate(key, date)
+    return rate is not None and abs(tax - tax_from_gross(to_minor(amount), round(rate * 100))) > _TAX_TOLERANCE
+
+
 def export_to_datev(bookings, coa_id_to_number: dict,
                     date_from: str, date_to: str,
                     liquid_coa_ids=None, *,
                     waiting_numbers=(), invoices=None,
                     consultant_no=None, client_no=None,
-                    rates_without_key=None,
+                    rates_without_key=None, tax_deviations=None,
                     sources=None, exported_by=None) -> tuple:
     """
     Buchungen nach DATEV Buchungsstapel-Format exportieren.
@@ -354,6 +370,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
                               in Spalte 40 (Umsatzsteuer) oder gar nicht im Stapel (Vorsteuer). Die Zahl entsteht hier, weil nur diese Schleife Art, Schlüssel
                               und Satz jeder Zeile kennt – eine zweite Lesart im Aufrufer könnte von ihr abweichen. Ohne die Liste (``None``, der Standard) und mit
                               ihr ist der Stapel Byte für Byte derselbe: Sie wird nur gefüllt.
+    :param tax_deviations:    ebenso eine Liste, in die der Export die IDs der Buchungen legt, deren Steuerbetrag nicht der ist, den der Empfänger aus Brutto
+                              und BU-Schlüssel rechnet (``_tax_deviates``).
     :param sources:           ``{Satz-ID: (Stamp, SourceRow, StackText)}`` (``db.get_booking_sources()``): Hat ein Satz einen ``StackText``, für den
                               ``StackText`` noch der Text des Satzes ist (``_same_text``; sonst hat jemand den Text geändert, die Angabe gilt nicht), steht
                               er in Spalte 13 – so schreibt ihn die Quelle (Leerraum zu einem Leerzeichen, rechts mit Rand). Die Reihenfolge ordnet
@@ -408,6 +426,8 @@ def export_to_datev(bookings, coa_id_to_number: dict,
         if (rates_without_key is not None and stored_key is None and key == 0 and datev_keys.percent(tax_rate) > 0
                 and kind in (datev_keys.KIND_VAT, datev_keys.KIND_INPUT)):
             rates_without_key.append(booking_id)
+        if tax_deviations is not None and _tax_deviates(kind, key, amount, tax_rate, row[14], date_booking):
+            tax_deviations.append(booking_id)
         invoice = _invoice_info(invoices, doc_number)
 
         cols = [None] * TOTAL_COLS

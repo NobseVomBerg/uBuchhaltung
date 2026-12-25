@@ -34,8 +34,9 @@
   - 19 / 7 / 16 / 5 % → Vorsteuer 401/402/7/6, Umsatzsteuer 101/102/5/4; **vom 2020-07-01 bis 2020-12-31 tauschen die Plätze**
     (16/5/19/7 %). Kein Satz, 0 % und jeder andere Satz → 0 (auch AfA); bei Umsatzsteuer steht der Satz in Spalte 40. Solche Zeilen zählt
     der Export (`export_to_datev(rates_without_key=…)`, `DatevStack.hint`; fester Hinweis `DATEV_RATE_NOTE` unter dem Formular).
-- **Hinweise ohne Rückfrage** (`DatevStack.hint`: Sätze mit einem Steuersatz ohne Schlüssel) sind nie Teil
-  der Datei. Die Antwort trägt sie prozentkodiert im Kopf `X-Datev-Hint`, den Dateinamen in `X-Filename`; das Skript der Seite *Daten* holt den Stapel,
+- **Hinweise ohne Rückfrage** (`DatevStack.hint`) sind nie Teil der Datei: Sätze mit einem Steuersatz ohne Schlüssel und Sätze, deren Steuerbetrag nicht der ist,
+  den der Empfänger aus Brutto und Schlüssel rechnet (`_tax_deviates`: mehr als zwei Cent, auch ein Steuerbetrag ohne Schlüssel; mit bis zu drei Buchungsdaten,
+  nie Text oder Empfänger). Die Antwort trägt sie prozentkodiert im Kopf `X-Datev-Hint`, den Dateinamen in `X-Filename`; das Skript der Seite *Daten* holt den Stapel,
   speichert ihn und zeigt den Hinweis als Text unter dem Formular. Einer Weiterleitung (Ablehnung, Rückfrage) folgt es; ohne Skript sendet das Formular
   wie immer. Kommt der Stapel nicht an, steht ein fester Satz da (`DATEV_FETCH_FAILED`, bei 403 `DATEV_FETCH_REFUSED`), nie der Text der Antwort
   (`tests/test_datev_stack_hint_shown.py`).

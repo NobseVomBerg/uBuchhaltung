@@ -447,11 +447,12 @@ def test_a_row_with_a_stored_key_does_not_count_even_with_a_rate_outside_the_fou
     """Der Import bringt den Schlüssel mit (``Bookings.DatevKey``): Er steht im Stapel, wie er ist – der Export leitet nichts ab, es gibt nichts zu klären."""
     expense(db, '2025-06-10', '10.55', 5170, 0.055, 'A-KEY', key=402)
 
-    assert exported(db)[0].hint == ''
+    hint = exported(db)[0].hint
+    assert SINGULAR not in hint and hint != ''               # der Schlüssel sagt 7 %, gebucht sind 5,5 %: Das nennt der Hinweis zur Steuer
 
     expense(db, '2025-06-11', '21.10', 5170, 0.055, 'A-NOKEY')
 
-    assert exported(db)[0].hint == SINGULAR
+    assert exported(db)[0].hint == f'{SINGULAR} {hint}'
 
 
 def test_the_hint_never_asks_back_and_the_result_is_the_pair_it_was(db):

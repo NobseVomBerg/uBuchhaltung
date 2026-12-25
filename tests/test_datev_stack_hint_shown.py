@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """DATEV-Export: Die Hinweise zum Stapel, die keine Rückfrage auslösen, kommen bei der Seite an.
 
-Der Export liefert die Datei. Der Hinweis (``DatevStack.hint``: Sätze mit einem Steuersatz ohne BU-Schlüssel) ist nicht Teil der Datei – er reist prozentkodiert im Kopf ``X-Datev-Hint``, daneben der Dateiname in
+Der Export liefert die Datei. Der Hinweis (``DatevStack.hint``: Sätze mit einem Steuersatz ohne BU-Schlüssel oder mit einem Steuerbetrag, der nicht zu ihm passt) ist nicht Teil der Datei – er reist prozentkodiert im Kopf ``X-Datev-Hint``, daneben der Dateiname in
 ``X-Filename``. Das Skript der Seite *Daten* holt den Stapel, speichert ihn und zeigt den Hinweis als Text unter dem Formular; einer
 Weiterleitung (Ablehnung, Rückfrage) folgt es. Geprüft werden die Köpfe über den echten Server, dass die Bytes der Datei die des Handlers
 sind, die Stellen des Skripts und sein Ablauf in Node (``vm``, ohne Browser; ohne Node entfallen nur diese Läufe). Alle Werte sind
@@ -38,7 +38,7 @@ def _coa(db, number):
 
 def _plain_expense(db):
     """Eine Ausgabe mit 19 % – der Stapel hat dazu nichts anzumerken."""
-    return db.insert_booking(DAY, -11.90, coa_id=_coa(db, 6815), counter_coa_id=_coa(db, 1800), tax_rate=0.19, text='Papier',
+    return db.insert_booking(DAY, -11.90, coa_id=_coa(db, 6815), counter_coa_id=_coa(db, 1800), tax_rate=0.19, tax_amount=-1.90, text='Papier',
                              document_number='A-1', entry_form='purpose_first')
 
 
@@ -94,6 +94,25 @@ def test_over_http_a_stack_without_a_hint_carries_no_hint_header(server_port, au
 
     assert answer.status == 200 and 'X-Datev-Hint' not in answer.headers
     assert unquote(answer.headers['X-Filename']) == NAME
+
+
+def test_over_http_the_hint_names_the_days_of_a_tax_that_does_not_fit_the_key(server_port, auto_login):
+    """Zahl und Buchungsdatum, nie Text oder Empfänger; ab der vierten Buchung stehen nur die ersten drei Tage da."""
+    db = auto_login.db
+    build_world(db)
+
+    def expense(day, tax):
+        return db.insert_booking(day, -100.00, coa_id=_coa(db, 6815), counter_coa_id=_coa(db, 1800), tax_rate=0.19, tax_amount=tax, text='Geheimer Text',
+                                 recipient_client='Geheimer Name', document_number='G-1', entry_form='purpose_first')
+    expense('2026-03-01', -15.97)
+    expense('2026-03-10', -9.00)
+    assert unquote(_export(server_port, auto_login).headers['X-Datev-Hint']) == handlers.DATEV_TAX_HINT_ONE.format(dates='10.03.2026')
+
+    for day in ('2026-03-10', '2026-04-02', '2026-05-03', '2026-06-04'):
+        expense(day, -9.00)
+    _unkeyed_rate(db)
+    assert unquote(_export(server_port, auto_login).headers['X-Datev-Hint']) == ' '.join([
+        handlers.DATEV_UNKEYED_RATES_HINT_ONE, handlers.DATEV_TAX_HINT.format(n=5, dates='10.03.2026, 02.04.2026, 03.05.2026')])
 
 
 def test_over_http_a_refusal_is_still_a_redirect_without_the_headers(server_port, auto_login):

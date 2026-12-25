@@ -535,6 +535,7 @@ def handle_wiso_upload_result(db: Database, post_body: bytes):
 
 SUGGEST_RECIPIENT_MAX = 2000
 SUGGEST_RECIPIENT_TOO_LONG = f'Der Empfänger ist zu lang (höchstens {SUGGEST_RECIPIENT_MAX} Zeichen).'
+SUGGEST_ONLY_INVOICES = 'Von diesem Empfänger gibt es nur Buchungen zu Rechnungen – eine Zahlung bitte der Rechnung zuordnen.'
 
 
 def handle_transaction_suggest(db: Database, qs: dict):
@@ -548,7 +549,12 @@ def handle_transaction_suggest(db: Database, qs: dict):
     das Speichern legt ihn für dieses Jahr an: consume_receipt_number).
 
     War die Vorlage ein Split, kommen alle Teilbuchungen mit; die Maske fragt
-    dann nach, ob sie übernommen werden sollen.
+    dann nach, ob sie übernommen werden sollen – ebenso, wenn der Name der Vorlage
+    nur ähnlich ist (``similar``). Gibt es zum Empfänger nur Buchungen
+    zu Rechnungen, nennt die Antwort das statt eines Vorschlags (``SUGGEST_ONLY_INVOICES``).
+
+    Das Jahr der Beleg-Nr. ist das des Buchungsdatums in der Maske (``date``, ``JJJJ-MM-TT``),
+    sonst das der gespeicherten Buchung, sonst das laufende.
 
     Der Empfänger aus der Adresse darf höchstens ``SUGGEST_RECIPIENT_MAX`` Zeichen lang
     sein (ohne Leerraum am Rand), sonst 400 mit ``{"ok": false, "message": …}`` – so liest die Maske
@@ -565,11 +571,13 @@ def handle_transaction_suggest(db: Database, qs: dict):
     if not recipient and booking:
         recipient = booking[6] or ''
 
-    year = int((booking[1] or '')[:4]) if booking and booking[1] else \
-        datetime.datetime.now().year
+    booking_date = parse_iso_date(qs.get('date', [''])[0]) or (booking[1] if booking else None)
+    year = int(booking_date[:4]) if booking_date else datetime.datetime.now().year
     docnr, range_id = db.peek_next_number('receipt_company', year)
 
     hit = db.find_history_suggestion(recipient, exclude_booking_id=booking_id)
+    if hit and hit['invoices']:
+        return 200, json.dumps({'ok': False, 'message': SUGGEST_ONLY_INVOICES})
     if not hit and not docnr:
         return 200, json.dumps({
             'ok': False,
@@ -581,7 +589,7 @@ def handle_transaction_suggest(db: Database, qs: dict):
     if hit:
         payload.update({
             'source_id': hit['source_id'], 'source_date': hit['date'],
-            'source_recipient': hit['recipient'], 'is_split': hit['is_split'],
+            'source_recipient': hit['recipient'], 'is_split': hit['is_split'], 'similar': hit['similar'],
             'rows': [{
                 'coa_id': r['coa_id'],
                 'counter_coa_id': r['counter_coa_id'] or '',
@@ -595,7 +603,7 @@ def handle_transaction_suggest(db: Database, qs: dict):
             } for r in hit['rows']],
         })
     else:
-        payload['message'] = 'Keine ähnliche Buchung gefunden – nur Beleg-Nr.'
+        payload['message'] = 'Keine ähnliche Buchung gefunden.'
         payload['rows'] = []
     return 200, json.dumps(payload)
 
@@ -743,6 +751,17 @@ def _row_number(text, row, label):
     if number is None and (text or '').strip():
         raise _Refused(f'Zeile {row}: {label} ist keine gültige Zahl.')
     return number
+
+
+#: Ablehnung eines Steuerbetrags, der nicht im Betrag enthalten sein kann (``_tax_fits``) – sonst zöge die EÜR eine Steuer ab, die es nicht gibt
+TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
+
+
+def _tax_fits(amount, tax_amount):
+    """Kann ``tax_amount`` die im Bruttobetrag ``amount`` enthaltene Steuer sein? Ohne Steuer immer, sonst nur mit demselben Vorzeichen und höchstens so hoch
+    wie der Betrag – gleich hoch ist ein Satz, der nur eine Steuer bucht. Ob sie zum Steuersatz passt, prüft das nicht: Ein gemischter Beleg trägt einen
+    von Hand eingetragenen Betrag."""
+    return not tax_amount or ((tax_amount > 0) == (amount > 0) and abs(tax_amount) <= abs(amount))
 
 
 def _split_row_bookings(db, bank_id, own_ids, lines):
@@ -1023,6 +1042,11 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             fields['tax_amount'] = tax_amount
         if old_row and raw_amount == split_amount_text(old_row[11]):
             del fields['amount']                    # 11 = Amount; ``_form_after_accounts_change`` liest das als „nicht geändert“
+        # Geprüft wird nur, was die Zeile ändert: Ein übernommener Satz mit einer schiefen Steuer lässt sich weiter umbenennen
+        if (('amount' in fields or 'tax_amount' in fields)
+                and not _tax_fits(float(fields.get('amount', old_row[11] if old_row else 0) or 0),
+                                  float(fields.get('tax_amount', old_row[14] if old_row else 0) or 0))):
+            raise _Refused(f'Zeile {i + 1}: {TAX_AMOUNT_REFUSED}')
         if old_row and adopt:
             # Adoption einer bestehenden Buchung: ihre eigenen Stammdaten
             # (Datum, Steuerdatum, Empfänger, Währung) bleiben erhalten –
@@ -1206,6 +1230,12 @@ def handle_add_transaction(db: Database, post_data):
             is_bank = existing[17] == 'bank'
             if existing[19] == PAYMENT_MARK:                 # 19 = Status: ein Satz einer Rechnungszahlung – vor jedem Schreiben und vor der Rechnung des Formulars
                 return 400, PAYMENT_ROW_READONLY
+            if has_split_rows and not is_bank:               # den Editor gibt es nur zu einer Bankbewegung: Die Zeilen fielen sonst still weg
+                return 400, INVALID_REQUEST
+            # 11 = Amount, 14 = TaxAmount: Geprüft wird nur eine Änderung, wie im Editor
+            if (not has_split_rows and not _tax_fits(float(amount), tax_amount)
+                    and (float(amount), tax_amount) != (float(existing[11] or 0), float(existing[14] or 0))):
+                return 400, TAX_AMOUNT_REFUSED
 
             if has_split_rows and existing:
                 # Kontierung und Steuer der Bankzeile stammen bei aktivem
@@ -1295,7 +1325,11 @@ def handle_add_transaction(db: Database, post_data):
             # Insert new booking.
             # If a bank account is provided the row is a bank movement;
             # otherwise it is a plain accounting entry.
+            if not has_split_rows and not _tax_fits(float(amount), tax_amount):
+                return 400, TAX_AMOUNT_REFUSED
             new_booking_type = 'bank' if account_id else 'entry'
+            if has_split_rows and new_booking_type != 'bank':
+                return 400, INVALID_REQUEST
             account_coa_id = None
             if new_booking_type == 'bank' and not has_split_rows and coa_id:
                 account_coa_id = _bank_counter_coa(db, account_id)
@@ -1833,6 +1867,15 @@ DATEV_UNKEYED_RATES_HINT_ONE = ('1 Buchungssatz trägt einen Steuersatz ohne BU-
                                 'bitte mit dem Steuerbüro klären.')
 
 
+#: Hinweis zum Stapel: Sätze, deren Steuerbetrag nicht der ist, den der Empfänger aus Brutto und BU-Schlüssel rechnet (``export_to_datev(tax_deviations=…)``).
+#: Dazu bis zu ``DATEV_TAX_DATES`` Buchungsdaten zum Finden – nie Text oder Empfänger.
+DATEV_TAX_HINT = ('Bei {n} Buchungssätzen (z. B. vom {dates}) passt der Steuerbetrag nicht zu Betrag und BU-Schlüssel – beim Einlesen des Stapels entsteht dort '
+                  'eine andere Steuer als hier. Bitte prüfen.')
+DATEV_TAX_HINT_ONE = ('Bei 1 Buchungssatz (vom {dates}) passt der Steuerbetrag nicht zu Betrag und BU-Schlüssel – beim Einlesen des Stapels entsteht dort '
+                      'eine andere Steuer als hier. Bitte prüfen.')
+DATEV_TAX_DATES = 3
+
+
 #: Hinweis zum Stapel, wenn die Jahresbuchung der geringwertigen Wirtschaftsgüter eingeschaltet, aber nicht auf dem Stand ist (der Lauf vor dem
 #: Export ist gescheitert oder ein Grund hält ihn an – ``Database.gwg_year_end_status``): Im Stapel kann sie fehlen oder veraltet sein.
 DATEV_GWG_HINT = ('Die Jahresbuchung der geringwertigen Wirtschaftsgüter ist nicht auf dem Stand des Bestands (siehe Anlagenverzeichnis) – '
@@ -1859,9 +1902,19 @@ def _datev_unkeyed_hint(count):
     return DATEV_UNKEYED_RATES_HINT_ONE if count == 1 else DATEV_UNKEYED_RATES_HINT.format(n=count)
 
 
+def _datev_tax_hint(bookings, booking_ids):
+    """Der Hinweis zu den Buchungssätzen ``booking_ids`` mit einem abweichenden Steuerbetrag (``DATEV_TAX_HINT``, Einzahl bei 1) – leer ohne einen."""
+    if not booking_ids:
+        return ''
+    wanted = set(booking_ids)
+    days = list(dict.fromkeys(row[1][:10] for row in bookings if row[0] in wanted))[:DATEV_TAX_DATES]
+    dates = ', '.join(f'{day[8:10]}.{day[5:7]}.{day[:4]}' for day in days)
+    return DATEV_TAX_HINT_ONE.format(dates=dates) if len(booking_ids) == 1 else DATEV_TAX_HINT.format(n=len(booking_ids), dates=dates)
+
+
 class DatevStack(bytes):
     """Der Buchungsstapel (CP1252), den ``handle_datev_export`` bei Erfolg liefert: die Bytes der Datei wie immer – sie sind Byte für Byte die, die ``export_to_datev``
-    schreibt –, dazu ``hint``, die Hinweise zum Stapel, die keine Rückfrage auslösen (``DATEV_UNKEYED_RATES_HINT``; ``''``, wenn es keinen gibt). Der Hinweis ist nicht
+    schreibt –, dazu ``hint``, die Hinweise zum Stapel, die keine Rückfrage auslösen (``DATEV_UNKEYED_RATES_HINT``, ``DATEV_TAX_HINT``, ``DATEV_GWG_HINT``; ``''``, wenn es keinen gibt). Der Hinweis ist nicht
     Teil der Datei; ``server/app.py`` sendet die Bytes (``isinstance(result[0], bytes)``) und den Hinweis prozentkodiert im Kopf ``X-Datev-Hint``, den das Skript der Seite *Daten* unter dem Formular zeigt."""
     hint = ''
 
@@ -1970,9 +2023,10 @@ def handle_datev_export(db: Database, post_data: dict):
     beiden Bankbewegungen kontiert sind, stehen nur einmal im Stapel (``Database.check_transfers``: die Eingangsseite fällt
     weg, wo es sicher zu erkennen ist); die weggelassenen Sätze bekommen kein Steuerdatum.
 
-    Dazu gibt es einen Hinweis, der nie eine Rückfrage auslöst und den Stapel nicht ändert (seit 2.8.0): Wie viele der exportierten Buchungssätze einen Steuersatz über 0 tragen,
-    für den der Export keinen BU-Schlüssel ableitet (5,5 % etwa; ``DATEV_UNKEYED_RATES_HINT``). Gezählt wird dort, wo die Zeilen entstehen
-    (``export_to_datev(rates_without_key=…)``); er steht am gelieferten Stapel (``DatevStack.hint``).
+    Dazu gibt es Hinweise, die nie eine Rückfrage auslösen und den Stapel nicht ändern: Wie viele der exportierten Buchungssätze einen Steuersatz über 0 tragen,
+    für den der Export keinen BU-Schlüssel ableitet (5,5 % etwa; ``DATEV_UNKEYED_RATES_HINT``), und bei wie vielen der Empfänger eine andere Steuer rechnet, als
+    gebucht ist (``DATEV_TAX_HINT``). Gezählt wird dort, wo die Zeilen entstehen (``export_to_datev(rates_without_key=…, tax_deviations=…)``); sie stehen am
+    gelieferten Stapel (``DatevStack.hint``).
 
     Der Stapel teilt keine Zahlung auf (``export/datev.py``): Jeder Satz steht mit seinem Betrag da, und jede ID steht einmal in ``mark_datev_export``.
 
@@ -2061,14 +2115,14 @@ def handle_datev_export(db: Database, post_data: dict):
 
         coa_map = db.get_coa_id_to_number_map()
         consultant_no, client_no = db.get_datev_numbers()
-        unkeyed = []
+        unkeyed, deviating = [], []
         csv_bytes, exported_ids = datev_module.export_to_datev(
             bookings, coa_map, date_from, date_to,
             liquid_coa_ids=db.get_payment_coa_ids(),
             waiting_numbers=db.get_waiting_account_numbers(),
             invoices=db.get_datev_invoice_data(),
             consultant_no=consultant_no, client_no=client_no,
-            rates_without_key=unkeyed,
+            rates_without_key=unkeyed, tax_deviations=deviating,
             sources=sources,
             exported_by=db.get_setting(SETTING_DATEV_EXPORTED_BY)
         )
@@ -2079,7 +2133,8 @@ def handle_datev_export(db: Database, post_data: dict):
 
         year = date_from[:4]
         filename = f"EXTF_Buchungsstapel_{year}_{date_from.replace('-','')}-{date_to.replace('-','')}.csv"
-        return DatevStack(csv_bytes, ' '.join(filter(None, (_datev_unkeyed_hint(len(unkeyed)), _datev_gwg_hint(db))))), filename
+        hints = (_datev_unkeyed_hint(len(unkeyed)), _datev_tax_hint(bookings, deviating), _datev_gwg_hint(db))
+        return DatevStack(csv_bytes, ' '.join(filter(None, hints))), filename
 
     except Exception:
         traceback.print_exc()
