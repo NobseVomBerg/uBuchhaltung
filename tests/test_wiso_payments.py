@@ -233,7 +233,9 @@ def test_each_assignment_stands_only_for_payments_of_its_own_booking():
     assert plan([changed, missing, there], [link(60, 5)], gross=300) == ([(6, 81)], left_out)
     assert plan([changed, missing, there], [link(60, 5), link(81, 6)], gross=300) == ([], left_out)
     first, second = pay(60, 5, entry=1), pay(60, 6, own=[2, 5, 6], entry=2)
-    assert plan([second, first, pay(19, 5, entry=3)], [link(60, 5), link(60, 6)], gross=300) == ([(3, 19)], [])         # auch, wenn die erste zuerst die falsche nähme
+    detached, both = pay(60, 1, own=[1, 5]), pay(60, 2, own=[2, 5, 6])          # gelöst sagt kein Satz, welche es ist: Die erste nähme zuerst die falsche
+    for payments in ([second, first], [both, detached]):
+        assert plan([*payments, pay(19, 5, entry=3)], [link(60, 5), link(60, 6)], gross=300) == ([(3, 19)], [])
     apart = [pay(60, 5, entry=1), pay(81, 6, entry=2), pay(19, 6, own=[3, 5, 6], entry=3)]                   # 81 € kamen nur auf der zweiten an
     assert plan(apart, [link(81, 5), link(19, 6)], gross=300) == ([], [payment_differs(to_minor(100), to_minor(160))])
 
@@ -253,8 +255,9 @@ def test_an_assignment_at_a_movement_stands_for_the_entry_that_is_still_below_it
     detached, there = pay(60, 1, own=[1, 5]), pay(60, 5, entry=2)
     for payments in ([detached, there], [there, detached]):
         assert plan(payments, [link(60, 5)], gross=120) == ([(1, 60)], [])
-    changed = there._replace(target=None)                                       # dessen Betrag geändert ist, den könnte kein Import noch einmal zuordnen
+    changed, last = there._replace(target=None), pay(19, 5, entry=3)            # ist sein Betrag geändert, zählt der, den ein Import noch zuordnen könnte
     assert plan([changed, detached], [link(60, 5)], gross=120) == ([], [payment_without_entry(to_minor(60))])
+    assert plan([changed, detached, last], [link(60, 5)], gross=139) == ([(3, 19)], [payment_without_entry(to_minor(60))])
 
 
 def test_a_payment_without_its_entry_is_named_while_the_invoice_is_not_covered():
