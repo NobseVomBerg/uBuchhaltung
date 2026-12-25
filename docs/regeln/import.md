@@ -339,10 +339,16 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
     ein Umsatz, zu dem eine Bewegung anderer Herkunft mit demselben Tag und Betrag steht (`bank_lines_blocked`, `bank_accounts_blocked`):
     **Dieselben Umsätze stünden sonst doppelt in den Büchern – nicht lockern.**
   - Umsatz, von dessen Sätzen einer schon an einer Bewegung hängt (`bank_lines_booked`): Er ist in den Büchern.
+- **Kontoumsatz in der App schon gebucht:** Hängt unter der Bewegung eines Umsatzes ein Satz, der nicht aus der Quelle stammt (ohne Quellgruppe
+  und ohne Vermerk: von Hand, aus der Zuordnung einer Rechnung, `_LINES_BOOKED_IN_APP_SQL`), legt `_insert_wiso_bookings` einen **neuen** Satz zu
+  diesem Umsatz nicht an, ebenso wenig die übrigen neuen Sätze seiner Quellgruppe – der Vorgang stünde sonst zweimal in den Büchern. Gezählt und
+  genannt (`bank_booked_in_app`, `bank_booked_in_app_rows`); löscht der Nutzer die Buchung der App, holt der nächste Lauf den Satz nach. Zeilen dieses
+  Vorgangs, die der Lauf übernimmt oder wiedererkennt, bekommen darum nur den Vermerk, noch nicht die Quellgruppe: Ein Satz einer bekannten Gruppe wird
+  nie nachgeholt.
 - **Wächter, gezählt und auf der Seite gemeldet:** `bank_entries_missing` (Sätze eines neu angelegten Umsatzes, die sich nicht anhängen ließen,
   und neue Sätze eines Umsatzes, dessen Bewegung abweicht),
-  `bank_unbalanced` (neu angelegte Bewegungen, deren Sätze nicht ihren Betrag ergeben, `find_unbalanced_splits` nach dem Commit) – führt eine Quelle
-  Betrag oder Zuordnung anders, fällt es hier auf.
+  `bank_unbalanced` (Bewegungen, an die dieser Lauf Sätze gehängt hat und deren Sätze nicht ihren Betrag ergeben, `find_unbalanced_splits` nach dem
+  Commit) – führt eine Quelle Betrag oder Zuordnung anders, fällt es hier auf.
 - **Betrag:** im Leser einmal kaufmännisch auf den Cent (`round_to_cent`) und in Minor Units; kein Betrag bei einem nicht endlichen Wert und ab
   `money.MAX_PARSED_AMOUNT`.
 - **Replay-Log:** Der Schritt schreibt nichts hinein – Bewegungen entstehen wie neue Sätze nur durch den Import, angehängt werden nur Sätze an
@@ -368,6 +374,8 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   unterscheiden.
 - Grundsatz: **im Zweifel neu anlegen und melden – nie aufweichen**; Ähnliches: `possible_duplicates`. Übernommen per UPDATE
   (Replay-Log; `adopted_rows`).
+- **Anderes Bankkonto:** Eine CSV-Buchung auf einem anderen eigenen Konto als der neu angelegte Satz (in der App gewechselt) wird nie übernommen, steht
+  aber in `possible_duplicates`, wenn Datum, Betrag, Gegenkonto und Beleg-Nr. oder (nicht leerer) Text gleich sind.
 
 ### Neu angelegte Sätze (Wiedererkennung)
 
@@ -386,11 +394,17 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - **Kein Rückfall auf den Absolutbetrag** für jede andere Form; Zeile mit Beleg-Nr. passt nie zu Satz ohne, zwei verschiedene
   Nummern nie.
 - Ein Treffer ist **kein neuer Satz**: Nur `SourceGroup` wird gesetzt (UPDATE im Replay-Log), jede andere Spalte bleibt. Danach
-  zählt die Zeile wie eine in bekannter Gruppe wiedererkannte (Weg `recognize`). Zähler `regrouped_rows`,
+  zählt die Zeile wie eine in bekannter Gruppe wiedererkannte (`claim`). Zähler `regrouped_rows`,
   `regrouped_text_differs`.
-- **Verwaiste Zeilen ohne Treffer** meldet der Lauf (`orphaned_rows_count`, `orphaned_rows`) und die Seite *Daten*. Sie zählen in
-  Auswertungen weiter mit, **gelöscht wird nichts**.
+- **Verwaiste Zeilen ohne Treffer** meldet der Lauf (`orphaned_rows_count`, `orphaned_rows`) und die Seite *Daten*, auch Zeilen ohne Quellgruppe, deren
+  vermerkter Satz fehlt oder nicht mehr passt. Sie zählen in Auswertungen weiter mit, **gelöscht wird nichts**.
+- **In einer bekannten Gruppe** bekommt jeder Satz zuerst die Zeile mit seinem Vermerk (`BookingSources.SourceRow`), dann die mit seinem Text, dann eine
+  andere gleiche – nie eine mit dem Vermerk eines anderen Satzes der Datei: Fehlt die eigene, trüge er sonst dessen Zahlung.
+- **Zeile ohne Quellgruppe, aber mit Vermerk:** Sie gehört ihrem Satz, wenn höchstens eines von Datum, Konten, |Betrag| und Text abweicht; sonst wird er
+  neu angelegt.
 - **Eine Änderung innerhalb einer weiter bestehenden Buchungsgruppe bemerkt der Import nicht.**
+- **In der App gelöscht:** Ein Satz, dessen Gruppe noch andere Zeilen in der App hat, bleibt weg; war es die letzte Zeile der Gruppe, kennt die App die
+  Gruppe nicht mehr, und der nächste Lauf legt den Satz wieder an (der Hinweis über dem Formular sagt es, `STOCK_NOTICE_WISO_ROWS`).
 - Grenzen: Die Suche braucht dieselben Konten (Basiskonto-Altbestand, Altzeilen auf 1000–1099: neu angelegt, Altzeile gemeldet,
   bis zum Bereinigen doppelt). Gedacht für EINE WISO-Datenbank je Bestand (anderer Mandant: nicht unterstützt). Neu gerechneter
   AfA-Plan unter neuer Gruppe zählt das Jahr bis zum Bereinigen doppelt.
@@ -473,6 +487,20 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - **Anschaffungswert** (`_purchase_price`): Summe der positiven Zahlungen plus `PURCHASEAMOUNTNET`, wenn über 1,00 € und nicht auf
   den Cent gleich der Zahlungssumme. Zählt er zusätzlich, warnt der Import je Anlage; Rest über 1,00 € bei nicht abgegangener
   Anlage ohne geplantes Jahr: `depreciation_rest_warnings`.
+- **Wiedererkannt** wird eine Anlage (`db/wiso_assets.py`, `match_assets`, für Buchungs- und Anlagenschritt dieselbe Regel) der Reihe nach an
+  1. Name, Kaufdatum und Preis, wenn es auf beiden Seiten nur eine solche gibt – gleich, welche Nummer sie trägt
+  2. der in der Datei eindeutigen Inventarnummer und dazu dem Namen (ohne Namen: dem Kaufdatum oder Preis) oder Kaufdatum und Preis – ein gleicher Wert
+     genügt nicht: Die Nummer kann neu vergeben sein
+  3. Name, Kaufdatum und Preis unter mehreren gleichen, zuerst mit demselben Verkaufsdatum; dann an zwei dieser drei, wenn es auf beiden Seiten nur eine
+     solche gibt – beides **nie an einer Anlage der App mit einer anderen Nummer**
+- Was übrig bleibt, wird genannt: eine Anlage der App, die einer der Datei gleicht (`equal_assets`) oder deren Nummer dort eine andere trägt
+  (`asset_replaced`). Zwei Anlagen der Datei mit derselben Nummer sind zwei Anlagen; die zweite kommt ohne Nummer in den Bestand (`InventoryNumber` ist
+  eindeutig).
+- **An einer vorhandenen Anlage** (`merge_asset`) führt die Datenbank Kaufdatum, Preis und einen Verkauf, den sie kennt – jeder ersetzte Wert steht in
+  `asset_warnings`. **Ein Verkauf, den nur die App kennt, bleibt** (gemeldet): Für die Jahre danach entstehen weder AfA-Satz noch Planzeile. Name, Nutzungsdauer,
+  Anlagekonto, Nummer, der Status „Abgang“ und was die Datei nicht nennt (Preis, Erlös), bleiben ebenso. Ausnahme sind die Platzhalter des Imports selbst
+  („Anlagegut“, „1 Jahr“ ohne Planjahre): Nennt die Datei den Wert inzwischen, gilt er.
+- Ohne Kaufdatum wird keine Anlage angelegt (gemeldet). Anlagen und Plan entstehen in EINER Transaktion.
 
 ### Vorausgeplante AfA
 
@@ -502,3 +530,27 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - Positionstext: RTF-Blob (`ARTDESCR`) an der Auftragsposition, auf die `ORDPOSID` zeigt. Einheiten: UN/ECE-Code aus
   `SUP_ARTICLES_UNITS.OPENTRANSCODE`. Kunden behalten ihre WISO-Nummer; Sammelposten („(alle)“, nicht-positive Id) sind keine
   Kunden.
+- **Zahlungen** (`link_wiso_invoice_payments`, nach dem Abgleich; was zuzuordnen ist, entscheidet `db/wiso_payments.py` rein): Eine Zuordnung nennt den Satz
+  oder seine Bankbewegung, je nachdem, was es beim Zuordnen gab. Gesucht wird darum an **allen** Buchungen einer Zahlung (Satz über den Vermerk der Quelle,
+  seine Bewegung, die Bewegung ihres Umsatzes), bevor eine neue entsteht – sonst stünde sie doppelt an der Rechnung. Nicht lockern.
+  - Eine **Umbuchung** zwischen zwei Zahlungskonten (Verrechnungskonto an Bank) ist keine zweite Zahlung, soweit ein anderer Satz der Rechnung ihr Geld zeigt;
+    zeigt kein Satz eine Zahlung, ist sie es selbst (`split_bookings`). Bleibt es ungewiss, zählt sie, soweit die Rechnung damit nicht überzahlt ist – und
+    steht in jedem Fall im Ergebnis.
+  - **Keine Buchung bezahlt zwei Rechnungen** (`other_invoices`): Hängt sie schon an einer anderen, der die Datei sie nicht gibt, und hat sie keinen Platz für
+    beide, wird nicht zugeordnet.
+  - Eine gleich hohe Zuordnung an einer fremden Buchung gilt als dieselbe Zahlung, außer es sind zwei verschiedene Kontoumsätze der Datei oder mehr als
+    `SAME_MOVEMENT_DAYS` Tage dazwischen (Raten).
+  - **In der Quelle umgehängt oder gelöst** (`strays`): Eine Zuordnung an einer Buchung, die die Datei selbst gebucht hat und dieser Rechnung nicht gibt, steht im
+    Ergebnis – die Rechnung sähe sonst still bezahlt aus. Kein Hinweis an einer Rechnung, die die Datei nicht kennt.
+  - **In der App zugeordnet** (`Link.by_app`, erkannt an den markierten Sätzen unter der Bewegung wie in `_payment_children`): Das ist der freie Rest der
+    Bewegung, anderes Geld als das der Datei. Ein solcher Rest gilt nie als doppelt oder umgehängt.
+  - **Zum Entfernen rät ein Hinweis nur, wenn danach keine Zahlung fehlt oder der nächste Import sie wieder zuordnet.** Verloren wäre sie an einer in der App
+    stornierten Rechnung, an einer mit anderem Betrag, an einer, die die Datei nicht kennt, und wenn ihr Satz nicht in den Büchern steht.
+  - Rechnung **in der App storniert:** gelesen zusammen mit Stornorechnung und Ersatzrechnung; zugeordnet wird nur noch eine Erstattung bis zum Guthaben.
+  - Vorhandene Zuordnungen ändert, versetzt oder löscht der Import nie. Was nicht zusammenpasst (doppelt zugeordnet, anderer Betrag, an einer anderen
+    Buchung, die Rechnung wäre überzahlt, Satz fehlt, Rechnung in der App storniert oder mit anderem Betrag), steht in `payment_warnings` – eine Erstattung
+    ohne Satz auch, wenn die Rechnung gedeckt aussieht.
+  - Mehrere Sätze einer Rechnung unter einer Bewegung ergeben EINE Zuordnung mit ihrer Summe.
+  - **Eine in der App entfernte Zuordnung kommt zurück**, wenn die Datenbank die Zahlung führt: Von Hand ließe sie sich nicht wieder anlegen (die Bewegung hat ihre
+    Sätze schon). `payments_added` nennt jede neue Zuordnung an einer Rechnung, die in der App schon geändert war.
+  - `tests/test_wiso_payments.py` (die Regeln), `tests/test_wiso_fdb_reimport.py`, Anlagen: `tests/test_wiso_fdb_reimport_assets.py`

@@ -634,9 +634,9 @@ class InvoicesMixin:
     def link_invoice_to_transaction(self, invoice_id, transaction_id, amount_paid):
         """Link an invoice to a payment booking via InvoicePayments and recalculate AmountDue.
 
-        Der WISO-Import ordnet darüber mit Vorzeichen zu (Storno, Gutschrift) und legt keine
-        Buchungssätze an – WISO liefert sie mit. Deshalb keine Prüfung von Status, Vorzeichen
-        oder Buchungsart; die Oberfläche ordnet über ``assign_invoice_payment`` zu. Die
+        Der WISO-Import ordnet über denselben Baustein (``_link_payment``) mit Vorzeichen zu (Storno,
+        Gutschrift) und legt keine Buchungssätze an – WISO liefert sie mit. Deshalb keine Prüfung von
+        Status, Vorzeichen oder Buchungsart; die Oberfläche ordnet über ``assign_invoice_payment`` zu. Die
         Dublettenprüfung läuft in derselben Transaktion wie das Einfügen. Einer Stornorechnung
         (``cancel_invoice``) lässt sich nie eine Zahlung zuordnen (``ValueError``), ebenso wenig einem Beleg mit
         Steuersatz je Position (``MIXED_LINK_NOT_BOOKABLE``): Dieser Weg schreibt eine Zuordnung ohne Buchungssätze, und eine spätere Zahlung,
@@ -647,35 +647,7 @@ class InvoicesMixin:
         conn = self._get_connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            invoice = conn.execute('SELECT InvoiceKind, MixedTaxRates FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
-            if not invoice:
-                raise ValueError(f"Invoice {invoice_id} not found")
-            if invoice[0] == STORNO_KIND:
-                raise ValueError(STORNO_PAYMENT_MESSAGE)
-            if has_mixed_rates(invoice[1]):
-                raise ValueError(MIXED_LINK_NOT_BOOKABLE)
-
-            # Get payment date from booking
-            booking = conn.execute('SELECT DateBooking FROM Bookings WHERE ID = ?',
-                                   (transaction_id,)).fetchone()
-            payment_date = booking[0] if booking else None
-
-            # Prevent duplicate links for the same booking
-            if conn.execute('SELECT ID FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?',
-                            (invoice_id, transaction_id)).fetchone():
-                raise ValueError(f"Booking {transaction_id} is already linked to invoice {invoice_id}")
-
-            try:
-                conn.execute('''
-                    INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate)
-                    VALUES (?, ?, ?, ?)
-                ''', (invoice_id, transaction_id, to_minor(amount_paid), payment_date))
-            except sqlite3.IntegrityError:
-                # der eindeutige Index auf (Rechnung, Bewegung): ein gleichzeitiger zweiter Aufruf
-                raise ValueError(
-                    f"Booking {transaction_id} is already linked to invoice {invoice_id}")
-
-            self._recalc_invoice(conn, invoice_id)
+            self._link_payment(conn, invoice_id, transaction_id, to_minor(amount_paid))
             conn.commit()
             print(f"Invoice {invoice_id} linked to booking {transaction_id}")
 
@@ -685,6 +657,38 @@ class InvoicesMixin:
             raise
         finally:
             conn.close()
+
+    def _link_payment(self, conn, invoice_id, booking_id, minor):
+        """Der Baustein von ``link_invoice_to_transaction`` in der Transaktion von ``conn``, ohne zu committen: prüfen, die Zuordnung über ``minor``
+        (Minor Units, mit Vorzeichen) schreiben, den offenen Betrag und den Status der Rechnung neu rechnen. Eine Ablehnung ist ein ``ValueError``."""
+        invoice = conn.execute('SELECT InvoiceKind, MixedTaxRates FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
+        if not invoice:
+            raise ValueError(f"Invoice {invoice_id} not found")
+        if invoice[0] == STORNO_KIND:
+            raise ValueError(STORNO_PAYMENT_MESSAGE)
+        if has_mixed_rates(invoice[1]):
+            raise ValueError(MIXED_LINK_NOT_BOOKABLE)
+
+        # Get payment date from booking
+        booking = conn.execute('SELECT DateBooking FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
+        payment_date = booking[0] if booking else None
+
+        # Prevent duplicate links for the same booking
+        if conn.execute('SELECT ID FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?',
+                        (invoice_id, booking_id)).fetchone():
+            raise ValueError(f"Booking {booking_id} is already linked to invoice {invoice_id}")
+
+        try:
+            conn.execute('''
+                INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate)
+                VALUES (?, ?, ?, ?)
+            ''', (invoice_id, booking_id, minor, payment_date))
+        except sqlite3.IntegrityError:
+            # der eindeutige Index auf (Rechnung, Bewegung): ein gleichzeitiger zweiter Aufruf
+            raise ValueError(f"Booking {booking_id} is already linked to invoice {invoice_id}")
+
+        self._recalc_invoice(conn, invoice_id)
+
     def get_invoice_payments(self, invoice_id):
         """Return all payment entries for a given invoice.
 

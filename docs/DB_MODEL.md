@@ -525,7 +525,7 @@ Ersatzrechnung, Angebot → Rechnung), nehmen sie unverändert mit (`db.invoice_
 |--------|-----|-----|-------------|--------------|
 | ID | 0 | INTEGER | PRIMARY KEY AUTOINCREMENT | |
 | InvoiceID | 1 | INTEGER | NOT NULL, FK → Invoices ON DELETE CASCADE | |
-| BookingID | 2 | INTEGER | NOT NULL, FK → Bookings | Bankbewegung der Zahlung (Altbestand: auch ein Satz) |
+| BookingID | 2 | INTEGER | NOT NULL, FK → Bookings | Bankbewegung der Zahlung; der Import aus der WISO-Datenbank nennt den Buchungssatz selbst, wenn er beim Zuordnen keine Bewegung hatte (`db/wiso_payments.py`) |
 | Amount | 3 | INTEGER | NOT NULL | das Geld, das geflossen ist, ohne Skonto. Negativ sind die Zuordnungen des WISO-Imports (Storno, Gutschrift) und die Erstattung einer Stornorechnung; sonst legt die Oberfläche nur positive an |
 | PaymentDate | 4 | DATE | NOT NULL | Datum der Bankbewegung |
 | Notes | 5 | TEXT | | |

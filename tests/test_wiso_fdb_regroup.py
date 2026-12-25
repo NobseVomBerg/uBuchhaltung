@@ -207,9 +207,8 @@ def test_the_page_names_the_orphaned_rows_with_a_link_and_masks_every_value(db, 
         stored = json.load(handle)
     assert stored['orphaned_rows_count'] == 9 and len(stored['orphaned_rows']) == 9
     page = PageMiscellaneous(db)
-    assert '9 Buchungen aus einem früheren Import stehen nicht mehr in der WISO-Datenbank (dort gelöscht oder mit ' \
-           'anderem Inhalt neu angelegt). Sie zählen in den Auswertungen weiter mit &ndash; bitte prüfen und löschen, was ' \
-           'doppelt ist.' in page
+    assert '9 Buchungen aus einem früheren Import stehen so nicht mehr in der WISO-Datenbank (dort gelöscht, geändert oder ' \
+           'neu angelegt). Sie zählen in den Auswertungen weiter mit &ndash; bitte prüfen und löschen, was doppelt ist.' in page
     assert 'Nicht mehr in WISO vorhandene Buchungen &ndash; 9' in page
     for booking_id in range(1, 10):
         assert f'<a href="/transactions/edit?id={booking_id}">{booking_id}</a>' in page
@@ -1181,7 +1180,7 @@ def test_the_form_names_the_rows_of_an_earlier_import_of_the_wiso_database(db, t
     assert 'Es gibt bereits 5 Buchungen aus einem Import der WISO-Datenbank. Ein weiterer Import erkennt sie wieder' in page
     assert 'Der Import ist für einen leeren Bestand gedacht' not in page                  # nur der Hinweis zu den WISO-Zeilen
     assert ('Buchungen, die es in WISO nicht mehr gibt, stehen danach in einer Liste und müssen von Hand bereinigt werden; '
-            'in WISO nachträglich geänderte Beträge übernimmt der Import nicht.') in page
+            'in WISO nachträglich geänderte Beträge übernimmt der Import nicht. In der App gelöschte Buchungen kann er wieder anlegen.') in page
     assert page.count('name="confirm_existing"') == 1 and ' required>' in page
 
 

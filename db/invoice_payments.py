@@ -3106,7 +3106,8 @@ class InvoicePaymentsMixin:
         * ``duplicate_payment``  dasselbe Paar (Rechnung, Bewegung) mehrfach zugeordnet;
         * ``outgoing_payment``   Zuordnung auf einen Ausgang;
         * ``status_unsent``      Forderung gebucht, Status aber Entwurf/abgeschlossen;
-        * ``amount_due_mismatch`` offener Rest passt nicht zu den Zuordnungen (Geld plus Skonto);
+        * ``amount_due_mismatch`` offener Rest passt nicht zu den Zuordnungen (Geld plus Skonto), oder sie überzahlen die Rechnung oder gehen in
+                                  die Gegenrichtung;
         * ``skonto_mismatch``    eine Zuordnung mit einem Wert in ``InvoicePayments.SkontoAmount`` (nicht NULL) trägt ein anderes Skonto, als
                                  ihre markierten Sätze auf den Skonto-Konten buchen (Summe = −Skonto) – etwa weil ein Satz von Hand
                                  geändert oder gelöscht wurde –, oder einen ungültigen Wert (keine ganze Zahl über 0:
@@ -3332,12 +3333,16 @@ class InvoicePaymentsMixin:
                 "i.InvoiceKind "
                 f"FROM Invoices i WHERE {is_invoice}{only} ORDER BY i.InvoiceNumber",
                 only_params):
-            # Der Rest einer Stornorechnung ist ihr negativer Betrag (es gibt keine Zahlung): kein Befund
-            overpaid = due is not None and due < 0 and kind != STORNO_KIND
-            if due is None or overpaid or due != (gross or 0) - paid:
+            # Zugeordnet gehört ein Betrag zwischen 0 und dem der Rechnung, bei einer Gutschrift also ein negativer. Eine offene Gutschrift ist kein Befund;
+            # die Stornorechnung hat ihre eigenen Regeln (``refund_exceeds_credit``)
+            sign = -1 if (gross or 0) < 0 else 1
+            if due is None or due != (gross or 0) - paid:
                 add('amount_due_mismatch', inv, number,
                     f'Offen sind {euro(due)}, nach den Zuordnungen müssten es '
                     f'{euro((gross or 0) - paid)} sein.')
+            elif kind != STORNO_KIND and (due * sign < 0 or paid * sign < 0):
+                add('amount_due_mismatch', inv, number,
+                    f'{"Überzahlt" if due * sign < 0 else "Gegenrichtung"}: Zugeordnet sind {euro(paid)}, die Rechnung lautet über {euro(gross or 0)}.')
 
         # Skonto: Eine Zuordnung, deren ``SkontoAmount`` nicht NULL ist, trägt genau so viel Skonto, wie ihre Skonto-Sätze buchen – die markierten Sätze (wie ``_payment_children``) unter ihrer
         # Bewegung, die auf einem Skonto-Konto (``SKONTO_ACCOUNTS``) stehen, ergeben in der Summe −``SkontoAmount``. Das fängt eine Zuordnung mit Skonto, deren Sätze von Hand geändert oder

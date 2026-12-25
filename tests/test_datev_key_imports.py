@@ -235,7 +235,7 @@ def test_the_reimport_gives_a_key_to_a_row_with_the_same_rate_and_counts_no_mism
 def test_two_alike_rows_of_a_group_get_the_key_of_their_own_rate(db, tmp_path, reversed_order):
     """Zwei Sätze einer Gruppe, die sich in Datum, Konten und Betrag gleichen und nur im Satz unterscheiden: Jeder
     bekommt den Schlüssel seines Satzes – gleich, in welcher Reihenfolge die Datei sie nennt."""
-    full, reduced = _rated('C-1', ACCOUNTINGID=830), _rated('C-1', rate=7.0, ACCOUNTINGID=830)
+    full, reduced = _rated('C-1', ACCOUNTINGID=830, ID=1), _rated('C-1', rate=7.0, ACCOUNTINGID=830, ID=2)
     _import(db, wiso_database(tmp_path / 'old.fdb', [full, reduced]))          # Zeilen in der Reihenfolge 19 %, 7 %
     assert query(db, "SELECT TaxRate FROM Bookings ORDER BY ID") == [(0.19,), (0.07,)]
 
@@ -250,7 +250,7 @@ def test_two_alike_rows_of_a_group_get_the_key_of_their_own_rate(db, tmp_path, r
 def test_a_key_never_goes_to_the_row_of_another_rate(db, tmp_path, reversed_order):
     """Hat der Nutzer den Satz einer der beiden Zeilen geändert (beide tragen jetzt 7 %), bekommt die Zeile, die nicht mehr
     zu ihrem Satz passt, keinen Schlüssel – und nie den des anderen: Der Schlüssel für 19 % wird nirgends eingetragen."""
-    full, reduced = _rated('C-2', ACCOUNTINGID=831), _rated('C-2', rate=7.0, ACCOUNTINGID=831)
+    full, reduced = _rated('C-2', ACCOUNTINGID=831, ID=1), _rated('C-2', rate=7.0, ACCOUNTINGID=831, ID=2)
     _import(db, wiso_database(tmp_path / 'old.fdb', [full, reduced]))
     first = query(db, "SELECT ID FROM Bookings ORDER BY ID")[0][0]
     db.update_booking_fields(first, tax_rate=0.07)                                  # beide Zeilen: 7 %

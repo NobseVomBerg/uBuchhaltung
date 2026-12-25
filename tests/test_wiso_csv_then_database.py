@@ -584,6 +584,56 @@ def test_leere_texte_gelten_nie_als_gleich(db_with_coa, tmp_path, name, override
     assert [d['id'] for d in result['possible_duplicates']] == [booking]
 
 
+#: Das Bankkonto der Zeile ist ein anderes (1810 statt 1800) – der Nutzer hat es an der Bewegung gewechselt. Gemeldet wird sie, wenn Datum, Betrag
+#: und Gegenkonto stimmen und dazu Beleg-Nr. oder Text.
+OTHER_BANK_CASES = [
+    ('sonst alles gleich', dict(), dict(), True),
+    ('Text geändert', dict(text='Vom Nutzer umbenannt'), dict(), True),
+    ('Beleg-Nr. geändert', dict(document_number='NEU-1'), dict(), True),
+    ('Text und Beleg-Nr. geändert', dict(text='Vom Nutzer umbenannt', document_number='NEU-1'), dict(), False),
+    ('nichts Gemeinsames als leere Felder', dict(text='', document_number=None), dict(ACCOUNTING_TEXT='', REFERENCENO=''), False),
+    ('anderes Gegenkonto', dict(counter=6815), dict(), False),
+    ('anderer Betrag', dict(amount=1190.01), dict(), False),
+    ('anderes Datum', dict(date_booking='2024-03-02'), dict(), False),
+]
+
+
+@pytest.mark.parametrize('name,overrides,record_overrides,named', OTHER_BANK_CASES, ids=[c[0] for c in OTHER_BANK_CASES])
+def test_eine_zeile_mit_gewechseltem_bankkonto_wird_gemeldet(db_with_coa, tmp_path, name, overrides, record_overrides, named):
+    booking = _candidate(db_with_coa, coa=1810, **overrides)
+    before = _row(db_with_coa, booking)
+
+    result = _fdb_import(db_with_coa, _fdb(tmp_path, [_record(**record_overrides)]))
+
+    assert (result['imported'], result['adopted']) == (1, 0)                     # übernommen wird sie nie
+    assert _row(db_with_coa, booking) == before
+    assert [d['id'] for d in result['possible_duplicates']] == ([booking] if named else [])
+    assert result['possible_duplicates_count'] == int(named)
+    if named:
+        assert result['possible_duplicates'][0] == {'id': booking, 'date': '2024-03-01', 'amount': 1190.0,
+                                                    'text': overrides.get('text', 'Probe Verkauf')}
+
+
+def test_ein_konto_das_kein_bankkonto_ist_gilt_nicht_als_gewechselt(db_with_coa, tmp_path):
+    _candidate(db_with_coa, coa=6815)
+    assert _fdb_import(db_with_coa, _fdb(tmp_path, [_record()]))['possible_duplicates'] == []
+
+
+def test_eine_uebernommene_zeile_steht_nicht_unter_den_moeglichen_doppelten(db_with_coa, tmp_path):
+    """Zwei gleiche Verkäufe auf zwei Bankkonten: Jeder Satz übernimmt seine Zeile, keine bleibt übrig."""
+    rows = [_candidate(db_with_coa, coa=1800), _candidate(db_with_coa, coa=1810)]
+
+    result = _fdb_import(db_with_coa, _fdb(tmp_path, [_record(), _record(ID=91, ACCOUNTINGID=901, ACCOUNTNO=1210)]))
+
+    assert (result['imported'], result['adopted'], result['possible_duplicates']) == (0, 2, [])
+    assert [_row(db_with_coa, row)['SourceGroup'] for row in rows] == ['900', '901']
+
+
+def test_zwei_neue_saetze_ohne_vorgang_auf_zwei_bankkonten_sind_nicht_doppelt(db_with_coa, tmp_path):
+    result = _fdb_import(db_with_coa, _fdb(tmp_path, [_record(ACCOUNTINGID=None), _record(ID=91, ACCOUNTINGID=None, ACCOUNTNO=1210)]))
+    assert (result['imported'], result['possible_duplicates']) == (2, [])
+
+
 def test_kandidat_mit_gegenkonto_passt_nicht_zu_einem_satz_ohne(db_with_coa, tmp_path):
     """Kennt nur der Kandidat das Gegenkonto, passt es nicht – auch bei gleichem Text."""
     booking = _candidate(db_with_coa)

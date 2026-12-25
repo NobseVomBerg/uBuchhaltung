@@ -77,7 +77,8 @@
   keiner Bankbewegung zugeordnet), nie eine importierte oder von Hand gebuchte.
 - **Ausnahme Storno-Paar:** Forderung der Ursprungsrechnung und Gegenbuchung der Stornorechnung bleiben in jedem Fall stehen
   (`_drop_receivable`, auch `remove_receivable_booking`).
-- Negative Zuordnungen kennen nur der WISO-Import (`link_invoice_to_transaction`, ohne Sätze) und die Erstattung (mit Sätzen).
+- Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, der Baustein von `link_invoice_to_transaction`, ohne Sätze) und die Erstattung (mit
+  Sätzen). Welche Zahlungen der Import zuordnet: `import.md`, *Rechnungen*.
 
 ## Prüfliste (`find_payment_inconsistencies`)
 
@@ -86,6 +87,8 @@
 - Storno-Paar (nur Forderungen der App, `_app_receivable_ids`; Import löst keinen Fehlalarm aus): `storno_counter_mismatch` (von Forderung und
   Gegenbuchung nur eine), `legacy_cancelled_open` (von Hand storniert, keine Stornorechnung, Forderung steht). Intaktes Paar, auch mit
   Guthaben/Erstattung: kein Befund.
+- `amount_due_mismatch`: Der offene Betrag passt nicht zu den Zuordnungen, oder sie überzahlen die Rechnung oder gehen in die Gegenrichtung (je ein
+  eigener Satz; bei einer Gutschrift gilt dasselbe mit umgekehrtem Vorzeichen). Eine offene Gutschrift ist kein Befund.
 - `refund_exceeds_credit`: Σ Zuordnungen beider Belege < 0 (kein Weg der Oberfläche; Eingriffe daran vorbei, `link_invoice_to_transaction`
   prüft es nicht).
 - **Sätze eines Belegs** (`_rate_findings`, je Art eine Abfrage für alle Belege):

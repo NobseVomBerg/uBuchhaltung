@@ -101,7 +101,8 @@ def csv_export(*lines):
 
 
 def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, open_rows=(), private_percent=None, bank=None, posting_key=False):
-    """Synthetische WISO-Datenbank: Kontenrahmen (SKR03 → SKR04) und Buchungssätze ``rows``.
+    """Synthetische WISO-Datenbank: Kontenrahmen (SKR03 → SKR04) und Buchungssätze ``rows`` (ein Satz nennt seine Nummer als ``ID=7``, sonst ist
+    es sein Platz in der Liste – wer die Reihenfolge ändert, nennt sie, denn in einer Datenbank behält jeder Satz seine Nummer).
 
     ``key_column``: Die Tabelle der Buchungen hat die Spalte ``DATEVVATKEY`` (BU-Schlüssel; ein Satz nennt ihn als
     ``DATEVVATKEY=401``). ``systems``: Sätze der Fibu-Schnittstellen (``SYS_FINACCSYSTEMS``: ``NAME``,
@@ -131,6 +132,7 @@ def wiso_database(path, rows, extra_chart=(), key_column=False, systems=None, op
         + ([Column('POSTINGKEYNO', LONG, 4)] if posting_key else []))
     for number, row in enumerate(rows, start=1):
         row = dict(row)
+        number = row.pop('ID', number)
         group = row.pop('ACCOUNTINGID', 700 + number)
         date = row.pop('ACCOUNTING_DATE', '2026-01-02 00:00:00')
         bookings.add(ID=number, ACCOUNTINGID=group, ACCOUNTING_DATE=date, **row)
