@@ -14,6 +14,8 @@ from server.pages_assets import PageAssets
 from server.pages_invoice import PageInvoice
 from server.pages_setup import PageSetup
 from server.pages_miscellaneous import PageMiscellaneous
+from tests.entry_form_helpers import csv_export
+from tests.test_wiso_csv_amounts import _upload
 
 SCRIPT = '<script>alert(1)</script>'
 ATTR_BREAK = '"><img src=x onerror=alert(1)>'
@@ -119,15 +121,28 @@ def test_setup_message_escaped(tmp_db):
 def test_miscellaneous_wiso_result_escaped(db_with_coa, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     os.makedirs('data', exist_ok=True)
+    row = dict.fromkeys(('zeile', 'datum', 'ref', 'beleg', 'konto', 'betrag', 'text'), SCRIPT)
     result = {
         'imported': 0, 'skipped': 0, 'updated': 0,
         'missing_coa': [SCRIPT], 'missing_skr': [SCRIPT],
-        'not_found': [{'zeile': 1, 'datum': '2026-01-01', 'beleg': SCRIPT,
-                       'betrag': '1,00', 'text': SCRIPT}],
-        'errors': [SCRIPT], 'skipped_rows': [],
+        'not_found': [row], 'errors': [SCRIPT], 'skipped_rows': [row],
     }
     with open(os.path.join('data', 'wiso_import_result.json'), 'w', encoding='utf-8') as f:
         json.dump(result, f)
     html = PageMiscellaneous(db_with_coa)
     assert SCRIPT not in html
-    assert '&lt;script&gt;' in html
+    assert html.count('<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>') == 11      # sechs Spalten übersprungen, fünf nicht zugeordnet
+
+
+def test_a_file_imported_twice_shows_its_skipped_rows_as_text(db_with_coa):
+    """Der ganze Weg: Beim zweiten Import derselben Datei stehen ihre Zeilen unter „Übersprungene Zeilen“. Beleg-Nr. und Buchungstext
+    kommen aus der Datei (der Text oft von einem Dritten) und bleiben Text."""
+    data = csv_export(('6815', '1800', '119,00', SCRIPT, '401', '02.01.2026', SCRIPT))
+    _upload(db_with_coa, data)
+    _upload(db_with_coa, data)
+
+    html = PageMiscellaneous(db_with_coa)
+
+    assert 'Übersprungene Zeilen' in html
+    assert SCRIPT not in html
+    assert html.count('<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>') == 2
