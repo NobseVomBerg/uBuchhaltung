@@ -33,6 +33,7 @@ from decimal import Decimal, InvalidOperation
 
 from money import to_minor
 from tax_groups import booking_rate, group_label
+from .contacts import website_of
 from .core import fk_explained
 from .invoice_payments import (ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS, MixedNotBookable, PAYMENT_MARK, STORNO_KIND,
                                PaymentMoveFailed, has_mixed_rates, rate_sentence, small_business_revenue_number,
@@ -374,12 +375,42 @@ def changed_open_fields(row, changes):
     """Von den Angaben in ``changes`` die änderbaren (Zahlungshinweis, Bestellnummer, Leitweg-ID,
     Leistungsdatum, Leistungszeitraum, Anschrift), deren Wert vom gespeicherten abweicht. Verglichen wird genau
     (leer und ``None`` sind dasselbe): Ein unverändertes Speichern schreibt keine Spalte – auch
-    nicht den Leerwert an die Stelle von ``NULL`` –, eine Änderung nur am Zeilenumbruch aber schon."""
-    def text(value):
-        return '' if value is None else str(value)
+    nicht den Leerwert an die Stelle von ``NULL`` –, eine Änderung nur am Zeilenumbruch aber schon.
+    Nur beim Zahlungshinweis sind sie zweierlei (``db/payment_terms.py``): ``NULL`` druckt den Standardtext, leer keinen."""
+    def text(key, value):
+        if value is None:
+            return None if key == 'payment_terms' else ''
+        return str(value)
     return {key: value for key, value in changes.items()
             if KIND_OF[key] in (OPEN_INPUT, OPEN_DERIVED)
-            and text(row.get(COLUMN_OF[key])) != text(value)}
+            and text(key, row.get(COLUMN_OF[key])) != text(key, value)}
+
+
+def seller_snapshot(own_company):
+    """Die Angaben der eigenen Firma (Zeile aus ``get_contact_by_id``) als Momentaufnahme für Rechnung und Angebot: die Felder ``seller_*`` wie bei
+    ``insert_invoice``."""
+    return {
+        'seller_name': own_company[4] or own_company[3] or '',
+        'seller_company': own_company[4] or '',
+        'seller_street': own_company[5] or '',
+        'seller_postal_code': own_company[6] or '',
+        'seller_city': own_company[7] or '',
+        'seller_country': own_company[8] or 'DE',
+        'seller_vat_id': own_company[11] or '',
+        'seller_email': own_company[9] or '',
+        'seller_phone': own_company[10] or '',
+        'seller_website': website_of(own_company) or None,
+    }
+
+
+def bank_snapshot(account):
+    """Die Bankverbindung (Zeile aus ``get_account_by_id``; ``None`` = keine) als Momentaufnahme für die Rechnung: die Felder ``bank_*`` wie bei
+    ``insert_invoice``, ohne die ID."""
+    return {
+        'bank_name': account[5] if account else '',
+        'bank_iban': (account[3] or '') if account else '',
+        'bank_bic': (account[4] or '') if account else '',
+    }
 
 
 def buyer_snapshot(customer):
@@ -393,6 +424,29 @@ def buyer_snapshot(customer):
         'buyer_city': customer[7] or '',
         'buyer_country': customer[8] or 'DE',
     }
+
+
+def _snapshot_differs(stored, snapshot):
+    """``snapshot`` ``None``: Die Maske zeigt keinen Kontakt – leere Felder; das Land steht in beiden Momentaufnahmen an sechster Stelle und ist dann ``DE``."""
+    shown = snapshot.values() if snapshot else [''] * 5 + ['DE'] + [''] * (len(stored) - 6)
+    return [str(value or '') for value in stored] != [str(value or '') for value in shown]
+
+
+def outdated_seller(row, own_company):
+    """Trägt der gespeicherte Beleg ``row`` (``SELECT *``) andere Angaben der eigenen Firma, als die Maske zeigt und ein Speichern heute schriebe? ``own_company``:
+    ihr Kontakt (``None``: keiner). Verglichen wird mit ``seller_snapshot``, in der Reihenfolge der Spalten; NULL und leer sind gleich."""
+    return _snapshot_differs([*row[4:9], row[9] or 'DE', *row[10:13], row[59]], seller_snapshot(own_company) if own_company else None)
+
+
+def outdated_buyer(row, customer):
+    """Dasselbe für die Anschrift und die USt-IdNr. des Kunden (``buyer_snapshot``)."""
+    return _snapshot_differs([*row[14:19], row[19] or 'DE', row[20]],
+                             {**buyer_snapshot(customer), 'buyer_vat_id': customer[11]} if customer else None)
+
+
+def outdated_bank(row, account):
+    """Dasselbe für die Bankverbindung (``bank_snapshot``); ``account`` ``None``: keine gewählt."""
+    return _snapshot_differs(row[31:34], bank_snapshot(account))
 
 
 def check_changes(row, changes, stored_items=None, items=None):

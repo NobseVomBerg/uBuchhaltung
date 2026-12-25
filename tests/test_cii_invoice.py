@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from db.payment_terms import standard_payment_text
 from export.cii_invoice import NS, build_cii, generate_cii, GUIDELINE_EN16931
 from export.einvoice_model import build_einvoice
 from tests.golden_cases import make_case, CASES
@@ -121,12 +122,15 @@ def test_skonto_line_comes_first_in_the_payment_terms_and_keeps_its_linefeed(tmp
     assert terms.find('ram:DueDateDateTime/udt:DateTimeString', NS).text == '20260318'
 
 
-def test_skonto_line_stands_alone_without_a_free_text(tmp_db):
+@pytest.mark.parametrize('stored, text', [
+    pytest.param('', '', id='geleert'),
+    pytest.param(None, standard_payment_text(skonto=True), id='nicht-festgelegt')])
+def test_skonto_line_stands_alone_when_the_free_text_is_cleared_and_before_the_text_of_the_pdf_when_none_is_set(tmp_db, stored, text):
     iid = make_case(tmp_db, 'skonto')
     with tmp_db._get_connection() as c:
-        c.execute("UPDATE Invoices SET PaymentTerms = NULL WHERE ID = ?", (iid,))
+        c.execute("UPDATE Invoices SET PaymentTerms = ? WHERE ID = ?", (stored, iid))
     root = ET.fromstring(generate_cii(tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid), db=tmp_db))
-    assert _t(root, './/ram:SpecifiedTradePaymentTerms/ram:Description') == '#SKONTO#TAGE=7#PROZENT=2.00#\n'
+    assert _t(root, './/ram:SpecifiedTradePaymentTerms/ram:Description') == '#SKONTO#TAGE=7#PROZENT=2.00#\n' + text
 
 
 def test_the_payment_terms_without_skonto_are_the_free_text_alone(tmp_db):

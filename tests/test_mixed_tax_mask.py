@@ -202,6 +202,10 @@ class El {
   setAttribute(n, v) { this.attrs[n] = String(v); }
   hasAttribute(n) { return n in this.attrs; }
   removeAttribute(n) { delete this.attrs[n]; }
+  get readOnly() { return 'readonly' in this.attrs; }
+  set readOnly(v) { if (v) this.attrs.readonly = ''; else delete this.attrs.readonly; }
+  get defaultValue() { return this.tag === 'textarea' ? this.textContent : this.attrs.value || ''; }
+  focus() { out.focus = this.id || this.className; }
   get colSpan() { return Number(this.attrs.colspan || 1); }
   set colSpan(v) { this.attrs.colspan = String(v); }
   get options() { return this.children.filter(c => c.tag === 'option'); }
@@ -1046,8 +1050,9 @@ def test_the_masks_set_no_new_markup_the_known_templates_carry_no_data(world, ki
     for name in ('addFreeRow', 'addArticleRow'):
         template = re.search(r'innerHTML = `(.*?)`', extract_function(main, name), re.S).group(1)
         assert re.findall(r'\$\{[^}]*\}', template) == ['${rowCounter}']                 # nur die laufende Nummer, keine Daten
-    for name in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function('):
+    for name in ('outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function('):
         assert name not in mix, name
+    assert not re.search(r'innerHTML\s*[+]?=(?!=)', mix)                                       # gelesen werden darf es (``docState``), gesetzt nie
 
 
 def test_the_new_script_uses_only_var_and_function_and_sets_values_only_as_values_or_text():

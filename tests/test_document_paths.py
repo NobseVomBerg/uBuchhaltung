@@ -14,7 +14,7 @@ Vorgängers (``drop_stale_file``) gehen alle über ``stored_invoice_path``/``pat
   Belegs (``Database.document_path_in_use``);
 * ein Symlink am Namensschema, der aus dem Dokumentordner hinausführt, zählt nicht als Dokument;
 * ein Vorgänger ist eine Datei DERSELBEN Art: ``XMLPath`` per SQL auf die PDF derselben Rechnung kostet sie weder beim
-  Neuschreiben des UBL (``drop_stale_file``) noch beim Entfernen eines UBL, dem etwas fehlt (``_drop_xrechnung``).
+  Neuschreiben des UBL (``drop_stale_file``) noch beim Entfernen eines UBL, dem etwas fehlt (``_drop_document``).
 
 Alle Namen, Pfade und Inhalte sind erfundene Testwerte.
 """

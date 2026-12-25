@@ -56,6 +56,17 @@ def _business_only_value(value):
     raise ValueError(BUSINESS_ONLY_ERROR)
 
 
+def iban_key(value):
+    """Eine IBAN zum Vergleichen: nur ihre Buchstaben und Ziffern (ohne Leer- und Trennzeichen), groß – ``''`` für alles, was kein Text mit
+    Inhalt ist."""
+    return ''.join(char for char in value if char.isascii() and char.isalnum()).upper() if isinstance(value, str) else ''
+
+
+def valid_iban(key):
+    """Hat ``key`` (aus ``iban_key``) die Form einer IBAN: zwei Buchstaben, zwei Ziffern, insgesamt 15 bis 34 Zeichen?"""
+    return 15 <= len(key) <= 34 and key[:2].isalpha() and key[2:4].isdigit()
+
+
 class AccountsMixin:
     def fetch_chart_of_accounts(self):
         conn = self._get_connection()

@@ -62,6 +62,9 @@ def test_what_the_app_books_and_prints_for_one_tax_rate_is_what_it_did_at_2_6_6(
     # abgeschaltet; die Datei selbst bleibt, wie sie ist. Den Schritt und die Abläufe MIT ihm (Entfernen, Storno und Neuaufbau nach einer
     # aufgelösten Forderung) prüft ``tests/test_receivable_after_assignment.py``.
     monkeypatch.setattr('server.handlers.resolve_receivable_after_assignment', lambda db, invoice_id: None)
+    # Ebenso die Zahlungsangaben, die eine Rechnung aus einem Angebot bekommt (Fälligkeit, Zahlungshinweis, Bankkonto): In der Datei stehen sie leer.
+    # Geprüft sind sie in ``tests/test_quote_to_invoice_defaults.py``.
+    monkeypatch.setattr('db.invoices.new_invoice_payment', lambda accounts, invoice_date: {})
     snapshot = json.loads(helpers.json_text(helpers.build_snapshot(tmp_db, key)))    # die Form der Datei: Schlüssel als Text, Tupel als Listen
     if WRITE:
         _write_case(key, snapshot)

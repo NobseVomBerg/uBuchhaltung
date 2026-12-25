@@ -39,14 +39,14 @@ from db import datev_keys
 from db import receipt_proposal
 from importers.base import DETAIL_FIELDS
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
-from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method, website_of
+from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
 from db.core import fk_explained, ForeignKeyError
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, is_storno_row, normalize_service_end,
                          stored_payment_means)
 from db.invoice_lock import (DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
-                             buyer_snapshot, status_group)
+                             bank_snapshot, buyer_snapshot, seller_snapshot, status_group)
 from db.invoice_storno import NO_COUNTER_BOOKING_HINT
 from db.invoice_versions import CorrectionInvalid
 from db.invoice_payments import (PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
@@ -4840,29 +4840,13 @@ def _invoice_fields(db, data, stored):
 
     # Get bank account data
     bank_account_id = _bank_account_id(data)
-    iban = None
-    bic = None
-    account = None
-    if bank_account_id:
-        account = db.get_account_by_id(bank_account_id)
-        if account:
-            iban = account[3]  # IBAN
-            bic = account[4]  # BIC
+    account = db.get_account_by_id(bank_account_id) if bank_account_id else None
 
     invoice_data = {
         'invoice_number': invoice_number,
         'invoice_date': invoice_date,
         'own_company_id': own_company_id,
-        'seller_name': own_company[4] or own_company[3] or '',
-        'seller_company': own_company[4] or '',
-        'seller_street': own_company[5] or '',
-        'seller_postal_code': own_company[6] or '',
-        'seller_city': own_company[7] or '',
-        'seller_country': own_company[8] or 'DE',
-        'seller_vat_id': own_company[11] or '',
-        'seller_email': own_company[9] or '',
-        'seller_phone': own_company[10] or '',
-        'seller_website': website_of(own_company) or None,
+        **seller_snapshot(own_company),
         'customer_id': customer_id,
         **(buyer_snapshot(customer) if not frozen else {}),
         'buyer_vat_id': customer[11] or '',
@@ -4878,9 +4862,7 @@ def _invoice_fields(db, data, stored):
         'skonto_days': discount_days,
         'skonto_percent': discount_percentage,
         'bank_account_id': bank_account_id,
-        'bank_name': account[5] if bank_account_id and account else '',
-        'bank_iban': iban or '',
-        'bank_bic': bic or '',
+        **bank_snapshot(account),
         'tax_category': 'S',  # Standard tax
         'tax_rate': stored_tax_rate,      # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
         'mixed_tax_rates': mixed,
@@ -4941,6 +4923,8 @@ def _invoice_id(data):
 
 
 def _save_invoice(data):
+    from export.invoice_files import document_state, drop_outdated_documents
+
     # Check if this is an update (invoiceId present) or new invoice
     invoice_id = _invoice_id(data)
     is_update = invoice_id is not None
@@ -4955,6 +4939,7 @@ def _save_invoice(data):
         invoice_data, item_rows = _invoice_fields(db, data, stored)
     if sent:
         return _correct_invoice(db, invoice_id, invoice_data, item_rows, data)
+    before = document_state(db, invoice_id) if stored is not None else None
 
     # Kopf und Positionen in EINER Transaktion: scheitert ein Schritt, bleibt
     # nichts halb gespeichert zurück – kein Kopf ohne Positionen (der nächste
@@ -4986,6 +4971,9 @@ def _save_invoice(data):
     result = {'success': True, 'invoice_id': invoice_id}
     if not is_update:
         result['invoice_number'] = invoice_data['invoice_number']
+    warning = drop_outdated_documents(db, before) if before else None
+    if warning:
+        result['warning'] = warning
     return _json_body(result)
 
 
@@ -5481,6 +5469,8 @@ def handle_quote_save(post_body: bytes):
     (``_check_day``), ``serviceDateEnd`` leer oder ein Ende nach dem Beginn (``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab). Position, Menge und Steuersätze stehen als
     Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine ID und ein Datum, die sich nicht lesen lassen, eine Position, die sich nicht lesen
     lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
+    from export.invoice_files import document_state, drop_outdated_documents
+
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
     try:
         quote_id = _document_id(data, 'quoteId', QUOTE_ID_INVALID)
@@ -5541,23 +5531,9 @@ def handle_quote_save(post_body: bytes):
             'invoice_number': quote_number,
             'invoice_date': quote_date,
             'own_company_id': own_company_id,
-            'seller_name': own_company[4] or own_company[3] or '',
-            'seller_company': own_company[4] or '',
-            'seller_street': own_company[5] or '',
-            'seller_postal_code': own_company[6] or '',
-            'seller_city': own_company[7] or '',
-            'seller_country': own_company[8] or 'DE',
-            'seller_vat_id': own_company[11] or '',
-            'seller_email': own_company[9] or '',
-            'seller_phone': own_company[10] or '',
-            'seller_website': website_of(own_company) or None,
+            **seller_snapshot(own_company),
             'customer_id': customer_id,
-            'buyer_name': customer[4] or customer[3] or '',
-            'buyer_company': customer[4] or '',
-            'buyer_street': customer[5] or '',
-            'buyer_postal_code': customer[6] or '',
-            'buyer_city': customer[7] or '',
-            'buyer_country': customer[8] or 'DE',
+            **buyer_snapshot(customer),
             'buyer_vat_id': customer[11] or '',
             'currency': 'EUR',
             'tax_category': 'S',
@@ -5589,6 +5565,7 @@ def handle_quote_save(post_body: bytes):
         } for idx, item in enumerate(items)]
         _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – was sich nicht lesen oder als dieselbe Zahl speichern lässt, lehnt ab, bevor etwas geschrieben ist
 
+        before = document_state(db, quote_id) if is_update else None
         try:
             with db.transaction() as tx:
                 _refuse_gone_revenue_accounts(db, tx, snapshots)      # als Erstes, wie bei der Rechnung
@@ -5609,7 +5586,8 @@ def handle_quote_save(post_body: bytes):
         except (DocumentNotFound, QuoteStatusLocked, NumberRangeError) as e:
             return json.dumps({'success': False, 'error': str(e)}).encode()
 
-        return json.dumps({'success': True, 'quote_id': quote_id}).encode()
+        warning = drop_outdated_documents(db, before) if before else None
+        return _json_body({'success': True, 'quote_id': quote_id, **({'warning': warning} if warning else {})})
     except _SaveRefused as refusal:
         return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:
@@ -5621,7 +5599,10 @@ def handle_quote_save(post_body: bytes):
 def _save_quote_update(tx, quote_id, doc):
     """Kopf eines bestehenden Angebots überschreiben und seine Positionen entfernen – die neuen
     schreibt der Aufrufer in derselben Transaktion. Trifft die ID kein Angebot (es gibt sie nicht
-    oder es ist eine Rechnung), wird :class:`DocumentNotFound` ausgelöst und zurückgerollt."""
+    oder es ist eine Rechnung), wird :class:`DocumentNotFound` ausgelöst und zurückgerollt.
+
+    Der Status bleibt, wie er gespeichert ist: Ihn ändern nur „Status setzen“ und die Umwandlung – die Maske schickt den Stand mit, mit dem sie geladen wurde,
+    und ein altes Fenster machte aus einem versendeten Angebot sonst wieder einen Entwurf."""
     cursor = tx.conn.cursor()
     cursor.execute('DELETE FROM InvoiceItems WHERE InvoiceId = ?', (quote_id,))
     refs = {'OwnCompanyId': doc['own_company_id'], 'CustomerId': doc['customer_id']}
@@ -5633,8 +5614,8 @@ def _save_quote_update(tx, quote_id, doc):
                 SellerVATID=?, SellerEmail=?, SellerPhone=?, SellerWebsite=?,
                 CustomerId=?, BuyerName=?, BuyerCompany=?, BuyerStreet=?, BuyerPostalCode=?, BuyerCity=?, BuyerCountry=?, BuyerVATID=?,
                 Currency=?, TaxCategory=?, TaxRate=?, SumNet=?, TaxAmount=?, SumGross=?, AmountDue=?,
-                Status=?, ValidUntil=?, DeliveryDate=?, ServiceDateEnd=?, IntroText=?, ClosingText=?, MixedTaxRates=?
-            WHERE ID=? AND DocumentType='quote' AND ''' + QUOTE_STAYS_CONVERTED_SQL + ''' 
+                ValidUntil=?, DeliveryDate=?, ServiceDateEnd=?, IntroText=?, ClosingText=?, MixedTaxRates=?
+            WHERE ID=? AND DocumentType='quote' AND ''' + QUOTE_STAYS_CONVERTED_SQL + '''
         ''', (
             doc['invoice_number'], doc['invoice_date'], doc['own_company_id'],
             doc['seller_name'], doc['seller_company'], doc['seller_street'], doc['seller_postal_code'], doc['seller_city'], doc['seller_country'],
@@ -5643,11 +5624,11 @@ def _save_quote_update(tx, quote_id, doc):
             doc['currency'], doc['tax_category'], doc['tax_rate'],
             to_minor(doc['sum_net'] or 0), to_minor(doc['tax_amount'] or 0),
             to_minor(doc['sum_gross'] or 0), to_minor(doc['amount_due'] or 0),
-            doc['status'], doc['valid_until'], doc['delivery_date'], doc['service_date_end'], doc['intro_text'], doc['closing_text'], doc['mixed_tax_rates'],
+            doc['valid_until'], doc['delivery_date'], doc['service_date_end'], doc['intro_text'], doc['closing_text'], doc['mixed_tax_rates'],
             quote_id, doc['status'],
         ))
     if cursor.rowcount == 0:
-        # Es gibt das Angebot, aber es soll den Status „umgewandelt“ verlassen, obwohl eine Rechnung daraus besteht
+        # Es gibt das Angebot, aber die Maske kennt es noch nicht als „umgewandelt“, obwohl eine Rechnung daraus besteht
         if tx.conn.execute("SELECT 1 FROM Invoices WHERE ID = ? AND DocumentType = 'quote'",
                            (quote_id,)).fetchone():
             raise QuoteStatusLocked(QUOTE_STAYS_CONVERTED_MESSAGE)

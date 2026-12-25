@@ -31,6 +31,7 @@ import os
 import traceback
 from collections import namedtuple
 
+from db.accounts import iban_key as _iban_key, valid_iban as _valid_iban
 from db.contacts import ContactRefused
 from db.core import coa_id
 from db.datev_keys import is_no_key, percent
@@ -98,16 +99,6 @@ def _skr_number(value):
         return int(value.strip()) or None
     return None
 
-
-def _iban_key(value):
-    """Eine IBAN zum Vergleichen: nur ihre Buchstaben und Ziffern (ohne Leer- und Trennzeichen), groß – ``''`` für alles, was kein Text mit
-    Inhalt ist."""
-    return ''.join(char for char in value if char.isascii() and char.isalnum()).upper() if isinstance(value, str) else ''
-
-
-def _valid_iban(key):
-    """Hat ``key`` (aus ``_iban_key``) die Form einer IBAN: zwei Buchstaben, zwei Ziffern, insgesamt 15 bis 34 Zeichen?"""
-    return 15 <= len(key) <= 34 and key[:2].isalpha() and key[2:4].isdigit()
 
 #: Die festen Sätze der Fehlerliste ``errors`` und der ``payment_warnings`` des Ergebnisses: Eine Zeile nennt nie den Text einer
 #: Ausnahme oder einen Pfad (der volle Fehler steht im Server-Log). Klartext kommt nur aus eigenen Klassen (``OdsError``,

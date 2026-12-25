@@ -45,16 +45,48 @@
 - **Erzeugt** wird nur über „PDF + E-Rechnung“ und automatisch beim Wechsel Entwurf/abgeschlossen → versendet. Versendete und
   stornierte Rechnungen (`db.invoice_lock.FROZEN_STATUSES`) werden nicht neu erzeugt (`overwrite_sent` nur beim Eintritt in
   „versendet“); fehlt die Datei, darf sie erzeugt werden. Versendet ↔ überfällig erzeugt nichts.
+- **Veraltete Dateien gehen beim Speichern:** Hat sich an einer Rechnung, die sich noch bearbeiten lässt, etwas geändert, das im Dokument steht (jede Spalte
+  außer Status, Pfaden und Zeitstempeln, jede Position), entfernt das Speichern PDF und XRechnung (`export/invoice_files.drop_outdated_documents`, nach dem
+  Commit; ein Fehler dabei steht im Server-Log und kippt das Speichern nicht) und sagt es (`DOCUMENT_REMOVED`). Unverändert gespeichert bleiben sie. Ein
+  Angebot behält seine Datei immer, mit Hinweis (`DOCUMENT_OUTDATED`): Sie kann beim Kunden sein, Fassungen gibt es dort nicht, und sein PDF-Knopf erzeugt
+  immer neu. Erzeugen und Entfernen laufen nacheinander (`_one_at_a_time`), eine Datei, deren Name zu zwei Rechnungen passt, bleibt liegen.
+  `tests/test_outdated_documents.py`
 - **Download** liefert immer die abgelegte Datei (`/invoice/pdf_download`, `/invoice/xml_download`), nie eine frisch erzeugte; fehlt
   sie: 404. Fassungen: `GET /invoice/version_download?id=&file=&year=` (lesend): `file` reiner Dateiname, nur `.pdf`/`.xml` in
   `Fassungen/<id>` genau dieser Rechnung (`path_in_documents`), `year` nur ASCII-Ziffern; alles andere 404. Browser: `appDownload()`.
 - **Angebote:** `/quote/pdf_download` nur die abgelegte PDF (`quotes/<Jahr>/…`), sonst 404. Erzeugen nur per POST
-  (`/invoice/pdf_generate`, `/quote/pdf_generate`; GET 405). `/worktime/pdf` schreibt nichts auf die Platte (`store=False`).
+  (`/invoice/pdf_generate`, `/quote/pdf_generate`; GET 405; die Antwort nennt nur den Dateinamen). `/worktime/pdf` schreibt nichts auf die Platte (`store=False`).
 - **Belegtyp:** Rechnungen und Angebote teilen `Invoices`; jede Route prüft den Typ (`Database.get_document`,
   `invoices.document_type`, beim Schreiben `… AND DocumentType = …`); die ID der anderen Art ergibt 404 und ändert nichts.
 - **Gespeicherte Dokumentpfade** (`PDFPath`/`XMLPath`) gelten nur im Dokumentordner des Benutzers (`invoices`/`quotes`;
   `path_in_documents`, `realpath`). Jede Stelle, die einen solchen Pfad öffnet oder löscht (Download, E-Mail-Anhang,
   `drop_stale_file`), geht über `stored_invoice_path`. Pfad außerhalb = nicht vorhanden, nur im Server-Log.
+
+## Maske, Dokument und Datenbank zeigen denselben Stand
+
+Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit dem alten Stand hinaus. `tests/test_document_mask_saved.py`
+
+- **Ungespeicherte Änderungen** (`SAVED_STATE_JS` in `pages_invoice.py`, für Rechnung und Angebot): PDF erzeugen, Herunterladen, Status setzen, Kopieren, Umwandeln
+  und Stornieren fragen zuerst `docBlocked` – weicht ein Feld vom geladenen Stand ab, kommt eine Meldung und keine Anfrage. Ein neuer Knopf, der den gespeicherten
+  Beleg ausgibt oder weiterverarbeitet, fragt ebenso – ein Symbol der Liste für den Beleg in der Maske (`docOpenBlocked`). Verglichen wird, was in den Feldern
+  steht (Zahlen als Zahl); was ein Browser beim Neuladen wieder einsetzt, zählt als Änderung (`docRefilled`).
+- **Status eines Angebots:** Speichern ändert ihn nie, auch wenn die Maske einen älteren mitschickt; das tun nur „Status setzen“ und die Umwandlung.
+- **Stammdaten von heute:** Ein Beleg, der sich noch bearbeiten lässt, zeigt die heutigen Angaben von Firma, Kunde und Bankkonto, das Dokument nimmt die gespeicherte
+  Momentaufnahme. Weichen sie ab (`outdated_parts`; dazu Leitweg-ID, fehlendes Leistungsdatum, fehlende Fälligkeit und ein Kontakt oder Konto, das in der
+  Auswahl nicht mehr steht), nennt eine Zeile, was noch nicht gespeichert
+  ist; PDF, Herunterladen und „Versendet“ warten auf das Speichern. Ein Angebot jenseits des Entwurfs zeigt die Zeile, wartet aber nicht. Was die Momentaufnahme trägt, steht an
+  einer Stelle (`seller_snapshot`, `buyer_snapshot`, `bank_snapshot` in `db/invoice_lock.py`); Speichern und Vergleich lesen dieselbe.
+- **Positionen:** Eine Zeile mit Preis, aber ohne Bezeichnung hält das Speichern mit Meldung an; leere Zeilen verschwinden vor dem Senden, die Nummern rücken
+  sichtbar nach (`docRowsReady`).
+- **Leitweg-ID:** Hat der Kunde eine, gilt sie und ist im Entwurf nicht änderbar. Hat er keine, ist das Feld frei; die gespeicherte bleibt stehen, solange der
+  Kunde derselbe ist.
+- **Zahlungshinweis** (`db/payment_terms.py`, die eine Stelle für Maske, Umwandlung, PDF und E-Rechnung): NULL heißt „nicht festgelegt“ – es gilt der Standardtext mit den Tagen
+  zwischen Rechnungsdatum und Fälligkeit (ohne sie 14), bei Skonto ohne Frist und ohne „ohne Abzug“. Leer heißt: kein Hinweis. Im Entwurf folgt der Standardtext Zahlungsziel und
+  Skonto; einen eigenen Text ändert die Maske nie, nennt aber eine abweichende Frist und „überweisen“ bei Bar oder Karte. Eine Berichtigung druckt nach
+  denselben Regeln, auch wenn die abgelegte Fassung einen anderen Hinweis oder eine andere Einheit nennt.
+- **Bankkonto:** Eine neue Rechnung beginnt mit dem Konto, wenn es genau eines mit IBAN gibt (`default_bank_account`, nie eine Kasse); bei mehreren rät die Maske nicht.
+  Fehlt das Konto bei einer Überweisung mit zu zahlendem Betrag, nennt die Seite es, und vor „Versendet“ fragt sie nach.
+- **Einheit:** leer bleibt leer, nur NULL ist „Stk.“ (`unit_display`).
 
 ## Steuer je Satzgruppe
 
@@ -306,7 +338,8 @@
   - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, Position, Menge und Satz nicht auf Speicherbarkeit geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
     Berichtigung blockiert; der Altwert bleibt stehen.
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
-  Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“), wird die UBL-Datei **nicht
+  Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“) oder beide E-Rechnungen (BR-CO-25: bei zu zahlendem Betrag
+  eine Fälligkeit oder ein Zahlungshinweis, `DUE_DATE_OR_TERMS_GAP`), wird die UBL-Datei **nicht
   geschrieben** (ein abgelegtes XML eines Entwurfs wird entfernt – nur `.xml`, nie das PDF); das PDF mit CII entsteht immer. Ergebnis
   trägt den Klartext („XRechnung (XML) nicht erstellt – es fehlt: …“); die Rechnungsseite zeigt die Lücken, vor dem Versenden fragt sie
   nach. UBL entsteht nur bei Leitweg-ID/Käuferreferenz (`wants_xrechnung`; Bestellnummer allein nicht). Kontoname (BT-85) wird nicht
@@ -546,6 +579,8 @@
 - **Angebot → Rechnung** (`convert_quote_to_invoice`): einmal je Angebot, nur aus Entwurf/versendet/angenommen (`UPDATE … WHERE Status IN
   (…)` in einer Transaktion). Ein Angebot **bleibt „umgewandelt“, solange es eine Rechnung daraus gibt**: `/quote/status`
   (`set_quote_status`) und `/quote/save` (`QUOTE_STAYS_CONVERTED_SQL`) lassen den Status nicht verlassen.
+  Fälligkeit und Zahlungshinweis (übliches Ziel ab heute), das einzige Bankkonto mit IBAN (`payment_terms.new_invoice_payment`) und die Leitweg-ID des Angebots, sonst die des
+  Kunden, schreibt schon die Umwandlung: Die Maske zeigt an der neuen Rechnung nichts, was nicht gespeichert ist. `tests/test_quote_to_invoice_defaults.py`
 
 ## Fassungen (`export/invoice_files.py`)
 

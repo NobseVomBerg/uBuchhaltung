@@ -13,6 +13,7 @@ from .core import fk_explained
 from .invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, has_storno, invoice_row, REOPEN_ATTACHED_MESSAGE,
                            REOPEN_FOREIGN_MESSAGE, REOPEN_IMPORTED_MESSAGE)
 from .invoice_versions import is_iso_date
+from .payment_terms import new_invoice_payment
 # Was ``db.invoice_payments`` für die Buchungen eines Belegs mit Steuersatz je Position festlegt, reicht dieses Modul weiter – ebenso die Regel der
 # Kleinunternehmer-Erlöse (4185 bis 2025, 4184 ab 2026, nach dem Datum der Bankbewegung)
 from . import invoice_payments as _payments
@@ -33,9 +34,15 @@ class InvoiceCol:
     ID = 0
     NUMBER = 1           # InvoiceNumber
     DATE = 2             # InvoiceDate
+    OWN_COMPANY_ID = 3
+    CUSTOMER_ID = 13
     BUYER_NAME = 14
     BUYER_COMPANY = 15
+    BUYER_ROUTE_ID = 22  # Leitweg-ID
+    DELIVERY_DATE = 25   # Leistungsdatum, Beginn des Leistungszeitraums
+    PAYMENT_TERMS = 26   # Zahlungshinweis; NULL = keiner festgelegt (db/payment_terms.py)
     DUE_DATE = 27        # PaymentDueDate
+    BANK_ACCOUNT_ID = 30
     SUM_GROSS = 38
     AMOUNT_DUE = 39
     STATUS = 40
@@ -523,8 +530,10 @@ class InvoicesMixin:
         """Ein Angebot in eine neue Rechnung kopieren – einmal je Angebot, in EINER Transaktion.
 
         Kopiert Kopf, Texte und Positionen in eine neue Rechnung (DocumentType 'invoice', Status
-        'draft', SourceQuoteId=quote_id). Bank/Zahlung bleiben leer (im Bearbeiten-Modus zu
-        ergänzen). Trägt das Angebot einen geplanten Leistungsbeginn (``DeliveryDate``), gehen er und das
+        'draft', SourceQuoteId=quote_id). Was ein Angebot nicht hat, bekommt sie wie eine neue Rechnung der Maske:
+        Fälligkeit und Zahlungshinweis zum üblichen Zahlungsziel, das einzige Bankkonto mit IBAN (bei keinem oder
+        mehreren keines, ``db.payment_terms``) und die Leitweg-ID des Kunden – die Maske zeigt so nichts, was nicht
+        gespeichert ist. Trägt das Angebot einen geplanten Leistungsbeginn (``DeliveryDate``), gehen er und das
         Ende des Zeitraums (``ServiceDateEnd``) mit; sonst ist das Leistungsdatum das Rechnungsdatum, ohne Ende.
         Die Nummer kommt aus dem Nummernkreis (``allocate_invoice_number``), das Angebot
         bekommt den Status 'converted'. Umgewandelt wird nur aus ``QUOTE_CONVERTIBLE_STATUSES``: Der
@@ -566,6 +575,8 @@ class InvoicesMixin:
             # dem Beginn; ein Ende ohne gültigen Beginn bleibt liegen); sonst gilt das Rechnungsdatum und es gibt kein Ende
             planned_start = quote[25] if is_iso_date(quote[25]) else None
             planned = service_period(planned_start, quote[InvoiceCol.SERVICE_DATE_END])
+            customer = conn.execute(f'{self._CONTACTS_QUERY} WHERE c.ID = ?', (quote[13],)).fetchone()
+            route_id = quote[22] or (customer[14] if customer else None) or None
             invoice_data = {
                 'invoice_number': self.allocate_invoice_number(conn, today),
                 'invoice_date': today,
@@ -579,13 +590,12 @@ class InvoicesMixin:
                 'buyer_name': quote[14], 'buyer_company': quote[15],
                 'buyer_street': quote[16], 'buyer_postal_code': quote[17],
                 'buyer_city': quote[18], 'buyer_country': quote[19] or 'DE',
-                'buyer_vat_id': quote[20], 'buyer_reference': quote[21], 'buyer_route_id': quote[22],
+                'buyer_vat_id': quote[20], 'buyer_reference': route_id, 'buyer_route_id': route_id,
                 'order_number': quote[23], 'currency': quote[24] or 'EUR',
                 'delivery_date': planned_start or today,  # Pflicht: der geplante Beginn des Angebots, sonst das Rechnungsdatum
                 'service_date_end': planned[1].isoformat() if planned else None,
-                'payment_terms': None, 'payment_due_date': None,
+                **new_invoice_payment(conn.execute('SELECT * FROM Accounts').fetchall(), today),
                 'skonto_days': None, 'skonto_percent': None,
-                'bank_account_id': None, 'bank_name': None, 'bank_iban': None, 'bank_bic': None,
                 'tax_category': quote[34] or 'S', 'tax_rate': quote[35],
                 'sum_net': quote[36] or 0, 'tax_amount': quote[37] or 0,
                 'sum_gross': sum_gross, 'amount_due': sum_gross,
@@ -611,7 +621,7 @@ class InvoicesMixin:
                 self.insert_invoice_item({
                     'invoice_id': new_invoice_id,
                     'position': it[2], 'article_id': it[3],
-                    'description': it[4], 'quantity': it[5], 'unit': it[6] or 'C62',
+                    'description': it[4], 'quantity': it[5], 'unit': 'C62' if it[6] is None else it[6],
                     'price_per_unit': it[7] or 0, 'total_net': it[8] or 0,
                     'tax_category': it[9] or 'S', 'tax_rate': it[10],
                     'tax_rate_bp': it[11], 'tax_exempt_reason': it[12], 'revenue_coa_id': it[13],

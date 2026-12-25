@@ -162,9 +162,9 @@ def test_the_skonto_is_taken_from_the_printed_gross_amount(pdf_db):
 
 def test_the_default_payment_text_does_not_contradict_the_skonto(pdf_db):
     with_skonto = make_case(pdf_db, 'skonto')
-    _set(pdf_db, with_skonto, PaymentTerms='')
+    _set(pdf_db, with_skonto, PaymentTerms=None)
     without = make_case(pdf_db, 'std19')
-    _set(pdf_db, without, PaymentTerms='', InvoiceNumber='G26099')
+    _set(pdf_db, without, PaymentTerms=None, InvoiceNumber='G26099')
 
     text = _pdf_text(pdf_db, with_skonto)
     assert DEFAULT_WITH_SKONTO in text and 'ohne jeden Abzug' not in text and SENTENCE in text
