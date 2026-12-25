@@ -363,14 +363,15 @@ def test_the_word_kleinunternehmer_alone_does_not_suppress_the_note(tmp_db, monk
     '<!-- § 19 UStG -->Zahlbar in 14 Tagen.',
     '<span title="§ 19 UStG">Zahlbar in 14 Tagen.</span>',
     'Zahlbar in 14 Tagen. &amp;#167; 19 UStG',
+    'Zahlbar in 14 Tagen. &sect19 UStG',
+    'Zahlbar in 14 Tagen. §<x>19 UStG',
 ])
-def test_what_the_pdf_does_not_print_does_not_suppress_the_note(tmp_db, monkeypatch, tmp_path, terms):
-    """Geprüft wird der Text, den das PDF druckt: Was die Positivliste verwirft (Style-Block, Kommentar, Attribut) oder
-    nur als Zeichenfolge „&#167;“ erscheint, zitiert das Gesetz nicht."""
+def test_what_is_no_citation_in_plain_words_does_not_suppress_the_note(tmp_db, monkeypatch, tmp_path, terms):
+    """Der Zahlungshinweis ist einfacher Text, das PDF druckt ihn, wie er dasteht. Den Hinweis ersetzt er nur, wenn er das Gesetz im gedruckten Wortlaut UND als
+    Richtext gelesen zitiert: nicht in einem Style-Block, Kommentar oder Attribut und nicht als Zeichenfolge, die erst eine Entität oder ein Tag ergäbe."""
     monkeypatch.chdir(tmp_path)
     text = _text(_invoice_pdf(tmp_db, 'KU-3c', -1, terms=terms))
-    assert text.count(NOTE) == 1 and 'Zahlbar in 14 Tagen.' in text
-    assert '§ 19 UStG' not in text.replace(NOTE, '')                          # nichts davon steht im Dokument
+    assert text.count(NOTE) == 1 and terms.replace('&amp;', '&').replace('</span>', '') in text
 
 
 @pytest.mark.parametrize('terms, descriptions', [

@@ -312,7 +312,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   tax_note=…)`), CII (BT-120), UBL.
   - `small_business_note` entscheidet: nur beim Platzhalter (nicht 0 %); nicht gedruckt, wenn ein gedruckter Freitext (Rechnung:
     Zahlungshinweis; Angebot: Einleitung, Schluss) das Gesetz zitiert („§ 19“/„§ 19a“, höchstens „Abs./Satz n“, direkt gefolgt von
-    „UStG“/„Umsatzsteuergesetz“), geprüft am gedruckten Text (Richtext erst durch `sanitize_richtext`). Positionstexte, „Kleinunternehmer“
+    „UStG“/„Umsatzsteuergesetz“), geprüft am gedruckten Text (Richtext erst durch `sanitize_richtext`; der Zahlungshinweis ist einfacher Text und muss es in
+    beiden Lesarten tun, wörtlich gedruckt und als Richtext gelesen). Positionstexte, „Kleinunternehmer“
     allein, „§ 19 BGB“ unterdrücken nichts. **Ein fehlender Hinweis wiegt schwerer als ein doppelter: Erkennung nicht lockern.**
   - Häkchen eines neuen Belegs (ohne Quelle) folgt der jüngsten gewöhnlichen Rechnung (`Database.last_document_shows_tax`: keine
     Storno-/Ersatzrechnung, kein Angebot; ohne eine an); startet es abgehakt, sagt die Maske das sichtbar.
