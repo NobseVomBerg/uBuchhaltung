@@ -24,7 +24,7 @@
   - `mirror_coa` / `mirror_counter`: Spiegel, beide Seiten Geldkonten; Betrag auf dem Konto bzw. Gegenkonto.
   - `mirror_legacy`: Spiegel des Bestands, Lesart unbekannt – gelesen als Gegenkonto-Seite; im Dashboard Übertrag mit Rohbetrag (eigenständig) bzw. ohne Lesung des Betrags (Kind); Split-Summe über `is_bank_effective`.
 - **Jeder Schreibweg setzt die Form** beim Schreiben (`derive_entry_form`, `import_entry_form`); die App-Schreiber nennen sie ausdrücklich (Forderung und AfA `transfer`, Zahlungssätze `liquid_first`/`transfer`/`purpose_first`).
-- **Ändern sich Konto oder Gegenkonto, wird die Form neu abgeleitet** (`reform`): Eine unveränderte Seite behält ihre Rolle; kippt die Seite des Betrags, wird er negiert (Soll/Haben bleibt). **Mit dem Betrag dreht der Steuerbetrag**, sofern der Aufrufer ihn nicht ändert:
+- **Ändern sich Konto oder Gegenkonto, wird die Form neu abgeleitet** (`reform`): Eine unveränderte Seite behält ihre Rolle; kippt die Seite des Betrags, wird er negiert (Soll/Haben bleibt). **Mit dem Betrag dreht der Steuerbetrag**, auch ein neu eingetragener – er gilt zu dem Betrag, den die Maske zeigt:
   `_form_after_accounts_change` ist die eine Stelle für `update_booking_fields`, `update_booking`, `backfill_booking_fields` und den Tabellen-Export (`tests/test_entry_form_tax_sign.py`).
 - Die Leser (EÜR, DATEV-Export, Dashboard, Split-Summe, Maske) **lesen die Form**; nur eine Zeile ohne Form (`EntryForm IS NULL`) wird mit den Zahlungskonten von jetzt eingeordnet (`read_entry_form`, `classify_entry`). Eine Änderung der Kontenliste ändert gebuchte Sätze nicht.
   - Bewusste Ausnahme: Die Split-Summe zählt einen Satz ohne Spiegel-Form über `is_bank_effective` (eigene Bankkonten).
@@ -143,3 +143,15 @@
   - Die Seite zeigt die Zeile gesperrt (`splitRow splitLocked`, Eingaben `readonly`, Konto `disabled` plus verstecktes `split_coa`: jede Zeile führt alle Felder, gelesen wird über den Index; Hinweis „Rechnungszahlung – hier nicht änderbar“). Die Marke kennt sie über `Database.payment_row_ids`, nicht über die Tupel von `get_child_bookings_for_bank`.
   - Skripte der Maske beschreiben eine gesperrte Zeile nie (🪄 ersetzt nur die änderbaren Zeilen), die Summenzeile rechnet sie mit. `tests/test_split_editor_payment_rows_locked.py`
   - Der Vorschlag aus einem Beleg (`belege.md`) fügt nur in einen leeren Editor eine Zeile an (`suggestAppendRow`, dieselbe Stelle wie 🪄); er legt nichts auf dem Server an und löst nichts, daher kein Neuladen. `tests/test_receipt_proposal_route.py`
+- **Der Steuerbetrag einer Zeile folgt im Editor dem Betrag und dem Steuersatz** (`splitAmount`, `splitTax`); ohne Satz bleibt ein eingetragener Steuerbetrag stehen (gemischter Beleg).
+  Gespeichert wird im Editor und in der Einzelmaske nur einer mit dem Vorzeichen des Betrags, der nicht größer ist als er (`_tax_fits`, 400 `TAX_AMOUNT_REFUSED`) – geprüft nur, wenn Betrag oder Steuer sich ändern.
+  Ob er zum Satz passt, prüft das Speichern nicht; der DATEV-Export meldet es (`auswertungen.md`). `tests/test_split_editor_tax.py`
+- **Vorschlag aus der Historie (🪄, `find_history_suggestion`)** – er füllt nur die Maske:
+  - Erst derselbe Name (ohne Leerraum und Schreibweise, auch bei Umlauten), dann ein ähnlich geschriebener (`_name_rank`: die Wörter des einen stehen im anderen, zuletzt dasselbe erste Wort; Rechtsformen, Länder und Artikel zählen nicht, `_NAME_FILLERS`), darin jeweils der jüngste.
+    Teilt der Name nur das erste Wort (`similar`), kann es ein anderer sein: Die Maske fragt und nennt ihn, übernommen wird erst dann.
+  - **Keine Vorlage** sind Buchungen zu Rechnungen (in der Gruppe ein Zahlungssatz, eine Zuordnung in `InvoicePayments` oder ein Satz auf den Debitoren): Die Kopie buchte die Rechnung ein zweites Mal.
+    Gibt es auf einer Stufe des Namens nur solche, endet die Suche dort, und die Antwort nennt das (`SUGGEST_ONLY_INVOICES`) – nie das Konto eines ähnlich heißenden anderen. Auch eine Gruppe, die kein Geld bewegt, ist keine;
+    ein eigenständiger Satz über das Verrechnungskonto 1460 bewegt welches.
+  - Eine einzelne Zeile übernimmt Konto und Steuersatz; Betrag (der offene), Steuer und Text kommen aus der geöffneten Bewegung. Eine Aufteilung behält nach der Rückfrage ihre Beträge samt Steuer; die Einzelmaske nimmt ihre erste Zahlung.
+  - Die Vorlage ersetzt die vorhandenen Zeilen, gesperrte (Rechnungszahlung) ausgenommen – aber nur, wenn ohne sie etwas offen ist: Sonst bleiben sie stehen, das Speichern löschte ihre Sätze.
+  - Die Beleg-Nr. (Jahr des Buchungsdatums der Maske) geht nur in ein leeres Feld. `tests/test_suggestion.py`, `tests/test_split_editor_tax.py`

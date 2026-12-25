@@ -62,10 +62,12 @@ def _mask(db, entry, **changes):
     submit(db, post)
 
 
-def _editor(db, bank, entry, account_number):
-    """Die Zeile des Satzes im Buchungssatz-Editor auf ein anderes Zweckkonto stellen und speichern."""
+def _editor(db, bank, entry, account_number, **changes):
+    """Die Zeile des Satzes im Buchungssatz-Editor auf ein anderes Zweckkonto stellen (``changes``: weitere Felder der Zeile) und speichern."""
     post, _options = open_form(db, bank)
-    post['split_coa'][post['split_id'].index(str(entry))] = str(coa(db, account_number))
+    line = post['split_id'].index(str(entry))
+    for name, value in {'split_coa': coa(db, account_number), **changes}.items():
+        post[name][line] = str(value)
     submit(db, post)
 
 
@@ -137,14 +139,38 @@ def test_a_second_flip_turns_amount_and_tax_amount_again(db):
     assert _stored(db, entry) == (minor('119.00'), minor('19.00'), FORM_TRANSFER)
 
 
-def test_a_tax_amount_the_user_changed_counts_as_entered(db):
-    """Der Nutzer ändert den Steuerbetrag beim Kippen mit (hier: Vorsteuer 10,00 statt 19,00)."""
+def test_a_tax_amount_the_user_changed_turns_with_the_amount(db):
+    """Der Nutzer ändert den Steuerbetrag beim Kippen mit (hier: 10,00 statt 19,00): Er trägt ihn zu dem Betrag ein, den die Maske zeigt (+119,00) –
+    beide drehen zusammen."""
     entry, _bank_id = _start(db)
 
-    _mask(db, entry, coa_id=coa(db, 6815), tax_amount='-10.00')
+    _mask(db, entry, coa_id=coa(db, 6815), tax_amount='10.00')
 
     assert _stored(db, entry) == (minor('-119.00'), minor('-10.00'), FORM_PURPOSE_FIRST)
     assert euer(db) == {6815: Decimal('-109.00'), 1406: Decimal('-10.00')}
+
+
+@pytest.mark.parametrize('mask', ['Einzelmaske', 'Editor'])
+def test_a_tax_amount_entered_with_the_account_turns_with_the_amount(db, mask):
+    """Der Übertrag trägt noch keine Steuer; mit dem Aufwandskonto kommt der Satz 19 %, das Skript der Maske rechnet zu +119,00 die Steuer +19,00."""
+    entry, bank_id = _mirror_under_a_bank_movement(db, key='')
+
+    if mask == 'Editor':
+        _editor(db, bank_id, entry, 6815, split_tax_rate='19', split_tax_amount='19.00')
+    else:
+        _mask(db, entry, coa_id=coa(db, 6815), tax_rate='19', tax_amount='19.00')
+
+    assert _stored(db, entry) == (minor('-119.00'), minor('-19.00'), FORM_PURPOSE_FIRST)
+    assert euer(db) == EXPECTED_AFTER
+
+
+def test_a_tax_amount_that_has_the_sign_of_the_turned_amount_stays(db):
+    """Ein Aufrufer, der den Steuerbetrag schon zum gedrehten Betrag nennt."""
+    entry, _bank_id = _start(db)
+
+    db.update_booking_fields(entry, coa_id=coa(db, 6815), tax_amount=Decimal('-10.00'))
+
+    assert _stored(db, entry) == (minor('-119.00'), minor('-10.00'), FORM_PURPOSE_FIRST)
 
 
 def test_a_tax_amount_the_user_cleared_stays_cleared(db):

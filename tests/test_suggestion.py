@@ -14,9 +14,11 @@ from decimal import Decimal
 
 import pytest
 
+import userctx
 from db import numbering
-from server.handlers import handle_add_transaction, handle_transaction_suggest
+from server.handlers import SUGGEST_ONLY_INVOICES, handle_add_transaction, handle_transaction_suggest, link_booking_to_invoice_capped
 from server.pages_transactions import PageTransactions
+from tests.invoice_world import build_world, make_invoice, set_invoice_status
 
 
 def _bank_account(db, name='Vorschlag-Bank', skr=1800):
@@ -151,6 +153,136 @@ def test_suggestion_matches_similar_recipient(tmp_db):
 
     d = _suggest(tmp_db, offen)
     assert d['rows'][0]['coa_id'] == coa
+
+
+@pytest.mark.parametrize('stored, asked', [
+    ('MÜLLER BÜROBEDARF', 'MÜLLER BÜROBEDARF'), ('Bäckerei Özdemir', 'BÄCKEREI  ÖZDEMIR'), ('ÄÖÜ-Dienst', 'äöü-dienst'), ('Straßenbau Groß', 'STRASSENBAU GROSS'),
+    ('K7 Germany GmbH', 'K7 GERMANY'), ('Nordfunk Germany GmbH & Co. OHG', 'Nordfunk Deutschland GmbH'),               # Rechtsform und Land unterscheiden nicht
+    ('Nordversand EU S.a.r.l.', 'NORDVERSAND PAYMENTS EUROPE S.C.A.'), ('Stadtwerke Musterstadt GmbH', 'Musterstadt Stadtwerke'),
+    ('Hof_Filiale 12', 'Hof Filiale'), ('3&4 Funk GmbH', '3&4 FUNK')])
+def test_suggestion_finds_the_same_partner_in_another_spelling(tmp_db, stored, asked):
+    coa = tmp_db.get_coa_id_by_account_number(6805)
+    tmp_db.insert_booking('2026-01-15', -29.99, coa_id=coa, recipient_client=stored, booking_type='entry')
+    assert [r['coa_id'] for r in _suggest(tmp_db, 0, asked)['rows']] == [coa]
+
+
+@pytest.mark.parametrize('stored, asked', [
+    ('Tischlerei Holzwurm GmbH', 'K7 GmbH'), ('Tischlerei Holzwurm GmbH', 'XY GmbH'), ('Tischlerei Holzwurm GmbH', '____'), ('Tischlerei Holzwurm GmbH', '%'),
+    ('Tischlerei Holzwurm GmbH', 'GmbH'), ('Deutsche Nordfunk AG', 'Deutsche Schiene AG'), ('Finanzamt Musterstadt', 'Kiosk Musterstadt'),
+    ('Hofbank', 'Hof Filiale'), ('2026 Messe', '2026 Hotel'), ('2026 Messe', '2026'), ('Kiosk 3', '3&3'), ('Funk Nord', '3&4 Funk')])
+def test_suggestion_does_not_take_another_partner_for_a_shared_word(tmp_db, stored, asked):
+    """Rechtsform, Land, Ort, Zahlen und Platzhalter machen aus zwei Empfängern nicht einen."""
+    tmp_db.insert_booking('2026-01-15', -29.99, coa_id=tmp_db.get_coa_id_by_account_number(6805), recipient_client=stored, booking_type='entry')
+    assert _suggest(tmp_db, 0, asked)['rows'] == []
+
+
+@pytest.mark.parametrize('stored, asked, similar', [
+    ('Firma Meier', 'Firma Schulze', True), ('Praxis Dr. Meier', 'Praxis Dr. Schulze', True), ('Nordversand EU', 'Nordversand Payments', True),
+    ('Firma Meier', 'FIRMA  MEIER', False), ('Meier Bau', 'Meier Bau GmbH Musterstadt', False)])
+def test_a_name_that_shares_only_the_first_word_is_marked_as_similar(tmp_db, stored, asked, similar):
+    """Dasselbe erste Wort kann derselbe Partner sein oder ein anderer: Das entscheidet der Nutzer, die Maske fragt."""
+    tmp_db.insert_booking('2026-01-15', -29.99, coa_id=tmp_db.get_coa_id_by_account_number(6805), recipient_client=stored, booking_type='entry')
+    answer = _suggest(tmp_db, 0, asked)
+    assert (answer['similar'], answer['source_recipient'], len(answer['rows'])) == (similar, stored, 1)
+
+
+def test_the_closer_name_wins_over_the_younger_booking(tmp_db):
+    """Erst derselbe Name, dann der, dessen Wörter im anderen stehen, dann der mit demselben ersten Wort – darin jeweils die jüngste Buchung."""
+    accounts = [tmp_db.get_coa_id_by_account_number(number) for number in (6805, 6815, 6850)]
+    for day, coa, name in (('2026-01-01', accounts[0], 'Hotel Adler'), ('2026-02-01', accounts[1], 'Hotel Adler GmbH Seeblick'), ('2026-03-01', accounts[2], 'Hotel Krone')):
+        tmp_db.insert_booking(day, -10.00, coa_id=coa, recipient_client=name, booking_type='entry')
+    found = []
+    for _round in accounts:
+        found.append(_suggest(tmp_db, 0, 'HOTEL ADLER')['rows'][0]['coa_id'])
+        with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+            con.execute('DELETE FROM Bookings WHERE COA_ID = ?', (found[-1],))
+            con.commit()
+    assert found == accounts
+
+
+# ── Was keine Vorlage ist ────────────────────────────────────────────────────
+
+def _customer_payment(db, w):
+    return db.insert_booking('2026-06-20', 298.10, account_id=w.bank, booking_type='bank', recipient_client='Malermeister Pinsel', text='RE 26R100')
+
+
+def test_the_receivable_and_the_payment_of_an_invoice_are_no_template(auto_login):
+    """Die Kopie der Forderung oder der Zahlungssätze buchte die Rechnung ein zweites Mal. Statt eines Vorschlags – und statt einer Beleg-Nr., die eine
+    Kundenzahlung nicht trägt – nennt die Antwort den richtigen Weg."""
+    db = auto_login.db
+    w = build_world(db)
+    userctx.set_user(auto_login.name)
+    try:
+        invoice = make_invoice(w)
+        assert set_invoice_status(invoice, 'sent')[0] == 200
+        first = _customer_payment(db, w)
+        assert _suggest(db, first) == {'ok': False, 'message': SUGGEST_ONLY_INVOICES}                     # nur die Forderung
+        assert link_booking_to_invoice_capped(db, invoice, first) == (True, None)
+        second = _customer_payment(db, w)
+        assert _suggest(db, second) == {'ok': False, 'message': SUGGEST_ONLY_INVOICES}                    # auch die Zahlungssätze
+        coa = db.get_coa_id_by_account_number(6805)
+        db.insert_booking('2025-01-01', -10.00, coa_id=coa, recipient_client='Malermeister Pinsel', booking_type='entry')
+        assert [r['coa_id'] for r in _suggest(db, second)['rows']] == [coa]                               # eine gewöhnliche, ältere Buchung ist eine Vorlage
+    finally:
+        userctx.clear()
+
+
+def test_a_customer_with_invoices_only_does_not_get_the_account_of_a_similar_name(auto_login):
+    """Der Kunde hat nur eine Forderung, ein anderer Malermeister eine Ausgabe: Dessen Konto machte aus der Kundenzahlung eine Aufwandsminderung."""
+    db = auto_login.db
+    w = build_world(db)
+    userctx.set_user(auto_login.name)
+    try:
+        db.insert_booking('2026-01-05', -119.00, coa_id=db.get_coa_id_by_account_number(6335), tax_rate=0.19, tax_amount=-19.00,
+                          recipient_client='Malermeister Huber GmbH', booking_type='entry')
+        assert set_invoice_status(make_invoice(w), 'sent')[0] == 200
+        assert _suggest(db, _customer_payment(db, w)) == {'ok': False, 'message': SUGGEST_ONLY_INVOICES}
+        assert _suggest(db, 0, 'Malermeister Kunz')['source_recipient'] == 'Malermeister Huber GmbH'
+    finally:
+        userctx.clear()
+
+
+@pytest.mark.parametrize('below', ['Bankbewegung', 'Satz'])
+def test_an_assigned_payment_without_a_mark_is_no_template(tmp_db, below):
+    """Die Zahlung eines Imports („Bank an Erlöse“) trägt keine Marke und kein Debitorenkonto: Dass sie einer Rechnung zugeordnet ist, sagt ``InvoicePayments``."""
+    acct = _bank_account(tmp_db)
+    bank = tmp_db.insert_booking('2026-01-02', 119.00, account_id=acct, booking_type='bank', recipient_client='Kunde AG')
+    child = tmp_db.insert_booking('2026-01-02', 119.00, coa_id=tmp_db.get_coa_id_by_account_number(1800), counter_coa_id=tmp_db.get_coa_id_by_account_number(4400),
+                                  tax_rate=0.19, tax_amount=19.00, booking_type='entry', parent_booking_id=bank)
+    assert [row['payment'] for row in tmp_db.find_history_suggestion('Kunde AG')['rows']] == [False]
+    with contextlib.closing(sqlite3.connect(tmp_db.db_name)) as con:
+        con.execute('PRAGMA foreign_keys = OFF')
+        con.execute("INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate) VALUES (1, ?, 1190000, '2026-01-02')", (bank if below == 'Bankbewegung' else child,))
+        con.commit()
+    assert _suggest(tmp_db, 0, 'Kunde AG') == {'ok': False, 'message': SUGGEST_ONLY_INVOICES}
+
+
+@pytest.mark.parametrize('coa_number, counter_number, amount', [(6815, 1460, -11.90), (1460, 6815, -11.90)])
+def test_a_payment_through_the_clearing_account_is_a_template(tmp_db, coa_number, counter_number, amount):
+    """Ein eigenständiger Satz über 1460 ist eine Zahlung: Zweckkonto und Steuersatz gelten für die nächste – ohne ihr Gegenkonto, das ist das Konto DIESER Bewegung."""
+    tmp_db.insert_booking('2026-01-02', amount, coa_id=tmp_db.get_coa_id_by_account_number(coa_number), counter_coa_id=tmp_db.get_coa_id_by_account_number(counter_number),
+                          tax_rate=0.19, tax_amount=-1.90, recipient_client='Transit Laden', booking_type='entry')
+    row, = _suggest(tmp_db, 0, 'Transit Laden')['rows']
+    assert (row['coa_id'], row['counter_coa_id'], row['nobank'], row['tax_rate']) == (tmp_db.get_coa_id_by_account_number(6815), '', False, '19')
+
+
+def test_an_imported_payment_on_the_debtors_is_no_template(tmp_db):
+    """Die Zahlung eines Imports („Bank an Debitoren“ und „Wartekonto an Erlöskonto“) trägt keine Marke – das Debitorenkonto verrät sie."""
+    acct = _bank_account(tmp_db)
+    coa = {number: tmp_db.get_coa_id_by_account_number(number) for number in (1800, 10000, 4405, 4400)}
+    bank = tmp_db.insert_booking('2026-01-02', 119.00, account_id=acct, booking_type='bank', recipient_client='Kunde AG')
+    tmp_db.insert_booking('2026-01-02', 119.00, coa_id=coa[1800], counter_coa_id=coa[10000], booking_type='entry', parent_booking_id=bank)
+    tmp_db.insert_booking('2026-01-02', 119.00, coa_id=coa[4405], counter_coa_id=coa[4400], tax_rate=0.19, tax_amount=19.00, booking_type='entry',
+                          parent_booking_id=bank)
+    assert _suggest(tmp_db, 0, 'Kunde AG') == {'ok': False, 'message': SUGGEST_ONLY_INVOICES}
+
+
+def test_a_transfer_alone_is_no_template(tmp_db):
+    """Eine Umbuchung ohne Geldbewegung erklärt keine Bankbewegung – und in der Einzelmaske fehlte ihr das Gegenkonto."""
+    tmp_db.insert_booking('2026-01-02', 100.00, coa_id=tmp_db.get_coa_id_by_account_number(6805), counter_coa_id=tmp_db.get_coa_id_by_account_number(2100),
+                          recipient_client='Umbuchung GmbH', booking_type='entry')
+    d = _suggest(tmp_db, 0, 'Umbuchung GmbH')
+    assert d['ok'] and d['rows'] == [] and d['message'] == 'Keine ähnliche Buchung gefunden.'
 
 
 def test_suggestion_ignores_uncoded_history(tmp_db):
@@ -312,6 +444,20 @@ def test_suggestion_includes_next_document_number(tmp_db):
     assert d['document_nr'] == '26F012'
     # Nur ansehen: ein zweiter Vorschlag liefert dieselbe Nummer
     assert _suggest(tmp_db, offen)['document_nr'] == '26F012'
+
+
+def test_the_year_of_the_number_is_the_one_of_the_date_in_the_mask(tmp_db, monkeypatch):
+    """Eine neue Buchung vom Dezember, im Januar erfasst, bekommt die Nummer ihres Jahres; ohne (lesbares) Datum gilt das laufende. In der Maske einer
+    gespeicherten Buchung zählt ihr Feld vor dem gespeicherten Datum."""
+    monkeypatch.setattr(numbering, '_current_year', lambda: 2026)
+    tmp_db.insert_number_range('receipt_company', 2025, 'B', '', 41)
+    tmp_db.insert_number_range('receipt_company', 2026, 'B', '', 3)
+    stored = tmp_db.insert_booking('2026-02-15', -10.00, recipient_client='Partner', booking_type='entry')
+
+    def number(booking, date):
+        return json.loads(handle_transaction_suggest(tmp_db, {'id': [str(booking)], 'recipient': ['Partner'], 'date': [date]})[1])['document_nr']
+    assert number(0, '2025-12-28') == '25B042'
+    assert [number(stored, date) for date in ('', '28.12.2025', '2025-13-01', '2025-12-28')] == ['26B004', '26B004', '26B004', '25B042']
 
 
 def test_saving_consumes_the_suggested_number(tmp_db):

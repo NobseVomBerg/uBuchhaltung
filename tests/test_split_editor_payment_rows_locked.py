@@ -393,7 +393,7 @@ function select(selector) {
 }
 const sandbox = {
   document: {querySelectorAll: selector => select(selector), querySelector: selector => (selector.includes('splitTemplate') ? template : {value: 'B-1'})},
-  SPLIT_SUFFIX: 'ABC', splitRecalc: () => {},
+  SPLIT_SUFFIX: 'ABC', SPLIT_BANK_TEXT: 'Bewegung', splitRecalc: () => {}, splitRestText: () => input.open, splitTax: () => {},
 };
 vm.createContext(sandbox);
 vm.runInContext(input.source, sandbox);
@@ -404,14 +404,16 @@ console.log(JSON.stringify(rows.map(row => row.name + ':' + row.className)));
 
 @NO_NODE
 def test_the_suggestion_replaces_the_free_rows_but_never_removes_a_locked_row(db):
-    """🪄 ersetzt die Kontierung der änderbaren Zeilen – eine gesperrte Zeile bliebe sonst beim Speichern aus dem Formular weg und entfernte die ganze Zuordnung."""
+    """🪄 ersetzt die Kontierung der änderbaren Zeilen – eine gesperrte Zeile bliebe sonst beim Speichern aus dem Formular weg und entfernte die ganze Zuordnung.
+    Ist ohne die änderbaren Zeilen nichts offen, bleiben auch sie."""
     _invoice_id, bank, _marked, _ordinary = _paid_with_an_ordinary_row(db)
     blocks = [block for block in Dom(PageTransactions(db, edit_transaction_id=bank)).scripts if 'function suggestFillSplit(' in block]
     assert len(blocks) == 1
-    function = blocks[0][blocks[0].index('function suggestFillSplit('):]                           # die letzte Funktion ihres Blocks
-    done = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'source': function}), capture_output=True, text=True, encoding='utf-8', timeout=60)
-    assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == ['locked:splitRow splitLocked', 'new:splitRow', 'template:splitTemplate']
+    function = blocks[0][blocks[0].index('function suggestFreeRows('):]                            # die letzten Funktionen ihres Blocks
+    for open_amount, middle in (('10.00', 'new:splitRow'), ('', 'free:splitRow')):
+        done = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'source': function, 'open': open_amount}), capture_output=True, text=True, encoding='utf-8', timeout=60)
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout) == ['locked:splitRow splitLocked', middle, 'template:splitTemplate']
 
 
 # ── Die Einzelmaske eines Zahlungssatzes (2.9.2, Nacharbeit) ─────────────────

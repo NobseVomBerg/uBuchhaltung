@@ -126,9 +126,9 @@ def _book_payment(db, percent, z=-40.37, b=20.18):
     cost_coa, bank_coa = db.get_coa_id_by_account_number(6805), db.get_coa_id_by_account_number(1800)
     private_coa, levy_coa = db.get_coa_id_by_account_number(2100), db.get_coa_id_by_account_number(4640)
     assert None not in (cost_coa, bank_coa, private_coa, levy_coa)
-    cost = db.insert_booking(DAY, z, coa_id=cost_coa, counter_coa_id=bank_coa, tax_rate=0.19, text='Zahlung',
+    cost = db.insert_booking(DAY, z, coa_id=cost_coa, counter_coa_id=bank_coa, tax_rate=0.19, tax_amount=-6.45, text='Zahlung',
                              document_number='P-1', entry_form='purpose_first')
-    levy = db.insert_booking(DAY, b, coa_id=private_coa, counter_coa_id=levy_coa, tax_rate=0.19, text='Wertabgabe',
+    levy = db.insert_booking(DAY, b, coa_id=private_coa, counter_coa_id=levy_coa, tax_rate=0.19, tax_amount=3.22, text='Wertabgabe',
                              document_number='P-1', entry_form='transfer')
     execute(db, 'UPDATE Bookings SET SourceGroup = ? WHERE ID IN (?, ?)', ('G1', cost, levy))
     execute(db, 'UPDATE Bookings SET DatevKey = 401 WHERE ID = ?', (cost,))

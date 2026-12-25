@@ -61,7 +61,7 @@ def test_second_edit_reaches_overview(tmp_db):
 
     # Schritt 3: SKR 6850 + 19 % — früher blieb das Kind auf 6815/ohne Steuer
     handle_add_transaction(tmp_db, _post(bk, acct, coa_6850, tax_rate=19,
-                                         tax_amount=19.00))
+                                         tax_amount=-19.00))
 
     # Schritt 4: Übersicht zeigt die Änderung
     row = _bank_row(tmp_db, bk)

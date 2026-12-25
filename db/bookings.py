@@ -5,6 +5,7 @@
 import sqlite3
 import os
 import json
+import re
 from decimal import Decimal
 from typing import NamedTuple
 from money import to_minor, from_minor
@@ -44,7 +45,6 @@ RECEIPT_GONE = 'Diesen Beleg gibt es nicht (mehr). Bitte die Seite neu laden.'
 # Die Historie eines Empfängers (``find_history_suggestion``, ``recipient_history_groups``): Treffer sind Zeilen mit einem Konto und einem Empfänger. Teilbuchungen
 # tragen den Empfänger nicht immer selbst – bei importierten Splits steht er nur an der Bankbewegung –, deshalb zählt ersatzweise der des Elternteils. Feste
 # Texte, nie mit Werten gebaut: Alle Werte gehen als Parameter hinein.
-_HISTORY_RECIPIENT = "COALESCE(NULLIF(b.RecipientClient, ''), p.RecipientClient, '')"
 _HISTORY_BASE = '''
     SELECT b.ID, b.DateBooking,
            COALESCE(NULLIF(b.RecipientClient, ''), p.RecipientClient),
@@ -56,10 +56,46 @@ _HISTORY_BASE = '''
       AND b.ID != ? AND COALESCE(b.ParentBooking_ID, -1) != ?
 '''
 # Die Sätze einer Gruppe der Historie: die Kinder einer Bankbewegung, sonst der Satz selbst (Platzhalter: die ID).
-_HISTORY_CHILDREN = ('SELECT COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, Text, DocumentNumber, EntryForm, Status '
+_HISTORY_CHILDREN = ('SELECT ID, COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, Text, DocumentNumber, EntryForm, Status '
                      'FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID')
-_HISTORY_SINGLE = ('SELECT COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, Text, DocumentNumber, EntryForm, Status '
+_HISTORY_SINGLE = ('SELECT ID, COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, Text, DocumentNumber, EntryForm, Status '
                    'FROM Bookings WHERE ID = ?')
+
+
+class _HistoryScope(NamedTuple):
+    """Woran die Historie erkennt, ob ein Satz Geld bewegt und ob er eine Rechnungszahlung ist (``Database._history_scope``)."""
+    bank_coa_ids: set        # die Konten der eigenen Bank- und Kassenkonten
+    payment_coa_ids: set     # dazu das Verrechnungskonto 1460
+    paid_ids: set            # Buchungen, die einer Rechnung zugeordnet sind (``InvoicePayments``), auch ohne Marke (Import)
+
+
+# Wörter eines Empfängers, die ihn nicht unterscheiden (``recipient_words``): Rechtsformen, Länder, Artikel
+_NAME_FILLERS = frozenset("""
+    ag bv co corp eg ek ev gbr ggmbh gmbh haftungsbeschränkt inc kg kgaa limited llc ltd mbb mbh ohg partg partgmbb plc sa sarl sas se srl ug
+    das der deutsche deutscher deutsches deutschland die europa europe germany international the und
+""".split())
+
+
+def recipient_words(name) -> list:
+    """Die Wörter eines Empfängers, die ihn unterscheiden, in ihrer Reihenfolge und kleingeschrieben (auch Umlaute): ohne einzelne Buchstaben und ohne
+    ``_NAME_FILLERS`` – „K7 Germany GmbH & Co. OHG“ ist ``['k7']``."""
+    return [word for word in re.findall(r'[^\W_]+', fold_text(name) or '') if (len(word) > 1 or word.isdigit()) and word not in _NAME_FILLERS]
+
+
+def _name_key(name) -> str:
+    """Ein Empfänger ohne Leerraum und ohne Rücksicht auf Groß- und Kleinschreibung (auch bei Umlauten) – derselbe Schlüssel heißt: derselbe Name."""
+    return ''.join((fold_text(name) or '').split())
+
+
+def _name_rank(words, other) -> int | None:
+    """Wie nah sich zwei verschieden geschriebene Namen sind (Wörter aus ``recipient_words``): 1 – alle Wörter des einen stehen im anderen („K7 Germany“ und
+    „K7 Germany GmbH“); 2 – dasselbe erste Wort ab vier Zeichen („Nordversand EU“ und „Nordversand Payments“); sonst ``None``. Zahlen allein sind kein Name."""
+    if not words or not other:
+        return None
+    mine, theirs = set(words), set(other)
+    if (mine <= theirs or theirs <= mine) and any(not word.isdigit() for word in mine & theirs):
+        return 1
+    return 2 if words[0] == other[0] and len(words[0]) >= 4 and not words[0].isdigit() else None
 
 
 class LinkRefused(ValueError):
@@ -526,77 +562,86 @@ class BookingsMixin:
         details = BankDetails(clean_value_date(row[0]), *(clean_bank_text(value) for value in row[1:]))
         return details if any(details) else None
     def find_history_suggestion(self, recipient, exclude_booking_id=None):
-        """Zuletzt kontierte Buchung mit ähnlichem Empfänger (todo #1).
+        """Zuletzt kontierte Buchung desselben oder eines ähnlich geschriebenen Empfängers (todo #1).
 
         Grundlage der Vorschlagsfunktion: Wer denselben Zahlungspartner schon
         einmal kontiert hat, will fast immer dasselbe SKR-Konto und denselben
-        Steuersatz wieder. Gesucht wird zuerst exakt (Leerzeichen ignoriert,
-        Groß-/Kleinschreibung egal), danach über das längste Wort des
-        Empfängers – Kontoauszüge schreiben denselben Partner selten zweimal
-        identisch ("O2 Germany GmbH" vs. "O2 Germany").
+        Steuersatz wieder. Die Reihenfolge der Namen steht bei ``_history_hits``.
 
         Gefunden wird die Buchung; geliefert werden ihre Buchungssätze: bei
         einem Split alle Teilbuchungen, sonst die eine. Damit kann der
         Aufrufer eine wiederkehrende Aufteilung als Ganzes übernehmen.
 
+        Keine Vorlage ist, was nicht von Hand kontiert wird: eine Gruppe mit einer
+        Rechnungszahlung (``payment``) oder einem Satz auf den Debitoren (Forderung,
+        ihre Rücknahme, eine importierte Rechnungszahlung) – die Kopie buchte die
+        Rechnung ein zweites Mal –, und eine Gruppe, die kein Geld bewegt (reine Umbuchungen).
+        Gibt es zu einer Stufe des Namens nur Rechnungen, endet die Suche dort: Ein Kunde
+        bekommt nicht das Konto eines anderen, der nur ähnlich heißt.
+
         Returns dict oder None:
-          {'source_id', 'date', 'recipient', 'is_split',
+          {'source_id', 'date', 'recipient', 'is_split', 'invoices', 'similar',
            'rows': [{'coa_id', 'counter_coa_id', 'nobank', 'amount'€, 'tax_rate',
                      'tax_amount'€, 'text', 'document_number', 'payment'}]}
-        ``payment``: der Satz trägt die Marke einer Rechnungszahlung (``PAYMENT_MARK``).
+        ``payment``: der Satz gehört zu einer Rechnungszahlung (``PAYMENT_MARK`` oder ``InvoicePayments``).
+        ``similar``: Der Empfänger teilt nur das erste Wort (Stufe 2) – das kann ein anderer sein, die Maske fragt nach.
+        ``rows`` ist leer und ``invoices`` wahr, wenn es zum Empfänger nur Buchungen zu Rechnungen gibt.
         """
-        norm = ' '.join((recipient or '').split()).replace(' ', '').lower()
-        if not norm:
-            return None
         conn = self._get_connection()
-        cursor = conn.cursor()
-
-        exclude = exclude_booking_id or -1
-        exact = self._history_exact_hits(cursor, norm, exclude, 1)
-        hit = exact[0] if exact else None
-
-        if not hit:
-            # Fallback: längstes Wort des Empfängers als Kern (>= 4 Zeichen)
-            words = sorted((recipient or '').split(), key=len, reverse=True)
-            token = next((w for w in words if len(w) >= 4), None)
-            if token:
-                cursor.execute(_HISTORY_BASE + f'''
-                      AND LOWER({_HISTORY_RECIPIENT}) LIKE ?
-                    ORDER BY b.DateBooking DESC, b.ID DESC LIMIT 1
-                ''', (exclude, exclude, f'%{token.lower()}%'))
-                hit = cursor.fetchone()
-
-        if not hit:
+        try:
+            cursor = conn.cursor()
+            scope = self._history_scope(cursor)
+            debtors = {row[0] for row in cursor.execute('SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?', (self.DEBTOR_ACCOUNT_NUMBER,))}
+            seen = set()
+            for rank, hits in enumerate(self._history_hits(cursor, recipient, exclude_booking_id or 0, similar=True)):
+                invoices = False
+                for hit_id, date, found_recipient, parent_id, booking_type in hits:
+                    if (parent_id or hit_id) in seen:
+                        continue
+                    seen.add(parent_id or hit_id)
+                    # Buchungssätze der Fundstelle: Split → alle Geschwister, sonst sie selbst
+                    group_id, rows = self._history_group_rows(cursor, hit_id, parent_id, booking_type, scope)
+                    if any(row['payment'] or row['coa_id'] in debtors or row['counter_coa_id'] in debtors for row in rows):
+                        invoices = True
+                    elif any(not row['nobank'] for row in rows):
+                        return {'source_id': group_id, 'date': date, 'recipient': found_recipient, 'is_split': len(rows) > 1, 'invoices': False,
+                                'similar': rank == 2, 'rows': rows}
+                if invoices:
+                    return {'rows': [], 'invoices': True}
+            return None
+        finally:
             conn.close()
-            return None
 
-        hit_id, date, found_recipient, parent_id, booking_type = hit
-        # Buchungssätze der Fundstelle: Split → alle Geschwister, sonst sie selbst
-        bank_coa_ids = self._get_bank_coa_ids(cursor)
-        group_id, rows = self._history_group_rows(cursor, hit_id, parent_id, booking_type, bank_coa_ids)
-        conn.close()
-        if not rows:
-            return None
-        return {'source_id': group_id, 'date': date,
-                'recipient': found_recipient, 'is_split': len(rows) > 1,
-                'rows': rows}
+    def _history_scope(self, cursor) -> _HistoryScope:
+        """Was ``_history_group_rows`` über Konten und Zuordnungen wissen muss, einmal je Suche gelesen. Liest nur auf ``cursor``."""
+        return _HistoryScope(self._get_bank_coa_ids(cursor), self._get_payment_coa_ids(cursor),
+                             {row[0] for row in cursor.execute('SELECT BookingID FROM InvoicePayments')})
 
-    def _history_exact_hits(self, cursor, norm, exclude, limit):
-        """Die Zeilen mit einem Konto, deren Empfänger (ersatzweise der des Elternteils) nach Entfernen des Leerraums und ohne Rücksicht auf die Schreibweise
-        ``norm`` ist (kleingeschrieben, ohne Leerraum) – die jüngsten zuerst, höchstens ``limit``. Weder die Zeile ``exclude`` noch ihre Kinder. Kein Rückgriff
-        über Wörter: Das bleibt ``find_history_suggestion``. Returns Rohzeilen ``(ID, DateBooking, Empfänger, ParentBooking_ID, BookingType)``."""
-        cursor.execute(_HISTORY_BASE + f"""
-              AND LOWER(REPLACE({_HISTORY_RECIPIENT}, ' ', '')) = ?
-            ORDER BY b.DateBooking DESC, b.ID DESC LIMIT ?
-        """, (exclude, exclude, norm, limit))
-        return cursor.fetchall()
+    def _history_hits(self, cursor, recipient, exclude, similar=False):
+        """Die Zeilen mit einem Konto, deren Empfänger (ersatzweise der des Elternteils) ``recipient`` ist, als drei Listen, darin jeweils die jüngsten zuerst:
+        0 – derselbe Name ohne Rücksicht auf Leerraum und Schreibweise (``_name_key``); nur mit ``similar`` 1 und 2 – die ähnlich geschriebenen
+        (``_name_rank``): Kontoauszüge schreiben denselben Partner selten zweimal gleich. Weder die Zeile ``exclude`` noch ihre Kinder. Jede Zeile roh:
+        ``(ID, DateBooking, Empfänger, ParentBooking_ID, BookingType)``. Liest nur auf ``cursor``."""
+        key = _name_key(recipient)
+        ranks, known = [[], [], []], {}
+        if not key:
+            return ranks
+        words = recipient_words(recipient) if similar else []
+        for row in cursor.execute(_HISTORY_BASE + 'ORDER BY b.DateBooking DESC, b.ID DESC', (exclude, exclude)).fetchall():
+            name = row[2]
+            if name not in known:
+                known[name] = 0 if _name_key(name) == key else _name_rank(words, recipient_words(name)) if words else None
+            if known[name] is not None:
+                ranks[known[name]].append(row)
+        return ranks
 
-    def _history_group_rows(self, cursor, hit_id, parent_id, booking_type, bank_coa_ids):
+    def _history_group_rows(self, cursor, hit_id, parent_id, booking_type, scope):
         """Die Sätze der Gruppe, zu der eine Fundstelle der Historie gehört, als Zeilen für den Editor: bei einer Bankbewegung (oder einem Kind) die Kinder der
         Bewegung, sonst der Satz selbst; reine Doppik-Spiegel entfallen. Returns ``(ID der Gruppe, Zeilen)`` – die ID ist die der Bankbewegung bzw. des
         eigenständigen Satzes; die Zeilen können leer sein. Jede Zeile: ``coa_id`` (das Zweckkonto), ``counter_coa_id`` (nur bei einer Umbuchung), ``nobank``
-        (bewegt kein Geld auf dem Bankkonto), ``amount`` und ``tax_amount`` in Euro, ``tax_rate``, ``text``, ``document_number`` und ``payment`` (Marke einer
-        Rechnungszahlung). Liest nur auf ``cursor``."""
+        (bewegt kein Geld auf dem Bankkonto; ein eigenständiger Satz über das Verrechnungskonto 1460 ist eine Zahlung), ``amount`` und ``tax_amount`` in Euro,
+        ``tax_rate``, ``text``, ``document_number`` und ``payment`` (gehört zu einer Rechnungszahlung: die Marke, oder ``InvoicePayments`` nennt den Satz
+        oder seine Bankbewegung). ``scope``: ``_history_scope``. Liest nur auf ``cursor``."""
         group_parent = parent_id or (hit_id if booking_type == 'bank' else None)
         if group_parent:
             cursor.execute(_HISTORY_CHILDREN, (group_parent,))
@@ -605,16 +650,16 @@ class BookingsMixin:
         raw = cursor.fetchall()
 
         rows = []
-        for coa, counter, amount, rate, tax, text, docnr, stored_form, status in raw:
-            if is_mirror_row(stored_form, coa, counter, bank_coa_ids):
+        for row_id, coa, counter, amount, rate, tax, text, docnr, stored_form, status in raw:
+            if is_mirror_row(stored_form, coa, counter, scope.bank_coa_ids):
                 continue                      # reiner Doppik-Spiegel
             # Geldkonto vorne („Bank an 1460“ eingeschlossen): das Zweckkonto steht hinten
             purpose = counter if purpose_in_counter(stored_form, coa, counter,
-                                                    bank_coa_ids) else coa
+                                                    scope.bank_coa_ids) else coa
             # Umbuchungen (Privatanteil, Wartekonto) brauchen ihr Gegenkonto
             # mit: ohne das würde eine Kopie zur Bankbewegung und die Summe
             # der Teilbuchungen stimmte nicht mehr.
-            nobank = not is_bank_effective(coa, counter, bank_coa_ids)
+            nobank = not is_bank_effective(coa, counter, scope.bank_coa_ids if group_parent else scope.payment_coa_ids)
             rows.append({
                 'coa_id': purpose,
                 'counter_coa_id': counter if nobank else None,
@@ -624,7 +669,7 @@ class BookingsMixin:
                 'tax_amount': from_minor(tax) if tax is not None else None,
                 'text': text or '',
                 'document_number': docnr or '',
-                'payment': status == PAYMENT_MARK,
+                'payment': status == PAYMENT_MARK or row_id in scope.paid_ids or group_parent in scope.paid_ids,
             })
         return group_parent or hit_id, rows
 
@@ -632,14 +677,14 @@ class BookingsMixin:
         """Fundstellen der Historie zu Gruppen zusammenfassen: ``hits`` sind ``(ID, ParentBooking_ID, BookingType)``, die jüngste zuerst. Eine Gruppe ist die
         Bankbewegung mit ihren Sätzen oder ein eigenständiger Satz (``_history_group_rows``); jede kommt nur einmal vor, auch wenn mehrere Sätze sie treffen.
         Returns die Zeilenlisten der ersten ``depth`` nicht leeren Gruppen, die jüngste zuerst. Liest nur auf ``cursor``."""
-        bank_coa_ids = self._get_bank_coa_ids(cursor)
+        scope = self._history_scope(cursor)
         seen, groups = set(), []
         for hit_id, parent_id, booking_type in hits:
             key = parent_id or hit_id
             if key in seen:
                 continue
             seen.add(key)
-            _group_id, rows = self._history_group_rows(cursor, hit_id, parent_id, booking_type, bank_coa_ids)
+            _group_id, rows = self._history_group_rows(cursor, hit_id, parent_id, booking_type, scope)
             if rows:
                 groups.append(rows)
                 if len(groups) >= depth:
@@ -648,17 +693,14 @@ class BookingsMixin:
 
     def recipient_history_groups(self, recipient, exclude_booking_id, depth):
         """Die Historie zu einem Empfänger als Gruppen von Zeilen (``_history_group_rows``), die jüngste zuerst, höchstens ``depth`` nicht leere – der
-        Stoff für ``receipt_proposal.steady_account``. Gesucht wird NUR exakt (Leerraum entfernt, ohne Rücksicht auf die Schreibweise, wie die erste Stufe von
-        ``find_history_suggestion``); den Rückgriff über das längste Wort gibt es hier nicht: kein Raten über Schlagworte. Die Buchung
+        Stoff für ``receipt_proposal.steady_account``. Gesucht wird NUR derselbe Name (``_history_hits`` ohne ``similar``: Leerraum und Schreibweise zählen
+        nicht); ähnliche Namen gibt es hier nicht: kein Raten über Schlagworte. Die Buchung
         ``exclude_booking_id`` und ihre Kinder zählen nicht (``None`` und 0: nichts ausgeschlossen). Gelesen werden höchstens ``receipt_proposal.HISTORY_SCAN``
         Fundstellen. Ein leerer Empfänger ergibt ``[]``. Rein lesend."""
-        norm = ' '.join((recipient or '').split()).replace(' ', '').lower()
-        if not norm:
-            return []
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
-            hits = self._history_exact_hits(cursor, norm, exclude_booking_id or 0, receipt_proposal.HISTORY_SCAN)
+            hits = self._history_hits(cursor, recipient, exclude_booking_id or 0)[0][:receipt_proposal.HISTORY_SCAN]
             return self._history_groups(cursor, [(hit[0], hit[3], hit[4]) for hit in hits], depth)
         finally:
             conn.close()
@@ -788,12 +830,12 @@ class BookingsMixin:
         erhalten (ein anderer Betrag gilt dagegen für die neue Kontierung).
 
         Mit dem Betrag dreht der **Steuerbetrag**: Er trägt das Vorzeichen des Betrags (die EÜR
-        rechnet Netto = Betrag − Steuer). ``tax_amount`` ist der negierte gespeicherte Steuerbetrag,
-        wenn der Betrag negiert wird und der Aufrufer ihn nicht oder unverändert mitgibt; ein Steuerbetrag,
-        den der Aufrufer ändert (auch leert), gilt wie eingegeben, ebenso ein Satz ohne Steuer
-        – dann ist es ``None`` und der Aufrufer schreibt, was er hat. Alle Schreibwege, die den Betrag
-        so negieren, nehmen diesen Wert mit (``update_booking_fields``, ``update_booking``, der
-        Tabellen-Export, ``backfill_booking_fields``)."""
+        rechnet Netto = Betrag − Steuer). ``tax_amount`` ist der negierte Steuerbetrag, wenn der Betrag
+        negiert wird – der gespeicherte, wenn der Aufrufer ihn nicht oder unverändert mitgibt, sonst der neue:
+        Eingetragen ist er zu dem Betrag, den die Maske zeigt. Trägt der neue schon das Vorzeichen des gedrehten
+        Betrags, gilt er wie eingegeben, ebenso ein geleerter und ein Satz ohne Steuer – dann ist es ``None``
+        und der Aufrufer schreibt, was er hat. Alle Schreibwege, die den Betrag so negieren, nehmen diesen
+        Wert mit (``update_booking_fields``, ``update_booking``, der Tabellen-Export, ``backfill_booking_fields``)."""
         if 'entry_form' in values or not ({'coa_id', 'counter_coa_id'} & set(values)):
             return None
         old = conn.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
@@ -810,8 +852,9 @@ class BookingsMixin:
         resent = values.get('amount', old[4]) == old[4]
         negated = resent and amount != old[4]
         tax_amount = None
-        if negated and old[5] and values.get('tax_amount', old[5]) == old[5]:
-            tax_amount = -old[5]
+        sent_tax = values.get('tax_amount', old[5])
+        if negated and sent_tax and (sent_tax == old[5] or (sent_tax > 0) == (old[4] > 0)):
+            tax_amount = -sent_tax
         return form, (amount if negated else None), tax_amount
 
     def update_booking_fields(self, booking_id, log_description=None, tx=None, **fields):

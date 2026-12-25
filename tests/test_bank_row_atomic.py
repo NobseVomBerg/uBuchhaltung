@@ -187,13 +187,13 @@ def test_a_refusal_for_an_assigned_payment_rolls_back_the_mirror_with_the_bank_r
     db.link_invoice_to_transaction(invoice, bank, 119.0)
     before, log = _everything(db), _replay_log()
 
-    status, text = handle_add_transaction(db, _post(db, bank, coa_number=4300, amount='120.00', date='2026-08-01'))
+    status, text = handle_add_transaction(db, _post(db, bank, coa_number=4300, amount='120.00', tax_amount='19.16', date='2026-08-01'))
 
     assert (status, text) == (400, PAYMENT_TEXT.format(numbers='RE-SATZ', changes='den Betrag'))
     assert _everything(db) == before                    # Bankzeile UND Spiegel: jeder alte Wert
     assert _replay_log() == log
     # Gegenprobe: bleiben Betrag, Bankkonto und Datum, wie sie sind, speichert dieselbe Maske – und gleicht den Spiegel an
-    assert handle_add_transaction(db, _post(db, bank, coa_number=4300, amount='119.00', date='2026-08-01')) == OK
+    assert handle_add_transaction(db, _post(db, bank, coa_number=4300, amount='119.00', tax_amount='19.00', date='2026-08-01')) == OK
     assert query(db, 'SELECT COA_ID, Text FROM Bookings WHERE ID = ?', (mirror,)) == [(coa(db, 4300), 'Neuer Verwendungszweck')]
 
 

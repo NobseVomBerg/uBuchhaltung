@@ -974,7 +974,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Eine gesperrte Zeile führt alle Felder wie jede andere (gelesen wird über den Index): die Eingaben ``readonly`` (gesendet, ohne Skript), das Konto als
             # ``disabled``-Auswahl (nur zur Anzeige, nie gesendet) plus verstecktes Feld ``split_coa`` mit dem Wert
             readonly = ' readonly' if locked else ''
-            on_amount = '' if locked else ' oninput="splitRecalc()"'
+            on_amount = '' if locked else ' oninput="splitAmount(this)"'
             on_rate = '' if locked else ' oninput="splitTax(this)"'
             if locked:
                 coa_cell = (f'<select title="{_attr(sel_label)}" disabled>{opts}</select>'
@@ -1093,11 +1093,16 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     const sign = r.dataset.sign === undefined ? 1 : parseFloat(r.dataset.sign);
                     return sign * (parseFloat(r.querySelector('.splitAmount').value) || 0);
                 }}
+                function splitSum(without) {{
+                    return splitBankRows().filter(r => !(without || []).includes(r)).reduce((sum, r) => sum + splitEffect(r), 0);
+                }}
+                function splitRestText(without) {{
+                    // Der offene Betrag für eine neue Zeile: in ganzen Cent, leer ohne Rest. ``without``: Zeilen, die ihr weichen
+                    const rest = Math.round((SPLIT_BANK_AMOUNT - splitSum(without)) * 100) / 100;
+                    return rest !== 0 ? rest.toFixed(2) : '';
+                }}
                 function splitRecalc() {{
-                    let sum = 0;
-                    splitBankRows().forEach(r => {{
-                        sum += splitEffect(r);
-                    }});
+                    const sum = splitSum();
                     const rest = Math.round((SPLIT_BANK_AMOUNT - sum) * 10000) / 10000;
                     const el = document.getElementById('splitSummary');
                     if (!splitRows().length) {{ el.textContent = ''; return; }}
@@ -1114,12 +1119,14 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     const row = input.closest('tr');
                     const amount = parseFloat(row.querySelector('.splitAmount').value) || 0;
                     const rate = parseFloat(input.value) || 0;
-                    const taxField = row.querySelector('.splitTax');
-                    if (amount !== 0 && rate !== 0) {{
-                        taxField.value = (amount * rate / (100 + rate)).toFixed(2);
-                    }} else if (input.value.trim() === '' || rate === 0) {{
-                        taxField.value = '';
-                    }}
+                    row.querySelector('.splitTax').value = amount !== 0 && rate !== 0 ? (amount * rate / (100 + rate)).toFixed(2) : '';
+                }}
+                function splitAmount(input) {{
+                    // Der Betrag ist brutto: Mit ihm ändert sich die enthaltene Steuer.
+                    // Ohne Steuersatz bleibt ein eingetragener Steuerbetrag stehen.
+                    const rate = input.closest('tr').querySelector('.splitRate');
+                    if (parseFloat(rate.value)) splitTax(rate);
+                    splitRecalc();
                 }}
                 function splitAdd() {{
                     const tpl = document.querySelector('#splitTable tr.splitTemplate');
@@ -1128,10 +1135,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     row.style.display = '';
                     // Vorbefüllen mit Restbetrag und Werten der Bankbewegung –
                     // danach ist die Teilbuchung eigenständig.
-                    let sum = 0;
-                    splitBankRows().forEach(r => {{ sum += splitEffect(r); }});
-                    const rest = Math.round((SPLIT_BANK_AMOUNT - sum) * 100) / 100;      // eine neue Zeile rechnet in Cent
-                    row.querySelector('.splitAmount').value = rest !== 0 ? rest.toFixed(2) : '';
+                    row.querySelector('.splitAmount').value = splitRestText();
                     const idx = splitRows().length;
                     row.querySelector('[name=split_docnr]').value =
                         SPLIT_BANK_DOCNR ? SPLIT_BANK_DOCNR + '_' + SPLIT_SUFFIX[idx % 26] : '';
@@ -1213,27 +1217,45 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     const recipient = (form.elements['recipient'] || {{}}).value || '';
                     suggestNote('Suche in der Historie …');
                     fetch('/transactions/suggest?id=' + SUGGEST_TX_ID
-                          + '&recipient=' + encodeURIComponent(recipient))
+                          + '&recipient=' + encodeURIComponent(recipient)
+                          + '&date=' + encodeURIComponent(form.elements['date'].value))
                         .then(r => r.json())
                         .then(d => {{
+                            // Inzwischen steht eine andere Maske da: Die Antwort gehört nicht zu ihr
+                            if (form !== document.querySelector('form[action="/transactions/add"]')) return;
                             if (!d.ok) {{ suggestNote(d.message || 'Kein Vorschlag möglich.', 'warnColor'); return; }}
-                            if (d.document_nr) {{
+                            // Eine vorhandene Beleg-Nr. bleibt: Sie ist die des Belegs
+                            const numbered = !!d.document_nr && !form.elements['document_nr'].value.trim();
+                            if (numbered) {{
                                 form.elements['document_nr'].value = d.document_nr;
                                 document.getElementById('suggestRangeId').value = d.range_id || '';
                             }}
+                            const onlyNumber = numbered ? ' Nur die Beleg-Nr. ist eingetragen.' : '';
                             const rows = d.rows || [];
-                            if (!rows.length) {{ suggestNote(d.message || 'Nur Beleg-Nr. vorgeschlagen.', 'warnColor'); return; }}
-                            if (rows.length > 1 && !confirm(
-                                    'Die letzte Buchung von "' + d.source_recipient + '" war ein Split mit '
-                                    + rows.length + ' Teilbuchungen.\\n\\nAufteilung übernehmen? '
-                                    + 'Beträge müssen anschließend angepasst werden.')) {{
-                                suggestNote('Split nicht übernommen – nur Beleg-Nr. eingetragen.');
+                            if (!rows.length) {{ suggestNote((d.message || 'Keine Buchung zum Übernehmen.') + onlyNumber, 'warnColor'); return; }}
+                            if (SUGGEST_IS_BANK && !splitRestText(suggestFreeRows())) {{
+                                suggestNote('Die Bewegung ist schon ganz zugeordnet.' + onlyNumber, 'warnColor');
+                                return;
+                            }}
+                            if (SUGGEST_IS_BANK && rows.length > 1) {{
+                                if (!confirm(
+                                        'Die letzte Buchung von "' + d.source_recipient + '" war ein Split mit '
+                                        + rows.length + ' Teilbuchungen.\\n\\nAufteilung übernehmen? '
+                                        + 'Beträge müssen anschließend angepasst werden.')) {{
+                                    suggestNote('Aufteilung nicht übernommen.' + onlyNumber);
+                                    return;
+                                }}
+                            }} else if (d.similar && !confirm(
+                                    'Von diesem Empfänger gibt es keine Buchung, nur eine von "' + d.source_recipient
+                                    + '".\\n\\nKonto und Steuersatz trotzdem übernehmen?')) {{
+                                suggestNote('Nichts übernommen.' + onlyNumber);
                                 return;
                             }}
                             if (SUGGEST_IS_BANK) suggestFillSplit(rows);
-                            else suggestFillForm(rows[0]);
+                            else suggestFillForm(rows.find(r => !r.nobank) || rows[0]);
                             suggestNote('Übernommen aus der Buchung vom ' + d.source_date
-                                        + ' (' + d.source_recipient + ') – nichts gespeichert.',
+                                        + ' (' + d.source_recipient + ') – nichts gespeichert.'
+                                        + (!SUGGEST_IS_BANK && rows.length > 1 ? ' Sie war eine Aufteilung – hier steht nur ihre erste Zahlung.' : ''),
                                         'successColor');
                         }})
                         .catch(() => suggestNote('Vorschlag konnte nicht geladen werden.', 'errorColor'));
@@ -1246,15 +1268,28 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     if (rateEl) {{ rateEl.value = row.tax_rate || ''; calculateTax(); }}
                 }}
 
+                // Die Zeilen, die einer Vorlage weichen. Eine gesperrte (Zahlungssatz) bleibt: Fiele sie aus dem Formular, entfernte das Speichern
+                // die ganze Zuordnung.
+                function suggestFreeRows() {{
+                    return [...document.querySelectorAll('#splitTable tr.splitRow:not(.splitLocked)')];
+                }}
+
                 function suggestFillSplit(rows) {{
-                    // Bestehende Zeilen weichen der Vorlage – ein Vorschlag
-                    // ersetzt die Kontierung, er ergänzt sie nicht.
-                    // Eine gesperrte Zeile (Zahlungssatz) bleibt: Fiele sie aus dem Formular, entfernte das Speichern die ganze Zuordnung.
-                    document.querySelectorAll('#splitTable tr.splitRow:not(.splitLocked)').forEach(r => r.remove());
+                    // Ein Vorschlag ersetzt die Kontierung, er ergänzt sie nicht – aber nur, wenn die Bewegung ohne die vorhandenen Zeilen etwas
+                    // offen hat: Sonst fielen sie weg, und nichts käme an ihre Stelle (das Speichern löschte ihre Sätze).
+                    const free = suggestFreeRows();
+                    const open = splitRestText(free);
+                    if (!open) return;
+                    free.forEach(r => r.remove());
                     const base = document.querySelector('form [name=document_nr]').value || '';
-                    rows.forEach((row, i) => {{
-                        suggestAppendRow(row, base ? (rows.length > 1 ? base + '_' + SPLIT_SUFFIX[i % 26] : base) : '');
-                    }});
+                    if (rows.length === 1) {{
+                        // Konto und Steuersatz kommen aus der Vorlage, Betrag, Steuer und Verwendungszweck aus DIESER Bewegung
+                        const row = suggestAppendRow(Object.assign({{}}, rows[0], {{amount: open, text: SPLIT_BANK_TEXT}}), base);
+                        splitTax(row.querySelector('.splitRate'));
+                    }} else {{
+                        // Eine Aufteilung behält ihre Beträge samt Steuer: Die Rückfrage sagt, dass sie anzupassen sind
+                        rows.forEach((row, i) => suggestAppendRow(row, base ? base + '_' + SPLIT_SUFFIX[i % 26] : ''));
+                    }}
                     splitRecalc();
                 }}
 

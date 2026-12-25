@@ -28,6 +28,7 @@ from export import datev
 from tests.document_helpers import add_document
 from tests.entry_form_helpers import execute, query
 from tests.invoice_world import build_world, make_invoice, set_invoice_status
+from tests.liquidity_helpers import random_books
 
 _C_SH, _C_KONTO, _C_GEGENKONTO, _C_BU, _C_BELEG, _C_TEXT = 1, 6, 7, 8, 10, 13
 _C_RATE, _C_LEISTUNG, _C_STEUERDATUM, _C_LAND = 40, 114, 115, 119
@@ -127,6 +128,55 @@ def test_the_whole_number_0_is_the_mark_of_a_source_without_a_key_and_is_not_der
     assert _counted(_row(1, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', None)) == ('401', [])
     assert _counted(_row(2, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', 0)) == ('0', [2])
     assert _counted(_row(3, EXPENSE, BANK, -119.0, 0.19, 'purpose_first', 401)) == ('401', [])
+
+
+def _deviates(coa_id, counter_coa_id, amount, rate, tax, form='purpose_first', key=None, date='2026-07-01'):
+    """Meldet der Export die Zeile als eine, deren Steuerbetrag der Empfänger anders rechnet? Der Stapel ist dabei Byte für Byte derselbe."""
+    row = list(_row(1, coa_id, counter_coa_id, amount, rate, form, key, date))
+    row[14] = tax
+    ids = []
+    args = ([tuple(row)], NUMBERS, '2026-07-01', '2026-07-31')
+    csv_bytes, _exported = datev.export_to_datev(*args, waiting_numbers=WAITING, tax_deviations=ids)
+    assert csv_bytes[200:] == datev.export_to_datev(*args, waiting_numbers=WAITING)[0][200:]      # ohne den Vorlauf: Er trägt die Uhrzeit
+    assert ids in ([], [1])
+    return bool(ids)
+
+
+@pytest.mark.parametrize('amount, rate, tax, key, expected', [
+    (-119.0, 0.19, -19.0, None, False), (-119.0, 0.19, -19.02, None, False), (-119.0, 0.19, -18.98, None, False),       # zwei Cent sind Rundung
+    (-119.0, 0.19, -19.03, None, True), (-100.0, 0.19, -9.0, None, True), (-119.0, 0.19, 19.0, None, True),            # Mischbeleg, falsches Vorzeichen
+    (-119.0, 0.19, None, None, True), (-119.0, 0.19, 0.0, None, True),                                                  # Satz ohne Steuerbetrag
+    (-119.0, None, -19.0, None, True), (-119.0, 0.0, -19.0, None, True), (-119.0, None, None, None, False),             # Steuerbetrag ohne Satz
+    (-105.5, 0.055, -5.5, None, False), (-119.0, 0.19, -19.0, 0, False),                                                # ohne Schlüssel: zählt rates_without_key
+    (-119.0, 0.07, -7.79, 401, True), (-119.0, None, None, 121, True), (-119.0, None, -19.0, 401, False),               # der gespeicherte Schlüssel gilt
+    (-119.0, 0.19, -5.0, 490, False), (Decimal('-119.00'), 0.19, Decimal('-19.00'), None, False)])                      # 490: Was er meint, ist nicht zu entscheiden
+def test_a_tax_amount_the_recipient_computes_differently_is_reported(amount, rate, tax, key, expected):
+    assert _deviates(EXPENSE, BANK, amount, rate, tax, key=key) is expected
+
+
+def test_the_rate_of_the_key_is_the_one_of_the_booking_date():
+    """Im zweiten Halbjahr 2020 meint 401 den Satz von 16 %."""
+    assert _deviates(EXPENSE, BANK, -116.0, 0.16, -16.0, date='2020-08-15') is False
+    assert _deviates(EXPENSE, BANK, -119.0, 0.19, -19.0, key=401, date='2020-08-15') is True
+
+
+def test_the_chain_of_an_invoice_and_a_mirror_carry_no_key_and_are_not_reported():
+    assert _deviates(DEBTOR, WAIT, 119.0, 0.19, 19.0, 'transfer') is False
+    assert _deviates(WAIT, REVENUE, 119.0, 0.19, 19.0, 'transfer') is False
+    assert _deviates(BANK, BANK_TWO, 119.0, None, None, 'mirror_coa') is False
+
+
+@pytest.mark.parametrize('seed', [1, 2, 3])
+def test_ordinary_books_are_not_reported(tmp_db, seed):
+    """Ein Bestand nur über Wege der App (Zahlungen, Rechnungen, Erstattungen, Anlagen, Kasse): kein Satz weicht ab."""
+    random_books(tmp_db, seed)
+    ids = []
+    for year in (2025, 2026):
+        rows = tmp_db.fetch_bookings_range(f'{year}-01-01', f'{year}-12-31')
+        assert len(rows) > 20
+        datev.export_to_datev(rows, tmp_db.get_coa_id_to_number_map(), f'{year}-01-01', f'{year}-12-31', liquid_coa_ids=tmp_db.get_payment_coa_ids(),
+                              waiting_numbers=tmp_db.get_waiting_account_numbers(), tax_deviations=ids)
+    assert ids == []
 
 
 @pytest.mark.parametrize('mark', [0.0, False, '0', ''])

@@ -8,9 +8,8 @@ und trägt das Ergebnis in eine NEUE Zeile des leeren Buchungssatz-Editors ein �
 den bestehenden Weg. Die Regel selbst steht rein in ``db/receipt_proposal.py`` (``tests/test_receipt_proposal_pure.py``).
 
 * Die Datenbank (``recipient_history_groups``, ``vat_history_groups``, ``receipt_proposal_inputs``): rein lesend; die Historie des Empfängers nur
-  über die exakte Abfrage von ``find_history_suggestion`` – der Rückgriff über das längste Wort bleibt dort –, die des Absenders nur über die
-  bereinigte USt-IdNr. und nur Belege der Art ``receipt``; die Eingaben nie mit ``Text`` oder ``Raw`` der Lesung. ``find_history_suggestion`` selbst
-  liefert nach dem Refactor dieselben Daten wie vorher, dazu je Satz ``payment``.
+  zu demselben Namen – ähnlich geschriebene kennt allein ``find_history_suggestion`` –, die des Absenders nur über die
+  bereinigte USt-IdNr. und nur Belege der Art ``receipt``; die Eingaben nie mit ``Text`` oder ``Raw`` der Lesung.
 * Der Handler (``handlers.handle_receipt_proposal``) und die Route (``app._SEARCH_PATHS``, wie die Suchen): GET, rein lesend, nur von den eigenen
   Seiten, nie aus einem Cache; die IDs über ``_id_param``; nie ein Absender, eine Rechnungsnummer, ein Dateiname, ein Pfad oder ein Text des Belegs
   in der Antwort; ein unerwarteter Fehler ist ein fester Satz.
@@ -123,10 +122,10 @@ def numbers_of(db, groups):
     return [[names[row['coa_id']] for row in group] for group in groups]
 
 
-# ── find_history_suggestion: dieselben Daten wie vor dem Refactor, dazu ``payment`` ───────────────
+# ── find_history_suggestion: die Daten der Vorschlagsfunktion ───────────────
 def history_world(db, acct):
-    """Dieselben Daten wie in dem Lauf vor dem Refactor (Szenarien: exakt, Rückgriff über das längste Wort, Split mit Umbuchung, Spiegel, Einnahme mit
-    dem Geldkonto vorn, ausgeschlossene eigene Buchung, Bankbewegung mit eigenem Konto ohne Sätze, Empfänger nur am Elternteil)."""
+    """Die Fälle der Historie: derselbe Name, ein ähnlich geschriebener, Split mit Umbuchung, Spiegel, Einnahme mit
+    dem Geldkonto vorn, ausgeschlossene eigene Buchung, Bankbewegung mit eigenem Konto ohne Sätze, Empfänger nur am Elternteil."""
     bank_coa = coa(db, 1800)
     ids = {}
     ids['o2'] = db.insert_booking('2026-01-15', -29.99, coa_id=coa(db, 6805), recipient_client='O2 Germany GmbH', tax_rate=0.19, tax_amount=-4.79,
@@ -159,10 +158,10 @@ def line(db, number, amount, *, counter=None, nobank=False, rate=None, tax=None,
 
 
 def hit(source, date, recipient, *rows):
-    return {'source_id': source, 'date': date, 'recipient': recipient, 'is_split': len(rows) > 1, 'rows': list(rows)}
+    return {'source_id': source, 'date': date, 'recipient': recipient, 'is_split': len(rows) > 1, 'invoices': False, 'similar': False, 'rows': list(rows)}
 
 
-def test_the_history_suggestion_gives_the_same_data_as_before_the_refactor_and_now_the_key_payment(db, acct):
+def test_the_history_suggestion_gives_the_rows_of_the_same_name_or_a_similar_one(db, acct):
     ids = history_world(db, acct)
     split = hit(ids['split'], '2026-01-02', 'Split Partner',
                 line(db, 6805, '-15.00', rate=0.19, tax='-2.39', text='Anteil Betrieb'),
@@ -173,9 +172,9 @@ def test_the_history_suggestion_gives_the_same_data_as_before_the_refactor_and_n
     expected = [
         # Exakt: Leerraum und Schreibweise zählen nicht
         (('O2 Germany GmbH', other), o2), (('  o2   germany gmbh ', other), o2), (('O2GERMANYGMBH', other), o2),
-        # Rückgriff über das längste Wort (ab vier Zeichen): der jüngste Treffer nach Datum
-        (('TELEFONICA GERMANY', other), telefonica), (('Telefonica', other), telefonica), (('Germany', other), telefonica),
-        (('Gmbh', other), hit(ids['newer'], '2026-02-05', 'Zweimal GmbH', line(db, 6805, '-10.00'))),
+        # Ähnlich geschrieben: Die Wörter des einen Namens stehen im anderen; Rechtsform und Land allein sind kein Name
+        (('TELEFONICA GERMANY', other), telefonica), (('Telefonica', other), telefonica), (('O2 Germany', other), o2),
+        (('Germany', other), None), (('Gmbh', other), None),
         # Split mit Umbuchung, Spiegel ausgeblendet, Einnahme (das Zweckkonto, nicht das Bankkonto), Empfänger nur am Elternteil
         (('Split Partner', None), split), (('Split Partner', 999999), split), (('Split Partner', ids['split']), None),
         (('Bueroshop', None), hit(ids['mirror'], '2026-01-03', 'Bueroshop', line(db, 6815, '-50.00'))),
@@ -184,23 +183,23 @@ def test_the_history_suggestion_gives_the_same_data_as_before_the_refactor_and_n
         # die eigene Buchung wird ausgeschlossen
         (('Zweimal GmbH', ids['newer']), hit(ids['older'], '2026-01-05', 'Zweimal GmbH', line(db, 6815, '-10.00'))),
         (('Zweimal GmbH', ids['older']), hit(ids['newer'], '2026-02-05', 'Zweimal GmbH', line(db, 6805, '-10.00'))),
-        # nichts: eine Bankbewegung mit Konto, aber ohne Sätze, unbekannt, leer, zu kurz für den Rückgriff
+        # nichts: eine Bankbewegung mit Konto, aber ohne Sätze, unbekannt, leer
         (('Nur Bank', None), None), (('Nur Bank', other), None), (('Unbekannt XY', None), None), (('', None), None), ((None, None), None),
         (('ab', None), None),
-        # ohne Ausschluss (-1) trifft ``COALESCE(ParentBooking_ID, -1) != -1`` keinen eigenständigen Satz – wie vorher
-        (('O2 Germany GmbH', None), None), (('Germany', None), None), (('Zweimal GmbH', None), None)]
+        # ohne Ausschluss (eine neue Buchung) zählen auch die eigenständigen Sätze
+        (('O2 Germany GmbH', None), o2), (('Zweimal GmbH', None), hit(ids['newer'], '2026-02-05', 'Zweimal GmbH', line(db, 6805, '-10.00')))]
     for (recipient, exclude), want in expected:
         got = db.find_history_suggestion(recipient, exclude_booking_id=exclude)
         assert got == want, (recipient, exclude)
         assert (got is None) or all(set(row) == set(line(db, 6805, '0')) for row in got['rows'])
 
 
-def test_a_payment_row_of_the_history_carries_the_key_payment(db, acct):
+def test_a_payment_row_of_the_history_carries_the_key_payment_and_is_no_template(db, acct):
     bank = past(db, acct, '2026-01-02', 6815, recipient='Zahler GmbH')
     marked = query(db, 'SELECT ID FROM Bookings WHERE ParentBooking_ID = ?', (bank,))[0][0]
     execute(db, 'UPDATE Bookings SET Status = ? WHERE ID = ?', (PAYMENT_MARK, marked))
-    got = db.find_history_suggestion('Zahler GmbH', exclude_booking_id=999999)
-    assert [row['payment'] for row in got['rows']] == [True]
+    assert [[row['payment'] for row in group] for group in db.recipient_history_groups('Zahler GmbH', 999999, 3)] == [[True]]
+    assert db.find_history_suggestion('Zahler GmbH', exclude_booking_id=999999) == {'rows': [], 'invoices': True}
     past(db, acct, '2026-01-03', 6815, recipient='Anderer GmbH')
     assert [row['payment'] for row in db.find_history_suggestion('Anderer GmbH', exclude_booking_id=999999)['rows']] == [False]
 
@@ -210,9 +209,9 @@ def test_the_recipient_history_finds_the_exact_recipient_but_never_a_similar_one
     past(db, acct, '2026-01-10', 6815, recipient='Muster Bürobedarf GmbH')
     me = add_bank(db, acct, '2026-03-04', recipient='Muster Bürobedarf')
     assert numbers_of(db, db.recipient_history_groups('Muster Bürobedarf GmbH', me, 3)) == [[6815]]
-    assert db.recipient_history_groups('Muster Bürobedarf', me, 3) == []                      # kein Rückgriff über das längste Wort
+    assert db.recipient_history_groups('Muster Bürobedarf', me, 3) == []                      # kein ähnlicher Name
     assert db.find_history_suggestion('Muster Bürobedarf', exclude_booking_id=me)['recipient'] == 'Muster Bürobedarf GmbH'        # den gibt es nur dort
-    assert numbers_of(db, db.recipient_history_groups('  MUSTER   BürOBEDARF gmbh ', me, 3)) == [[6815]]       # Leerraum und ASCII-Schreibweise zählen nicht
+    assert numbers_of(db, db.recipient_history_groups('  MUSTER   BÜROBEDARF gmbh ', me, 3)) == [[6815]]       # Leerraum und Schreibweise zählen nicht, auch bei Umlauten
 
 
 def test_an_empty_recipient_has_no_history(db, acct):
