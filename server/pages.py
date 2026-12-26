@@ -283,6 +283,28 @@ function appPost(url, fields) {
 function appConfirmPost(url, text, fields) {
   appConfirm(text, function() { appPost(url, fields); });
 }
+/* Ein Formular abschicken, ohne die Seite zu verlassen: Lehnt der Server ab (seine Weiterleitung trägt error=), steht sein Satz als Meldung da und die
+   Eingaben bleiben – ebenso, wenn die Anmeldung abgelaufen oder der Server nicht erreichbar ist. Nimmt er an, geht es zu der Seite, auf die er leitet.
+   Solange eine Antwort aussteht, schickt ein zweiter Klick nichts. */
+var appSubmitting = false;
+function appSubmit(form) {
+  var check = ' – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.';
+  if (appSubmitting) return;
+  appSubmitting = true;
+  fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function(response) {
+    var refusal = new URL(response.url).searchParams.get('error');
+    if (refusal) throw appReadable(refusal);
+    if (!response.redirected) {                       /* nur eine Weiterleitung heißt „gespeichert“, aber nur 4xx heißt „nicht gespeichert“ */
+      throw appReadable(response.status >= 400 && response.status < 500 ? 'Der Server hat die Eingaben nicht angenommen (Status ' + response.status + ').'
+        : 'Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + check);
+    }
+    window.addEventListener('pageshow', function() { appSubmitting = false; }, {once: true});    /* „Zurück“ holt die Seite so, wie sie verlassen wurde */
+    window.location.href = response.url;
+  }).catch(function(error) {
+    appSubmitting = false;
+    appMsg(appErrorText(error, 'Das Speichern ließ sich nicht abschließen' + check), 'error');
+  });
+}
 /* Meldung am Seitenrand. Sie verschwindet nach 5 Sekunden (Fehler nie) – mit ``stay`` auch nicht: Dann bleibt sie, bis man sie anklickt
    oder die Seite verlässt (so bleibt eine Meldung nach einer Aktion lesbar, die zu einer anderen Seite führte). */
 var appMsgTimer = null;

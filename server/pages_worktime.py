@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 from db import Database
 from .pages import Header1, Header2, Header3, Footer, script_json
-from .period import period_filter_widget
+from .period import parse_iso_date, period_filter_widget
 
 # Arbeitszeit-Arten (Kind) und fachliche Labels
 KINDS = [
@@ -58,6 +58,30 @@ def zeiten_submenu(active):
         part('/worktime', 'Arbeitszeiten', 'worktime'),
         part('/trips', 'Fahrten', 'trips'),
     ])
+
+
+def saved_note(day, date_from, date_to, filtered=False):
+    """Der Satz nach dem Speichern eines Eintrags, der nicht in der Liste der Seite steht – ohne ihn wirkte er verloren. ``None``, wenn es nichts zu sagen gibt.
+
+    ``day`` ist der Tag des Eintrags aus der Adresse (``saved=``; die Handler setzen es nur in diesem Fall) und zählt nur als ISO-Datum. Liegt er außerhalb des
+    angezeigten Zeitraums, nennt der Satz das; sonst kann es nur an der Auswahl „Kunde“ liegen (``filtered``)."""
+    if parse_iso_date(day) is None:
+        return None
+    if not date_from <= day <= date_to:
+        reason = 'Der Tag liegt außerhalb des angezeigten Zeitraums.'
+    elif filtered:
+        reason = 'Der Eintrag passt nicht zur Auswahl „Kunde“ und fehlt darum in der Liste.'
+    else:
+        return None
+    return f'Gespeichert für den {day[8:]}.{day[5:7]}.{day[:4]}. {reason}'
+
+
+def note_script(text):
+    """Das Skript, das ``text`` nach dem Laden am Seitenrand zeigt, bis der Nutzer die Seite verlässt oder ihn anklickt; ohne Text nichts."""
+    if not text:
+        return ''
+    return ('<script>document.addEventListener("DOMContentLoaded",function(){'
+            'appMsg(' + script_json(text) + ',"info",true);});</script>')
 
 
 DAY_MINUTES = 24 * 60
@@ -179,13 +203,16 @@ _EXTERNAL_TYPE_KEYS = {
 }
 
 
-def _persons(db: Database):
+def _persons(db: Database, with_entries=()):
     """Auswählbare Personen für die Arbeitszeiterfassung (dedupliziert, nach Name):
 
     - der eigene Kontakt ('own'),
     - alle Mitarbeiter (Typ 'employee'),
     - sonstige *interne* natürliche Personen (entity_type='person' ohne externe Rolle
       wie Kunde/Lieferant) – damit ist auch die eigene Person als Kontakt wählbar.
+
+    ``with_entries``: die IDs der Kontakte, die auf der Seite Einträge haben. Wer davon keine solche Person (mehr) ist – etwa ein früherer Mitarbeiter –, steht
+    hinter den anderen: Seine Einträge bleiben erreichbar, die erste Wahl der Seite ist er nur, wenn es sonst niemanden gibt.
     """
     seen = {}
     for r in db.fetch_contacts(contact_type='own'):
@@ -196,7 +223,19 @@ def _persons(db: Database):
         type_keys = {t for t in (r[27] or '').split(',') if t}
         if not (type_keys & _EXTERNAL_TYPE_KEYS):   # rein interne Person
             seen[r[0]] = r
-    return sorted(seen.values(), key=lambda r: (r[3] or '').lower())
+    former = [row for row in (db.get_contact_by_id(contact_id) for contact_id in set(with_entries) - set(seen)) if row is not None]
+    return [row for rows in (seen.values(), former) for row in sorted(rows, key=lambda r: ((r[3] or '').lower(), r[0]))]
+
+
+def _form_customers(db: Database, person_id, selected):
+    """Die Kunden der Auswahl im Formular: alle Kontakte vom Typ „Kunde“, dahinter die, die keiner (mehr) sind, aber an einem Eintrag der Person stehen oder in der
+    Kopfzeile gewählt sind (``selected``). Fehlte so einer, verlöre ein Eintrag seinen Kunden, sobald jemand etwas anderes an ihm ändert."""
+    customers = list(db.fetch_contacts(contact_type='customer'))
+    others = db.fetch_worktime_customers(person_id) if person_id else set()
+    if isinstance(selected, int):
+        others.add(selected)
+    former = [row for row in (db.get_contact_by_id(contact_id) for contact_id in others - {row[0] for row in customers}) if row is not None]
+    return customers + sorted(former, key=lambda r: ((r[3] or '').lower(), r[0]))
 
 
 def _hhmm(value):
@@ -234,14 +273,18 @@ def _customer_filter_select(db: Database, customers, entries, selected, person_i
             f"&customer=' + encodeURIComponent(this.value)\">{html_options}</select>")
 
 
+#: Ohne wählbare Person (frische Installation) steht dieser Satz über dem Formular
+NO_PERSON = 'Es gibt noch keine Person für die Arbeitszeit. Bitte unter Stammdaten anlegen.'
+
+
 def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
-                  edit_id=None, error_msg=None, customer=CUSTOMER_ALL):
+                  edit_id=None, error_msg=None, customer=CUSTOMER_ALL, saved=None):
     """Arbeitszeiten-Seite rendern.
 
     ``customer`` ist der schon gelesene Kundenfilter (``customer_filter``: ``''``, ``'none'`` oder eine Kunden-ID); für einen
     ungültigen Wert übergibt der Aufrufer ``''``. Der Filter wirkt auf Liste und Summe, nicht auf die leeren Tage der
-    Monatsansicht."""
-    persons = _persons(db)
+    Monatsansicht. ``saved``: der Tag eines eben gespeicherten Eintrags, der nicht in der Liste steht (``saved_note``)."""
+    persons = _persons(db, db.fetch_worktime_persons())
 
     # Personenauswahl absichern: gültige ID oder erste Person
     person_ids = [p[0] for p in persons]
@@ -259,10 +302,11 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     d_to = datetime.date.fromisoformat(date_to)
     single_month = (d_from.year == d_to.year and d_from.month == d_to.month)
 
-    customers = list(db.fetch_contacts(contact_type='customer'))
+    customers = _form_customers(db, person_id, customer)
     own_rows = list(db.fetch_contacts(contact_type='own'))
     own_city = (own_rows[0][7] if own_rows else '') or ''
     customer_city = {str(c[0]): (c[7] or '') for c in customers}
+    customer_names = {c[0]: c[3] for c in customers}
 
     # Kundenfilter: Liste und Summe zeigen nur die passenden Einträge; die Auswahl in der Kopfzeile nennt die Kunden aller
     # Einträge des Zeitraums (``all_entries``). ``filter_text`` ist der Filter für Formular und Adressen ('' = keiner).
@@ -327,6 +371,8 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         end_html = _html.escape(end)
         end_cell = end_html + (' (+1)' if crosses_midnight(start, end) else '')
         info = '' if kind == 'work' else _html.escape(str(KIND_LABELS.get(kind, kind)))
+        if kind != 'work' and e[4]:             # mit Kunden steht sie nur auf dessen Stundenzettel, ohne auf jedem
+            info += f' (nur für {_html.escape(customer_names.get(e[4]) or f"ID {e[4]}")})'
         if kind == 'work' and e[9]:
             info = _html.escape(e[9])           # Arbeitsort als Info bei Arbeit
         note = _html.escape(e[10] or '')
@@ -455,6 +501,8 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     if error_msg:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(error_msg) + ',"error");});</script>')
+    else:
+        s += note_script(saved_note(saved, date_from, date_to, filtered=customer != CUSTOMER_ALL))
 
     s += Footer()
     return s
@@ -469,8 +517,6 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
 
     kind_opts = ''.join(f'<option value="{k}">{lbl}</option>' for k, lbl in KINDS)
 
-    pdf_link = f'/worktime/pdf?person={person_id}&from={date_from}&to={date_to}'
-
     # Zwei-Box-Aufbau wie /masterdata/articles: oben Titel + Buttons (eigene Box),
     # darunter das Formular (eigene Box); das <form> umspannt beide Boxen.
     s = '<div class="gridRightCol gridMiddle" style="order:2" id="wtRightCol">'
@@ -478,9 +524,11 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
     # Box 1: Titel + Aktions-Buttons (separat über dem Formular)
     s += '<div class="rectRounded">'
     s += '<h2 id="wtFormTitle">Neuer Eintrag</h2>'
+    if person_id is None:
+        s += f'<p class="hint">{NO_PERSON}</p>'
     s += f'''<form method="POST" action="/worktime/add" id="wtForm">
         <input type="hidden" name="id" id="wtId" value="">
-        <input type="hidden" name="person_id" value="{person_id}">
+        <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">
         <input type="hidden" name="customer" value="{_html.escape(filter_text, quote=True)}">
@@ -502,12 +550,12 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
     <div class="rectRounded">
         <table class="form-table">
             <tr><td>Datum:</td><td><input type="date" name="date" id="wtDate" onchange="wtOnDateChange()"></td></tr>
-            <tr><td>Art:</td><td><select name="kind" id="wtKind" onchange="wtOnKindChange()">{kind_opts}</select></td></tr>
+            <tr><td>Art:</td><td><select name="kind" id="wtKind" onchange="wtOnKindChosen()">{kind_opts}</select></td></tr>
             <tr><td>Kunde:</td><td><select name="customer_id" id="wtCustomer" onchange="wtOnCustomerChange()">{customer_opts}</select></td></tr>
             <tr><td>Startzeit:</td><td><input type="time" name="start_time" id="wtStart" onchange="wtUpdateHours()"></td></tr>
             <tr><td>Endzeit:</td><td><input type="time" name="end_time" id="wtEnd" onchange="wtUpdateHours()"></td></tr>
             <tr><td>Pausen:</td><td><input type="text" name="pause_text" id="wtPauseText" maxlength="{PAUSE_TEXT_MAX_LENGTH}" placeholder="z.B. 12:00-12:30" onchange="wtOnPauseText()"></td></tr>
-            <tr><td>Pause (min):</td><td><input type="number" name="pause_minutes" id="wtPause" min="0" value="0" onchange="wtUpdateHours()"></td></tr>
+            <tr><td>Pause (min):</td><td><input type="number" name="pause_minutes" id="wtPause" min="0" value="0" onchange="wtOnPauseMinutes()"></td></tr>
             <tr><td>Stunden:</td><td><span id="wtHoursPreview" class="muted">0,00</span> <span id="wtNextDayHint" class="muted"></span></td></tr>
             <tr><td>Arbeitsort:</td><td>
                 <label><input type="radio" name="location_mode" value="own" onchange="wtOnLocModeChange()"> eigener Ort</label><br>
@@ -525,28 +573,51 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
 
 # JS als reine Zeichenkette (keine f-String-Klammern) – WT_DATA wird davor injiziert.
 _WORKTIME_JS = r'''
+// Was die App selbst einsetzt, weicht dem Nutzer, nie umgekehrt: Was er im laufenden Eintrag angefasst hat (Namen der Felder), füllt die Vorlage nicht,
+// und der Wechsel der Art leert es nicht.
+let wtTouched = new Set();
+function wtIsWork() { return document.getElementById('wtKind').value === 'work'; }
+// Der geladene Eintrag behält seinen Ort, solange Auswahl und Kunde dieselben sind – auch nach einem Umzug (dieselbe Regel wie _wt_resolve_city auf dem Server)
+let wtStored = null;            // {customer, mode, city} des geladenen Eintrags, bei einem neuen null
+let wtFreePlace = '';           // der Ort unter „Sonstiger“ (eingetragen, gespeichert oder aus der Vorlage): Er kommt wieder, wenn die Auswahl zurückkehrt
 function wtSetLocCity() {
     const mode = document.querySelector('input[name="location_mode"]:checked').value;
+    const cid = document.getElementById('wtCustomer').value;
     const city = document.getElementById('wtLocCity');
-    if (mode === 'own') {
-        city.value = WT_DATA.ownCity; city.readOnly = true;
-    } else if (mode === 'customer') {
-        const cid = document.getElementById('wtCustomer').value;
-        city.value = WT_DATA.customerCity[cid] || ''; city.readOnly = true;
-    } else {
-        city.readOnly = false;
-    }
+    city.readOnly = mode !== 'other';
+    if (mode === 'other') { if (wtFreePlace) city.value = wtFreePlace; return; }
+    const kept = wtStored && wtStored.city && wtStored.mode === mode && (mode === 'own' || wtStored.customer === cid);
+    city.value = kept ? wtStored.city : (mode === 'own' ? WT_DATA.ownCity : WT_DATA.customerCity[cid]) || '';
 }
 function wtOnLocModeChange() { wtSetLocCity(); }
 function wtOnCustomerChange() {
+    wtTouched.add('customer_id');
+    wtOnDateChange();           // ein freier Ort der Vorlage gehört zu ihrem Kunden
     const mode = document.querySelector('input[name="location_mode"]:checked').value;
     if (mode === 'customer') wtSetLocCity();
 }
 function wtOnKindChange() {
-    const work = document.getElementById('wtKind').value === 'work';
-    ['wtStart','wtEnd','wtPause'].forEach(id => document.getElementById(id).disabled = !work);
-    if (!work) document.getElementById('wtHoursPreview').textContent = '0,00';
-    else wtUpdateHours();
+    // Zeiten, Pause und Arbeitsort gehören nur zur Arbeit: Gesperrte Felder werden nicht mitgeschickt
+    const work = wtIsWork();
+    ['wtStart','wtEnd','wtPause','wtPauseText','wtLocCity'].forEach(id => document.getElementById(id).disabled = !work);
+    document.querySelectorAll('input[name="location_mode"]').forEach(radio => { radio.disabled = !work; });
+    wtUpdateHours();
+    if (!work) {
+        document.getElementById('wtHoursPreview').textContent = '0,00';
+        document.getElementById('wtNextDayHint').textContent = '';
+    }
+}
+// Urlaub, Krank und Feiertag ohne Kunden stehen auf jedem Stundenzettel, mit einem nur auf seinem. Wird aus Arbeit so ein Tag, fällt darum der Kunde weg, den
+// der Nutzer nicht selbst gewählt hat (Vorlage, Auswahl der Kopfzeile, geladener Arbeitstag) – zurück zur Arbeit steht er wieder da.
+let wtWasWork = true, wtLeftCustomer = '';
+function wtOnKindChosen() {
+    const customer = document.getElementById('wtCustomer');
+    const chosen = wtTouched.has(customer.name);
+    if (wtWasWork && !wtIsWork() && !chosen) { wtLeftCustomer = customer.value; customer.value = ''; }
+    if (!wtWasWork && wtIsWork() && !chosen && !customer.value) customer.value = wtLeftCustomer;
+    wtWasWork = wtIsWork();
+    wtOnKindChange(); wtSetLocCity();
+    wtOnDateChange();           // die Art vor dem Datum gewählt: Die Vorlage kommt erst mit der Arbeit
 }
 function wtClockMinutes(value) {
     // 'HH:MM' → Minuten seit Mitternacht, sonst null (wie compute_minutes auf dem Server)
@@ -570,9 +641,9 @@ function wtUpdateHours() {
     if (hint) hint.textContent = (s !== null && e !== null && e < s) ? '(Ende am Folgetag)' : '';
 }
 function wtPauseMinutesFromText(txt) {
-    // Summiert alle Zeitbereiche, z.B. "12:00-12:30" oder "10-10:15, 12:00-12:30"
+    // Summiert alle Zeitbereiche, z.B. "12:00-12:30" oder "10-10.15, 12:00-12:30" (dieselbe Regel wie _wt_pause_minutes_from_text auf dem Server)
     let total = 0;
-    const re = /(\d{1,2})(?::(\d{2}))?\s*(?:-|–|bis)\s*(\d{1,2})(?::(\d{2}))?/g;
+    const re = /(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|bis)\s*(\d{1,2})(?:[:.](\d{2}))?/g;
     let m;
     while ((m = re.exec(txt)) !== null) {
         const s = parseInt(m[1], 10) * 60 + (m[2] ? parseInt(m[2], 10) : 0);
@@ -586,6 +657,16 @@ function wtOnPauseText() {
     const txt = document.getElementById('wtPauseText').value;
     const min = wtPauseMinutesFromText(txt);
     if (min > 0) document.getElementById('wtPause').value = min;
+    wtUpdateHours();
+}
+function wtOnPauseMinutes() {
+    // Von Hand geänderte Minuten gelten: Ein Pausentext, der andere ergibt, passt nicht mehr dazu – und der Server rechnete aus ihm
+    const text = document.getElementById('wtPauseText');
+    const min = wtPauseMinutesFromText(text.value);
+    if (min > 0 && min !== (parseInt(document.getElementById('wtPause').value, 10) || 0)) {
+        text.value = '';
+        appMsg('Das Feld „Pausen“ ist geleert: Es gelten die Minuten.', 'info');
+    }
     wtUpdateHours();
 }
 function wtOpenPdf() {
@@ -652,7 +733,9 @@ function wtCopyAsNew() {
     document.getElementById('wtFormTitle').textContent = 'Neuer Eintrag (Kopie)';
     wtIsCopy = true;            // die Vorlage des letzten Eintrags füllt eine Kopie nicht auf (wtOnDateChange)
     wtBaseline = '';            // gilt als geändert: „Speichern“ bleibt sichtbar
-    wtUpdateHours(); wtCheckDirty();
+    wtStored = null; wtSetLocCity();    // ein neuer Eintrag bekommt den Ort, den der Kunde heute hat …
+    wtOnPauseText(); wtOnKindChange();  // … und die Minuten, die sein Pausentext nennt: So rechnet ihn der Server
+    wtCheckDirty();
     document.getElementById('wtDate').focus();
 }
 function wtCancel() {
@@ -662,6 +745,7 @@ function wtCancel() {
 function wtClear() {
     // Formular vollständig leeren (neuer Eintrag, ohne Vorlage)
     wtIsCopy = false;
+    wtTouched = new Set(); wtStored = null; wtFreePlace = ''; wtWasWork = true; wtLeftCustomer = '';
     document.getElementById('wtId').value = '';
     document.getElementById('wtDate').value = '';
     document.getElementById('wtKind').value = 'work';
@@ -678,21 +762,28 @@ function wtClear() {
     wtSetBaseline(); wtCheckDirty();
 }
 function wtApplyTemplate() {
-    // Vorlage (letzter Eintrag) in noch leere Felder übernehmen
+    // Vorlage (letzter Arbeitseintrag), nur für Arbeit: in die leeren Felder, die der Nutzer nicht angefasst hat – auch nicht, um sie zu leeren
     const t = WT_DATA.template;
-    if (!t) return;
-    const cust = document.getElementById('wtCustomer');
-    const st = document.getElementById('wtStart');
-    const en = document.getElementById('wtEnd');
-    const pa = document.getElementById('wtPause');
+    if (!t || !wtIsWork()) return;
+    const field = id => document.getElementById(id);
+    const free = id => !wtTouched.has(field(id).name);
+    const fill = (id, value) => { if (free(id) && !field(id).value) field(id).value = value || ''; };
     // bei Filter „ohne Kunde“ bleibt der Kunde leer – der neue Eintrag verschwände sonst nach dem Speichern aus der Liste
-    if (!cust.value && !WT_DATA.filterNoCustomer) cust.value = t.customer || '';
-    if (!st.value)   st.value   = t.start  || '';
-    if (!en.value)   en.value   = t.end    || '';
-    if (!pa.value || pa.value === '0') pa.value = t.pause || 0;
-    const pt = document.getElementById('wtPauseText');
-    if (!pt.value) pt.value = t.pausetext || '';
-    wtSetMode(t.locmode || 'customer');
+    if (!WT_DATA.filterNoCustomer) fill('wtCustomer', t.customer);
+    fill('wtStart', t.start);
+    fill('wtEnd', t.end);
+    if (free('wtPause') && free('wtPauseText')) {      // Minuten und Text der Pause gehören zusammen; nennt der Text welche, gelten sie
+        field('wtPause').value = t.pause || 0;
+        field('wtPauseText').value = t.pausetext || '';
+        wtOnPauseText();
+    }
+    if (!wtTouched.has('location_mode') && free('wtLocCity')) {
+        // ein frei eingetragener Ort gilt nur für den Kunden der Vorlage, für einen anderen dessen Ort
+        const foreign = t.locmode === 'other' && field('wtCustomer').value !== (t.customer || '');
+        wtSetMode(foreign ? 'customer' : t.locmode || 'customer');
+        wtFreePlace = t.locmode === 'other' && !foreign ? t.loccity || '' : '';
+        field('wtLocCity').value = wtFreePlace;
+    }
     wtSetLocCity(); wtUpdateHours();
 }
 function wtOnDateChange() {
@@ -713,6 +804,10 @@ function wtNewForDay(dateStr) {
 }
 function wtLoadEntry(d) {
     wtIsCopy = false;
+    wtTouched = new Set(d.kind !== 'work' && d.customer ? ['customer_id'] : []);        // der Kunde einer gespeicherten Abwesenheit ist gewählt
+    wtLeftCustomer = ''; wtWasWork = d.kind === 'work';
+    wtStored = {customer: d.customer || '', mode: d.locmode || 'customer', city: d.loccity || ''};
+    wtFreePlace = d.locmode === 'other' ? d.loccity || '' : '';
     document.getElementById('wtId').value = d.id;
     document.getElementById('wtDate').value = d.date;
     document.getElementById('wtKind').value = d.kind;
@@ -722,14 +817,14 @@ function wtLoadEntry(d) {
     document.getElementById('wtPause').value = d.pause || 0;
     document.getElementById('wtPauseText').value = d.pausetext || '';
     wtSetMode(d.locmode || 'customer');
-    document.getElementById('wtNote').value = d.note || '';
+    // eine Notiz vom Handy kann mehrere Zeilen haben: Dieses Feld ließe die Umbrüche weg und klebte die Wörter zusammen
+    document.getElementById('wtNote').value = (d.note || '').replace(/\s*[\r\n]+\s*/g, ' ');
     wtOnKindChange();
     // bei 'other' den gespeicherten Ort übernehmen, sonst aus Modus ableiten
     if ((d.locmode||'customer') === 'other') {
         document.getElementById('wtLocCity').readOnly = false;
         document.getElementById('wtLocCity').value = d.loccity || '';
     } else { wtSetLocCity(); }
-    wtUpdateHours();
     wtResetFormChrome(false);
     wtSetBaseline(); wtCheckDirty();
 }
@@ -747,8 +842,14 @@ function wtEditFromRow(el) {
 // <form> – die Felder liegen (Zwei-Box-Layout) außerhalb des form-DOM-Teilbaums.
 document.addEventListener('DOMContentLoaded', function() {
     const c = document.getElementById('wtRightCol');
-    c.addEventListener('input', wtCheckDirty);
-    c.addEventListener('change', wtCheckDirty);
+    const changed = event => {
+        wtTouched.add(event.target.name);
+        if (event.target.id === 'wtLocCity') wtFreePlace = event.target.value;
+        wtCheckDirty();
+    };
+    c.addEventListener('input', changed);
+    c.addEventListener('change', changed);
+    document.getElementById('wtForm').addEventListener('submit', function(event) { event.preventDefault(); appSubmit(this); });
     if (!document.getElementById('wtId').value) wtClear();
 });
 '''

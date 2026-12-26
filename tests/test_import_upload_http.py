@@ -689,7 +689,7 @@ out.attribute = toHTML(attribute);
 
 const count = selector => document.querySelectorAll(selector).length;
 out.counts = {open: count('.selRow:not(.selHidden) input:not(:disabled)'), chain: count('#host td input'), list: count('td, tr'),
-              none: count('#host .selBox'), checked: count('input:checked')};
+              none: count('#host .selBox'), checked: count('input:checked'), attribute: count('input[type="checkbox"][data-i]'), other: count('input[type="radio"], td[data-i]')};
 row.classList.toggle('selHidden', true);
 box.disabled = true;
 out.after = {open: count('.selRow:not(.selHidden) input:not(:disabled)'), disabled: count('input:disabled'), hidden: count('.selHidden')};
@@ -724,7 +724,7 @@ out.stopped = seen.slice();
 
 const throws = [];
 for (const attempt of [() => { host.innerHTML = 'x'; }, () => { host.outerHTML = 'x'; }, () => host.insertAdjacentHTML('beforeend', 'x'),
-                       () => count('td > input'), () => count('[id]')]) {
+                       () => count('td > input'), () => count('[id^="h"]'), () => count('tr:hover')]) {
   try { attempt(); throws.push(false); } catch (error) { throws.push(true); }
 }
 out.throws = throws;
@@ -747,11 +747,11 @@ def test_the_mini_dom_serializes_selects_and_refuses_markup_like_the_browser_doe
                            ' a &amp; &lt;b&gt;"x"&lt;/b&gt;</td></tr>')
     assert out["text"] == ' a & <b>"x"</b>'
     assert out["attribute"] == '<div data-hay="a &quot;q&quot; &lt;b&gt;&amp;" style="display:none"></div>'
-    assert out["counts"] == {"open": 1, "chain": 1, "list": 2, "none": 0, "checked": 1}
+    assert out["counts"] == {"open": 1, "chain": 1, "list": 2, "none": 0, "checked": 1, "attribute": 1, "other": 0}
     assert out["after"] == {"open": 0, "disabled": 1, "hidden": 1}
     assert out["closest"] == [True, None, True]
     assert out["moved"] == {"rowEmpty": 0, "found": None, "attached": False, "foundAfter": True}
     assert out["removed"] == [None, None]
     assert out["replaced"] == "x<b></b>" and out["emptied"] == [0, ""]
     assert out["bubbled"] == ["host", "document"] and out["stopped"] == ["row"]
-    assert out["throws"] == [True] * 5
+    assert out["throws"] == [True] * 6

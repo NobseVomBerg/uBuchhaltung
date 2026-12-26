@@ -378,7 +378,7 @@ def _query(location):
 def test_saving_redirects_with_the_filter_when_there_is_a_valid_one(tmp_db):
     s = _scenario(tmp_db)
     base = f'/worktime?person={s.person}&from={MARCH[0]}&to={MARCH[1]}'
-    assert handlers.handle_add_worktime(tmp_db, _form(s, date='2026-03-20', customer=str(s.x))) == (303, base + f'&customer={s.x}')
+    assert handlers.handle_add_worktime(tmp_db, _form(s, date='2026-03-20', customer=str(s.x), customer_id=str(s.x))) == (303, base + f'&customer={s.x}')
     assert handlers.handle_add_worktime(tmp_db, _form(s, date='2026-03-21', customer='none')) == (303, base + '&customer=none')
     assert handlers.handle_add_worktime(tmp_db, _form(s, date='2026-03-22', customer='')) == (303, base)
     assert handlers.handle_add_worktime(tmp_db, _form(s, date='2026-03-23')) == (303, base)             # das Feld fehlt
@@ -468,7 +468,7 @@ def test_saving_and_deleting_through_the_server_keep_a_valid_filter(server_port,
     form = {'csrf': s.csrf, 'person_id': str(s.person), 'date': '2026-03-20', 'kind': 'work', 'start_time': '08:00',
             'end_time': '09:00', 'location_mode': 'other', 'location_city': 'Kiel', 'from': MARCH[0], 'to': MARCH[1]}
     base = f'/worktime?person={s.person}&from={MARCH[0]}&to={MARCH[1]}'
-    response = post(server_port, '/worktime/add', form={**form, 'customer': str(s.x)})
+    response = post(server_port, '/worktime/add', form={**form, 'customer': str(s.x), 'customer_id': str(s.x)})
     assert response.status == 303 and response.headers['Location'] == base + f'&customer={s.x}'
     response = post(server_port, '/worktime/add', form={**form, 'date': '2026-03-21', 'customer': 'abc'})
     assert response.status == 303 and response.headers['Location'] == base                   # ungültig: fällt weg

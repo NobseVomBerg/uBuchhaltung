@@ -434,35 +434,87 @@ MESSAGE_MAX = 300                    # so viele Zeichen einer Meldung aus der Ad
 WORKTIME_NO_PERSON = 'Bitte eine Person wählen.'
 _LOCATION_LABELS = {'own': 'eigener Ort', 'customer': 'Ort des Kunden'}
 
-# Ein zweiter Tipp auf „Speichern“ schickt das Formular nicht noch einmal ab (der Server prüft trotzdem selbst).
+# „Speichern“ schickt das Formular ab, ohne die Seite zu verlassen: Lehnt der Server ab, steht sein Satz über dem Knopf, und die Eingaben bleiben. Solange die
+# Antwort aussteht, schickt ein zweiter Tipp nichts (der Server prüft trotzdem selbst). Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder
+# das Token veraltet (403), hat der Server noch nichts getan: Dann geht das Formular den gewöhnlichen Weg, und der Browser zeigt, was los ist. Nach jeder anderen
+# Antwort kann der Eintrag schon gespeichert sein – ein zweites Abschicken legte ihn doppelt an.
 _SUBMIT_ONCE_JS = '''<script>
 (function () {
-  var forms = document.querySelectorAll('form[data-once]');
-  Array.prototype.forEach.call(forms, function (form) {
-    form.addEventListener('submit', function () {
-      var button = form.querySelector('button[type="submit"]');
-      if (button) button.disabled = true;
+  var CHECK = ' – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.';
+  Array.prototype.forEach.call(document.querySelectorAll('form[data-once]'), function (form) {
+    var button = form.querySelector('button[type="submit"]');
+    var sent = false;
+    function lock(on) { sent = button.disabled = on; }
+    function refused(text) {
+      var note = document.createElement('p');
+      note.className = 'mError';
+      note.setAttribute('role', 'alert');
+      note.textContent = text;
+      form.insertBefore(note, button);
+      lock(false);
+    }
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (sent) return;
+      lock(true);
+      Array.prototype.forEach.call(document.querySelectorAll('[role="status"], [role="alert"]'), function (note) { note.remove(); });
+      fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function (response) {
+        var address = new URL(response.url);
+        var refusal = address.searchParams.get('error');
+        if (response.status === 403 || (response.redirected && address.pathname !== window.location.pathname)) form.submit();
+        else if (!response.redirected) refused('Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + CHECK);
+        else if (refusal) refused(refusal);
+        else window.location.href = response.url;
+      }, function () { refused('Keine Antwort vom Server' + CHECK); });
     });
+    /* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted) – am Ende des Ladens dagegen kann schon eine Antwort ausstehen */
+    window.addEventListener('pageshow', function (event) { lock(sent && !event.persisted); });
   });
 })();
 </script>'''
 
 
-# Wie am PC (``wtOnKindChange``): Beginn, Ende und Pause gehören nur zur Art „Arbeit“. Bei jeder anderen Art sind die drei Felder
-# gesperrt und werden nicht mitgeschickt – sonst stünden die vorbelegten Zeiten des letzten Arbeitstags in einem Urlaubstag.
+# Wie am PC (``wtOnKindChange``, ``wtOnKindChosen``): Beginn, Ende, Pause und Arbeitsort gehören nur zur Art „Arbeit“. Bei jeder anderen Art sind die Felder
+# gesperrt und werden nicht mitgeschickt – sonst stünden die Angaben des letzten Arbeitstags in einem Urlaubstag. Auch sein Kunde fällt weg, wenn der Nutzer ihn
+# nicht selbst gewählt hat: Ein Urlaubstag mit einem Kunden stünde nur auf dessen Stundenzettel. Zurück zur Arbeit ist er wieder da. Ein frei eingetragener
+# Arbeitsort gehört zum Kunden des letzten Eintrags: Für einen anderen gilt dessen Ort, und der Text darunter sagt es.
 _WORKTIME_KIND_JS = '''<script>
 (function () {
   var kind = document.querySelector('select[name="kind"]');
   if (!kind) return;
-  function apply() {
-    var work = kind.value === 'work';
-    ['start_time', 'end_time', 'pause_minutes'].forEach(function (name) {
-      var field = document.querySelector('[name="' + name + '"]');
-      if (field) field.disabled = !work;
-    });
+  var customer = document.querySelector('select[name="customer_id"]');
+  var place = document.getElementById('mPlace');
+  var shown = place.textContent;
+  var chosen = false;
+  var left = '';
+  var wasWork = true;
+  function where() {
+    var foreign = place.dataset.mode === 'other' && customer.value !== place.dataset.customer;
+    document.querySelector('[name="location_mode"]').value = foreign ? 'customer' : place.dataset.mode;
+    place.textContent = foreign ? 'Arbeitsort: Ort des Kunden. Ändern am PC.' : shown;
   }
-  kind.addEventListener('change', apply);
-  apply();
+  function lock() {
+    wasWork = kind.value === 'work';
+    ['start_time', 'end_time', 'pause_minutes', 'location_mode', 'location_city'].forEach(function (name) {
+      document.querySelector('[name="' + name + '"]').disabled = !wasWork;
+    });
+    place.hidden = !wasWork;
+    where();
+  }
+  customer.addEventListener('change', function () { chosen = true; where(); });
+  kind.addEventListener('change', function () {
+    var work = kind.value === 'work';
+    if (wasWork && !work && !chosen) { left = customer.value; customer.value = ''; }
+    if (!wasWork && work && !chosen && !customer.value) customer.value = left;
+    lock();
+  });
+  window.addEventListener('pageshow', function () {         /* „Zurück“ setzt die Felder wieder ein, ohne dass jemand sie ändert */
+    var work = kind.value === 'work';
+    if (customer.value !== (work ? place.dataset.customer : '')) chosen = true;
+    if (!work && !chosen) left = place.dataset.customer;
+    lock();
+  });
+  lock();
 })();
 </script>'''
 
@@ -543,7 +595,8 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
              f"    <label class='mField'><span>Kunde</span><select name='customer_id'>"
              f"{_options(customer_pairs, (last[4] if last else '') or '')}</select></label>\n"
              f"    <label class='mField'><span>Notiz</span><textarea name='note' rows='2' maxlength='{NOTE_MAX_LENGTH}'></textarea></label>\n"
-             f"    <p class='mMuted'>Arbeitsort: {_esc(place)}{origin}. &Auml;ndern am PC.</p>\n"
+             f"    <p class='mMuted' id='mPlace' data-mode='{_esc(mode)}' data-customer='{_esc((last[4] if last else '') or '')}'>"
+             f"Arbeitsort: {_esc(place)}{origin}. &Auml;ndern am PC.</p>\n"
              "    <button type='submit' class='mButton mPrimary'>Speichern</button>\n"
              "   </form>\n")
 

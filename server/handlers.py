@@ -5741,7 +5741,7 @@ def handle_quote_pdf_generate(quote_id: int):
 
 from . import pages_mobile
 from .pages_worktime import (CUSTOMER_ALL, DAY_MINUTES, KIND_LABELS, LOCATION_MAX_LENGTH, NOTE_MAX_LENGTH, PAUSE_TEXT_MAX_LENGTH,
-                             clock_minutes, customer_filter, customer_query)
+                             clock_minutes, customer_filter, customer_query, entry_matches_customer)
 
 
 def _period_args(date_from, date_to):
@@ -5754,6 +5754,15 @@ def _period_args(date_from, date_to):
     return f"&from={quote(period[0], safe='')}&to={quote(period[1], safe='')}"
 
 
+def _saved_args(day, date_from, date_to, listed=True):
+    """``&saved=<Tag>`` für die Adresse nach dem Speichern, wenn der Eintrag dort nicht in der Liste steht: sein Tag liegt nicht im Zeitraum, oder ein Filter der Seite
+    lässt ihn weg (``listed`` falsch). Die Seite sagt es dann (``pages_worktime.saved_note``). Sonst nichts."""
+    period = valid_period(date_from, date_to)
+    if listed and period is not None and period[0] <= day <= period[1]:
+        return ''
+    return f"&saved={quote(day, safe='')}"
+
+
 def _wt_redirect(person_id, date_from, date_to, customer=CUSTOMER_ALL):
     """Redirect-Ziel zurück zur Arbeitszeiten-Seite (Person, Zeitraum und Kundenfilter erhalten). ``customer`` ist der
     gelesene Filter (``customer_filter``; ``''`` = keiner, dann fehlt er in der Adresse)."""
@@ -5761,8 +5770,13 @@ def _wt_redirect(person_id, date_from, date_to, customer=CUSTOMER_ALL):
             f"{customer_query(customer)}")
 
 
-def _wt_resolve_city(db: Database, mode, customer_id, free_text):
-    """Arbeitsort-Stadt serverseitig aus dem Modus ableiten (robust, nicht nur JS)."""
+def _wt_resolve_city(db: Database, mode, customer_id, free_text, stored=None):
+    """Arbeitsort-Stadt serverseitig aus dem Modus ableiten (robust, nicht nur JS). ``stored``: der Eintrag, der geändert wird. Er behält seinen Ort, solange
+    Auswahl und Kunde dieselben sind – er sagt, wo gearbeitet wurde, auch wenn der Kunde oder die eigene Firma inzwischen umgezogen ist. Trägt er keinen, gilt
+    der Ort von heute. Dieselbe Regel zeigt die Seite schon vor dem Speichern (``wtSetLocCity``)."""
+    if (stored is not None and stored[9] and mode in ('own', 'customer') and (stored[8] or 'customer') == mode
+            and (mode == 'own' or stored[4] == customer_id)):
+        return stored[9]
     if mode == 'own':
         own = list(db.fetch_contacts(contact_type='own'))
         return (own[0][7] if own else '') or ''
@@ -5776,11 +5790,11 @@ def _wt_resolve_city(db: Database, mode, customer_id, free_text):
 
 
 import re as _re
-_WT_PAUSE_RE = _re.compile(r'(\d{1,2})(?::(\d{2}))?\s*(?:-|–|bis)\s*(\d{1,2})(?::(\d{2}))?')
+_WT_PAUSE_RE = _re.compile(r'([0-9]{1,2})(?:[:.]([0-9]{2}))?\s*(?:-|–|bis)\s*([0-9]{1,2})(?:[:.]([0-9]{2}))?')
 
 
 def _wt_pause_minutes_from_text(text):
-    """Summe aller Zeitbereiche im Pausentext (z.B. '12:00-12:30, 15-15:10') in Minuten."""
+    """Summe aller Zeitbereiche im Pausentext (z.B. '12:00-12:30, 15-15.10') in Minuten. Dieselbe Regel rechnet die Seite (``wtPauseMinutesFromText``)."""
     total = 0
     for m in _WT_PAUSE_RE.finditer(text or ''):
         s = int(m.group(1)) * 60 + (int(m.group(2)) if m.group(2) else 0)
@@ -5790,8 +5804,9 @@ def _wt_pause_minutes_from_text(text):
     return total
 
 
-def _wt_parse(db: Database, post_data):
-    """Gemeinsames Parsen der Arbeitszeit-Felder. Liefert ein dict für insert/update."""
+def _wt_parse(db: Database, post_data, stored=None):
+    """Gemeinsames Parsen der Arbeitszeit-Felder. Liefert ein dict für insert/update. ``stored`` ist beim Ändern der Eintrag, wie er gespeichert ist: Er behält
+    seinen Arbeitsort (``_wt_resolve_city``) und eine Pause, an der niemand etwas geändert hat – auch wenn ihre Minuten nicht zum Text passen."""
     g = lambda k, d='': post_data.get(k, [d])[0]
     # nur ASCII-Ziffern: ``isdigit`` nähme auch „²“ an, und ``int`` scheiterte daran
     customer_raw = g('customer_id', '').strip()
@@ -5801,8 +5816,9 @@ def _wt_parse(db: Database, post_data):
     pause = _form_int(g('pause_minutes', '0'), 0, _WT_PAUSE_MAX, default=0)
     # Pausentext hat Vorrang: Minuten daraus ableiten, falls auswertbar. Ein zu langer Text wird nie gelesen (``_wt_refusal`` lehnt ihn ab)
     pause_text = g('pause_text', '').strip()
+    unchanged = stored is not None and (stored[7] or 0, (stored[11] or '').strip()) == (pause, pause_text)
     derived = _wt_pause_minutes_from_text(pause_text) if len(pause_text) <= PAUSE_TEXT_MAX_LENGTH else 0
-    if derived > 0:
+    if derived > 0 and not unchanged:
         pause = derived
     return {
         'date': g('date', ''),
@@ -5812,7 +5828,7 @@ def _wt_parse(db: Database, post_data):
         'end_time': g('end_time', ''),
         'pause_minutes': pause,
         'location_mode': mode,
-        'location_city': _wt_resolve_city(db, mode, customer_id, g('location_city', '')),
+        'location_city': _wt_resolve_city(db, mode, customer_id, g('location_city', ''), stored),
         # ohne Leerraum am Rand – so wird sie gemessen (``NOTE_MAX_LENGTH``) und gespeichert
         'note': g('note', '').strip(),
         'pause_text': pause_text,
@@ -5946,9 +5962,16 @@ def _wt_error_redirect(person_id, date_from, date_to, text, customer=CUSTOMER_AL
                  f"{_period_args(date_from, date_to)}{customer_query(customer)}&error={quote(text)}")
 
 
+def _wt_saved_redirect(person_id, date_from, date_to, customer, fields):
+    """Zurück zur Seite nach dem Speichern. Steht der Eintrag dort nicht in der Liste (anderer Zeitraum oder anderer Kunde), trägt die Adresse seinen Tag, und
+    die Seite sagt es (``_saved_args``)."""
+    listed = entry_matches_customer((None, person_id, fields['date'], fields['kind'], fields['customer_id']), customer)
+    return 303, _wt_redirect(person_id, date_from, date_to, customer) + _saved_args(fields['date'], date_from, date_to, listed)
+
+
 def _wt_id(text):
-    """Person bzw. Eintrag aus dem Arbeitszeit-Formular: 0 für ein leeres Feld oder ``0`` (wie bisher: nichts gewählt, der
-    Handler speichert dann nichts), sonst die ID (``_form_id``) – ``None``, wenn das Feld keine gültige ID nennt."""
+    """Person bzw. Eintrag aus dem Arbeitszeit-Formular: 0 für ein leeres Feld oder ``0`` (nichts gewählt: der Handler speichert nichts und
+    sagt es), sonst die ID (``_form_id``) – ``None``, wenn das Feld keine gültige ID nennt."""
     text = (text or '').strip()
     return 0 if text in ('', '0') else _form_id(text)
 
@@ -5984,11 +6007,11 @@ def handle_add_worktime(db: Database, post_data):
     date_to = g('to', '')
     customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
     fields = _wt_parse(db, post_data)
-    if person_id:                           # ohne gewählte Person gibt es nichts anzulegen (wie bisher)
-        refusal = _wt_store(db, fields, person_id=person_id)
-        if refusal:
-            return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-    return 303, _wt_redirect(person_id, date_from, date_to, customer)
+    # ohne Person (frische Installation) gibt es niemanden, für den sich etwas anlegen ließe
+    refusal = _wt_store(db, fields, person_id=person_id) if person_id else pages_mobile.WORKTIME_NO_PERSON
+    if refusal:
+        return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
+    return _wt_saved_redirect(person_id, date_from, date_to, customer, fields)
 
 
 def handle_update_worktime(db: Database, post_data):
@@ -6002,12 +6025,11 @@ def handle_update_worktime(db: Database, post_data):
     date_from = g('from', '')
     date_to = g('to', '')
     customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
-    fields = _wt_parse(db, post_data)
-    if worktime_id:                         # ohne Eintrag gibt es nichts zu ändern (wie bisher)
-        refusal = _wt_store(db, fields, worktime_id=worktime_id)
-        if refusal:
-            return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-    return 303, _wt_redirect(person_id, date_from, date_to, customer)
+    fields = _wt_parse(db, post_data, db.get_worktime_by_id(worktime_id) if worktime_id else None)
+    refusal = _wt_store(db, fields, worktime_id=worktime_id) if worktime_id else _WT_MISSING
+    if refusal:
+        return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
+    return _wt_saved_redirect(person_id, date_from, date_to, customer, fields)
 
 
 def handle_mobile_add_worktime(db: Database, post_data):
@@ -6260,10 +6282,10 @@ _TRIP_NOT_SAVED = 'Die Fahrt konnte nicht gespeichert werden (Fahrer oder Beleg 
 _TRIP_GONE = 'Die Fahrt gibt es nicht mehr.'
 
 
-def _trip_redirect(person_id, date_from, date_to, error=None):
-    """Zurück zur Fahrtenseite (Person und Zeitraum bleiben); ``error`` zeigt die Seite als Meldung."""
+def _trip_redirect(person_id, date_from, date_to, error=None, day=None):
+    """Zurück zur Fahrtenseite (Person und Zeitraum bleiben); ``error`` zeigt die Seite als Meldung. ``day``: der Start-Tag der gespeicherten Fahrt."""
     location = f"/trips?person={quote(str(person_id or 0), safe='')}{_period_args(date_from, date_to)}"
-    return location + f"&error={quote(error, safe='')}" if error else location
+    return location + (f"&error={quote(error, safe='')}" if error else _saved_args(day, date_from, date_to))
 
 
 def _trip_id(value):
@@ -6355,7 +6377,7 @@ def handle_add_trip(db: Database, post_data):
     kommt als Meldung (``error``) auf die Fahrtenseite; gespeichert wird dann nichts."""
     g = lambda k: post_data.get(k, [''])[0]
     person_id, error = _trip_add(db, post_data)
-    return 303, _trip_redirect(person_id, g('from'), g('to'), error)
+    return 303, _trip_redirect(person_id, g('from'), g('to'), error, g('start_date').strip())
 
 
 def handle_mobile_add_trip(db: Database, post_data):
@@ -6377,7 +6399,7 @@ def handle_update_trip(db: Database, post_data):
             error = _TRIP_GONE
         elif not db.update_trip(trip_id, **fields):
             error = _TRIP_GONE if db.get_trip_by_id(trip_id) is None else _TRIP_NOT_SAVED
-    return 303, _trip_redirect(person_id, g('from'), g('to'), error)
+    return 303, _trip_redirect(person_id, g('from'), g('to'), error, g('start_date').strip())
 
 
 # ── Authentifizierung (TODO #4) ──────────────────────────────────────────────
