@@ -138,8 +138,10 @@ def test_a_failing_update_of_a_later_existing_row_rolls_back_everything(db, logg
     assert logged == []
 
 
-def test_a_new_row_with_an_account_that_does_not_exist_rolls_back_everything(db, logged):
-    """Ohne Trigger: Der Fremdschlüssel auf das Konto scheitert beim Einfügen der neuen Zeile."""
+def test_a_new_row_with_an_account_that_does_not_exist_rolls_back_everything(db, logged, monkeypatch):
+    """Ohne Trigger: Das Konto verschwindet zwischen der Prüfung und dem Schreiben (die Prüfung kennt es hier noch) – der Fremdschlüssel lehnt die neue Zeile ab."""
+    known = db.get_coa_id_to_number_map()
+    monkeypatch.setattr(type(db), 'get_coa_id_to_number_map', lambda self: {**known, 999999: 99999})
     bank = _movement(db)
     _two_rows(db, bank)
     post_data, _options = open_form(db, bank)

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: schema."""
+import contextlib
 import datetime
 import sqlite3
 import os
@@ -407,7 +408,17 @@ class SchemaMixin:
         ''')
 
     def initialize_database(self):
-        conn = self._get_connection()
+        with contextlib.closing(self._get_connection()) as conn:
+            self._create_base_schema(conn)
+
+        # Restliches Schema (Anlagen, Zahlungen, Steuerschlüssel, Indizes, Seeds)
+        self._create_extended_schema()
+
+        # Ensure the default "Kasse" account exists
+        self.ensure_kasse_exists()
+
+    def _create_base_schema(self, conn):
+        """Der erste Teil von ``initialize_database`` auf deren Verbindung: Stand der Datei prüfen, vor einer Umstellung sichern, die Grundtabellen anlegen."""
         cursor = conn.cursor()
 
         # Vor dem (idempotenten) Anlegen festhalten, ob es sich um eine bereits
@@ -416,7 +427,6 @@ class SchemaMixin:
         self._migrate_from_version = cursor.execute("PRAGMA user_version").fetchone()[0]
         from version import APP_VERSION, SCHEMA_VERSION, describe_schema_version
         if self._migrate_from_version > SCHEMA_VERSION:
-            conn.close()
             raise SchemaTooNewError(
                 f"Die Datenbank '{self.db_name}' hat den Stand "
                 f"{describe_schema_version(self._migrate_from_version)}, dieses Programm kennt nur "
@@ -429,11 +439,7 @@ class SchemaMixin:
             # Vor jedem Migrationslauf einer bestehenden Datenbank: ohne Sicherung kein Weg zurück
             # auf die vorherige Version (die Zahl in der Datenbank wird nie zurückgestempelt, die
             # ältere Version öffnet die umgestellte Datenbank nicht)
-            try:
-                self._backup_before_migration(APP_VERSION)
-            except MigrationBackupError:
-                conn.close()
-                raise
+            self._backup_before_migration(APP_VERSION)
 
         # Chart of Accounts = Standard Konto Rahmen, 03/04 in Germany or 07 for Austria
         cursor.execute('''
@@ -860,14 +866,6 @@ class SchemaMixin:
             )
         ''')
 
-        conn.commit()
-        conn.close()
-        
-        # Restliches Schema (Anlagen, Zahlungen, Steuerschlüssel, Indizes, Seeds)
-        self._create_extended_schema()
-
-        # Ensure the default "Kasse" account exists
-        self.ensure_kasse_exists()
     def _create_extended_schema(self):
         """Legt die übrigen Tabellen, Indizes und Seed-Daten an.
 
@@ -980,15 +978,14 @@ class SchemaMixin:
         from version import SCHEMA_VERSION
         migrating = (getattr(self, '_migrate_had_tables', False)
                      and self._migrate_from_version < SCHEMA_VERSION)
-        if migrating:
-            # Die Umstellung läuft in EINER Transaktion – ALTER TABLE eingeschlossen: Bricht sie ab,
-            # ist die Datenbank danach so wie vorher (keine leere Spalte, keine halbe Befüllung),
-            # und der nächste Start versucht es noch einmal.
-            if conn.in_transaction:
-                conn.commit()
-            cursor.execute('BEGIN')
         try:
             if migrating:
+                # Die Umstellung läuft in EINER Transaktion – ALTER TABLE eingeschlossen: Bricht sie ab,
+                # ist die Datenbank danach so wie vorher (keine leere Spalte, keine halbe Befüllung),
+                # und der nächste Start versucht es noch einmal.
+                if conn.in_transaction:
+                    conn.commit()
+                cursor.execute('BEGIN')
                 self._run_migrations(cursor, self._migrate_from_version)
 
             self._ensure_invoice_version_schema(cursor)
@@ -1251,10 +1248,8 @@ class SchemaMixin:
         conn.close()
         if count == 0 and named == 0:
             self.ensure_cash_coa()
-            conn = self._get_connection()
-            conn.execute('''
-                INSERT INTO Accounts (Name, Owner, Number, BIC, BankName, IsCash, SKRAccount)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', ("Kasse", "", "", "", "", 1, DEFAULT_CASH_ACCOUNT))
-            conn.commit()
-            conn.close()
+            with self.transaction() as tx:
+                tx.conn.execute('''
+                    INSERT INTO Accounts (Name, Owner, Number, BIC, BankName, IsCash, SKRAccount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', ("Kasse", "", "", "", "", 1, DEFAULT_CASH_ACCOUNT))

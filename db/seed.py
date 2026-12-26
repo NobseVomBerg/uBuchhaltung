@@ -37,20 +37,15 @@ class SeedMixin:
 
         Quelle: https://help-center.apps.datev.de/documents/1008613
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT COUNT(*) FROM TaxKeys')
-        if cursor.fetchone()[0] > 0:
-            conn.close()
-            return
+        with self.transaction() as tx:
+            if tx.conn.execute('SELECT COUNT(*) FROM TaxKeys').fetchone()[0] > 0:
+                return
 
-        data = self._load_seed_json('tax_keys.json')
-        rows = [(e['code'], e['description'], e['tax_rate'], e['tax_type']) for e in data]
-        cursor.executemany(
-            'INSERT OR IGNORE INTO TaxKeys (Code, Description, TaxRate, TaxType) VALUES (?,?,?,?)',
-            rows)
-        conn.commit()
-        conn.close()
+            data = self._load_seed_json('tax_keys.json')
+            rows = [(e['code'], e['description'], e['tax_rate'], e['tax_type']) for e in data]
+            tx.conn.executemany(
+                'INSERT OR IGNORE INTO TaxKeys (Code, Description, TaxRate, TaxType) VALUES (?,?,?,?)',
+                rows)
     def get_tax_rate_for_bu(self, bu_code: str):
         """Steuersatz für einen BU-Schlüssel aus DB holen.
 
@@ -145,22 +140,17 @@ class SeedMixin:
 
     def _seed_asset_categories(self):
         """Seed der BMF-AfA-Kategorien aus seed_data/asset_categories.json."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT COUNT(*) FROM AssetCategories')
-        if cursor.fetchone()[0] > 0:
-            conn.close()
-            return
+        with self.transaction() as tx:
+            if tx.conn.execute('SELECT COUNT(*) FROM AssetCategories').fetchone()[0] > 0:
+                return
 
-        data = self._load_seed_json('asset_categories.json')
-        rows = [(e['name'], e['useful_life_years'], e['depreciation_method'],
-                 e['coa_id'], e['notes']) for e in data]
-        cursor.executemany('''
-            INSERT INTO AssetCategories (Name, UsefulLifeYears, DepreciationMethod, COA_ID, Notes)
-            VALUES (?, ?, ?, ?, ?)
-        ''', rows)
-        conn.commit()
-        conn.close()
+            data = self._load_seed_json('asset_categories.json')
+            rows = [(e['name'], e['useful_life_years'], e['depreciation_method'],
+                     e['coa_id'], e['notes']) for e in data]
+            tx.conn.executemany('''
+                INSERT INTO AssetCategories (Name, UsefulLifeYears, DepreciationMethod, COA_ID, Notes)
+                VALUES (?, ?, ?, ?, ?)
+            ''', rows)
     def _chart_seed(self):
         """Die Konten der Seed-Dateien: ``(framework, rows, overrides)`` – nur gelesen, nichts geschrieben.
 

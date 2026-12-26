@@ -142,10 +142,14 @@ class WisoImportMixin:
         Returns:
             dict: {imported: int, updated: int, skipped: int, errors: list[str]}
         """
+        with self.transaction() as tx:
+            return self._import_wiso_original_rows(tx.conn, text)
+
+    def _import_wiso_original_rows(self, conn, text: str) -> dict:
+        """:meth:`_import_wiso_original_format` auf der Verbindung ihrer Transaktion."""
         import csv, io, datetime
 
         # BU-Schlüssel → Steuersatz aus DB-Tabelle laden
-        conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute('SELECT Code, TaxRate FROM TaxKeys')
         BU_TO_TAXRATE = {row[0]: row[1] for row in cursor.fetchall()}
@@ -161,7 +165,6 @@ class WisoImportMixin:
                        'WHERE AccountNumber BETWEEN ? AND ?',
                        (LEGACY_CASH_RANGE[0], LEGACY_CASH_RANGE[1]))
         stock_names = {row[0]: row[1] for row in cursor.fetchall()}
-        conn.close()
 
         reader = csv.DictReader(io.StringIO(text), delimiter=';', quotechar='"')
         # Spaltennamen normalisieren (führende/nachgestellte Leerzeichen entfernen)
@@ -308,8 +311,9 @@ class WisoImportMixin:
         # Klammer ist die Beleg-Nr. selbst (DocumentNumber + Datum), nach der
         # auch der Auto-Abgleich gruppiert.
 
-        dup_conn = self._get_connection()
-        dup_cur  = dup_conn.cursor()
+        # Ab hier zählt derselbe Stand für die Duplikatsuche und das Anlegen: Zweimal zugleich importiert, wartet der zweite Lauf und findet die Sätze des ersten
+        conn.execute('BEGIN IMMEDIATE')
+        dup_cur = conn.cursor()
 
         # Zählbasierte Duplikat-Erkennung: innerhalb eines Splits können mehrere
         # Zeilen denselben Schlüssel (Beleg, Datum, Konto, Betrag) haben (z.B.
@@ -541,9 +545,6 @@ class WisoImportMixin:
             except Exception as e:
                 errors.append(f"Zeile {pr['zeile']}: {str(e)}")
 
-        dup_conn.commit()
-        dup_conn.close()
-
         return {
             'imported':          imported,
             'updated':           updated,
@@ -582,14 +583,17 @@ class WisoImportMixin:
         Returns:
             dict: {imported: int, updated: int, skipped: int, errors: list[str]}
         """
+        with self.transaction() as tx:
+            return self._import_wiso_table_rows(tx.conn, text)
+
+    def _import_wiso_table_rows(self, conn, text: str) -> dict:
+        """:meth:`_import_wiso_table_format` auf der Verbindung ihrer Transaktion."""
         import csv, io, datetime
-        
+
         # Lookup-Map für Kategorie-Beschreibung → COA_ID
-        conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute('SELECT Name, ID FROM ChartOfAccounts')
         coa_name_map = {row[0].lower(): row[1] for row in cursor.fetchall()}
-        conn.close()
 
         reader = csv.DictReader(io.StringIO(text), delimiter=';', quotechar='"')
         # Spaltennamen normalisieren (führende/nachgestellte Leerzeichen entfernen)
@@ -613,8 +617,7 @@ class WisoImportMixin:
             text = unicodedata.normalize('NFC', text or '')
             return ' '.join(text.split()).lower()
 
-        conn = self._get_connection()
-        cursor = conn.cursor()
+        conn.execute('BEGIN IMMEDIATE')         # gesucht und geändert wird derselbe Stand
         for i, row in enumerate(reader, 1):
             # Zeilenwerte normalisieren
             row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
@@ -854,9 +857,6 @@ class WisoImportMixin:
 
             except Exception as e:
                 errors.append(f"Zeile {i}: {str(e)}")
-
-        conn.commit()
-        conn.close()
 
         return {
             'imported':  imported,

@@ -112,7 +112,7 @@ READERS = {
     ('db/payment_suggestions.py', 'skonto_offer'): ('Rechnungsseite: Was die Rechnung an Skonto zulässt – dieselbe Frage (skonto_terms) mit dem Kopfsatz und dem Kennzeichen MixedTaxRates der einen '
                                                     'Rechnung; bei einem Beleg mit Steuersatz je Position zählen die Sätze seiner Gruppen, nie sein Kopfsatz; was kein Skonto zulässt, bekommt den '
                                                     'festen Ablehnungssatz'),
-    ('db/schema.py', 'initialize_database'): 'Schema: legt die Spalte Invoices.TaxRate (und den Satz je Position) an, liest nichts',
+    ('db/schema.py', '_create_base_schema'): 'Schema: legt die Spalte Invoices.TaxRate (und den Satz je Position) an, liest nichts',
     ('export/einvoice_model.py', 'build_einvoice'): 'E-Rechnung: Standardsatz der Positionen ohne eigenen Satz, § 19 (Kategorie E)',
     ('export/pdf_invoice.py', 'generate_invoice_pdf'): ('PDF der Rechnung: Summenblock mit EINEM Satz, § 19-Hinweis; mit Steuersatz je Position '
                                                         '(MixedTaxRates, per_item_rates) Spalte „USt“ und eine Zeile je Satzgruppe – der Kopfsatz wird dann nicht gedruckt'),

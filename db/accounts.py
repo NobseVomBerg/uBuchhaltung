@@ -447,15 +447,12 @@ class AccountsMixin:
         """
         if not booking_ids:
             return
-        conn = self._get_connection()
-        cursor = conn.cursor()
         placeholders = ','.join('?' * len(booking_ids))
-        cursor.execute(
-            f'UPDATE Bookings SET DateTax=? WHERE ID IN ({placeholders})',
-            [date_tax] + list(booking_ids),
-        )
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute(
+                f'UPDATE Bookings SET DateTax=? WHERE ID IN ({placeholders})',
+                [date_tax] + list(booking_ids),
+            )
     def mark_datev_export(self, booking_ids: list, date_tax: str):
         """Die Sätze eines DATEV-Stapels als exportiert vermerken – in EINER Transaktion (``BEGIN IMMEDIATE``).
 

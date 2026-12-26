@@ -559,7 +559,7 @@ Standard-Anlagekonto), `Notes`. Seed: 30 BMF-Kategorien.
 | Spalte | Typ | Constraints | Beschreibung |
 |--------|-----|-------------|--------------|
 | ID | INTEGER | PRIMARY KEY AUTOINCREMENT | |
-| InventoryNumber | TEXT | UNIQUE | automatisch `INV-YY-###` |
+| InventoryNumber | TEXT | UNIQUE | automatisch `INV-YY-###`: die höchste des Kaufjahres plus eins, vergeben in der Transaktion des Anlegens |
 | Name | TEXT | NOT NULL | |
 | Description | TEXT | | |
 | AssetCategory_ID | INTEGER | FK → AssetCategories | |

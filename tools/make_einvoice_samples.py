@@ -402,9 +402,9 @@ def main(outdir):
     _setup_demo()
     db = Database()
     normal = _normal_invoice(db)
-    with db._get_connection() as c:                      # nur in der temporären DB
-        c.execute("UPDATE Invoices SET Status='draft', BuyerRouteID=? WHERE ID=?",
-                  (LEITWEG_ID, normal[0]))
+    with db.transaction() as tx:                         # nur in der temporären DB
+        tx.conn.execute("UPDATE Invoices SET Status='draft', BuyerRouteID=? WHERE ID=?",
+                        (LEITWEG_ID, normal[0]))
     exempt_id = _clone_as_exempt(db, normal[0])
     # Skonto: 2 % bei Zahlung in 7 Tagen; der Zahlungshinweis der Demodaten sagt „ohne Abzug“ und passt dazu nicht
     skonto_id = _clone_for_correction(
