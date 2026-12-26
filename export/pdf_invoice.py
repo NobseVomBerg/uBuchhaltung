@@ -46,8 +46,8 @@ def _pct(tax_rate):
     return tax_rate * 100 if tax_rate <= 1 else tax_rate
 
 
-def generate_invoice_pdf(db: Database, invoice_id: int):
-    """PDF für eine bestehende Rechnung erzeugen.
+def generate_invoice_pdf(db: Database, invoice_id: int, missing=None):
+    """PDF für eine bestehende Rechnung erzeugen. ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
 
     Returns:
         tuple: (pdf_bytes, pdf_path) oder (None, None), falls Rechnung/Positionen fehlen
@@ -239,7 +239,7 @@ def generate_invoice_pdf(db: Database, invoice_id: int):
     full_pdf = build_multi_page_pdf(
         flow.finish(), image=image, title=f"{doc_title} {invoice_number}",
         author=seller_company or seller_name, subject=f"{doc_title} an {buyer_company or buyer_name}",
-        facturx_xml=facturx_xml)
+        facturx_xml=facturx_xml, missing=missing)
 
     # PDF-Datei speichern (im Datenbereich des aktuellen Nutzers) unter der
     # Namenskonvention "[Rechnungs-Nr.] [Kundenname]" (todo #2)

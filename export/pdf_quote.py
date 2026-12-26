@@ -28,8 +28,8 @@ def _pct(tax_rate):
 
 
 @one_at_a_time
-def generate_quote_pdf(db: Database, quote_id: int):
-    """PDF für ein bestehendes Angebot erzeugen. Returns (pdf_bytes, pdf_path).
+def generate_quote_pdf(db: Database, quote_id: int, missing=None):
+    """PDF für ein bestehendes Angebot erzeugen. Returns (pdf_bytes, pdf_path). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
 
     Nur für Angebote: Gehört die ID zu einer Rechnung, wird nichts erzeugt und deren
     PDFPath bleibt unberührt (``(None, None)``). Der Name folgt der Regel der Rechnungen
@@ -178,7 +178,7 @@ def generate_quote_pdf(db: Database, quote_id: int):
     D.flow_richtext(flow, closing_text, size=10, leading=14, gap_before=20)
 
     full_pdf = build_multi_page_pdf(flow.finish(), image=image, title=f'Angebot {quote_number}', author=seller_company or seller_name,
-                                    subject=f'Angebot an {buyer_company or buyer_name}')
+                                    subject=f'Angebot an {buyer_company or buyer_name}', missing=missing)
 
     pdf_path = invoice_file_path(quote, 'pdf', db)
     try:

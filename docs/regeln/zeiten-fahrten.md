@@ -44,8 +44,9 @@
 ## Stundenzettel-PDF (`export/pdf_worktime.py`)
 
 - `page_layout(row_count)`: keine Datenzeile/Textzeile unter `BOTTOM_Y`, Summe und Unterschriften zusammen auf der letzten Seite (notfalls eigene Seite), kein Eintrag über zwei Seiten, „Seite n von m“ nur bei mehreren Seiten.
+- **Kopf:** Das Logo ist höchstens 60 pt hoch und bleibt auf der Seite; „Person: Name, Firma“ endet wie die Kundenzeile vor ihm mit „…“ (`customer_line`). `tests/test_document_layout.py`
 - **Info-Spalte:** Art des Tages, auf Wunsch Arbeitsort (`with_location`), Pausenzeiten (beide nur bei Arbeit), auf Wunsch Notiz (`with_notes`), mit „ · “. Häkchen „Mit Notiz“/„Mit Arbeitsort“ **beide beim Laden an**; Adresse nennt immer beide (`notes`, `location`: nur `1`/`true`/`on` schalten ein, ohne Angabe keines).
-- Text **bricht um** (`info_lines`) und endet nach `MAX_INFO_LINES` = 8 Zeilen mit „…“ – nie still abgeschnitten. Gemessen **wie gedruckt** (`printed_text`: WinAnsi) mit Breiten der eingebetteten Schrift (`info_width`).
+- Text **bricht um** (`info_lines`) und endet nach `MAX_INFO_LINES` = 8 Zeilen mit „…“ – nie still abgeschnitten. Gemessen **wie gedruckt** mit Breiten der eingebetteten Schrift (`info_width`; Bausteine in `export/pdf_text.py`).
   **Laufzeit hängt nur von den gedruckten Zeilen ab** (jedes Zeichen höchstens zweimal, nach neun Zeilen Ende); Notiz, Pausentext, Art sind unbegrenzt – nie je Teilstück den ganzen Rest messen. `tests/test_worktime_pdf_info.py`
 
 ## Kundenfilter und leere Tage

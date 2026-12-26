@@ -40,6 +40,15 @@
   - Eine Webadresse, die nicht bis zur Bankspalte passt, verliert `https://`/`http://` und Schrägstriche am Ende, reicht das nicht, wird sie mit
     „…“ gekürzt (`shorten_link`) – sie läuft nie in die Bankverbindung. Die Vorschau der Maske zeigt die Webseite des Kontakts unter der E-Mail.
     `tests/test_contact_website.py`
+- **PDF-Satz** (`export/pdf_document.py`; Breiten und Umbruch für alle PDF in `export/pdf_text.py`): Kein Feld läuft in ein anderes, aus der Seite oder in den Fuß, so lang
+  es ist – es wird erst kleiner, bricht dann um und endet zuletzt mit „…“ (`fitted_lines`), eine Zahl wird nur kleiner (`fitted_size`). Gewöhnliche Belege bleiben Byte für
+  Byte gleich (Golden-Dateien). `tests/test_document_layout.py`
+  - **Positionen:** Was auf eine Seite passt, bleibt zusammen; eine längere beginnt, wo sie an der Reihe ist (mit mindestens vier Zeilen), und läuft Zeile für Zeile weiter. Die
+    Kopfzeile der Tabelle steht nie allein. Menge und Einzelpreis nennen mindestens zwei Nachkommastellen und jede weitere, mit der gerechnet wird (bis sechs, bis vier).
+  - **Fließtext** (Angebot, Zahlungshinweis) hat die Zeilen des Editors: Jede Grenze eines Absatzes beendet eine Zeile, denn der Browser legt nach Enter nur die neue in ein
+    `<div>`. Auszeichnung gilt über Zeilen hinweg, Listen sind Punkte oder Nummern. `tests/test_document_text.py`
+  - **Zeichen:** Was WinAnsi nicht hat („Łukasz“), setzt eine zweite Kodierung derselben Schrift (`pdf_core._encode_page`, `/F1U`; Beispiel `zugferd-zeichen.pdf`). Was die
+    Schrift nicht kennt, steht als „?“ da und wird gemeldet (`invoice_files.missing_text`: `hints` der Rechnung, `warning` des Angebots).
 - **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`, für Rechnung und Angebot);
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
 - **Geschrieben wird nie auf ein vorhandenes Dokument** (`write_document`: Teildatei daneben, dann `os.replace`): Scheitert das Schreiben, bleibt das bisherige, wie es war –

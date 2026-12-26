@@ -11,15 +11,12 @@ denen der Helvetica-Bold-Tabelle) – nur so liegen Beträge rechtsbündig auf e
 dessen Ausgabe ist dieselbe geblieben (``tests/test_pdf_table.py`` hält sie fest).
 """
 from .pdf_core import escape_pdf_string
-from .pdf_document import text_width
-from .pdf_worktime import info_lines, info_width, printed_text
+from .pdf_text import info_lines, info_width, printed_text, text_width
 
 
 def clean(text) -> str:
-    """Ein Text, wie er im PDF steht (``printed_text``), ohne Zeilenumbrüche, Tabulatoren und andere Steuerzeichen – sie ergäben
-    mitten im Text eine neue Zeile des Content-Streams."""
-    printed = printed_text(text)
-    return ' '.join(''.join(' ' if ord(ch) < 32 or ord(ch) == 127 else ch for ch in printed).split())
+    """Ein Text, wie er im PDF steht (``printed_text``), auf einer Zeile: Leerraum am Rand fällt weg, in der Mitte zählt er einmal."""
+    return ' '.join(printed_text(text).split())
 
 
 def width(text: str, size: float, font: str) -> float:

@@ -68,6 +68,17 @@ def one_at_a_time(function):
     return turn
 
 
+MAX_MISSING_IN_TEXT = 10
+
+
+def missing_text(missing):
+    """Der Hinweis zu Zeichen, die das PDF nicht drucken kann – ``None``, wenn es keine gibt."""
+    if not missing:
+        return None
+    shown = sorted(missing)
+    return f"Diese Zeichen kann das PDF nicht drucken, dort steht „?“: {' '.join(shown[:MAX_MISSING_IN_TEXT])}{' …' if len(shown) > MAX_MISSING_IN_TEXT else ''}"
+
+
 def write_document(path, content):
     """Ein Dokument ablegen, ein vorhandenes ersetzen: erst als Teildatei (``<32 Hex-Zeichen>.part``) daneben, dann an seinen Platz (``os.replace``). Scheitert das
     Schreiben (Platte voll), bleibt die bisherige Datei, wie sie war – eine halbe gälte sonst als Dokument der Rechnung und ginge an den Kunden. Die neue hat die Rechte
@@ -441,8 +452,8 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
         dict mit ``pdf_path``/``pdf_filename`` (bzw. ``None``), ``xml_path``/``xml_filename`` und ``error`` (Text oder
         ``None``). Fehlende Angaben stehen auch in ``error`` (das PDF liegt dann trotzdem vor); dann ist ``incomplete``
         wahr: Ein erneutes Erzeugen hilft erst, wenn die Angaben ergänzt sind – anders als bei einem Fehler beim Erzeugen.
-        ``hints``: Sätze zu dem, was die E-Rechnung anders nennt als das PDF (``EInvoice.warnings``) – die Dokumente sind vollständig,
-        der Nutzer soll es wissen.
+        ``hints``: Sätze zu dem, was die E-Rechnung anders nennt als das PDF (``EInvoice.warnings``), und zu Zeichen, die das PDF nicht drucken kann
+        (``missing_text``) – die Dokumente sind vollständig, der Nutzer soll es wissen.
     """
     from .pdf_invoice import generate_invoice_pdf
 
@@ -463,7 +474,8 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
             result['pdf_filename'] = existing_name
             return result
 
-    pdf_bytes, pdf_path = generate_invoice_pdf(db, invoice_id)
+    missing = set()
+    pdf_bytes, pdf_path = generate_invoice_pdf(db, invoice_id, missing)
     if not pdf_bytes or not pdf_path:
         result['error'] = 'PDF konnte nicht erstellt werden.'
         return result
@@ -474,7 +486,7 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
     if with_xml is None:
         with_xml = wants_xrechnung(invoice)
     model = build_einvoice(db, invoice, db.get_invoice_items(invoice_id))
-    result['hints'] = list(model.warnings)
+    result['hints'] = model.warnings + [hint for hint in (missing_text(missing),) if hint]
     gaps = einvoice_gaps(model)
     renewed = overwrite_sent or _col(current, _IDX_STATUS) not in FROZEN_STATUSES
     if with_xml and not gaps:

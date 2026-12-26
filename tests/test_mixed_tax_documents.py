@@ -810,44 +810,38 @@ def test_a_word_without_spaces_wider_than_the_column_breaks_inside_the_word_and_
     assert len(table) >= 4 + length // 45                                                      # das Wort steht auf mehreren Zeilen
 
 
-def test_without_break_words_a_wide_word_stays_whole_as_it_always_did():
-    word = long_word(44)
-
-    assert D._wrap_description(f'Zahlung an {word} erfolgt', 200, 9) == ['Zahlung an', word, 'erfolgt']
-    assert D.text_width(word, 9) > 200
-
-
 def test_a_wide_word_gets_a_line_of_its_own_and_breaks_there_and_the_next_word_goes_on_after_its_last_piece():
     word = long_word(44)
 
-    lines = D._wrap_description(f'Zahlung an {word} erfolgt', 200, 9, break_words=True)
+    lines = D._wrap_description(f'Zahlung an {word} erfolgt', 200, 9)
 
     assert lines[0] == 'Zahlung an' and len(lines) == 3
     assert lines[1] + lines[2].split(' ')[0] == word and lines[2].endswith(' erfolgt')
     assert all(D.text_width(line, 9) <= 200 for line in lines)
 
 
-def test_breaking_inside_words_changes_nothing_when_no_word_is_wider_than_the_column_and_never_loses_a_character():
-    """Eigenschaftsprüfung mit fester Folge der Zufallszahlen: Ohne ein überbreites Wort ist das Ergebnis genau das der alten Regel; mit einem verliert
-    keine Zeile ein Zeichen und keine ist breiter als die Spalte."""
+def test_every_line_is_as_full_as_its_words_allow_and_no_character_is_lost():
+    """Eigenschaftsprüfung mit fester Folge der Zufallszahlen: Keine Zeile ist breiter als die Spalte, keine verliert ein Zeichen, und das erste Wort der nächsten Zeile hätte
+    auf die vorige nicht mehr gepasst – nur ein Wort, das allein breiter ist als die Spalte, beginnt auf eigener Zeile und bricht mitten darin."""
     chance = random.Random(2701)
     alphabet = _WORD_CHARS + 'ÄÖÜäöüß-./,€%'
     wide_seen = 0
     for _ in range(400):
         words = [''.join(chance.choice(alphabet) for _ in range(chance.choice([0, 1, 3, 8, 15, 30, 60]))) for _ in range(chance.randint(0, 14))]
-        text = ''.join(word + chance.choice([' ', ' ', ' ', '  ', ';', ' ; ']) for word in words)
+        text = ' '.join(words)
         width = chance.choice([60, 120, 200, 240])
 
-        plain = D._wrap_description(text, width, 9)
-        broken = D._wrap_description(text, width, 9, break_words=True)
+        lines = D._wrap_description(text, width, 9)
 
-        wide = any(D.text_width(word, 9) > width for word in text.replace(';', ' ').split())
-        wide_seen += wide
+        wide = {word for word in words if D.text_width(word, 9) > width}
+        wide_seen += bool(wide)
+        assert all(D.text_width(line, 9) <= width for line in lines), (text, width)
+        assert ''.join(lines).replace(' ', '') == text.replace(' ', ''), (text, width)
         if not wide:
-            assert broken == plain, (text, width)
-        assert all(D.text_width(line, 9) <= width for line in broken), (text, width)
-        assert ''.join(broken).replace(' ', '') == text.replace(';', '').replace(' ', ''), (text, width)
+            assert ' '.join(lines) == ' '.join(text.split()), (text, width)
+            assert all(D.text_width(f'{line} {after.split(" ")[0]}', 9) > width for line, after in zip(lines, lines[1:])), (text, width)
     assert 40 < wide_seen < 400                                                                # beide Fälle kommen vor
+    assert D._wrap_description('eins; zwei\ndrei;;vier\r\n', 200, 9) == ['eins', 'zwei', 'drei', 'vier'] and D._wrap_description(None, 200, 9) == D._wrap_description(' ; ', 200, 9) == ['']
 
 
 def test_breaking_a_huge_word_takes_time_in_proportion_to_its_length():
@@ -855,7 +849,7 @@ def test_breaking_a_huge_word_takes_time_in_proportion_to_its_length():
     word = long_word(20000)
 
     start = time.perf_counter()
-    lines = D._wrap_description(word, 200, 9, break_words=True)
+    lines = D._wrap_description(word, 200, 9)
     elapsed = time.perf_counter() - start
 
     assert elapsed < 1.0, elapsed

@@ -13,6 +13,7 @@ die genaue Ausgabe; bei absichtlich verdrehtem Markup (das ein Parser-Update and
 die Eigenschaften: nur erlaubte Tags, kein Attribut, kein ``<`` oder ``>`` im Text, wohlgeformt, idempotent.
 """
 import html
+import itertools
 import json
 import random
 import re
@@ -21,7 +22,8 @@ import time
 import pytest
 
 from export import richtext
-from export.pdf_document import _richtext_paragraphs
+from export.pdf_document import Run, _richtext_paragraphs
+from export.einvoice_model import small_business_note
 from export.pdf_invoice import generate_invoice_pdf
 from export.richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext, text_as_richtext
 from server import handlers
@@ -230,6 +232,55 @@ def test_large_inputs_stay_fast(text):
     check_well_formed(out) if out else None
 
 
+@pytest.mark.parametrize('text', ['Preis <' + ' ' * 300_000 + '5', '<' * 100_000, '< p' * 100_000, '<td>' * 100_000 + 'x', '<tr><td>x' * 50_000, 'a\n' * 200_000, '<b>' + ' \n' * 200_000])
+def test_no_text_keeps_the_filter_busy(text):
+    """Der Filter läuft beim Speichern vor jeder anderen Prüfung und hält dabei den ganzen Server auf: Die Laufzeit wächst mit der Länge, nie mit ihrem Quadrat."""
+    started = time.perf_counter()
+    sanitize_richtext(text)
+    small_business_note(-1, f'§ 19 UStG {text}')
+    assert time.perf_counter() - started < 4
+
+
+def test_a_text_with_tags_stays_as_it_is_stored():
+    """Öffnen und Speichern ändert nichts: Umbrüche und Leerraum im Quelltext bleiben, wo Tags stehen – nur einfacher Text bekommt für seine Umbrüche ``<br>``."""
+    for text in ('Wir bieten <span>die\nBüroräume</span>  an.', '<p>eins\n  zwei</p>\n<p>drei</p>', 'eins<br>\nzwei'):
+        assert sanitize_richtext(text) == text
+    assert sanitize_richtext('eins\n\nzwei\r\ndrei  vier') == 'eins<br><br>zwei<br>drei  vier'
+    assert sanitize_richtext('<a>eins\nzwei</a>') == 'eins zwei' == sanitize_richtext('eins zwei')        # im Browser stand dort ein Leerzeichen
+    assert sanitize_richtext('Müller &amp; Söhne &lt;x&gt;') == 'Müller &amp; Söhne &lt;x&gt;' == sanitize_richtext('Müller & Söhne <x>')
+
+
+def _random_tables(chance, numbers, depth=0):
+    """Text mit Tabellen, auch in Zellen, mit Absätzen und Auszeichnung darin; jede zweite Zelle und Zeile ohne End-Tag. Jedes Wort ist ein anderes (``numbers``)."""
+    def words():
+        return ' '.join(f'w{next(numbers)}' for _ in range(chance.randint(0, 2)))
+
+    def cell():
+        kind = chance.randint(0, 6 if depth < 3 else 4)
+        inner = [words(), f'<p>{words()}</p>', f'<p>{words()}<br>{words()}</p><p>{words()}</p>', f'<b>{words()}</b> {words()}', f'<ul><li>{words()}</li><li>{words()}</li></ul>',
+                 _random_tables(chance, numbers, depth + 1) if kind > 4 else ''][min(kind, 5)]
+        return f'<td>{inner}' + chance.choice(['</td>', ''])
+    rows = ''.join('<tr>' + ''.join(cell() for _ in range(chance.randint(0, 3))) + chance.choice(['</tr>', '\n']) for _ in range(chance.randint(0, 3)))
+    return f'<p>{words()}</p><table>{rows}</table>{words()}'
+
+
+def test_no_word_of_a_table_is_lost_or_changes_its_place():
+    chance = random.Random(1926)
+    for _ in range(400):
+        text = _random_tables(chance, itertools.count(1))
+        out = sanitize_richtext(text) or ''
+        check_well_formed(out)
+        assert re.findall(r'w\d+', out) == re.findall(r'w\d+', text), text
+        assert (sanitize_richtext(out) or '') == out, text
+
+
+def test_nested_headings_count_what_they_write():
+    text = '<h1>' * 60 + 'x' + '</h1>' * 60
+    out = sanitize_richtext(text)
+    check_well_formed(out)
+    assert out == '<div><b>' * (MAX_DEPTH // 2) + 'x' + '</b></div>' * (MAX_DEPTH // 2) and sanitize_richtext(out) == out
+
+
 def test_nesting_is_limited_to_max_depth_and_the_text_remains():
     assert MAX_DEPTH == 50
     out = sanitize_richtext('<b>' * 60 + 'Text' + '</b>' * 60)
@@ -319,25 +370,22 @@ def test_legacy_quote_text_stored_raw_is_filtered_when_the_form_shows_it(tmp_db,
 # ── PDF-Satz ─────────────────────────────────────────────────────────────────
 def test_pdf_paragraphs_keep_a_plain_less_than_sign():
     # „<14 Tagen“ ist Text, kein Tag: früher strich die Tag-Entfernung alles bis zum nächsten „>“
-    assert _richtext_paragraphs('Zahlbar in <14 Tagen und >2 % Skonto') == [
-        [('Zahlbar in <14 Tagen und >2 % Skonto', False, False)]]
-    assert _richtext_paragraphs('<b>a < b</b>') == [[('a < b', True, False)]]
-    assert _richtext_paragraphs('x &amp; y &lt;z&gt;') == [[('x & y <z>', False, False)]]
+    assert _richtext_paragraphs('Zahlbar in <14 Tagen und >2 % Skonto') == [[Run('Zahlbar in <14 Tagen und >2 % Skonto')]]
+    assert _richtext_paragraphs('<b>a < b</b>') == [[Run('a < b', bold=True)]]
+    assert _richtext_paragraphs('x &amp; y &lt;z&gt;') == [[Run('x & y <z>')]]
 
 
 def test_pdf_paragraphs_drop_scripts_and_attributes():
-    assert _richtext_paragraphs('<script>alert(1)</script>Text') == [[('Text', False, False)]]
-    assert _richtext_paragraphs('<a href="javascript:alert(1)">klick</a>') == [[('klick', False, False)]]
-    assert _richtext_paragraphs('<p onclick=x>Hallo</p>')[0] == [('Hallo', False, False)]
+    assert _richtext_paragraphs('<script>alert(1)</script>Text') == [[Run('Text')]]
+    assert _richtext_paragraphs('<a href="javascript:alert(1)">klick</a>') == [[Run('klick')]]
+    assert _richtext_paragraphs('<p onclick=x>Hallo</p>') == [[Run('Hallo')]]
     assert _richtext_paragraphs(None) == [] and _richtext_paragraphs('') == []
 
 
 def test_pdf_paragraphs_keep_bold_italic_lists_and_breaks():
-    assert _richtext_paragraphs('<b>fett</b> <i>kursiv</i> normal') == [
-        [('fett', True, False), (' ', False, False), ('kursiv', False, True), (' normal', False, False)]]
-    assert _richtext_paragraphs('Zeile 1<br>Zeile 2') == [[('Zeile 1', False, False)], [('Zeile 2', False, False)]]
-    assert [r for r in _richtext_paragraphs('<ul><li>eins</li><li>zwei</li></ul>') if r and r[0][0]] == [
-        [('• eins', False, False)], [('• zwei', False, False)]]
+    assert _richtext_paragraphs('<b>fett</b> <i>kursiv</i> normal') == [[Run('fett', bold=True), Run(' '), Run('kursiv', italic=True), Run(' normal')]]
+    assert _richtext_paragraphs('Zeile 1<br>Zeile 2') == [[Run('Zeile 1')], [Run('Zeile 2')]]
+    assert _richtext_paragraphs('<ul><li>eins</li><li>zwei</li></ul>') == [[Run('• eins')], [Run('• zwei')]]
 
 
 def test_invoice_pdf_sets_the_payment_terms_with_a_less_than_sign(tmp_db):

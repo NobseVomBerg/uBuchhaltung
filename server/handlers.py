@@ -5784,8 +5784,8 @@ def handle_delete_invoice(db: Database, invoice_id):
     return 303, "/invoice"
 
 
-def handle_quote_pdf_generate(quote_id: int):
-    """PDF für ein bestehendes Angebot erzeugen und ablegen (nur per POST aufgerufen).
+def handle_quote_pdf_generate(quote_id: int, missing=None):
+    """PDF für ein bestehendes Angebot erzeugen und ablegen (nur per POST aufgerufen). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
 
     Returns:
         tuple: ``(pdf_bytes, pdf_path)`` oder ``(None, None)``. Heruntergeladen wird
@@ -5794,7 +5794,7 @@ def handle_quote_pdf_generate(quote_id: int):
     from export.pdf_quote import generate_quote_pdf
     db = Database()
     try:
-        return generate_quote_pdf(db, quote_id)
+        return generate_quote_pdf(db, quote_id, missing)
     except Exception as e:
         import traceback
         print(f"Error generating quote PDF {quote_id}: {e}")
