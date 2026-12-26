@@ -208,6 +208,21 @@ def test_back_to_work_everything_is_there_again(after_anton, program):
 
 
 @NO_NODE
+def test_a_stored_work_day_is_unchanged_after_a_detour(after_anton):
+    """Hier füllt keine Vorlage etwas auf: Der Kunde muss gemerkt sein, auch über zwei Arten hinweg."""
+    before = after_anton.rows('2026-08-04')
+    out = after_anton.use(EDIT + "set('wtKind', 'vacation'); set('wtKind', 'sick'); out.absent = $('wtCustomer').value; set('wtKind', 'work');" + SAVE)
+    assert before[0][:2] == ('work', after_anton.anton) and out['absent'] == '' and after_anton.rows('2026-08-04') == before
+
+
+@NO_NODE
+def test_the_customer_of_the_filter_comes_back_with_the_work(after_anton):
+    """Und nicht der aus der Vorlage."""
+    after_anton.use(NEW + "set('wtKind', 'sick'); set('wtKind', 'work');" + SAVE, after_anton.path(customer=after_anton.berta))
+    assert [row[:2] for row in after_anton.rows()] == [('work', after_anton.berta)]
+
+
+@NO_NODE
 def test_the_kind_chosen_before_the_date_brings_no_template(after_anton):
     after_anton.use(f"set('wtKind', 'holiday'); set('wtDate', '{DAY}');" + SAVE)
     assert after_anton.rows() == [('holiday', None, *NOTHING)]
