@@ -499,8 +499,10 @@ class InvoicesMixin:
                             f"AND {receivable_sql}", [number, *receivable_params]).fetchone():
                 raise InvoiceNotDeletable('Zu dieser Rechnung gibt es eine Forderungsbuchung.')
             # War die Rechnung schon einmal versendet, kann der Kunde ein Dokument mit dieser Nummer haben:
-            # Sie wird nie wieder vergeben, die Lücke bleibt
-            if not self.was_sent_before(invoice_id, conn):
+            # Sie wird nie wieder vergeben, die Lücke bleibt. Das weiß nach dem Löschen nur noch das Protokoll
+            if self.was_sent_before(invoice_id, conn):
+                self._keep_sent_number(conn, invoice_id, number)
+            else:
                 self.release_invoice_number(conn, number)
             conn.execute("DELETE FROM Invoices WHERE ID = ? AND COALESCE(Status, 'draft') = 'draft'",
                          (invoice_id,))

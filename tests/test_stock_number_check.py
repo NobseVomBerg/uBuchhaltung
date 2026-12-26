@@ -112,7 +112,8 @@ NUMBER_COLUMNS = (
 #: Je Spalte eine Seite, die mit Text in dieser Spalte abbricht – gefunden mit einer Probe: Text in die Spalte, danach jede Seite von
 #: ``test_output_sweep.PAGES`` abfragen (``{asset}`` … sind Zeilen des Bestands, ``ROW_SQL``). Seiten mit Zeitraum tragen ihn in der Adresse: Der Zeitraum
 #: des laufenden Jahres träfe den Demo-Tag nur in diesem Jahr. ``Accounts.IsCash`` steht nicht darunter: Mit Text dort bricht keine Seite mehr ab
-#: (``test_text_in_iscash_does_not_break_opening_the_database``).
+#: (``test_text_in_iscash_does_not_break_opening_the_database``). ``NumberRanges.CurrentNumber`` ebenso: Die Seite der Nummernkreise zeigt den Wert, damit er sich
+#: dort berichtigen lässt (``test_number_ranges.test_the_page_shows_a_receipt_range_whose_counter_is_no_whole_number``).
 BREAKING_PAGES = (
     ('Articles.TaxRate', '/masterdata/articles'),
     ('Articles.UnitPrice', '/masterdata/articles'),
@@ -135,7 +136,6 @@ BREAKING_PAGES = (
     ('Invoices.SumNet', '/invoice?' + PERIOD_ALL),
     ('Invoices.TaxAmount', '/invoice?' + PERIOD_ALL),
     ('Invoices.TaxRate', '/invoice/view?id={invoice}'),
-    ('NumberRanges.CurrentNumber', '/masterdata/numberranges'),
     ('Trips.DistanceKm', '/trips?' + PERIOD_ALL),
 )
 

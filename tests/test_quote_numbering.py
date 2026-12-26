@@ -481,7 +481,7 @@ def test_invoices_are_untouched_by_quotes_and_the_other_way_round(world):
     db, own, cust = world
     for _ in range(3):
         _new_quote(world)
-    assert db.fetch_number_ranges('invoice') == [] and db.peek_next_number('invoice', 2026) == (None, None)    # die Angebote legen keinen Kreis an
+    assert db.fetch_number_ranges('invoice') == [] and db.peek_next_number('invoice', 2026) == ('26R001', None)    # die Angebote legen keinen Kreis an
     db.insert_number_range('invoice', 2026, 'R', current_number=7)
     invoice_ranges = db.fetch_number_ranges('invoice')
     assert db.peek_next_number('invoice', 2026)[0] == '26R008'

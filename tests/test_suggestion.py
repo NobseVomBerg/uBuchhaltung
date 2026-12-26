@@ -78,7 +78,7 @@ def test_consume_leaves_the_counter_for_a_number_that_does_not_fit_the_template(
 
 
 def test_consume_never_takes_a_number_above_the_maximum(tmp_db):
-    """Größer als ``MAX_RECEIPT_RUNNING`` wird eine laufende Nummer nie gewertet – auch keine, die kein 64-Bit-Zähler fasste, und keine mit mehr
+    """Größer als ``MAX_RUNNING`` wird eine laufende Nummer nie gewertet – auch keine, die kein 64-Bit-Zähler fasste, und keine mit mehr
     Ziffern, als Python in eine Zahl wandelt; der Zähler bleibt, und es gibt keinen Fehler."""
     tmp_db.insert_number_range('receipt_company', 2026, 'F', '', 7, 'Firma')
     _, range_id = tmp_db.peek_next_number('receipt_company', 2026)

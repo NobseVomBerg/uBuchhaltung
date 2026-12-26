@@ -42,7 +42,7 @@ import uuid
 from db.invoice_lock import FROZEN_STATUSES
 from db.invoices import document_type
 from .einvoice_model import SCOPE_EN16931, SCOPE_XRECHNUNG, build_einvoice, einvoice_gaps, gap_texts
-from .pdf_core import safe_filename_component
+from .pdf_core import cut_bytes, safe_filename_component
 
 # Spaltenindizes der Invoices-Zeile (``SELECT *``), siehe db/schema.py
 _IDX_NUMBER = 1
@@ -106,16 +106,33 @@ def _col(invoice, idx):
     return invoice[idx] if invoice and len(invoice) > idx else None
 
 
+# Länge eines Dateinamens in Bytes (UTF-8): Ein Dateisystem nimmt meist 255, und unter Windows zählt der ganze Pfad (260). ``STEM_BYTES`` hat der Name höchstens – Nummer und
+# Kunde, davon ``NUMBER_BYTES`` die Nummer –, dazu kommen die ID des Belegs und die Endung; in „Fassungen“ steht noch das Datum dahinter (``VERSION_STEM_BYTES``: Der Name
+# davor behält dort Platz für die ID)
+STEM_BYTES = 120
+NUMBER_BYTES = 60
+VERSION_STEM_BYTES = 150
+
+
+def _name_parts(invoice):
+    """Nummer und Kunde eines Belegs als Teile des Dateinamens, ungekürzt."""
+    return (safe_filename_component(_col(invoice, _IDX_NUMBER) or 'DRAFT'),
+            safe_filename_component(_col(invoice, _IDX_BUYER_COMPANY) or _col(invoice, _IDX_BUYER_NAME)))
+
+
 def invoice_file_stem(invoice) -> str:
-    """Dateiname ohne Endung: ``"<Rechnungs-Nr.> <Kundenname>"``.
+    """Dateiname ohne Endung: ``"<Rechnungs-Nr.> <Kundenname>"``, höchstens ``STEM_BYTES`` lang – ein sehr langer Kundenname wird gekürzt.
 
     Beispiel: ``R26003 Malermeister Pinsel``. Fehlt der Kunde, bleibt die
     Rechnungsnummer allein stehen.
     """
-    number = safe_filename_component(_col(invoice, _IDX_NUMBER) or 'DRAFT')
-    customer = safe_filename_component(_col(invoice, _IDX_BUYER_COMPANY)
-                                       or _col(invoice, _IDX_BUYER_NAME))
-    return ' '.join(p for p in (number, customer) if p) or 'Rechnung'
+    number, customer = _name_parts(invoice)
+    return cut_bytes(' '.join(p for p in (cut_bytes(number, NUMBER_BYTES), customer) if p), STEM_BYTES) or 'Rechnung'
+
+
+def _whole_stem(invoice) -> str:
+    """Derselbe Name ungekürzt: So heißen lange Dateien in einem Bestand."""
+    return ' '.join(p for p in _name_parts(invoice) if p) or 'Rechnung'
 
 
 def invoice_dir(invoice=None) -> str:
@@ -129,9 +146,9 @@ def invoice_dir(invoice=None) -> str:
     return os.path.join(userctx.user_data_dir(), 'invoices', year)
 
 
-def _file_names(invoice, extension):
+def _file_names(invoice, extension, stem=None):
     """Die Dateinamen eines Belegs in der Reihenfolge, in der sie zählen, wenn der vorige schon einem anderen Beleg gehört: der einfache, der mit seiner ID, dann mit Zähler."""
-    stem, own_id = invoice_file_stem(invoice), _col(invoice, 0)
+    stem, own_id = stem or invoice_file_stem(invoice), _col(invoice, 0)
     yield f'{stem}.{extension}'
     yield f'{stem} (ID {own_id}).{extension}'
     for number in itertools.count(2):
@@ -205,6 +222,17 @@ def drop_stale_file(old_path, new_path, db=None, invoice_id=None, invoice=None):
     except (OSError, ValueError, TypeError):
         return
     remove_document_file(old_path, db, invoice_id, invoice)
+
+
+def drop_former_files(db, invoice, kind, new_path):
+    """Nach dem Schreiben eines Dokuments seine Vorgänger entfernen (:func:`drop_stale_file`): die Datei am gespeicherten Pfad – Nummer oder Kunde haben sich geändert – und
+    die, die in einem Bestand noch unter dem ungekürzten Namen liegt. Bliebe sie, wäre sie wieder das Dokument der Rechnung, sobald das neue entfernt oder als Fassung
+    abgelegt ist. Könnte sie nach ihrem Namen auch die einer anderen Rechnung sein, bleibt sie (:func:`_may_be_anothers`)."""
+    index, extension, _label = _KINDS[kind]
+    drop_stale_file(_col(invoice, index), new_path, db, _col(invoice, 0), invoice)
+    long_named = _stored_under_whole_name(invoice, extension, db)
+    if long_named and not _may_be_anothers(db, invoice, long_named):
+        drop_stale_file(long_named, new_path, db, _col(invoice, 0), invoice)
 
 
 def remove_document_file(path, db=None, invoice_id=None, invoice=None):
@@ -341,7 +369,9 @@ def version_file_path(invoice_id, filename, year=None):
 
 def _version_name(folder, stem, extension, day):
     """Ein Dateiname im Ordner der Fassungen, der noch nicht vergeben ist:
-    ``<Name> – versendet bis <JJJJ-MM-TT>.<Endung>``, bei Kollision mit Zähler (``… (2)``)."""
+    ``<Name> – versendet bis <JJJJ-MM-TT>.<Endung>``, bei Kollision mit Zähler (``… (2)``). Der Name ist höchstens ``VERSION_STEM_BYTES`` lang:
+    Ein Bestand hat auch längere."""
+    stem = cut_bytes(stem, VERSION_STEM_BYTES)
     name = f"{stem} – versendet bis {day}{extension}"
     counter = 1
     while os.path.exists(os.path.join(folder, name)):
@@ -528,12 +558,17 @@ def _same_file(first, second) -> bool:
         return False
 
 
-def _name_is_shared(db, invoice):
-    """Ergibt eine andere Rechnung denselben Dateinamen (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem die Datei gehört –
-    ihr gespeicherter Pfad kann veraltet sein."""
-    def name(row):
-        return invoice_file_path(row, 'pdf').casefold()
-    return any(_col(row, 0) != _col(invoice, 0) and name(row) == name(invoice) for row in db.fetch_invoices())
+def _may_be_anothers(db, invoice, path):
+    """Heißt die Datei so, wie auch die einer anderen Rechnung heißen kann (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem sie
+    gehört – deren gespeicherter Pfad kann veraltet sein. Verglichen werden die Namen des Schemas (:func:`_file_names`), gekürzt und ungekürzt."""
+    wanted = os.path.splitext(path)[0].casefold()
+
+    def names(row):
+        folder = invoice_dir(row)
+        for stem in {invoice_file_stem(row), _whole_stem(row)}:
+            yield from (os.path.join(folder, name) for name in itertools.islice(_file_names(row, 'pdf', stem), 2))
+    return any(_col(row, 0) != _col(invoice, 0) and any(os.path.splitext(name)[0].casefold() == wanted for name in names(row))
+               for row in db.fetch_invoices())
 
 
 def _drop_document(db, invoice, invoice_id, kind, stored=None):
@@ -547,7 +582,7 @@ def _drop_document(db, invoice, invoice_id, kind, stored=None):
     filed = _col(paths, index)
     other = _col(paths, _IDX_PDF_PATH if kind == 'xml' else _IDX_XML_PATH)
     named = _stored_by_name(invoice, extension, db)
-    if named and not _same_file(named, filed) and _name_is_shared(db, invoice):
+    if named and not _same_file(named, filed) and _may_be_anothers(db, invoice, named):
         named = None
     for path in (filed, named):
         if isinstance(path, str) and os.path.splitext(path)[1].lower() == '.' + extension and not _same_file(path, other):
@@ -609,7 +644,7 @@ def _write_xrechnung(db, invoice, invoice_id, model):
         xml_content = XRechnungGenerator().generate_from_model(model)
         xml_path = invoice_file_path(invoice, 'xml', db)
         write_document(xml_path, xml_content.encode('utf-8'))
-        drop_stale_file(_col(invoice, _IDX_XML_PATH), xml_path, db, invoice_id)
+        drop_former_files(db, invoice, 'xml', xml_path)
         db.update_invoice_xml_path(invoice_id, xml_path)
         return xml_path
     except Exception as e:
@@ -631,7 +666,19 @@ def _is_document_file(path, invoice):
 
 
 def _stored_by_name(invoice, extension, db=None):
-    """Datei am Namensschema suchen (``None``, wenn es sie nicht gibt).
+    """Datei am Namensschema suchen (``None``, wenn es sie nicht gibt) – ist der Name gekürzt (:func:`invoice_file_stem`), danach unter dem ungekürzten:
+    So heißt sie in einem Bestand."""
+    return _stored_under(invoice_file_stem(invoice), invoice, extension, db) or _stored_under_whole_name(invoice, extension, db)
+
+
+def _stored_under_whole_name(invoice, extension, db=None):
+    """Die Datei eines Belegs unter dem ungekürzten Namen; ``None``, wenn es sie nicht gibt oder der Name gar nicht gekürzt ist."""
+    whole = _whole_stem(invoice)
+    return _stored_under(whole, invoice, extension, db) if whole != invoice_file_stem(invoice) else None
+
+
+def _stored_under(stem, invoice, extension, db=None):
+    """Die Datei eines Belegs unter dem Namen ``stem`` (``None``, wenn es sie nicht gibt).
 
     Rechnung: ``invoices/<Jahr des Rechnungsdatums>/…``. Beim Angebot steht im Ordnernamen
     das Jahr der Erzeugung, das der Datensatz nicht kennt – dort zählt der neueste Treffer.
@@ -649,7 +696,7 @@ def _stored_by_name(invoice, extension, db=None):
     else:
         folders = [invoice_dir(invoice)]
     own_id = _col(invoice, 0)
-    plain, with_id = itertools.islice(_file_names(invoice, extension), 2)
+    plain, with_id = itertools.islice(_file_names(invoice, extension, stem), 2)
     for folder in folders:
         for path in (os.path.join(folder, with_id), os.path.join(folder, plain)):
             if _is_document_file(path, invoice) and (db is None or own_id is None or not db.document_path_in_use(path, own_id)):

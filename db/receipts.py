@@ -179,7 +179,7 @@ class ReceiptsMixin:
                     if stored:
                         self.release_receipt_number(conn, stored)
                     if typed:
-                        self._lift_receipt_counters(conn, self._receipt_ranges(conn), typed)
+                        self._lift_counters(conn, self._ranges_of(conn, 'receipt_company'), typed)
             conn.commit()
             if new_number:
                 return ReceiptUpdate(True, new_number, True, stored, None, moved is not None, has_file)

@@ -47,7 +47,7 @@ import traceback
 import unicodedata
 
 import userctx
-from export.pdf_core import LOGO_CONTENT_TYPES, logo_content_matches, logo_extension
+from export.pdf_core import LOGO_CONTENT_TYPES, cut_bytes, logo_content_matches, logo_extension
 from .period import parse_iso_date
 
 BELEGE_DIR = 'Belege'                  # hier legt der Upload ab
@@ -136,15 +136,6 @@ def safe_receipt_name(original):
     return name
 
 
-def _cut_bytes(text, limit):
-    """``text`` auf höchstens ``limit`` Bytes in UTF-8 gekürzt – nie mitten in einem Zeichen; ein gekürzter Rest, der mit Punkt oder
-    Leerzeichen endet, verliert sie. Was ohnehin passt, bleibt, wie es ist."""
-    encoded = text.encode('utf-8')
-    if len(encoded) <= limit:
-        return text
-    return encoded[:limit].decode('utf-8', 'ignore').rstrip('. ')
-
-
 def stored_file_name(number, original):
     """Der Name, unter dem eine hochgeladene Datei abgelegt wird: ``<Nummer>_<Name>`` (ohne Nummer nur ``<Name>``).
 
@@ -153,11 +144,11 @@ def stored_file_name(number, original):
     Zeichen), die Endung bleibt. Ein Name, der ohne Rücksicht auf Groß-/Kleinschreibung ``Konten`` oder ``general`` heißt (so
     heißen die Ordner des Kontoauszug-Imports im Jahresordner), bekommt wie ein Windows-Gerätename einen Unterstrich davor; nur
     der ganze Name ist reserviert, ``Konten.pdf`` ist frei."""
-    prefix = _cut_bytes(safe_file_part(number), NUMBER_BYTES)
+    prefix = cut_bytes(safe_file_part(number), NUMBER_BYTES)
     lead = f'{prefix}_' if prefix else ''
     stem, extension = os.path.splitext(safe_receipt_name(original))
     room = NAME_BYTES - len(lead.encode('utf-8')) - len(extension.encode('utf-8'))
-    name = lead + _cut_bytes(stem, room) + extension
+    name = lead + cut_bytes(stem, room) + extension
     return '_' + name if name.casefold() in _IMPORT_FOLDERS else name
 
 
@@ -565,7 +556,7 @@ def movable_path(db, path, own_id):
 
 def _without_number(name, number):
     """Der Name einer abgelegten Datei ohne die Nummer davor (``<Nummer>_``, wie ``stored_file_name`` sie setzt); trägt er sie nicht, bleibt er ganz."""
-    lead = _cut_bytes(safe_file_part(number), NUMBER_BYTES)
+    lead = cut_bytes(safe_file_part(number), NUMBER_BYTES)
     return name[len(lead) + 1:] if lead and name.startswith(lead + '_') else name
 
 

@@ -15,7 +15,7 @@
   Transaktion nur den Namen. Ein Jahresordner, der ein Link ist, nimmt nichts an.
 * Jedes Belegjahr hat seinen Kreis „Belegnummern Firma“: Hat der Beleg ein Datum in einem Jahr ohne Kreis, entsteht einer (Buchstabe, Zusatz
   und Vorlage des jüngsten Kreises mit Jahreszahl in der Vorlage, Zähler 0; ohne jeden Kreis Buchstabe ``B`` und die Standardvorlage) – nie für ein
-  Jahr, das noch nicht begonnen hat. Eine eigene Nummer hebt einen Zähler nur bis ``MAX_RECEIPT_RUNNING`` und löst nie einen Fehler aus.
+  Jahr, das noch nicht begonnen hat. Eine eigene Nummer hebt einen Zähler nur bis ``MAX_RUNNING`` und löst nie einen Fehler aus.
 * Nur ein gültiges ISO-Datum der Jahre 1900–2200 bestimmt das Belegjahr des Kreises (höchstens das laufende); jedes andere – leer, „0202-05-01“, ein
   Text – gilt als das laufende Jahr und legt nie einen Kreis für ein Jahr an, das es nie gab.
 * Die Antwort nennt je Beleg, ob das Datum aus der Datei stammt (``dateRead``; sonst ist der Tag des Uploads eingesetzt), und die Seite des Belegs
@@ -972,10 +972,10 @@ def test_a_date_that_is_no_valid_date_never_creates_a_circle_for_its_year(server
     pytest.param('26B' + '9' * 5000, id='5000-Ziffern'),
 ])
 def test_an_own_number_beyond_any_counter_is_kept_as_typed_and_lifts_no_counter_and_is_no_error(server_port, circle, number):
-    """Eine eigene Nummer, die zur Vorlage passt, hebt den Zähler auf ihre laufende Nummer – aber nur bis ``MAX_RECEIPT_RUNNING``. Davor löste
+    """Eine eigene Nummer, die zur Vorlage passt, hebt den Zähler auf ihre laufende Nummer – aber nur bis ``MAX_RUNNING``. Davor löste
     eine zu große Zahl einen ``OverflowError`` aus (500) und eine mit 64-Bit-Höchstwert einen Zähler am Anschlag, dessen nächster Schritt
     scheiterte."""
-    assert numbering.MAX_RECEIPT_RUNNING == 999_999_999
+    assert numbering.MAX_RUNNING == 999_999_999
     response = add_receipt(server_port, circle, number=number, number_suggestion='26B001')
     assert response.status == 303 and response.headers['Location'] == '/receipts'
     assert [row[1] for row in circle.db.fetch_receipts()] == [number] and counter(circle.db) == 0

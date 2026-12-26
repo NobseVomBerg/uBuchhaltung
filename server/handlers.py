@@ -52,8 +52,8 @@ from db.invoice_versions import CorrectionInvalid
 from db.invoice_payments import (PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
                                  has_mixed_rates)
 from db.invoice_repair import REBUILD_WARNING
-from db.numbering import (KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, NEW_RANGE, NumberRangeError, new_range_year,
-                          number_format_error)
+from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, MAX_RUNNING, NEW_RANGE, NumberRangeChanged, NumberRangeError,
+                          NumberRangeExists, new_range_year, number_format_error)
 from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
 from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
@@ -696,13 +696,14 @@ BOOKING_DATE_INVALID = 'Bitte ein gültiges Buchungsdatum angeben.'
 TAX_DATE_INVALID = 'Bitte ein gültiges Steuerdatum angeben oder das Feld leer lassen.'
 _YEAR_RANGE = (1900, 2999)
 _USEFUL_LIFE_RANGE = (1, 100)
-_COUNTER_MAX = 999_999_999
+_COUNTER_MAX = MAX_RUNNING
 YEAR_ERROR = 'Bitte ein gültiges Jahr angeben.'
 USEFUL_LIFE_ERROR = 'Bitte eine Nutzungsdauer von 1 bis 100 Jahren angeben.'
 AMOUNT_ERROR = 'Bitte einen gültigen Betrag angeben.'
 ASSET_NAME_ERROR = 'Bitte eine Bezeichnung angeben.'
 PURCHASE_DATE_ERROR = 'Anschaffungsdatum fehlt oder ist ungültig (JJJJ-MM-TT).'
 COUNTER_ERROR = 'Bitte einen gültigen Zählerstand angeben.'
+NUMBER_RANGE_GONE = 'Diesen Nummernkreis gibt es nicht mehr. Es ist nichts gespeichert.'
 PERCENT_ERROR = 'Bitte einen Privatanteil von 0 bis 100 Prozent angeben.'
 SKR_ACCOUNT_ERROR = 'Bitte eine gültige SKR-Kontonummer angeben.'
 #: Die Nummern im Kontenrahmen (SKR04), die ein Bankkonto bzw. die Kasse führen darf, ``(von, bis)`` einschließlich. Das Formular Stammdaten →
@@ -3483,62 +3484,67 @@ def handle_set_dashboard_view(db: Database, post_data):
     return 303, f'/masterdata?msg={VIEW_SAVED}'
 
 
+def _number_range_fields(post_data, empty_counter=None):
+    """Die Felder des Formulars eines Nummernkreises, wie ``insert_number_range`` und ``update_number_range`` sie nehmen, und die Meldung, wenn Jahr, Zählerstand
+    oder Formatvorlage nicht stimmen (sonst ``None``). ``empty_counter``: was ein leerer Zählerstand heißt; ohne Angabe gilt er als ungültig."""
+    number_format = post_data.get('number_format', [''])[0].strip() or DEFAULT_NUMBER_FORMAT
+    fields = {
+        'year': _form_int(post_data.get('year', ['2026'])[0], *_YEAR_RANGE),
+        'letter': post_data.get('letter', ['R'])[0].upper(),
+        'prefix': post_data.get('prefix', [''])[0].upper(),
+        'current_number': _form_int(post_data.get('current_number', [''])[0], 0, _COUNTER_MAX, default=empty_counter),
+        'description': post_data.get('description', [''])[0],
+        'number_format': number_format,
+    }
+    return fields, (YEAR_ERROR if fields['year'] is None else COUNTER_ERROR if fields['current_number'] is None
+                    else number_format_error(number_format))
+
+
+def _number_range_page(error=None, range_id=None):
+    """Zurück auf die Seite der Nummernkreise – mit ``range_id`` in das Formular dieses Kreises –, mit einer Meldung (``?err=``)."""
+    edit = '' if range_id is None else f'/edit?id={range_id}'
+    message = f"{'&' if edit else '?'}err={quote(error, safe='')}" if error else ''
+    return 303, f'/masterdata/numberranges{edit}{message}'
+
+
+def _number_range_exists(fields):
+    """Die Meldung zu einem Kreis, den es schon gibt."""
+    suffix = f", Suffix {fields['prefix']}" if fields['prefix'] else ''
+    return f"Diesen Nummernkreis gibt es schon ({fields['year']}, Buchstabe {fields['letter']}{suffix}). Es ist nichts gespeichert."
+
+
 def handle_add_number_range(db: Database, post_data):
-    """Handle adding a new number range. Eine ungültige Zahl (Jahr, Zählerstand) lehnt die Seite der Nummernkreise mit ihrer
-    Meldung ab (``?err=``), nichts wird geschrieben."""
-    range_type = post_data.get('type', ['invoice'])[0]
-    year = _form_int(post_data.get('year', ['2026'])[0], *_YEAR_RANGE)
-    letter = post_data.get('letter', ['R'])[0].upper()
-    prefix = post_data.get('prefix', [''])[0].upper()
-    current_number = _form_int(post_data.get('current_number', ['0'])[0], 0, _COUNTER_MAX, default=0)
-    description = post_data.get('description', [''])[0]
-    number_format = post_data.get('number_format', ['{yy}{l}{nnn}{s}'])[0].strip() or '{yy}{l}{nnn}{s}'
-    error = (YEAR_ERROR if year is None else COUNTER_ERROR if current_number is None
-             else number_format_error(number_format))
+    """Handle adding a new number range. Eine ungültige Zahl (Jahr, Zählerstand) und einen Kreis, den es schon gibt, lehnt die Seite der
+    Nummernkreise mit ihrer Meldung ab (``?err=``; der vorhandene Kreis steht dann zum Bearbeiten offen), nichts wird geschrieben. Ohne Zählerstand
+    beginnt der Kreis bei 0."""
+    fields, error = _number_range_fields(post_data, empty_counter=0)
     if error:
-        return 303, f"/masterdata/numberranges?err={quote(error, safe='')}"
-
-    db.insert_number_range(
-        range_type=range_type,
-        year=year,
-        letter=letter,
-        prefix=prefix,
-        current_number=current_number,
-        description=description,
-        number_format=number_format
-    )
-
-    return 303, "/masterdata/numberranges"
+        return _number_range_page(error)
+    try:
+        db.insert_number_range(post_data.get('type', ['invoice'])[0], **fields)
+    except NumberRangeExists as existing:
+        return _number_range_page(_number_range_exists(fields), existing.range_id)
+    return _number_range_page()
 
 
 def handle_update_number_range(db: Database, post_data):
-    """Handle updating an existing number range. Ohne gültige ID: 400; eine ungültige Zahl (Jahr, Zählerstand) lehnt die Seite
-    mit ihrer Meldung ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
+    """Handle updating an existing number range. Ohne gültige ID: 400; eine ungültige Zahl (Jahr, Zählerstand), einen Kreis, der schon so
+    heißt, und einen Zähler, der seit dem Öffnen des Formulars weitergezählt hat und jetzt geändert werden soll, lehnt die Seite mit ihrer Meldung ab
+    (``?err=``). In allen Fällen wird nichts geschrieben. ``loaded_number`` ist der Zähler, den das Formular beim Öffnen zeigte: Blieb das Feld,
+    wie es war, bleibt auch der Zähler (``update_number_range``). Ein leeres Feld ist kein Zählerstand: Als 0 gelesen, setzte es ihn still zurück."""
     range_id = _form_id(post_data.get('id', [''])[0])
     if range_id is None:
         return 400, INVALID_REQUEST
-    year = _form_int(post_data.get('year', ['2026'])[0], *_YEAR_RANGE)
-    letter = post_data.get('letter', ['R'])[0].upper()
-    prefix = post_data.get('prefix', [''])[0].upper()
-    current_number = _form_int(post_data.get('current_number', ['0'])[0], 0, _COUNTER_MAX, default=0)
-    description = post_data.get('description', [''])[0]
-    number_format = post_data.get('number_format', ['{yy}{l}{nnn}{s}'])[0].strip() or '{yy}{l}{nnn}{s}'
-    error = (YEAR_ERROR if year is None else COUNTER_ERROR if current_number is None
-             else number_format_error(number_format))
+    fields, error = _number_range_fields(post_data)
     if error:
-        return 303, f"/masterdata/numberranges/edit?id={range_id}&err={quote(error, safe='')}"
-
-    db.update_number_range(
-        range_id=range_id,
-        year=year,
-        letter=letter,
-        prefix=prefix,
-        current_number=current_number,
-        description=description,
-        number_format=number_format
-    )
-
-    return 303, "/masterdata/numberranges"
+        return _number_range_page(error, range_id)
+    try:
+        found = db.update_number_range(range_id, **fields, loaded_number=_form_int(post_data.get('loaded_number', [''])[0], 0, _COUNTER_MAX))
+    except NumberRangeExists:
+        return _number_range_page(_number_range_exists(fields), range_id)
+    except NumberRangeChanged as changed:
+        return _number_range_page(f'{changed} Es ist nichts gespeichert.', range_id)
+    return _number_range_page(None if found else NUMBER_RANGE_GONE)
 
 
 class InvalidRequest(ValueError):
@@ -4600,9 +4606,7 @@ def handle_invoice_save(post_body: bytes):
     except _SaveRefused as refusal:
         return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return _json_body({'success': False, 'error': _save_error_text(e)})
+        return _save_failed(e)
 
 
 def _open_invoice_fields(data):
@@ -5080,9 +5084,22 @@ _NOT_NULL_FIELDS = {
 }
 
 
+NUMBER_TAKEN = 'Diese Nummer ist bereits vergeben.'
+
+
+def _save_failed(exc):
+    """Die Antwort auf eine Ausnahme beim Speichern einer Rechnung oder eines Angebots: der Klartext, der volle Fehler steht im Server-Log – außer bei einer
+    Nummer, die es schon gibt (eine Ablehnung, kein Fehler)."""
+    text = _save_error_text(exc)
+    if text != NUMBER_TAKEN:
+        import traceback
+        traceback.print_exc()
+    return _json_body({'success': False, 'error': text})
+
+
 def _save_error_text(exc):
     """Fehlermeldung zum Speichern einer Rechnung oder eines Angebots im Klartext – ohne
-    SQL-Details und Python-Meldungen (die stehen im Server-Log, der Aufrufer druckt sie)."""
+    SQL-Details und Python-Meldungen (die stehen im Server-Log, ``_save_failed`` druckt sie)."""
     if isinstance(exc, DocumentNotFound):
         return str(exc)
     if isinstance(exc, ForeignKeyError):
@@ -5090,7 +5107,7 @@ def _save_error_text(exc):
     if isinstance(exc, sqlite3.IntegrityError):
         detail = str(exc)
         if detail.startswith('UNIQUE') and 'InvoiceNumber' in detail:
-            return 'Diese Nummer ist bereits vergeben.'
+            return NUMBER_TAKEN
         if detail.startswith('NOT NULL') and detail.rsplit(': ', 1)[-1] in _NOT_NULL_FIELDS:
             reason = f'In einer Position fehlt {_NOT_NULL_FIELDS[detail.rsplit(": ", 1)[-1]]}'
         else:
@@ -5670,9 +5687,7 @@ def handle_quote_save(post_body: bytes):
     except _SaveRefused as refusal:
         return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return json.dumps({'success': False, 'error': _save_error_text(e)}).encode()
+        return _save_failed(e)
 
 
 def _save_quote_update(tx, quote_id, doc):

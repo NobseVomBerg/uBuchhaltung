@@ -24,7 +24,7 @@ from .cii_invoice import build_cii
 from .einvoice_model import (build_einvoice, correction_note_text, correction_notice, exemption_note, log_snapshot_findings,
                              log_unflagged_rates, per_item_rates, replacement_note, skonto_sentence, small_business_note,
                              snapshot_rate_text, unit_display)
-from .invoice_files import drop_stale_file, invoice_file_path, write_document
+from .invoice_files import drop_former_files, invoice_file_path, write_document
 from .richtext import text_as_richtext
 from . import pdf_document as D
 
@@ -249,7 +249,7 @@ def generate_invoice_pdf(db: Database, invoice_id: int, missing=None):
         write_document(pdf_path, full_pdf)
         print(f"PDF saved to: {pdf_path}")
         # Umbenannte Rechnung (neue Nummer/anderer Kunde): Vorgänger entfernen
-        drop_stale_file(invoice[InvoiceCol.PDF_PATH], pdf_path, db, invoice_id)
+        drop_former_files(db, invoice, 'pdf', pdf_path)
         db.update_invoice_pdf_path(invoice_id, pdf_path)
     except Exception as e:
         print(f"Error saving PDF file: {e}")

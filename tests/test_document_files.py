@@ -5,6 +5,7 @@
 
 * ``write_document`` schreibt neben das Dokument und tauscht dann: Ist die Platte voll, bleibt das bisherige – eine halbe Datei gälte als Dokument der Rechnung.
 * Zwei Angebote, deren Nummern zum selben Dateinamen werden, haben zwei Dateien; heißt ein Angebot inzwischen anders, geht seine frühere Datei.
+* Ein sehr langer Kundenname wird im Dateinamen gekürzt: Er hält weder das Versenden noch das Berichtigen oder Zurückholen auf.
 * Angebot und Stundenzettel nennen sich in den Eigenschaften der Datei (Titel im Reiter des Betrachters).
 
 Alle Namen und Nummern sind erfundene Testwerte."""
@@ -20,10 +21,10 @@ from pdfminer.pdfparser import PDFParser
 from pdfminer.utils import decode_text
 
 import server.handlers as handlers
-from export.invoice_files import drop_stale_file, generate_invoice_documents, stored_invoice_document, write_document
+from export.invoice_files import drop_stale_file, generate_invoice_documents, invoice_dir, invoice_file_stem, stored_invoice_document, stored_invoice_path, write_document
 from export.pdf_worktime import generate_worktime_pdf
 from tests.document_helpers import write_file
-from tests.invoice_world import build_world, columns, make_invoice, run_sql, set_invoice_status
+from tests.invoice_world import archived_versions, build_world, columns, make_invoice, make_payload, run_sql, save, save_open, set_invoice_status
 from tests.test_mixed_tax_mask import item, quote_payload
 
 ROUTE = '04011000-1234512345-35'
@@ -321,3 +322,105 @@ def test_a_stored_timesheet_stands_whole_too(world, disk_full):
     with open(path, 'rb') as f:
         assert f.read() == data
     assert os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
+
+
+# ── sehr lange Namen ─────────────────────────────────────────────────────────
+
+LONG_NAME = ('Zweckverband ' + 'Abfall und Wasser ' * 30).strip()
+
+
+def call_customer(world, name):
+    run_sql(world.db, 'UPDATE Contacts SET DisplayName = ? WHERE ID = ?', name, world.cust)
+    run_sql(world.db, 'UPDATE CompanyDetails SET CompanyName = ? WHERE ContactID = ?', name, world.cust)
+
+
+def document_names():
+    """Alle Dateien im Dokumentordner der Rechnungen, nur ihre Namen."""
+    return sorted(name for _folder, _dirs, names in os.walk(os.path.dirname(invoice_dir())) for name in names)
+
+
+@pytest.mark.parametrize('name', [LONG_NAME[:215], LONG_NAME, 'Straßenmeisterei Überlingen ' * 12, '建設' * 120, '🏗' * 120], ids=['215 Zeichen', '552 Zeichen', 'Umlaute', '3 Bytes', '4 Bytes'])
+def test_a_very_long_customer_name_stops_neither_sending_nor_correcting_nor_taking_back(world, name):
+    call_customer(world, name.strip())
+    doc_id = make_invoice(world, buyerReference=ROUTE)
+    code, answer = set_invoice_status(doc_id, 'sent')
+    assert code == 200 and 'nicht erstellt' not in str(answer.get('warning'))
+    row = columns(world.db, doc_id)
+    assert os.path.isfile(row['PDFPath']) and os.path.isfile(row['XMLPath'])
+    corrected = save_open(world, doc_id, paymentTerms='sofort')
+    assert corrected['success'] is True and corrected['documentVersion'] == 2
+    assert set_invoice_status(doc_id, 'draft')[0] == 200
+    assert [(r['Version'], r['Kind'], r['Reason']) for r in archived_versions(world.db, doc_id)] == [
+        (1, 'pdf', 'corrected'), (1, 'xml', 'corrected'), (2, 'pdf', 'reopened'), (2, 'xml', 'reopened')]
+    names = document_names()
+    assert len(names) == 4 and all(n.startswith('26R100 ' + name[:8]) and ' – versendet bis ' in n and len(n.encode()) <= 200 for n in names), names
+
+
+def test_the_name_of_a_document_is_cut_behind_the_number_and_never_in_a_character(world):
+    def stem(number, customer):
+        row = [None] * 60
+        row[1], row[14], row[15] = number, customer, customer
+        return invoice_file_stem(row)
+    assert stem('26R100', 'Malermeister Pinsel') == '26R100 Malermeister Pinsel'
+    whole = 'Zweckverband Abfall und Wasser Landkreis Musterstadt, Körperschaft des öffentlichen Rechts, Rathaus'
+    assert stem('26R100', whole) == f'26R100 {whole}'                              # 108 Bytes: Hier ist noch nichts zu kürzen
+    assert stem('26R100', LONG_NAME) == '26R100 ' + LONG_NAME[:113].rstrip()
+    assert stem('26R100', 'x' * 112 + 'ü') == '26R100 ' + 'x' * 112                 # für das „ü“ bliebe ein Byte
+    assert stem('26R100', 'x' * 112 + ' y') == '26R100 ' + 'x' * 112                # kein Leerzeichen vor der Endung
+    assert stem('9' * 300, 'Malermeister Pinsel') == '9' * 60 + ' Malermeister Pinsel'
+    assert len(stem('ü' * 300, 'ü' * 300).encode()) <= 120
+
+
+def test_a_document_filed_under_the_whole_long_name_is_still_found_and_moves_along(world):
+    """Ein Bestand hat die Datei unter dem ungekürzten Namen: Sie bleibt das Dokument der Rechnung, auch ohne gespeicherten Pfad, und lässt sich zurückholen."""
+    name = LONG_NAME[:240].strip()
+    call_customer(world, name)
+    doc_id = make_invoice(world)
+    path = write_file(os.path.join(invoice_dir(world.db.get_invoice_by_id(doc_id)), f'26R100 {name}.pdf'), b'%PDF-1.4 so ging sie zum Kunden')
+    run_sql(world.db, "UPDATE Invoices SET Status = 'sent' WHERE ID = ?", doc_id)
+    assert stored_invoice_path(world.db, doc_id)[0] == str(path)
+    assert set_invoice_status(doc_id, 'draft')[0] == 200
+    (filed,) = document_names()
+    assert filed.startswith('26R100 Zweckverband Abfall') and ' – versendet bis ' in filed and not os.path.exists(path)
+
+
+@pytest.mark.parametrize('stored', ['gespeichert', 'veraltet', 'leer'])
+def test_a_draft_filed_under_the_whole_long_name_has_one_document_after_making_it_again(world, stored):
+    """Auch wenn der gespeicherte Pfad ins Leere zeigt (der Datenordner ist umgezogen): Bliebe die alte Datei liegen, wäre sie nach der nächsten Änderung
+    wieder das Dokument der Rechnung."""
+    name = LONG_NAME[:240].strip()
+    call_customer(world, name)
+    doc_id = make_invoice(world, buyerReference=ROUTE)
+    folder = invoice_dir(world.db.get_invoice_by_id(doc_id))
+    old = [write_file(os.path.join(folder, f'26R100 {name}.{kind}'), b'alt') for kind in ('pdf', 'xml')]
+    paths = {'gespeichert': [str(path) for path in old], 'veraltet': ['/frueher/26R100.pdf', '/frueher/26R100.xml'], 'leer': [None, None]}[stored]
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ?, XMLPath = ? WHERE ID = ?', *paths, doc_id)
+    made = generate_invoice_documents(world.db, doc_id)
+    assert document_names() == sorted([made['pdf_filename'], made['xml_filename']]) and not any(os.path.exists(path) for path in old)
+    changed = save(make_payload(world, invoiceId=doc_id, invoiceNumber='26R100', orderNumber='neu', buyerReference=ROUTE))
+    assert changed.get('documentRemoved') is True and document_names() == []
+
+
+def test_the_long_named_file_of_another_invoice_stays(world):
+    """„26R1/00“ und „26R100“ ergeben denselben Namen: Zeigt der Pfad der ersten ins Leere, sagt der Name allein nicht, wem die Datei gehört."""
+    name = LONG_NAME[:200].strip()
+    call_customer(world, name)
+    first = make_invoice(world, number='26R1/00')
+    path = write_file(os.path.join(invoice_dir(world.db.get_invoice_by_id(first)), f'26R100 {name}.pdf'), b'%PDF-1.4 der ersten')
+    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/frueher/26R100.pdf' WHERE ID = ?", first)
+    second = make_invoice(world, number='26R100')
+    own = write_file(os.path.join(os.path.dirname(path), f'26R100 {name} (ID {second}).pdf'), b'%PDF-1.4 der zweiten, alt')
+    made = generate_invoice_documents(world.db, second)['pdf_path']
+    assert os.path.exists(path) and stored_invoice_document(world.db, first)[0] == b'%PDF-1.4 der ersten'
+    assert made not in (str(path), str(own)) and not os.path.exists(own)          # mit ihrer ID im Namen gehört die Datei sicher ihr
+
+
+def test_the_long_named_file_of_another_invoice_stays_when_only_the_whole_names_agree(world):
+    """Zwei sehr lange Nummern: Gekürzt heißen die Dateien verschieden, ungekürzt gleich."""
+    call_customer(world, 'Los')
+    first = make_invoice(world, number='N' * 70 + ' Kurt')
+    path = write_file(os.path.join(invoice_dir(world.db.get_invoice_by_id(first)), 'N' * 70 + ' Kurt Los.pdf'), b'%PDF-1.4 der ersten')
+    call_customer(world, 'Kurt Los')
+    second = make_invoice(world, number='N' * 70)
+    assert generate_invoice_documents(world.db, second)['pdf_path'] != str(path)
+    assert os.path.exists(path) and stored_invoice_document(world.db, first)[0] == b'%PDF-1.4 der ersten'
