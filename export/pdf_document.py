@@ -18,9 +18,12 @@ Ein optionales Logo ist als /Logo zeichenbar.
 """
 import re
 import html as _htmlmod
+from collections import Counter
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from .pdf_core import escape_pdf_string, logo_display_size
-from money import fmt_eur, format_de
+from .pdf_text import char_width, fitted_lines, fitted_size, info_lines, laid_text, split_wide_word, text_width
+from money import fmt_eur, format_de, to_minor
 from tax_groups import group_label
 
 # A4 hochkant, Seitenränder
@@ -47,51 +50,8 @@ _RATE_COL_W = 40
 _RATE_PRICE_GAP = 3.2             # Abstand, den der Satz zum Einzelpreis einer Zeile mindestens behält: 3 pt, dazu die Rundung der Textlage auf 0,1 pt
 _MIN_DESC_W = 120                 # so schmal macht ein breiter Einzelpreis die Bezeichnung höchstens
 
-# Helvetica-Zeichenbreiten (AFM, Einheiten/1000 em). Echte Metriken statt
-# Schätzung – nur damit liegen rechtsbündige Spalten exakt auf einer Kante.
-_W_REG = {
-    ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191,
-    '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278,
-    '0': 556, '1': 556, '2': 556, '3': 556, '4': 556, '5': 556, '6': 556, '7': 556,
-    '8': 556, '9': 556, ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556,
-    '@': 1015, 'A': 667, 'B': 667, 'C': 722, 'D': 722, 'E': 667, 'F': 611, 'G': 778,
-    'H': 722, 'I': 278, 'J': 500, 'K': 667, 'L': 556, 'M': 833, 'N': 722, 'O': 778,
-    'P': 667, 'Q': 778, 'R': 722, 'S': 667, 'T': 611, 'U': 722, 'V': 667, 'W': 944,
-    'X': 667, 'Y': 667, 'Z': 611, '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556,
-    '`': 333, 'a': 556, 'b': 556, 'c': 500, 'd': 556, 'e': 556, 'f': 278, 'g': 556,
-    'h': 556, 'i': 222, 'j': 222, 'k': 500, 'l': 222, 'm': 833, 'n': 556, 'o': 556,
-    'p': 556, 'q': 556, 'r': 333, 's': 500, 't': 278, 'u': 556, 'v': 500, 'w': 722,
-    'x': 500, 'y': 500, 'z': 500, '{': 334, '|': 260, '}': 334, '~': 584,
-    'ä': 556, 'ö': 556, 'ü': 556, 'ß': 556, 'Ä': 667, 'Ö': 778, 'Ü': 722, '€': 556,
-    '·': 278, '–': 556, '…': 1000,
-}
-_W_BOLD = {
-    ' ': 278, '!': 333, '"': 474, '#': 556, '$': 556, '%': 889, '&': 722, "'": 238,
-    '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278,
-    '0': 556, '1': 556, '2': 556, '3': 556, '4': 556, '5': 556, '6': 556, '7': 556,
-    '8': 556, '9': 556, ':': 333, ';': 333, '<': 584, '=': 584, '>': 584, '?': 611,
-    '@': 975, 'A': 722, 'B': 722, 'C': 722, 'D': 722, 'E': 667, 'F': 611, 'G': 778,
-    'H': 722, 'I': 278, 'J': 556, 'K': 722, 'L': 611, 'M': 833, 'N': 722, 'O': 778,
-    'P': 667, 'Q': 778, 'R': 722, 'S': 667, 'T': 611, 'U': 722, 'V': 667, 'W': 944,
-    'X': 667, 'Y': 667, 'Z': 611, '[': 333, '\\': 278, ']': 333, '^': 584, '_': 556,
-    '`': 333, 'a': 556, 'b': 611, 'c': 556, 'd': 611, 'e': 556, 'f': 333, 'g': 611,
-    'h': 611, 'i': 278, 'j': 278, 'k': 556, 'l': 278, 'm': 889, 'n': 611, 'o': 611,
-    'p': 611, 'q': 611, 'r': 389, 's': 556, 't': 333, 'u': 611, 'v': 556, 'w': 778,
-    'x': 556, 'y': 556, 'z': 500, '{': 389, '|': 280, '}': 389, '~': 584,
-    'ä': 556, 'ö': 611, 'ü': 611, 'ß': 611, 'Ä': 722, 'Ö': 778, 'Ü': 722, '€': 556,
-    '·': 278, '–': 556, '…': 1000,
-}
-
-
 def _esc(s):
     return escape_pdf_string(str(s if s is not None else ''))
-
-
-def text_width(s, size, font='/F1'):
-    """Exakte Textbreite in pt anhand der Helvetica-AFM-Metriken."""
-    widths = _W_BOLD if font == '/F2' else _W_REG
-    total = sum(widths.get(ch, 556) for ch in str(s))
-    return total / 1000.0 * size
 
 
 def text(ops, x, y, s, font='/F1', size=10):
@@ -111,6 +71,7 @@ def text_right(ops, x_right, y, s, font='/F1', size=10):
 # in 10 pt) mit Abstand zum Wert
 META_LABEL_X = 378
 META_VALUE_X = 470
+OVERHANG = 10             # so weit darf eine Angabe am rechten Rand über ``RIGHT`` hinausragen, bevor sie kleiner wird
 LOGO_TOP = 800            # Oberkante Logo / Meta-Block
 LOGO_BOX_W = 180          # Logo-Darstellung: max. Breite/Höhe in pt (Pixel >> pt
 LOGO_BOX_H = 85           #   ⇒ scharf, nicht verpixelt)
@@ -118,6 +79,7 @@ LOGO_BOX_H = 85           #   ⇒ scharf, nicht verpixelt)
 # Empfängeradresse: gegenüber Absenderzeile etwas tiefer und leicht eingerückt
 ADDR_INDENT = 12         # ~2 Zeichen nach rechts
 ADDR_TOP = 673           # näher an die eigene Anschrift heran
+ADDR_WIDTH = META_LABEL_X - 8 - LEFT - ADDR_INDENT       # bis vor den Titel: Beide stehen auf derselben Höhe
 SENDER_GRAY = "0.4 0.4 0.4"   # eigene Anschrift im Adressfeld dunkelgrau
 
 
@@ -165,46 +127,41 @@ def draw_letterhead(ops, image, title, meta_rows, sender_line, address_lines, su
     my = LOGO_TOP - 8
     for label, value in meta_rows:
         text(ops, META_LABEL_X, my, label, size=10)
-        text(ops, META_VALUE_X, my, str(value), size=10)
-        my -= 14
+        lines, size = fitted_lines(value, RIGHT + OVERHANG - META_VALUE_X, 10, 7.5, 3)          # eine lange Nummer kleiner, dann in zwei Zeilen
+        for line in lines:
+            text(ops, META_VALUE_X, my, line, size=size)
+            my -= 14
 
     # Absenderzeile (klein, dunkelgrau) + Empfängeradresse links – beide um
     # ~2 Zeichen eingerückt (eigene Anschrift gleich ausgerichtet wie die
     # Empfängeradresse).
     if sender_line:
         ops.append(f"{SENDER_GRAY} rg")
-        text(ops, LEFT + ADDR_INDENT, 700, sender_line, font='/F3', size=8)
+        (sender,), size = fitted_lines(sender_line, RIGHT - LEFT - ADDR_INDENT, 8, 6, 1, font='/F3')
+        text(ops, LEFT + ADDR_INDENT, 700, sender, font='/F3', size=size)
         ops.append("0 0 0 rg")
     y = ADDR_TOP
-    for line in address_lines:
-        if line:
+    for address_line in address_lines:
+        for line in fitted_lines(address_line, ADDR_WIDTH, 11, 11, 3)[0] if address_line else ():       # ein langer Name bricht um, statt in den Titel zu laufen
             text(ops, LEFT + ADDR_INDENT, y, line, font='/F1', size=11)
             y -= 15
 
     # Titel: gleiche X-Position wie der Meta-Block oben rechts, auf Höhe der
-    # ersten Empfängeradress-Zeile; kleiner als zuvor, aber größer als die
-    # Tabellen-Header.
-    text(ops, META_LABEL_X, ADDR_TOP, title, font='/F2', size=13)
+    # ersten Empfängeradress-Zeile – tiefer nur, wenn der Meta-Block (Nummern in
+    # mehreren Zeilen) bis dorthin reicht; größer als die Tabellen-Header.
+    title_y = min(ADDR_TOP, my - 2)
+    text(ops, META_LABEL_X, title_y, title, font='/F2', size=13)
+    title_y -= 15
     if subtitle:
-        max_w, size = RIGHT - META_LABEL_X, 9
-        while size > 7 and text_width(subtitle, size) > max_w:
-            size -= 0.5
-        lines, current = [], ''
-        for word in subtitle.split(' '):
-            trial = f'{current} {word}'.strip()
-            if current and text_width(trial, size) > max_w:
-                lines.append(current)
-                current = word
-            else:
-                current = trial
-        lines.append(current)
-        for number, line in enumerate(lines):
-            text(ops, META_LABEL_X, ADDR_TOP - 15 - 11 * number, line, size=size)
+        size = fitted_size(subtitle, RIGHT - META_LABEL_X, 9, 7)
+        for line in fitted_lines(subtitle, RIGHT - META_LABEL_X, size, size, 4)[0]:
+            text(ops, META_LABEL_X, title_y, line, size=size)
+            title_y -= 11
 
-    # Tabelle beginnt unterhalb von Empfängeradresse UND Meta-Block. Zusätzlicher
+    # Tabelle beginnt unterhalb von Empfängeradresse, Meta-Block UND Titel. Zusätzlicher
     # Abstand (~2 Header-Zeilen), damit die Header-Zeile nicht ins Anschriftfenster
     # von Briefumschlägen rutscht.
-    return min(y, my) - 16 - 26
+    return min(y, my, title_y) - 16 - 26
 
 
 #: Schriftgröße der Fußzeile (Anschrift | Kontakt | Bankverbindung) und Abstand zwischen zwei Spalten (pt). Die Kontaktspalte beginnt bei
@@ -216,6 +173,12 @@ FOOTER_COLUMN_GAP = 8
 FOOTER_CONTACT_X = 195
 FOOTER_CONTACT_X_MAX = 235
 FOOTER_BANK_X = 410
+#: Eine Angabe, die nicht in ihre Spalte passt, wird kleiner (bis ``FOOTER_SMALLEST``) und steht auf höchstens zwei Zeilen. ``FOOTER_LINES`` Zeilen haben unter der Trennlinie
+#: Platz; für jede weitere rückt sie eine Zeile hoch (höchstens ``FOOTER_LIFT``: Der Text der Seite endet bei ``PageFlow.bottom``), danach die Zeilen zusammen
+FOOTER_SMALLEST = 6.5
+FOOTER_LINES = 4
+FOOTER_LIFT = 3
+FOOTER_LEADING = 11
 
 
 def footer_value_offset(lines, size=FOOTER_SIZE):
@@ -259,25 +222,35 @@ def draw_footer_columns(ops, line_ops, columns, y_top=66):
 
     columns: Liste von 3 Zeilenlisten. Eine Zeile ist ein Text oder ``(Bezeichnung, Wert)``: Die Bezeichnung steht am Anfang der Spalte, der
     Wert bündig mit den übrigen Werten der Spalte (``footer_value_offset``). ``(Bezeichnung, Wert, True)`` ist eine Webadresse – passt sie nicht
-    bis zur nächsten Spalte, wird sie gekürzt (``shorten_link``) statt hineinzulaufen. Wird tief unten auf der Seite verankert (~3 Zeilen Höhe),
-    sodass sich die Trennlinie nicht verschiebt. Nicht kursiv.
+    bis zur nächsten Spalte, wird sie gekürzt (``shorten_link``) statt hineinzulaufen; alles andere wird kleiner und bricht um (``fitted_lines``).
+    Wird tief unten auf der Seite verankert, sodass sich die Trennlinie nicht verschiebt – außer mehr als ``FOOTER_LINES`` Zeilen brauchen den Platz. Nicht kursiv.
     """
-    line_ops.append(f"{LEFT} {y_top + 8:.1f} m {RIGHT} {y_top + 8:.1f} l S")
     xs = footer_columns_x(columns)
-    ends = xs[1:] + (RIGHT + FOOTER_COLUMN_GAP,)
+    ends = xs[1:] + (RIGHT + OVERHANG + FOOTER_COLUMN_GAP,)
+    laid = []                                                       # je Spalte: x, Abstand der Werte, Zeilen (Bezeichnung oder None, Text, Größe)
     for x, end, lines in zip(xs, ends, columns):
-        yy = y_top - 3            # etwas mehr Abstand unter der Trennlinie
-        offset = footer_value_offset(lines)
+        offset, rows = footer_value_offset(lines), []
         for ln in lines:
-            if isinstance(ln, tuple):
-                label, value = ln[0], ln[1]
-                if len(ln) > 2 and ln[2]:
-                    value = shorten_link(value, end - FOOTER_COLUMN_GAP - x - offset)
+            label, value = (ln[0], ln[1]) if isinstance(ln, tuple) else (None, ln)
+            room = end - FOOTER_COLUMN_GAP - x - (0 if label is None else offset)
+            if isinstance(ln, tuple) and len(ln) > 2 and ln[2]:
+                parts, size = [shorten_link(value, room)], FOOTER_SIZE
+            else:
+                parts, size = fitted_lines(value, room, FOOTER_SIZE, FOOTER_SMALLEST, 2)
+            rows += [(label if not number else None, x if label is None else x + offset, part, size) for number, part in enumerate(parts)]
+        laid.append((x, rows))
+    most = max((len(rows) for _x, rows in laid), default=0)
+    y_top += FOOTER_LEADING * min(max(0, most - FOOTER_LINES), FOOTER_LIFT)
+    leading = min(FOOTER_LEADING, FOOTER_LEADING * (FOOTER_LINES + FOOTER_LIFT) / max(most, 1))
+    line_ops.append(f"{LEFT} {y_top + 8:.1f} m {RIGHT} {y_top + 8:.1f} l S")
+    for x, rows in laid:
+        yy = y_top - 3            # etwas mehr Abstand unter der Trennlinie
+        for label, value_x, value, size in rows:
+            if label is not None:
                 text(ops, x, yy, label + ' ', font='/F1', size=FOOTER_SIZE)        # mit Leerzeichen: Wer den Text liest, trennt Bezeichnung und Wert
-                text(ops, x + offset, yy, value, font='/F1', size=FOOTER_SIZE)
-            elif ln:
-                text(ops, x, yy, ln, font='/F1', size=FOOTER_SIZE)
-            yy -= 11
+            if value or label is not None:
+                text(ops, value_x, yy, value, font='/F1', size=size)
+            yy -= leading
 
 
 # ── Positionstabelle ──────────────────────────────────────────────────────────
@@ -292,40 +265,21 @@ def _fmt_rate(pct):
 
 
 _ROW_LEADING = 13                 # Zeilenabstand innerhalb einer Position
+_HEADER_HEIGHT = 31               # die Kopfzeile der Tabelle samt Abstand zur ersten Position (``_table_header``)
+_MIN_ROW_PART = 4                 # so viele Zeilen einer Position, die länger ist als eine Seite, stehen mindestens unten auf der ersten
 
 
-def _split_wide_word(word, max_w, size):
-    """Ein Wort ohne Leerzeichen in Stücke zerlegen, von denen keines breiter ist als ``max_w`` (``text_width``: dieselbe Rechnung, in ganzen
-    Einheiten der Schrift summiert). Jedes Zeichen wird genau einmal gemessen – die Bezeichnung eines Belegs ist ein Freitext ohne Längengrenze."""
-    pieces, start, units = [], 0, 0
-    for index, char in enumerate(word):
-        width = _W_REG.get(char, 556)
-        if index > start and (units + width) / 1000.0 * size > max_w:
-            pieces.append(word[start:index])
-            start, units = index, 0
-        units += width
-    pieces.append(word[start:])
-    return pieces
-
-
-def _wrap_description(desc, max_w, size, break_words=False):
-    """Bezeichnung in Zeilen zerlegen: ``;`` → Zeilenumbruch, lange Zeilen am
-    Wortrand umbrechen. Liefert immer mindestens eine (ggf. leere) Zeile.
-
-    ``break_words``: Ein Wort, das allein breiter ist als ``max_w``, steht auf einer eigenen Zeile und bricht dort mitten im Wort um
-    (``_split_wide_word``) – sonst läuft es über die Spalte hinaus. Nur der Druck mit Steuersatz je Position setzt es (dort stünde das Wort
-    über der Spalte „USt“); der übrige Druck bricht, wie er immer brach."""
+def _wrap_description(desc, max_w, size):
+    """Bezeichnung in Zeilen zerlegen: ``;`` und Zeilenumbruch trennen Zeilen, lange Zeilen brechen am Wortrand um, ein Wort, das allein breiter ist als ``max_w``, auf
+    eigener Zeile mitten im Wort – sonst liefe es in die Spalten daneben. Liefert immer mindestens eine (ggf. leere) Zeile."""
     lines = []
-    for segment in str(desc or '').split(';'):
-        seg = segment.strip()
-        if not seg:
-            continue
+    for segment in re.split(r'[;\r\n]', str(desc or '')):
         cur = ''
-        for word in seg.split(' '):
-            if break_words and text_width(word, size) > max_w:
+        for word in laid_text(segment).split():
+            if text_width(word, size) > max_w:
                 if cur:
                     lines.append(cur)
-                *whole, cur = _split_wide_word(word, max_w, size)
+                *whole, cur = split_wide_word(word, max_w, size)
                 lines.extend(whole)
                 continue
             trial = (cur + ' ' + word).strip()
@@ -357,8 +311,6 @@ def _note_lines(note, max_w, size):
     „Œ“ noch „—“, „‰“ oder „™“ (sie zählt 556 statt 1000): Ein Grund mit solchen Zeichen liefe über den rechten Rand. Am Wortrand umbrochen, ein Wort, das allein breiter ist als
     die Zeile, mitten im Wort; Leerraum zählt als ein Leerzeichen, ein ``;`` trennt keine Zeile. Höchstens ``_NOTE_MAX_LINES``, die letzte endet dann mit „…“ – nichts fällt weg,
     ohne dass man es sieht. Die Laufzeit hängt nur von den gedruckten Zeilen ab."""
-    # erst zur Laufzeit: ``pdf_worktime`` zieht ``server.pages_worktime`` und damit das Serverpaket herein (gut 0,4 s Importzeit) – das Rechnungs-PDF braucht es nur hierfür
-    from .pdf_worktime import info_lines
     return info_lines(note, max_w, size, _NOTE_MAX_LINES)
 
 
@@ -381,8 +333,21 @@ def _table_header(flow, rate_right=None):
 
 
 def _price_text(it, currency):
-    """Der Einzelpreis einer Position, wie die Tabelle ihn druckt."""
-    return f"{_fmt_money(it.get('price') or 0)} {currency}"
+    """Der Einzelpreis einer Position, wie die Tabelle ihn druckt: auf den Cent, mit mehr Stellen (bis zu vier) nur, wenn er sie hat – 0,035 EUR je kWh sind nicht 0,04 EUR."""
+    price = it.get('price') or 0
+    minor = to_minor(price)
+    return f"{_fmt_money(price) if minor % 100 == 0 else format_de(minor, 4).rstrip('0')} {currency}"
+
+
+def _quantity_text(quantity):
+    """Die Menge mit zwei Nachkommastellen, mit mehr (bis zu sechs) nur, wenn sie sie hat: 0,125 Stunden sind nicht 0,13."""
+    whole, _, fraction = f'{Decimal(str(quantity or 0)):.6f}'.partition('.')
+    return f"{whole},{fraction.rstrip('0').ljust(2, '0')}"
+
+
+def _unit_lines(it):
+    """``(Zeilen, Schriftgröße)`` der Einheit in ihrer Spalte."""
+    return fitted_lines(it.get('unit'), COL_DESC - COL_UNIT - 0.5, 9, 6.5, 3)
 
 
 def _rate_layout(items, currency):
@@ -407,12 +372,16 @@ def draw_item_table(flow, items, *, tax_rate_pct, sum_net, tax_amount, sum_gross
     """Positionstabelle mit rechtsbündigen Geldspalten + Summenblock.
 
     Seitenfähig: passt eine Position nicht mehr auf die Seite, wird umgebrochen
-    und die Kopfzeile auf der Folgeseite wiederholt. Der Summenblock wird nicht
+    und die Kopfzeile auf der Folgeseite wiederholt. Eine Position, die länger ist als
+    eine Seite, beginnt, wo sie an der Reihe ist, und läuft Zeile für Zeile über so viele
+    Seiten, wie sie braucht. Die Kopfzeile steht nie allein am Seitenende. Der Summenblock wird nicht
     von den Positionen getrennt (eigener Umbruch, falls er nicht mehr passt).
 
     items: Liste von Dicts mit pos, quantity, unit, description, price, total.
     Bezeichnungen dürfen mehrzeilig sein (``;`` trennt Zeilen); die übrigen
-    Spalten werden dann oben (top) ausgerichtet.
+    Spalten werden dann oben (top) ausgerichtet. Keine Spalte läuft in die nächste: Eine lange
+    Einheit wird kleiner oder bricht um, eine Zahl wird kleiner, vor einem breiten Einzelpreis
+    endet die Bezeichnung früher.
 
     tax_rate_pct: der Satz im Kopf für die Steuerzeile eines Belegs mit EINEM Satz – eine Zahl (``:g``, mit Punkt: ``5.5``) oder ein fertiger Text, den die Aufrufer
     für einen Beleg mit Momentaufnahme eines Steuersatzes übergeben (mit Komma: ``5,5``, ``einvoice_model.snapshot_rate_text``).
@@ -455,30 +424,48 @@ def draw_item_table(flow, items, *, tax_rate_pct, sum_net, tax_amount, sum_gross
                   f"die Spalte „USt“ berührt den Einzelpreis")
     else:
         rate_right = None
-        desc_max_w = (COL_PRICE_R - _PRICE_ROOM) - COL_DESC
+        widest = max((text_width(_price_text(it, currency), 9) for it in items), default=0.0)
+        desc_max_w = max(COL_PRICE_R - max(_PRICE_ROOM, widest + _RATE_PRICE_GAP) - COL_DESC, _MIN_DESC_W)
+    rows = [(it, _wrap_description(it.get('description'), desc_max_w, 9), *_unit_lines(it)) for it in items]
+    page_lines = int((flow.cont_top - _HEADER_HEIGHT - flow.bottom) // _ROW_LEADING)          # so viele Zeilen hat eine Folgeseite
+
+    def lines_left():
+        return int((flow.y - flow.bottom) // _ROW_LEADING)
+
+    def lines_needed(row):
+        lines = max(len(row[1]), len(row[2]))
+        return lines if lines <= page_lines else _MIN_ROW_PART
+
+    if rows and flow.y - _HEADER_HEIGHT - _ROW_LEADING * lines_needed(rows[0]) < flow.bottom:
+        flow.new_page()
     _table_header(flow, rate_right)
 
-    for it in items:
-        desc_lines = _wrap_description(it.get('description'), desc_max_w, 9, break_words=per_item)
-        row_h = _ROW_LEADING * len(desc_lines)
-        if flow.y - row_h < flow.bottom:
+    for row in rows:
+        it, desc_lines, unit_lines, unit_size = row
+        if lines_left() < lines_needed(row):
             flow.new_page()
             _table_header(flow, rate_right)
         ops = flow.ops
         top_y = flow.y
         # Pos/Menge/Einheit linksbündig, Geldspalten rechtsbündig – oben (top) ausgerichtet
+        quantity, total = _quantity_text(it.get('quantity')), f"{_fmt_money(it.get('total') or 0)} {currency}"
         text(ops, COL_POS, top_y, str(it.get('pos') or ''), size=9)
-        text(ops, COL_QTY, top_y, f"{(it.get('quantity') or 0):.2f}".replace('.', ','), size=9)
-        text(ops, COL_UNIT, top_y, str(it.get('unit') or ''), size=9)
+        text(ops, COL_QTY, top_y, quantity, size=fitted_size(quantity, COL_UNIT - COL_QTY - 1, 9, 6))
+        for number, ln in enumerate(unit_lines):
+            text(ops, COL_UNIT, top_y - _ROW_LEADING * number, ln, size=unit_size)
         if per_item:
             text_right(ops, rate_right, top_y, _fmt_rate(it['rate']), size=9)
         text_right(ops, COL_PRICE_R, top_y, _price_text(it, currency), size=9)
-        text_right(ops, COL_TOTAL_R, top_y, f"{_fmt_money(it.get('total') or 0)} {currency}", size=9)
-        ly = top_y
-        for ln in desc_lines:
-            text(ops, COL_DESC, ly, ln, size=9)
-            ly -= _ROW_LEADING
-        flow.y -= row_h
+        text_right(ops, COL_TOTAL_R, top_y, total, size=fitted_size(total, COL_TOTAL_R - COL_PRICE_R - 0.5, 9, 6))
+        while True:
+            part, desc_lines = desc_lines[:lines_left()], desc_lines[lines_left():]
+            for number, ln in enumerate(part):
+                text(flow.ops, COL_DESC, flow.y - _ROW_LEADING * number, ln, size=9)
+            flow.y -= _ROW_LEADING * max(len(part), len(unit_lines) if flow.ops is ops else 0)
+            if not desc_lines:
+                break
+            flow.new_page()
+            _table_header(flow, rate_right)
 
     # Summenblock samt Hinweis zusammenhalten: passt er nicht mehr, neue Seite (ohne Header).
     note_lines = _note_lines(tax_note, RIGHT - LEFT, _NOTE_SIZE) if tax_note else []
@@ -531,104 +518,175 @@ def draw_item_table(flow, items, *, tax_rate_pct, sum_net, tax_amount, sum_gross
     flow.y = y - 16
 
 
-# ── Fließtext (Einleitungs-/Schlusstext, Phase 1: fett/kursiv + Umbruch) ───────
+# ── Fließtext (Einleitungs-/Schlusstext, Zahlungshinweis): fett, kursiv, unterstrichen, Listen, Umbruch ──
+
+@dataclass(frozen=True)
+class Run:
+    """Ein Stück Fließtext in EINER Auszeichnung."""
+    text: str
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+
+    @property
+    def font(self):
+        return '/F2' if self.bold else '/F3' if self.italic else '/F1'
+
+
+_BLANKS = re.compile(r'[ \t\r\n\f]+')         # Leerraum, an dem eine Zeile umbrechen darf; ein geschütztes Leerzeichen gehört nicht dazu
+_STYLE_TAGS = {'b': 'bold', 'strong': 'bold', 'i': 'italic', 'em': 'italic', 'u': 'underline'}
+_LIST_INDENT = '\xa0' * 4        # je Ebene einer verschachtelten Liste
+
 
 def _richtext_paragraphs(html_text):
-    """contenteditable-HTML in Absätze aus (text, bold, italic)-Runs zerlegen.
+    """contenteditable-HTML in Zeilen aus :class:`Run` zerlegen – dieselben Zeilen, die der Editor zeigt.
 
     Der Text läuft zuerst durch die Positivliste (``richtext.sanitize_richtext``): Altbestand
     und Importe kommen roh aus der Datenbank, und reiner Text mit einem ``<`` (Zahlungstext
-    „<14 Tagen“) bliebe sonst als vermeintliches Tag auf der Strecke."""
+    „<14 Tagen“) bliebe sonst als vermeintliches Tag auf der Strecke.
+
+    Eine Zeile endet an ``<br>`` und an jeder Grenze eines Absatzes, am Anfang wie am Ende: Der Browser legt nach Enter nur die NEUE Zeile in ein ``<div>``, die
+    erste steht davor. Die Auszeichnung gilt über Zeilen hinweg; eine Liste nennt Punkte oder Nummern, eine Ebene tiefer eingerückt."""
     from export.richtext import sanitize_richtext
-    html_text = sanitize_richtext(html_text)
-    if not html_text:
-        return []
-    t = re.sub(r'(?i)<\s*br\s*/?>', '\n', html_text)
-    t = re.sub(r'(?i)<\s*li[^>]*>', '• ', t)
-    t = re.sub(r'(?i)</\s*(p|div|li)\s*>', '\n', t)
-    t = re.sub(r'(?i)<\s*(p|div|ul|ol)[^>]*>', '', t)
-    paragraphs = []
-    for raw in t.split('\n'):
-        runs = []
-        bold = italic = 0
-        pos = 0
-        for m in re.finditer(r'(?i)<\s*(/?)(b|strong|i|em)\s*>', raw):
-            seg = raw[pos:m.start()]
-            if seg:
-                runs.append((_htmlmod.unescape(re.sub(r'<[^>]+>', '', seg)), bold > 0, italic > 0))
-            closing = m.group(1) == '/'
-            tag = m.group(2).lower()
-            if tag in ('b', 'strong'):
-                bold += -1 if closing else 1
-            else:
-                italic += -1 if closing else 1
-            pos = m.end()
-        seg = raw[pos:]
-        if seg:
-            runs.append((_htmlmod.unescape(re.sub(r'<[^>]+>', '', seg)), bold > 0, italic > 0))
-        paragraphs.append(runs)
-    return paragraphs
+    lines, runs, lists, active, bullet = [], [], [], Counter(), ''
+
+    def end_line():
+        nonlocal runs, bullet
+        lines.append([Run(bullet)] + runs if bullet else runs)
+        runs, bullet = [], ''
+
+    for token in re.split(r'(</?[a-z]+>)', sanitize_richtext(html_text) or ''):
+        closing, tag = token.startswith('</'), token.strip('</>') if token.startswith('<') else None
+        if tag is None:
+            text = _BLANKS.sub(' ', _htmlmod.unescape(token))
+            if text and runs or text.strip(' '):                 # Leerraum zwischen zwei Absätzen ist keine Zeile
+                run = Run(text, *(active[style] > 0 for style in ('bold', 'italic', 'underline')))
+                if bullet and run == Run(text):
+                    run = Run(bullet + text)
+                elif bullet:                                     # der Punkt selbst trägt keine Auszeichnung
+                    runs.append(Run(bullet))
+                runs.append(run)
+                bullet = ''
+        elif tag == 'br':
+            end_line()
+        elif tag in _STYLE_TAGS:
+            active[_STYLE_TAGS[tag]] += -1 if closing else 1
+        elif tag != 'span':
+            if runs or bullet and tag == 'li' and closing:
+                end_line()
+            if tag in ('ul', 'ol'):
+                lists.pop() if closing else lists.append(0 if tag == 'ol' else None)
+            elif tag == 'li' and not closing:
+                numbered = lists and lists[-1] is not None
+                if numbered:
+                    lists[-1] += 1
+                bullet = (bullet or _LIST_INDENT * (len(lists) - 1)) + (f'{lists[-1]}. ' if numbered else '• ')     # ein Punkt, der nur eine Liste enthält, steht vor deren erstem
+    if runs or bullet:
+        end_line()
+    return lines
+
+
+def _words(runs):
+    """Die Wörter einer Zeile, je Wort seine Stücke (:class:`Run`): Ein Wort endet am Leerzeichen, nicht an der Auszeichnung – der Punkt hinter einem fetten
+    „Freitag“ gehört zum Wort. Ein geschütztes Leerzeichen trennt nicht."""
+    words, joined = [], False
+    for run in runs:
+        for number, part in enumerate(_BLANKS.split(run.text)):
+            joined = joined and not number
+            if part:
+                piece = replace(run, text=part)
+                if joined:
+                    words[-1].append(piece)
+                else:
+                    words.append([piece])
+                joined = True
+    return words
+
+
+def _width(pieces, size):
+    return sum(text_width(piece.text, size, piece.font) for piece in pieces)
+
+
+def _fitting_words(runs, room, size):
+    """Die Wörter einer Zeile; was samt geschützter Leerzeichen breiter ist als die Zeile (kopierter Text trägt sie manchmal zwischen allen Wörtern), trennt sich doch dort."""
+    for word in _words(runs):
+        if _width(word, size) > room and any('\xa0' in piece.text for piece in word):
+            yield from _words([replace(piece, text=piece.text.replace('\xa0', ' ')) for piece in word])
+        else:
+            yield word
+
+
+def _split_word(word, room, size):
+    """Ein Wort, das allein breiter ist als die Zeile, in Stücke: jedes füllt eine Zeile, auch über einen Wechsel der Auszeichnung hinweg."""
+    parts, used = [[]], 0.0
+    for piece in word:
+        start, chars = 0, laid_text(piece.text)
+        for index, char in enumerate(chars):
+            step = char_width(char, piece.font) / 1000.0 * size
+            if used + step > room and used:
+                parts[-1].append(replace(piece, text=chars[start:index]))
+                parts.append([])
+                start, used = index, 0.0
+            used += step
+        parts[-1].append(replace(piece, text=chars[start:]))
+    return [[piece for piece in part if piece.text] for part in parts]
 
 
 def richtext_to_lines(html_text, *, x=LEFT, max_x=RIGHT, size=10):
-    """Fließtext in fertige Zeilen zerlegen (Grundlage für seitenübergreifenden
-    Satz). Liefert Liste von ``(line_tokens, is_paragraph_end)``.
-    """
-    space_w = text_width(' ', size)
+    """Fließtext in fertige Zeilen zerlegen (Grundlage für seitenübergreifenden Satz). Liefert eine Liste von ``(Wörter, ob der Absatz hier endet)``.
+    Ein Wort, das allein breiter ist als die Zeile (eine Webadresse), bricht mitten im Wort."""
+    room, space = max_x - x, text_width(' ', size)
     out = []
     for runs in _richtext_paragraphs(html_text):
-        words = [(w, b, i) for (txt, b, i) in runs for w in txt.split(' ')]
-        line, line_w = [], 0.0
-        for w, b, i in words:
-            ww = text_width(w, size)
-            if line and (x + line_w + ww > max_x):
+        line, used = [], 0.0
+        for word in _fitting_words(runs, room, size):
+            width = _width(word, size)
+            if line and used + width > room:
                 out.append((line, False))
-                line, line_w = [], 0.0
-            line.append((w, b, i))
-            line_w += ww + space_w
+                line, used = [], 0.0
+            if width > room:
+                *full, word = _split_word(word, room, size)
+                out.extend(([part], False) for part in full)
+                width = _width(word, size)
+            line.append(word)
+            used += width + space
         out.append((line, True))
     return out
 
 
-def draw_text_lines(ops, lines, y, *, x=LEFT, size=10, leading=14, para_gap=4, min_y=None):
-    """Vorbereitete Zeilen setzen. Bricht ab, sobald die nächste Zeile ``min_y``
+def draw_text_lines(ops, line_ops, lines, y, *, x=LEFT, size=10, leading=14, para_gap=4, min_y=None):
+    """Vorbereitete Zeilen setzen (Unterstreichungen als Linien in ``line_ops``). Bricht ab, sobald die nächste Zeile ``min_y``
     unterschreiten würde (Seitenumbruch). Returns ``(neues_y, restzeilen)``.
     """
     for idx, (line, is_end) in enumerate(lines):
         if min_y is not None and y < min_y:
             return y, lines[idx:]
-        _flush_line(ops, line, x, y, size)
+        _flush_line(ops, line_ops, line, x, y, size)
         y -= leading
         if is_end:
             y -= para_gap
     return y, []
 
 
-def draw_richtext(ops, html_text, y, *, x=LEFT, max_x=RIGHT, size=10, leading=14):
-    """Fließtext mit fett/kursiv und Wortumbruch setzen (einseitig). Returns y.
-
-    Die Zeilenbreite dient nur der Umbruch-Entscheidung (Schätzung genügt). Die
-    *Laufweite* übernimmt der PDF-Renderer selbst: pro Zeile wird die Text-Matrix
-    einmal absolut gesetzt, danach schalten aufeinanderfolgende ``Tj`` den Cursor
-    automatisch korrekt weiter – so kleben die Wörter nicht.
-    """
-    if not html_text:
-        return y
-    lines = richtext_to_lines(html_text, x=x, max_x=max_x, size=size)
-    y, _ = draw_text_lines(ops, lines, y, x=x, size=size, leading=leading)
-    return y
-
-
-def _flush_line(ops, line, x, y, size):
-    """Eine Zeile setzen: Matrix einmal absolut, dann Tj-Cursor-Autoadvance."""
+def _flush_line(ops, line_ops, line, x, y, size):
+    """Eine Zeile setzen: die Text-Matrix einmal absolut, danach rückt ``Tj`` den Cursor selbst weiter – so kleben die Wörter nicht."""
     ops.append(f"1 0 0 1 {x:.1f} {y:.1f} Tm")
-    cur_font = None
-    for w, b, i in line:
-        font = '/F2' if b else ('/F3' if i else '/F1')
-        if font != cur_font:
-            ops.append(f"{font} {size} Tf")
-            cur_font = font
-        ops.append(f"({_esc(w)} ) Tj")   # Wort + Leerzeichen, Cursor läuft automatisch
+    cur_font, start = None, None                                 # start: wo eine laufende Unterstreichung begann
+    for number, word in enumerate(line):
+        for index, piece in enumerate(word):
+            if piece.font != cur_font:
+                ops.append(f"{piece.font} {size} Tf")
+                cur_font = piece.font
+            last = index == len(word) - 1
+            ops.append(f"({_esc(piece.text)} ) Tj" if last else f"({_esc(piece.text)}) Tj")    # hinter dem Wort das Leerzeichen
+            end = x + text_width(piece.text, size, piece.font)
+            if piece.underline and start is None:
+                start = x
+            x = end + (text_width(' ', size, piece.font) if last else 0)
+            following = word[index + 1] if not last else line[number + 1][0] if number + 1 < len(line) else None
+            if start is not None and not (following and following.underline):
+                line_ops.append(f"q 0.5 w {start:.1f} {y - 1.5:.1f} m {end:.1f} {y - 1.5:.1f} l S Q")
+                start = None
 
 
 # ── Seitenfluss (mehrseitiger Satz) ───────────────────────────────────────────
@@ -653,9 +711,14 @@ class PageFlow:
         self.ops = ["BT"]
         self.line_ops = []
         self.y = None
+        self._footer = None           # die gesetzte Fußzeile, einmal je Beleg
 
     def _close(self):
-        draw_footer_columns(self.ops, self.line_ops, self.footer_cols)
+        if self._footer is None:
+            self._footer = [], []
+            draw_footer_columns(*self._footer, self.footer_cols)
+        self.ops.extend(self._footer[0])
+        self.line_ops.extend(self._footer[1])
         self.ops.append("ET")
         self.ops.extend(self.line_ops)
         self.pages.append(self.ops)
@@ -679,9 +742,9 @@ def flow_richtext(flow, html_text, *, size=10, leading=14, gap_before=0):
         return
     flow.y -= gap_before
     lines = richtext_to_lines(html_text, size=size)
-    flow.y, remaining = draw_text_lines(flow.ops, lines, flow.y,
+    flow.y, remaining = draw_text_lines(flow.ops, flow.line_ops, lines, flow.y,
                                         size=size, leading=leading, min_y=flow.bottom)
     while remaining:
         flow.new_page()
-        flow.y, remaining = draw_text_lines(flow.ops, remaining, flow.y,
+        flow.y, remaining = draw_text_lines(flow.ops, flow.line_ops, remaining, flow.y,
                                             size=size, leading=leading, min_y=flow.bottom)

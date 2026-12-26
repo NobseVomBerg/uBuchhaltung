@@ -141,7 +141,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
                 fetch('/quote/pdf_generate?id=' + quoteId, {method: 'POST'})
                     .then(r => r.json())
                     .then(d => {
-                        appMsg(d.success ? ('PDF erstellt: ' + d.filename) : ('Fehler: ' + (d.error || '?')), d.success ? 'success' : 'error');
+                        appMsg(d.success ? ('PDF erstellt: ' + d.filename + (d.warning ? ' (' + d.warning + ')' : '')) : ('Fehler: ' + (d.error || '?')), d.success ? (d.warning ? 'warn' : 'success') : 'error');
                         if (d.success && viewer) viewer.location = '/quote/pdf_download?id=' + quoteId + '&inline=1';
                         else if (viewer) viewer.close();
                     })
@@ -605,7 +605,7 @@ def _quote_form_html(db: Database, quote_id=None):
             function _run() {
                 const viewer = window.open('about:blank', '_blank');  // im Klick-Kontext -> kein Popup-Blocker
                 fetch('/quote/pdf_generate?id='+id, {method:'POST'}).then(r=>r.json())
-                    .then(d=>{ if(d.success){ document.getElementById('pdf_exists').value='true'; showMessage('PDF erstellt: '+d.filename, 'success');
+                    .then(d=>{ if(d.success){ document.getElementById('pdf_exists').value='true'; showMessage('PDF erstellt: '+d.filename+(d.warning ? ' ('+d.warning+')' : ''), d.warning ? 'warn' : 'success');
                                               if (viewer) viewer.location = '/quote/pdf_download?id='+id+'&inline=1'; }
                               else { if (viewer) viewer.close(); showMessage('Fehler: '+(d.error||'?'), 'error'); } })
                     .catch(e=>{ if (viewer) viewer.close(); showMessage('Fehler: '+e, 'error'); });

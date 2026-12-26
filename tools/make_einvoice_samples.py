@@ -39,6 +39,8 @@ Ergebnis im Ausgabeordner:
 * ``zugferd-rabatt.pdf``                – eine Rabattzeile mit negativem Einzelpreis: in der E-Rechnung steht das Minus in der Menge (BR-27), daneben ausgeschriebene Einheiten
                                          (Quadratmeter, laufende Meter, Rolle) mit ihrem Code (BR-CL-23)
 * ``zugferd-rundung.pdf``               – die gespeicherte Rechnung nennt einen Cent mehr als ihre Positionen (wie eine importierte Bruttorechnung): ``RoundingAmount`` (BT-114)
+* ``zugferd-zeichen.pdf``               – Zeichen außerhalb von WinAnsi (polnisch, türkisch, griechisch, kyrillisch, „≤“) in gerader, fetter und kursiver Schrift: PDF/A-3b mit
+                                         einer zweiten Kodierung derselben Schriften (Type 0)
 * ``xrechnung-normalfall.xml``          – UBL-XRechnung zur Normalfall-Rechnung
 * ``xrechnung-kleinunternehmer.xml``    – UBL-XRechnung zum Kleinunternehmer-Fall
 * ``xrechnung-berichtigt.xml``          – UBL-XRechnung zur berichtigten Fassung (``cbc:Note``)
@@ -55,6 +57,7 @@ Ergebnis im Ausgabeordner:
 * ``xrechnung-bar.xml``, ``xrechnung-nicht-festgelegt.xml`` – UBL-XRechnung mit ``cbc:PaymentMeansCode`` 10 bzw. 1, ohne ``cac:PayeeFinancialAccount``
 * ``xrechnung-rabatt.xml``              – UBL-XRechnung mit negativer ``cbc:InvoicedQuantity``
 * ``xrechnung-rundung.xml``             – UBL-XRechnung mit ``cbc:PayableRoundingAmount``
+* ``xrechnung-zeichen.xml``             – UBL-XRechnung mit denselben Zeichen
 
 Die drei Beispiele mit Steuersätzen aus den Stammdaten entstehen wie das mit Steuersatz je Position: Das Werkzeug legt die Einträge in seiner
 Demo-Datenbank an (``Database.insert_tax_rate``, erfundene Bezeichnungen und Gründe, Erlöskonten des Standard-Kontenrahmens) und speichert die Entwürfe über den Weg
@@ -284,15 +287,21 @@ DISCOUNT_ITEMS = (
     {'position': 4, 'description': 'Rabatt', 'quantity': 1, 'unit': '', 'unitPrice': -50.0, 'taxRate': 19},
 )
 # Zwei Posten zu je 100,00 € brutto: je 84,03 € netto, aus den Positionen 199,99 € – die Rechnung nennt 168,07 € netto und 200,00 €
+CHARACTER_ITEMS = (
+    {'position': 1, 'description': 'Übersetzung für Łukasz Wiśniewski und Şükrü Yıldız', 'quantity': 0.125, 'unit': 'Std.', 'unitPrice': 80.0, 'taxRate': 19},
+    {'position': 2, 'description': 'Beschriftung „Ελένη“, „Иван Петров“, Maß ≤ 5 m²', 'quantity': 1, 'unit': 'Stk.', 'unitPrice': 12.5, 'taxRate': 19},
+)
+CHARACTER_TERMS = 'Zahlbar an <b>Żółw</b> oder <i>Dvořák</i>.'
 ROUNDING_ITEMS = tuple({'position': position, 'description': f'Artikel {position}', 'quantity': 1, 'unit': 'Stk.', 'unitPrice': 84.03, 'taxRate': 19} for position in (1, 2))
 
 
-def _discount_and_rounding_drafts(db, invoice_id):
-    """Die Beispiele mit Rabattzeile und mit Rundungsbetrag als Entwürfe über den Weg der Maske (``_form_draft``). Den Cent, den die gespeicherte Rechnung mehr nennt als ihre
+def _figure_and_character_drafts(db, invoice_id):
+    """Die Beispiele mit Rabattzeile, mit Rundungsbetrag und mit Zeichen außerhalb von WinAnsi als Entwürfe über den Weg der Maske (``_form_draft``). Den Cent, den die gespeicherte Rechnung mehr nennt als ihre
     Positionen, trägt das Werkzeug nach: Die App rechnet ihre Summen selbst, so eine Rechnung kommt nur aus dem Import. Liefert ``{Name der Dateien: ID}``."""
     drafts = {
         'rabatt': _form_draft(db, invoice_id, 'RA-DEMO-1', [dict(item) for item in DISCOUNT_ITEMS], 'rabatt', taxRate=0.19),
         'rundung': _form_draft(db, invoice_id, 'RU-DEMO-1', [dict(item) for item in ROUNDING_ITEMS], 'rundung', taxRate=0.19),
+        'zeichen': _form_draft(db, invoice_id, 'ZE-DEMO-1', [dict(item) for item in CHARACTER_ITEMS], 'zeichen', taxRate=0.19, paymentTerms=CHARACTER_TERMS),
     }
     with db.transaction() as tx:
         tx.conn.execute('UPDATE Invoices SET SumNet = SumNet + 100, SumGross = SumGross + 100, AmountDue = AmountDue + 100 WHERE ID = ?', (drafts['rundung'],))
@@ -455,8 +464,8 @@ def main(outdir):
     # Leistungszeitraum und Zahlungsart (seit 2.10.0): ein Zeitraum statt des Leistungsdatums, bar und nicht festgelegt
     period_drafts = _period_and_means_drafts(db, normal[0])
 
-    # Rabattzeile (negativer Einzelpreis) samt Einheiten in Worten, und eine Rechnung, die einen Cent mehr nennt als ihre Positionen
-    figure_drafts = _discount_and_rounding_drafts(db, normal[0])
+    # Rabattzeile (negativer Einzelpreis) samt Einheiten in Worten, eine Rechnung, die einen Cent mehr nennt als ihre Positionen, und Zeichen außerhalb von WinAnsi
+    figure_drafts = _figure_and_character_drafts(db, normal[0])
 
     for label, iid in (('normalfall', normal[0]), ('kleinunternehmer', exempt_id), ('skonto', skonto_id),
                        ('steuernummer', tax_number_id), ('steuernummer-kleinunternehmer', tax_number_exempt_id),

@@ -7,7 +7,10 @@ Wird von :mod:`export.pdf_core` genutzt. Aufgaben:
 
 * **Schriften** – Liberation Sans (Regular/Bold/Italic, metrisch kompatibel zu
   Helvetica) wird als TrueType-Untermenge eingebettet. Die Content-Streams
-  bleiben unverändert (WinAnsi-Bytes), das Layout damit ebenfalls.
+  bleiben unverändert (WinAnsi-Bytes), das Layout damit ebenfalls. Zeichen
+  außerhalb von WinAnsi bekommen eine zweite Untermenge derselben Schrift als
+  zusammengesetzte Schrift (Type 0, ``/F1U`` …): Der Code im Content-Stream ist
+  das Unicode-Zeichen, ``CIDToGIDMap`` führt zur Glyphe, ``ToUnicode`` zurück zum Text.
 * **Metadaten** – Info-Dictionary und XMP (``pdfaid`` Part 3 / Conformance B),
   bei E-Rechnungen zusätzlich das Factur-X-Erweiterungsschema.
 * **OutputIntent** mit sRGB-ICC-Profil, Trailer-``/ID``, PDF 1.7.
@@ -107,6 +110,7 @@ def _subset_font(path, chars):
         sub.populate(unicodes=[ord(c) for c in chars])
         sub.subset(font)
         subset.save_font(font, out, opts)
+        order, mapped = {name: number for number, name in enumerate(font.getGlyphOrder())}, font.getBestCmap()
     finally:
         font.close()
 
@@ -116,6 +120,7 @@ def _subset_font(path, chars):
         return round(v * 1000 / upem)
     metrics = {
         'widths': widths,
+        'glyphs': {c: (order[mapped[ord(c)]], round(hmtx[cmap[ord(c)]][0] * 1000 / upem)) for c in chars if ord(c) in mapped},   # Zeichen → (Glyphe der Untermenge, Breite)
         'bbox': [scale(head.xMin), scale(head.yMin), scale(head.xMax), scale(head.yMax)],
         'ascent': scale(hhea.ascent), 'descent': scale(hhea.descent),
         'cap_height': scale(getattr(os2, 'sCapHeight', 0) or 0.7 * upem),
@@ -220,9 +225,50 @@ class _Objects:
                             + data + b'\nendstream')
 
 
+def _descriptor(psname, metrics, flags, stem_v, file_num) -> bytes:
+    return (f'<< /Type /FontDescriptor /FontName /{psname} /Flags {flags} '
+            f'/FontBBox [{" ".join(str(v) for v in metrics["bbox"])}] /ItalicAngle {metrics["italic_angle"]:g} '
+            f'/Ascent {metrics["ascent"]} /Descent {metrics["descent"]} /CapHeight {metrics["cap_height"]} '
+            f'/StemV {stem_v} /FontFile2 {file_num} 0 R >>').encode('latin-1')
+
+
+def _to_unicode(chars) -> bytes:
+    """Die ToUnicode-Tabelle einer Schrift, deren Codes die Unicode-Zeichen selbst sind (höchstens 100 Einträge je Block)."""
+    codes = [f'{ord(c):04X}' for c in chars]
+    blocks = ''.join(f'{len(part)} beginbfchar\n' + ''.join(f'<{code}> <{code}>\n' for code in part) + 'endbfchar\n'
+                     for part in (codes[start:start + 100] for start in range(0, len(codes), 100)))
+    return ('/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n'
+            '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n'
+            '1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n' + blocks +
+            'endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n').encode('ascii')
+
+
+def _put_extended_font(objs, font, chars, numbers):
+    """Die Schrift ``font`` für Zeichen außerhalb von WinAnsi als Type-0-Schrift (Identity-H): der Code ist das Zeichen selbst (U+0000 bis U+FFFF – die Schrift kennt keines
+    darüber). ``numbers``: die sechs Objektnummern (Schrift, CID-Schrift, Descriptor, Schriftdatei, CIDToGIDMap, ToUnicode)."""
+    file_name, base, stem_v, italic = FONT_FILES[font]
+    type0, cid_font, descriptor, file_num, gid_map, to_unicode = numbers
+    chars = sorted(chars)
+    data, metrics = _subset_font(os.path.join(_DIR, 'fonts', file_name), chars)
+    psname = f'{_font_tag(base, chars)}+{base}'
+    glyphs = metrics['glyphs']
+    table = bytearray(2 * (ord(chars[-1]) + 1))
+    for c in chars:
+        table[2 * ord(c):2 * ord(c) + 2] = glyphs[c][0].to_bytes(2, 'big')
+    objs.put(type0, (f'<< /Type /Font /Subtype /Type0 /BaseFont /{psname} /Encoding /Identity-H '
+                     f'/DescendantFonts [{cid_font} 0 R] /ToUnicode {to_unicode} 0 R >>').encode('latin-1'))
+    widths = ' '.join(f'{ord(c)} [{glyphs[c][1]}]' for c in chars)
+    objs.put(cid_font, (f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{psname} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> '
+                        f'/FontDescriptor {descriptor} 0 R /CIDToGIDMap {gid_map} 0 R /DW 1000 /W [{widths}] >>').encode('latin-1'))
+    objs.put(descriptor, _descriptor(psname, metrics, 4 | (64 if italic else 0), stem_v, file_num))
+    objs.put_stream(file_num, f'/Length1 {len(data)} /Filter /FlateDecode', zlib.compress(data))
+    objs.put_stream(gid_map, '/Filter /FlateDecode', zlib.compress(bytes(table)))
+    objs.put_stream(to_unicode, '/Filter /FlateDecode', zlib.compress(_to_unicode(chars)))
+
+
 def assemble_pdf(page_streams, image=None, page_size=(595, 842), title='Dokument',
                  author='', subject='', producer='uBuchhaltung', facturx_xml=None,
-                 created=None) -> bytes:
+                 created=None, extended=None) -> bytes:
     """PDF/A-3b-Dokument aus Seiteninhalten (WinAnsi-Bytes) zusammensetzen.
 
     Args:
@@ -230,6 +276,8 @@ def assemble_pdf(page_streams, image=None, page_size=(595, 842), title='Dokument
         image: optionales Logo-dict (siehe ``pdf_core.load_image_xobject``).
         facturx_xml: CII-XML (``bytes``) für den Anhang ``factur-x.xml`` oder ``None``.
         created: Zeitstempel (UTC); Standard: jetzt.
+        extended: Zeichen außerhalb von WinAnsi je Schrift (``{'/F1': {'Ł'}}``); die
+            Content-Streams zeigen sie mit ``/F1U``.
     """
     width, height = page_size
     created = created or datetime.now(timezone.utc).replace(microsecond=0)
@@ -252,13 +300,14 @@ def assemble_pdf(page_streams, image=None, page_size=(595, 842), title='Dokument
     for f in used_fonts:
         font_nums[f] = objs.reserve()
         font_objs[f] = (objs.reserve(), objs.reserve())      # Descriptor, FontFile2
+    extended_nums = {f: objs.reserve(6) for f in sorted(extended or {})}
 
     image_num = objs.reserve() if image is not None else None
     xmp_num, icc_num, intent_num, info_num = (objs.reserve() for _ in range(4))
     fx_nums = (objs.reserve(), objs.reserve()) if facturx_xml is not None else None
 
     # Seiten + Inhalte
-    font_res = ' '.join(f'{f} {font_nums[f]} 0 R' for f in used_fonts)
+    font_res = ' '.join([f'{f} {font_nums[f]} 0 R' for f in used_fonts] + [f'{f}U {numbers[0]} 0 R' for f, numbers in extended_nums.items()])
     xobj = f' /XObject << /Logo {image_num} 0 R >>' if image_num else ''
     resources = f'<< /Font << {font_res} >>{xobj} >>'
     objs.put(pages_root, f'<< /Type /Pages /Kids [{" ".join(f"{p} 0 R" for p in page_nums)}] '
@@ -282,12 +331,10 @@ def assemble_pdf(page_streams, image=None, page_size=(595, 842), title='Dokument
             f'<< /Type /Font /Subtype /TrueType /BaseFont /{psname} /FirstChar 32 /LastChar 255 '
             f'/Widths [{widths}] /FontDescriptor {desc_num} 0 R /Encoding /WinAnsiEncoding >>'
         ).encode('latin-1'))
-        objs.put(desc_num, (
-            f'<< /Type /FontDescriptor /FontName /{psname} /Flags {flags} '
-            f'/FontBBox [{" ".join(str(v) for v in m["bbox"])}] /ItalicAngle {m["italic_angle"]:g} '
-            f'/Ascent {m["ascent"]} /Descent {m["descent"]} /CapHeight {m["cap_height"]} '
-            f'/StemV {stem_v} /FontFile2 {file_num} 0 R >>').encode('latin-1'))
+        objs.put(desc_num, _descriptor(psname, m, flags, stem_v, file_num))
         objs.put_stream(file_num, f'/Length1 {len(data)} /Filter /FlateDecode', zlib.compress(data))
+    for f, numbers in extended_nums.items():
+        _put_extended_font(objs, f, extended[f], numbers)
 
     if image_num:
         objs.put_stream(

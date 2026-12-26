@@ -23,15 +23,14 @@ eingebetteten Schrift) – die Zeile wird entsprechend höher, und die Seitenver
 Textzeilen statt mit Tabellenzeilen.
 """
 import datetime
-import functools
 import io
 import os
-import re
 import zipfile
 from db import Database
 from .invoice_files import write_document
-from .pdf_core import (escape_pdf_string, load_image_xobject, build_multi_page_pdf, logo_display_size,
-                       resolve_logo_path, to_winansi_bytes)
+from . import pdf_text
+from .pdf_core import escape_pdf_string, load_image_xobject, build_multi_page_pdf, logo_display_size, resolve_logo_path
+from .pdf_text import printed_text
 from server.pages_worktime import (compute_hours, compute_minutes, crosses_midnight, entry_matches_customer,
                                    format_hours, workdays_label, CUSTOMER_ALL, CUSTOMER_NONE, KIND_LABELS, WEEKDAYS)
 
@@ -61,8 +60,11 @@ PAGE_NUMBER_Y = 40       # „Seite n von m“
 PAGE_RIGHT_X = 555       # rechter Rand (A4 595 pt, links stehen die Spalten ab 40 pt)
 CUSTOMER_LINE_Y = 765    # „Kunde: …“ unter der Zeile „Zeitraum“ (nur mit Kundenfilter), vor dem Tabellenkopf bei HEADER_Y
 CUSTOMER_LINE_SIZE = 9
-CUSTOMER_LINE_WIDTH = 380      # ab x = 40 – das Logo beginnt bei x = 430
+LOGO_X, LOGO_Y = 430, 770      # linke untere Ecke des Logos; es ist höchstens so groß, dass es auf der Seite bleibt (A4: 842 pt hoch)
+LOGO_WIDTH, LOGO_HEIGHT = 150, 60
+CUSTOMER_LINE_WIDTH = 380      # ab x = 40 – das Logo beginnt bei ``LOGO_X``
 CUSTOMER_LINE_CHARS = 200      # so viele Zeichen des Namens werden höchstens betrachtet
+PERSON_LINE_SIZE = 10
 
 # Unter der letzten Datenzeile: Summenzeile, dann der Unterschriftenblock (Ort/Datum, Linie, Name, Firma)
 SUM_GAP = 3                    # Summenzeile unter dem Platz der nächsten Datenzeile
@@ -76,7 +78,6 @@ FOOTER_HEIGHT = SUM_GAP + SIGNATURE_GAP + SIGNATURE_LINE_DROP + SIGNATURE_COMPAN
 INFO_WIDTH = PAGE_RIGHT_X - COL_X['info']     # Breite der Info-Spalte bis zum rechten Rand
 MAX_INFO_LINES = 8                            # höchstens so viele Textzeilen je Eintrag; danach steht „…“
 LINES_PER_PAGE = int((TABLE_TOP - BOTTOM_Y) // ROW_H) + 1
-_WORD = re.compile(r'\S+')
 
 
 def page_layout(rows):
@@ -101,95 +102,24 @@ def page_layout(rows):
     return counts
 
 
-@functools.lru_cache(maxsize=1)
-def _glyph_widths():
-    """Breite jedes druckbaren Zeichens (cp1252) der eingebetteten Schrift in 1/1000 Geviert – aus der Schrift selbst
-    (``pdfa.FONT_FILES['/F1']``), nicht aus der Helvetica-Tabelle: Dort fehlen Zeichen (ein Geviertstrich ist fast doppelt so
-    breit wie der Ersatzwert), und einzelne weichen ab (``ß``, ``·``)."""
-    from fontTools.ttLib import TTFont
-    from . import pdfa
-    font = TTFont(os.path.join(os.path.dirname(os.path.abspath(pdfa.__file__)), 'fonts', pdfa.FONT_FILES['/F1'][0]))
-    units, cmap, metrics = font['head'].unitsPerEm, font.getBestCmap(), font['hmtx']
-    widths = {}
-    for code in range(32, 256):
-        try:
-            char = bytes([code]).decode('cp1252')
-        except UnicodeDecodeError:
-            continue
-        glyph = cmap.get(ord(char))
-        if glyph:
-            widths[char] = metrics[glyph][0] * 1000.0 / units
-    return widths
-
-
-def printed_text(text):
-    """Der Text, wie er im PDF steht: Zeichen außerhalb von WinAnsi ersetzt (``to_winansi_bytes``), ein unbekanntes
-    als ``?``. Umbrochen und gemessen wird dieser Text – sonst zählte ein Pfeil als ein Zeichen und stünde als drei da."""
-    return to_winansi_bytes(str(text or '')).decode('cp1252')
-
-
 def info_width(text, size=ROW_SIZE):
-    """Breite eines gedruckten Textes in pt (Zeichen ohne bekannte Breite zählen ein ganzes Geviert)."""
-    widths = _glyph_widths()
-    return sum(widths.get(char, 1000.0) for char in text) * size / 1000.0
+    """Breite eines gedruckten Textes in pt (``pdf_text.info_width``), ohne Angabe in der Schriftgröße der Zeilen."""
+    return pdf_text.info_width(text, size)
 
 
 def info_lines(text, max_width=INFO_WIDTH, size=ROW_SIZE, max_lines=MAX_INFO_LINES):
-    """Den Text der Info-Spalte in Zeilen brechen: am Wortrand, ein Wort breiter als die Spalte mitten im Wort.
-    Leerraum und Zeilenumbrüche zählen als ein Leerzeichen. Nach ``max_lines`` Zeilen ist Schluss; die letzte endet
-    dann mit „…“ – nichts fällt weg, ohne dass man es sieht. Ein leerer Text hat keine Zeile.
-
-    Die Laufzeit hängt nur von den Zeilen ab, die gedruckt werden, nicht von der Länge des Textes: Jedes Zeichen wird
-    höchstens zweimal gemessen, und nach ``max_lines`` + 1 Zeilen hört das Lesen auf (die Notiz ist ein unbegrenztes
-    Textfeld – ein Megabyte ohne Leerzeichen darf den Server nicht beschäftigen)."""
-    widths = _glyph_widths()
-    scale = size / 1000.0
-    space = widths.get(' ', 1000.0) * scale
-    lines, current, current_width = [], '', 0.0
-    for match in _WORD.finditer(printed_text(text)):
-        word, position = match.group(), 0
-        while position < len(word) and len(lines) <= max_lines:
-            # so viel vom Rest des Worts, wie hinter dem bisherigen Inhalt der Zeile noch Platz hat
-            available = max_width - current_width - (space if current else 0.0)
-            used, stop = 0.0, position
-            while stop < len(word):
-                step = widths.get(word[stop], 1000.0) * scale
-                if used + step > available:
-                    break
-                used += step
-                stop += 1
-            if stop == len(word):                    # der Rest passt in die Zeile
-                piece = word[position:]
-                current_width += used + (space if current else 0.0)
-                current = f'{current} {piece}' if current else piece
-                position = stop
-            elif current:                            # passt nicht mehr: neue Zeile, derselbe Rest noch einmal
-                lines.append(current)
-                current, current_width = '', 0.0
-            else:                                    # allein breiter als die Spalte: mitten im Wort brechen
-                stop = max(stop, position + 1)
-                lines.append(word[position:stop])
-                position = stop
-        if len(lines) > max_lines:
-            break
-    if current:
-        lines.append(current)
-    if len(lines) > max_lines:
-        last = lines[max_lines - 1]
-        while last and info_width(last + ' …', size) > max_width:
-            last = last[:-1]
-        lines = lines[:max_lines - 1] + [last.rstrip() + ' …']
-    return lines
+    """Der Text der Info-Spalte in Zeilen (``pdf_text.info_lines``)."""
+    return pdf_text.info_lines(text, max_width, size, max_lines)
 
 
-def customer_line(name, size=CUSTOMER_LINE_SIZE, max_width=CUSTOMER_LINE_WIDTH):
-    """Die Kopfzeile „Kunde: <Name>“, auf ``max_width`` pt gekürzt (mit „…“), damit der Name nicht in das Logo läuft. Gemessen wird
+def customer_line(name, size=CUSTOMER_LINE_SIZE, max_width=CUSTOMER_LINE_WIDTH, label='Kunde: '):
+    """Die Kopfzeile „Kunde: <Name>“ (``label``), auf ``max_width`` pt gekürzt (mit „…“), damit der Name nicht in das Logo läuft. Gemessen wird
     der Text, wie er gedruckt wird (``printed_text``, ``info_width``: die Breiten der eingebetteten Schrift); Leerraum und
     Zeilenumbrüche im Namen zählen als ein Leerzeichen. Die Laufzeit hängt nicht von der Länge des Namens ab: Betrachtet werden
     höchstens die ersten ``CUSTOMER_LINE_CHARS`` Zeichen, jedes einmal."""
     raw = str(name or '')
-    text = 'Kunde: ' + ' '.join(printed_text(raw[:CUSTOMER_LINE_CHARS]).split())
-    widths = _glyph_widths()
+    text = label + ' '.join(printed_text(raw[:CUSTOMER_LINE_CHARS]).split())
+    widths = pdf_text.glyph_widths()
     scale = size / 1000.0
     ellipsis = widths.get('…', 1000.0) * scale
     total, fit = 0.0, 0                       # fit: so viele Zeichen bleiben, wenn hinter ihnen noch das „…“ Platz hat
@@ -284,12 +214,12 @@ def _head_ops(image, person_name, own_name, period_label, customer_text=None):
     ``customer_line``) und Tabellenkopf."""
     ops = []
     if image:
-        dw, dh = logo_display_size(image, 150, 80)
-        ops.append(f"q {dw:.1f} 0 0 {dh:.1f} 430 770 cm /Logo Do Q")
+        dw, dh = logo_display_size(image, LOGO_WIDTH, LOGO_HEIGHT)
+        ops.append(f"q {dw:.1f} 0 0 {dh:.1f} {LOGO_X} {LOGO_Y} cm /Logo Do Q")
 
     ops += _cell(40, 805, "Stundenzettel", font='/F2', size=14)
-    person_line = f"Person: {person_name}" + (f", {own_name}" if own_name else "")
-    ops += _cell(40, 789, person_line, size=10)
+    person_line = customer_line(f'{person_name}, {own_name}' if own_name else person_name, PERSON_LINE_SIZE, (LOGO_X - 10 if image else PAGE_RIGHT_X) - 40, 'Person: ')
+    ops += _cell(40, 789, person_line, size=PERSON_LINE_SIZE)
     ops += _cell(40, 777, f"Zeitraum: {period_label}", size=9)
     if customer_text:
         ops += _cell(40, CUSTOMER_LINE_Y, customer_text, size=CUSTOMER_LINE_SIZE)

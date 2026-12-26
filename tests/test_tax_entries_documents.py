@@ -679,7 +679,7 @@ def test_the_note_lines_measure_the_printed_text_with_the_widths_of_the_embedded
 
     assert ''.join(wide) == 'Œ' * 300 and len(wide) == 6 and all(info_width(line, 9) <= width + 1e-6 for line in wide)
     assert ' '.join(arrows) == '-> ' * 119 + '->' and all(info_width(line, 9) <= width + 1e-6 for line in arrows)
-    assert wide != D._wrap_description('Œ' * 300, width, 9, break_words=True)           # die Helvetica-Tabelle (556 statt 1000) hätte mehr Zeichen je Zeile angenommen
+    assert wide == D._wrap_description('Œ' * 300, width, 9)                             # die Bezeichnung einer Position misst ebenso
 
 
 def test_the_longest_allowed_reason_made_of_the_widest_characters_never_reaches_the_limit_of_lines():

@@ -18,34 +18,15 @@ Bereitgestellt werden:
 
 Schriften im erzeugten PDF (eingebettet, PDF/A-3b):  /F1 Liberation Sans ·
 /F2 Liberation Sans Bold · /F3 Liberation Sans Italic (metrisch = Helvetica)
+Ein Zeichen, das WinAnsi nicht hat (``pdf_text``), steht in ``/F1U``–``/F3U``: derselben Schrift, nach Unicode kodiert. Wer eine Seite
+aufbaut, merkt davon nichts: Er schreibt ``(…) Tj`` wie immer.
 Ein optionales Bild ist als  /Logo  in den Page-Resources referenzierbar.
 """
 import os
+import re
 import zlib
 
-
-# Häufige Unicode-Zeichen, die *nicht* in WinAnsi/cp1252 liegen (typische
-# Copy-&-Paste-Artefakte aus Office), auf ein darstellbares Pendant abbilden.
-# cp1252 selbst kann bereits •, „ " ' ' – — … € usw. – das deckt das Gros ab.
-_WINANSI_TRANSLATE = {
-    0x25CF: '•', 0x25AA: '•', 0x25A0: '•', 0x2023: '•',
-    0x2043: '•', 0x2219: '•', 0x2756: '•',   # diverse Bullet-Glyphen -> •
-    0x2192: '->', 0x2190: '<-', 0x2194: '<->', 0x21D2: '=>',
-    0x2713: '+', 0x2714: '+', 0x2717: 'x', 0x2718: 'x',     # Haken/Kreuze
-    0x00A0: ' ', 0x202F: ' ', 0x2007: ' ', 0x2008: ' ',     # geschützte/schmale Leerzeichen
-    0x2009: ' ', 0x200A: ' ', 0x2002: ' ', 0x2003: ' ', 0x200B: '',
-    0x2011: '-', 0x2012: '-', 0x2015: '-', 0x2212: '-',     # diverse Striche/Minus -> -
-}
-
-
-def to_winansi_bytes(text: str) -> bytes:
-    """Content-Stream-Text als WinAnsi (cp1252) kodieren.
-
-    Die PDF-Fonts nutzen /WinAnsiEncoding; daher muss der Text als cp1252 (nicht
-    latin-1!) kodiert werden, sonst werden •, „ " – … € usw. zu '?'. Seltene,
-    nicht in cp1252 enthaltene Zeichen werden vorher transliteriert.
-    """
-    return text.translate(_WINANSI_TRANSLATE).encode('cp1252', errors='replace')
+from .pdf_text import WINANSI, printed_text
 
 
 def safe_filename_component(text) -> str:
@@ -242,8 +223,39 @@ def build_single_page_pdf(content_ops, image=None, page_size=(595, 842), **doc) 
     return build_multi_page_pdf([content_ops], image=image, page_size=page_size, **doc)
 
 
+# Schriftwahl oder ein gezeigter Text in einem Content-Operator; der Text ist maskiert (``escape_pdf_string``)
+_FONT_OR_TEXT = re.compile(r'/(F\d) (\S+) Tf|\(((?:[^()\\]|\\.)*)\) Tj', re.DOTALL)
+_SAME_FONT = re.compile('[' + re.escape(''.join(sorted(WINANSI))) + ']+|[^' + re.escape(''.join(sorted(WINANSI))) + ']+')
+
+
+def _encode_page(ops, extended, missing) -> bytes:
+    """Der Content-Stream einer Seite: jeder gezeigte Text, wie er gedruckt wird (``printed_text``), die Zeichen außerhalb von WinAnsi in der Unicode-Kodierung der
+    gerade gewählten Schrift (``/F1U 9 Tf <0141> Tj``, danach wieder ``/F1 9 Tf`` – ``Tj`` rückt die Schreibposition selbst weiter). ``extended`` sammelt sie je Schrift
+    (``{'/F1': {'Ł'}}``), ``missing`` die Zeichen, die nur als „?“ dastehen. Eine Seite ohne solche Zeichen bleibt Byte für Byte, was die Operatoren sagen."""
+    font = size = None
+
+    def shown(match):
+        nonlocal font, size
+        if match.group(1):
+            font, size = match.group(1), match.group(2)
+            return match.group()
+        text = printed_text(match.group(3), missing)
+        if font is None or all(char in WINANSI for char in text):
+            return f'({text}) Tj'
+        parts = []
+        for run in _SAME_FONT.findall(text):
+            if run[0] in WINANSI:
+                parts.append(f'({run}) Tj')
+            else:
+                extended.setdefault(f'/{font}', set()).update(run)
+                parts.append(f"/{font}U {size} Tf <{''.join(f'{ord(char):04X}' for char in run)}> Tj /{font} {size} Tf")
+        return ' '.join(parts)
+
+    return _FONT_OR_TEXT.sub(shown, '\n'.join(ops)).encode('cp1252', errors='replace')
+
+
 def build_multi_page_pdf(pages, image=None, page_size=(595, 842), title='Dokument',
-                         author='', subject='', facturx_xml=None, created=None) -> bytes:
+                         author='', subject='', facturx_xml=None, created=None, missing=None) -> bytes:
     """Mehrseitiges PDF/A-3b aus einer Liste von Content-Operator-Listen bauen.
 
     Args:
@@ -257,12 +269,15 @@ def build_multi_page_pdf(pages, image=None, page_size=(595, 842), title='Dokumen
         facturx_xml: CII-XML (``bytes``); wenn gesetzt, wird es als
             ``factur-x.xml`` eingebettet (ZUGFeRD/Factur-X, Profil EN 16931).
         created: Erstellzeitpunkt (UTC); Standard: jetzt.
+        missing: Menge, die die Zeichen aufnimmt, die die Schrift nicht kennt
+            (im Dokument steht an ihrer Stelle „?“).
 
     Die Schriften (Liberation Sans) werden als Untermenge eingebettet, die
-    Content-Streams bleiben WinAnsi-kodiert. Aufbau siehe :mod:`export.pdfa`.
+    Content-Streams bleiben WinAnsi-kodiert (``_encode_page``). Aufbau siehe :mod:`export.pdfa`.
     """
     from .pdfa import assemble_pdf
-    streams = [to_winansi_bytes("\n".join(ops)) for ops in (pages or [[]])]
+    extended = {}
+    streams = [_encode_page(ops, extended, missing) for ops in (pages or [[]])]
     return assemble_pdf(streams, image=image, page_size=page_size, title=title,
                         author=author, subject=subject, facturx_xml=facturx_xml,
-                        created=created)
+                        created=created, extended=extended)
