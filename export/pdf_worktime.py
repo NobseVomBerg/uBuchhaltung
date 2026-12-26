@@ -400,7 +400,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
             parts.append(KIND_LABELS.get(kind, kind))
         if with_location and kind == 'work' and e[9]:
             parts.append(str(e[9]))
-        if pause_text:
+        if pause_text and kind == 'work':
             parts.append('Pause ' + str(pause_text))
         if with_notes and e[10]:
             parts.append(str(e[10]))

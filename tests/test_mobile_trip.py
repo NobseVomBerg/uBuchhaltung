@@ -372,7 +372,7 @@ def test_an_error_message_stands_escaped_in_its_box(world):
     text = page(world.db, world.a, error_msg='<script>alert(1)</script> "x"')
     assert "<p class='mError' role='alert'>&lt;script&gt;alert(1)&lt;/script&gt; &quot;x&quot;</p>" in text
     assert '<script>alert(1)' not in text
-    assert 'mError' not in page(world.db, world.a)
+    assert "class='mError'" not in page(world.db, world.a)
 
 
 def test_the_page_has_no_style_attribute_and_every_class_is_in_the_stylesheet(tmp_db):

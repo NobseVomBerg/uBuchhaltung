@@ -16,9 +16,9 @@ from urllib.parse import quote
 from db import Database
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .period import period_filter_widget
-from .pages_worktime import _persons, zeiten_submenu
+from .pages_worktime import _persons, note_script, saved_note, zeiten_submenu
 
-# Spaltenindizes Trips-Row
+# Spaltenindizes Trips-Row (``db.trips.TRIP_COLUMNS``)
 #   0 ID, 1 DriverID, 2 StartDate, 3 StartTime, 4 EndDate, 5 EndTime,
 #   6 StartPoint, 7 Destination, 8 Vehicle, 9 Reason, 10 DistanceKm,
 #   11 StartKm, 12 EndKm, 13 DocumentID, 14 CreatedAt
@@ -47,11 +47,16 @@ def _count(n, singular, plural):
     return f'{n} {singular if n == 1 else plural}'
 
 
+#: Ohne wählbare Person (frische Installation) steht dieser Satz über dem Formular
+NO_DRIVER = 'Es gibt noch keine Person als Fahrer. Bitte unter Stammdaten anlegen.'
+
+
 def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
-              edit_id=None, error_msg=None, check_vehicle=None, check_year=None):
+              edit_id=None, error_msg=None, check_vehicle=None, check_year=None, saved=None):
     """Fahrten-Seite rendern. ``check_vehicle`` und ``check_year`` (beide nötig) lassen das Fahrtenbuch dieses
-    Fahrzeugs in diesem Jahr auf Lücken prüfen; die Seite zeigt das Ergebnis im Kasten unter der Fahrtenliste."""
-    persons = _persons(db)
+    Fahrzeugs in diesem Jahr auf Lücken prüfen; die Seite zeigt das Ergebnis im Kasten unter der Fahrtenliste.
+    ``saved``: der Tag einer eben gespeicherten Fahrt, die nicht in der Liste steht (``saved_note``)."""
+    persons = _persons(db, db.fetch_trip_drivers())
 
     person_ids = [p[0] for p in persons]
     if person_id not in person_ids:
@@ -197,6 +202,8 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
     if error_msg:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(error_msg) + ',"error");});</script>')
+    else:
+        s += note_script(saved_note(saved, date_from, date_to))
 
     s += Footer()
     return s
@@ -304,9 +311,11 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
 
     s += '<div class="rectRounded">'
     s += '<h2 id="trFormTitle">Neue Fahrt</h2>'
+    if person_id is None:
+        s += f'<p class="hint">{NO_DRIVER}</p>'
     s += f'''<form method="POST" action="/trips/add" id="trForm">
         <input type="hidden" name="id" id="trId" value="">
-        <input type="hidden" name="person_id" value="{person_id}">
+        <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">
         <div class="rowWithObjects" id="trEditButtons" style="display:none;">
@@ -320,7 +329,7 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
         <table class="form-table">
             <tr><td>Start-Datum:</td><td><input type="date" name="start_date" id="trStartDate" onchange="trOnStartDateChange()"></td></tr>
             <tr><td>Start-Uhrzeit:</td><td><input type="time" name="start_time" id="trStartTime"></td></tr>
-            <tr><td>End-Datum:</td><td><input type="date" name="end_date" id="trEndDate"></td></tr>
+            <tr><td>End-Datum:</td><td><input type="date" name="end_date" id="trEndDate" onchange="trOnEndDateChange()"></td></tr>
             <tr><td>End-Uhrzeit:</td><td><input type="time" name="end_time" id="trEndTime"></td></tr>
             <tr><td>Startpunkt:</td><td><input type="text" name="start_point" id="trStartPoint" maxlength="500" placeholder="{ph}" onchange="trOnRouteChange()"></td></tr>
             <tr><td>Ziel:</td><td><input type="text" name="destination" id="trDestination" maxlength="500" placeholder="Zieladresse/-ort" onchange="trOnRouteChange()"></td></tr>
@@ -365,31 +374,40 @@ function trComputeKm() {
     }
     trCheckDirty();
 }
-// Merkt sich den zuletzt automatisch eingetragenen km-Wert (Strecken-Vorbelegung),
+// Merkt sich den zuletzt automatisch eingetragenen km-Wert (Strecken-Vorbelegung oder Vorlage einer Kopie),
 // damit ein manuell gesetzter Wert nicht überschrieben wird.
 let trLastAutoKm = null;
 function trOnRouteChange() {
     if (trOdoActive()) { trCheckDirty(); return; }   // Tacho hat Vorrang
     const dest = document.getElementById('trDestination').value.trim();
-    if (!dest) { trCheckDirty(); return; }
-    const km = TRIPS_DATA.knownRoutes[trRouteKey()];
+    const km = dest ? TRIPS_DATA.knownRoutes[trRouteKey()] : undefined;
     const kmField = document.getElementById('trDistance');
     const cur = kmField.value.trim();
-    if (km !== undefined && (cur === '' || cur === String(trLastAutoKm))) {
-        kmField.value = km;
-        trLastAutoKm = km;
+    // Ein automatischer Wert gehört zu seiner Strecke: Kennt die App die neue nicht, ist das Feld wieder leer
+    if (cur === '' || cur === String(trLastAutoKm)) {
+        kmField.value = km === undefined ? '' : km;
+        trLastAutoKm = km === undefined ? null : km;
     }
     trCheckDirty();
 }
+// Die Kilometer der Vorlage gelten nur für ihre Strecke: Sie weichen einer anderen wie ein automatischer Wert
+function trKmFromTemplate() { trLastAutoKm = document.getElementById('trDistance').value || null; }
 function trOnKmEdit() {
     trLastAutoKm = null;   // manuelle Eingabe nicht mehr überschreiben
     trCheckDirty();
 }
+// So viele Tage nach dem Start endet die Fahrt, solange das Ende dem Start folgt: 0 = derselbe Tag, bei einer Kopie die Dauer der Vorlage.
+// null: Der Nutzer hat einen anderen Tag gewählt (oder er steht so in den Büchern) – dann bleibt das Ende, wie es ist.
+let trEndDays = 0;
 function trOnStartDateChange() {
-    // End-Datum vom Start-Datum übernehmen, solange es leer ist
+    // auch bei jedem Zwischenstand, den der Browser beim Tippen des Jahres meldet
     const sd = document.getElementById('trStartDate').value;
-    const ed = document.getElementById('trEndDate');
-    if (sd && !ed.value) ed.value = sd;
+    if (sd && trEndDays !== null) document.getElementById('trEndDate').value = trEndDays ? trDayIso(trDayNumber(sd) + trEndDays) : sd;
+    trCheckDirty();
+}
+function trEndDaysOf(start, end) { return !end || end === start ? 0 : null; }
+function trOnEndDateChange() {
+    trEndDays = trEndDaysOf(document.getElementById('trStartDate').value, document.getElementById('trEndDate').value);
     trCheckDirty();
 }
 function trResetFormChrome(isNew) {
@@ -439,13 +457,14 @@ function trCopyAsNew() {
     const days = trDayNumber(end.value) - trDayNumber(start.value);
     const today = trDayNumber(TRIPS_DATA.today);
     if (end.value) end.value = trDayIso(today + (days > 0 ? days : 0));
+    trEndDays = days > 0 ? days : 0;
     start.value = TRIPS_DATA.today;
     document.getElementById('trId').value = '';
     document.getElementById('trStartKm').value = '';
     document.getElementById('trEndKm').value = '';
     document.getElementById('trDocument').value = '';
     document.getElementById('trDistance').readOnly = false;
-    trLastAutoKm = null;
+    trKmFromTemplate();
     trResetFormChrome(true);
     document.getElementById('trFormTitle').textContent = 'Neue Fahrt (Kopie)';
     trBaseline = '';            // gilt als geändert: „Speichern“ bleibt sichtbar
@@ -465,6 +484,7 @@ function trClear() {
         document.getElementById('trVehicle').value = TRIPS_DATA.template.vehicle;
     }
     trLastAutoKm = null;
+    trEndDays = 0;
     trResetFormChrome(true);
     trSetBaseline(); trCheckDirty();
 }
@@ -483,6 +503,7 @@ function trLoadEntry(d) {
     document.getElementById('trDistance').value = (d.km === '' || d.km === undefined) ? '' : d.km;
     document.getElementById('trDocument').value = (d.document === '' || d.document === undefined) ? '' : d.document;
     trLastAutoKm = null;
+    trEndDays = trEndDaysOf(d.startdate, d.enddate);
     trResetFormChrome(false);
     if (trOdoActive()) document.getElementById('trDistance').readOnly = true;
     else document.getElementById('trDistance').readOnly = false;
@@ -521,8 +542,10 @@ document.addEventListener('DOMContentLoaded', function() {
     c.addEventListener('input', trCheckDirty);
     c.addEventListener('change', trCheckDirty);
     document.getElementById('trForm').addEventListener('submit', function(e) {
+        e.preventDefault();
         const err = trValidate();
-        if (err) { e.preventDefault(); appMsg(err, 'error'); }
+        if (err) appMsg(err, 'error');
+        else appSubmit(this);
     });
     if (!document.getElementById('trId').value) trClear();
 });

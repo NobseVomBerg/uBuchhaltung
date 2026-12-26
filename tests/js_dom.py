@@ -6,19 +6,20 @@
 ``MINI_DOM_JS`` ist der Quelltext der Attrappe. Eine Prüfumgebung stellt ihn ihrem eigenen Quelltext voran
 (``MINI_DOM_JS + HARNESS``) und gibt ``miniPage([...])`` als ``document`` an das Skript:
 
-* Knoten: Elemente und Textknoten mit Eltern; ``createElement``, ``createTextNode``, ``append``, ``appendChild``,
+* Knoten: Elemente und Textknoten mit Eltern; ``createElement``, ``createTextNode``, ``append``, ``appendChild``, ``insertBefore``,
   ``replaceChildren``, ``remove``, ``contains``, ``textContent`` (lesen und setzen), ``className`` und ``classList``,
   ``id``, ``type``, ``disabled``, ``checked``, ``value``, ``style`` (je Eigenschaft), ``dataset``, ``setAttribute``,
   ``getAttribute``, ``hasAttribute``, ``removeAttribute``.
 * Suche: ``getElementById`` und ``querySelectorAll``/``querySelector`` über den Baum unter ``body`` (ein abgehängter
   Knoten wird nicht gefunden, wie im Browser), ``closest`` und ``matches``. Selektoren: Tag, ``#id``, ``.klasse``,
-  ``:not(…)``, ``:disabled``, ``:checked``, Nachfahren (Leerzeichen) und Listen (Komma).
+  ``[attribut]``, ``[attribut="wert"]`` (Wert ohne Leerzeichen und Komma), ``:not(…)``, ``:disabled``, ``:checked``, Nachfahren
+  (Leerzeichen) und Listen (Komma).
 * Ausgabe: ``toHTML(knoten)`` und ``innerHTML`` zum Lesen. Text steht mit ``&``, ``<``, ``>`` maskiert, Attribute
   zusätzlich mit ``"``; Attribute stehen in der Reihenfolge, in der sie gesetzt wurden, ``style`` als
   ``display:none``, ``checked``/``disabled`` ohne Wert.
 * Ereignisse: ``document.fire(typ, ziel)`` ruft die Hörer vom Ziel über die Eltern bis zu ``document`` auf.
 * Streng: Markup setzen (``innerHTML =``, ``outerHTML =``, ``insertAdjacentHTML``) wirft, ebenso ein Selektor, den die
-  Attrappe nicht liest (andere Kombinatoren, Attribute, weitere Pseudoklassen), und ein Aufruf, den sie nicht kennt, ist ein
+  Attrappe nicht liest (andere Kombinatoren, weitere Pseudoklassen), und ein Aufruf, den sie nicht kennt, ist ein
   ``TypeError`` – ein Test merkt es, statt dass etwas still nichts tut.
 
 ``tagNames(knoten)`` nennt die Tags unter einem Knoten (sortiert, ohne Wiederholung) und ``descendants()`` liefert die
@@ -50,12 +51,13 @@ class MiniText {
 
 // Selektoren: Liste von Ketten (Komma), Kette = Compounds von links nach rechts (Leerzeichen = Nachfahre)
 function parseCompound(text) {
-  const compound = {tag: null, id: null, classes: [], pseudos: []};
+  const compound = {tag: null, id: null, classes: [], attributes: [], pseudos: []};
   let rest = text, found;
   if ((found = /^[a-zA-Z][\w-]*/.exec(rest))) { compound.tag = found[0].toLowerCase(); rest = rest.slice(found[0].length); }
   while (rest) {
     if ((found = /^#([\w-]+)/.exec(rest))) compound.id = found[1];
     else if ((found = /^\.([\w-]+)/.exec(rest))) compound.classes.push(found[1]);
+    else if ((found = /^\[([\w-]+)(?:=(?:"([^"\]]*)"|'([^'\]]*)'))?\]/.exec(rest))) compound.attributes.push([found[1], found[2] ?? found[3]]);
     else if ((found = /^:not\(([^()]*)\)/.exec(rest))) compound.pseudos.push({not: parseCompound(found[1])});
     else if ((found = /^:(disabled|checked)/.exec(rest))) compound.pseudos.push(found[1]);
     else throw new Error('Selektor nicht unterstützt: ' + text);
@@ -70,6 +72,7 @@ function matchesCompound(element, compound) {
   if (compound.tag && element.localName !== compound.tag) return false;
   if (compound.id !== null && element.id !== compound.id) return false;
   if (!compound.classes.every(name => element.classList.contains(name))) return false;
+  if (!compound.attributes.every(([name, value]) => element.hasAttribute(name) && (value === undefined || element.getAttribute(name) === value))) return false;
   return compound.pseudos.every(pseudo => typeof pseudo === 'string'
     ? (pseudo === 'disabled' ? element.disabled : element.checked) : !matchesCompound(element, pseudo.not));
 }
@@ -148,6 +151,11 @@ class MiniElement {
     }
   }
   appendChild(node) { this.append(node); return node; }
+  insertBefore(node, reference) {
+    this.append(node);
+    if (reference) this.childNodes.splice(this.childNodes.indexOf(reference), 0, this.childNodes.pop());
+    return node;
+  }
   replaceChildren(...nodes) {
     this.childNodes.splice(0).forEach(child => { child.parentNode = null; });
     this.append(...nodes);

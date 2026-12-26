@@ -27,6 +27,18 @@ class WorkTimesMixin:
         rows = cursor.fetchall()
         conn.close()
         return rows
+    def fetch_worktime_persons(self):
+        """Die Kontakt-IDs aller, die Arbeitszeiten haben."""
+        return self._worktime_contacts('SELECT DISTINCT PersonID FROM WorkTimes')
+    def fetch_worktime_customers(self, person_id):
+        """Die Kontakt-IDs der Kunden an den Einträgen einer Person."""
+        return self._worktime_contacts('SELECT DISTINCT CustomerID FROM WorkTimes WHERE PersonID = ? AND CustomerID IS NOT NULL', (person_id,))
+    def _worktime_contacts(self, statement, values=()):
+        conn = self._get_connection()
+        try:
+            return {row[0] for row in conn.execute(statement, values)}
+        finally:
+            conn.close()
     def get_worktime_by_id(self, worktime_id):
         """Einzelnen Arbeitszeit-Eintrag holen (oder None)."""
         conn = self._get_connection()

@@ -9,7 +9,7 @@
 
 ## Schema-Migrationen (je Stufe)
 
-Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte Datenbank haben dieselbe Spaltenreihenfolge; der Bestand wird nie umgedeutet (NULL, wo nicht anders genannt).
+Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte Datenbank haben dieselbe Spaltenreihenfolge (Ausnahme: `Trips` aus Stand 1, dort stehen Tacho Start, Tacho Ende und Beleg zuletzt – darum nennt `db.trips.TRIP_COLUMNS` die Spalten); der Bestand wird nie umgedeutet (NULL, wo nicht anders genannt).
 
 - 2002 (`INVOICE_VERSIONS_SCHEMA`): `Invoices` +`InvoiceKind`, `CancelsInvoiceId`, `ReplacesInvoiceId` (ohne Index), `SentAt`, `DocumentVersion` (`InvoiceCol` 50–54; NULL = Fassung 1); neu `InvoiceCorrections`, `InvoiceDocumentVersions`
   (bewusst ohne Fremdschlüssel: überleben das Löschen eines Entwurfs), eindeutiger Index auf `CancelsInvoiceId`.

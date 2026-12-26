@@ -238,7 +238,8 @@ Index `idx_worktimes_person_date` (PersonID, Date). Regeln: `docs/regeln/zeiten-
 | DocumentID | INTEGER | FK → Documents ON DELETE SET NULL | Beleg (optional) |
 | CreatedAt | DATETIME | DEFAULT CURRENT_TIMESTAMP | |
 
-Index `idx_trips_driver_date` (DriverID, StartDate). Prüfung beim Speichern (`handlers._trip_fields`) und die Lückenprüfung (`db.trips.logbook_gaps`,
+Index `idx_trips_driver_date` (DriverID, StartDate). Gelesen wird mit genannten Spalten (`db.trips.TRIP_COLUMNS`), nie mit `SELECT *`: In einer Datenbank aus Stand 1
+stehen `StartKm`, `EndKm` und `DocumentID` hinter `CreatedAt`. Prüfung beim Speichern (`handlers._trip_fields`) und die Lückenprüfung (`db.trips.logbook_gaps`,
 `Database.trip_logbook_check`): `docs/regeln/zeiten-fahrten.md`.
 
 ### 9. Bookings (Buchungssätze)

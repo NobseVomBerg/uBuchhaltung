@@ -20,6 +20,7 @@ import pytest
 
 from db import Database
 from server import handlers
+from server.pages_mobile import WORKTIME_NO_PERSON
 from tests.http_client import get, own_origin, post
 
 DAY = '2026-06-15'
@@ -333,14 +334,14 @@ def test_an_empty_date_is_refused_like_an_invalid_one_never_dropped_silently(wor
 
 
 def test_without_a_person_nothing_is_added_and_without_an_entry_nothing_is_changed(world):
-    """Nichts gewählt (``0`` oder leer): wie bisher keine Meldung, nichts geschrieben."""
+    """Nichts gewählt (``0`` oder leer): nichts geschrieben, und die Meldung sagt es."""
     for person in ('0', ''):
         status, location = handlers.handle_add_worktime(world.db, _form(person))
-        assert status == 303 and _error(location) is None and _all(world.db) == []
+        assert status == 303 and _error(location) == [WORKTIME_NO_PERSON] and _all(world.db) == []
     entry = _entry(world.db, world.a)
     before = _all(world.db)
     status, location = handlers.handle_update_worktime(world.db, _form(world.a, id='0', note='neu'))
-    assert status == 303 and _error(location) is None and _all(world.db) == before and entry
+    assert status == 303 and _error(location) == [handlers._WT_MISSING] and _all(world.db) == before and entry
 
 
 @pytest.mark.parametrize('pause', ['-1', '1441', '99999999999999999999999'], ids=['negativ', 'mehr-als-ein-Tag', 'riesig'])

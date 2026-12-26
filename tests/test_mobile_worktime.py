@@ -377,7 +377,7 @@ def test_an_error_message_stands_escaped_in_its_box(world):
     text = page(world.db, world.a, error_msg='<script>alert(1)</script> "x"')
     assert "<p class='mError' role='alert'>&lt;script&gt;alert(1)&lt;/script&gt; &quot;x&quot;</p>" in text
     assert '<script>alert(1)' not in text
-    assert 'mError' not in page(world.db, world.a)
+    assert "class='mError'" not in page(world.db, world.a)
 
 
 # ── 11. read_message ─────────────────────────────────────────────────────────
@@ -426,14 +426,14 @@ def test_the_served_page_carries_its_two_fixed_scripts_after_the_shell_script(se
     assert page_script(text) == pages_mobile._WORKTIME_KIND_JS
 
 
-def test_times_and_pause_belong_to_work_only_the_script_locks_exactly_these_three_fields():
-    """Wie am PC: Bei jeder Art außer Arbeit sind Beginn, Ende und Pause gesperrt und werden nicht mitgeschickt. Das Skript nennt
-    genau diese drei Felder und richtet sich nach dem Wert ``work`` der Auswahl ``kind``."""
+def test_times_pause_and_place_belong_to_work_only_the_script_locks_exactly_these_five_fields():
+    """Wie am PC: Bei jeder Art außer Arbeit sind Beginn, Ende, Pause und Arbeitsort gesperrt und werden nicht mitgeschickt. Das Skript nennt
+    genau diese fünf Felder und richtet sich nach dem Wert ``work`` der Auswahl ``kind`` (die Abläufe: ``tests/test_mobile_form_script.py``)."""
     script = pages_mobile._WORKTIME_KIND_JS
-    assert re.findall(r"\['([a-z_]+)', '([a-z_]+)', '([a-z_]+)'\]", script) == [('start_time', 'end_time', 'pause_minutes')]
-    assert "kind.value === 'work'" in script and 'field.disabled = !work' in script
-    assert "addEventListener('change', apply)" in script and script.rstrip().endswith('</script>')
-    assert 'apply();' in script                                    # gilt auch gleich beim Laden der Seite
+    assert re.findall(r"\[((?:'[a-z_]+'(?:, )?)+)\]", script) == ["'start_time', 'end_time', 'pause_minutes', 'location_mode', 'location_city'"]
+    assert "wasWork = kind.value === 'work'" in script and '.disabled = !wasWork' in script
+    assert "kind.addEventListener('change'" in script and script.rstrip().endswith('</script>')
+    assert re.search(r'\n  lock\(\);\n', script)                    # gilt auch gleich beim Laden der Seite
 
 
 def test_an_entry_without_times_as_the_locked_form_sends_it_is_stored_without_them(world):

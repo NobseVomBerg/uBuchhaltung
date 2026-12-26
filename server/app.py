@@ -2100,7 +2100,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, PageWorkTimes(db, person_id=person_id,
                                                 date_from=date_from, date_to=date_to,
                                                 error_msg=error_msg,
-                                                customer=_customer_param(qs) or CUSTOMER_ALL), headers=hdrs)
+                                                customer=_customer_param(qs) or CUSTOMER_ALL,
+                                                saved=qs.get('saved', [''])[0]), headers=hdrs)
             elif self.path.startswith("/worktime/edit"):
                 qs = self._query()
                 edit_id = _id_param(qs)
@@ -2188,7 +2189,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, PageTrips(db, person_id=person_id,
                                             date_from=date_from, date_to=date_to,
                                             error_msg=error_msg, check_vehicle=check_vehicle,
-                                            check_year=check_year), headers=hdrs)
+                                            check_year=check_year, saved=qs.get('saved', [''])[0]), headers=hdrs)
             elif self.path.startswith("/trips/edit"):
                 qs = self._query()
                 edit_id = _id_param(qs)

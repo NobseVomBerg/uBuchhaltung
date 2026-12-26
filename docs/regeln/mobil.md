@@ -90,11 +90,13 @@ der Gerätetest: `docs/aufgaben.md`.
 
 - Formular zum **Anlegen** (Datum heute, Art, Beginn, Ende, Pause in Minuten, Kunde, Notiz); ändern und löschen bleiben am PC.
   Vorbelegt wie am PC aus dem letzten Arbeitseintrag der Person (Kunde, Beginn, Ende, Pause, Arbeitsort). Den Arbeitsort trägt das
-  Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Ist ein frei eingegebener Ort aus dem Bestand länger als
+  Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Ein freier Ort („Sonstiger“) gilt wie dort nur für den Kunden
+  des letzten Eintrags, für einen anderen dessen Ort (`_WORKTIME_KIND_JS`). Ist ein frei eingegebener Ort aus dem Bestand länger als
   `LOCATION_MAX_LENGTH` oder trägt er einen Zeilenumbruch oder ein Steuerzeichen, lehnt der Server das Speichern mit dem jeweiligen festen Satz ab (`zeiten-fahrten.md`). Darunter die Einträge von heute und die Summe der
   Woche (Montag bis Sonntag, nur Arbeit, aus Minuten: `compute_minutes`, `format_hours`).
-- **Beginn, Ende und Pause gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das Skript der
-  Seite (`_WORKTIME_KIND_JS`) die drei Felder, sie werden nicht mitgeschickt. Sonst stünden die vorbelegten Zeiten in einem Urlaubstag.
+- **Beginn, Ende, Pause und Arbeitsort gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das
+  Skript der Seite (`_WORKTIME_KIND_JS`) die Felder, sie werden nicht mitgeschickt. Sonst stünden die Angaben des letzten Arbeitstags in
+  einem Urlaubstag. Auch dessen Kunde fällt weg, wenn der Nutzer ihn nicht selbst gewählt hat (`zeiten-fahrten.md`).
 - Person: aus der Adresse (`?person=`); ist sie keine der wählbaren (`pages_worktime._persons`), gilt die erste. Gibt es
   mehrere, wechselt ein GET-Formular ohne Skript.
 - **Speichern:** `POST /m/worktime/add` (`handlers.handle_mobile_add_worktime`), eine Formular-Route wie `/worktime/add` mit
@@ -102,9 +104,13 @@ der Gerätetest: `docs/aufgaben.md`.
   die feste Adresse `/m/worktime?person=<ID>` mit `saved=1` oder der Meldung als `error=`.
 - Die Meldung aus der Adresse (`pages_mobile.read_message`: genau EIN Wert, höchstens 300 Zeichen) erscheint nur als maskierter
   Text.
-- Doppeltipp: Der Knopf sperrt sich beim Abschicken (`data-once`, Komfort); maßgeblich ist die Transaktion des Servers. Einträge
+- **Abgeschickt wird, ohne die Seite zu verlassen** (`data-once`, `_SUBMIT_ONCE_JS`, auch bei der Fahrt): Lehnt der Server ab, steht sein Satz
+  über dem Knopf, und die Eingaben bleiben. Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder das Token veraltet (403),
+  hat der Server noch nichts getan: Das Formular geht den gewöhnlichen Weg. **Nach jeder anderen Antwort nie von selbst noch einmal** – der
+  Eintrag kann schon gespeichert sein; der Satz rät, das zu prüfen.
+- Doppeltipp: Der Knopf ist gesperrt, solange die Antwort aussteht (Komfort); maßgeblich ist die Transaktion des Servers. Einträge
   ohne Uhrzeit (Urlaub, Krank, Feiertag) prüft die Überschneidungsregel nicht – zwei Anfragen legen sie zweimal an.
-- Tests: `tests/test_mobile_worktime.py`.
+- Tests: `tests/test_mobile_worktime.py`, die Abläufe mit den Skripten beider Formulare `tests/test_mobile_form_script.py`.
 
 ## Fahrt (`/m/trip`)
 

@@ -7,6 +7,11 @@ import sqlite3
 #: Die Lückenprüfung (``logbook_gaps``) nennt höchstens so viele Lücken; ``gaps_count`` zählt alle.
 LOGBOOK_MAX_GAPS = 100
 
+#: Die Spalten einer Fahrt in fester Reihenfolge – die Seiten lesen sie nach der Stelle. Nie ``SELECT *``: In einer Datenbank aus Stand 1 stehen Tacho Start,
+#: Tacho Ende und Beleg nach der Umstellung hinter ``CreatedAt``, und jede Stelle ab da wäre eine andere.
+TRIP_COLUMNS = ('ID, DriverID, StartDate, StartTime, EndDate, EndTime, StartPoint, Destination, Vehicle, Reason, DistanceKm, StartKm, EndKm, DocumentID, '
+                'CreatedAt')
+
 
 def _odometer(value):
     """Ein Tachostand oder Kilometerwert als ganze Zahl – ``None``, wenn er fehlt oder keine ist (ein Eingriff von
@@ -76,7 +81,7 @@ class TripsMixin:
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        sql = 'SELECT * FROM Trips WHERE DriverID = ?'
+        sql = f'SELECT {TRIP_COLUMNS} FROM Trips WHERE DriverID = ?'
         params = [driver_id]
         if date_from and date_to:
             sql += ' AND StartDate >= ? AND StartDate <= ?'
@@ -91,7 +96,7 @@ class TripsMixin:
         """Einzelne Fahrt holen (oder None)."""
         conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM Trips WHERE ID = ?', (trip_id,))
+        cursor.execute(f'SELECT {TRIP_COLUMNS} FROM Trips WHERE ID = ?', (trip_id,))
         row = cursor.fetchone()
         conn.close()
         return row
@@ -100,8 +105,8 @@ class TripsMixin:
         """Neueste Fahrt des Fahrers (Vorlage für neue Einträge, z.B. Fahrzeug)."""
         conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute('''
-            SELECT * FROM Trips
+        cursor.execute(f'''
+            SELECT {TRIP_COLUMNS} FROM Trips
             WHERE DriverID = ?
             ORDER BY StartDate DESC, ID DESC
             LIMIT 1
@@ -109,6 +114,14 @@ class TripsMixin:
         row = cursor.fetchone()
         conn.close()
         return row
+
+    def fetch_trip_drivers(self):
+        """Die Kontakt-IDs aller, die Fahrten haben."""
+        conn = self._get_connection()
+        try:
+            return {row[0] for row in conn.execute('SELECT DISTINCT DriverID FROM Trips')}
+        finally:
+            conn.close()
 
     def get_known_routes(self, driver_id):
         """Bekannte Strecken des Fahrers als {"start|ziel": km} für die km-Vorbelegung.
