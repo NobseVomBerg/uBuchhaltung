@@ -259,6 +259,25 @@ def test_duplicate_number_is_reported_in_plain_words(tmp_db, monkeypatch, save, 
     assert _count(tmp_db, 'SELECT COUNT(*) FROM Invoices WHERE InvoiceNumber = ?', '26X500') == 1
 
 
+@pytest.mark.parametrize('save, payload_for', [
+    pytest.param(_save, lambda own, cust, number: _payload(own, cust, invoiceNumber=number), id='Rechnung'),
+    pytest.param(_save_quote, lambda own, cust, number: _quote_payload(own, cust, quoteNumber=number), id='Angebot')])
+def test_a_taken_number_is_no_error_in_the_log_and_an_unexpected_failure_is(tmp_db, monkeypatch, capsys, save, payload_for):
+    own, cust = _make_contacts(tmp_db)
+    monkeypatch.setattr(handlers, 'Database', lambda *a, **k: tmp_db)
+    assert save(payload_for(own, cust, '26X500'))['success'] is True
+    capsys.readouterr()
+    assert save(payload_for(own, cust, '26X500'))['success'] is False
+    assert capsys.readouterr().err == ''
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('unerwartet')
+    monkeypatch.setattr(tmp_db, 'insert_invoice', broken)
+    assert save(payload_for(own, cust, '26X501')) == {
+        'success': False, 'error': 'Speichern fehlgeschlagen: Unerwarteter Fehler (Einzelheiten im Server-Log) – es wurde nichts gespeichert.'}
+    assert 'RuntimeError: unerwartet' in capsys.readouterr().err
+
+
 def test_a_quote_cannot_take_the_number_of_an_invoice_and_vice_versa(tmp_db, monkeypatch):
     # Rechnungen und Angebote teilen sich die Tabelle und damit die eindeutige Nummer
     own, cust = _make_contacts(tmp_db)

@@ -41,6 +41,15 @@ def safe_filename_component(text) -> str:
     return ' '.join(cleaned.split())
 
 
+def cut_bytes(text, limit) -> str:
+    """``text`` auf höchstens ``limit`` Bytes in UTF-8 gekürzt (so zählen Dateisysteme die Länge eines Namens) – nie mitten in einem Zeichen; ein gekürzter
+    Rest, der mit Punkt oder Leerzeichen endet, verliert sie. Was ohnehin passt, bleibt, wie es ist."""
+    encoded = text.encode('utf-8')
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode('utf-8', 'ignore').rstrip('. ')
+
+
 def escape_pdf_string(s: str) -> str:
     """Sonderzeichen für ein PDF-String-Literal (``(…)``-Syntax) maskieren.
 

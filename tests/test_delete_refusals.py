@@ -1401,7 +1401,7 @@ def test_a_counter_above_the_maximum_never_goes_back_and_a_huge_number_is_no_err
     tmp_db.update_number_range(tmp_db.fetch_number_ranges('receipt_company')[0][0], 2026, 'B', current_number=1_000_000_000)
     tmp_db.insert_receipt('26B1000000000', DAY, 'a.pdf', '', '')
     tmp_db.delete_receipt(tmp_db.fetch_receipts()[-1][0])
-    assert counter(tmp_db) == 1_000_000_000                                        # über ``MAX_RECEIPT_RUNNING`` zählt keine Nummer
+    assert counter(tmp_db) == 1_000_000_000                                        # über ``MAX_RUNNING`` zählt keine Nummer
     tmp_db.insert_receipt('26B' + '9' * 5000, DAY, 'b.pdf', '', '')                 # mehr Ziffern, als Python in eine Zahl wandelt
     tmp_db.delete_receipt(tmp_db.fetch_receipts()[-1][0])
     assert counter(tmp_db) == 1_000_000_000

@@ -2181,10 +2181,8 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     else:
         # Creating new invoice - Vorschlag aus dem Nummernkreis (Formatvorlage und Zusatz des Kreises,
         # eine schon belegte Nummer wird übersprungen); verbraucht wird die Nummer erst beim Speichern
-        invoice_number, suggestion_range = db.peek_next_number('invoice', current_year)
-        invoice_number = invoice_number or ''
-        # Es gibt einen Kreis, aber keine Nummer daraus (Formatvorlage ohne Zähler): kein Vorschlag, dafür ein Hinweis
-        number_hint = (suggestion_range is not None and not invoice_number)
+        invoice_number = db.peek_next_number('invoice', current_year)[0] or ''
+        number_hint = not invoice_number         # der Kreis liefert keine (Formatvorlage ohne Zähler, Zähler am Ende): kein Vorschlag, dafür ein Hinweis
 
         # Kopie: Datum von heute, alles andere aus der Quelle (todo #4)
         invoice_date = today_iso if is_copy else ''
@@ -2454,9 +2452,9 @@ function copyInvoiceAsNew(invId) {{
     if number_kept:
         s += f'<tr class="no-pdf"><td colspan="2" class="hint">{_html.escape(NUMBER_KEPT_MESSAGE)}</td></tr>'
     if number_hint:
-        s += ('<tr class="no-pdf"><td colspan="2" class="hint">Der Nummernkreis liefert keine Nummer – bitte die '
-              'Formatvorlage unter Stammdaten &rarr; Nummernkreise pr&uuml;fen (genau ein Z&auml;hler: '
-              '{n}, {nn} oder {nnn}).</td></tr>')
+        s += ('<tr class="no-pdf"><td colspan="2" class="hint">Der Nummernkreis liefert keine Nummer – bitte '
+              'Formatvorlage (genau ein Z&auml;hler: {n}, {nn} oder {nnn}) und Z&auml;hlerstand unter Stammdaten &rarr; '
+              'Nummernkreise pr&uuml;fen.</td></tr>')
     s += '''
                     <tr><td>Kunden-Nr.:</td><td><input type="text" id="customer_number" readonly style="width: 150px; background-color: #f0f0f0;"></td></tr>
                 </table>

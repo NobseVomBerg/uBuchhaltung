@@ -69,6 +69,11 @@ _NOTICE_ORDER = ('Leistungsdatum', 'Leistungszeitraum', 'Anschrift', 'Zahlungshi
 
 #: Aus diesen Status ist eine Rechnung hervorgegangen, wenn sie versendet war (Altwert ``partial`` eingeschlossen)
 _SENT_STATUSES = tuple(sorted(FROZEN_STATUSES))
+_SENT_STATUS_LIST = ', '.join(f"'{status}'" for status in _SENT_STATUSES)
+#: Bedingung für die Zeilen des Protokolls (``InvoiceCorrections``), die sagen, dass eine Rechnung versendet war: eine Berichtigung (die gibt es nur an einer versendeten) und ein Statuswechsel
+#: in einen versendeten Status oder aus ihm. ``InvoiceNumber`` ist dort die Nummer, unter der der Kunde sie kennt – auch wenn die Rechnung längst gelöscht ist
+SENT_ROWS_SQL = (f"(Action = 'correct' OR (Action = 'status' AND Field = 'Status' "
+                 f"AND (OldValue IN ({_SENT_STATUS_LIST}) OR NewValue IN ({_SENT_STATUS_LIST}))))")
 #: Die bearbeitbaren Status: Ziel des Zurückholens und Ausgangspunkt eines Versands
 _EDITABLE = ('draft', 'finalized')
 
@@ -353,6 +358,14 @@ class InvoiceVersionsMixin:
                 conn.close()
         from export.invoice_files import was_sent_before
         return was_sent_before(invoice_id)
+
+    def _keep_sent_number(self, conn, invoice_id, number):
+        """Beim Löschen einer Rechnung, die schon versendet war: Kennt das Protokoll ihren Versand nicht (ein Bestand, von dem nur ``SentAt`` oder die Datei
+        in „Fassungen“ zeugt), kommt der Wechsel zurück auf „Entwurf“ als Zeile nach. An ihr erkennt die Nummernvergabe, dass die Nummer verbraucht ist
+        (``SENT_ROWS_SQL``). In der Transaktion von ``conn``."""
+        if conn.execute(f'SELECT 1 FROM InvoiceCorrections WHERE InvoiceID = ? AND InvoiceNumber = ? AND {SENT_ROWS_SQL} LIMIT 1',
+                        (invoice_id, number)).fetchone() is None:
+            self._log_invoice_change(conn, invoice_id, number, None, 'status', 'Status', 'sent', 'draft', 1)
 
     def get_invoice_protocol(self, invoice_id):
         """Das Protokoll einer Rechnung, ältester Eintrag zuerst: ``[(ChangedAt, UserName, Action, Field,

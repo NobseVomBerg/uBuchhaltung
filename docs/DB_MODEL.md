@@ -547,7 +547,7 @@ beim Öffnen – nur ohne Dubletten; sonst wird er übersprungen und die Prüfli
 `ID`, `InvoiceID` (NOT NULL, bewusst ohne FK), `InvoiceNumber` (Momentaufnahme), `Version` (NOT NULL), `ChangedAt` (UTC), `UserName`,
 `Action` (`correct` \| `status`), `Field` (Spaltenname oder `Status`), `OldValue`, `NewValue`. Index `idx_invoicecorrections_invoice` auf `InvoiceID`.
 Beide Tabellen haben keinen Fremdschlüssel, damit Protokoll und Fassungen das Löschen eines Entwurfs überleben. Aus Protokoll und `Invoices.SentAt`
-ergibt sich, ob eine Rechnung schon einmal versendet war (`Database.was_sent_before`).
+ergibt sich, ob eine Rechnung schon einmal versendet war (`Database.was_sent_before`), aus dem Protokoll auch, welche Nummern deshalb nie wieder vergeben werden (`SENT_ROWS_SQL`).
 
 ### 15. AssetCategories (AfA-Kategorien)
 

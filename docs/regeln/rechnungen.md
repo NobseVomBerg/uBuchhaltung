@@ -49,6 +49,8 @@
     `<div>`. Auszeichnung gilt über Zeilen hinweg, Listen sind Punkte oder Nummern. `tests/test_document_text.py`
   - **Zeichen:** Was WinAnsi nicht hat („Łukasz“), setzt eine zweite Kodierung derselben Schrift (`pdf_core._encode_page`, `/F1U`; Beispiel `zugferd-zeichen.pdf`). Was die
     Schrift nicht kennt, steht als „?“ da und wird gemeldet (`invoice_files.missing_text`: `hints` der Rechnung, `warning` des Angebots).
+- **Dateiname** `<Nummer> <Kunde>` (`invoice_file_stem`): höchstens `STEM_BYTES` (120) Bytes, davon die Nummer 60; ein sehr langer Kundenname wird gekürzt, nie mitten in einem Zeichen
+  – sonst scheiterten Versenden, Berichtigen und Zurückholen am Dateisystem. Eine Datei, die noch ungekürzt heißt, bleibt das Dokument des Belegs (`_stored_by_name`), bis ein neues entsteht (`drop_former_files`).
 - **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`, für Rechnung und Angebot);
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
 - **Geschrieben wird nie auf ein vorhandenes Dokument** (`write_document`: Teildatei daneben, dann `os.replace`): Scheitert das Schreiben, bleibt das bisherige, wie es war –
@@ -585,13 +587,26 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 ## Nummern
 
 - **Rechnungsnummer beim ersten Speichern** (`allocate_invoice_number`, `release_invoice_number`, `peek_next_number` in
-  `db/numbering.py`): vergeben in der Transaktion des Speicherns (auch Entwurf, Angebot → Rechnung); Zähler rückt dort vor (`UPDATE` +
-  `SELECT` in `BEGIN IMMEDIATE`, kein `RETURNING`: ältere SQLite-Versionen); scheitert das Speichern, ist sie nicht verbraucht.
-- Der Vorschlag der Maske ist genau diese Nummer. **Die Nummer im Feld zählt nur als Vorschlag, solange sie unverändert bleibt:** Die
+  `db/numbering.py`): vergeben in der Transaktion des Speicherns (auch Entwurf, Angebot → Rechnung); Zähler rückt dort vor (gelesen und
+  geschrieben in `BEGIN IMMEDIATE`, kein `RETURNING`: ältere SQLite-Versionen); scheitert das Speichern, ist sie nicht verbraucht.
+- Der Vorschlag der Maske ist genau diese Nummer, auch ohne Kreis des Jahres (derselbe Rechenweg: `_started_target`, `_next_free_number`).
+  **Die Nummer im Feld zählt nur als Vorschlag, solange sie unverändert bleibt:** Die
   Maske schickt ihn mit (`numberSuggestion`); ist sie beim Speichern genau er, vergibt der Server frisch und nennt sie in der Antwort
   (`invoice_number`).
-- **Vergeben wird nach dem Jahr des Rechnungsdatums:** Fehlt der Kreis, entsteht er (Buchstabe, Zusatz, Vorlage des jüngsten). Eine
-  eigene Nummer, die zur Vorlage eines Kreises passt, hebt dessen Zähler, nie nach unten. Statuswechsel und spätere Änderungen zählen nie.
+- **Vergeben wird nach dem Jahr des Rechnungsdatums** (`_target_range`, für Belege dieselbe Funktion): Fehlt der Kreis des Jahres, zählt eine
+  Vorlage **ohne Jahreszahl im jüngsten Kreis weiter** – ein zweiter vergäbe dieselben Nummern noch einmal. Sonst entsteht er (Buchstabe, Zusatz,
+  Vorlage des jüngsten) und beginnt hinter der größten Nummer, die es zu seiner Vorlage schon gibt (`_used_running`). Eine
+  eigene Nummer, die zur Vorlage eines Kreises passt, hebt dessen Zähler, nie nach unten und höchstens bis `MAX_RUNNING` (999 999 999; eine größere
+  gilt als Text). Statuswechsel und spätere Änderungen zählen nie.
+- **Eine Nummer, unter der schon eine Rechnung versendet war, vergibt die App nie wieder** (`_next_free_number`; Ausnahme: *Bestand leeren*, siehe „Fassungen“): auch nicht, wenn die Rechnung
+  gelöscht und der Zähler von Hand zurückgesetzt ist. Woher sie es weiß: aus dem Protokoll (`SENT_ROWS_SQL`: Berichtigung, Wechsel in einen versendeten
+  Status oder aus ihm); kennt es den Versand nicht, trägt das Löschen die Zeile nach (`_keep_sent_number`). Verglichen wird, was auf dem Papier dieselbe
+  Nummer wäre: ohne Leerraum außen, ohne Groß-/Kleinschreibung. Eine von Hand eingetragene Nummer prüft das nicht. `tests/test_number_ranges.py`
+- **Mehrere Kreise einer Art in einem Jahr:** Vergeben wird aus dem ersten nach Buchstabe und Zusatz; die Seite der Nummernkreise nennt ihn und zeigt bei den übrigen
+  „keine neuen Nummern“ (`number_range_outlook`; „Nächste Nr.“ ist die Nummer, die wirklich kommt).
+- **Das Formular eines Kreises** (`handle_update_number_range`) schreibt den Zähler nur, wenn der Nutzer ihn geändert hat (`loaded_number` ist der Stand beim
+  Öffnen): Ein älteres Fenster setzt ihn sonst zurück, und Nummern kämen doppelt. Hat er seither weitergezählt und soll geändert werden, lehnt es ab, ebenso ein leeres Feld. Einen Kreis,
+  den es schon gibt (`NumberRangeExists`), meldet die Seite und öffnet ihn.
 - **Leerraum außen gehört zu keiner Nummer:** Das Speichern schneidet ihn ab, und ein Kreis bildet und erkennt seine Nummern ohne ihn (`_apply_number_format`, `_number_in_range`), auch die der Belege.
   Der Zusatz im Kreis bleibt, wie er eingegeben ist: Steht er vor der Nummer, trennt sein Leerzeichen.
 - **War die Rechnung schon einmal versendet** (`Database.was_sent_before`), ist die Nummer auch im Entwurf gesperrt (409; Feld
@@ -602,8 +617,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Kreises; ein Altbestand mit anderer Vorlage lässt den Vorschlag leer (`peek_next_number` wirft nie) und das Speichern mit
   `NumberRangeError` scheitern, nie die Seite. Die Meldung nennt die Art des Belegs („Rechnungsnummer“, „Angebotsnummer“: `DOCUMENT_NUMBER_NAMES`).
 - **Angebote auf demselben Weg** (`allocate_document_number(conn, 'quote', Datum, requested)`; `allocate_invoice_number` ist dieselbe
-  Funktion für `'invoice'`): Kreis der Art `quote` entsteht beim ersten Speichern (Buchstabe `A`, `DOCUMENT_LETTERS`). Vorschlag
-  (`peek_next_number('quote', Jahr)`) = die vom Speichern vergebene Nummer (auch ohne Kreis des Jahres); `/quote/save` antwortet
+  Funktion für `'invoice'`): Kreis der Art `quote` entsteht beim ersten Speichern (Buchstabe `A`, `DOCUMENT_LETTERS`). `/quote/save` antwortet
   `{success, quote_id}`, dazu `quote_number`, wenn ein neues Angebot eine andere Nummer bekam als die geschickte (die Maske zeigt und meldet sie). Löschen eines Angebots gibt
   die Nummer nicht zurück, Ändern fasst den Zähler nie an.
   `tests/test_quote_numbering.py`.

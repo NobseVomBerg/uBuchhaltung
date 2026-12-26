@@ -9,6 +9,7 @@ import html as _html
 from decimal import Decimal
 from db import Database
 from db.accounts import is_business_only
+from db.numbering import DEFAULT_NUMBER_FORMAT
 from db.reporting import CLEARING_ACCOUNT_NUMBER
 from money import fmt_eur
 from tax_groups import pct_text
@@ -868,6 +869,11 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
     # NumberRange: [0]ID [1]Type [2]Year [3]Letter [4]Prefix [5]CurrentNumber
     #              [6]Description [7]NumberFormat
     edit_nr = db.get_number_range_by_id(edit_id) if edit_id is not None else None
+    outlook = db.number_range_outlook()
+
+    def look(range_id):
+        """Die Nummer, die der Kreis als Nächstes vergibt (``None``: keine), und ob er in Gebrauch ist – ein eben erst angelegter gilt als solcher."""
+        return outlook.get(range_id, (None, True))
 
     type_names = {
         'invoice': 'Ausgangsrechnungen',
@@ -885,7 +891,8 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
               '<code>{yyyy}</code> Jahr 4-stellig, <code>{l}</code> Buchstabe, '
               '<code>{nnn}</code> lfd. Nr. 3-stellig (<code>{nn}</code> 2-stellig, <code>{n}</code> ohne Nullen; '
               'genau einer davon je Format), <code>{s}</code> Suffix. '
-              'Beispiel <code>{yy}{l}{nnn}{s}</code> → <strong>26F001</strong>.</p>')
+              f'Beispiel <code>{DEFAULT_NUMBER_FORMAT}</code> → <strong>26F001</strong>. '
+              'Ohne Jahr im Format zählt der Kreis über den Jahreswechsel weiter.</p>')
 
     # Formular-Werte (Bearbeiten oder Neu)
     if edit_nr:
@@ -896,12 +903,17 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         nr_prefix  = edit_nr[4] or ''
         nr_curnum  = edit_nr[5] or 0
         nr_desc    = edit_nr[6] or ''
-        nr_format  = edit_nr[7] if len(edit_nr) > 7 and edit_nr[7] else '{yy}{l}{nnn}{s}'
-        next_formatted = db._apply_number_format(nr_format, nr_year, nr_letter, nr_curnum + 1, nr_prefix)
+        nr_format  = edit_nr[7] if len(edit_nr) > 7 and edit_nr[7] else DEFAULT_NUMBER_FORMAT
+        next_formatted, in_use = look(edit_nr[0])
         type_field = (f'<input type="hidden" name="type" value="{_html.escape(str(nr_type))}">'
                       f'<tr><td>Typ:</td><td><strong>{_html.escape(str(type_names.get(nr_type, nr_type)))}</strong></td></tr>')
-        preview = f'<p class="muted">Nächste Nummer wird sein: <strong>{_html.escape(str(next_formatted))}</strong></p>'
-        id_row = f'<input type="hidden" name="id" value="{edit_nr[0]}">'
+        resting = ('Neue Belege bekommen ihre Nummer nicht aus diesem Kreis.' if nr_type == 'receipt_company' else
+                   'Aus diesem Kreis kommen keine neuen Nummern.')
+        preview = (f'<p class="muted">{resting}</p>' if not in_use else
+                   f'<p class="muted">Nächste Nummer wird sein: <strong>{_html.escape(next_formatted)}</strong></p>' if next_formatted else '')
+        # ``loaded_number``: der Zähler, den diese Seite zeigt – geschrieben wird er nur, wenn der Nutzer ihn ändert (er kann inzwischen weitergezählt haben)
+        id_row = (f'<input type="hidden" name="id" value="{edit_nr[0]}">'
+                  f'<input type="hidden" name="loaded_number" value="{_html.escape(str(nr_curnum))}">')
         action_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
                           '<button type="button" onclick="window.location.href=\'/masterdata/numberranges\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:
@@ -911,7 +923,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         nr_prefix  = ''
         nr_curnum  = 0
         nr_desc    = ''
-        nr_format  = '{yy}{l}{nnn}{s}'
+        nr_format  = DEFAULT_NUMBER_FORMAT
         type_opts  = ''.join(f'<option value="{v}">{l}</option>' for v, l in type_names.items())
         type_field = f'<tr><td>Typ:</td><td><select name="type" required>{type_opts}</select></td></tr>'
         preview = ''
@@ -938,7 +950,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
                 <tr><td>Buchstabe:</td><td><input type="text" name="letter" value="{nr_letter}" maxlength="1" pattern="[A-Z]" required placeholder="z.B. F" style="text-transform:uppercase;"></td></tr>
                 <tr><td>Suffix (optional):</td><td><input type="text" name="prefix" value="{nr_prefix}" maxlength="10" placeholder="z.B. _A"></td></tr>
                 <tr><td>Format:</td><td><input type="text" name="number_format" value="{nr_format}"></td></tr>
-                <tr><td>Aktuelle Nummer:</td><td><input type="number" name="current_number" value="{nr_curnum}" min="0"></td></tr>
+                <tr><td>Aktuelle Nummer:</td><td><input type="number" name="current_number" value="{nr_curnum}" min="0" required></td></tr>
                 <tr><td>Beschreibung:</td><td><input type="text" name="description" value="{nr_desc}"></td></tr>
                 <tr><td></td><td>{action_buttons}</td></tr>
             </table>
@@ -954,6 +966,13 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         if not type_ranges:
             s += "<p><em>Keine Nummernkreise definiert.</em></p>"
             continue
+        # Mehrere Kreise in einem Jahr: Nur einer vergibt neue Nummern, und die Seite sagt, welcher (ein Beleg, der das Jahr wechselt, bleibt in seiner Reihe)
+        receipts = range_type == 'receipt_company'
+        for year in dict.fromkeys(r[2] for r in type_ranges if not look(r[0])[1]):
+            used = ' / '.join(f"„{r[3]}{r[4] or ''}“" for r in type_ranges if r[2] == year and look(r[0])[1])
+            source = (f'Neue Belege bekommen ihre Nummer aus dem Kreis {used}. Wechselt ein Beleg das Jahr, bleibt er in seiner Reihe.' if receipts
+                      else f'Neue Nummern kommen aus dem Kreis {used}.')
+            s += f'<p class="hint">Für {_html.escape(str(year))} gibt es mehrere Kreise: {_html.escape(source)}</p>'
         s += "<table>"
         s += ("<tr><th>ID</th><th>Jahr</th><th>Buchstabe</th><th>Suffix</th><th>Format</th>"
               "<th>Aktuelle Nr.</th><th>Nächste Nr.</th><th>Beschreibung</th><th>Aktionen</th></tr>")
@@ -964,12 +983,13 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
             suffix = r[4] or ''
             current_num = r[5] or 0
             description = r[6] or ''
-            number_format = r[7] if len(r) > 7 and r[7] else '{yy}{l}{nnn}{s}'
-            next_formatted = db._apply_number_format(number_format, year, letter, current_num + 1, suffix)
+            number_format = r[7] if len(r) > 7 and r[7] else DEFAULT_NUMBER_FORMAT
+            next_formatted, in_use = look(range_id)
             h = _html.escape
+            upcoming = f'<strong>{h(next_formatted or "–")}</strong>' if in_use else f'<span class="muted">keine neuen {"Belege" if receipts else "Nummern"}</span>'
             s += (f"<tr><td>{range_id}</td><td>{h(str(year))}</td><td>{h(str(letter))}</td><td>{h(str(suffix))}</td>"
                   f"<td><code>{h(str(number_format))}</code></td><td style='text-align:right;'>{h(str(current_num))}</td>"
-                  f"<td><strong>{h(str(next_formatted))}</strong></td><td>{h(str(description))}</td>"
+                  f"<td>{upcoming}</td><td>{h(str(description))}</td>"
                   f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/numberranges/edit?id={range_id}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
                   f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen'"
                   f" onclick=\"appConfirmPost('/masterdata/numberranges/delete?id={range_id}', 'Nummernkreis wirklich löschen?')\">&#128465;</a></td></tr>")
