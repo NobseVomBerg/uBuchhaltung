@@ -158,10 +158,10 @@ def draw_letterhead(ops, image, title, meta_rows, sender_line, address_lines, su
             text(ops, META_LABEL_X, title_y, line, size=size)
             title_y -= 11
 
-    # Tabelle beginnt unterhalb von Empfängeradresse, Meta-Block UND Titel. Zusätzlicher
+    # Tabelle beginnt unterhalb von Empfängeradresse UND Meta-Block. Zusätzlicher
     # Abstand (~2 Header-Zeilen), damit die Header-Zeile nicht ins Anschriftfenster
-    # von Briefumschlägen rutscht.
-    return min(y, my, title_y) - 16 - 26
+    # von Briefumschlägen rutscht. Unter einem langen Untertitel rückt sie nach.
+    return min(min(y, my) - 16 - 26, title_y - 4)
 
 
 #: Schriftgröße der Fußzeile (Anschrift | Kontakt | Bankverbindung) und Abstand zwischen zwei Spalten (pt). Die Kontaktspalte beginnt bei

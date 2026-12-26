@@ -246,7 +246,8 @@ def test_a_text_with_tags_stays_as_it_is_stored():
     for text in ('Wir bieten <span>die\nBüroräume</span>  an.', '<p>eins\n  zwei</p>\n<p>drei</p>', 'eins<br>\nzwei'):
         assert sanitize_richtext(text) == text
     assert sanitize_richtext('eins\n\nzwei\r\ndrei  vier') == 'eins<br><br>zwei<br>drei  vier'
-    assert sanitize_richtext('<x>eins\nzwei</x>') == 'eins zwei' == sanitize_richtext('eins zwei')        # im Browser stand dort ein Leerzeichen
+    assert sanitize_richtext('<a>eins\nzwei</a>') == 'eins zwei' == sanitize_richtext('eins zwei')        # im Browser stand dort ein Leerzeichen
+    assert sanitize_richtext('Müller &amp; Söhne &lt;x&gt;') == 'Müller &amp; Söhne &lt;x&gt;' == sanitize_richtext('Müller & Söhne <x>')
 
 
 def _random_tables(chance, numbers, depth=0):

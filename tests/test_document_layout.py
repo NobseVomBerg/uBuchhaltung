@@ -169,6 +169,15 @@ def test_numbers_of_several_lines_push_the_title_down(world):
         assert printed(pdf).count(number) >= 3 + (count > 3) + (count > 4) + (count > 5)
 
 
+def test_only_a_long_subtitle_moves_the_table():
+    """„zu Rechnung Nr. … vom …“ steht rechts neben der Anschrift: Auch neben einer Zeile Anschrift bleibt die Tabelle, wo sie ohne ihn stünde."""
+    def below(address_lines, subtitle):
+        return D.draw_letterhead([], None, 'Stornorechnung', [('Rechnungsdatum:', '2026-06-07')], '', ['Zeile'] * address_lines, subtitle=subtitle)
+    for count in (1, 2, 3, 6):
+        assert below(count, 'zu Rechnung Nr. 26R100 vom 07.06.2026') == below(count, None) == D.ADDR_TOP - 15 * count - 42
+    assert below(1, f'zu Rechnung Nr. {"RE-2026-" * 20} vom 07.06.2026') < below(1, None)
+
+
 def test_a_value_shrinks_before_it_wraps_and_wraps_before_it_ends():
     assert fitted_lines('kurz', 60, 9, 6.5, 3) == (['kurz'], 9) and fitted_lines('', 60, 9, 6.5, 3) == fitted_lines(None, 60, 9, 6.5, 3) == ([''], 9)
     assert fitted_lines('Quadratmeter', 42, 9, 6.5, 3) == (['Quadratmeter'], 6.5)                  # ein Wort bleibt ganz, solange eine kleinere Schrift hilft
