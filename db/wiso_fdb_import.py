@@ -785,22 +785,19 @@ class WisoFdbImportMixin:
                  if number is not None}
         used |= set(bank_accounts)
 
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        known = set(self._coa_map(cursor))
         created = {}
-        for number in sorted(used - known):
-            name = wanted.get(number) or f'SKR04 {number}'
-            cursor.execute('''
-                INSERT OR IGNORE INTO ChartOfAccounts
-                    (ID, Framework, AccountNumber, Name, Description,
-                     IsStandard, PrivateSharePercent, ShowInMenu)
-                VALUES (?,?,?,?,?,0,0,1)
-            ''', (coa_id(SKR04, number), SKR04, number, name[:120],
-                  'aus der WISO-Datenbank übernommen'))
-            created[number] = name
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            known = set(self._coa_map(tx.conn.cursor()))
+            for number in sorted(used - known):
+                name = wanted.get(number) or f'SKR04 {number}'
+                tx.conn.execute('''
+                    INSERT OR IGNORE INTO ChartOfAccounts
+                        (ID, Framework, AccountNumber, Name, Description,
+                         IsStandard, PrivateSharePercent, ShowInMenu)
+                    VALUES (?,?,?,?,?,0,0,1)
+                ''', (coa_id(SKR04, number), SKR04, number, name[:120],
+                      'aus der WISO-Datenbank übernommen'))
+                created[number] = name
         return created
 
     def _plan_wiso_bank_accounts(self, accounts, lines):

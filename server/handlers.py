@@ -690,6 +690,8 @@ INVALID_REQUEST = 'Ungültige Anfrage.'
 #: Das Feld „Bankkonto“ der Buchungsmaske: der Wert der Wahl „ohne Bankkonto“ und die Ablehnung einer Konto-ID, die es nicht gibt
 NO_ACCOUNT = 'none'
 ACCOUNT_UNKNOWN = 'Dieses Bankkonto gibt es nicht (mehr). Bitte die Seite neu laden.'
+RELOAD_PAGE = 'Bitte die Seite neu laden.'
+NOTHING_SAVED = 'Es ist nichts gespeichert.'
 BOOKING_DATE_INVALID = 'Bitte ein gültiges Buchungsdatum angeben.'
 TAX_DATE_INVALID = 'Bitte ein gültiges Steuerdatum angeben oder das Feld leer lassen.'
 _YEAR_RANGE = (1900, 2999)
@@ -698,6 +700,8 @@ _COUNTER_MAX = 999_999_999
 YEAR_ERROR = 'Bitte ein gültiges Jahr angeben.'
 USEFUL_LIFE_ERROR = 'Bitte eine Nutzungsdauer von 1 bis 100 Jahren angeben.'
 AMOUNT_ERROR = 'Bitte einen gültigen Betrag angeben.'
+ASSET_NAME_ERROR = 'Bitte eine Bezeichnung angeben.'
+PURCHASE_DATE_ERROR = 'Anschaffungsdatum fehlt oder ist ungültig (JJJJ-MM-TT).'
 COUNTER_ERROR = 'Bitte einen gültigen Zählerstand angeben.'
 PERCENT_ERROR = 'Bitte einen Privatanteil von 0 bis 100 Prozent angeben.'
 SKR_ACCOUNT_ERROR = 'Bitte eine gültige SKR-Kontonummer angeben.'
@@ -758,6 +762,25 @@ def _row_number(text, row, label):
 
 #: Ablehnung eines Steuerbetrags, der nicht im Betrag enthalten sein kann (``_tax_fits``) – sonst zöge die EÜR eine Steuer ab, die es nicht gibt
 TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
+
+
+def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=None, document=None):
+    """Der Satz zum ersten bearbeiteten oder gewählten Datensatz, den es nicht (mehr) gibt – gelöscht in einem anderen Fenster, während die Maske offen war –, sonst
+    ``None``. Geprüft wird vor dem Schreiben: Sonst lehnte erst die Datenbank ab (Fremdschlüssel) und der Nutzer sähe einen Fehler ohne Grund, oder die Änderung
+    träfe keine Zeile und die Eingabe wäre still verloren."""
+    if asset is not None and db.get_asset_by_id(asset) is None:
+        return 'Diese Anlage gibt es nicht (mehr).'
+    if contact is not None and db.get_contact_by_id(contact) is None:
+        return 'Diesen Kontakt gibt es nicht (mehr).'
+    if supplier is not None and db.get_contact_by_id(supplier) is None:
+        return 'Diesen Lieferanten gibt es nicht (mehr).'
+    if coa is not None and coa not in db.get_coa_id_to_number_map():
+        return 'Dieses Konto gibt es nicht (mehr).'
+    if category is not None and db.get_asset_category_by_id(category) is None:
+        return 'Diese Kategorie gibt es nicht (mehr).'
+    if document is not None and db.get_receipt_by_id(document) is None:
+        return 'Diesen Beleg gibt es nicht (mehr).'
+    return None
 
 
 def _tax_fits(amount, tax_amount):
@@ -931,6 +954,7 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     loaded = _loaded_split_ids(post_data)         # ein ungültiges Feld lehnt ab, bevor eine Zeile gelesen ist – auch bei einer neuen Bewegung
     bank_coa_ids = db.get_bank_coa_ids()
     payment_coa_ids = db.get_payment_coa_ids()
+    known_coas = db.get_coa_id_to_number_map()
     # Orientierung bestehender Sätze merken: liquide-zuerst gebuchte Sätze
     # (COA = Geldkonto, Gegenkonto = Zweckkonto) behalten ihre Richtung – so, wie die
     # gespeicherte Form (Bookings.EntryForm) sie nennt; ein Spiegel und eine Zeile ohne Form
@@ -977,6 +1001,9 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
         counter_coa = _form_id(raw_counter) if raw_counter else None
         if raw_counter and counter_coa is None:
             raise _Refused(f'Zeile {i + 1}: Das Gegenkonto ist ungültig.')
+        for picked, name in ((purpose_coa, 'Dieses Konto'), (counter_coa, 'Dieses Gegenkonto')):
+            if picked is not None and picked not in known_coas:
+                raise _Refused(f'Zeile {i + 1}: {name} gibt es nicht (mehr). {RELOAD_PAGE}')
         if counter_coa is not None and counter_coa not in bank_coa_ids:
             new_counter = counter_coa
         old_coa = old_counter = None
@@ -1240,6 +1267,10 @@ def handle_add_transaction(db: Database, post_data):
             if problem:
                 return 400, problem
             coa_id = None
+        # Mit dem Editor behält eine vorhandene Bankzeile ihr Konto, das Feld der Maske zählt nicht
+        gone = _gone(db, contact=contact_id, coa=None if has_split_rows and transaction_id > 0 else coa_id)
+        if gone:
+            return 400, f'{gone} {RELOAD_PAGE}'
 
         movement_id = None                                   # die vorhandene Bankbewegung, zu der ein gespeicherter Satz gehört
         # Update or insert booking
@@ -5134,8 +5165,8 @@ def handle_send_invoice_email(post_body: bytes):
 # ─── Asset-Handler ───────────────────────────────────────────────────────────
 
 def handle_add_asset(db: Database, post_data: dict):
-    """Neue Anlage anlegen. Eine ungültige ID oder Zahl lehnt die Anfrage mit 400 und Klartext ab (die Seite einer neuen Anlage
-    hat keinen Meldungsweg), nichts wird geschrieben."""
+    """Neue Anlage anlegen. Eine fehlende Bezeichnung, ein ungültiges Datum, eine ungültige Zahl oder ID und ein gewählter Datensatz, den es nicht (mehr) gibt,
+    lehnt die Anfrage mit 400 und Klartext ab (die Seite einer neuen Anlage hat keinen Meldungsweg), nichts wird geschrieben."""
     name              = post_data.get('name', [''])[0].strip()
     description       = post_data.get('description', [''])[0].strip()
     purchase_date     = post_data.get('purchase_date', [''])[0].strip()
@@ -5150,10 +5181,12 @@ def handle_add_asset(db: Database, post_data: dict):
     if ids is None:
         return 400, INVALID_REQUEST
     cat_id, coa_id, supplier_id, document_id, parent_id = ids
-    if purchase_price is None:
-        return 400, AMOUNT_ERROR
-    if useful_life is None:
-        return 400, USEFUL_LIFE_ERROR
+    problem = _asset_problem(name, purchase_date, purchase_price, useful_life)
+    if problem:
+        return 400, problem
+    gone = _gone(db, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
+    if gone:
+        return 400, f'{gone} {RELOAD_PAGE}'
 
     if parent_id:
         # Eine Erweiterung gehört zu einer vorhandenen Hauptanlage, nicht zu einer anderen Erweiterung –
@@ -5185,14 +5218,27 @@ def handle_add_asset(db: Database, post_data: dict):
     return 303, '/assets'
 
 
+def _asset_problem(name, purchase_date, purchase_price, useful_life):
+    """Der Satz zur ersten fehlenden oder ungültigen Angabe einer Anlage, sonst ``None``. Der Browser verlangt sie ebenso; ohne Datum gäbe es keinen AfA-Plan."""
+    if not name:
+        return ASSET_NAME_ERROR
+    if parse_iso_date(purchase_date) is None:
+        return PURCHASE_DATE_ERROR
+    if purchase_price is None:
+        return AMOUNT_ERROR
+    if useful_life is None:
+        return USEFUL_LIFE_ERROR
+    return None
+
+
 def _asset_error_location(asset_id, message):
     """Zurück auf die Seite der Anlage, die ``message`` über ``?err=`` als Meldung zeigt; nichts ist gespeichert."""
     return f'/assets/view?id={asset_id}&err={quote(message, safe="")}'
 
 
 def handle_update_asset(db: Database, post_data: dict):
-    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400; eine ungültige Zahl lehnt die Seite der Anlage mit ihrer Meldung
-    ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
+    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400; eine fehlende oder ungültige Angabe (``_asset_problem``) und einen gewählten Datensatz, den es nicht
+    (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
     asset_id          = _form_id(post_data.get('asset_id', [''])[0])
     if asset_id is None:
         return 400, INVALID_REQUEST
@@ -5211,10 +5257,12 @@ def handle_update_asset(db: Database, post_data: dict):
     if ids is None:
         return 400, INVALID_REQUEST
     cat_id, coa_id, supplier_id, document_id = ids
-    if purchase_price is None:
-        return 303, _asset_error_location(asset_id, AMOUNT_ERROR)
-    if useful_life is None:
-        return 303, _asset_error_location(asset_id, USEFUL_LIFE_ERROR)
+    problem = _asset_problem(name, purchase_date, purchase_price, useful_life)
+    if problem:
+        return 303, _asset_error_location(asset_id, problem)
+    gone = _gone(db, asset=asset_id, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
+    if gone:
+        return 303, _asset_error_location(asset_id, f'{gone} {NOTHING_SAVED}')
 
     if status != 'active' and db.counts_toward_parent(asset_id):
         # Eine Erweiterung hat keinen eigenen Abgang (``Database.sell_asset``) und damit auch keinen eigenen
@@ -5322,6 +5370,9 @@ def handle_asset_sale(db: Database, post_data: dict):
         return 303, f'/assets/view?id={asset_id}&err=' + quote('Abgangsdatum fehlt oder ist ungültig (JJJJ-MM-TT).')
     if sale_price is None:
         return 303, _asset_error_location(asset_id, AMOUNT_ERROR)
+    gone = _gone(db, asset=asset_id)
+    if gone:
+        return 303, _asset_error_location(asset_id, f'{gone} {NOTHING_SAVED}')
 
     try:
         db.sell_asset(asset_id, sale_date, sale_price)
@@ -5331,8 +5382,8 @@ def handle_asset_sale(db: Database, post_data: dict):
 
 
 def handle_add_asset_category(db: Database, post_data: dict):
-    """Neue AfA-Kategorie anlegen. Eine ungültige ID lehnt die Anfrage mit 400 ab; eine ungültige Nutzungsdauer lehnt die Seite der
-    AfA-Kategorien mit ihrer Meldung ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
+    """Neue AfA-Kategorie anlegen. Eine ungültige ID lehnt die Anfrage mit 400 ab; eine ungültige Nutzungsdauer und ein Konto, das es nicht (mehr) gibt,
+    lehnt die Seite der AfA-Kategorien mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
     name        = post_data.get('name', [''])[0].strip()
     years       = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
     method      = post_data.get('depreciation_method', ['linear'])[0]
@@ -5341,8 +5392,9 @@ def handle_add_asset_category(db: Database, post_data: dict):
     if ids is None:
         return 400, INVALID_REQUEST
     (coa_id,) = ids
-    if years is None:
-        return 303, f"/asset_categories?err={quote(USEFUL_LIFE_ERROR, safe='')}"
+    gone = _gone(db, coa=coa_id)
+    if years is None or gone:
+        return 303, _category_error_location(USEFUL_LIFE_ERROR if years is None else f'{gone} {NOTHING_SAVED}')
 
     db.insert_asset_category(
         name=name,
@@ -5354,9 +5406,14 @@ def handle_add_asset_category(db: Database, post_data: dict):
     return 303, '/asset_categories'
 
 
+def _category_error_location(message):
+    """Zurück auf die Seite der AfA-Kategorien, die ``message`` über ``?err=`` als Meldung zeigt; nichts ist gespeichert."""
+    return f'/asset_categories?err={quote(message, safe="")}'
+
+
 def handle_update_asset_category(db: Database, post_data: dict):
-    """Bestehende AfA-Kategorie aktualisieren. Ohne gültige ID: 400; eine ungültige Nutzungsdauer lehnt die Seite der
-    AfA-Kategorien mit ihrer Meldung ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
+    """Bestehende AfA-Kategorie aktualisieren. Ohne gültige ID: 400; eine ungültige Nutzungsdauer und eine Kategorie oder ein Konto, die es nicht (mehr) gibt, lehnt
+    die Seite der AfA-Kategorien mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
     cat_id  = _form_id(post_data.get('category_id', [''])[0])
     name    = post_data.get('name', [''])[0].strip()
     years   = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
@@ -5366,8 +5423,9 @@ def handle_update_asset_category(db: Database, post_data: dict):
     if cat_id is None or ids is None:
         return 400, INVALID_REQUEST
     (coa_id,) = ids
-    if years is None:
-        return 303, f"/asset_categories?err={quote(USEFUL_LIFE_ERROR, safe='')}"
+    gone = _gone(db, category=cat_id, coa=coa_id)
+    if years is None or gone:
+        return 303, _category_error_location(USEFUL_LIFE_ERROR if years is None else f'{gone} {NOTHING_SAVED}')
 
     db.update_asset_category(
         category_id=cat_id,

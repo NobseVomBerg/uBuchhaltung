@@ -208,35 +208,32 @@ class NumberRangeMixin:
 
         Returns the full formatted number string (e.g., '26R001' or '26R001_A')
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        # Atomares Hochzählen: Der UPDATE nimmt die Schreibsperre, das SELECT danach liest den eigenen
-        # Stand – kein anderer Schreiber kommt dazwischen (kein RETURNING: das kennen ältere SQLite-Versionen nicht)
         key = (range_type, year, letter, prefix)
-        cursor.execute('''
-            UPDATE NumberRanges SET CurrentNumber = CurrentNumber + 1
-            WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?
-        ''', key)
-        row = None
-        if cursor.rowcount > 0:
-            cursor.execute('SELECT CurrentNumber, NumberFormat FROM NumberRanges '
-                           'WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?', key)
-            row = cursor.fetchone()
+        with self.transaction() as tx:
+            cursor = tx.conn.cursor()
 
-        if row:
-            next_num, number_format = row
-        else:
-            # Create new range for this combination
-            next_num = 1
-            number_format = '{yy}{l}{nnn}{s}'
+            # Atomares Hochzählen: Der UPDATE nimmt die Schreibsperre, das SELECT danach liest den eigenen
+            # Stand – kein anderer Schreiber kommt dazwischen (kein RETURNING: das kennen ältere SQLite-Versionen nicht)
             cursor.execute('''
-                INSERT INTO NumberRanges (Type, Year, Letter, Prefix, CurrentNumber, Description, NumberFormat)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (range_type, year, letter, prefix, next_num, '', number_format))
+                UPDATE NumberRanges SET CurrentNumber = CurrentNumber + 1
+                WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?
+            ''', key)
+            row = None
+            if cursor.rowcount > 0:
+                cursor.execute('SELECT CurrentNumber, NumberFormat FROM NumberRanges '
+                               'WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?', key)
+                row = cursor.fetchone()
 
-        conn.commit()
-        conn.close()
+            if row:
+                next_num, number_format = row
+            else:
+                # Create new range for this combination
+                next_num = 1
+                number_format = '{yy}{l}{nnn}{s}'
+                cursor.execute('''
+                    INSERT INTO NumberRanges (Type, Year, Letter, Prefix, CurrentNumber, Description, NumberFormat)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (range_type, year, letter, prefix, next_num, '', number_format))
 
         return self._apply_number_format(number_format, year, letter, next_num, prefix)
     def peek_next_number(self, range_type, year=None):
@@ -792,33 +789,6 @@ class NumberRangeMixin:
             prefix = match.group(4) or ''
             return (year, letter, prefix, number)
         return None
-    def shift_numbers_up(self, range_type, year, letter, prefix, from_number):
-        """Shift all numbers >= from_number up by 1 in the specified range
-        
-        This is used when inserting a number that already exists.
-        Note: This updates the stored CurrentNumber if needed.
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        
-        # Get current max number
-        cursor.execute('''
-            SELECT ID, CurrentNumber FROM NumberRanges 
-            WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?
-        ''', (range_type, year, letter, prefix))
-        row = cursor.fetchone()
-        
-        if row:
-            range_id, current = row
-            if from_number <= current:
-                # Increment current number since we're inserting
-                cursor.execute('UPDATE NumberRanges SET CurrentNumber = ? WHERE ID = ?', (current + 1, range_id))
-        
-        conn.commit()
-        conn.close()
-        
-        # Return the new number that was inserted
-        return from_number
     def get_current_number_info(self, range_type, year, letter, prefix=''):
         """Get info about the current state of a number range
 

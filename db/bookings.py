@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: bookings."""
+import contextlib
 import sqlite3
 import os
 import json
@@ -439,55 +440,45 @@ class BookingsMixin:
         """
         if entry_form is not None and entry_form not in ENTRY_FORMS:
             raise ValueError(f"Unbekannte Form eines Buchungssatzes: {entry_form!r}")
-        conn = tx.conn if tx else self._get_connection()
-        cursor = conn.cursor()
-        if booking_type != 'entry':
-            entry_form = None
-        elif entry_form is None:
-            entry_form = derive_entry_form(coa_id, counter_coa_id,
-                                           self._get_payment_coa_ids(cursor), SIDE_COUNTER)
-        
-        sql_template = '''INSERT INTO Bookings
-            (DateBooking, DateTax, Account_ID, ForeignBankAccount,
-             RecipientClient, Contact_ID, COA_ID, CounterCOA_ID, Category_ID, Amount, Currency,
-             TaxRate, TaxAmount, Text, DocumentNumber, BookingType, ParentBooking_ID, AutoMirror,
-             EntryForm)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
+        with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
+            cursor = tx.conn.cursor()
+            if booking_type != 'entry':
+                entry_form = None
+            elif entry_form is None:
+                entry_form = derive_entry_form(coa_id, counter_coa_id,
+                                               self._get_payment_coa_ids(cursor), SIDE_COUNTER)
 
-        params = (date_booking, date_tax, account_id, foreign_bank_account,
-                  recipient_client, contact_id, coa_id, counter_coa_id, category_id,
-                  to_minor(amount or 0), currency,
-                  tax_rate, self._minor_opt(tax_amount), text, document_number, booking_type,
-                  parent_booking_id, 1 if auto_mirror else 0, entry_form)
+            sql_template = '''INSERT INTO Bookings
+                (DateBooking, DateTax, Account_ID, ForeignBankAccount,
+                 RecipientClient, Contact_ID, COA_ID, CounterCOA_ID, Category_ID, Amount, Currency,
+                 TaxRate, TaxAmount, Text, DocumentNumber, BookingType, ParentBooking_ID, AutoMirror,
+                 EntryForm)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
 
-        cursor.execute(sql_template, params)
-        last_id = cursor.lastrowid
-        details_sql = details_params = None
-        if booking_type == 'bank' and bank_details:
-            from importers.base import clean_bank_text, clean_value_date
-            values = (clean_value_date(bank_details.get('value_date')), clean_bank_text(bank_details.get('end_to_end_id')),
-                      clean_bank_text(bank_details.get('mandate_ref')), clean_bank_text(bank_details.get('creditor_id')),
-                      clean_bank_text(bank_details.get('bank_ref')))
-            if any(values):
-                details_sql = ('INSERT INTO BankTransactionDetails (Booking_ID, ValueDate, EndToEndId, MandateRef, CreditorId, BankRef) '
-                               'VALUES (?, ?, ?, ?, ?, ?)')
-                details_params = (last_id, *(value or None for value in values))
-                cursor.execute(details_sql, details_params)
-        if not tx:
-            conn.commit()
-            conn.close()
-        
-        # Optional SQL logging
-        if log_description:
-            entries = [(sql_template, params, log_description)]
-            if details_sql:
-                entries.append((details_sql, details_params, 'Insert bank transaction details'))
-            for entry in entries:
-                if tx:
-                    tx.log.append(entry)
-                elif self._log_sql(*entry) is False:
-                    break                         # Die Warnung steht im Server-Log; kein späterer Eintrag ohne den früheren.
+            params = (date_booking, date_tax, account_id, foreign_bank_account,
+                      recipient_client, contact_id, coa_id, counter_coa_id, category_id,
+                      to_minor(amount or 0), currency,
+                      tax_rate, self._minor_opt(tax_amount), text, document_number, booking_type,
+                      parent_booking_id, 1 if auto_mirror else 0, entry_form)
 
+            cursor.execute(sql_template, params)
+            last_id = cursor.lastrowid
+            details_sql = details_params = None
+            if booking_type == 'bank' and bank_details:
+                from importers.base import clean_bank_text, clean_value_date
+                values = (clean_value_date(bank_details.get('value_date')), clean_bank_text(bank_details.get('end_to_end_id')),
+                          clean_bank_text(bank_details.get('mandate_ref')), clean_bank_text(bank_details.get('creditor_id')),
+                          clean_bank_text(bank_details.get('bank_ref')))
+                if any(values):
+                    details_sql = ('INSERT INTO BankTransactionDetails (Booking_ID, ValueDate, EndToEndId, MandateRef, CreditorId, BankRef) '
+                                   'VALUES (?, ?, ?, ?, ?, ?)')
+                    details_params = (last_id, *(value or None for value in values))
+                    cursor.execute(details_sql, details_params)
+            # Optional SQL logging
+            if log_description:
+                tx.log.append((sql_template, params, log_description))
+                if details_sql:
+                    tx.log.append((details_sql, details_params, 'Insert bank transaction details'))
         return last_id
     def backfill_booking_fields(self, booking_id, coa_id=None, tax_rate=None,
                                 tax_amount=None, contact_id=None,
@@ -502,43 +493,41 @@ class BookingsMixin:
         Änderung (Konto, Form, negierter Betrag und Steuerbetrag) als eine Anweisung im Protokoll – sonst
         ließe sich der Stand nicht nachspielen.
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        old = cursor.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
-                             'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
-        form = amount = negated_tax = None
-        if old and old[0] == 'entry' and old[2] is None and coa_id is not None:
-            money_ids = self._get_payment_coa_ids(cursor)
-            old_form = read_entry_form(old[1], old[2], old[3], money_ids)
-            form, new_amount = reform(old_form, old[2], old[3], coa_id, old[3], money_ids, old[4])
-            amount = new_amount if new_amount != old[4] else None
-            if amount is not None and old[5]:
-                negated_tax = -old[5]
-        # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
-        # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
-        sql_template = '''
-            UPDATE Bookings SET
-                COA_ID     = COALESCE(COA_ID, ?),
-                TaxRate    = COALESCE(TaxRate, ?),
-                TaxAmount  = COALESCE(?, TaxAmount, ?),
-                Contact_ID = COALESCE(Contact_ID, ?),
-                DocumentNumber = CASE WHEN DocumentNumber IS NULL
-                                        OR DocumentNumber = ''
-                                      THEN ? ELSE DocumentNumber END,
-                EntryForm  = COALESCE(?, EntryForm),
-                Amount     = COALESCE(?, Amount),
-                DatevKey   = CASE WHEN DatevKey = 0 AND ((COA_ID IS NULL AND ? IS NOT NULL) OR (TaxRate IS NULL AND ? IS NOT NULL))
-                                  THEN NULL ELSE DatevKey END
-            WHERE ID = ?
-        '''
-        params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
-                  document_number, form, amount, coa_id, tax_rate, booking_id)
-        cursor.execute(sql_template, params)
-        conn.commit()
-        conn.close()
-        if form is not None:
-            self._log_sql(sql_template, params,
-                          'Buchung nachgetragen: Konto, Form, Betrag und Steuerbetrag')
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            cursor = tx.conn.cursor()
+            old = cursor.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
+                                 'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
+            form = amount = negated_tax = None
+            if old and old[0] == 'entry' and old[2] is None and coa_id is not None:
+                money_ids = self._get_payment_coa_ids(cursor)
+                old_form = read_entry_form(old[1], old[2], old[3], money_ids)
+                form, new_amount = reform(old_form, old[2], old[3], coa_id, old[3], money_ids, old[4])
+                amount = new_amount if new_amount != old[4] else None
+                if amount is not None and old[5]:
+                    negated_tax = -old[5]
+            # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
+            # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
+            sql_template = '''
+                UPDATE Bookings SET
+                    COA_ID     = COALESCE(COA_ID, ?),
+                    TaxRate    = COALESCE(TaxRate, ?),
+                    TaxAmount  = COALESCE(?, TaxAmount, ?),
+                    Contact_ID = COALESCE(Contact_ID, ?),
+                    DocumentNumber = CASE WHEN DocumentNumber IS NULL
+                                            OR DocumentNumber = ''
+                                          THEN ? ELSE DocumentNumber END,
+                    EntryForm  = COALESCE(?, EntryForm),
+                    Amount     = COALESCE(?, Amount),
+                    DatevKey   = CASE WHEN DatevKey = 0 AND ((COA_ID IS NULL AND ? IS NOT NULL) OR (TaxRate IS NULL AND ? IS NOT NULL))
+                                      THEN NULL ELSE DatevKey END
+                WHERE ID = ?
+            '''
+            params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
+                      document_number, form, amount, coa_id, tax_rate, booking_id)
+            cursor.execute(sql_template, params)
+            if form is not None:
+                tx.log.append((sql_template, params, 'Buchung nachgetragen: Konto, Form, Betrag und Steuerbetrag'))
 
     def check_booking_exists(self, date, amount, account_id=None, foreign_bank_account="", text=""):
         """Anzahl vorhandener Buchungen mit gleichem Datum/Betrag/Konto.
@@ -755,19 +744,18 @@ class BookingsMixin:
         Bank-Text entspricht, ziehen mit – Bank-Zeile und Buchungssatz
         bleiben so konsistent. Abweichende Kind-Texte bleiben unberührt.
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT Text FROM Bookings WHERE ID=?', (booking_id,))
-        row = cursor.fetchone()
-        old_text = row[0] if row else None
-        cursor.execute('UPDATE Bookings SET Text=? WHERE ID=?',
-                       (text, booking_id))
-        cursor.execute('''
-            UPDATE Bookings SET Text=?
-            WHERE ParentBooking_ID=? AND (Text IS NULL OR Text='' OR Text=?)
-        ''', (text, booking_id, old_text or ''))
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            cursor = tx.conn.cursor()
+            cursor.execute('SELECT Text FROM Bookings WHERE ID=?', (booking_id,))
+            row = cursor.fetchone()
+            old_text = row[0] if row else None
+            cursor.execute('UPDATE Bookings SET Text=? WHERE ID=?',
+                           (text, booking_id))
+            cursor.execute('''
+                UPDATE Bookings SET Text=?
+                WHERE ParentBooking_ID=? AND (Text IS NULL OR Text='' OR Text=?)
+            ''', (text, booking_id, old_text or ''))
 
     def sync_entry_child(self, child_id, date_booking, date_tax, amount,
                          recipient_client, coa_id, counter_coa_id, currency,
@@ -964,41 +952,38 @@ class BookingsMixin:
             booking_type: 'bank', 'entry', or 'split_child' (None = keep current)
             parent_booking_id: FK to parent Bookings row (None = keep current)
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        
-        # Ändern sich die Konten eines Buchungssatzes, bekommt er die dazu passende Form
-        # (kippt sie, drehen Betrag und unveränderter Steuerbetrag mit)
-        reformed = self._form_after_accounts_change(
-            conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id,
-                               'amount': to_minor(amount or 0),
-                               'tax_amount': self._minor_opt(tax_amount)})
-        # Ändern sich Konto, Gegenkonto oder Steuersatz, fällt der mitgebrachte BU-Schlüssel weg
-        key_stale = self._datev_key_stale(
-            conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id, 'tax_rate': tax_rate})
-        sql_template = '''UPDATE Bookings
-            SET DateBooking=?, DateTax=?, Account_ID=?, ForeignBankAccount=?,
-                RecipientClient=?, Contact_ID=?, COA_ID=?, CounterCOA_ID=?, Category_ID=?, Amount=?, Currency=?,
-                TaxRate=?, TaxAmount=?, Text=?, DocumentNumber=?, BookingType=COALESCE(?, BookingType), ParentBooking_ID=COALESCE(?, ParentBooking_ID),
-                EntryForm=COALESCE(?, EntryForm), DatevKey=CASE WHEN ? THEN NULL ELSE DatevKey END
-            WHERE ID=?'''
-        
-        params = (date_booking, date_tax, account_id, foreign_bank_account,
-                  recipient_client, contact_id, coa_id, counter_coa_id, category_id,
-                  reformed[1] if reformed and reformed[1] is not None else to_minor(amount or 0),
-                  currency,
-                  tax_rate,
-                  reformed[2] if reformed and reformed[2] is not None else self._minor_opt(tax_amount),
-                  text, document_number, booking_type, parent_booking_id,
-                  reformed[0] if reformed else None, 1 if key_stale else 0, booking_id)
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            # Ändern sich die Konten eines Buchungssatzes, bekommt er die dazu passende Form
+            # (kippt sie, drehen Betrag und unveränderter Steuerbetrag mit)
+            reformed = self._form_after_accounts_change(
+                tx.conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id,
+                                      'amount': to_minor(amount or 0),
+                                      'tax_amount': self._minor_opt(tax_amount)})
+            # Ändern sich Konto, Gegenkonto oder Steuersatz, fällt der mitgebrachte BU-Schlüssel weg
+            key_stale = self._datev_key_stale(
+                tx.conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id, 'tax_rate': tax_rate})
+            sql_template = '''UPDATE Bookings
+                SET DateBooking=?, DateTax=?, Account_ID=?, ForeignBankAccount=?,
+                    RecipientClient=?, Contact_ID=?, COA_ID=?, CounterCOA_ID=?, Category_ID=?, Amount=?, Currency=?,
+                    TaxRate=?, TaxAmount=?, Text=?, DocumentNumber=?, BookingType=COALESCE(?, BookingType), ParentBooking_ID=COALESCE(?, ParentBooking_ID),
+                    EntryForm=COALESCE(?, EntryForm), DatevKey=CASE WHEN ? THEN NULL ELSE DatevKey END
+                WHERE ID=?'''
 
-        cursor.execute(sql_template, params)
-        conn.commit()
-        conn.close()
+            params = (date_booking, date_tax, account_id, foreign_bank_account,
+                      recipient_client, contact_id, coa_id, counter_coa_id, category_id,
+                      reformed[1] if reformed and reformed[1] is not None else to_minor(amount or 0),
+                      currency,
+                      tax_rate,
+                      reformed[2] if reformed and reformed[2] is not None else self._minor_opt(tax_amount),
+                      text, document_number, booking_type, parent_booking_id,
+                      reformed[0] if reformed else None, 1 if key_stale else 0, booking_id)
 
-        # Optional SQL logging
-        if log_description:
-            self._log_sql(sql_template, params, log_description)
+            tx.conn.execute(sql_template, params)
+
+            # Optional SQL logging
+            if log_description:
+                tx.log.append((sql_template, params, log_description))
     @staticmethod
     def _delete_booking_rows(conn, booking_ids):
         """Buchungen samt aller Verweise auf sie löschen, in der Transaktion von ``conn``:

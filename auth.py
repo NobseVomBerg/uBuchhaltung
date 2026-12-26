@@ -95,35 +95,34 @@ def _conn(db_path=None):
 
 def init_auth_db(db_path=None):
     """Auth-Tabellen anlegen (idempotent)."""
-    con = _conn(db_path)
-    con.execute('''
-        CREATE TABLE IF NOT EXISTS Users (
-            Username  TEXT PRIMARY KEY,
-            PwHash    BLOB NOT NULL,
-            Salt      BLOB NOT NULL,
-            IsAdmin   INTEGER NOT NULL DEFAULT 0,
-            CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    con.execute('''
-        CREATE TABLE IF NOT EXISTS Sessions (
-            Token     TEXT PRIMARY KEY,
-            Username  TEXT NOT NULL,
-            ExpiresAt INTEGER NOT NULL,
-            Remember  INTEGER NOT NULL DEFAULT 0,
-            FOREIGN KEY (Username) REFERENCES Users(Username) ON DELETE CASCADE
-        )
-    ''')
-    # Bestand ohne die Spalte: ergänzen, vorhandene Sitzungen gelten als nicht gemerkt (0) und laufen wie bisher ab
-    if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
-        try:
-            con.execute("ALTER TABLE Sessions ADD COLUMN Remember INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            # Ein zweiter Prozess war schneller: Dann steht die Spalte da, alles andere ist ein echter Fehler
-            if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
-                raise
-    con.commit()
-    con.close()
+    with contextlib.closing(_conn(db_path)) as con:
+        con.execute('''
+            CREATE TABLE IF NOT EXISTS Users (
+                Username  TEXT PRIMARY KEY,
+                PwHash    BLOB NOT NULL,
+                Salt      BLOB NOT NULL,
+                IsAdmin   INTEGER NOT NULL DEFAULT 0,
+                CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        con.execute('''
+            CREATE TABLE IF NOT EXISTS Sessions (
+                Token     TEXT PRIMARY KEY,
+                Username  TEXT NOT NULL,
+                ExpiresAt INTEGER NOT NULL,
+                Remember  INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (Username) REFERENCES Users(Username) ON DELETE CASCADE
+            )
+        ''')
+        # Bestand ohne die Spalte: ergänzen, vorhandene Sitzungen gelten als nicht gemerkt (0) und laufen wie bisher ab
+        if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
+            try:
+                con.execute("ALTER TABLE Sessions ADD COLUMN Remember INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                # Ein zweiter Prozess war schneller: Dann steht die Spalte da, alles andere ist ein echter Fehler
+                if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
+                    raise
+        con.commit()
 
 
 # ── Passwort-Hashing ─────────────────────────────────────────────────────────
@@ -374,11 +373,10 @@ def set_password(username, password, db_path=None, keep_session=None):
 
 
 def delete_user(username, db_path=None):
-    con = _conn(db_path)
-    con.execute("DELETE FROM Sessions WHERE Username = ?", (username,))
-    con.execute("DELETE FROM Users WHERE Username = ?", (username,))
-    con.commit()
-    con.close()
+    with contextlib.closing(_conn(db_path)) as con:
+        con.execute("DELETE FROM Sessions WHERE Username = ?", (username,))
+        con.execute("DELETE FROM Users WHERE Username = ?", (username,))
+        con.commit()
 
 
 def is_admin(username, db_path=None):
@@ -389,11 +387,10 @@ def is_admin(username, db_path=None):
 
 
 def set_admin(username, is_admin_flag, db_path=None):
-    con = _conn(db_path)
-    con.execute("UPDATE Users SET IsAdmin = ? WHERE Username = ?",
-                (1 if is_admin_flag else 0, username))
-    con.commit()
-    con.close()
+    with contextlib.closing(_conn(db_path)) as con:
+        con.execute("UPDATE Users SET IsAdmin = ? WHERE Username = ?",
+                    (1 if is_admin_flag else 0, username))
+        con.commit()
 
 
 def count_admins(db_path=None):
@@ -570,24 +567,22 @@ def get_session_user(token, db_path=None):
     """Username zu einem gültigen Session-Token (oder None). Räumt abgelaufene Token ab."""
     if not token:
         return None
-    con = _conn(db_path)
-    row = con.execute("SELECT Username, ExpiresAt FROM Sessions WHERE Token = ?",
-                      (token,)).fetchone()
-    if row and row[1] < int(time.time()):
-        con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
-        con.commit()
-        row = None
-    con.close()
+    with contextlib.closing(_conn(db_path)) as con:
+        row = con.execute("SELECT Username, ExpiresAt FROM Sessions WHERE Token = ?",
+                          (token,)).fetchone()
+        if row and row[1] < int(time.time()):
+            con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+            con.commit()
+            row = None
     return row[0] if row else None
 
 
 def delete_session(token, db_path=None):
     if not token:
         return
-    con = _conn(db_path)
-    con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
-    con.commit()
-    con.close()
+    with contextlib.closing(_conn(db_path)) as con:
+        con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+        con.commit()
 
 
 def delete_all_sessions(db_path=None):

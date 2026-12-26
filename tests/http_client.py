@@ -26,7 +26,7 @@ class Response:
 
 
 def _encode(form):
-    return None if form is None else urllib.parse.urlencode(form)
+    return None if form is None else urllib.parse.urlencode(form, doseq=True)      # eine Liste: dasselbe Feld mehrmals
 
 
 def send(port, method, path, headers=None, body=None):

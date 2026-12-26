@@ -151,23 +151,17 @@ class AssetsMixin:
         conn.close()
         return row
     def insert_asset_category(self, name, useful_life_years, depreciation_method='linear', coa_id=None, notes=''):
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            INSERT INTO AssetCategories (Name, UsefulLifeYears, DepreciationMethod, COA_ID, Notes)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (name, useful_life_years, depreciation_method, coa_id, notes))
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute('''
+                INSERT INTO AssetCategories (Name, UsefulLifeYears, DepreciationMethod, COA_ID, Notes)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (name, useful_life_years, depreciation_method, coa_id, notes))
     def update_asset_category(self, category_id, name, useful_life_years, depreciation_method, coa_id, notes):
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            UPDATE AssetCategories SET Name=?, UsefulLifeYears=?, DepreciationMethod=?, COA_ID=?, Notes=?
-            WHERE ID=?
-        ''', (name, useful_life_years, depreciation_method, coa_id, notes, category_id))
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute('''
+                UPDATE AssetCategories SET Name=?, UsefulLifeYears=?, DepreciationMethod=?, COA_ID=?, Notes=?
+                WHERE ID=?
+            ''', (name, useful_life_years, depreciation_method, coa_id, notes, category_id))
     def delete_asset_category(self, category_id):
         """AfA-Kategorie löschen – nicht, solange Anlagen sie verwenden (``DeleteRefused`` mit Klartext, nichts
         gelöscht). Prüfung und Löschen laufen in einer Transaktion."""
@@ -193,13 +187,12 @@ class AssetsMixin:
         Must be called within the same transaction as the INSERT to be atomic.
         Uses MAX to avoid reusing numbers even if items were deleted.
         """
-        year_short = str(purchase_date)[:4][-2:]  # e.g. '25' from '2025-01-01'
-        pattern = f"INV-{year_short}-%"
+        prefix = f"INV-{str(purchase_date)[:4][-2:]}-"  # e.g. 'INV-25-' from '2025-01-01'; 'INV--' without a date
         cursor.execute(
-            "SELECT COALESCE(MAX(CAST(SUBSTR(InventoryNumber, 8) AS INTEGER)), 0) "
-            "FROM Assets WHERE InventoryNumber LIKE ?", (pattern,))
+            "SELECT COALESCE(MAX(CAST(SUBSTR(InventoryNumber, ?) AS INTEGER)), 0) "
+            "FROM Assets WHERE InventoryNumber LIKE ?", (len(prefix) + 1, prefix + '%'))
         max_num = cursor.fetchone()[0]
-        return f"INV-{year_short}-{max_num + 1:03d}"
+        return f"{prefix}{max_num + 1:03d}"
     def fetch_assets(self, status=None, parent_only=True):
         """Fetch assets with optional status filter. By default only top-level assets."""
         conn = self._get_connection()
@@ -257,43 +250,38 @@ class AssetsMixin:
                      depreciation_method='linear', serial_number='', location='',
                      supplier_id=None, document_id=None, booking_id=None,
                      notes='', parent_id=None):
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        inv_number = self._generate_inventory_number(purchase_date, cursor)
-        cursor.execute('''
-            INSERT INTO Assets (InventoryNumber, Name, Description, AssetCategory_ID, COA_ID,
-                PurchaseDate, PurchasePrice, UsefulLifeYears, DepreciationMethod,
-                SerialNumber, Location, Supplier_ID, Document_ID, Booking_ID,
-                Notes, Parent_ID, Status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
-        ''', (inv_number, name, description, asset_category_id, coa_id,
-              purchase_date, to_minor(purchase_price or 0), useful_life_years, depreciation_method,
-              serial_number, location, supplier_id, document_id, booking_id,
-              notes, parent_id))
-        asset_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        return asset_id
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')         # zwischen dem Lesen der höchsten Nummer und dem Anlegen schreibt niemand
+            cursor = tx.conn.cursor()
+            inv_number = self._generate_inventory_number(purchase_date, cursor)
+            cursor.execute('''
+                INSERT INTO Assets (InventoryNumber, Name, Description, AssetCategory_ID, COA_ID,
+                    PurchaseDate, PurchasePrice, UsefulLifeYears, DepreciationMethod,
+                    SerialNumber, Location, Supplier_ID, Document_ID, Booking_ID,
+                    Notes, Parent_ID, Status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+            ''', (inv_number, name, description, asset_category_id, coa_id,
+                  purchase_date, to_minor(purchase_price or 0), useful_life_years, depreciation_method,
+                  serial_number, location, supplier_id, document_id, booking_id,
+                  notes, parent_id))
+            return cursor.lastrowid
     def update_asset(self, asset_id, name, purchase_date, purchase_price, useful_life_years,
                      description='', asset_category_id=None, coa_id=None,
                      depreciation_method='linear', serial_number='', location='',
                      supplier_id=None, document_id=None, booking_id=None,
                      notes='', status='active'):
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            UPDATE Assets SET
-                Name=?, Description=?, AssetCategory_ID=?, COA_ID=?,
-                PurchaseDate=?, PurchasePrice=?, UsefulLifeYears=?, DepreciationMethod=?,
-                SerialNumber=?, Location=?, Supplier_ID=?, Document_ID=?, Booking_ID=?,
-                Notes=?, Status=?
-            WHERE ID=?
-        ''', (name, description, asset_category_id, coa_id,
-              purchase_date, to_minor(purchase_price or 0), useful_life_years, depreciation_method,
-              serial_number, location, supplier_id, document_id, booking_id,
-              notes, status, asset_id))
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute('''
+                UPDATE Assets SET
+                    Name=?, Description=?, AssetCategory_ID=?, COA_ID=?,
+                    PurchaseDate=?, PurchasePrice=?, UsefulLifeYears=?, DepreciationMethod=?,
+                    SerialNumber=?, Location=?, Supplier_ID=?, Document_ID=?, Booking_ID=?,
+                    Notes=?, Status=?
+                WHERE ID=?
+            ''', (name, description, asset_category_id, coa_id,
+                  purchase_date, to_minor(purchase_price or 0), useful_life_years, depreciation_method,
+                  serial_number, location, supplier_id, document_id, booking_id,
+                  notes, status, asset_id))
     def sell_asset(self, asset_id, sale_date, sale_price):
         """Abgang einer Anlage buchen (Verkauf oder Verschrottung): Abgangsdatum, Erlös, Status 'sold'.
 
@@ -301,13 +289,10 @@ class AssetsMixin:
         Wert steckt in der Hauptanlage: ``ValueError`` mit Klartext, nichts wird geschrieben."""
         if self.counts_toward_parent(asset_id):
             raise ValueError('Der Abgang einer Erweiterung lässt sich nicht einzeln buchen – sie gehört zur Hauptanlage.')
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            UPDATE Assets SET SaleDate=?, SalePrice=?, Status='sold' WHERE ID=?
-        ''', (sale_date, to_minor(sale_price or 0), asset_id))
-        conn.commit()
-        conn.close()
+        with self.transaction() as tx:
+            tx.conn.execute('''
+                UPDATE Assets SET SaleDate=?, SalePrice=?, Status='sold' WHERE ID=?
+            ''', (sale_date, to_minor(sale_price or 0), asset_id))
     def delete_asset(self, asset_id):
         """Anlage löschen – nur ohne gebuchte AfA und ohne Unteranlagen.
 
