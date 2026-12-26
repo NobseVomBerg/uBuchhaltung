@@ -2044,7 +2044,8 @@ def _einvoice_notice(db, invoice, invoice_id):
     """Was der E-Rechnung einer Rechnung fehlt, die sich noch ändern lässt: ``(Zeilen, Rückfrage)``.
 
     Die Zeile („Für die XRechnung fehlt: …“ – nur wenn ein UBL entstehen soll, und nur, was allein ihm fehlt – und/oder „Für
-    die E-Rechnung im PDF fehlt: …“) steht im Statuskasten und ist maskiert; sie ist leer, wenn nichts zu nennen ist. Die
+    die E-Rechnung im PDF fehlt: …“, dazu, was die E-Rechnung anders nennt als das PDF: ``EInvoice.warnings``) steht im Statuskasten und
+    ist maskiert; sie ist leer, wenn nichts zu nennen ist. Die
     Rückfrage – ein Text oder ``None`` – stellt „Versenden“ vorher: Das Versenden erzeugt das Dokument, danach ist die
     Rechnung eingefroren. Die Prüfung ist dieselbe wie beim Erzeugen (``einvoice_gaps``) und die Aufteilung auch (keine Angabe
     steht doppelt); scheitert sie, lebt die Seite ohne die Zeile weiter.
@@ -2061,7 +2062,7 @@ def _einvoice_notice(db, invoice, invoice_id):
     for_pdf = gap_texts(gaps, SCOPE_EN16931)
     row = ' '.join(part for part in (
         f"Für die XRechnung fehlt: {', '.join(for_xrechnung)}." if for_xrechnung else '',
-        f"Für die E-Rechnung im PDF fehlt: {', '.join(for_pdf)}." if for_pdf else '') if part)
+        f"Für die E-Rechnung im PDF fehlt: {', '.join(for_pdf)}." if for_pdf else '', *model.warnings) if part)
     no_account = (model.payment_means == '58' and model.totals.payable > 0 and not model.iban
                   and IBAN_GAP not in for_xrechnung)
     if not row and not no_account:
@@ -2069,6 +2070,7 @@ def _einvoice_notice(db, invoice, invoice_id):
     question = ' '.join(part for part in (
         f"Die XRechnung wird nicht erstellt – es fehlt: {', '.join(for_xrechnung)}." if for_xrechnung else '',
         f"Die E-Rechnung im PDF ist unvollständig – es fehlt: {', '.join(for_pdf)}." if for_pdf else '',
+        *model.warnings,
         NO_ACCOUNT_TEXT if no_account else '',
         'Trotzdem versenden?') if part)
     return ((f'<tr><td>Bankverbindung:</td><td>{NO_ACCOUNT_TEXT}</td></tr>' if no_account else '')

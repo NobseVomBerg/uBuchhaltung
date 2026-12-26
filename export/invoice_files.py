@@ -8,7 +8,8 @@ Eine Rechnung liegt im Datenbereich des Nutzers unter
 dem sie auch zum Download angeboten wird (todo #2). Dieses Modul bündelt
 
 * die Namenskonvention (:func:`invoice_file_stem`, :func:`invoice_dir`),
-* das Erzeugen beider Dokumente (:func:`generate_invoice_documents`) und
+* das Erzeugen beider Dokumente (:func:`generate_invoice_documents`),
+* das Ablegen, bei dem nie eine halbe Datei an ihrem Platz steht (:func:`write_document`), und
 * das Ausliefern der *gespeicherten* Dateien (:func:`stored_invoice_document`).
 
 Heruntergeladen wird stets die abgelegte Datei, nie eine frisch erzeugte: ab
@@ -32,9 +33,11 @@ ausliefern oder löschen.
 """
 import datetime
 import functools
+import itertools
 import os
 import shutil
 import threading
+import uuid
 
 from db.invoice_lock import FROZEN_STATUSES
 from db.invoices import document_type
@@ -57,12 +60,35 @@ _IDX_XML_PATH = 42
 _DOCUMENTS_LOCK = threading.RLock()
 
 
-def _one_at_a_time(function):
+def one_at_a_time(function):
     @functools.wraps(function)
     def turn(*args, **kwargs):
         with _DOCUMENTS_LOCK:
             return function(*args, **kwargs)
     return turn
+
+
+def write_document(path, content):
+    """Ein Dokument ablegen, ein vorhandenes ersetzen: erst als Teildatei (``<32 Hex-Zeichen>.part``) daneben, dann an seinen Platz (``os.replace``). Scheitert das
+    Schreiben (Platte voll), bleibt die bisherige Datei, wie sie war – eine halbe gälte sonst als Dokument der Rechnung und ginge an den Kunden. Die neue hat die Rechte
+    der bisherigen."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    part = os.path.join(folder, f'{uuid.uuid4().hex}.part')
+    try:
+        with open(part, 'xb') as f:
+            f.write(content)
+        try:
+            shutil.copymode(path, part)
+        except OSError:                           # keine bisherige Datei (oder ein Dateisystem ohne Rechte)
+            pass
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
 
 
 def _col(invoice, idx):
@@ -92,18 +118,27 @@ def invoice_dir(invoice=None) -> str:
     return os.path.join(userctx.user_data_dir(), 'invoices', year)
 
 
+def _file_names(invoice, extension):
+    """Die Dateinamen eines Belegs in der Reihenfolge, in der sie zählen, wenn der vorige schon einem anderen Beleg gehört: der einfache, der mit seiner ID, dann mit Zähler."""
+    stem, own_id = invoice_file_stem(invoice), _col(invoice, 0)
+    yield f'{stem}.{extension}'
+    yield f'{stem} (ID {own_id}).{extension}'
+    for number in itertools.count(2):
+        yield f'{stem} (ID {own_id}, {number}).{extension}'
+
+
 def invoice_file_path(invoice, extension: str, db=None) -> str:
-    """Vollständiger Ablagepfad für ``extension`` ("pdf" / "xml").
+    """Vollständiger Ablagepfad für ``extension`` ("pdf" / "xml") – Rechnung: das Jahr des Rechnungsdatums, Angebot: das laufende.
 
     Mit ``db``: Gehört der Name schon zur abgelegten Datei eines ANDEREN Belegs (zwei Nummern, die
     zum selben Dateinamen werden, etwa durch ersetzte Sonderzeichen), bekommt der Dateiname die ID
-    der Rechnung als Zusatz – die Datei eines anderen Belegs wird nie überschrieben."""
-    path = os.path.join(invoice_dir(invoice), f"{invoice_file_stem(invoice)}.{extension}")
+    des Belegs als Zusatz – die Datei eines anderen Belegs wird nie überschrieben."""
+    folder = os.path.join(documents_root(invoice), str(datetime.date.today().year)) if is_quote(invoice) else invoice_dir(invoice)
     invoice_id = _col(invoice, 0)
-    if db is not None and invoice_id is not None and db.document_path_in_use(path, invoice_id):
-        path = os.path.join(invoice_dir(invoice),
-                            f"{invoice_file_stem(invoice)} (ID {invoice_id}).{extension}")
-    return path
+    for name in _file_names(invoice, extension):
+        path = os.path.join(folder, name)
+        if db is None or invoice_id is None or not db.document_path_in_use(path, invoice_id):
+            return path
 
 
 def is_quote(invoice) -> bool:
@@ -136,19 +171,21 @@ def path_in_documents(path, invoice=None) -> bool:
         return False
 
 
-def drop_stale_file(old_path, new_path, db=None, invoice_id=None):
+def drop_stale_file(old_path, new_path, db=None, invoice_id=None, invoice=None):
     """Vorgänger-Datei löschen, wenn der Name sich geändert hat.
 
     Ändern sich Rechnungsnummer oder Kunde, würde die alte Datei sonst als
-    Dublette liegen bleiben. Gelöscht wird nur im Dokumentordner des Nutzers: Der
-    alte Pfad stammt aus der Datenbank (siehe :func:`path_in_documents`). Mit ``db``
+    Dublette liegen bleiben. Gelöscht wird nur im Dokumentordner des Nutzers (``invoice``: die Zeile, sie bestimmt ihn wie bei
+    :func:`remove_document_file`): Der alte Pfad stammt aus der Datenbank (siehe :func:`path_in_documents`). Mit ``db``
     bleibt die Datei außerdem liegen, wenn ein anderer Beleg auf sie verweist – sonst
     ließe sich über einen umgebogenen Pfad die archivierte PDF einer fremden Rechnung löschen.
     """
     if not old_path or not new_path:
         return
     try:
-        if os.path.abspath(old_path) == os.path.abspath(new_path):
+        # Dieselbe Datei unter anderem Namen (ein Link; Windows und macOS trennen „GmbH“ und „gmbh“ nicht) ist kein Vorgänger, sondern das eben geschriebene Dokument
+        if (os.path.abspath(old_path) == os.path.abspath(new_path)
+                or os.path.exists(old_path) and os.path.exists(new_path) and os.path.samefile(old_path, new_path)):
             return
         # Ein Vorgänger ist eine Datei derselben Art: Ein gespeicherter Pfad, der per SQL auf die PDF (oder das XML) derselben
         # Rechnung zeigt, darf sie nicht das Leben kosten, wenn die andere Datei neu geschrieben wird
@@ -156,7 +193,7 @@ def drop_stale_file(old_path, new_path, db=None, invoice_id=None):
             return
     except (OSError, ValueError, TypeError):
         return
-    remove_document_file(old_path, db, invoice_id)
+    remove_document_file(old_path, db, invoice_id, invoice)
 
 
 def remove_document_file(path, db=None, invoice_id=None, invoice=None):
@@ -374,7 +411,7 @@ def wants_xrechnung(invoice) -> bool:
 _IDX_STATUS = 40
 
 
-@_one_at_a_time
+@one_at_a_time
 def generate_invoice_documents(db, invoice_id: int, with_xml=None,
                                overwrite_sent=False) -> dict:
     """PDF (hybride ZUGFeRD-E-Rechnung) und ggf. UBL-XML erzeugen und ablegen.
@@ -397,17 +434,20 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
     XRechnung aussieht und vom Portal des Empfängers abgewiesen wird, ist schlechter als keines – und beim Versenden
     friert die Rechnung ein. Das PDF mit der eingebetteten CII entsteht immer. Ein früher abgelegtes UBL, das nicht mehr
     zum Dokument passt (Lücke oder kein Auslöser mehr), wird entfernt – nur bei einer Rechnung, die noch nicht eingefroren
-    ist oder neu erzeugt wird (``overwrite_sent``), nie ein UBL in „Fassungen“.
+    ist oder neu erzeugt wird (``overwrite_sent``), nie ein UBL in „Fassungen“. Fehlt einer eingefrorenen nur das PDF, bleibt ihr
+    abgelegtes UBL, wie es ist: Es ist das, was der Kunde bekam.
 
     Returns:
         dict mit ``pdf_path``/``pdf_filename`` (bzw. ``None``), ``xml_path``/``xml_filename`` und ``error`` (Text oder
         ``None``). Fehlende Angaben stehen auch in ``error`` (das PDF liegt dann trotzdem vor); dann ist ``incomplete``
         wahr: Ein erneutes Erzeugen hilft erst, wenn die Angaben ergänzt sind – anders als bei einem Fehler beim Erzeugen.
+        ``hints``: Sätze zu dem, was die E-Rechnung anders nennt als das PDF (``EInvoice.warnings``) – die Dokumente sind vollständig,
+        der Nutzer soll es wissen.
     """
     from .pdf_invoice import generate_invoice_pdf
 
     result = {'pdf_path': None, 'pdf_filename': None,
-              'xml_path': None, 'xml_filename': None, 'error': None, 'incomplete': False}
+              'xml_path': None, 'xml_filename': None, 'error': None, 'incomplete': False, 'hints': []}
 
     # Nur Rechnungen: für ein Angebot (oder eine fehlende ID) wird nichts erzeugt und kein
     # abgelegter Pfad überschrieben.
@@ -434,9 +474,11 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
     if with_xml is None:
         with_xml = wants_xrechnung(invoice)
     model = build_einvoice(db, invoice, db.get_invoice_items(invoice_id))
+    result['hints'] = list(model.warnings)
     gaps = einvoice_gaps(model)
+    renewed = overwrite_sent or _col(current, _IDX_STATUS) not in FROZEN_STATUSES
     if with_xml and not gaps:
-        xml_path = _write_xrechnung(db, invoice, invoice_id, model)
+        xml_path = (None if renewed else stored_invoice_path(db, invoice_id, 'xml', invoice)[0]) or _write_xrechnung(db, invoice, invoice_id, model)
         if xml_path:
             result['xml_path'] = xml_path
             result['xml_filename'] = os.path.basename(xml_path)
@@ -444,9 +486,8 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
             result['error'] = 'XRechnung (XML) konnte nicht erstellt werden.'
         return result
 
-    # Kein UBL (keines gewollt oder es fehlt etwas). Eine eingefrorene Rechnung behält ihres: Es ist das, was der Kunde bekam;
-    # hier wird nur ein fehlendes PDF ersetzt
-    if overwrite_sent or _col(current, _IDX_STATUS) not in FROZEN_STATUSES:
+    # Kein UBL (keines gewollt oder es fehlt etwas). Auch hier behält eine eingefrorene Rechnung ihres
+    if renewed:
         _drop_document(db, invoice, invoice_id, 'xml')
     # Der erste Satz nennt, was nur dem UBL fehlt – und nur, wenn eines entstehen sollte; der zweite, was auch die CII im PDF
     # braucht. Keine Angabe steht in beiden
@@ -519,7 +560,7 @@ def document_state(db, document_id):
     return row, (head, [tuple(item[2:]) for item in db.get_invoice_items(document_id)])
 
 
-@_one_at_a_time
+@one_at_a_time
 def drop_outdated_documents(db, before):
     """Nach dem Speichern eines Belegs, der sich noch bearbeiten lässt: Hat sich gegenüber ``before`` (:func:`document_state`) etwas geändert, zeigen die
     abgelegten Dateien (PDF, XRechnung) einen Stand, den es nicht mehr gibt. Die einer Rechnung werden entfernt, damit kein Download sie weitergibt. Ein Angebot
@@ -555,9 +596,7 @@ def _write_xrechnung(db, invoice, invoice_id, model):
     try:
         xml_content = XRechnungGenerator().generate_from_model(model)
         xml_path = invoice_file_path(invoice, 'xml', db)
-        os.makedirs(os.path.dirname(xml_path), exist_ok=True)
-        with open(xml_path, 'w', encoding='utf-8') as f:
-            f.write(xml_content)
+        write_document(xml_path, xml_content.encode('utf-8'))
         drop_stale_file(_col(invoice, _IDX_XML_PATH), xml_path, db, invoice_id)
         db.update_invoice_xml_path(invoice_id, xml_path)
         return xml_path
@@ -586,32 +625,23 @@ def _stored_by_name(invoice, extension, db=None):
     das Jahr der Erzeugung, das der Datensatz nicht kennt – dort zählt der neueste Treffer.
 
     Mit ``db`` wird nie die abgelegte Datei eines ANDEREN Belegs genommen (zwei Nummern, die zum
-    selben Dateinamen werden): Eine Rechnung findet dann ihre Datei mit dem Zusatz aus
-    :func:`invoice_file_path`, sonst keine.
+    selben Dateinamen werden). Die Datei mit der ID im Namen (:func:`invoice_file_path`) zählt zuerst: Den einfachen Namen kann ein
+    gelöschter Beleg hinterlassen haben.
     """
-    own_id = _col(invoice, 0)
-
-    def belongs_to_another(path):
-        return db is not None and own_id is not None and db.document_path_in_use(path, own_id)
-
-    if not is_quote(invoice):
-        candidate = invoice_file_path(invoice, extension)
-        if not _is_document_file(candidate, invoice):
+    if is_quote(invoice):
+        root = documents_root(invoice)
+        try:
+            folders = [os.path.join(root, year) for year in sorted(os.listdir(root), reverse=True)]
+        except OSError:
             return None
-        if not belongs_to_another(candidate):
-            return candidate
-        candidate = invoice_file_path(invoice, extension, db)       # mit der ID im Namen
-        return candidate if _is_document_file(candidate, invoice) else None
-    root = documents_root(invoice)
-    name = f"{invoice_file_stem(invoice)}.{extension}"
-    try:
-        years = sorted(os.listdir(root), reverse=True)
-    except OSError:
-        return None
-    for year in years:
-        candidate = os.path.join(root, year, name)
-        if _is_document_file(candidate, invoice) and not belongs_to_another(candidate):
-            return candidate
+    else:
+        folders = [invoice_dir(invoice)]
+    own_id = _col(invoice, 0)
+    plain, with_id = itertools.islice(_file_names(invoice, extension), 2)
+    for folder in folders:
+        for path in (os.path.join(folder, with_id), os.path.join(folder, plain)):
+            if _is_document_file(path, invoice) and (db is None or own_id is None or not db.document_path_in_use(path, own_id)):
+                return path
     return None
 
 

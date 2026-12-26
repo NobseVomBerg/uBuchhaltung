@@ -11,7 +11,10 @@ keine eigene Rechenlogik in den Erzeugern.
 Beträge sind durchgehend ganzzahlige Minor Units (:mod:`money`), nie float. Die
 Steueraufschlüsselung ist eine Liste (Vorbereitung für gemischte Steuersätze);
 Summen werden aus den Positionen abgeleitet und sind damit exakt konsistent
-(BR-CO-10 … BR-CO-16).
+(BR-CO-10 … BR-CO-16). Nennt die gespeicherte Rechnung – das PDF – wenige Cent mehr oder
+weniger (importierte Bruttorechnung), steht der Unterschied als Rundungsbetrag (BT-114) da:
+Zu zahlen ist in beiden derselbe Betrag. Was die E-Rechnung sonst anders nennt als das PDF,
+steht als fertiger Satz in ``EInvoice.warnings`` und geht an den Nutzer.
 
 Eine Stornorechnung (``Invoices.InvoiceKind = 'storno'``) ist eine Gutschrift (Typ 381) mit Bezug auf die
 Ursprungsrechnung (BT-25/BT-26). Die Datenbank führt sie mit negativer Menge und negativen Summen (so zeigt sie das
@@ -35,10 +38,11 @@ from typing import List, Optional, Tuple
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from db.payment_terms import payment_text
-from money import SCALE, format_de, to_minor
+from money import SCALE, format_de, round_minor, to_minor
 from export.richtext import sanitize_richtext
 from tax_groups import (MAX_RATE_BP, MAX_REASON_LENGTH, MIN_RATE_BP, RateGroup, bp_pct, item_groups, item_rate_of, pct_text, rate_groups,
                         rate_pct)
+from .unit_codes import unit_code, unit_display      # noqa: F401  (``unit_display``: PDF, Masken und Sperre holen sie hier)
 
 # Spaltenindizes der Invoices-Zeile (``SELECT *``), siehe db/schema.py
 _INV = dict(
@@ -60,68 +64,6 @@ _ITM = dict(position=2, description=4, quantity=5, unit=6, price=7, total_net=8,
 # Ein Wortlaut für alle Ausgaben: BT-120 (CII), ``cbc:TaxExemptionReason`` (UBL) und der Hinweis im PDF
 EXEMPT_REASON_KLEINUNTERNEHMER = (
     'Es gilt die Steuerbefreiung für Kleinunternehmer nach § 19 UStG. Es wird keine Umsatzsteuer berechnet.')
-
-# Freitext-Einheiten der Rechnungsmaske -> UN/ECE Recommendation 20
-_UNIT_CODES = {
-    'stk': 'C62', 'stk.': 'C62', 'stück': 'C62', 'stueck': 'C62', 'st': 'C62',
-    'st.': 'C62', 'x': 'C62', 'pausch.': 'LS', 'pauschal': 'LS',
-    'pauschale': 'LS', 'psch': 'LS', 'psch.': 'LS', 'einheit': 'C62',
-    'std': 'HUR', 'std.': 'HUR', 'stunde': 'HUR', 'stunden': 'HUR', 'h': 'HUR',
-    'tag': 'DAY', 'tage': 'DAY', 'tg': 'DAY', 'tg.': 'DAY', 'd': 'DAY',
-    'woche': 'WEE', 'wochen': 'WEE', 'monat': 'MON', 'monate': 'MON',
-    'mon': 'MON', 'jahr': 'ANN', 'jahre': 'ANN', 'min': 'MIN', 'min.': 'MIN',
-    'km': 'KMT', 'm': 'MTR', 'cm': 'CMT', 'mm': 'MMT', 'm²': 'MTK',
-    'qm': 'MTK', 'm2': 'MTK', 'm³': 'MTQ', 'cbm': 'MTQ', 'm3': 'MTQ',
-    'l': 'LTR', 'ltr': 'LTR', 'liter': 'LTR', 'kg': 'KGM', 'g': 'GRM',
-    't': 'TNE', 'pkt': 'XPK', 'pkt.': 'XPK', 'packung': 'XPK', 'set': 'SET',
-    'paar': 'PR', 'satz': 'SET', 'karton': 'XCT', 'flasche': 'XBO', 'fl': 'XBO', 'fl.': 'XBO',
-    'kwh': 'KWH', 'seite': 'C62', 'lizenz': 'C62',
-}
-# Anzeige (deutsche Kurzform) je UN/ECE-Code – Rückrichtung für Menschen
-_UNIT_LABELS = {
-    'C62': 'Stk.', 'HUR': 'Std.', 'DAY': 'Tag', 'WEE': 'Woche', 'MON': 'Monat',
-    'ANN': 'Jahr', 'MIN': 'Min.', 'KMT': 'km', 'MTR': 'm', 'CMT': 'cm',
-    'MMT': 'mm', 'MTK': 'm²', 'MTQ': 'm³', 'LTR': 'l', 'KGM': 'kg', 'GRM': 'g',
-    'TNE': 't', 'XPK': 'Pkt.', 'SET': 'Satz', 'PR': 'Paar', 'KWH': 'kWh',
-    'LS': 'pausch.', 'XBO': 'Fl.',
-}
-_UNECE_RE = re.compile(r'^[A-Z0-9]{2,3}$')
-
-
-def unit_code(text, unknown=None) -> str:
-    """Einheit der Rechnungsposition als UN/ECE-Code (Fallback ``C62`` = Stück).
-
-    Groß-/Kleinschreibung und Punkt sind egal; echte UN/ECE-Codes (z. B. aus dem
-    WISO-Import) werden durchgereicht. Eine unbekannte Einheit ergibt ``C62``;
-    ``unknown`` (Liste) sammelt sie, damit der Fallback sichtbar wird.
-    """
-    s = str(text or '').strip()
-    if not s:
-        return 'C62'
-    if _UNECE_RE.match(s) and s == s.upper():
-        return s                      # bereits ein Code (HUR, C62, DAY, …)
-    code = _UNIT_CODES.get(s.lower())
-    if code is None:
-        if unknown is not None:
-            unknown.append(s)
-        return 'C62'
-    return code
-
-
-def unit_display(text, default='Stk.') -> str:
-    """Lesbare Einheit für Mensch (PDF, Formulare).
-
-    Gespeicherter Freitext bleibt unverändert („Std.“ → „Std.“), auch ein leerer: Eine Position darf
-    ohne Einheit stehen. Ein gespeicherter UN/ECE-Code (Demodaten, WISO-Import) wird zur deutschen
-    Kurzform; ein unbekannter Code wird als Code angezeigt. Keine Angabe (``None``) → ``default``.
-    """
-    if text is None:
-        return default
-    s = str(text).strip()
-    if _UNECE_RE.match(s) and s == s.upper():
-        return _UNIT_LABELS.get(s, s)
-    return s
-
 
 def rate_to_pct(value, default=Decimal('19')) -> Decimal:
     """Steuersatz als Prozentzahl (DB speichert teils 0.19, teils 19)."""
@@ -173,11 +115,11 @@ _ILLEGAL_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]')
 
 
 def _text(value) -> str:
-    """Freitext für beide Ausgabeformate: in XML 1.0 verbotene Zeichen entfernen,
-    Whitespace normalisieren."""
+    """Freitext für beide Ausgabeformate: in XML 1.0 verbotene Zeichen entfernen, Whitespace normalisieren, zerlegte Umlaute
+    zusammensetzen (NFC: „u“ mit einem eigenen Zeichen für die Punkte, wie ein Text vom Mac es trägt, ist dasselbe „ü“)."""
     if value in (None, ''):
         return ''
-    return ' '.join(_ILLEGAL_XML.sub('', str(value)).split())
+    return ' '.join(unicodedata.normalize('NFC', _ILLEGAL_XML.sub('', str(value))).split())
 
 
 def _iso_date(value) -> Optional[date]:
@@ -312,7 +254,7 @@ class Line:
     name: str
     quantity: Decimal
     unit_code: str
-    unit_price: int            # Minor Units, netto je Einheit
+    unit_price: int            # Minor Units, netto je Einheit; nie negativ (BR-27): Eine Rabattzeile trägt das Minus in der Menge
     net: int                   # Minor Units, Positions-Nettosumme
     tax_category: str          # S, Z, E …
     tax_rate: Decimal          # Prozent
@@ -335,7 +277,8 @@ class Totals:
     tax_total: int
     grand_total: int
     prepaid: int
-    payable: int
+    payable: int               # grand_total − prepaid + rounding (BR-CO-16)
+    rounding: int = 0          # BT-114: was die gespeicherte Rechnung über die Summe der Positionen hinaus nennt (höchstens Cent, ``_rounding``)
 
 
 @dataclass
@@ -369,7 +312,7 @@ class EInvoice:
     notes: List[str] = field(default_factory=list)     # BT-22: Freitext zur Rechnung (Hinweis einer Berichtigung)
     preceding_invoice_number: str = ''                 # BT-25: Nummer der Ursprungsrechnung (Stornorechnung)
     preceding_invoice_date: Optional[date] = None      # BT-26: deren Rechnungsdatum
-    warnings: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)  # was die E-Rechnung anders nennt als das PDF: fertige Sätze für den Nutzer, nie ein Ausnahmetext
     skonto: Optional[Skonto] = None                    # nie bei einer Stornorechnung
     skonto_unreadable: bool = False                    # gespeicherte Werte unbrauchbar: kein Skonto, dafür eine Lücke
     payment_means: Optional[str] = '58'                # BT-81: '58' Überweisung (NULL in der Datenbank), '10', '48', '1'; ``None`` = nicht lesbar
@@ -398,6 +341,7 @@ SKONTO_DATE_MESSAGE = 'Skonto braucht ein gültiges Rechnungsdatum.'
 SKONTO_POSITIVE_MESSAGE = 'Skonto nur bei einem positiven Rechnungsbetrag.'
 MAX_SKONTO_DAYS = 365
 _CENT = Decimal('0.01')
+CENT = 10 ** SCALE // 100          # ein Cent in Minor Units
 _PERCENT_TEXT = re.compile(r'[0-9]{1,2}(?:\.[0-9]{1,2})?')
 
 
@@ -651,6 +595,29 @@ def tax_id_kind(text) -> Tuple[str, str]:
     return 'tax', value
 
 
+MAX_UNIT_IN_TEXT = 40             # so viele Zeichen einer unbekannten Einheit nennt der Hinweis (das Feld ist Freitext ohne Grenze)
+
+
+def unknown_units_text(units) -> str:
+    """Der Hinweis zu Einheiten, für die es keinen Code gibt (``unit_codes.unit_code``), jede einmal."""
+    names = [f'„{name if len(name) <= MAX_UNIT_IN_TEXT else name[:MAX_UNIT_IN_TEXT] + "…"}“' for name in dict.fromkeys(_text(unit) for unit in units)]
+    return f"Die E-Rechnung kennt die Einheit{'' if len(names) == 1 else 'en'} {', '.join(names)} nicht und nennt dort „Stück“."
+
+
+def _rounding(stored, derived, lines, rate) -> Optional[int]:
+    """Der Rundungsbetrag (BT-114, Minor Units), der die E-Rechnung auf den Betrag des PDF bringt – 0, wenn beide gleich sind, ``None``, wenn der Unterschied keine
+    Rundung ist. ``stored``/``derived``: Netto, Steuer und Brutto, gespeichert und aus den Positionen; ``lines``: Zahl der Positionen, ``rate``: der höchste Satz in Prozent.
+    Verglichen wird auf den Cent, wie beide Dokumente drucken.
+
+    Eine Bruttorechnung rundet das Netto jeder Position (höchstens ein halber Cent) und das der Rechnung (noch einer); die Steuer weicht so weit ab, wie dieses Netto es
+    erklärt, und einen Cent; Netto und Steuer ergeben das Brutto, auf einen Cent (sie sind einzeln gerundet). Mehr ist ein anderer Betrag, keine Rundung."""
+    net, tax, gross = (round_minor(value, 2) - round_minor(own, 2) for value, own in zip(stored, derived))
+    explained = (abs(net) <= CENT * lines / 2 + CENT
+                 and abs(tax) <= abs(net) * rate / 100 + CENT
+                 and abs(gross - net - tax) <= CENT)
+    return gross if explained else None
+
+
 def build_einvoice(db, invoice, items) -> EInvoice:
     """Rechnungszeile + Positionen aus der DB in das neutrale Modell übersetzen.
 
@@ -681,6 +648,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
         qty = Decimal(str(it[_ITM['quantity']] if it[_ITM['quantity']] is not None else 1)) * sign
         price = to_minor(it[_ITM['price']] or 0)
         net = to_minor(it[_ITM['total_net']] or 0) * sign
+        if price < 0:                                # BR-27: Der Einzelpreis ist nie negativ; −1 × 50,00 ist derselbe Rabatt wie 1 × −50,00
+            price, qty = -price, -qty
         bp = item_bp(it)
         if exempt:
             category, rate = 'E', Decimal('0')
@@ -699,10 +668,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
             unit_code=unit_code(it[_ITM['unit']], unknown_units), unit_price=price, net=net,
             tax_category=category, tax_rate=rate, exact=bp is not None))
 
-    for u in sorted(set(unknown_units)):
-        msg = f"Unbekannte Einheit '{u}' – als C62 (Stück) ausgegeben"
-        warnings.append(msg)
-        print(f"E-Rechnung {_text(col('number'))}: {msg}")
+    if unknown_units:
+        warnings.append(unknown_units_text(unknown_units))
 
     # Steueraufschlüsselung je (Kategorie, Satz); Steuer je Gruppe auf Cent gerundet. Die Gruppe des Dokuments bleibt
     # (Kategorie, Satz) – rate_groups gruppiert nur nach dem Satz –, die Steuer einer Gruppe rechnet dieselbe Regel wie die
@@ -725,8 +692,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
                 # höchstens einen; tragen die Positionen verschiedene (SQL-Konsole), gilt der erste nicht leere, und das Log sagt es – wie das PDF, dieselbe Funktion
                 reason = snapshot_reason.text
                 if snapshot_reason.differing:
-                    warnings.append(DIFFERENT_REASONS_MESSAGE)
-                    print(f"E-Rechnung {_text(col('number'))}: {DIFFERENT_REASONS_MESSAGE}")
+                    warnings.append(f'{DIFFERENT_REASONS_MESSAGE}.')
         breakdown.append(TaxBreakdown(category=category, rate=rate, basis=basis, amount=amount, exemption_reason=reason))
 
     line_total = sum(ln.net for ln in lines)
@@ -734,14 +700,16 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     grand = line_total + tax_total
     # Das Dokument zeigt den Betrag der Rechnung, nie den Stand der Zahlungen: Ein Dokument ist die
     # Rechnung, die der Kunde bekommen hat, nicht der offene Posten von heute (AmountDue).
+    # Das PDF druckt die gespeicherten Summen, die E-Rechnung rechnet aus den Positionen (BR-CO-10 ff.). Beides ist gleich, außer bei einem Beleg, den die App nicht
+    # selbst gerechnet hat (Import, SQL-Konsole)
+    stored = [to_minor(col(name) or 0) * sign for name in ('sum_net', 'tax_amount', 'sum_gross')]
+    rounding = _rounding(stored, (line_total, tax_total, grand), len(lines), max((ln.tax_rate for ln in lines), default=Decimal(0)))
     totals = Totals(line_total=line_total, tax_basis=line_total, tax_total=tax_total,
-                    grand_total=grand, prepaid=0, payable=grand)
-
-    for label, stored, derived in (('Netto', col('sum_net'), line_total),
-                                   ('Steuer', col('tax_amount'), tax_total),
-                                   ('Brutto', col('sum_gross'), grand)):
-        if stored is not None and to_minor(stored) * sign != derived:
-            warnings.append(f'{label} gespeichert {stored} ≠ aus Positionen {derived}')
+                    grand_total=grand, prepaid=0, payable=grand + (rounding or 0), rounding=rounding or 0)
+    if rounding is None:
+        printed, inside = (f'{format_de(gross * sign)} EUR (Steuer {format_de(tax * sign)} EUR)'
+                           for gross, tax in ((stored[2], stored[1]), (grand, tax_total)))
+        warnings.append(f'Das PDF nennt {printed}, die E-Rechnung darin aus den Positionen {inside}.')
 
     # Kontakt-Fallbacks (E-Mail/Steuernummer der Beteiligten). Steuernummer und USt-IdNr. stehen in der Momentaufnahme
     # wie im Kontakt in EINER Spalte; je Art kommen sie an ihre Stelle (BT-31 / BT-32). Der Kontakt springt nur ein,
@@ -761,8 +729,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
             cust = db.get_contact_by_id(cust_id) if cust_id else None
             if cust is not None:
                 buyer_email = cust[9] or ''
-        except Exception as e:                       # Fallbacks sind optional
-            warnings.append(f'Kontaktdaten nicht lesbar: {e}')
+        except Exception as e:                       # Fallbacks sind optional; der Ausnahmetext gehört nur ins Log
+            print(f"E-Rechnung {_text(col('number'))}: Kontaktdaten nicht lesbar: {e}")
 
     # Ohne USt-IdNr. verlangt BR-CO-26 eine Kennung (BT-29) oder Registerkennung (BT-30): Die Steuernummer steht dann zusätzlich als
     # Verkäuferkennung da (BT-29), neben BT-32; mit USt-IdNr. gibt es kein BT-29
@@ -798,6 +766,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     # (``db.invoices.service_period``, dieselbe Stelle wie PDF und DATEV); alles andere gilt als Leistungsdatum allein
     period = service_period(col('delivery_date'), col('service_date_end'))
     means = payment_means_code(col('payment_means'))
+    for warning in warnings:
+        print(f"E-Rechnung {_text(col('number'))}: {warning}")
     # Eine Stornorechnung hat nie Skonto, auch nicht, wenn in ihrer Zeile ein Altwert steht – ebenso kein Beleg über höchstens
     # 0 (Gutschrift, 0-€-Rechnung): Dort gibt es nichts abzuziehen, und das ist keine Lücke
     skonto, skonto_unreadable = ((None, False) if storno or grand <= 0

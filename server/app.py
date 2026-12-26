@@ -1433,8 +1433,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     'xml_filename': result.get('xml_filename'),
                     'message': 'PDF erfolgreich erstellt',
                 }
-                if result.get('error'):
-                    payload['warning'] = result['error']
+                warning = handlers.document_message(result)
+                if warning:
+                    payload['warning'] = warning
                 status_code = 200
             else:
                 payload = {'success': False,

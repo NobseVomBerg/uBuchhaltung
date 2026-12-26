@@ -29,6 +29,7 @@ import os
 import re
 import zipfile
 from db import Database
+from .invoice_files import write_document
 from .pdf_core import (escape_pdf_string, load_image_xobject, build_multi_page_pdf, logo_display_size,
                        resolve_logo_path, to_winansi_bytes)
 from server.pages_worktime import (compute_hours, compute_minutes, crosses_midnight, entry_matches_customer,
@@ -472,7 +473,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
         ops += line_ops               # Linien außerhalb des Textobjekts zeichnen
         pages.append(ops)
 
-    full_pdf = build_multi_page_pdf(pages, image=image)
+    full_pdf = build_multi_page_pdf(pages, image=image, title=f'Stundenzettel {person_name}, {period_label}', author=own_name)
 
     # ── Datei speichern (im Datenbereich des aktuellen Nutzers) ──────────────
     import userctx
@@ -480,9 +481,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
     pdf_path = os.path.join(pdf_dir, worktime_filename(person_name, date_from, date_to, customer, customer_name))
     if store:
         try:
-            os.makedirs(pdf_dir, exist_ok=True)
-            with open(pdf_path, 'wb') as f:
-                f.write(full_pdf)
+            write_document(pdf_path, full_pdf)
         except Exception as ex:
             print(f"Error saving worktime PDF: {ex}")
             return None, None

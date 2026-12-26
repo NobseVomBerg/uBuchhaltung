@@ -40,16 +40,18 @@
   - Eine Webadresse, die nicht bis zur Bankspalte passt, verliert `https://`/`http://` und Schrägstriche am Ende, reicht das nicht, wird sie mit
     „…“ gekürzt (`shorten_link`) – sie läuft nie in die Bankverbindung. Die Vorschau der Maske zeigt die Webseite des Kontakts unter der E-Mail.
     `tests/test_contact_website.py`
-- **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`);
+- **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`, für Rechnung und Angebot);
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
+- **Geschrieben wird nie auf ein vorhandenes Dokument** (`write_document`: Teildatei daneben, dann `os.replace`): Scheitert das Schreiben, bleibt das bisherige, wie es war –
+  eine halbe Datei gälte als Dokument der Rechnung und ginge an den Kunden. `tests/test_document_files.py`
 - **Erzeugt** wird nur über „PDF + E-Rechnung“ und automatisch beim Wechsel Entwurf/abgeschlossen → versendet. Versendete und
   stornierte Rechnungen (`db.invoice_lock.FROZEN_STATUSES`) werden nicht neu erzeugt (`overwrite_sent` nur beim Eintritt in
-  „versendet“); fehlt die Datei, darf sie erzeugt werden – liegt sie da, lädt der Knopf sie ohne Rückfrage herunter. Versendet ↔ überfällig erzeugt nichts.
+  „versendet“); fehlt das PDF, darf es erzeugt werden (ein abgelegtes XML bleibt dabei, wie es ist) – liegt es da, lädt der Knopf es ohne Rückfrage herunter. Versendet ↔ überfällig erzeugt nichts.
 - **Veraltete Dateien gehen beim Speichern:** Hat sich an einer Rechnung, die sich noch bearbeiten lässt, etwas geändert, das im Dokument steht (jede Spalte
   außer Status, Pfaden und Zeitstempeln, jede Position), entfernt das Speichern PDF und XRechnung (`export/invoice_files.drop_outdated_documents`, nach dem
   Commit; ein Fehler dabei steht im Server-Log und kippt das Speichern nicht) und sagt es (`DOCUMENT_REMOVED`). Unverändert gespeichert bleiben sie. Ein
   Angebot behält seine Datei immer, mit Hinweis (`DOCUMENT_OUTDATED`): Sie kann beim Kunden sein, Fassungen gibt es dort nicht, und sein PDF-Knopf erzeugt
-  immer neu. Erzeugen und Entfernen laufen nacheinander (`_one_at_a_time`), eine Datei, deren Name zu zwei Rechnungen passt, bleibt liegen.
+  immer neu (heißt es inzwischen anders, geht dabei die frühere Datei; was in einem früheren Jahr entstand, bleibt). Erzeugen und Entfernen laufen nacheinander (`one_at_a_time`), eine Datei, deren Name zu zwei Rechnungen passt, bleibt liegen.
   `tests/test_outdated_documents.py`
 - **Download** liefert immer die abgelegte Datei (`/invoice/pdf_download`, `/invoice/xml_download`), nie eine frisch erzeugte; fehlt
   sie: 404. Fassungen: `GET /invoice/version_download?id=&file=&year=` (lesend): `file` reiner Dateiname, nur `.pdf`/`.xml` in
@@ -101,7 +103,10 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   ein vollständiges bekanntes Tag ohne Attribute (`<b>`), jedes andere `<…>` wird gedruckt, wie die E-Rechnung es nennt (`export.richtext.text_as_richtext`).
 - **Bankkonto:** Eine neue Rechnung beginnt mit dem Konto, wenn es genau eines mit IBAN gibt (`default_bank_account`, nie eine Kasse); bei mehreren rät die Maske nicht.
   Fehlt das Konto bei einer Überweisung mit zu zahlendem Betrag, nennt die Seite es, und vor „Versendet“ fragt sie nach.
-- **Einheit:** leer bleibt leer, nur NULL ist „Stk.“ (`unit_display`).
+- **Einheit:** leer bleibt leer, nur NULL ist „Stk.“ (`unit_display`). Der Text bleibt, wie er eingegeben ist; in die E-Rechnung geht sein Code (`export/unit_codes.py`, die eine
+  Tabelle: Schreibweisen → Code → Anzeige; ein neuer Code muss in der Liste zu BR-CL-23 stehen). Die deutsche Schreibweise gilt vor dem Code („STK“ ist ein Stück). Was die
+  Tabelle nicht kennt („VE“) oder was zweierlei heißt („MM“), geht als „Stück“ hinaus und wird gemeldet; durchgereicht wird ein Code nur, wenn die App ihn
+  selbst anzeigt (`LABELS`, `_SAME`: Import).
 
 ## Steuer je Satzgruppe
 
@@ -353,6 +358,12 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   - `quoteId` liest `/quote/save` streng wie `/invoice/save` die `invoiceId` (`handlers._document_id`: eine ganze Zahl in einer der drei Formen, sonst `'Ungültige Angebots-ID'`, 400); die Antwort trägt die ID als Zahl.
   - **Eine eingefrorene Rechnung schreibt nichts:** Ihre Positionen und Sätze gehen so, wie sie kommen, in den Vergleich der Sperre (nicht normalisiert, Position, Menge und Satz nicht auf Speicherbarkeit geprüft), damit ein Altwert im Bestand sie nicht als geändert erscheinen lässt und keine
     Berichtigung blockiert; der Altwert bleibt stehen.
+- **PDF und E-Rechnung nennen dasselbe – oder der Nutzer erfährt es** (`EInvoice.warnings`: fertige Sätze, nie ein Ausnahmetext; `hints` im Ergebnis des Erzeugens): auf der
+  Rechnungsseite und in der Rückfrage vor dem Versenden, in der Antwort beim Erzeugen, Versenden, Berichtigen und Stornieren (`handlers.document_message`). `tests/test_einvoice_figures.py`
+  - Ein negativer Einzelpreis (Rabattzeile) steht im PDF, wie er eingegeben ist; in der E-Rechnung trägt die Menge das Minus (BR-27), die Beträge sind dieselben.
+  - Das PDF druckt die gespeicherten Summen, die E-Rechnung rechnet aus den Positionen. Was sich als Rundung einer importierten Bruttorechnung erklärt – das Netto höchstens
+    einen halben Cent je Position und einen, die Steuer so weit wie dieses Netto und einen –, steht als Rundungsbetrag da (BT-114, `_rounding`): Zu zahlen ist in beiden
+    derselbe Betrag. Alles andere ist keine Rundung und wird gemeldet.
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
   Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“) oder beide E-Rechnungen (BR-CO-25: bei zu zahlendem Betrag
   eine Fälligkeit oder ein Zahlungshinweis, `DUE_DATE_OR_TERMS_GAP`), wird die UBL-Datei **nicht

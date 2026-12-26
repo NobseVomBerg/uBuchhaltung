@@ -4038,6 +4038,19 @@ def handle_invoice_reissue(post_body: bytes):
                             'replacement_number': replacement.invoice_number})
 
 
+def document_message(result, retry=''):
+    """Was zu einem erzeugten Dokument zu sagen ist – ``None``, wenn nichts: was scheiterte oder fehlt (``error``), dann was die E-Rechnung anders nennt als das PDF
+    (``hints``). ``retry`` folgt auf einen Fehler beim Erzeugen – fehlen nur Angaben (``incomplete``), hilft ein erneutes Erzeugen nicht. ``result``: das Ergebnis
+    von ``generate_invoice_documents``."""
+    error = result.get('error')
+    if error and retry and not result.get('incomplete'):
+        error = f'{error} {retry}'
+    return ' '.join(part for part in (error, *result.get('hints', ())) if part) or None
+
+
+RETRY_DOCUMENTS = 'Bitte „PDF + E-Rechnung“ ausführen.'
+
+
 def _generate_storno_documents(db, storno_id):
     """Nach dem Stornieren das PDF (+ XML) der Stornorechnung erzeugen. Returns einen Warntext, falls das nicht
     gelang; „PDF + E-Rechnung“ erzeugt die fehlende Datei dann (eine eingefrorene Rechnung ohne abgelegtes PDF
@@ -4051,11 +4064,8 @@ def _generate_storno_documents(db, storno_id):
         traceback.print_exc()
         return ('Die Stornorechnung ist gespeichert, aber das Dokument konnte nicht erstellt werden – '
                 'bitte „PDF + E-Rechnung“ ausführen.')
-    if result.get('error'):
-        # Fehlen nur Angaben (``incomplete``), hilft ein erneutes „PDF + E-Rechnung“ nicht: Die Meldung nennt, was zu ergänzen ist
-        retry = '' if result.get('incomplete') else ' Bitte „PDF + E-Rechnung“ ausführen.'
-        return f"Die Stornorechnung ist gespeichert, aber: {result['error']}{retry}"
-    return None
+    message = document_message(result, RETRY_DOCUMENTS)
+    return f'Die Stornorechnung ist gespeichert, aber: {message}' if message else None
 
 
 def _ensure_sent_documents(db, invoice_id, current_status, new_status):
@@ -4085,9 +4095,8 @@ def _ensure_sent_documents(db, invoice_id, current_status, new_status):
         print(f"Error generating documents for invoice {invoice_id}: {e}")
         traceback.print_exc()
         return 'PDF konnte nicht automatisch erstellt werden.'
-    if result.get('error'):
-        return f"Status gesetzt, aber: {result['error']}"
-    return None
+    message = document_message(result)
+    return f'Status gesetzt, aber: {message}' if message else None
 
 
 def _sync_receivable_booking(db, invoice_id, status):
@@ -5057,10 +5066,8 @@ def _generate_corrected_documents(db, invoice_id):
         traceback.print_exc()
         return ('Die Berichtigung ist gespeichert, aber das neue Dokument konnte nicht erstellt werden – '
                 'bitte „PDF + E-Rechnung“ ausführen.')
-    if result.get('error'):
-        retry = '' if result.get('incomplete') else ' Bitte „PDF + E-Rechnung“ ausführen.'
-        return f"Die Berichtigung ist gespeichert, aber: {result['error']}{retry}"
-    return None
+    message = document_message(result, RETRY_DOCUMENTS)
+    return f'Die Berichtigung ist gespeichert, aber: {message}' if message else None
 
 
 _NOT_NULL_FIELDS = {

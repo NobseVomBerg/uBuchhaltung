@@ -300,6 +300,7 @@ COLUMN_OF = {
     'SUM_GROSS': 'SumGross',
     'AMOUNT_DUE': 'AmountDue',
     'STATUS': 'Status',
+    'PDF_PATH': 'PDFPath',
     'DOCUMENT_TYPE': 'DocumentType',
     'INVOICE_KIND': 'InvoiceKind',                 # ab 2.2.0 (Schema 2002), Index 50–54
     'CANCELS_INVOICE_ID': 'CancelsInvoiceId',
