@@ -46,6 +46,7 @@ class InvoiceCol:
     SUM_GROSS = 38
     AMOUNT_DUE = 39
     STATUS = 40
+    PDF_PATH = 41        # das abgelegte PDF; gelesen wird die Datei nur über ``export.invoice_files.stored_invoice_path``
     DOCUMENT_TYPE = 45   # 'invoice' | 'quote'
     INVOICE_KIND = 50    # NULL = Rechnung, 'storno' = Stornorechnung (seit 2.2.1)
     CANCELS_INVOICE_ID = 51  # Stornorechnung: die stornierte Rechnung

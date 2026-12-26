@@ -194,6 +194,8 @@ def build_cii(inv: EInvoice) -> bytes:
     _sub(summ, _RAM, 'LineTotalAmount', _amt(t.line_total))
     _sub(summ, _RAM, 'TaxBasisTotalAmount', _amt(t.tax_basis))
     _sub(summ, _RAM, 'TaxTotalAmount', _amt(t.tax_total), currencyID=cur)
+    if t.rounding:                                             # BT-114; im Schema zwischen Steuer und Gesamtbetrag
+        _sub(summ, _RAM, 'RoundingAmount', _amt(t.rounding))
     _sub(summ, _RAM, 'GrandTotalAmount', _amt(t.grand_total))
     if t.prepaid:
         _sub(summ, _RAM, 'TotalPrepaidAmount', _amt(t.prepaid))

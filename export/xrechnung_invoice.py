@@ -161,6 +161,8 @@ class XRechnungGenerator:
         _sub(mon, _CBC, 'TaxInclusiveAmount', _amount(inv.totals.grand_total), currencyID=cur)
         if inv.totals.prepaid:
             _sub(mon, _CBC, 'PrepaidAmount', _amount(inv.totals.prepaid), currencyID=cur)
+        if inv.totals.rounding:                                # BT-114; im Schema unmittelbar vor dem Zahlbetrag
+            _sub(mon, _CBC, 'PayableRoundingAmount', _amount(inv.totals.rounding), currencyID=cur)
         _sub(mon, _CBC, 'PayableAmount', _amount(inv.totals.payable), currencyID=cur)
 
         for ln in inv.lines:

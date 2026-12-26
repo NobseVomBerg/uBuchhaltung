@@ -8,16 +8,14 @@ Teilt sich die Dokument-Bausteine (Kopf, Adressen, Positionstabelle, Beträge,
 Fließtext) mit dem Rechnungs-Generator über :mod:`export.pdf_document`. Abweichend von
 der Rechnung: Titel „Angebot", Gültigkeitsdatum, Einleitungs-/Schlusstext (formatierter
 Fließtext) statt Bank-/Zahlungsteil.
-
-Phase 1 ist einseitig; der mehrseitige Fließtext-Satz folgt in Phase 2.
 """
 import datetime
 import os
 from db import Database
 from db.invoices import InvoiceCol, service_period
 from db.invoice_versions import is_iso_date
-from .pdf_core import (load_image_xobject, build_multi_page_pdf, resolve_logo_path,
-                       safe_filename_component)
+from .pdf_core import load_image_xobject, build_multi_page_pdf, resolve_logo_path
+from .invoice_files import drop_stale_file, invoice_file_path, one_at_a_time, write_document
 from . import pdf_document as D
 from .einvoice_model import (exemption_note, log_snapshot_findings, log_unflagged_rates, per_item_rates, small_business_note,
                              snapshot_rate_text, tax_id_kind, unit_display)
@@ -29,11 +27,14 @@ def _pct(tax_rate):
     return tax_rate * 100 if tax_rate <= 1 else tax_rate
 
 
+@one_at_a_time
 def generate_quote_pdf(db: Database, quote_id: int):
     """PDF für ein bestehendes Angebot erzeugen. Returns (pdf_bytes, pdf_path).
 
     Nur für Angebote: Gehört die ID zu einer Rechnung, wird nichts erzeugt und deren
-    PDFPath bleibt unberührt (``(None, None)``)."""
+    PDFPath bleibt unberührt (``(None, None)``). Der Name folgt der Regel der Rechnungen
+    (``invoice_file_path``): Zwei Angebote teilen sich nie eine Datei, und heißt das Angebot
+    inzwischen anders, geht die frühere."""
     quote = db.get_document(quote_id, 'quote')
     if not quote:
         print(f"Quote {quote_id} not found")
@@ -176,21 +177,16 @@ def generate_quote_pdf(db: Database, quote_id: int):
     # Schlusstext: eine Zeile tiefer beginnen, dann seitenweise fließen lassen
     D.flow_richtext(flow, closing_text, size=10, leading=14, gap_before=20)
 
-    full_pdf = build_multi_page_pdf(flow.finish(), image=image)
+    full_pdf = build_multi_page_pdf(flow.finish(), image=image, title=f'Angebot {quote_number}', author=seller_company or seller_name,
+                                    subject=f'Angebot an {buyer_company or buyer_name}')
 
-    import userctx
-    year = datetime.datetime.now().year
-    pdf_dir = os.path.join(userctx.user_data_dir(), "quotes", str(year))
-    os.makedirs(pdf_dir, exist_ok=True)
-    # Namenskonvention "[Angebotsnummer] [Kundenname]" (todo #1)
-    customer = safe_filename_component(buyer_company or buyer_name)
-    parts = [safe_filename_component(quote_number), customer]
-    pdf_path = os.path.join(pdf_dir, " ".join(p for p in parts if p) + ".pdf")
-
+    pdf_path = invoice_file_path(quote, 'pdf', db)
     try:
-        with open(pdf_path, 'wb') as f:
-            f.write(full_pdf)
+        write_document(pdf_path, full_pdf)
         print(f"Quote PDF saved to: {pdf_path}")
+        former = quote[InvoiceCol.PDF_PATH]
+        if isinstance(former, str) and os.path.abspath(os.path.dirname(former)) == os.path.abspath(os.path.dirname(pdf_path)):     # was in einem früheren Jahr entstand, bleibt
+            drop_stale_file(former, pdf_path, db, quote_id, quote)
         db.update_invoice_pdf_path(quote_id, pdf_path)
     except Exception as e:
         print(f"Error saving quote PDF: {e}")

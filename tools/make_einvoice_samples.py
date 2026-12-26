@@ -36,6 +36,9 @@ Ergebnis im Ausgabeordner:
                                          (BG-14, ohne ``ActualDeliverySupplyChainEvent``), im PDF zwei Zeilen im Kopf („Leistungszeitraum:“ und „bis …“)
 * ``zugferd-bar.pdf``                   – Zahlungsart bar (Code 10): ``SpecifiedTradeSettlementPaymentMeans`` allein mit dem Code, ohne Konto
 * ``zugferd-nicht-festgelegt.pdf``      – Zahlungsart nicht festgelegt (Code 1), ebenso ohne Konto
+* ``zugferd-rabatt.pdf``                – eine Rabattzeile mit negativem Einzelpreis: in der E-Rechnung steht das Minus in der Menge (BR-27), daneben ausgeschriebene Einheiten
+                                         (Quadratmeter, laufende Meter, Rolle) mit ihrem Code (BR-CL-23)
+* ``zugferd-rundung.pdf``               – die gespeicherte Rechnung nennt einen Cent mehr als ihre Positionen (wie eine importierte Bruttorechnung): ``RoundingAmount`` (BT-114)
 * ``xrechnung-normalfall.xml``          – UBL-XRechnung zur Normalfall-Rechnung
 * ``xrechnung-kleinunternehmer.xml``    – UBL-XRechnung zum Kleinunternehmer-Fall
 * ``xrechnung-berichtigt.xml``          – UBL-XRechnung zur berichtigten Fassung (``cbc:Note``)
@@ -50,6 +53,8 @@ Ergebnis im Ausgabeordner:
 * ``xrechnung-steuerfrei.xml``          – UBL-XRechnung zum ganz steuerfreien Beleg
 * ``xrechnung-zeitraum.xml``            – UBL-XRechnung mit ``cac:InvoicePeriod`` statt ``cac:Delivery``
 * ``xrechnung-bar.xml``, ``xrechnung-nicht-festgelegt.xml`` – UBL-XRechnung mit ``cbc:PaymentMeansCode`` 10 bzw. 1, ohne ``cac:PayeeFinancialAccount``
+* ``xrechnung-rabatt.xml``              – UBL-XRechnung mit negativer ``cbc:InvoicedQuantity``
+* ``xrechnung-rundung.xml``             – UBL-XRechnung mit ``cbc:PayableRoundingAmount``
 
 Die drei Beispiele mit Steuersätzen aus den Stammdaten entstehen wie das mit Steuersatz je Position: Das Werkzeug legt die Einträge in seiner
 Demo-Datenbank an (``Database.insert_tax_rate``, erfundene Bezeichnungen und Gründe, Erlöskonten des Standard-Kontenrahmens) und speichert die Entwürfe über den Weg
@@ -271,6 +276,29 @@ def _period_and_means_drafts(db, invoice_id):
     }
 
 
+# Rabattzeile und Einheiten in Worten: 420,00 € + 135,00 € + 17,80 € − 50,00 € = 522,80 € netto, 99,33 € Steuer, brutto 622,13 €
+DISCOUNT_ITEMS = (
+    {'position': 1, 'description': 'Bodenbelag verlegen', 'quantity': 35, 'unit': 'Quadratmeter', 'unitPrice': 12.0, 'taxRate': 19},
+    {'position': 2, 'description': 'Sockelleiste', 'quantity': 18, 'unit': 'laufende Meter', 'unitPrice': 7.5, 'taxRate': 19},
+    {'position': 3, 'description': 'Klebeband', 'quantity': 2, 'unit': 'Rolle', 'unitPrice': 8.9, 'taxRate': 19},
+    {'position': 4, 'description': 'Rabatt', 'quantity': 1, 'unit': '', 'unitPrice': -50.0, 'taxRate': 19},
+)
+# Zwei Posten zu je 100,00 € brutto: je 84,03 € netto, aus den Positionen 199,99 € – die Rechnung nennt 168,07 € netto und 200,00 €
+ROUNDING_ITEMS = tuple({'position': position, 'description': f'Artikel {position}', 'quantity': 1, 'unit': 'Stk.', 'unitPrice': 84.03, 'taxRate': 19} for position in (1, 2))
+
+
+def _discount_and_rounding_drafts(db, invoice_id):
+    """Die Beispiele mit Rabattzeile und mit Rundungsbetrag als Entwürfe über den Weg der Maske (``_form_draft``). Den Cent, den die gespeicherte Rechnung mehr nennt als ihre
+    Positionen, trägt das Werkzeug nach: Die App rechnet ihre Summen selbst, so eine Rechnung kommt nur aus dem Import. Liefert ``{Name der Dateien: ID}``."""
+    drafts = {
+        'rabatt': _form_draft(db, invoice_id, 'RA-DEMO-1', [dict(item) for item in DISCOUNT_ITEMS], 'rabatt', taxRate=0.19),
+        'rundung': _form_draft(db, invoice_id, 'RU-DEMO-1', [dict(item) for item in ROUNDING_ITEMS], 'rundung', taxRate=0.19),
+    }
+    with db.transaction() as tx:
+        tx.conn.execute('UPDATE Invoices SET SumNet = SumNet + 100, SumGross = SumGross + 100, AmountDue = AmountDue + 100 WHERE ID = ?', (drafts['rundung'],))
+    return drafts
+
+
 def _correct_delivery_date(db, invoice_id):
     """Die Rechnung versenden (Fassung 1 entsteht) und das Leistungsdatum berichtigen: Fassung 2 trägt den
     Hinweis. Genau diesen Weg geht die Oberfläche (Status „versendet“, danach Speichern als Berichtigung)."""
@@ -427,12 +455,15 @@ def main(outdir):
     # Leistungszeitraum und Zahlungsart (seit 2.10.0): ein Zeitraum statt des Leistungsdatums, bar und nicht festgelegt
     period_drafts = _period_and_means_drafts(db, normal[0])
 
+    # Rabattzeile (negativer Einzelpreis) samt Einheiten in Worten, und eine Rechnung, die einen Cent mehr nennt als ihre Positionen
+    figure_drafts = _discount_and_rounding_drafts(db, normal[0])
+
     for label, iid in (('normalfall', normal[0]), ('kleinunternehmer', exempt_id), ('skonto', skonto_id),
                        ('steuernummer', tax_number_id), ('steuernummer-kleinunternehmer', tax_number_exempt_id),
-                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items()):
+                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items(), *figure_drafts.items()):
         result = generate_invoice_documents(db, iid, with_xml=False, overwrite_sent=True)
-        if result['error']:
-            sys.exit(f'{label}: {result["error"]}')
+        if result['error'] or result['hints']:
+            sys.exit(f'{label}: {result["error"] or result["hints"]}')
         shutil.copyfile(result['pdf_path'], os.path.join(outdir, f'zugferd-{label}.pdf'))
         _write_ubl(db, iid, label, os.path.join(outdir, f'xrechnung-{label}.xml'))
     # Ein „#“ im Zahlungshinweis (neben dem Skonto): kein UBL, aber die CII im PDF soll gültig bleiben – das prüft Mustang hier

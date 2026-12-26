@@ -918,8 +918,8 @@ def test_positions_of_one_exempt_group_with_different_reasons_give_the_first_in_
     model = model_of(world, document)
 
     assert model.tax_breakdown[0].exemption_reason == REASON and einvoice_gaps(model) == []
-    assert model.warnings == [DIFFERENT_REASONS_MESSAGE]
-    assert reason_lines(capsys.readouterr().out) == [f'E-Rechnung 26R370: {DIFFERENT_REASONS_MESSAGE}']
+    assert model.warnings == [f'{DIFFERENT_REASONS_MESSAGE}.']                            # ein Satz für den Nutzer
+    assert reason_lines(capsys.readouterr().out) == [f'E-Rechnung 26R370: {DIFFERENT_REASONS_MESSAGE}.']
     assert exemption_note(world.db.get_invoice_items(document)) == REASON                  # dieselbe Funktion: das PDF druckt den Grund, den auch das XML trägt
     assert reason_lines(capsys.readouterr().out) == []                                      # ohne Belegnummer schreibt sie nichts
     pdf = invoice_pdf(world, document)
