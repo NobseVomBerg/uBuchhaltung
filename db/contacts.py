@@ -9,7 +9,7 @@ from decimal import Decimal
 from money import to_minor, from_minor
 from . import datev_keys
 from .core import DeleteRefused, reference_texts
-from .receipt_matching import name_words
+from .receipt_matching import all_words, name_words
 
 #: Besteuerungsart der Umsatzsteuer (``Contacts.VatMethod``, seit 2.4.0): Ist-Versteuerung (vereinnahmte Entgelte – die
 #: Umsatzsteuer entsteht mit der Zahlung) oder Soll-Versteuerung (vereinbarte Entgelte – sie entsteht mit der Leistung).
@@ -110,17 +110,26 @@ class ContactsMixin:
 
     def _contact_named(self, conn, text):
         """Der Kontakt, den ``text`` nennt (Empfänger oder Auftraggeber einer Bankbewegung): der eine, mit dessen Namen er die meisten Wörter gemeinsam hat (``name_words``, wie bei den
-        Zahlungsvorschlägen; Umlaute auch so, wie Banken sie umschreiben, ``_spellings`` – passen zwei gleich gut, gewinnt die genaue Schreibweise). ``None``, wenn es keinen gibt oder
-        mehrere gleich gut passen – geraten wird nie. Liest auf ``conn``."""
-        words = name_words(text)
-        spellings, hits = _spellings(words), {}
-        for row in conn.execute(self._CONTACTS_QUERY) if words else ():
+        Zahlungsvorschlägen; Umlaute auch so, wie Banken sie umschreiben, ``_spellings`` – passen zwei gleich gut, gewinnt die genaue Schreibweise). Hat er mit keinem eines gemeinsam,
+        zählt ein Name, der ganz dasteht („Bau AG“): jedes seiner Wörter, auch einzelne Buchstaben, Zahlen und die Rechtsform – „X & Y KG“ ist nicht „Meier & Co. KG“. ``None``, wenn es
+        keinen gibt oder mehrere gleich gut passen – geraten wird nie. Liest auf ``conn``."""
+        names = []
+        for row in conn.execute(self._CONTACTS_QUERY):
             company = row[4] if row[15] == 'company' else ''                    # 15 = EntityType: Bei einer Person ist es ihr Arbeitgeber
-            name = name_words(' '.join(str(part or '') for part in (row[3], company, row[20], row[21])))      # 3 Anzeigename, 20/21 Vor- und Nachname
-            hits[row[0]] = sum(not spellings.isdisjoint(_spellings([word])) for word in name), len(words & name)
-        best = max(hits.values(), default=(0, 0))
-        named = [contact_id for contact_id, count in hits.items() if count == best]
-        return named[0] if best[0] and len(named) == 1 else None
+            names.append((row[0], ' '.join(str(part or '') for part in (row[3], company, row[20], row[21]))))      # 3 Anzeigename, 20/21 Vor- und Nachname
+        for split, whole in ((name_words, False), (all_words, True)):
+            words, hits = split(text), {}
+            spellings = _spellings(words)
+            for contact_id, name in names:
+                own = split(name)
+                found = sum(not spellings.isdisjoint(_spellings([word])) for word in own)
+                if found and (not whole or found == len(own) and len(''.join(own)) > 1):          # ein einzelner Buchstabe ist kein Name
+                    hits[contact_id] = found, len(words & own)
+            if hits:
+                best = max(hits.values())
+                named = [contact_id for contact_id, count in hits.items() if count == best]
+                return named[0] if len(named) == 1 else None
+        return None
 
     def get_contact_by_id(self, contact_id):
         """Get full contact row by ID (same column layout as fetch_contacts)."""

@@ -552,7 +552,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     nur abgehängter Satz zählt nicht): 400 vor dem ersten Schreiben. Das Speichern des Editors ist EINE Transaktion (`save_bank_with_rows`,
     `buchungen.md`), die Einzelprüfung bleibt zusätzlich. Die Löschroute leitet mit Grund auf `/transactions?err=`.
   - Prüfliste: `refund_exceeds_credit` für Eingriffe an der App vorbei (bei Paar mit Steuersatz je Position dazu `rate_refund_mismatch`).
-- Die Seite der Stornorechnung zeigt den Kasten „Erstattung“. Die EÜR nimmt den Erlös am Tag der Erstattung zurück, das Dashboard zählt
+- Die Seite der Stornorechnung zeigt den Kasten „Erstattung“ (`_outgoing_box_html`; dieselben Bausteine tragen den Kasten „Auszahlung“ einer Rechnung mit negativem Betrag:
+  `zahlungen.md`). Die EÜR nimmt den Erlös am Tag der Erstattung zurück, das Dashboard zählt
   die Bankbewegung als Ausgabe.
 
 ### Stornorechnung: Sperre und Dokument

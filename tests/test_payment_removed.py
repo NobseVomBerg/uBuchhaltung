@@ -32,7 +32,7 @@ TRACES = ('Contact_ID', 'DocumentNumber', 'COA_ID', 'TaxRate', 'TaxAmount')
 GONE = 'Diese Zuordnung gibt es nicht mehr – bitte die Seite neu laden.'
 
 
-def movement(w, amount=150.0, recipient='Bau AG', **over):
+def movement(w, amount=150.0, recipient='Unbekannt', **over):
     return w.db.insert_booking('2026-07-01', amount, booking_type='bank', account_id=w.bank, recipient_client=recipient, **over)
 
 
@@ -128,6 +128,32 @@ def test_a_name_that_fits_nobody_names_nobody(tmp_db):
     run_sql(tmp_db, 'DELETE FROM Contacts WHERE ID <> ?', customer)
     with tmp_db._reading() as conn:
         assert [tmp_db._contact_named(conn, text) for text in ('Pinsel e.K.', 'Schreinerei Eiche', '', None)] == [customer, None, None, None]
+
+
+@pytest.mark.parametrize('name, text, named', [
+    ('Bau AG', 'BAU AG', True), ('Bau AG', 'Bau AG Musterstadt', True), ('Max Öz', 'OEZ, MAX', True), ('Ott Bau GmbH', 'OTT BAU GMBH', True), ('Bau AG', 'Ulm AG', False),
+    ('Max Ott', 'Ott', False), ('Ott', 'Otto Feld', False), ('Olm Malermeister', 'Olm AG', False), ('X & Y KG', 'X+Y KG', True), ('X & Y KG', 'Meier Handels GmbH & Co. KG', False),
+    ('K. Ott', 'Anna Ott', False), ('Bau 24', 'BAU 24', True), ('Bau 24', 'Bau Meier', False), ('7 & 7 AG', 'Fremd AG', False), ('K', 'K. Meier', False)])
+def test_a_short_name_counts_when_it_stands_there_in_full(tmp_db, name, text, named):
+    """Wörter unter vier Zeichen zählen sonst nicht mit. Besteht ein Name nur aus solchen, nennt ihn die Bank, wenn er ganz dasteht – die Rechtsform allein genügt nicht."""
+    customer = tmp_db.insert_contact(display_name=name, company_name=name)
+    with tmp_db._reading() as conn:
+        assert tmp_db._contact_named(conn, text) == (customer if named else None)
+
+
+def test_a_long_word_names_better_than_a_short_name(tmp_db):
+    """„Malermeister Bau AG“ ist der Malermeister, nicht die Bau AG."""
+    tmp_db.insert_contact(display_name='Bau AG', company_name='Bau AG')
+    painter = tmp_db.insert_contact(display_name='Malermeister Bau', company_name='Malermeister Bau')
+    with tmp_db._reading() as conn:
+        assert tmp_db._contact_named(conn, 'Malermeister Bau AG') == painter
+
+
+def test_two_contacts_with_the_same_short_name_name_nobody(tmp_db):
+    for _ in range(2):
+        tmp_db.insert_contact(display_name='Bau AG', company_name='Bau AG')
+    with tmp_db._reading() as conn:
+        assert tmp_db._contact_named(conn, 'Bau AG') is None
 
 
 def test_the_spelling_as_it_stands_there_wins(world):

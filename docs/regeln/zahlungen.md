@@ -3,7 +3,8 @@
 ## Zuordnung einer Zahlung
 
 - Einzige Stellen (`db/invoice_payments.py`): `assign_invoice_payment` ordnet zu, `assign_storno_refund` erstattet eine Stornorechnung
-  (siehe `rechnungen.md`), `unassign_invoice_payment` entfernt (`delete_transaction` geht darüber, wenn Bankbewegung oder markierter Satz fällt).
+  (siehe `rechnungen.md`), `assign_payout` zahlt eine Gutschrift aus (unten), `unassign_invoice_payment` entfernt (`delete_transaction` geht darüber, wenn
+  Bankbewegung oder markierter Satz fällt).
 - Eine Zuordnung = `InvoicePayments`-Zeile + markierte Sätze unter der Bankbewegung (`ParentBooking_ID` = Bankbewegung, `DocumentNumber` =
   Rechnungsnummer, `Status='invoice_payment'`): „Bank an Debitoren“ (`liquid_first`) + „Wartekonto an Erlöskonto“ (`transfer`), ohne
   Forderung „Erlöskonto an Bank“ (`purpose_first`). Die Forderung selbst ist `transfer`.
@@ -13,19 +14,26 @@
   Bankbewegung (`_delete_payment_rows`); die Buchungssuche der Belegseite nennt statt dieser Sätze die Bewegung. Gibt es die Zuordnung nicht mehr
   (ein zweites Fenster), ist es 409 (`AssignmentGone`).
 - **Nach dem Entfernen trägt die Bankzeile nichts mehr von der Rechnung.** Eine Zuordnung über die Oberfläche trägt an ihr ein, was leer ist
-  (`trace_assignment`, eigener Schritt danach): Kunde und Beleg-Nr., bei einem Beleg mit einem Satz dazu Erlöskonto, Satz und Steuer; eine Erstattung
-  nur den Kunden. `_movement_traces` ist die eine Stelle für diese Werte. `_unassign` leert, was noch genau so dasteht (`_erase_traces`; der Steuerbetrag
+  (`trace_assignment`, eigener Schritt danach): Kunde und Beleg-Nr., bei einem Beleg mit einem Satz dazu Erlöskonto, Satz und Steuer; Erstattung und
+  Auszahlung nur den Kunden. `_movement_traces` ist die eine Stelle für diese Werte. `_unassign` leert, was noch genau so dasteht (`_erase_traces`; der Steuerbetrag
   geht mit seinem Satz), und füllt es aus der ältesten verbleibenden Zuordnung mit Sätzen; nach dem Umzug auf eine Ersatzrechnung gelten deren Werte.
   Was anders dasteht, bleibt. **Der Kunde bleibt, wenn die Bank ihn nennt** (`_contact_named`: gemeinsame Namenswörter mit Auftraggeber oder Empfänger, Umlaute auch
-  umgeschrieben, und kein anderer Kontakt passt ebenso gut) – das Geld ist dann sein Guthaben –, oder wenn noch eine andere Rechnung von ihm an der Bewegung hängt; sonst
-  geht er, auch wenn ihn jemand von Hand eingetragen hat.
+  umgeschrieben, und kein anderer Kontakt passt ebenso gut; ein Name aus lauter kurzen Wörtern wie „Bau AG“ zählt, wenn er ganz dasteht, samt Rechtsform) – das Geld ist dann
+  sein Guthaben –, oder wenn noch eine andere Rechnung von ihm an der Bewegung hängt; sonst geht er, auch wenn ihn jemand von Hand eingetragen hat.
   Nie bei einer Bewegung mit `SourceGroup` und nie bei einer Zuordnung ohne Sätze der App. `tests/test_payment_removed.py`
 - Prüfung, Schreiben, Neuberechnung in einer `BEGIN IMMEDIATE`-Transaktion; Konten, die `resolve_revenue_coa` anlegen könnte, vorher in
   eigenen Verbindungen auflösen – nie innerhalb.
 - Bausteine für beide Wege und den Umzug auf eine Ersatzrechnung: `_assign_in_tx(tx, …)` (committet nie; `allow_cancelled` öffnet eine
   stornierte Rechnung mit positivem Betrag, nie eine Stornorechnung, nur für den Rest beim Umzug) und `_unassign(conn, …)`.
-- Nur Zahlungseingänge (Betrag > 0) auf versendete Rechnungen (`PAYABLE_STATUSES`), Bankkonto mit SKR-Nummer.
-- **Angebotene Bewegungen** (Rechnungsseite, Zahlung wie Erstattung): Vorschläge, dann freier Rest = offener Betrag, dann die des Kunden, dann die jüngsten;
+- Nur Zahlungseingänge (Betrag > 0) auf versendete Rechnungen (`PAYABLE_STATUSES`) über einen positiven Betrag, Bankkonto mit SKR-Nummer.
+- **Auszahlung einer Gutschrift** (`assign_payout`; Rechnung mit negativem Brutto, keine Stornorechnung – `is_credit_note_row`): nur Zahlungsausgänge, sonst dieselben
+  Bedingungen. Gebucht wie eine Erstattung (`_assign_outgoing` ist der gemeinsame Ablauf, `rechnungen.md`), Texte „Auszahlung zu Re. …“; Erlöskonto wie bei einer Zahlung, sie
+  lehrt keines. Führt ein Import die Forderung als „Wartekonto an Debitoren“, nehmen Auszahlung und Erstattung dessen Konten (`_receivable_sides`) – sonst blieben Debitoren und
+  Wartekonto stehen. Bucht er direkt auf ein Erfolgskonto („Erlöskonto an Debitoren“), ist sie der Einzelsatz „Erlöskonto an Bank“: Eine Umbuchung höbe die Rücknahme in EÜR und
+  Umsatzsteuer auf. Diese Forderung des Imports bleibt dann auf dem Debitorenkonto stehen.
+  Mehrere Steuersätze werden abgelehnt (so eine Gutschrift lässt sich nicht versenden), Skonto gibt es keines. Eine offene Gutschrift mindert den Kontakt-Saldo.
+  Mit einer anderen Rechnung verrechnen lässt sie sich nicht. `tests/test_credit_payout.py`
+- **Angebotene Bewegungen** (Rechnungsseite; Zahlung, Erstattung, Auszahlung): Vorschläge, dann freier Rest = offener Betrag, dann die des Kunden, dann die jüngsten;
   `MOVEMENTS_SHOWN` (20), und die Seite sagt, wenn es weitere gibt (`&movements=all`). Der Kontakt-Saldo zählt alle, ohne Grenze.
   `tests/test_payment_movements_list.py`
 - Freier Rest eines Eingangs: `Betrag − MAX(Zuordnungen, bankwirksame Sätze)` (`_free_minor_sql`, überall dieselbe Formel; Spiegel roh
@@ -39,7 +47,7 @@
 
 ### Erlöskonto
 
-- Aus der Rechnung (`resolve_revenue_coa`); gelernt NUR aus markierten Sätzen mit positivem Betrag (Erstattungen lehren nichts), nur in der
+- Aus der Rechnung (`resolve_revenue_coa`); gelernt NUR aus markierten Sätzen mit positivem Betrag (Erstattung und Auszahlung lehren nichts), nur in der
   Form der App (Umbuchung „Wartekonto an Erlöskonto“: Gegenkonto; Einzelsatz „Erlöskonto an Bank“: `COA`; der jüngste gewinnt). Im
   Split-Editor umgeformte Sätze, das Konto der Bankzeile (`trace_assignment`) und WISO-Sätze lehren nichts.
 - Gilt nur als Erlöskonto 4000–4999 ohne Wartekonten, sonst 4400/4300; § 19: 4185 bzw. 4184 (siehe unten).
@@ -55,7 +63,9 @@
   die Forderung über diese Bedingung (auch `assign_invoice_payment`, `get_receivable_booking`).
 - **Rücknahme einer Forderung in der Liste – nur Anzeige:** Ein eigenständiger Satz „Wartekonto an 10000“ mit positivem Betrag, dessen Beleg-Nr.
   die Nummer einer Rechnung mit negativem Brutto ist (die Buchung einer Stornorechnung oder Gutschrift, wie ein importierter Bestand sie führt;
-  keine Seite ein Zahlungskonto), ist nach `receivable_condition` KEINE Forderung und bleibt es für Abgleich, Löschen und Prüflisten. Die Liste der Buchungen
+  keine Seite ein Zahlungskonto), ist nach `receivable_condition` KEINE Forderung und bleibt es für Abgleich und Löschen. Als Forderung seiner Rechnung
+  kennen ihn Auszahlung und Erstattung (`_receivable_sides`), der Statuswechsel (`_receivable_rows`, nur mit dem Betrag der Rechnung: keine zweite daneben,
+  kein Zurückholen auf Entwurf) und in der Prüfliste allein `settlement_without_receivable`; fehlende Sätze meldet sie zu ihm nicht. Die Liste der Buchungen
   erkennt ihn mit `Database.receivable_reversal_ids` (EINE Abfrage je Liste) und zeigt ihn wie die Forderung ohne Haken und Farbe, mit dem
   Abzeichen „Storno“ und dem Betrag mit Minuszeichen – als Einzelzeile, als Kindzeile und als Gruppe aus lauter solchen Sätzen (eine gemischte
   Gruppe behält in der Kopfzeile die Summe der gebuchten Beträge). **Sie steht beim Vorgang ihrer Stornorechnung:** Trägt in der Liste GENAU
@@ -75,7 +85,7 @@
   - Dieselbe Auswahl an beiden Stellen: `_after_payment_removed` über `_standalone_receivable_rows`; Stufe 7 liest alle Nummern in EINER Abfrage.
   - Die Zeilen werden gemeinsam `resolved`, nie eine für sich; `unassign` setzt sie gemeinsam zurück, sobald die Summe nicht mehr gedeckt ist.
     `tests/test_receivable_resolution.py`
-  - **Nach einer Zuordnung über die Oberfläche** (Zahlung in der Maske oder über „Zuordnen“, Erstattung einer Stornorechnung, ausgeführter
+  - **Nach einer Zuordnung über die Oberfläche** (Zahlung in der Maske oder über „Zuordnen“, Erstattung, Auszahlung, ausgeführter
     Neuaufbau der Zuordnung) läuft dieselbe Auflösung sofort für die betroffene Rechnung (`handlers.resolve_receivable_after_assignment` →
     `Database.resolve_covered_receivables`, derselbe Baustein `_resolve_covered_receivables` mit `receivables_covered`): Die Forderung einer
     bezahlten Rechnung steht sonst bis zum nächsten Kontoauszug-Import in der Liste. Ein eigener Schritt NACH der Zuordnung, in eigener
@@ -99,7 +109,7 @@
   `tests/test_receivable_guard.py`
 - **Ausnahme Storno-Paar:** Forderung der Ursprungsrechnung und Gegenbuchung der Stornorechnung bleiben in jedem Fall stehen
   (`_drop_receivable`, auch `remove_receivable_booking`).
-- Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, der Baustein von `link_invoice_to_transaction`, ohne Sätze) und die Erstattung (mit
+- Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, der Baustein von `link_invoice_to_transaction`, ohne Sätze), die Erstattung und die Auszahlung (mit
   Sätzen). Welche Zahlungen der Import zuordnet: `import.md`, *Rechnungen*.
 
 ## Prüfliste (`find_payment_inconsistencies`)

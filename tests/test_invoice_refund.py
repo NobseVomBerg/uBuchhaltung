@@ -160,6 +160,18 @@ def test_a_full_refund_evens_out_debtors_waiting_account_and_revenue(world):
     assert standing(db, r1, s1) == [('cancelled', 690000), ('sent', -690000)]
 
 
+def test_a_refund_evens_out_a_counter_booking_that_was_imported_the_other_way_round(world):
+    """Ein Import führt sie als „Wartekonto an Debitoren“ mit positivem Betrag: Die Erstattung bucht dieselben Sätze, und dieselben Konten gehen auf."""
+    db = world.db
+    _r1, s1, _paid = paid_and_cancelled(world)
+    run_sql(db, "UPDATE Bookings SET SourceGroup = 'G1' WHERE BookingType = 'entry' AND ParentBooking_ID IS NULL")
+    run_sql(db, 'UPDATE Bookings SET COA_ID = CounterCOA_ID, CounterCOA_ID = COA_ID, Amount = -Amount, TaxAmount = -TaxAmount '
+                "WHERE DocumentNumber = '26R001' AND BookingType = 'entry'")
+    refund(world, s1, outgoing(world, 50.0, '2026-07-10'))
+    assert refund_rows(db) == [(1800, DEBTORS, -500000, None, '2026-07-10', FORM_LIQUID), (WAITING, 4400, -500000, -79800, '2026-07-10', FORM_TRANSFER)]
+    assert ledger(db) == {DEBTORS: 0, WAITING: 0, 4345: 0, 4400: 0, 4300: 0} and euer(db) == {} and findings(db) == []
+
+
 # ── Teil-Erstattungen: die Steuer nach der Regel ─────────────────────────────
 
 def test_two_partial_refunds_take_the_tax_by_the_rule_and_add_up_to_the_tax_of_the_payment(world):

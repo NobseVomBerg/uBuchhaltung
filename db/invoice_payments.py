@@ -272,7 +272,7 @@ SKONTO_NO_REST = 'Nach dieser Zahlung bleibt kein Rest – es gibt kein Skonto a
 SKONTO_TOO_LARGE = 'Der Rest nach dieser Zahlung ({rest}) ist größer als das Skonto der Rechnung ({skonto}).'
 # ``SKONTO_REFUND`` lehnt die Route ab, die eine Zahlung einer Stornorechnung mit Skonto zuordnen will (spätere Etappe); ``SKONTO_STORNO_EDITED`` lehnt das Stornieren einer Rechnung ab, deren
 # Skonto-Buchung einer Zahlung nicht mehr ist, wie die App sie geschrieben hat (``InvoicePaymentsMixin._skonto_reversals``, ``Database.cancel_invoice``: 409, nichts geschrieben, keine Nummer verbraucht)
-SKONTO_REFUND = 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung.'
+SKONTO_REFUND = 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung oder Auszahlung.'
 SKONTO_STORNO_EDITED = ('Die Skonto-Buchung einer Zahlung dieser Rechnung wurde geändert – bitte die Zahlung erst entfernen und neu '
                         'zuordnen.')
 # Ein Skonto, das nicht mehr ausgebucht werden kann oder darf: Der Rest nach der Zahlung ist kein ganzer Cent-Betrag (die Sätze des Skontos rechnen auf den Cent), und an der Rechnung hängt schon eine
@@ -451,6 +451,9 @@ def skonto_moved_by_rate(groups, skonto):
 REFUND_ONLY_STORNO_MESSAGE = 'Erstatten lässt sich nur auf eine Stornorechnung.'
 REFUND_ONLY_OUTGOING_MESSAGE = 'Nur Zahlungsausgänge lassen sich als Erstattung zuordnen.'
 REFUND_NO_CREDIT_MESSAGE = 'Zu dieser Stornorechnung gibt es kein Guthaben zu erstatten.'
+PAYOUT_ONLY_NEGATIVE_MESSAGE = 'Auszahlen lässt sich nur eine Rechnung mit negativem Betrag.'
+PAYOUT_ONLY_OUTGOING_MESSAGE = 'Nur Zahlungsausgänge lassen sich als Auszahlung zuordnen.'
+MIXED_PAYOUT_MESSAGE = 'Bei einer Rechnung mit mehreren Steuersätzen lässt sich keine Auszahlung zuordnen.'
 INCOMING_ONLY_MESSAGE = 'Nur Zahlungseingänge lassen sich einer Rechnung zuordnen.'
 NOTHING_TO_ASSIGN_MESSAGE = 'Kein offener Betrag zuordenbar (Rechnung oder Buchung ausgeschöpft)'
 REFUND_EXHAUSTED_MESSAGE = 'Kein offener Betrag zuordenbar (Guthaben oder Buchung ausgeschöpft)'
@@ -539,14 +542,15 @@ SkontoState = namedtuple('SkontoState', 'rate_key limit amount parts', defaults=
 
 
 def payment_rows(*, number, customer_id, bank_id, bank_date, bank_tax_date, recipient, currency, amount, tax_rate,
-                 tax_value, bank_coa, revenue_coa, debtor_side=None, waiting_side=None, parts=None, skonto=None, skonto_parts=None):
+                 tax_value, bank_coa, revenue_coa, debtor_side=None, waiting_side=None, parts=None, skonto=None, skonto_parts=None,
+                 word='Erstattung'):
     """Die Buchungssätze, die die App für eine Zuordnung schreibt – die EINE Stelle, die ihre Werte festlegt: ``_assign_in_tx``
     schreibt sie, der Umzug der Zahlungen vergleicht den Bestand damit.
 
     ``number``: Nummer der Rechnung (Beleg-Nr.), ``customer_id``: ihr Kunde, ``bank_id``/``bank_date``/``bank_tax_date``/
     ``recipient``/``currency``: die Bankbewegung, ``amount``: der zugeordnete Betrag (Minor Units; bei der Erstattung einer
     Stornorechnung, ``assign_storno_refund``, negativ – ebenso ``tax_value``, und ``number`` ist dann die Nummer der
-    Stornorechnung), ``tax_rate`` (als
+    Stornorechnung; ebenso bei der Auszahlung einer Rechnung mit negativem Betrag, ``assign_payout`` – ``word`` nennt im Text, was von beidem es ist), ``tax_rate`` (als
     Bruchteil, ``None`` ohne Steuer) und ``tax_value`` (Minor Units) die Steuer der Zuordnung, ``bank_coa``/``revenue_coa``:
     Konto der Bank und Erlöskonto (COA-IDs). Mit Forderung (``debtor_side`` und ``waiting_side`` gegeben) sind es „Bank an
     Debitoren“ (``liquid_first``, ohne Steuer) und „Wartekonto an Erlöskonto“ (``transfer``, mit Steuer), ohne Forderung
@@ -586,8 +590,8 @@ def payment_rows(*, number, customer_id, bank_id, bank_date, bank_tax_date, reci
             'TaxAmount': row_tax if taxed else None, 'Text': text, 'DocumentNumber': number,
             'ParentBooking_ID': bank_id, 'Status': PAYMENT_MARK, 'EntryForm': form}, description)
 
-    # Eine Zahlung ist positiv, eine Erstattung negativ – der Text nennt, was es ist (die Zahlungssätze bleiben wortgleich)
-    paid, moved = ('Zahlung', 'Umb.') if amount >= 0 else ('Erstattung', 'Umb. Erstattung')
+    # Eine Zahlung ist positiv, Erstattung und Auszahlung sind negativ – der Text nennt, was es ist (die Zahlungssätze bleiben wortgleich)
+    paid, moved = ('Zahlung', 'Umb.') if amount >= 0 else (word, f'Umb. {word}')
     if parts is not None:
         parts = list(parts)
         discounts = skonto_parts or []
@@ -686,7 +690,8 @@ MOVE_SKIP_REASONS = {
 # ``Invoices.TaxRate``) und Kunde
 _Replaced = namedtuple('_Replaced', 'id number gross tax_total rate customer_id')
 
-# Eine geprüfte und ausgerechnete Erstattung (``assign_storno_refund``): Nummer und Kunde der Stornorechnung, die stornierte
+# Eine geprüfte und ausgerechnete Erstattung (``assign_storno_refund``) oder Auszahlung (``assign_payout``: die Rechnung mit negativem Betrag ist beides, Beleg und
+# „stornierte Rechnung“, und ``revenue_coa`` ist ``None``): Nummer und Kunde der Stornorechnung, die stornierte
 # Rechnung und ihr Steuersatz (wie in ``Invoices.TaxRate``), die Bankbewegung (Konto, Datum, Steuerdatum, Empfänger, Währung),
 # der erstattete Betrag und seine Steuer (positiv, Minor Units; ``tax`` ist ``None`` ohne Steuersatz), das Erlöskonto der
 # Zahlungen (``None``: keine Zuordnung mit markierten Sätzen, oder ``mixed``) und ``mixed``: Die markierten Sätze der Zahlungen
@@ -724,7 +729,7 @@ def next_payment_status(current, gross, paid, due_date, today):
 
 class PaymentAssignment(namedtuple('PaymentAssignment',
                                    'ok message payment_id revenue_coa_id')):
-    """Ergebnis von ``assign_invoice_payment`` und ``assign_storno_refund``: ob die Zuordnung
+    """Ergebnis von ``assign_invoice_payment``, ``assign_storno_refund`` und ``assign_payout``: ob die Zuordnung
     zustande kam, bei einer Ablehnung der Klartext für die Oberfläche (sonst ``None``), die ID
     der Zuordnung und das Erlöskonto (COA-ID), auf das gebucht wurde."""
     __slots__ = ()
@@ -956,7 +961,7 @@ class InvoicePaymentsMixin:
         die Zahlungssätze tragen Steuer, nicht „Bank an Debitoren“); sonst (Altbestand, WISO-Import) ihr anteiliger Betrag –
         eine Suche über die Beleg-Nr. fände Sätze mit anderer oder fehlender Nummer nicht. ``except_booking``: eine
         Bankbewegung, deren Zuordnung nicht mitzählt. Die EINE Rechenstelle für den schließenden Teil einer Zahlung
-        (``_remaining_tax``) und die Erstattung einer Stornorechnung (``assign_storno_refund``).
+        (``_remaining_tax``), die Erstattung einer Stornorechnung (``assign_storno_refund``) und die Auszahlung einer Gutschrift (``assign_payout``).
 
         **Die Sätze auf einem Skonto-Konto zählen nur nicht, wo die Zuordnung ein Skonto trägt** (``InvoicePayments.SkontoAmount``, gültig nach ``valid_skonto_sql``; die Sätze selbst an ihrem
         Konto, ``SKONTO_ACCOUNT_NUMBERS``, als ``COA_ID`` des Satzes): Der Skonto-Satz einer Zahlung mit Skonto (−0,38 € im Beispiel mit 119,00 € und 2,38 €
@@ -1264,7 +1269,7 @@ class InvoicePaymentsMixin:
 
     def _bank_coa_of(self, account_id, what='Zahlung'):
         """Das SKR-Konto (COA-ID) des Bankkontos einer Bewegung: ``(Fehlertext, None)`` oder ``(None, COA-ID)``. Ohne
-        SKR-Nummer lässt sich nichts kontieren. ``what``: das Wort in der Meldung ('Zahlung' oder 'Erstattung')."""
+        SKR-Nummer lässt sich nichts kontieren. ``what``: das Wort in der Meldung ('Zahlung', 'Erstattung' oder 'Auszahlung')."""
         account = self.get_account_by_id(account_id) if account_id else None
         if account is None:
             return f'Für die {what} fehlt das Bankkonto.', None
@@ -1862,7 +1867,7 @@ class InvoicePaymentsMixin:
     def _write_assignment(self, tx, invoice_id, booking_id, alloc, bank_date, rows, description='Link invoice to booking', skonto_minor=None):
         """Eine Zuordnung in der Transaktion ``tx`` schreiben: die ``InvoicePayments``-Zeile über ``alloc`` und die Buchungssätze ``rows``
         (``payment_rows``), dann die Rechnung neu rechnen – die EINE Schreibstelle für den Beleg mit einem Satz und den mit Steuersatz je Position
-        (eine Zahlung, und mit negativem ``alloc`` und ``description`` die Erstattung einer Stornorechnung: ``_refund_mixed``).
+        (eine Zahlung, und mit negativem ``alloc`` und ``description`` eine Erstattung oder Auszahlung: ``_assign_outgoing``, ``_refund_mixed``).
         ``skonto_minor``: das Skonto, das die Zuordnung ausbucht (Minor Units, > 0), sonst ``None`` – dann ist die Anweisung (und der Eintrag im Replay-Log) Zeichen für Zeichen
         die von immer; mit Skonto steht ``SkontoAmount`` in der Zeile.
         Die Einträge fürs Replay-Log kommen in ``tx.log`` (geschrieben erst nach dem Commit). Returns die ID der Zuordnung, ``None``, wenn es das Paar
@@ -1944,6 +1949,27 @@ class InvoicePaymentsMixin:
 
         Returns ``PaymentAssignment(ok, message, payment_id, revenue_coa_id)`` wie ``assign_invoice_payment`` (bei einem Beleg mit Steuersatz je Position
         ohne ein einzelnes Erlöskonto: ``revenue_coa_id`` ``None``)."""
+        return self._assign_outgoing(self._refund_plan, 'Erstattung', 'Link storno invoice to booking (refund)', storno_id, booking_id, amount, revenue_coa_id)
+
+    def assign_payout(self, invoice_id, booking_id, amount=None, revenue_coa_id=None):
+        """Eine ausgehende Bankbewegung (ganz oder teilweise) als Auszahlung einer Gutschrift zuordnen – einer Rechnung mit negativem Brutto, die keine Stornorechnung ist.
+
+        Das Spiegelbild einer Zahlung, geschrieben wie eine Erstattung (``assign_storno_refund``: Bewegung, freier Rest, Rundung und Sätze sind dieselben): die Zuordnung mit
+        negativem Betrag, ``Bank an Debitoren`` und ``Wartekonto an Erlöskonto`` (ohne Forderung ``Erlöskonto an Bank``) mit der Nummer der Rechnung. Erlös und Umsatzsteuer gehen so zum
+        Datum der Bankbewegung zurück, und die Rechnung ist bezahlt, sobald nichts mehr offen ist. Ausgezahlt wird min(offener Betrag, freier Rest der Bewegung, ``amount``); die
+        schließende Auszahlung bekommt den Rest der Steuer, jede andere den anteiligen Betrag.
+
+        Das Erlöskonto kommt aus der Rechnung wie bei einer Zahlung (``_document_revenue``: Stammdaten, hinterlegtes oder gelerntes Konto, sonst die Wahl ``revenue_coa_id``), bei einer
+        Rechnung ohne Steuerausweis nach dem Datum der Bankbewegung. Eine Auszahlung lehrt kein Konto (``_learned_revenue_row``).
+
+        Abgelehnt wird mit Klartext, nichts geschrieben: keine Rechnung mit negativem Betrag, nicht (mehr) zahlbar (``payment_blocker``), mehrere Steuersätze (so eine Rechnung lässt sich
+        in der App nicht versenden), keine ausgehende Bankbewegung, das Paar ist schon zugeordnet, nichts mehr offen oder frei. Returns wie ``assign_storno_refund``."""
+        return self._assign_outgoing(self._payout_plan, 'Auszahlung', 'Link credit note to booking (payout)', invoice_id, booking_id, amount, revenue_coa_id)
+
+    def _assign_outgoing(self, plan_of, word, description, invoice_id, booking_id, amount, revenue_coa_id):
+        """Der gemeinsame Ablauf von ``assign_storno_refund`` und ``assign_payout``: prüfen und ausrechnen (``plan_of``: ``_refund_plan`` oder ``_payout_plan``), Bank- und Erlöskonto
+        auflösen, dann in EINER Transaktion am frisch gelesenen Stand noch einmal prüfen und schreiben. ``word``: 'Erstattung' oder 'Auszahlung' (Meldungen und Buchungstexte),
+        ``description``: der Text im Replay-Log."""
         requested = None
         if amount is not None:
             requested = round_minor(to_minor(amount), 2)
@@ -1954,12 +1980,12 @@ class InvoicePaymentsMixin:
         # Vorprüfung ohne Schreibsperre: abgelehnt wird, bevor ein Konto angelegt wird
         conn = self._get_connection()
         try:
-            refusal, plan = self._refund_plan(conn, storno_id, booking_id, requested, bank_coa_ids)
+            refusal, plan = plan_of(conn, invoice_id, booking_id, requested, bank_coa_ids)
         finally:
             conn.close()
         if refusal:
             return _refused(refusal)
-        error, bank_coa = self._bank_coa_of(plan.account_id, 'Erstattung')
+        error, bank_coa = self._bank_coa_of(plan.account_id, word)
         if error:
             return _refused(error)
         fallback = fallback_number = None
@@ -1971,9 +1997,9 @@ class InvoicePaymentsMixin:
             if error:
                 return _refused(MIXED_REVENUE_MESSAGE if error == NO_REVENUE_COA else error)
         elif plan.revenue_coa is None:
-            # ohne markierte Sätze der Zahlungen: das Konto der Momentaufnahme (Steuersatz aus den Stammdaten), sonst das für den Satz hinterlegte, sonst die Wahl.
-            # Bei einem Beleg ohne Steuerausweis hängt das hinterlegte Konto am Datum der Erstattung (4185 bis 2025, 4184 ab 2026); ist es kein Datum, lehnt die
-            # Erstattung ab, bevor ein Konto entsteht. Mit markierten Sätzen gilt immer das Konto der Zahlungen (``_refund_revenue_coa``), nie das Datum der Erstattung
+            # ohne markierte Sätze der Zahlungen (eine Auszahlung hat nie welche): das Konto der Momentaufnahme (Steuersatz aus den Stammdaten), sonst das für den Satz
+            # hinterlegte, sonst die Wahl. Bei einem Beleg ohne Steuerausweis hängt das hinterlegte Konto am Datum der Bankbewegung (4185 bis 2025, 4184 ab 2026); ist es
+            # kein Datum, lehnt die Zuordnung ab, bevor ein Konto entsteht. Mit markierten Sätzen gilt immer das Konto der Zahlungen (``_refund_revenue_coa``), nie das Datum
             if uses_small_business_rule(plan.rate):
                 fallback_number = small_business_revenue_number(plan.bank_date)
                 if fallback_number is None and not self.invoice_entry_accounts(plan.original_id):
@@ -1986,7 +2012,7 @@ class InvoicePaymentsMixin:
         with self.transaction() as tx:
             conn = tx.conn
             conn.execute('BEGIN IMMEDIATE')
-            refusal, plan = self._refund_plan(conn, storno_id, booking_id, requested, bank_coa_ids)
+            refusal, plan = plan_of(conn, invoice_id, booking_id, requested, bank_coa_ids)
             if refusal:
                 return _refused(refusal)
             if parts is not None or plan.parts is not None:
@@ -1994,35 +2020,22 @@ class InvoicePaymentsMixin:
                 # Vorprüfung – und trägt der Beleg das Kennzeichen noch (``None`` gegen Teile ist ungleich) –, bucht ``_refund_mixed``
                 if plan.parts != parts or plan.account_id != account_id:
                     return _refused(PAYMENT_CHANGED_MESSAGE)
-                return self._refund_mixed(tx, storno_id, booking_id, plan, bank_coa)
+                return self._refund_mixed(tx, invoice_id, booking_id, plan, bank_coa)
             revenue_coa = fallback if plan.mixed else plan.revenue_coa or fallback
             if (plan.rate != rate or plan.account_id != account_id or plan.mixed != mixed or revenue_coa is None
                     or (fallback_number is not None and small_business_revenue_number(plan.bank_date) != fallback_number)):
-                return _refused('Rechnung oder Bankbewegung wurde inzwischen geändert – bitte erneut versuchen.')
+                return _refused(PAYMENT_CHANGED_MESSAGE)
 
             debtor_side, waiting_side = self._receivable_sides(conn, plan.number)
-            try:
-                cursor = conn.execute(
-                    'INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate) VALUES (?, ?, ?, ?)',
-                    (storno_id, booking_id, -plan.amount, plan.bank_date))
-            except sqlite3.IntegrityError:
-                # der eindeutige Index auf (Rechnung, Bewegung) – dasselbe wie die Prüfung im Plan
-                return _refused('Buchung ist bereits mit dieser Rechnung verknüpft')
-            payment_id = cursor.lastrowid
-            tx.log.append(('INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate) VALUES (?, ?, ?, ?)',
-                           (storno_id, booking_id, -plan.amount, plan.bank_date), 'Link storno invoice to booking (refund)'))
-
             tax_rate = self._booking_tax_rate(plan.rate)
-            for row in payment_rows(number=plan.number, customer_id=plan.customer_id, bank_id=booking_id,
-                                    bank_date=plan.bank_date, bank_tax_date=plan.bank_tax_date,
-                                    recipient=plan.recipient, currency=plan.currency, amount=-plan.amount,
-                                    tax_rate=tax_rate, tax_value=-plan.tax if tax_rate else None, bank_coa=bank_coa,
-                                    revenue_coa=revenue_coa, debtor_side=debtor_side, waiting_side=waiting_side):
-                params = tuple(row.values[column] for column in PAYMENT_ROW_COLUMNS)
-                conn.execute(_PAYMENT_ROW_INSERT, params)
-                tx.log.append((_PAYMENT_ROW_INSERT, params, row.description))
-
-            self._recalc_invoice(conn, storno_id)
+            rows = payment_rows(number=plan.number, customer_id=plan.customer_id, bank_id=booking_id,
+                                bank_date=plan.bank_date, bank_tax_date=plan.bank_tax_date,
+                                recipient=plan.recipient, currency=plan.currency, amount=-plan.amount,
+                                tax_rate=tax_rate, tax_value=-plan.tax if tax_rate else None, bank_coa=bank_coa,
+                                revenue_coa=revenue_coa, debtor_side=debtor_side, waiting_side=waiting_side, word=word)
+            payment_id = self._write_assignment(tx, invoice_id, booking_id, -plan.amount, plan.bank_date, rows, description)
+            if payment_id is None:
+                return _refused('Buchung ist bereits mit dieser Rechnung verknüpft')
         return PaymentAssignment(True, None, payment_id, revenue_coa)
 
     def _refund_mixed(self, tx, storno_id, booking_id, plan, bank_coa):
@@ -2165,16 +2178,9 @@ class InvoicePaymentsMixin:
             # die Stornorechnung übernimmt das Kennzeichen der stornierten Rechnung (``_copied_head``): Weichen beide ab, hat jemand an der App vorbei
             # etwas geändert – dann gälte für die Erstattung je Satz, was für den anderen Beleg nicht stimmt
             return MIXED_GROUPS_MISMATCH, None
-        bank = conn.execute(
-            'SELECT BookingType, Amount, Account_ID, DateBooking, DateTax, RecipientClient, Currency '
-            'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
-        if bank is None:
-            return 'Buchung nicht gefunden', None
-        if bank[0] != 'bank' or (bank[1] or 0) >= 0:
-            return REFUND_ONLY_OUTGOING_MESSAGE, None
-        if conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?',
-                        (storno_id, booking_id)).fetchone():
-            return 'Buchung ist bereits mit dieser Rechnung verknüpft', None
+        refusal, bank = self._outgoing_movement(conn, storno_id, booking_id, REFUND_ONLY_OUTGOING_MESSAGE)
+        if refusal:
+            return refusal, None
         original_number, original_gross, original_tax, rate, _original_mixed = original
 
         paid = conn.execute('SELECT COALESCE(SUM(Amount), 0) FROM InvoicePayments WHERE InvoiceID = ?',
@@ -2209,6 +2215,49 @@ class InvoicePaymentsMixin:
         revenue_coa, mixed = self._refund_revenue_coa(conn, original_id, original_number)
         return None, _Refund(number, customer_id, original_id, rate, bank[2], bank[3], bank[4], bank[5], bank[6],
                              refund, tax, revenue_coa, mixed)
+
+    @staticmethod
+    def _outgoing_movement(conn, invoice_id, booking_id, only_outgoing):
+        """Die ausgehende Bankbewegung ``booking_id`` für eine neue Zuordnung an diesem Beleg: ``(None, (BookingType, Amount, Account_ID, DateBooking, DateTax, RecipientClient,
+        Currency))`` oder ``(Klartext, None)`` – es gibt sie nicht, sie ist kein Zahlungsausgang (``only_outgoing``), oder das Paar ist schon zugeordnet."""
+        bank = conn.execute(
+            'SELECT BookingType, Amount, Account_ID, DateBooking, DateTax, RecipientClient, Currency '
+            'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
+        if bank is None:
+            return 'Buchung nicht gefunden', None
+        if bank[0] != 'bank' or (bank[1] or 0) >= 0:
+            return only_outgoing, None
+        if conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?',
+                        (invoice_id, booking_id)).fetchone():
+            return 'Buchung ist bereits mit dieser Rechnung verknüpft', None
+        return None, bank
+
+    def _payout_plan(self, conn, invoice_id, booking_id, requested, bank_coa_ids):
+        """Eine Auszahlung prüfen und ausrechnen – nur lesend, in der Verbindung (Transaktion) ``conn``; das Gegenstück zu ``_refund_plan`` mit denselben Angaben und derselben Rückgabe.
+        Offen ist, was die Zuordnungen der Rechnung von ihrem negativen Brutto übrig lassen (alles hier positiv)."""
+        invoice = conn.execute(
+            'SELECT InvoiceNumber, DocumentType, Status, InvoiceKind, CustomerId, SumGross, TaxAmount, TaxRate, MixedTaxRates '
+            'FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
+        if invoice is None or (invoice[1] or 'invoice') != 'invoice':
+            return 'Rechnung nicht gefunden', None
+        number, doc_type, status, kind, customer_id, gross, tax_total, rate, mixed = invoice
+        gross, tax_total = gross or 0, tax_total or 0
+        if kind == STORNO_KIND or gross >= 0:
+            return PAYOUT_ONLY_NEGATIVE_MESSAGE, None
+        refusal, bank = self._outgoing_movement(conn, invoice_id, booking_id, PAYOUT_ONLY_OUTGOING_MESSAGE)
+        refusal = refusal or payment_blocker(doc_type, status, -gross) or (MIXED_PAYOUT_MESSAGE if has_mixed_rates(mixed) else None)
+        if refusal:
+            return refusal, None
+        paid = conn.execute(f'SELECT COALESCE(SUM({settled_sql()}), 0) FROM InvoicePayments WHERE InvoiceID = ?', (invoice_id,)).fetchone()[0]
+        due = paid - gross
+        payout = min(due, self._booking_free_outgoing_minor(conn, booking_id, bank_coa_ids), due if requested is None else requested)
+        if payout <= 0:
+            return NOTHING_TO_ASSIGN_MESSAGE, None
+        tax = None
+        if self._booking_tax_rate(rate):
+            left = -self._remaining_tax(conn, invoice_id, number, gross, tax_total)
+            tax = max(left if payout == due else min(-self._prorated_tax(tax_total, -payout, gross), left), 0)
+        return None, _Refund(number, customer_id, invoice_id, rate, *bank[2:], payout, tax, None, False)
 
     def _refund_revenue_coa(self, conn, original_id, original_number):
         """``(Erlöskonto, gemischt)`` für die Erstattung: das Erlöskonto (COA-ID), auf das die Zahlungen der stornierten
@@ -2568,11 +2617,11 @@ class InvoicePaymentsMixin:
 
         Kunde und Beleg-Nr.; bei einem Beleg mit EINEM Satz dazu das Erlöskonto, auf das die Zuordnung gebucht hat (``revenue_coa_id``), sein Satz und die Steuer, die im
         Betrag der ganzen Bewegung steckt. Bei Steuersatz je Position (``MixedTaxRates``) gibt es kein EINES Konto und keinen EINEN Satz (der Kopfsatz ist ein Platzhalter).
-        Die Erstattung einer Stornorechnung hinterlässt nur den Kunden: Ohne ihn füllte die Bankmaske ihn beim ersten Speichern ein (sie zeigt den Kontakt der Sätze
-        darunter), und „Öffnen und unverändert speichern“ änderte etwas."""
-        customer_id, number, rate, mixed, kind = conn.execute(
-            'SELECT CustomerId, InvoiceNumber, TaxRate, MixedTaxRates, InvoiceKind FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
-        if kind == STORNO_KIND:
+        Eine Erstattung und eine Auszahlung (Stornorechnung, Rechnung mit negativem Betrag) hinterlassen nur den Kunden: Ohne ihn füllte die Bankmaske ihn beim ersten Speichern ein
+        (sie zeigt den Kontakt der Sätze darunter), und „Öffnen und unverändert speichern“ änderte etwas."""
+        customer_id, number, rate, mixed, kind, gross = conn.execute(
+            'SELECT CustomerId, InvoiceNumber, TaxRate, MixedTaxRates, InvoiceKind, COALESCE(SumGross, 0) FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
+        if kind == STORNO_KIND or gross < 0:
             return {'contact_id': customer_id}
         traces = {'contact_id': customer_id, 'document_number': number}
         if has_mixed_rates(mixed):
@@ -2818,14 +2867,20 @@ class InvoicePaymentsMixin:
         """``(Debitorenkonto, Wartekonto)`` der Forderung zu dieser Rechnungsnummer – die Konten, auf die eine Zuordnung
         „Bank an Debitoren“ und „Wartekonto an Erlöskonto“ bucht –, ``(None, None)`` ohne Forderung (dann ist es der
         Einzelsatz „Erlöskonto an Bank“). Die Forderung wird wie überall gesucht (``receivable_condition``): ein Satz mit
-        10000 im Soll und der Rechnungsnummer, kein WISO-Storno „10000 an 1810“; die älteste gilt."""
+        10000 im Soll und der Rechnungsnummer, kein WISO-Storno „10000 an 1810“; die älteste gilt.
+
+        Die Forderung einer Rechnung mit negativem Brutto (Gutschrift, Stornorechnung) führt ein Import auch als „Wartekonto an Debitoren“ mit positivem Betrag
+        (``_receivable_reversal_sql``): Gibt es nur so einen Satz, sind es dessen Konten – sonst nähme die Auszahlung bzw. die Erstattung den Erlös zurück, und Debitoren und
+        Wartekonto blieben stehen. Einer, der direkt auf ein Erfolgskonto bucht, zählt nicht: Dort gibt es nichts umzubuchen."""
         receivable_sql, receivable_params = self._receivable_sql(conn.cursor())
         receivable = conn.execute(
             f"SELECT COA_ID, CounterCOA_ID FROM Bookings WHERE DocumentNumber = ? "
             f"AND BookingType = 'entry' AND {receivable_sql} ORDER BY ID LIMIT 1",
             [number] + receivable_params).fetchone()
         if not receivable:
-            return None, None
+            reversal_sql, reversal_params = self._receivable_reversal_sql(conn.cursor(), waiting=True)
+            return conn.execute(f'SELECT CounterCOA_ID, COA_ID FROM Bookings WHERE DocumentNumber = ? AND {reversal_sql} ORDER BY ID LIMIT 1',
+                                [number, *reversal_params]).fetchone() or (None, None)
         # Normalfall „10000 an Wartekonto“; negativ gebucht steht 10000 als Gegenkonto
         return receivable if receivable[0] in self._debtor_coa_ids(conn) else (receivable[1], receivable[0])
 
@@ -3189,7 +3244,9 @@ class InvoicePaymentsMixin:
         * ``no_settlement``      Zuordnung ohne Satz „Bank an Debitoren“ (die Rechnung hat
                                  eine Forderung);
         * ``settlement_without_receivable`` Sätze „Bank an Debitoren“ der App, aber keine
-                                 Forderung (mehr) zur Rechnung – 10000 steht im Haben-Überhang;
+                                 Forderung (mehr) zur Rechnung – 10000 steht im Haben-Überhang, nach einer Auszahlung im Soll. Bei einer
+                                 Gutschrift gilt auch der importierte Satz „Wartekonto an Debitoren“ als ihre Forderung (``_receivable_sides``)
+                                 – nur hier: Fehlende Sätze (``no_settlement``, ``transfer_mismatch``) meldet die Liste zu ihr nicht;
         * ``receivable_attached`` die Forderung hängt an einer Bankbewegung;
         * ``orphan_payment_rows`` Zahlungssatz unter einer Bankbewegung ohne Zuordnung: die
                                  Sätze der App (Marke, Text) und bankwirksame Erlössätze mit
@@ -3317,18 +3374,18 @@ class InvoicePaymentsMixin:
                     f'Zuordnung #{pay_id} ({euro(amount)}) auf Bewegung #{bank_id}: Der '
                     f'Buchungssatz „Bank an Debitoren“ fehlt.')
 
-        for inv, number, count, total in conn.execute(
-                "SELECT i.ID, i.InvoiceNumber, COUNT(*), SUM(k.Amount) FROM Bookings k "
+        for inv, number, count, total, gross in conn.execute(
+                "SELECT i.ID, i.InvoiceNumber, COUNT(*), SUM(k.Amount), COALESCE(i.SumGross, 0) FROM Bookings k "
                 f"JOIN Invoices i ON i.InvoiceNumber = k.DocumentNumber AND {is_invoice} "
                 "WHERE k.Status = ? AND k.ParentBooking_ID IS NOT NULL AND k.CounterCOA_ID IN "
                 f"(SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?){only} "
                 "GROUP BY i.ID, i.InvoiceNumber ORDER BY i.InvoiceNumber",
-                [PAYMENT_MARK, debtor] + only_params):
-            if number not in with_receivable:
+                [PAYMENT_MARK, debtor] + only_params).fetchall():
+            if number not in with_receivable and not (gross < 0 and self._receivable_sides(conn, number)[0]):          # nachgeschlagen nur je Gutschrift
                 add('settlement_without_receivable', inv, number,
                     f'Es gibt {count} Zahlungssatz(sätze) „Bank an Debitoren“ ({euro(total)}), '
                     f'aber keine Forderung mehr zur Rechnung – auf dem Debitorenkonto steht ein '
-                    f'Haben-Überhang.')
+                    f"{'Soll' if (total or 0) < 0 else 'Haben'}-Überhang.")
 
         for rec_id, number, bank_id, amount, inv in conn.execute(
                 "SELECT r.ID, r.DocumentNumber, r.ParentBooking_ID, r.Amount, "

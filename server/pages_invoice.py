@@ -8,11 +8,12 @@ import json
 import html as _html
 import re
 import traceback
+from collections import namedtuple
 from typing import NamedTuple, Optional
 from urllib.parse import quote
 from db import Database
 from db.contacts import website_of
-from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_storno_row, payment_means_code
+from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_credit_note_row, is_storno_row, payment_means_code
 from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
                              buyer_snapshot, canonical_status, outdated_bank, outdated_buyer, outdated_seller, status_group)
@@ -1560,11 +1561,12 @@ def revenue_coa_choice(db, tax_rate, selected=None, teaches=True, mixed=False, e
     return _revenue_coa_select(db, tax_rate, selected), _html.escape(hint)
 
 
-# Erstattung auf der Seite der Stornorechnung (Database.assign_storno_refund): Rückfrage beim Entfernen und das Skript, das
-# zuordnet und entfernt. Es nutzt die Routen der Zahlungen (/invoice/link-payment, /invoice/delete-payment); die Platzhalter
-# ersetzt der Aufrufer (Rechnungs-ID als Ganzzahl, Rückfrage über script_json).
+# Erstattung auf der Seite der Stornorechnung (Database.assign_storno_refund) und Auszahlung auf der einer Rechnung mit negativem Betrag (Database.assign_payout): Rückfrage beim
+# Entfernen und das Skript, das zuordnet und entfernt. Es nutzt die Routen der Zahlungen (/invoice/link-payment, /invoice/delete-payment); die Platzhalter
+# ersetzt der Aufrufer (Rechnungs-ID als Ganzzahl, Rückfrage über script_json, das Wort).
 REFUND_CONFIRM_QUESTION = ('Erstattung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit '
                            'entfernt; das Guthaben des Kunden steht danach wieder aus.')
+PAYOUT_CONFIRM_QUESTION = 'Auszahlung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit entfernt; der Betrag steht danach wieder aus.'
 PAYMENT_CONFIRM_QUESTION = ('Zahlungsverknüpfung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit entfernt. Die Bankbewegung bleibt; was sie von dieser '
                             'Rechnung trägt (etwa die Beleg-Nr.), wird wieder leer.')
 
@@ -1580,7 +1582,7 @@ _REFUND_SCRIPT = """    <script>
             }
             return field.value;
         }
-        // Eine ausgehende Bankbewegung als Erstattung dieser Stornorechnung zuordnen
+        // Eine ausgehende Bankbewegung diesem Beleg zuordnen
         function linkRefund(bookingId, button) {
             const amount = parseFloat(document.getElementById('refundAmount_' + bookingId).value);
             if (!amount || amount <= 0) {
@@ -1607,7 +1609,7 @@ _REFUND_SCRIPT = """    <script>
             })
             .catch(error => {
                 button.disabled = false;
-                showMessage('Fehler: ' + appErrorText(error, 'Die Erstattung konnte nicht zugeordnet werden.'), 'error');
+                showMessage('Fehler: ' + appErrorText(error, 'Die __WORD__ konnte nicht zugeordnet werden.'), 'error');
             });
         }
         function deleteRefund(paymentId) {
@@ -1622,7 +1624,7 @@ _REFUND_SCRIPT = """    <script>
                     if (data.success) { location.reload(); }
                     else { showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error'); }
                 })
-                .catch(error => { showMessage('Fehler: ' + appErrorText(error, 'Die Erstattung wurde nicht entfernt.'), 'error'); });
+                .catch(error => { showMessage('Fehler: ' + appErrorText(error, 'Die __WORD__ wurde nicht entfernt.'), 'error'); });
             });
         }
     </script>
@@ -1650,65 +1652,97 @@ def _more_movements_html(invoice_id, all_movements):
     return f'        <p class="hint">Es gibt weitere freie Bankbewegungen. {way}</p>\n'
 
 
+# Die Worte des Kastens „Geld an den Kunden“ (``_outgoing_box_html``): der Name der Zuordnung, die Spalte mit dem Betrag, die Überschrift der zugeordneten und die Rückfrage beim Entfernen
+_BoxWords = namedtuple('_BoxWords', 'word verb assigned confirm')
+_REFUND_WORDS = _BoxWords('Erstattung', 'Erstatten', 'Zugeordnete Erstattungen', REFUND_CONFIRM_QUESTION)
+_PAYOUT_WORDS = _BoxWords('Auszahlung', 'Auszahlen', 'Zugeordnete Auszahlungen', PAYOUT_CONFIRM_QUESTION)
+
+
 def _refund_box_html(db, invoice_id, invoice, refunds, credit, all_movements=False):
     """Kasten der Stornorechnung zu ihren Zahlungen: Solange das Guthaben des Kunden offen ist (``credit`` > 0) oder es
-    Erstattungen gibt, der Kasten „Erstattung“ (``Database.assign_storno_refund``) – solange Guthaben bleibt, zuerst die
-    ausgehenden Bankbewegungen mit freiem Rest zum Zuordnen (Betrag vorbelegt mit dem kleineren von Guthaben und freiem
-    Rest; Erlöskonto zu wählen, wenn sich keines ermitteln lässt), darunter die zugeordneten Erstattungen mit „Entfernen“.
+    Erstattungen gibt, der Kasten „Erstattung“ (``Database.assign_storno_refund``, ``_outgoing_box_html``).
     Sonst nur der Hinweis, dass einer Stornorechnung keine Zahlung zugeordnet wird. ``invoice``: ihre Zeile, ``refunds``:
-    ihre Zuordnungen (``Database.get_invoice_payments``), ``credit``: das Guthaben (Euro, ``Database.get_storno_credit``), ``all_movements``: siehe ``_offered_movements``.
-    Alle Werte aus der Datenbank sind maskiert; die Seite bleibt sonst schreibgeschützt."""
+    ihre Zuordnungen (``Database.get_invoice_payments``), ``credit``: das Guthaben (Euro, ``Database.get_storno_credit``), ``all_movements``: siehe ``_offered_movements``."""
     credit = credit or 0
     if credit <= 0 and not refunds:
         return ('    <div class="rectRounded no-pdf"><h3>Zahlungsverknüpfungen</h3>\n'
                 '        <p class="hint">Einer Stornorechnung lässt sich keine Zahlung zuordnen.</p>\n    </div>\n')
-    h = '    <div class="rectRounded no-pdf" id="refund_box">\n        <h3>Erstattung</h3>\n'
+    choice = None
+    if credit > 0:
+        # Erlöskonto zu wählen: für den Steuersatz ist keines hinterlegt (die Wahl lehrt nichts), oder die Zahlungen liegen auf
+        # verschiedenen Erlöskonten – dann sagt der Satz, warum. Bei einem Steuersatz je Position (Kennzeichen der Stornorechnung)
+        # gibt es nie eine Wahl: Das Erlöskonto je Satz ist das der Zahlungen (``refund_revenue_coas_differ`` ist dort immer falsch)
+        choice = _outgoing_revenue_choice(db, invoice_id, invoice)
+        if db.refund_revenue_coas_differ(invoice_id):
+            choice = (_revenue_coa_select(db, invoice[35]), _html.escape(MIXED_REVENUE_MESSAGE))
+    return _outgoing_box_html(db, invoice_id, invoice, _REFUND_WORDS, refunds, credit, choice,
+                              '        <p class="hint">Das Guthaben ist vollständig erstattet.</p>\n' if credit == 0 else '', all_movements)
+
+
+def _payout_box_html(db, invoice_id, invoice, payouts, status, all_movements=False):
+    """Kasten „Auszahlung“ einer Rechnung mit negativem Betrag (``Database.assign_payout``, ``_outgoing_box_html``) – statt der Zahlungsverknüpfungen: Eine Zahlung lässt sich ihr nicht
+    zuordnen. ``status``: ihr Status; angeboten werden Bewegungen wie bei einer Zahlung ab „versendet“ und solange etwas offen ist. Die übrigen Angaben wie bei ``_refund_box_html``."""
+    due = -(invoice[InvoiceCol.AMOUNT_DUE] if invoice[InvoiceCol.AMOUNT_DUE] is not None else invoice[InvoiceCol.SUM_GROSS] or 0)
+    open_amount = due if status in PAYABLE_STATUSES and due > 0 else 0
+    if open_amount:
+        note = f'Noch auszuzahlen: {fmt_eur(due)}'
+    elif status in ('draft', 'finalized'):
+        note = 'Eine Auszahlung lässt sich erst zuordnen, wenn die Rechnung versendet ist.'
+    elif payouts and due <= 0:
+        note = 'Vollständig ausgezahlt.'
+    else:
+        note = '' if payouts else 'Keine Auszahlung zugeordnet.'
+    return _outgoing_box_html(db, invoice_id, invoice, _PAYOUT_WORDS, payouts, open_amount, _outgoing_revenue_choice(db, invoice_id, invoice) if open_amount else None,
+                              f'        <p class="hint">{_html.escape(note)}</p>\n' if note else '', all_movements)
+
+
+def _outgoing_revenue_choice(db, invoice_id, invoice):
+    """Die Wahl des Erlöskontos (``revenue_coa_choice``), wenn Geld an den Kunden geht: Sie lehrt nichts."""
+    return revenue_coa_choice(db, invoice[35], teaches=False, mixed=has_mixed_rates(invoice[InvoiceCol.MIXED_TAX_RATES]), entry=db.invoice_entry_accounts(invoice_id))
+
+
+def _outgoing_box_html(db, invoice_id, invoice, words, assigned, open_amount, choice, note, all_movements):
+    """Der Kasten für Geld an den Kunden – Erstattung oder Auszahlung (``words``): die Befunde der Prüfliste, ``note`` (fertiges HTML), solange etwas offen ist (``open_amount`` > 0, Euro)
+    die ausgehenden Bankbewegungen mit freiem Rest zum Zuordnen (Betrag vorbelegt mit dem kleineren von beiden; ``choice``: Auswahl und Hinweis, wenn der Nutzer das Erlöskonto
+    wählt, sonst ``None``), darunter die zugeordneten (``assigned``) mit „Entfernen“. Alle Werte aus der Datenbank sind maskiert; die Seite bleibt sonst schreibgeschützt."""
+    h = f'    <div class="rectRounded no-pdf" id="refund_box">\n        <h3>{words.word}</h3>\n'
     findings = db.find_payment_inconsistencies(invoice_id)
     if findings:
         h += ('        <div class="warnColor"><strong>Zahlungszuordnung prüfen:</strong><ul>\n'
               + ''.join(f'            <li>{_html.escape(f["text"])}</li>\n' for f in findings)
               + '        </ul>Alle Rechnungen mit Unstimmigkeiten zeigt die Prüfung unter '
               '<a href="/miscellaneous?check_payments=1">Daten</a>.</div>\n')
-    if credit > 0:
-        # Erlöskonto zu wählen: für den Steuersatz ist keines hinterlegt (die Wahl lehrt nichts), oder die Zahlungen liegen auf
-        # verschiedenen Erlöskonten – dann sagt der Satz, warum. Bei einem Steuersatz je Position (Kennzeichen der Stornorechnung)
-        # gibt es nie eine Wahl: Das Erlöskonto je Satz ist das der Zahlungen (``refund_revenue_coas_differ`` ist dort immer falsch)
-        choice = revenue_coa_choice(db, invoice[35], teaches=False,
-                                    mixed=has_mixed_rates(invoice[InvoiceCol.MIXED_TAX_RATES]),
-                                    entry=db.invoice_entry_accounts(invoice_id))
-        if db.refund_revenue_coas_differ(invoice_id):
-            choice = (_revenue_coa_select(db, invoice[35]), _html.escape(MIXED_REVENUE_MESSAGE))
+    h += note
+    if open_amount > 0:
         if choice:
             h += (f'        <p class="hint">{choice[1]}</p>\n'
                   f'        <p><label>Erlöskonto: {choice[0]}</label></p>\n')
-        linked = {refund[2] for refund in refunds}
-        candidates, more = _offered_movements(lambda limit: db.get_unallocated_outgoing_bookings(invoice[13], limit=limit, amount=credit), linked, all_movements)
+        linked = {row[2] for row in assigned}
+        candidates, more = _offered_movements(lambda limit: db.get_unallocated_outgoing_bookings(invoice[13], limit=limit, amount=open_amount), linked, all_movements)
         if candidates:
-            h += ('        <h4 id="movements">Ausgehende Bankbewegung als Erstattung zuordnen</h4>\n'
+            h += (f'        <h4 id="movements">Ausgehende Bankbewegung als {words.word} zuordnen</h4>\n'
                   '        <table class="refundTable">\n'
                   '            <tr><th>Datum</th><th>Empfänger/Auftragg.</th><th class="num">Betrag</th>'
-                  '<th class="num">Frei</th><th class="num">Erstatten</th><th></th></tr>\n')
+                  f'<th class="num">Frei</th><th class="num">{words.verb}</th><th></th></tr>\n')
             for b_id, b_date, b_recipient, _contact, b_amount, b_free in candidates:
-                match_mark = ' ✓' if b_free == credit else ''
+                match_mark = ' ✓' if b_free == open_amount else ''
                 h += ('            <tr><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td>'
                       '<td class="num"><input type="number" step="0.01" min="0.01" class="noButtons" '
                       'id="refundAmount_%d" value="%s"></td>'
                       '<td><button onclick="linkRefund(%d, this)" class="coloredButton btn-sm bg-blue">'
-                      'Als Erstattung zuordnen</button></td></tr>\n'
+                      'Als %s zuordnen</button></td></tr>\n'
                       % (_html.escape(str(b_date or '–')), _html.escape(str(b_recipient or '')),
                          _html.escape(fmt_eur(b_amount)), _html.escape(fmt_eur(b_free) + match_mark), int(b_id),
-                         format_plain(to_minor(min(credit, b_free))), int(b_id)))
+                         format_plain(to_minor(min(open_amount, b_free))), int(b_id), words.word))
             h += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more else '')
         else:
             h += ('        <p class="hint">Es gibt keine ausgehende Bankbewegung mit freiem Rest, die sich als '
-                  'Erstattung zuordnen ließe.</p>\n')
-    elif credit == 0:
-        h += '        <p class="hint">Das Guthaben ist vollständig erstattet.</p>\n'
-    if refunds:
-        h += ('        <h4>Zugeordnete Erstattungen</h4>\n'
+                  f'{words.word} zuordnen ließe.</p>\n')
+    if assigned:
+        h += (f'        <h4>{words.assigned}</h4>\n'
               '        <table class="refundTable">\n'
               '            <tr><th>Datum</th><th>Buchung</th><th class="num">Betrag</th><th></th></tr>\n')
-        for payment_id, _invoice, booking_id, amount, pay_date, _notes, booking_ref in refunds:
+        for payment_id, _invoice, booking_id, amount, pay_date, _notes, booking_ref in assigned:
             h += ('            <tr><td>%s</td><td><a href="/transactions/edit?id=%d">#%d %s</a></td>'
                   '<td class="num">%s</td><td><a href="javascript:void(0);" onclick="deleteRefund(%d)" '
                   'class="action-icon delete-icon">&#10005; Entfernen</a></td></tr>\n'
@@ -1717,7 +1751,7 @@ def _refund_box_html(db, invoice_id, invoice, refunds, credit, all_movements=Fal
         h += '        </table>\n'
     h += '    </div>\n'
     return h + _REFUND_SCRIPT.replace('__INVOICE_ID__', str(int(invoice_id))).replace(
-        '__CONFIRM__', script_json(REFUND_CONFIRM_QUESTION))
+        '__CONFIRM__', script_json(words.confirm)).replace('__WORD__', words.word)
 
 
 # Zuordnung neu aufbauen (Database.rebuild_invoice_payments, POST /invoice/rebuild-payments): Probelauf, Plan ansehen, bestätigen.
@@ -3524,8 +3558,13 @@ function copyInvoiceAsNew(invId) {{
     if is_storno:
         s += _refund_box_html(db, invoice_id, existing_invoice, existing_payments, storno_credit, all_movements)
 
+    # Einer Rechnung mit negativem Betrag lässt sich nur eine Auszahlung zuordnen, keine Zahlung
+    is_credit_note = bool(is_edit_mode and invoice_id) and is_credit_note_row(existing_invoice)
+    if is_credit_note:
+        s += _payout_box_html(db, invoice_id, existing_invoice, existing_payments, invoice_status, all_movements)
+
     # Payment history section (edit mode only)
-    if is_edit_mode and invoice_id and not is_storno:
+    if is_edit_mode and invoice_id and not is_storno and not is_credit_note:
         amount_due = existing_invoice[39] if existing_invoice else 0
         skonto_of = db.get_invoice_skonto(invoice_id)          # das Skonto, das Zuordnungen dieser Rechnung ausgebucht haben: {ID der Zuordnung: Euro}
         s += f'''

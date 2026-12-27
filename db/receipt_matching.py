@@ -126,11 +126,15 @@ def normalize_number(text) -> str:
     return _NOT_ALPHANUMERIC.sub('', _text(text).casefold())
 
 
+def all_words(text) -> frozenset[str]:
+    """Jedes Wort eines Namens oder Belegtextes: ``casefold``, Buchstaben und Ziffern."""
+    return frozenset(_WORD.findall(_text(text).casefold()))
+
+
 def name_words(text) -> frozenset[str]:
     """Die Wörter eines Namens oder Belegtextes zum Vergleichen: ``casefold``, Buchstaben und Ziffern, mindestens
     ``MIN_WORD_LENGTH`` Zeichen, ohne reine Zahlen und ohne ``STOP_WORDS``."""
-    return frozenset(word for word in _WORD.findall(_text(text).casefold())
-                     if len(word) >= MIN_WORD_LENGTH and not word.isnumeric() and word not in STOP_WORDS)
+    return frozenset(word for word in all_words(text) if len(word) >= MIN_WORD_LENGTH and not word.isnumeric() and word not in STOP_WORDS)
 
 
 def usable_gross(reading) -> int | None:

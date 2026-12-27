@@ -310,7 +310,7 @@ Wartekonten je Satz: 19 % → 4405, 7 % → 4345, 0 %/§ 19 → 4340 (`Invoices.
 
 Eine **Zahlungszuordnung** ist genau eine `InvoicePayments`-Zeile plus die Sätze, die die App dafür anlegt (Kennung: `ParentBooking_ID` der Bankbewegung,
 `DocumentNumber` = Rechnungsnummer, `Status='invoice_payment'`). Die Funktionen: `assign_invoice_payment` und `unassign_invoice_payment`
-(`db/invoice_payments.py`), `assign_storno_refund` (Erstattung), `rebuild_invoice_payments` (`db/invoice_repair.py`), `find_payment_inconsistencies`
+(`db/invoice_payments.py`), `assign_storno_refund` (Erstattung), `assign_payout` (Auszahlung), `rebuild_invoice_payments` (`db/invoice_repair.py`), `find_payment_inconsistencies`
 (Prüfliste, Seite *Daten*, nur auf Klick). Forderung, Erlöskonto, Teil- und Sammelzahlung, Skonto, Entfernen, Prüfliste, Neuaufbau: **`docs/regeln/zahlungen.md`**.
 
 Vorschläge für eine Zuordnung (`db/payment_matching.py` rein, Abfragen in `db/payment_suggestions.py`) schreiben nichts; `payment_matching.is_certain` kennzeichnet die eindeutigen
@@ -527,7 +527,7 @@ Ersatzrechnung, Angebot → Rechnung), nehmen sie unverändert mit (`db.invoice_
 | ID | 0 | INTEGER | PRIMARY KEY AUTOINCREMENT | |
 | InvoiceID | 1 | INTEGER | NOT NULL, FK → Invoices ON DELETE CASCADE | |
 | BookingID | 2 | INTEGER | NOT NULL, FK → Bookings | Bankbewegung der Zahlung; der Import aus der WISO-Datenbank nennt den Buchungssatz selbst, wenn er beim Zuordnen keine Bewegung hatte oder sie schon eine Zuordnung dieser Rechnung trug (`db/wiso_payments.py`) |
-| Amount | 3 | INTEGER | NOT NULL | das Geld, das geflossen ist, ohne Skonto. Negativ sind die Zuordnungen des WISO-Imports (Storno, Gutschrift) und die Erstattung einer Stornorechnung; sonst legt die Oberfläche nur positive an |
+| Amount | 3 | INTEGER | NOT NULL | das Geld, das geflossen ist, ohne Skonto. Negativ sind die Zuordnungen des WISO-Imports (Storno, Gutschrift), die Erstattung einer Stornorechnung und die Auszahlung einer Rechnung mit negativem Betrag; sonst legt die Oberfläche nur positive an |
 | PaymentDate | 4 | DATE | NOT NULL | Datum der Bankbewegung |
 | Notes | 5 | TEXT | | |
 | CreatedAt | 6 | DATETIME | DEFAULT CURRENT_TIMESTAMP | |
