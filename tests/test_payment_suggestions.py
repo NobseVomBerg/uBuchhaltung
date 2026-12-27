@@ -413,8 +413,8 @@ def assert_nowhere_suggested(db, w):
 @pytest.mark.parametrize('number, with_contact', [('R26001', False), ('Rechnung R26001 bezahlt', False), (None, True), ('R26001', True)],
                          ids=['Beleg-Nr.', 'Beleg-Nr. mit Text', 'Kontakt', 'beides'])
 def test_the_document_number_and_the_contact_of_the_bank_row_are_no_evidence(tmp_db, number, with_contact):
-    """Eine Zuordnung trägt Beleg-Nr. und Kontakt der Rechnung in die Bankzeile ein (``handlers._backfill_booking_skr``), und beides bleibt nach dem Entfernen
-    stehen: Es stammt nicht von der Bank. Gleicher Betrag und eine Bankzeile, die die Nummer der Rechnung oder ihren Kunden als Kontakt trägt, sind ohne
+    """Eine Zuordnung trägt Beleg-Nr. und Kontakt der Rechnung in die Bankzeile ein (``Database.trace_assignment``), und in älteren Beständen steht beides auch nach
+    dem Entfernen noch da: Es stammt nicht von der Bank. Gleicher Betrag und eine Bankzeile, die die Nummer der Rechnung oder ihren Kunden als Kontakt trägt, sind ohne
     Namen und Nummer im Verwendungszweck und im Empfänger kein Vorschlag – auf keiner der Seiten."""
     w = lone_world(tmp_db, number, with_contact)
     assert bank_row_trace(tmp_db, w['payment']) == (w['buyer'] if with_contact else None, number)          # Voraussetzung: Die Zeile trägt, was der Test sagt
@@ -478,9 +478,8 @@ def assert_the_first_invoice_is_the_suggestion(w, state):
 
 def test_a_wrong_assignment_that_was_removed_again_leaves_the_first_suggestion_over_the_routes(server_port, auto_login):
     """Der Fall der Prüfung: Eine Zahlung ohne Nummer im Text passt nach Betrag und Name zu Rechnung 1. Wird sie über die Route der Seite FALSCH Rechnung 2 zugeordnet
-    und die Zuordnung wieder entfernt, bleiben in der Bankzeile der Kontakt und die Beleg-Nr. der Rechnung 2 stehen – und früher war Rechnung 2 danach der stärkste
-    Vorschlag („Rechnungsnummer im Verwendungszweck“, 180 Punkte), obwohl sie dort nicht steht. Jetzt ist es wieder Rechnung 1 mit denselben Punkten und derselben
-    Begründung wie vorher, auf allen Seiten."""
+    und die Zuordnung wieder entfernt, ist es danach wieder Rechnung 1 mit denselben Punkten und derselben Begründung wie vorher, auf allen Seiten – auch in einem älteren
+    Bestand, in dem Kontakt und Beleg-Nr. der Rechnung 2 in der Bankzeile stehen geblieben sind: Sie zählen nicht als „Rechnungsnummer im Verwendungszweck“."""
     db = auto_login.db
     w = examination_world(db)
     before = surfaces(db, w)
@@ -493,10 +492,12 @@ def test_a_wrong_assignment_that_was_removed_again_leaves_the_first_suggestion_o
     answer = post_json(server_port, '/invoice/delete-payment', {'payment_id': payment_id}, auto_login.csrf, headers=headers)
     assert (answer.status, json.loads(answer.text)) == (200, {'success': True})                  # … und löst sie wieder
     assert db.get_invoice_payments(w['two']) == [] and db.get_booking_allocations(w['payment']) == []
-    assert bank_row_trace(db, w['payment']) == (w['miller'], 'R26002')                           # Voraussetzung: Die Zuordnung hat Kontakt und Beleg-Nr. hinterlassen
-    after = surfaces(db, w)
-    assert_the_first_invoice_is_the_suggestion(w, after)
-    assert after == before
+    assert bank_row_trace(db, w['payment']) == (None, None)
+    for contact, number in ((None, None), (w['miller'], 'R26002')):                              # jetzt, und wie ein älterer Bestand es zeigt
+        db.update_booking_fields(w['payment'], contact_id=contact, document_number=number)
+        after = surfaces(db, w)
+        assert_the_first_invoice_is_the_suggestion(w, after)
+        assert after == before
 
 
 def test_a_wrong_assignment_through_the_mask_that_was_removed_again_leaves_the_first_suggestion(tmp_db):
@@ -509,7 +510,7 @@ def test_a_wrong_assignment_through_the_mask_that_was_removed_again_leaves_the_f
     assert handle_add_transaction(tmp_db, post) == (303, f'/invoice/edit?id={w["two"]}')
     assert overview_pairs(tmp_db) == []
     tmp_db.unassign_invoice_payment(tmp_db.get_invoice_payments(w['two'])[0][0])
-    assert bank_row_trace(tmp_db, w['payment']) == (w['miller'], 'R26002')
+    assert bank_row_trace(tmp_db, w['payment']) == (None, None)
     after = surfaces(tmp_db, w)
     assert_the_first_invoice_is_the_suggestion(w, after)
     assert after == before
@@ -1492,7 +1493,7 @@ def test_the_invoice_page_lists_the_suggestions_first_with_the_reason_under_the_
     page = PageInvoice(tmp_db, {}, w['one'])
     buttons = candidate_buttons(page)
     assert buttons[0] == w['first'] and set(buttons) == {w['first'], later, w['second']} and buttons.index(w['first']) < buttons.index(later)
-    row = page[page.index('<h4>Vorhandene Buchung verknüpfen</h4>'):]
+    row = page[page.index('<h4 id="movements">Vorhandene Buchung verknüpfen</h4>'):]
     first_row = row[row.index('<tr>', row.index('</tr>')):row.index(f'linkPayment({w["first"]}, this)')]
     assert f'Käufer AG<div class="hint">{NUMBER_AND_NAME}</div>' in first_row               # die Begründung klein unter dem Auftraggeber
     assert '119,00 € ✓' in first_row                                                         # der Haken bei gleichem Betrag bleibt

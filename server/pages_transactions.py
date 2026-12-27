@@ -13,7 +13,7 @@ from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
 from db.matching import (bank_effect, candidate_state, coa_in_soll, is_bank_effective, is_mirror_row, ledger_form, purpose_in_counter,
                          settled_transit_coa_ids)
 from db.euer import german_date
-from db.invoices import InvoiceCol
+from db.invoices import RECEIVABLE_LOCKED, RECEIVABLE_WRONG, InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
 from db.receipt_proposal import HINT_ACCOUNT_HIDDEN, REFUSE_HAS_ROWS
@@ -746,7 +746,16 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # Ein Satz einer Rechnungszahlung (Marke) lässt sich in der Maske eines einzelnen Satzes nicht ändern (``handlers.PAYMENT_ROW_READONLY``, der Server lehnt ab): Die Seite zeigt den Satz als
     # Hinweis und lässt „Aktualisieren“ samt Vorschlag weg – „Abbrechen“ bleibt, das Löschen in der Liste auch.
     payment_row = bool(edit_trans and edit_trans[19] == PAYMENT_MARK)                    # 19 = Status
-    payment_row_note = f'<p class="warnColor">{_html.escape(PAYMENT_ROW_READONLY)}</p>' if payment_row else ''
+    row_note = f'<p class="warnColor">{_html.escape(PAYMENT_ROW_READONLY)}</p>' if payment_row else ''
+    # Ebenso die Forderung, die die App zu einer Rechnung gebucht hat (``Database.check_receivable_change``). Passt sie nicht mehr zur Rechnung, nennt der Hinweis die richtigen
+    # Werte, und „Aktualisieren“ bleibt: Genau die nimmt der Server an.
+    receivable = db.receivable_of(edit_trans[0]) if edit_trans and not payment_row else None
+    if receivable:
+        note = (RECEIVABLE_WRONG.format(what=receivable.what, values=', '.join(receivable.wrong)) if receivable.wrong
+                else RECEIVABLE_LOCKED.format(what=receivable.what, source=receivable.source))
+        row_note = (f'<p class="warnColor">{_html.escape(note)}</p>'
+                    f'<p><a href="/invoice/edit?id={int(receivable.invoice_id)}">Zur Rechnung</a></p>')
+    read_only = payment_row or bool(receivable and not receivable.wrong)
 
     prefill_note = ''
     if prefill:
@@ -851,7 +860,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     <div class="gridRightCol gridMiddle" style="order:2">
         <div class="rectRounded" style="order:2">
         <h2>{form_title}</h2>
-        {prefill_note}{payment_row_note}
+        {prefill_note}{row_note}
         <form method="POST" action="/transactions/add" data-once>
                 {mask_field}
                 <table class="form-table">
@@ -939,7 +948,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         ' \u00fcbernehmen, n\u00e4chste Beleg-Nr. eintragen (speichert nicht)">'
         '\U0001FA84 Vorschlag</button>'
         '<input type="hidden" name="suggest_range_id" id="suggestRangeId" value="">')
-    if payment_row:
+    if read_only:
         form_buttons = '<button type="button" onclick="window.location.href=\'/transactions\'" class="coloredButton btn-sm bg-gray">Abbrechen</button>'
     elif edit_trans:
         form_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'

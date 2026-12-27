@@ -9,12 +9,25 @@
   Forderung „Erlöskonto an Bank“ (`purpose_first`). Die Forderung selbst ist `transfer`.
 - Eindeutiger Index `InvoicePayments(InvoiceID, BookingID)` (`IntegrityError` = „bereits verknüpft“); fehlt er wegen Dubletten, startet die
   App trotzdem, die Prüfliste meldet sie.
-- Entfernt werden nur markierte Sätze, nie Sätze mit `SourceGroup`, nie unmarkierte (Altbestand, WISO).
+- Entfernt werden nur markierte Sätze, nie Sätze mit `SourceGroup`, nie unmarkierte (Altbestand, WISO). Hängt an einem ein Beleg, hängt er danach an der
+  Bankbewegung (`_delete_payment_rows`); die Buchungssuche der Belegseite nennt statt dieser Sätze die Bewegung. Gibt es die Zuordnung nicht mehr
+  (ein zweites Fenster), ist es 409 (`AssignmentGone`).
+- **Nach dem Entfernen trägt die Bankzeile nichts mehr von der Rechnung.** Eine Zuordnung über die Oberfläche trägt an ihr ein, was leer ist
+  (`trace_assignment`, eigener Schritt danach): Kunde und Beleg-Nr., bei einem Beleg mit einem Satz dazu Erlöskonto, Satz und Steuer; eine Erstattung
+  nur den Kunden. `_movement_traces` ist die eine Stelle für diese Werte. `_unassign` leert, was noch genau so dasteht (`_erase_traces`; der Steuerbetrag
+  geht mit seinem Satz), und füllt es aus der ältesten verbleibenden Zuordnung mit Sätzen; nach dem Umzug auf eine Ersatzrechnung gelten deren Werte.
+  Was anders dasteht, bleibt. **Der Kunde bleibt, wenn die Bank ihn nennt** (`_contact_named`: gemeinsame Namenswörter mit Auftraggeber oder Empfänger, Umlaute auch
+  umgeschrieben, und kein anderer Kontakt passt ebenso gut) – das Geld ist dann sein Guthaben –, oder wenn noch eine andere Rechnung von ihm an der Bewegung hängt; sonst
+  geht er, auch wenn ihn jemand von Hand eingetragen hat.
+  Nie bei einer Bewegung mit `SourceGroup` und nie bei einer Zuordnung ohne Sätze der App. `tests/test_payment_removed.py`
 - Prüfung, Schreiben, Neuberechnung in einer `BEGIN IMMEDIATE`-Transaktion; Konten, die `resolve_revenue_coa` anlegen könnte, vorher in
   eigenen Verbindungen auflösen – nie innerhalb.
 - Bausteine für beide Wege und den Umzug auf eine Ersatzrechnung: `_assign_in_tx(tx, …)` (committet nie; `allow_cancelled` öffnet eine
   stornierte Rechnung mit positivem Betrag, nie eine Stornorechnung, nur für den Rest beim Umzug) und `_unassign(conn, …)`.
 - Nur Zahlungseingänge (Betrag > 0) auf versendete Rechnungen (`PAYABLE_STATUSES`), Bankkonto mit SKR-Nummer.
+- **Angebotene Bewegungen** (Rechnungsseite, Zahlung wie Erstattung): Vorschläge, dann freier Rest = offener Betrag, dann die des Kunden, dann die jüngsten;
+  `MOVEMENTS_SHOWN` (20), und die Seite sagt, wenn es weitere gibt (`&movements=all`). Der Kontakt-Saldo zählt alle, ohne Grenze.
+  `tests/test_payment_movements_list.py`
 - Freier Rest eines Eingangs: `Betrag − MAX(Zuordnungen, bankwirksame Sätze)` (`_free_minor_sql`, überall dieselbe Formel; Spiegel roh
   gerechnet, die Split-Summe dagegen über `bank_effect` – bewusst nicht dasselbe).
 - **Freier Rest eines Ausgangs rechnet über `bank_effect`** (`_outgoing_free_minor`): `|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze auf
@@ -28,7 +41,7 @@
 
 - Aus der Rechnung (`resolve_revenue_coa`); gelernt NUR aus markierten Sätzen mit positivem Betrag (Erstattungen lehren nichts), nur in der
   Form der App (Umbuchung „Wartekonto an Erlöskonto“: Gegenkonto; Einzelsatz „Erlöskonto an Bank“: `COA`; der jüngste gewinnt). Im
-  Split-Editor umgeformte Sätze, das Konto der Bankzeile (Backfill) und WISO-Sätze lehren nichts.
+  Split-Editor umgeformte Sätze, das Konto der Bankzeile (`trace_assignment`) und WISO-Sätze lehren nichts.
 - Gilt nur als Erlöskonto 4000–4999 ohne Wartekonten, sonst 4400/4300; § 19: 4185 bzw. 4184 (siehe unten).
 - Ist für den Satz (z. B. 5 %, 16 %) keines hinterlegt, wählt der Nutzer (`revenue_coa_id`; in der DB-Schicht geprüft: Erlöskonto, sonst
   Ablehnung). `suggest_revenue_coa` ist nur Vorauswahl.
@@ -75,6 +88,15 @@
 - Die Forderung geht mit der letzten Zahlung, wenn der Rechnungsstatus kein Forderungsstatus ist (`RECEIVABLE_STATUSES`).
 - **Entfernt wird nur die Forderung, die die App selbst gebucht hat** (`_receivable_removal`: ohne `SourceGroup`, Wartekonto als Gegenkonto,
   keiner Bankbewegung zugeordnet), nie eine importierte oder von Hand gebuchte.
+- **Die Forderung der App folgt ihrer Rechnung** (`receivable_of`; `_receivable_fields` ist die eine Stelle für das, was die Rechnung bucht): Die Buchungsmaske ändert
+  Datum, Betrag, Steuer, Konten, Währung und Beleg-Nr. nicht (`check_receivable_change`, 400, geprüft in der Transaktion des Speicherns) – außer auf genau den Wert,
+  den die Rechnung bucht; so lässt sich eine Zeile zurückstellen, die nicht mehr passt (die Maske nennt die Werte). Bei Steuersatz je Position gilt der Satz ihres
+  Wartekontos. Der Bank-Editor prüft dasselbe an einer Forderung, die ein früherer Abgleich angehängt hat. Löschen lässt sie sich nur ohne Zahlungen und
+  ohne Stornorechnung (`check_receivable_deletion`), eine Gegenbuchung nie. **Steht sie doppelt auf ihrem Wartekonto (auch durch einen
+  Import), ist keine der beiden gesperrt** – sonst ließe sich das nicht beheben; eine Zeile auf einem anderen Konto ist kein Doppel. Trägt sie nicht den Text der App (Textimport,
+  von Hand gebucht), hält die Maske ihr nur Betrag und Währung vor: Datum und Steuer nennt ihre Quelle. Nicht betroffen: importierte (`SourceGroup`), andere Konten als das
+  Wartekonto ihres Satzes, Beleg-Nr. ohne Rechnung, eine Rechnung mit unlesbaren Werten.
+  `tests/test_receivable_guard.py`
 - **Ausnahme Storno-Paar:** Forderung der Ursprungsrechnung und Gegenbuchung der Stornorechnung bleiben in jedem Fall stehen
   (`_drop_receivable`, auch `remove_receivable_booking`).
 - Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, der Baustein von `link_invoice_to_transaction`, ohne Sätze) und die Erstattung (mit
@@ -87,6 +109,9 @@
 - Storno-Paar (nur Forderungen der App, `_app_receivable_ids`; Import löst keinen Fehlalarm aus): `storno_counter_mismatch` (von Forderung und
   Gegenbuchung nur eine), `legacy_cancelled_open` (von Hand storniert, keine Stornorechnung, Forderung steht). Intaktes Paar, auch mit
   Guthaben/Erstattung: kein Befund.
+- `receivable_mismatch`: Die Forderungszeilen der App ergeben nicht den Betrag der Rechnung (geändert oder zweimal gebucht; ein Beleg mit Steuersatz je Position:
+  `rate_split_mismatch`). `receivable_without_invoice`: Ihre Beleg-Nr. gehört zu keiner Rechnung, ihr Text („Rechnung <Nr.> …“) nennt aber eine vorhandene – nur in der
+  ganzen Prüfliste, und nie ohne diesen Text: Ein Textexport bringt Forderungen zu Rechnungen mit, die nie in der App waren.
 - `amount_due_mismatch`: Der offene Betrag passt nicht zu den Zuordnungen, oder sie überzahlen die Rechnung oder gehen in die Gegenrichtung (je ein
   eigener Satz; bei einer Gutschrift gilt dasselbe mit umgekehrtem Vorzeichen). Eine offene Gutschrift ist kein Befund.
 - `refund_exceeds_credit`: Σ Zuordnungen beider Belege < 0 (kein Weg der Oberfläche; Eingriffe daran vorbei, `link_invoice_to_transaction`
@@ -259,7 +284,8 @@
 - Vorschlag = Rechnungsnummer im Verwendungszweck oder Empfänger ODER (freier Betrag = offener Betrag UND gemeinsames Namenswort von Empfänger
   und Kunde). Gleicher Betrag allein nie.
 - **Es zählt nur, was von der Bank kommt:** Beleg-Nr. und Kontakt der Bankzeile zählen bewusst nicht (eine Zuordnung trägt beides aus der Rechnung
-  ein, `_backfill_booking_skr`, und es bleibt nach dem Entfernen stehen – sonst wäre eine falsch zugeordnete, gelöste Rechnung der stärkste Vorschlag).
+  ein, `trace_assignment`, und in älteren Beständen steht es auch nach dem Entfernen noch da – sonst wäre eine falsch zugeordnete, gelöste Rechnung der
+  stärkste Vorschlag).
 - Kundenname = Firma, sonst Name (nie der Ansprechpartner). Nur Euro (leer oder `EUR`, beide Seiten). Punkte 100/50/30, feste Begründungen
   (`reason_text`); Zahlung mehr als 7 Tage vor Rechnungsdatum nur mit Nummer; höchstens 5 je Bewegung bzw. Rechnung.
 - **Nummer im Text** (Originaltext, ohne Rücksicht auf Schreibweise): An einer Fuge mit einem Buchstaben EIN Trennzeichen (Leerraum, `-`, `_`,

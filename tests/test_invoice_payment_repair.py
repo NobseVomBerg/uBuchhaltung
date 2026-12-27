@@ -51,7 +51,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from tests.document_helpers import post_json
 from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, get, send
-from tests.test_invoice_payment_assignment import (RANGE, _account, _adopt, _assign, _balance, _bank, _children, _coa, _euer,
+from tests.test_invoice_payment_assignment import (RANGE, _account, _adopt, _assign, _balance, _bank, _children, _coa, _delete_past_the_app, _euer,
                                                    _exec, _invoice, _invoice_state, _raw, _revenue_account, _sent,
                                                    _synthetic_books, _wiso_like_books)
 from tests.test_invoice_reissue import paid_scenario
@@ -701,7 +701,7 @@ def test_a_marked_row_without_an_assignment_is_left_alone(db, acct):
 def test_a_missing_receivable_is_only_reported(db, acct):
     inv = _sent(db, 'R-NOREC', 119.00)
     _assign(db, inv, _bank(db, acct, 119.00))
-    db.delete_transaction(db.get_receivable_booking(inv))
+    _delete_past_the_app(db, db.get_receivable_booking(inv))
 
     plan = nothing_happens(db, inv, [])
 

@@ -176,8 +176,8 @@ def test_the_number_may_stand_in_the_text_or_the_recipient(field):
 
 
 def test_the_number_in_the_document_number_of_the_bank_row_is_no_evidence():
-    """Eine Zuordnung trägt die Rechnungsnummer in die Beleg-Nr. der Bankzeile ein (``handlers._backfill_booking_skr``), und sie bleibt nach dem
-    Entfernen der Zuordnung dort stehen: Eine falsch zugeordnete und wieder gelöste Rechnung wäre sonst der stärkste Vorschlag (mit der Begründung
+    """Eine Zuordnung trägt die Rechnungsnummer in die Beleg-Nr. der Bankzeile ein (``Database.trace_assignment``), und in älteren Beständen steht sie auch nach dem
+    Entfernen der Zuordnung noch dort: Eine falsch zugeordnete und wieder gelöste Rechnung wäre sonst der stärkste Vorschlag (mit der Begründung
     „Rechnungsnummer im Verwendungszweck“, obwohl sie dort nicht steht). Gelesen wird nur, was von der Bank kommt: Verwendungszweck und Empfänger."""
     for number in ('R26001', 'Zahlung R26001', 'RE-Nr. R26001.KD-Nr.', 'r 26001'):
         assert rank_invoices(movement(amount=1, number=number), [invoice()]) == [], number
@@ -311,8 +311,8 @@ def test_amount_and_customer_by_a_shared_name_word_is_a_suggestion():
 
 
 def test_the_contact_of_the_bank_row_is_never_the_customer():
-    """Eine Zuordnung trägt den Kunden der Rechnung als Kontakt in die Bankzeile ein (``handlers._backfill_booking_skr``), und er bleibt nach dem Entfernen
-    stehen: Der Kontakt der Bewegung beweist nichts. Gleicher Betrag und gleicher Kontakt allein sind kein Vorschlag – „Kunde passt“ gibt es nur über
+    """Eine Zuordnung trägt den Kunden der Rechnung als Kontakt in die Bankzeile ein (``Database.trace_assignment``), und in älteren Beständen steht er auch nach dem Entfernen
+    noch da: Der Kontakt der Bewegung beweist nichts. Gleicher Betrag und gleicher Kontakt allein sind kein Vorschlag – „Kunde passt“ gibt es nur über
     gemeinsame Namenswörter von Empfänger und Kundenname."""
     assert rank_invoices(movement(contact=7), [invoice(customer=7)]) == []
     assert rank_movements(invoice(customer=7), [movement(contact=7)]) == []

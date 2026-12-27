@@ -255,14 +255,25 @@ def test_convert_buttons_post_through_the_helper_that_adds_the_token(books):
 
 
 # ── Zahlungszuordnung entfernen: keine Interna in der Antwort ────────────────
-def test_deleting_an_unknown_payment_does_not_leak_the_exception_text(server_port, books, capsys):
-    before = state(books.db, *WRITE_TABLES)
+def test_deleting_an_unknown_payment_says_that_it_is_gone(server_port, books):
     resp = post_json(server_port, '/invoice/delete-payment', {'payment_id': 99999}, books.csrf)
+    assert resp.status == 409                                                  # schon entfernt, etwa in einem anderen Fenster
+    assert json.loads(resp.text) == {'success': False,
+                                     'error': 'Diese Zuordnung gibt es nicht mehr – bitte die Seite neu laden.'}
+    assert 'InvoicePayment' not in resp.text and 'not found' not in resp.text
+
+
+def test_a_failed_removal_does_not_leak_the_exception_text(server_port, books, capsys, monkeypatch):
+    before = state(books.db, *WRITE_TABLES)
+
+    def fails(self, payment_id):
+        raise RuntimeError('geheimer Text')
+    monkeypatch.setattr(type(books.db), 'unassign_invoice_payment', fails)
+    resp = post_json(server_port, '/invoice/delete-payment', {'payment_id': 1}, books.csrf)
     assert resp.status == 500
     assert json.loads(resp.text) == {'success': False,
                                      'error': 'Die Zahlungszuordnung konnte nicht entfernt werden.'}
-    assert 'InvoicePayment' not in resp.text and 'not found' not in resp.text
-    assert 'InvoicePayment 99999 not found' in capsys.readouterr().out         # steht im Server-Log
+    assert 'geheimer Text' in capsys.readouterr().out                          # steht im Server-Log
     assert state(books.db, *WRITE_TABLES) == before
 
 

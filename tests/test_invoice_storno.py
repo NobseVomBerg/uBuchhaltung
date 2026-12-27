@@ -458,6 +458,21 @@ def test_the_storno_date_may_be_today_but_not_a_day_later(world, monkeypatch):
     assert cancel(world, invoice_id, '2026-07-01').ok
 
 
+def test_an_invoice_dated_ahead_is_cancelled_on_its_own_date(world, monkeypatch):
+    """Versendet wird auch mit einem Datum in der Zukunft. Das Stornodatum liegt nie davor – dann ist das Rechnungsdatum der letzte Tag, der geht."""
+    invoice_id = sent(world)                                                  # Rechnungsdatum 2026-06-07
+    at(monkeypatch, '2026-06-01')
+    refused(world, invoice_id, day='2026-06-01', code=400, message=STORNO_DATE_BEFORE_MESSAGE)
+    refused(world, invoice_id, day='2026-06-08', code=400, message=STORNO_DATE_FUTURE_MESSAGE)
+    assert cancel(world, invoice_id, '2026-06-07').storno_number == '26R001'
+
+
+def test_the_date_field_offers_a_day_for_an_invoice_dated_ahead(world):
+    invoice_id = sent(world, invoiceDate='2199-12-31', deliveryDate='2199-12-31', dueDate='2200-03-01')
+    page = PageInvoice(world.db, {}, invoice_id)
+    assert '"min": "2199-12-31", "max": "2199-12-31", "value": "2199-12-31"' in page
+
+
 def test_a_caller_may_name_the_day_that_counts_as_today(world, monkeypatch):
     """Die Demodaten laufen zu einem Szenariodatum (``DemoScenario(today=…)``) und geben es als ``today`` an: Die Grenze
     „nicht in der Zukunft“ misst dann daran, nicht am Tag des Servers – in beide Richtungen."""
@@ -618,8 +633,8 @@ def test_the_unique_index_catches_a_second_credit_note_with_the_same_message(wor
     force_status(world.db, invoice_id, 'sent')
     before = tables(world.db)
     original = type(world.db)._storno_blocker
-    monkeypatch.setattr(type(world.db), '_storno_blocker', lambda self, conn, row, day: None if row else original(
-        self, conn, row, day))
+    monkeypatch.setattr(type(world.db), '_storno_blocker', lambda self, conn, row, day, today: None if row else original(
+        self, conn, row, day, today))
     storno = world.db.cancel_invoice(invoice_id, '2026-07-02', USER)
     assert (storno.ok, storno.code) == (False, 409)
     assert storno.message == f'Zu dieser Rechnung gibt es bereits die Stornorechnung {first.storno_number}.'

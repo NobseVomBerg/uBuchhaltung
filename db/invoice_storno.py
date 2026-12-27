@@ -123,15 +123,16 @@ class InvoiceStornoMixin:
         Stornorechnung und bestimmt Nummernkreis (Jahr) und Datum der Gegenbuchung; ``user_name`` steht im Protokoll.
         ``today``: der Tag, nach dem kein Stornodatum liegen darf (``datetime.date``); ohne Angabe der heutige Tag des
         Servers. Nur die Demodaten geben ihn an – sie laufen zu einem Szenariodatum, das auch ein anderer Tag sein kann.
+        Trägt die Rechnung selbst ein späteres Datum, ist es dieser Tag – der einzige, der dann geht.
 
         Abgelehnt wird (``Storno.ok`` falsch, ``message`` im Klartext, ``code`` der Statuscode, nichts geschrieben):
-        ein Stornodatum, das kein ISO-Datum ist oder nach heute liegt (400); eine unbekannte ID oder die ID eines
+        ein Stornodatum, das kein ISO-Datum ist (400); eine unbekannte ID oder die ID eines
         Angebots (404); eine Stornorechnung, ein Entwurf, eine abgeschlossene oder eine schon mit Stornorechnung
         stornierte Rechnung, ein unbekannter Status, eine Rechnung ohne positiven Betrag (sie wird über den Status
         storniert), eine Rechnung mit Stornorechnung (409); ein Beleg mit Steuersatz je Position, dessen Positionen nicht zu seinen
         Summen passen oder dessen Satz ein Brutto unter 0 trägt (``MixedNotBookable``: ``MIXED_GROUPS_MISMATCH`` bzw.
         ``MIXED_GROUP_NOT_POSITIVE``, 409); ein Stornodatum vor dem
-        Rechnungsdatum (400); eine Rechnung, deren Skonto-Buchung einer Zahlung geändert wurde (``SKONTO_STORNO_EDITED``, 409); ein Nummernkreis ohne brauchbare Nummer (409); ein Fehler
+        Rechnungsdatum oder nach heute (400); eine Rechnung, deren Skonto-Buchung einer Zahlung geändert wurde (``SKONTO_STORNO_EDITED``, 409); ein Nummernkreis ohne brauchbare Nummer (409); ein Fehler
         beim Speichern (409) – zeigt dabei ein Verweis der Rechnung ins Leere (``ForeignKeyError``), steht er im Klartext in der Meldung.
 
         Hat eine Zahlung der Rechnung ein Skonto ausgebucht, nimmt die Transaktion es zurück (``InvoicePaymentsMixin._reverse_skonto_in``, siehe Modul); das gilt auch für die
@@ -151,15 +152,14 @@ class InvoiceStornoMixin:
         Stornorechnung erzeugt der Aufrufer nach dem Commit. Returns :class:`Storno`."""
         if not is_iso_date(storno_date):
             return Storno(False, STORNO_DATE_MESSAGE, 400)
-        if storno_date > (today or _today()).isoformat():
-            return Storno(False, STORNO_DATE_FUTURE_MESSAGE, 400)
+        today = (today or _today()).isoformat()
         # Vorprüfung ohne Schreibsperre: Abgelehnt wird vor dem Auflösen der Konten; die Prüfung in der Transaktion
         # (derselbe Aufruf) entscheidet endgültig
         groups = entry = send_key = None
         conn = self._get_connection()
         try:
             row = invoice_row(conn, invoice_id)
-            blocked = self._storno_blocker(conn, row, storno_date)
+            blocked = self._storno_blocker(conn, row, storno_date, today)
             if not blocked and has_mixed_rates(row.get('MixedTaxRates')):
                 try:
                     groups = self._checked_mixed_groups(conn, invoice_id)
@@ -191,7 +191,7 @@ class InvoiceStornoMixin:
                 conn = tx.conn
                 conn.execute('BEGIN IMMEDIATE')
                 row = invoice_row(conn, invoice_id)
-                blocked = self._storno_blocker(conn, row, storno_date)
+                blocked = self._storno_blocker(conn, row, storno_date, today)
                 if blocked:
                     raise _Refusal(*blocked)
                 if has_mixed_rates(row.get('MixedTaxRates')):
@@ -338,10 +338,10 @@ class InvoiceStornoMixin:
         tx.log.append((sql, params, description))
         return cursor
 
-    def _storno_blocker(self, conn, row, storno_date):
+    def _storno_blocker(self, conn, row, storno_date, today):
         """Warum lässt sich die gespeicherte Rechnung ``row`` (Spalte → Wert, ``None`` wenn es sie nicht gibt oder sie ein
         Angebot ist) zu diesem Datum nicht stornieren? ``(Klartext, Statuscode)`` der ersten Prüfung, die ablehnt,
-        sonst ``None``. In der Transaktion von ``conn``. Eine schon stornierte Rechnung ohne Stornorechnung (von
+        sonst ``None``. ``today``: heute (ISO-Datum). In der Transaktion von ``conn``. Eine schon stornierte Rechnung ohne Stornorechnung (von
         Hand storniert) lässt sich stornieren: Sie bekommt die Stornorechnung nachträglich."""
         if row is None:
             return 'Rechnung nicht gefunden.', 404
@@ -363,8 +363,11 @@ class InvoiceStornoMixin:
                                 (row['ID'],)).fetchone()
         if existing:
             return _already_message(existing[1]), 409
-        if storno_date < str(row['InvoiceDate'] or '')[:10]:
+        invoice_date = str(row['InvoiceDate'] or '')[:10]
+        if storno_date < invoice_date:
             return STORNO_DATE_BEFORE_MESSAGE, 400
+        if storno_date > max(today, invoice_date):
+            return STORNO_DATE_FUTURE_MESSAGE, 400
         # Das Skonto einer Zahlung geht beim Stornieren zurück (``_reverse_skonto_in``): Ist seine Buchung nicht mehr, wie die App sie geschrieben hat, weiß die Rücknahme nicht, was sie
         # aufheben soll – dann wird abgelehnt, bevor ein Konto entsteht oder eine Nummer verbraucht wird (der Nutzer entfernt die Zahlung und ordnet sie neu zu)
         error, _reversals = self._skonto_reversals(conn, row['ID'], row['InvoiceNumber'])

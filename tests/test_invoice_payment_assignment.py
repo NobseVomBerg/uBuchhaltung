@@ -86,6 +86,14 @@ def _bank(db, account_id, amount, date='2026-02-01', **kw):
                              recipient_client=kw.pop('recipient', 'Käufer AG'), **kw)
 
 
+def _delete_past_the_app(db, booking_id):
+    """Eine Buchung löschen, wie es die SQL-Konsole täte."""
+    con = sqlite3.connect(db.db_name)
+    con.execute('DELETE FROM Bookings WHERE ID = ?', (booking_id,))
+    con.commit()
+    con.close()
+
+
 def _raw(db, sql, *params):
     con = sqlite3.connect(db.db_name)
     try:
@@ -1251,7 +1259,7 @@ def test_delete_route_handler_removes_the_assignment_with_its_rows(db, acct, mon
 
     assert status == 200
     assert _children(db, bank) == [] and _invoice_state(db, inv) == ('sent', 119)
-    assert handlers.handle_delete_invoice_payment(b'{"payment_id": 99999}')[0] == 500
+    assert handlers.handle_delete_invoice_payment(b'{"payment_id": 99999}')[0] == 409
 
 
 def test_deleting_the_bank_movement_keeps_an_adopted_receivable(db, acct):
@@ -2252,7 +2260,7 @@ def test_settlement_rows_without_a_receivable_are_reported(db, acct):
     _assign(db, inv, bank)
     assert db.find_payment_inconsistencies() == []
 
-    db.delete_transaction(db.get_receivable_booking(inv))               # die Forderung geht von Hand
+    _delete_past_the_app(db, db.get_receivable_booking(inv))            # an der App vorbei: Sie löscht die Forderung nicht, solange Zahlungen an ihr hängen
 
     findings = db.find_payment_inconsistencies()
     assert [(f['category'], f['invoice_number']) for f in findings] == [
@@ -2264,7 +2272,7 @@ def test_settlement_rows_without_a_receivable_are_reported(db, acct):
 def test_a_receivable_that_is_only_a_reversal_does_not_count_as_a_receivable(db, acct):
     inv = _sent(db, 'R-NOREC2', 119.00)
     _assign(db, inv, _bank(db, acct, 119.00))
-    db.delete_transaction(db.get_receivable_booking(inv))
+    _delete_past_the_app(db, db.get_receivable_booking(inv))
     db.insert_booking('2026-02-02', 119.00, coa_id=_coa(db, 10000), counter_coa_id=_coa(db, 1800),
                       booking_type='entry', document_number='R-NOREC2')  # Storno: 10000 im Soll, aber Bank
 

@@ -43,6 +43,9 @@ BOOKING_REFERENCES = (
     ('YearEndBookings', 'Booking_ID'),
 )
 
+# Der Satz einer Rechnungszahlung unter seiner Bankbewegung – Bedingung für ``search_bookings`` (Platzhalter ``:mark``: ``PAYMENT_MARK``); nie NULL
+_PAYMENT_ROW = "COALESCE(Status, '') = :mark AND ParentBooking_ID IS NOT NULL"
+
 RELATION_TYPES = ('receipt', 'invoice', 'contract', 'other')        # Positivliste für BookingDocuments.RelationType
 RELATION_DEFAULT = 'receipt'
 RELATION_LABELS = {'receipt': 'Beleg', 'invoice': 'Rechnung', 'contract': 'Vertrag', 'other': 'Sonstiges'}
@@ -501,20 +504,27 @@ class BookingsMixin:
         """
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
-            cursor = tx.conn.cursor()
-            old = cursor.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
-                                 'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
-            form = amount = negated_tax = None
-            if old and old[0] == 'entry' and old[2] is None and coa_id is not None:
-                money_ids = self._get_payment_coa_ids(cursor)
-                old_form = read_entry_form(old[1], old[2], old[3], money_ids)
-                form, new_amount = reform(old_form, old[2], old[3], coa_id, old[3], money_ids, old[4])
-                amount = new_amount if new_amount != old[4] else None
-                if amount is not None and old[5]:
-                    negated_tax = -old[5]
-            # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
-            # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
-            sql_template = '''
+            logged = self._backfill_in(tx.conn, booking_id, coa_id, tax_rate, tax_amount, contact_id, document_number)
+            if logged:
+                tx.log.append(logged)
+
+    def _backfill_in(self, conn, booking_id, coa_id=None, tax_rate=None, tax_amount=None, contact_id=None, document_number=None):
+        """Der Schreibschritt von ``backfill_booking_fields`` in der laufenden Transaktion von ``conn``. Returns den Eintrag fürs Replay-Log, wenn ein Buchungssatz
+        dabei seine Form bekam, sonst ``None`` (eine Bankzeile bekommt nie eine)."""
+        cursor = conn.cursor()
+        old = cursor.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
+                             'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
+        form = amount = negated_tax = None
+        if old and old[0] == 'entry' and old[2] is None and coa_id is not None:
+            money_ids = self._get_payment_coa_ids(cursor)
+            old_form = read_entry_form(old[1], old[2], old[3], money_ids)
+            form, new_amount = reform(old_form, old[2], old[3], coa_id, old[3], money_ids, old[4])
+            amount = new_amount if new_amount != old[4] else None
+            if amount is not None and old[5]:
+                negated_tax = -old[5]
+        # ``DatevKey``: Das Kennzeichen „die Quelle nennt keinen BU-Schlüssel“ (0) gilt für Konto und Steuersatz der Quelle – bekommt der Satz hier
+        # sein Konto oder seinen Satz, fällt es, und der Export leitet wieder ab. (Kein Kommentar IM Befehl: Er steht einzeilig im Replay-Log.)
+        sql_template = '''
                 UPDATE Bookings SET
                     COA_ID     = COALESCE(COA_ID, ?),
                     TaxRate    = COALESCE(TaxRate, ?),
@@ -529,11 +539,10 @@ class BookingsMixin:
                                       THEN NULL ELSE DatevKey END
                 WHERE ID = ?
             '''
-            params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
-                      document_number, form, amount, coa_id, tax_rate, booking_id)
-            cursor.execute(sql_template, params)
-            if form is not None:
-                tx.log.append((sql_template, params, 'Buchung nachgetragen: Konto, Form, Betrag und Steuerbetrag'))
+        params = (coa_id, tax_rate, negated_tax, self._minor_opt(tax_amount), contact_id,
+                  document_number, form, amount, coa_id, tax_rate, booking_id)
+        cursor.execute(sql_template, params)
+        return (sql_template, params, 'Buchung nachgetragen: Konto, Form, Betrag und Steuerbetrag') if form is not None else None
 
     def check_booking_exists(self, date, amount, account_id=None, foreign_bank_account="", text=""):
         """Anzahl vorhandener Buchungen mit gleichem Datum/Betrag/Konto.
@@ -1038,6 +1047,8 @@ class BookingsMixin:
         * **Buchungssatz einer Zuordnung** (Marke ``'invoice_payment'``, auch aus dem
           Split-Editor): Die ganze Zuordnung wird entfernt (``unassign_invoice_payment``) –
           Zahlungs- und Umbuchungssatz bleiben nie einzeln übrig.
+        * **Forderung einer Rechnung:** Sie bleibt, solange Zahlungen oder eine Stornorechnung an ihr hängen (``check_receivable_deletion``:
+          ``ReceivableLocked``, nichts ist geändert).
         * **Eintrag mit eigener Zuordnung** (Altbestand): Die Zuordnung wird gelöscht.
 
         Eine **Zahlung** an einer stornierten Rechnung mit Stornorechnung geht auf keinem dieser Wege verloren, wenn danach mehr
@@ -1060,7 +1071,7 @@ class BookingsMixin:
     def _delete_transaction_in(self, conn, booking_id):
         """Der Körper von ``delete_transaction`` in der laufenden Transaktion von ``conn``, die der Aufrufer mit
         ``BEGIN IMMEDIATE`` eröffnet hat: ohne Beginn, Commit und Rollback – das gehört dem Aufrufer. Wirft
-        :class:`PaymentRemovalRefused` vor dem ersten Schreiben. Wer ihn innerhalb einer Transaktion braucht (der Bank-Editor,
+        :class:`PaymentRemovalRefused` oder ``ReceivableLocked`` vor dem ersten Schreiben. Wer ihn innerhalb einer Transaktion braucht (der Bank-Editor,
         ``save_bank_with_rows``), darf ``delete_transaction`` nicht aufrufen: Sie öffnet eine eigene Verbindung und hängte an
         der Schreibsperre der laufenden."""
         row = conn.execute('SELECT Status, ParentBooking_ID FROM Bookings WHERE ID = ?',
@@ -1070,6 +1081,7 @@ class BookingsMixin:
         if row[0] == PAYMENT_MARK and row[1] is not None:
             self.remove_assignment_for_child(conn, booking_id)
             return
+        self.check_receivable_deletion(conn, booking_id)
 
         deleted_ids, kept_ids = self._delete_scope(conn, booking_id)
         marks = ','.join('?' * len(deleted_ids))
@@ -1253,6 +1265,8 @@ class BookingsMixin:
             if rid is not None:
                 if adopt:
                     fields = {**fields, 'parent_booking_id': bank_id}
+                else:                # eine Forderung, die ein früherer Abgleich angehängt hat, folgt ihrer Rechnung wie in der Buchungsmaske
+                    self.check_receivable_change(tx.conn, rid, fields)
                 self.update_booking_fields(rid, log_description="Split row adopt" if adopt else "Split row update",
                                            tx=tx, **fields)
                 keep_ids.add(rid)
@@ -1644,19 +1658,22 @@ class BookingsMixin:
         gewöhnliche Zeichen) –, dazu die Buchungen, deren Datum mit ``date_prefix`` beginnt (``JJJJ``, ``JJJJ-MM``,
         ``JJJJ-MM-TT``), und die, deren Betrag ohne Vorzeichen genau ``amount_minor`` ist (Minor Units). ``date_prefix`` und
         ``amount_minor`` sind ``None``, wenn die Eingabe keines von beiden ist. Ohne ``text`` gibt es keine Bedingung: die
-        jüngsten Buchungen."""
+        jüngsten Buchungen.
+
+        Trifft die Suche den Satz einer Rechnungszahlung (Marke ``PAYMENT_MARK``), steht für ihn seine Bankbewegung da, einmal: Der Satz geht mit der Zuordnung, und ein Beleg
+        gehört an die Bewegung."""
         needle = fold_text(text or '')
-        select = ('SELECT ID, DateBooking, Amount, Currency, RecipientClient, Text, DocumentNumber, BookingType, ParentBooking_ID '
-                  'FROM Bookings')
+        columns = 'SELECT ID, DateBooking, Amount, Currency, RecipientClient, Text, DocumentNumber, BookingType, ParentBooking_ID FROM Bookings'
         order = ' ORDER BY DateBooking DESC, ID DESC LIMIT :n'
+        params = {'mark': PAYMENT_MARK, 'n': search_limit(limit)}
         if needle:
-            sql = (select + ' WHERE INSTR(ub_fold(RecipientClient), :t) > 0 OR INSTR(ub_fold(Text), :t) > 0'
-                            ' OR INSTR(ub_fold(DocumentNumber), :t) > 0'
-                            ' OR (:d IS NOT NULL AND SUBSTR(DateBooking, 1, LENGTH(:d)) = :d)'
-                            ' OR (:a IS NOT NULL AND ABS(Amount) = :a)' + order)
-            params = {'t': needle, 'd': date_prefix, 'a': amount_minor, 'n': search_limit(limit)}
+            hit = ('(INSTR(ub_fold(RecipientClient), :t) > 0 OR INSTR(ub_fold(Text), :t) > 0 OR INSTR(ub_fold(DocumentNumber), :t) > 0'
+                   ' OR (:d IS NOT NULL AND SUBSTR(DateBooking, 1, LENGTH(:d)) = :d) OR (:a IS NOT NULL AND ABS(Amount) = :a))')
+            sql = (f'{columns} WHERE (NOT ({_PAYMENT_ROW}) AND {hit})'
+                   f' OR ID IN (SELECT ParentBooking_ID FROM Bookings WHERE {_PAYMENT_ROW} AND {hit}){order}')
+            params.update(t=needle, d=date_prefix, a=amount_minor)
         else:
-            sql, params = select + order, {'n': search_limit(limit)}
+            sql = f'{columns} WHERE NOT ({_PAYMENT_ROW}){order}'
         conn = self._get_connection()
         try:
             add_fold_function(conn)

@@ -92,8 +92,8 @@ READERS = {
                                                  '(_mixed_receivable_accounts), nie den Kopfsatz; ein Beleg mit einem Satz und Momentaufnahme der Stammdaten '
                                                  'bekommt – wie beim Versenden (_send_key, _entry_receivable_accounts) – das Wartekonto genau seines Satzes '
                                                  '(nicht _tax_rate_key, der auf ganze Prozent rundet)'),
-    ('db/invoices.py', '_book_receivable'): ('Forderung buchen: Satz und Steuer der Forderungszeile; ein Beleg mit Steuersatz je Position (MixedTaxRates) '
-                                             'geht über _book_mixed_receivable (je Satzgruppe eine Zeile), nie mit dem Kopfsatz'),
+    ('db/invoices.py', '_receivable_fields'): ('Forderung buchen und vergleichen: Satz und Steuer der Forderungszeile; bei einem Beleg mit Steuersatz je Position (MixedTaxRates) '
+                                               'die der Satzgruppe (je Gruppe eine Zeile), nie der Kopfsatz'),
     ('db/invoices.py', '_learned_revenue_row'): ('Erlöskonto lernen (``_learned_revenue_coa`` liest die ID daraus): Der Satz der Rechnung bestimmt den Schlüssel; bei '
                                                  'einem Beleg mit Steuersatz je Position (MixedTaxRates) der Satz des Buchungssatzes, nie der Kopf (nur ein '
                                                  'Platzhalter); Rechnungen mit einem Erlöskonto aus den Stammdaten (Momentaufnahme) lehren nichts'),
@@ -118,8 +118,8 @@ READERS = {
                                                         '(MixedTaxRates, per_item_rates) Spalte „USt“ und eine Zeile je Satzgruppe – der Kopfsatz wird dann nicht gedruckt'),
     ('export/pdf_quote.py', 'generate_quote_pdf'): ('PDF des Angebots: Summenblock mit EINEM Satz, § 19-Hinweis; mit Steuersatz je Position '
                                                     '(MixedTaxRates, per_item_rates) Spalte „USt“ und eine Zeile je Satzgruppe – der Kopfsatz wird dann nicht gedruckt'),
-    ('server/handlers.py', '_backfill_booking_skr'): ('Bankbewegung nach dem Zuordnen: Anzeige von Satz und Steuer; bei einem Beleg mit Steuersatz je '
-                                                      'Position (MixedTaxRates) nur Kunde und Beleg-Nr. (der Kopfsatz ist nur ein Platzhalter)'),
+    ('db/invoice_payments.py', '_movement_traces'): ('Bankbewegung nach dem Zuordnen: Anzeige von Satz und Steuer; bei einem Beleg mit Steuersatz je '
+                                                     'Position (MixedTaxRates) nur Kunde und Beleg-Nr. (der Kopfsatz ist nur ein Platzhalter)'),
     ('server/handlers.py', '_save_quote_update'): 'Angebot ändern: schreibt den Satz im Kopf und das Kennzeichen „Steuersatz je Position“ (MixedTaxRates)',
     ('server/pages_invoice.py', '_invoice_form_html'): ('Rechnungsmaske: Satz und Häkchen „Umsatzsteuer ausweisen“, Erlöskonto-Wahl, Zuordnung neu aufbauen; '
                                                         'die Erlöskonto-Wahl des Zahlungs- und des Neuaufbau-Kastens gibt es bei einem Beleg mit Steuersatz je '

@@ -1156,7 +1156,7 @@ def test_the_handler_answers_a_refused_removal_with_409_and_the_text(world):
     status, message = handlers.handle_delete_invoice_payment(
         json.dumps({'payment_id': db.get_invoice_payments(s1)[0][0]}).encode())
     assert (status, message) == (200, 'ok') and db.get_storno_credit(r1) == 50
-    assert handlers.handle_delete_invoice_payment(json.dumps({'payment_id': 99999}).encode())[0] == 500
+    assert handlers.handle_delete_invoice_payment(json.dumps({'payment_id': 99999}).encode())[0] == 409
 
 
 # ── Schutz des Guthabens auf jedem Weg ───────────────────────────────────────
@@ -1836,7 +1836,7 @@ def _refund_movements(db):
 
 
 def test_the_route_fills_in_the_customer_of_the_movement_but_nothing_else(world):
-    """Von dem, was die Zahlung der Bankzeile nachträgt (``_backfill_booking_skr``), bleibt bei der Erstattung der Kunde: Ohne
+    """Von dem, was die Zahlung der Bankzeile nachträgt (``Database._movement_traces``), bleibt bei der Erstattung der Kunde: Ohne
     ihn trüge ihn die Bankmaske beim ersten Speichern ein. Eine Bewegung, die schon einen Kunden hat, behält ihn."""
     db = world.db
     r1, s1, _paid = paid_and_cancelled(world)
