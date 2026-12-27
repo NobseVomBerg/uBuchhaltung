@@ -44,14 +44,13 @@ from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
 from db.core import fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
-                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, is_storno_row, normalize_service_end,
+                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_storno_row, normalize_service_end,
                          stored_payment_means)
 from db.invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
                              bank_snapshot, buyer_snapshot, seller_snapshot, status_group)
 from db.invoice_storno import NO_COUNTER_BOOKING_HINT
 from db.invoice_versions import CorrectionInvalid
-from db.invoice_payments import (ENTRY_CHANGED, PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
-                                 has_mixed_rates)
+from db.invoice_payments import ENTRY_CHANGED, PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, AssignmentGone, BankChangeRefused, PaymentRemovalRefused
 from db.invoice_repair import REBUILD_WARNING
 from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, MAX_RUNNING, NEW_RANGE, NumberRangeChanged, NumberRangeError,
                           NumberRangeExists, new_range_year, number_format_error)
@@ -60,7 +59,7 @@ from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
 from db.input_tax_dates import INPUT_TAX_DATE_INVALID, InputTaxDateRefused
 from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
-from money import to_minor, from_minor, multiply, tax_from_gross, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
+from money import to_minor, from_minor, multiply, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
 from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_groups
 from decimal import Decimal
 
@@ -899,12 +898,12 @@ def _loaded_split_ids(post_data):
 
 
 def _follow_bank(fields, old_row, bank_row):
-    """Datum, Steuerdatum und Empfänger eines Satzes unter der Bankbewegung folgen ihrer Änderung nur, wenn er den Wert vorher mit ihr geteilt hat (derselbe Wert wie die
-    Bankbewegung bis jetzt trägt; leer = leer), je Feld für sich: Hat er einen eigenen – eine zugeordnete Bestandsbuchung, ein verknüpfter Beleg –, bleibt der, und das Feld
-    fällt aus ``fields``. ``old_row``/``bank_row``: gespeicherte Zeilen (``get_booking_by_id``). Die EINE Stelle dieser Regel."""
-    for name, column in (('date_booking', 1), ('date_tax', 2), ('recipient_client', 6)):
-        if (old_row[column] or None) != (bank_row[column] or None):
-            del fields[name]
+    """Datum, Steuerdatum, Empfänger und Währung eines Satzes unter der Bankbewegung folgen ihrer Änderung nur, wenn er den Wert vorher mit ihr geteilt hat (derselbe Wert wie die
+    Bankbewegung bis jetzt trägt; leer = leer, eine leere Währung ist EUR), je Feld für sich: Hat er einen eigenen – eine zugeordnete Bestandsbuchung, ein verknüpfter Beleg –, bleibt
+    der, und das Feld fällt aus ``fields``. ``old_row``/``bank_row``: gespeicherte Zeilen (``get_booking_by_id``). Die EINE Stelle dieser Regel."""
+    for name, column, empty in (('date_booking', 1, None), ('date_tax', 2, None), ('recipient_client', 6, None), ('currency', 12, 'EUR')):
+        if (old_row[column] or empty) != (bank_row[column] or empty):
+            fields.pop(name, None)
 
 
 def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
@@ -1135,7 +1134,7 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             if old_row[4] is not None:                  # 4 = Account_ID: Unter der Bankbewegung gilt ihr Konto
                 fields['account_id'] = None
         elif old_row:
-            # Satz unter dieser Bankbewegung: Datum, Steuerdatum und Empfänger folgen ihrer Änderung nur, wenn er den Wert mit ihr geteilt hat
+            # Satz unter dieser Bankbewegung: Datum, Steuerdatum, Empfänger und Währung folgen ihrer Änderung nur, wenn er den Wert mit ihr geteilt hat
             _follow_bank(fields, old_row, bank_row)
         if old_row:
             # Text und Beleg-Nr. schreibt der Editor nur, wenn die Zeile sie geändert hat (leer und NULL sind
@@ -1242,6 +1241,7 @@ def handle_add_transaction(db: Database, post_data):
     seine Bankbewegung wartet.
 
     **Ein Satz einer Rechnungszahlung** (``Status`` = ``PAYMENT_MARK``) wird hier nie geschrieben: 400 ``PAYMENT_ROW_READONLY``, noch vor jedem Schreiben (der Editor der Bankbewegung sperrt ihn ebenso).
+    **Die Forderung einer Rechnung** behält, was die Rechnung vorgibt (``Database.check_receivable_change``: 400, geprüft in der Transaktion des Speicherns).
 
     **Skonto (seit 2.9.0):** Das Feld ``skonto`` (der Haken „Rest als Skonto ausbuchen“, Wert ``1``) lässt die Zahlung die gewählte Rechnung mit Skonto schließen – streng gelesen
     (``_skonto_from_form``: fehlt = nein, sonst genau ``1``, alles andere 400). Eine NEUE Bewegung wird vor dem Anlegen geprüft (``_new_payment_problem`` → ``payment_precheck`` mit dem
@@ -1426,6 +1426,7 @@ def handle_add_transaction(db: Database, post_data):
                     with db.transaction() as tx:
                         tx.conn.execute('BEGIN IMMEDIATE')
                         unchanged()
+                        db.check_receivable_change(tx.conn, transaction_id, fields)
                         db.update_booking_fields(transaction_id, log_description="Manual booking update", tx=tx, **fields)
             else:
                 # Ohne Editor: die Bankzeile und ihr automatischer Satz (Spiegel oder Kind) in EINER Transaktion – ganz
@@ -1532,11 +1533,11 @@ def handle_add_transaction(db: Database, post_data):
         if movement_id is not None:
             return 303, f"/transactions/edit?id={movement_id}&err={quote(ENTRY_BELONGS_HERE, safe='')}"
         return 303, "/transactions"
-    except (_Refused, PaymentRemovalRefused, BankChangeRefused) as e:
+    except (_Refused, PaymentRemovalRefused, BankChangeRefused, ReceivableLocked) as e:
         # abgelehnt – in jedem Fall ist nichts gespeichert: ``save_bank_with_rows`` läuft in EINER Transaktion, die jede dieser
         # Ablehnungen zurückrollt (Bankzeile und Sätze – auch der Weg ohne Editor, dort mit dem automatischen Satz). ``_Refused`` kommt
         # aus dem Planen (vor dem ersten Schreiben), ``PaymentRemovalRefused`` aus dem Entfernen einer Zeile, ``BankChangeRefused``
-        # aus der Prüfung am Ende – Klartext statt 500
+        # aus der Prüfung am Ende, ``ReceivableLocked`` von der Forderung einer Rechnung – Klartext statt 500
         return 400, str(e)
     except Exception:
         import traceback
@@ -1545,13 +1546,13 @@ def handle_add_transaction(db: Database, post_data):
 
 def handle_delete_transaction(db: Database, booking_id):
     """Eine Buchung aus der Liste löschen (``POST /transactions/delete``) und zurück auf die Liste. Würde dabei die Zahlung
-    einer stornierten Rechnung wegfallen, zu der schon erstattet wurde (``PaymentRemovalRefused``), ist nichts geändert, und die
-    Liste zeigt den Grund.
+    einer stornierten Rechnung wegfallen, zu der schon erstattet wurde (``PaymentRemovalRefused``), oder ist es die Forderung einer
+    Rechnung mit Zahlungen oder Stornorechnung (``ReceivableLocked``), ist nichts geändert, und die Liste zeigt den Grund.
 
     Returns tuple: (status_code, location)"""
     try:
         db.delete_transaction(booking_id)
-    except PaymentRemovalRefused as e:
+    except (PaymentRemovalRefused, ReceivableLocked) as e:
         return 303, f"/transactions?err={quote(str(e), safe='')}"
     return 303, "/transactions"
 
@@ -4187,38 +4188,13 @@ def _sync_receivable_booking(db, invoice_id, status):
         print(f"Error syncing receivable booking for invoice {invoice_id}: {e}")
 
 
-def _backfill_booking_skr(db, booking_id, invoice, revenue_coa_id):
-    """Anzeige der Bankbewegung nach einer Zuordnung ergänzen (todo #2).
-
-    Nur leere Felder werden gefüllt, nichts wird überschrieben: Erlöskonto (``revenue_coa_id``:
-    das Konto, auf das die Zuordnung tatsächlich gebucht hat), Steuersatz/-betrag (enthaltene USt
-    des Buchungsbetrags), Kunde und Beleg-Nr. Das ist reine Anzeige und speist nichts: Das
-    Erlöskonto je Steuersatz lernt ``resolve_revenue_coa`` allein aus den Buchungssätzen der
-    Zuordnung. Die Buchungssätze der Zahlung legt ``Database.assign_invoice_payment`` an, nicht
-    diese Funktion.
-
-    Bei einer Rechnung mit Steuersatz je Position (``MixedTaxRates``) gibt es kein EINES Erlöskonto und keinen
-    Satz für die ganze Bewegung (der Kopfsatz ist nur ein Platzhalter): Die Bankzeile bekommt nur Kunde und
-    Beleg-Nr. – Konto, Satz und Steuer bleiben leer; sie stehen an den Sätzen der Zuordnung.
-    """
-    booking = db.get_booking_by_id(booking_id)
-    if not booking:
-        return
-    if has_mixed_rates(invoice[InvoiceCol.MIXED_TAX_RATES]):
-        db.backfill_booking_fields(booking_id, contact_id=invoice[13], document_number=invoice[1])
-        return
-    rate = invoice[35]
-    rate_pct = 0 if not rate or rate < 0 else (rate * 100 if rate <= 1 else rate)
-    tax_rate = rate_pct / 100 if rate_pct else None
-    tax_amount = None
-    if rate_pct:
-        # Enthaltene USt des gesamten Buchungsbetrags (nicht nur der
-        # Zuordnung): das Steuerfeld beschreibt die Buchung als Ganzes.
-        tax_amount = from_minor(round_minor(
-            tax_from_gross(abs(to_minor(booking[11] or 0)), round(rate_pct, 4)), 2))
-    db.backfill_booking_fields(booking_id, coa_id=revenue_coa_id,
-                               tax_rate=tax_rate, tax_amount=tax_amount,
-                               contact_id=invoice[13], document_number=invoice[1])
+def _trace_assignment(db, invoice_id, booking_id, revenue_coa_id=None):
+    """Nach einer Zuordnung an der Bankbewegung eintragen, was dort leer ist: Kunde, Beleg-Nr. und Kontierung der Rechnung (``Database.trace_assignment``). Reine Anzeige,
+    und die Zuordnung ist dann schon gespeichert: Ein Fehler hier darf sie nicht kippen."""
+    try:
+        db.trace_assignment(invoice_id, booking_id, revenue_coa_id)
+    except Exception as e:
+        print(f"Error tracing the assignment at booking {booking_id}: {e}")
 
 
 def resolve_receivable_after_assignment(db, invoice_id):
@@ -4249,12 +4225,7 @@ def link_booking_to_invoice_capped(db, invoice_id, booking_id, amount=None, reve
     assignment = db.assign_invoice_payment(invoice_id, booking_id, amount, revenue_coa_id, skonto, exact)
     if not assignment.ok:
         return False, assignment.message
-    try:
-        _backfill_booking_skr(db, booking_id, db.get_invoice_by_id(invoice_id),
-                              assignment.revenue_coa_id)
-    except Exception as e:
-        # Zuordnung ist gespeichert; ein Backfill-Fehler darf sie nicht kippen
-        print(f"Error backfilling SKR for booking {booking_id}: {e}")
+    _trace_assignment(db, invoice_id, booking_id, assignment.revenue_coa_id)
     return True, None
 
 
@@ -4263,10 +4234,7 @@ def handle_link_invoice_payment(post_body: bytes):
 
     Für eine Stornorechnung ist es die Erstattung: Die ausgehende Bankbewegung wird ihr zugeordnet
     (``Database.assign_storno_refund``, gekappt auf Guthaben und freien Rest der Bewegung; ``amount_paid`` ist
-    der gewünschte Erstattungsbetrag). Vom Anzeige-Backfill der Zahlung (``_backfill_booking_skr``) bleibt nur
-    der Kunde: Ohne ihn füllte die Bankmaske ihn beim ersten Speichern ein (sie zeigt den Kontakt der Sätze
-    darunter), und „Öffnen und unverändert speichern“ änderte etwas. Erlöskonto, Steuer und Beleg-Nr. bekommt
-    die Bankzeile einer Erstattung nicht – sie gehören zur Rechnung, nicht zur Bewegung.
+    der gewünschte Erstattungsbetrag). An der Bankzeile bleibt davon nur der Kunde (``Database._movement_traces``).
 
     **Skonto (seit 2.9.0):** ``skonto`` – ein JSON-Wahrheitswert, fehlt es, ist es ``false`` (wie ``reissue`` und ``execute``); alles andere (``null``, ``"true"``, ``1``) ist 400
     „Ungültige Parameter“, nichts geschieht. Mit ``true`` schließt die Zahlung die Rechnung mit Skonto (``assign_invoice_payment(…, skonto=True)``: der Rest nach der Zahlung wird
@@ -4305,11 +4273,7 @@ def handle_link_invoice_payment(post_body: bytes):
             refund = db.assign_storno_refund(invoice_id, transaction_id, amount_paid, revenue_coa_id)
             ok, err = refund.ok, refund.message
             if ok:
-                try:
-                    db.backfill_booking_fields(transaction_id, contact_id=invoice[13])      # 13 = CustomerId
-                except Exception as e:
-                    # Zuordnung ist gespeichert; ein Backfill-Fehler darf sie nicht kippen
-                    print(f"Error backfilling contact for booking {transaction_id}: {e}")
+                _trace_assignment(db, invoice_id, transaction_id)
         else:
             ok, err = link_booking_to_invoice_capped(db, invoice_id, transaction_id,
                                                      amount_paid, revenue_coa_id, skonto, exact)
@@ -4320,6 +4284,10 @@ def handle_link_invoice_payment(post_body: bytes):
     except Exception as e:
         print(f"Error linking payment: {e}")
         return 500, "Fehler beim Verknüpfen"
+
+
+# Die Zuordnung, die der Nutzer entfernen will, ist schon weg: Seine Seite ist veraltet
+ASSIGNMENT_GONE = 'Diese Zuordnung gibt es nicht mehr – bitte die Seite neu laden.'
 
 
 def handle_delete_invoice_payment(post_body: bytes):
@@ -4340,6 +4308,8 @@ def handle_delete_invoice_payment(post_body: bytes):
         return 200, "ok"
     except PaymentRemovalRefused as e:
         return 409, str(e)             # abgelehnt, nichts geändert (Guthaben würde negativ)
+    except AssignmentGone:
+        return 409, ASSIGNMENT_GONE    # schon entfernt, etwa in einem anderen Fenster
     except Exception as e:
         print(f"Error deleting invoice payment: {e}")
         return 500, "Die Zahlungszuordnung konnte nicht entfernt werden."

@@ -6,10 +6,12 @@ import datetime
 import sqlite3
 import os
 import json
+from collections import namedtuple
 from decimal import Decimal
-from money import to_minor, from_minor
-from tax_groups import booking_rate
+from money import fmt_eur, to_minor, from_minor
+from tax_groups import RateGroupsMismatch, booking_rate
 from .core import fk_explained
+from .euer import german_date
 from .invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, has_storno, invoice_row, REOPEN_ATTACHED_MESSAGE,
                            REOPEN_FOREIGN_MESSAGE, REOPEN_IMPORTED_MESSAGE)
 from .invoice_versions import is_iso_date
@@ -79,6 +81,49 @@ PAYMENT_MEANS_DEFAULT = '58'
 PAYMENT_MEANS_INVALID = 'Unbekannte Zahlungsart.'
 SERVICE_PERIOD_MESSAGE = 'Das Ende des Leistungszeitraums muss ein gültiges Datum nach dem Leistungsdatum sein.'
 SERVICE_PERIOD_START_MESSAGE = 'Ein Leistungszeitraum braucht das Leistungsdatum als Beginn.'
+
+# Die Forderung, die die App zu einer Rechnung gebucht hat, folgt der Rechnung (``receivable_of``): die Sätze der Buchungsmaske und der Liste. ``{what}``: „die Forderung der Rechnung …“
+# oder „die Gegenbuchung der Stornorechnung …“, ``{source}``: „die Rechnung“ oder „die Stornorechnung“
+RECEIVABLE_LOCKED = 'Das ist {what}. Datum, Betrag, Steuer, Konten, Währung und Beleg-Nr. gibt {source} vor; sie lassen sich hier nicht ändern.'
+RECEIVABLE_WRONG = 'Das ist {what}, sie passt aber nicht zu ihr. Richtig wären: {values}.'
+RECEIVABLE_KEPT = 'Das ist {what}. Sie lässt sich nicht löschen.'
+RECEIVABLE_KEPT_STORNO = 'Das ist {what}, und zu ihr gibt es eine Stornorechnung. Sie lässt sich nicht löschen.'
+RECEIVABLE_KEPT_PAID = 'Das ist {what}, und zu ihr gibt es Zahlungen. Sie lässt sich erst löschen, wenn die Zahlungen an der Rechnung entfernt sind.'
+
+# Die Forderung einer Rechnung (``receivable_of``): die Rechnung, ob sie eine Stornorechnung ist, was sie in den Sätzen heißt (``what``, ``source``), was sie bucht (``booked``: Felder wie bei
+# ``insert_booking``) und was am Satz davon abweicht (``wrong``: Texte für den Nutzer, leer = er passt)
+AppReceivable = namedtuple('AppReceivable', 'invoice_id storno what source booked wrong')
+
+
+def _receivable_title(row):
+    """So beginnt der Text der Forderung, die die App zu dieser Rechnung (Spalte → Wert) bucht."""
+    return f"{'Stornorechnung' if row.get('InvoiceKind') == STORNO_KIND else 'Rechnung'} {row['InvoiceNumber']}"
+
+
+class ReceivableLocked(ValueError):
+    """Die Forderung einer Rechnung wird weder so geändert noch so gelöscht (``check_receivable_change``, ``delete_transaction``); ``str(exc)`` ist der Klartext für die
+    Oberfläche. Geprüft in der Transaktion, vor dem ersten Schreiben: Nichts ist geändert."""
+
+
+def _same_receivable_value(name, one, other):
+    """Derselbe Wert eines Feldes der Forderung? Geld auf die Minor Unit genau, ein Satz als Bruch oder Prozentzahl, leer und NULL gleich. Text in einer Zahlenspalte (so etwas schreibt
+    nur die SQL-Konsole) gleicht keinem Wert."""
+    try:
+        if name in ('amount', 'tax_amount'):
+            return to_minor(one or 0) == to_minor(other or 0)
+        if name == 'tax_rate':
+            one, other = ((rate or 0) if (rate or 0) <= 1 else rate / 100 for rate in (one, other))
+            return abs(one - other) < 1e-9
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+    if name == 'currency':
+        return (one or 'EUR') == (other or 'EUR')
+    return (one or None) == (other or None)
+
+
+def _euro_or_raw(value):
+    """Ein Geldwert der Datenbank (Minor Units) in Euro; was keine ganze Zahl ist, bleibt, wie es ist."""
+    return from_minor(value) if type(value) is int else value
 
 
 def payment_means_code(raw):
@@ -1289,26 +1334,22 @@ class InvoicesMixin:
         if existing:
             return existing[0]
         open_coa, debtor_coa = accounts
-        rate = row['TaxRate']
-        tax_rate = (rate if rate <= 1 else rate / 100) if rate and rate > 0 else None
+        return self.insert_booking(**self._receivable_fields(row), coa_id=debtor_coa, counter_coa_id=open_coa, booking_type='entry',
+                                   entry_form=FORM_TRANSFER, log_description="Offener Posten zur Rechnung", tx=tx)
+
+    @staticmethod
+    def _receivable_fields(row, group=None):
+        """Was die Forderung einer Rechnung trägt, als Felder von ``insert_booking`` (ohne die Konten) – die EINE Stelle für das Buchen und für den Vergleich
+        (``receivable_of``). ``row``: die Rechnung (Spalte → Wert, Minor Units); ``group``: die Satzgruppe der Zeile bei einem Beleg mit Steuersatz je Position."""
         customer = row['BuyerCompany'] or row['BuyerName'] or ''
-        label = 'Stornorechnung' if row.get('InvoiceKind') == STORNO_KIND else 'Rechnung'
-        return self.insert_booking(
-            date_booking=row['InvoiceDate'],
-            amount=from_minor(row['SumGross'] or 0),
-            recipient_client=customer,
-            contact_id=row['CustomerId'],
-            coa_id=debtor_coa,
-            counter_coa_id=open_coa,
-            currency=row['Currency'] or 'EUR',
-            tax_rate=tax_rate,
-            tax_amount=from_minor(row['TaxAmount']) if row['TaxAmount'] else None,
-            text=f"{label} {number} {customer}".strip(),
-            document_number=number,
-            booking_type='entry',
-            entry_form=FORM_TRANSFER,
-            log_description="Offener Posten zur Rechnung",
-            tx=tx)
+        rate = row['TaxRate']
+        if group is None:
+            gross, tax, tax_rate = row['SumGross'] or 0, row['TaxAmount'], (rate if rate <= 1 else rate / 100) if rate and rate > 0 else None
+        else:
+            gross, tax, tax_rate = group.gross, group.tax, booking_rate(group.pct)
+        return {'date_booking': row['InvoiceDate'], 'amount': from_minor(gross), 'recipient_client': customer, 'contact_id': row['CustomerId'],
+                'currency': row['Currency'] or 'EUR', 'tax_rate': tax_rate, 'tax_amount': from_minor(tax) if tax else None,
+                'text': f'{_receivable_title(row)} {customer}'.strip(), 'document_number': row['InvoiceNumber']}
 
     def _book_mixed_receivable(self, tx, row, accounts):
         """Die Forderungen einer Rechnung mit Steuersatz je Position in der Transaktion ``tx`` buchen: je Satzgruppe eine Zeile „Debitoren an
@@ -1324,26 +1365,10 @@ class InvoicesMixin:
         existing = [r[0] for r in self._receivable_rows(tx.conn, number)]
         if existing:
             return existing[0]
-        customer = row['BuyerCompany'] or row['BuyerName'] or ''
-        label = 'Stornorechnung' if row.get('InvoiceKind') == STORNO_KIND else 'Rechnung'
         first = None
         for group in self._mixed_groups(tx.conn, row['ID']):
-            booking_id = self.insert_booking(
-                date_booking=row['InvoiceDate'],
-                amount=from_minor(group.gross),
-                recipient_client=customer,
-                contact_id=row['CustomerId'],
-                coa_id=accounts['debtor'],
-                counter_coa_id=accounts['waiting'][group.pct],
-                currency=row['Currency'] or 'EUR',
-                tax_rate=booking_rate(group.pct),
-                tax_amount=from_minor(group.tax) if group.tax else None,
-                text=f"{label} {number} {customer}".strip(),
-                document_number=number,
-                booking_type='entry',
-                entry_form=FORM_TRANSFER,
-                log_description="Offener Posten zur Rechnung",
-                tx=tx)
+            booking_id = self.insert_booking(**self._receivable_fields(row, group), coa_id=accounts['debtor'], counter_coa_id=accounts['waiting'][group.pct],
+                                             booking_type='entry', entry_form=FORM_TRANSFER, log_description="Offener Posten zur Rechnung", tx=tx)
             first = booking_id if first is None else first
         return first
 
@@ -1425,6 +1450,103 @@ class InvoicesMixin:
         """IDs der Forderungsbuchungen einer Rechnung, die die App selbst gebucht hat (``_is_app_receivable``),
         gleich ob sie an einer Bankbewegung hängen."""
         return [booking_id for booking_id, _amount in self._app_receivable_amounts(conn, number).get(number, [])]
+
+    # ── Die Forderung in der Buchungsmaske und beim Löschen ──────────────────
+    def receivable_of(self, booking_id):
+        """``_receivable_of`` auf einer eigenen Verbindung – für die Buchungsmaske. Rein lesend."""
+        with self._reading() as conn:
+            return self._receivable_of(conn, booking_id)
+
+    def _receivable_of(self, conn, booking_id):
+        """Ist dieser Buchungssatz die Forderung, die die App zu einer Rechnung gebucht hat (``_is_app_receivable``, seine Beleg-Nr. gehört zu einer Rechnung, und die bucht auf dieses
+        Wartekonto)? Dann :class:`AppReceivable`, sonst ``None``. Bei einer Stornorechnung ist es ihre Gegenbuchung, bei Steuersatz je Position die Zeile EINES Satzes.
+
+        ``None`` auch, wenn dasselbe Wartekonto noch eine Forderung zu dieser Beleg-Nr. trägt, eine zweite der App oder die eines Imports: Eine ist zu viel, und der Nutzer muss sie löschen
+        können. Eine Zeile auf einem anderen Konto (eine Mahngebühr, ein falsches Wartekonto) ist kein Doppel – ohne diese hier ginge das Wartekonto nicht auf. ``None`` ebenso, wenn die
+        Werte der Rechnung nicht lesbar sind.
+
+        Einem Satz, dessen Text nicht der der App ist (Textimport, von Hand gebucht), hält ``wrong`` nur Betrag und Währung vor: Datum und Steuer nennt seine Quelle."""
+        receivable_sql, receivable_params = self._receivable_sql(conn.cursor())
+        found = conn.execute(
+            "SELECT DocumentNumber, CounterCOA_ID, COALESCE(SourceGroup, ''), DateBooking, Amount, TaxRate, TaxAmount, Currency, Text FROM Bookings "
+            f"WHERE ID = ? AND BookingType = 'entry' AND {receivable_sql}", [booking_id, *receivable_params]).fetchone()
+        if found is None or not self._is_app_receivable(found[2], found[1], self._waiting_coa_ids(conn)):
+            return None
+        number, counter = found[:2]
+        head = conn.execute("SELECT ID FROM Invoices WHERE InvoiceNumber = ? AND (DocumentType = 'invoice' OR DocumentType IS NULL)", (number,)).fetchone()
+        if head is None:
+            return None
+        row = invoice_row(conn, head[0])
+        if any(row_id != booking_id and other == counter for row_id, _parent, _source, _coa, other in self._receivable_rows(conn, number)):
+            return None
+        try:
+            booked = self._booked_receivable(conn, row, counter)
+        except (TypeError, ValueError, ArithmeticError):
+            booked = None
+        if booked is None:
+            return None
+        stored = {'date_booking': found[3], 'amount': _euro_or_raw(found[4]), 'tax_rate': found[5], 'tax_amount': _euro_or_raw(found[6]), 'currency': found[7]}
+        compared = stored if str(found[8] or '').startswith(_receivable_title(row)) else ('amount', 'currency')
+        shown = {'date_booking': lambda day: f'Datum {german_date(str(day))}', 'amount': lambda euro: f'Betrag {fmt_eur(euro, symbol=False)}',
+                 'tax_rate': lambda rate: f"Steuersatz {f'{rate * 100:g} %'.replace('.', ',') if rate else 'leer'}",
+                 'tax_amount': lambda euro: f"Steuerbetrag {fmt_eur(euro, symbol=False) if euro else 'leer'}", 'currency': lambda code: f'Währung {code}'}
+        wrong = [shown[name](booked[name]) for name in compared if not _same_receivable_value(name, stored[name], booked[name])]
+        storno = row.get('InvoiceKind') == STORNO_KIND
+        what, source = ((f'die Gegenbuchung der Stornorechnung {number}', 'die Stornorechnung') if storno
+                        else (f'die Forderung der Rechnung {number}', 'die Rechnung'))
+        return AppReceivable(head[0], storno, what, source, booked, wrong)
+
+    def _booked_receivable(self, conn, row, counter_coa_id):
+        """Was die Rechnung ``row`` auf dem Wartekonto ``counter_coa_id`` bucht (``_receivable_fields``). ``None``, wenn es nicht das Konto ihres Satzes (``OPEN_REVENUE_ACCOUNTS``) oder,
+        bei Steuersatz je Position, einer ihrer Satzgruppen ist – oder wenn deren Positionen nicht zu den Summen passen."""
+        (account_number,) = conn.execute('SELECT AccountNumber FROM ChartOfAccounts WHERE ID = ?', (counter_coa_id,)).fetchone()
+        if not has_mixed_rates(row.get('MixedTaxRates')):
+            expected, _name = self.OPEN_REVENUE_ACCOUNTS.get(self._tax_rate_key(row['TaxRate']), (None, None))
+            return self._receivable_fields(row) if account_number == expected else None
+        try:
+            groups = self._mixed_groups(conn, row['ID'])
+        except RateGroupsMismatch:
+            return None
+        for group in groups:
+            if (self._group_waiting_entry(group.pct) or (None,))[0] == account_number:
+                return self._receivable_fields(row, group)
+        return None
+
+    def check_receivable_change(self, conn, booking_id, fields):
+        """Bevor Buchungsmaske oder Bank-Editor einen Satz schreiben (``fields`` wie bei ``update_booking_fields``), in der Transaktion von ``conn``: Ist er die Forderung einer Rechnung
+        (``_receivable_of``), bleiben Datum, Betrag, Steuer, Konten, Währung und Beleg-Nr., wie sie sind – oder bekommen genau den Wert, den die Rechnung bucht: So lässt sich ein
+        Satz zurückstellen, der nicht mehr passt. Alles andere ist :class:`ReceivableLocked`; Empfänger, Text, Kunde und Steuerdatum sind frei. Sonst ginge das Debitorenkonto
+        nach der Zahlung nicht mehr auf, während die Rechnung als bezahlt dasteht."""
+        receivable = self._receivable_of(conn, booking_id)
+        if receivable is None:
+            return
+        names = ('date_booking', 'amount', 'tax_rate', 'tax_amount', 'coa_id', 'counter_coa_id', 'currency', 'document_number')
+        row = conn.execute(f"SELECT {', '.join(self._BOOKING_FIELD_COLUMNS[name] for name in names)} FROM Bookings WHERE ID = ?", (booking_id,)).fetchone()
+        for name, stored in zip(names, row):
+            if name not in fields:
+                continue
+            if name in ('amount', 'tax_amount'):
+                stored = _euro_or_raw(stored)
+            right = receivable.booked.get(name, stored)
+            if not any(_same_receivable_value(name, fields[name], value) for value in (stored, right)):
+                raise ReceivableLocked(RECEIVABLE_LOCKED.format(what=receivable.what, source=receivable.source))
+
+    def check_receivable_deletion(self, conn, booking_id):
+        """Bevor ``delete_transaction`` diesen Satz löscht, in der Transaktion von ``conn``: Die Forderung einer Rechnung bleibt stehen (:class:`ReceivableLocked`), solange etwas an ihr hängt –
+        Zahlungen buchen „… an Debitoren“ und „Wartekonto an …“ gegen sie, und eine Stornorechnung hat sie schon ausgeglichen; deren Gegenbuchung bleibt ebenso. Ohne beides darf sie
+        gehen: Jede Zahlung bucht dann „Erlöskonto an Bank“."""
+        receivable = self._receivable_of(conn, booking_id)
+        if receivable is None:
+            return
+        if receivable.storno:
+            sentence = RECEIVABLE_KEPT
+        elif has_storno(conn, receivable.invoice_id):
+            sentence = RECEIVABLE_KEPT_STORNO
+        elif conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ?', (receivable.invoice_id,)).fetchone():
+            sentence = RECEIVABLE_KEPT_PAID
+        else:
+            return
+        raise ReceivableLocked(sentence.format(what=receivable.what))
 
     def _receivable_removal(self, conn, number):
         """Welche Forderungsbuchungen einer Rechnung darf die App entfernen? Nur die, die sie selbst
@@ -1531,12 +1653,13 @@ class InvoicesMixin:
         return from_minor(free) if free > 0 else Decimal(0)
 
     def get_unallocated_bank_bookings(self, contact_id=None, contact_only=False,
-                                      limit=20):
+                                      limit=20, amount=None):
         """Bank-Zahlungseingänge mit freiem Rest (``_free_minor_sql``).
 
         Kandidaten für die Verknüpfung mit offenen Rechnungen (Import-Fall,
-        Über-/Sammelzahlungen). Buchungen des Kontakts stehen vorn, danach
-        Datum absteigend. contact_only=True filtert hart auf den Kontakt.
+        Über-/Sammelzahlungen). Bewegungen, deren freier Rest genau ``amount`` (Euro) ist, stehen
+        vorn, dann die des Kontakts, danach Datum absteigend. contact_only=True filtert hart auf
+        den Kontakt; ``limit=None``: alle.
 
         Returns: [(BookingID, DateBooking, RecipientClient, Contact_ID,
                    Amount€, Frei€)]
@@ -1554,20 +1677,21 @@ class InvoicesMixin:
                 WHERE b.BookingType = 'bank' AND b.Amount > 0 {contact_filter}
             )
             WHERE FreeMinor > 0
-            ORDER BY CASE WHEN ? IS NOT NULL AND Contact_ID = ? THEN 0 ELSE 1 END,
+            ORDER BY FreeMinor IS NOT ?,
+                     CASE WHEN ? IS NOT NULL AND Contact_ID = ? THEN 0 ELSE 1 END,
                      DateBooking DESC, ID DESC
             LIMIT ?
-        ''', free_params + params + [contact_id, contact_id, limit])
+        ''', free_params + params + [self._minor_opt(amount), contact_id, contact_id, -1 if limit is None else limit])
         rows = cursor.fetchall()
         conn.close()
         return [self._euro_row(r, 4, 5) for r in rows]
 
     def get_unallocated_outgoing_bookings(self, contact_id=None, contact_only=False,
-                                          limit=20):
+                                          limit=20, amount=None):
         """Bank-Zahlungsausgänge mit freiem Rest (``_outgoing_free_minor``: der Rest rechnet über ``bank_effect`` wie die
         Split-Summe, ein Import-Spiegel auf dem Konto der Bewegung verbraucht sie) – die Kandidaten für die Erstattung
-        einer Stornorechnung (``assign_storno_refund``). Wie ``get_unallocated_bank_bookings``: Buchungen des Kontakts stehen
-        vorn, danach Datum absteigend, ``contact_only=True`` filtert hart auf den Kontakt. Der Aufwand wächst linear mit dem
+        einer Stornorechnung (``assign_storno_refund``). Wie ``get_unallocated_bank_bookings``: Bewegungen mit genau dem freien Rest ``amount``
+        stehen vorn, dann die des Kontakts, danach Datum absteigend; ``contact_only=True`` filtert hart auf den Kontakt. Der Aufwand wächst linear mit dem
         Bestand: Der freie Rest aller Ausgänge kommt aus wenigen gesammelten Abfragen, nicht je Bewegung eine.
 
         Returns: [(BookingID, DateBooking, RecipientClient, Contact_ID,
@@ -1583,6 +1707,8 @@ class InvoicesMixin:
         rows.sort(key=lambda row: (row[1] or '', row[0]), reverse=True)            # Datum absteigend, dann ID absteigend
         if contact_id is not None:
             rows.sort(key=lambda row: row[3] != contact_id)                         # die des Kontakts zuerst (stabil)
+        if amount is not None:
+            rows.sort(key=lambda row: row[5] != to_minor(amount))                   # davor die mit genau diesem Betrag (stabil)
         return [self._euro_row(row, 4, 5) for row in rows[:limit]]
 
     def get_open_items_for_contact(self, contact_id):
@@ -1625,8 +1751,7 @@ class InvoicesMixin:
         open_invoices = invoices_with_status(PAYABLE_STATUSES)
         unsent_invoices = invoices_with_status(('finalized',))
         conn.close()
-        credits = self.get_unallocated_bank_bookings(contact_id, contact_only=True,
-                                                     limit=100)
+        credits = self.get_unallocated_bank_bookings(contact_id, contact_only=True, limit=None)      # alle: Der Saldo zählt sie
         storno_credits = self.get_storno_credits_for_contact(contact_id)
         saldo = (sum((r[4] for r in open_invoices), Decimal(0))
                  - sum((r[5] for r in credits), Decimal(0))

@@ -1565,6 +1565,8 @@ def revenue_coa_choice(db, tax_rate, selected=None, teaches=True, mixed=False, e
 # ersetzt der Aufrufer (Rechnungs-ID als Ganzzahl, Rückfrage über script_json).
 REFUND_CONFIRM_QUESTION = ('Erstattung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit '
                            'entfernt; das Guthaben des Kunden steht danach wieder aus.')
+PAYMENT_CONFIRM_QUESTION = ('Zahlungsverknüpfung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit entfernt. Die Bankbewegung bleibt; was sie von dieser '
+                            'Rechnung trägt (etwa die Beleg-Nr.), wird wieder leer.')
 
 _REFUND_SCRIPT = """    <script>
         // Das gewählte Erlöskonto ('' = es gibt kein Feld: die Kontierung ergibt sich aus den Zahlungen; null = Feld
@@ -1619,20 +1621,42 @@ _REFUND_SCRIPT = """    <script>
                 .then(data => {
                     if (data.success) { location.reload(); }
                     else { showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error'); }
-                });
+                })
+                .catch(error => { showMessage('Fehler: ' + appErrorText(error, 'Die Erstattung wurde nicht entfernt.'), 'error'); });
             });
         }
     </script>
 """
 
+# Wie viele freie Bankbewegungen eine Rechnung zum Zuordnen anbietet: gleich, und mit ``&movements=all`` höchstens. Vorn stehen die mit genau dem offenen Betrag, dann die des Kunden,
+# dann die jüngsten (``Database.get_unallocated_bank_bookings``, ``get_unallocated_outgoing_bookings``)
+MOVEMENTS_SHOWN = 20
+MOVEMENTS_ALL = 1000
 
-def _refund_box_html(db, invoice_id, invoice, refunds, credit):
+
+def _offered_movements(found, linked, all_movements, first=()):
+    """Die freien Bewegungen für die Tabelle und ob es weitere gibt: ``first`` (die Vorschläge), dann ``found(limit)`` ohne die schon zugeordneten (``linked``) – zusammen höchstens
+    ``MOVEMENTS_SHOWN`` bzw. mit ``all_movements`` ``MOVEMENTS_ALL``."""
+    limit = MOVEMENTS_ALL if all_movements else MOVEMENTS_SHOWN
+    known = set(linked) | {row[0] for row in first}
+    rows = list(first) + [row for row in found(limit + 1 + len(known)) if row[0] not in known]
+    return rows[:limit], len(rows) > limit
+
+
+def _more_movements_html(invoice_id, all_movements):
+    """Der Satz unter der Tabelle, wenn sie nicht alle freien Bewegungen zeigt – mit dem Weg zu den übrigen."""
+    way = ('Ist der Kunde an der Bankbewegung eingetragen, steht sie hier vorn.' if all_movements
+           else f'<a href="/invoice/edit?id={int(invoice_id)}&amp;movements=all#movements">Alle anzeigen</a>')
+    return f'        <p class="hint">Es gibt weitere freie Bankbewegungen. {way}</p>\n'
+
+
+def _refund_box_html(db, invoice_id, invoice, refunds, credit, all_movements=False):
     """Kasten der Stornorechnung zu ihren Zahlungen: Solange das Guthaben des Kunden offen ist (``credit`` > 0) oder es
     Erstattungen gibt, der Kasten „Erstattung“ (``Database.assign_storno_refund``) – solange Guthaben bleibt, zuerst die
     ausgehenden Bankbewegungen mit freiem Rest zum Zuordnen (Betrag vorbelegt mit dem kleineren von Guthaben und freiem
     Rest; Erlöskonto zu wählen, wenn sich keines ermitteln lässt), darunter die zugeordneten Erstattungen mit „Entfernen“.
     Sonst nur der Hinweis, dass einer Stornorechnung keine Zahlung zugeordnet wird. ``invoice``: ihre Zeile, ``refunds``:
-    ihre Zuordnungen (``Database.get_invoice_payments``), ``credit``: das Guthaben (Euro, ``Database.get_storno_credit``).
+    ihre Zuordnungen (``Database.get_invoice_payments``), ``credit``: das Guthaben (Euro, ``Database.get_storno_credit``), ``all_movements``: siehe ``_offered_movements``.
     Alle Werte aus der Datenbank sind maskiert; die Seite bleibt sonst schreibgeschützt."""
     credit = credit or 0
     if credit <= 0 and not refunds:
@@ -1658,9 +1682,9 @@ def _refund_box_html(db, invoice_id, invoice, refunds, credit):
             h += (f'        <p class="hint">{choice[1]}</p>\n'
                   f'        <p><label>Erlöskonto: {choice[0]}</label></p>\n')
         linked = {refund[2] for refund in refunds}
-        candidates = [c for c in db.get_unallocated_outgoing_bookings(invoice[13]) if c[0] not in linked]
+        candidates, more = _offered_movements(lambda limit: db.get_unallocated_outgoing_bookings(invoice[13], limit=limit, amount=credit), linked, all_movements)
         if candidates:
-            h += ('        <h4>Ausgehende Bankbewegung als Erstattung zuordnen</h4>\n'
+            h += ('        <h4 id="movements">Ausgehende Bankbewegung als Erstattung zuordnen</h4>\n'
                   '        <table class="refundTable">\n'
                   '            <tr><th>Datum</th><th>Empfänger/Auftragg.</th><th class="num">Betrag</th>'
                   '<th class="num">Frei</th><th class="num">Erstatten</th><th></th></tr>\n')
@@ -1674,7 +1698,7 @@ def _refund_box_html(db, invoice_id, invoice, refunds, credit):
                       % (_html.escape(str(b_date or '–')), _html.escape(str(b_recipient or '')),
                          _html.escape(fmt_eur(b_amount)), _html.escape(fmt_eur(b_free) + match_mark), int(b_id),
                          format_plain(to_minor(min(credit, b_free))), int(b_id)))
-            h += '        </table>\n'
+            h += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more else '')
         else:
             h += ('        <p class="hint">Es gibt keine ausgehende Bankbewegung mit freiem Rest, die sich als '
                   'Erstattung zuordnen ließe.</p>\n')
@@ -1827,13 +1851,14 @@ def document_submenu(active):
     ])
 
 
-def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=None, err=None):
+def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=None, err=None, all_movements=False):
     """Generate invoice list page with search and filter
 
     copy_from: ID einer Quellrechnung – das Formular öffnet sich dann als
     neue Rechnung mit deren Inhalten (todo #4).
     err: Grund, warum eine Aktion abgelehnt wurde (z. B. das Löschen einer versendeten Rechnung) –
     Klartext, kommt als Meldung auf die Seite.
+    all_movements: alle freien Bankbewegungen zum Zuordnen anbieten (``_offered_movements``).
     """
     filters = filters or {}
 
@@ -2041,7 +2066,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
                 ).replace('__DELETE_SENT_BEFORE__', script_json(delete_question(True)))
     s+= '</div><!-- Ende gridLeftCol -->'
     s+= '<div class="gridRightCol" style="order:2">'
-    s+= _invoice_form_html(db, invoice_id, copy_from)
+    s+= _invoice_form_html(db, invoice_id, copy_from, all_movements)
     s+= '</div><!-- Ende gridRightCol --></div><!-- Ende grid2Cols -->'
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
@@ -2095,7 +2120,7 @@ def _preview_website(contact):
     return f'<span class="footer-label">Web</span> {_html.escape(site)}<br>\n' if site else ''
 
 
-def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
+def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_movements=False):
     """Generate invoice form HTML block (no page wrapper).
 
     copy_from: ID einer Quellrechnung. Deren Inhalte füllen das Formular, es
@@ -2319,7 +2344,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
             values = {'QUESTION': script_json(cancel_question(invoice_number_text) if can_cancel
                                               else late_cancel_question(invoice_number_text)),
                       'REISSUE_QUESTION': script_json(reissue_question(invoice_number_text)),
-                      'DATE_FIELD': script_json({'label': 'Stornodatum:', 'min': invoice_day, 'max': today_iso,
+                      'DATE_FIELD': script_json({'label': 'Stornodatum:', 'min': invoice_day, 'max': max(today_iso, invoice_day),
                                                  'value': max(today_iso, invoice_day), 'error': STORNO_DATE_ERROR})}
             # in einem Durchgang: Die Rechnungsnummer in der Frage darf kein Platzhalter sein
             cancel_script = re.sub(r'__(QUESTION|REISSUE_QUESTION|DATE_FIELD)__', lambda m: values[m.group(1)],
@@ -3497,7 +3522,7 @@ function copyInvoiceAsNew(invId) {{
     # Einer Stornorechnung lassen sich keine Zahlungen zuordnen: statt des Kastens ein Hinweis – solange das Guthaben des
     # Kunden aber offen ist oder es Erstattungen gibt, der Kasten „Erstattung“
     if is_storno:
-        s += _refund_box_html(db, invoice_id, existing_invoice, existing_payments, storno_credit)
+        s += _refund_box_html(db, invoice_id, existing_invoice, existing_payments, storno_credit, all_movements)
 
     # Payment history section (edit mode only)
     if is_edit_mode and invoice_id and not is_storno:
@@ -3600,9 +3625,6 @@ function copyInvoiceAsNew(invId) {{
                 skonto_html, skonto_bookable = '', False
             s += skonto_html
             linked_booking_ids = {p[2] for p in existing_payments}
-            candidates = [c for c in
-                          db.get_unallocated_bank_bookings(existing_invoice[13])
-                          if c[0] not in linked_booking_ids]
             # Die Bewegungen, die laut Rechnungsnummer im Verwendungszweck, Betrag und Kunde zu dieser Rechnung passen, stehen zuerst (in der Rangfolge
             # von ``rank_movements``), danach die übrigen wie bisher; die Begründung steht klein unter dem Auftraggeber. Der Haken „✓“ bei
             # gleichem Betrag bleibt. Es wird nur vorgeschlagen – zugeordnet wird mit „Verknüpfen“.
@@ -3613,11 +3635,11 @@ function copyInvoiceAsNew(invId) {{
                 traceback.print_exc()               # der volle Fehler nur ins Server-Log
                 suggested = []
             reasons = {movement['id']: reason_text(pair) for pair, movement in suggested}
-            candidates = ([(m['id'], m['date'], m['recipient'], m['contact_id'], from_minor(m['total_minor']), from_minor(m['amount_minor']))
-                           for _pair, m in suggested]
-                          + [c for c in candidates if c[0] not in reasons])
+            candidates, more_movements = _offered_movements(
+                lambda limit: db.get_unallocated_bank_bookings(existing_invoice[13], limit=limit, amount=open_due), linked_booking_ids, all_movements,
+                first=[(m['id'], m['date'], m['recipient'], m['contact_id'], from_minor(m['total_minor']), from_minor(m['amount_minor'])) for _pair, m in suggested])
             if candidates:
-                s += '''        <h4>Vorhandene Buchung verknüpfen</h4>
+                s += '''        <h4 id="movements">Vorhandene Buchung verknüpfen</h4>
         <table style="width:100%; border-collapse:collapse;">
             <tr style="background:#f5f5f5;">
                 <th style="padding:6px 8px; text-align:left;">Datum</th>
@@ -3648,7 +3670,7 @@ function copyInvoiceAsNew(invId) {{
                 <td style="padding:6px 8px;"><button onclick="linkPayment({b_id}, this)" class="coloredButton btn-sm bg-blue">Verknüpfen</button></td>
             </tr>
 '''
-                s += '        </table>\n'
+                s += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more_movements else '')
                 if skonto_bookable:
                     s += ('        <script>var SKO_ROWS = ' + script_json([int(c[0]) for c in candidates]) + ';\n'
                           + SKONTO_JS + SKONTO_INVOICE_JS + 'skoInvoiceInit();\n        </script>\n')
@@ -3706,7 +3728,7 @@ function copyInvoiceAsNew(invId) {{
             }});
         }}
         function deletePayment(paymentId) {{
-            showConfirm('Zahlungsverkn\u00fcpfung wirklich entfernen? Die von der App daf\u00fcr angelegten Buchungss\u00e4tze werden mit entfernt.', function() {{
+            showConfirm({script_json(PAYMENT_CONFIRM_QUESTION)}, function() {{
                 fetch('/invoice/delete-payment', {{
                     method: 'POST',
                     headers: {{'Content-Type': 'application/json'}},
@@ -3716,7 +3738,8 @@ function copyInvoiceAsNew(invId) {{
                 .then(data => {{
                     if (data.success) {{ location.reload(); }}
                     else {{ showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error'); }}
-                }});
+                }})
+                .catch(error => {{ showMessage('Fehler: ' + appErrorText(error, 'Die Zahlungsverknüpfung wurde nicht entfernt.'), 'error'); }});
             }});
         }}
     </script>

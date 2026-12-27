@@ -35,7 +35,7 @@ import sqlite3
 from collections import defaultdict, namedtuple
 from decimal import ROUND_HALF_UP, Decimal
 
-from money import SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered
+from money import SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered, tax_from_gross
 from tax_groups import (MAX_RATE_BP, MIN_RATE_BP, RateGroupsMismatch, booked_fault, booking_rate, bp_pct, group_label, item_rate_of, mixed_groups,
                         pct_text, rate_pct, refund_pool, split_payment, split_skonto)
 from .matching import FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, receivables_covered, settled_transit_coa_ids
@@ -760,6 +760,10 @@ def _id_or_none(value):
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+class AssignmentGone(ValueError):
+    """Die Zuordnung (``InvoicePayments``), die entfernt werden soll, gibt es nicht (mehr) – ``unassign_invoice_payment``."""
 
 
 class BankChangeRefused(ValueError):
@@ -2525,11 +2529,11 @@ class InvoicePaymentsMixin:
         if status not in RECEIVABLE_STATUSES:
             self._drop_receivable(conn, invoice_id, number)
 
-    def _unassign(self, conn, payment_id):
+    def _unassign(self, conn, payment_id, refill=True):
         """Eine Zuordnung samt ihren Buchungssätzen in der Transaktion von ``conn`` entfernen.
 
         Die Sätze gehen nur mit, wenn für das Paar (Rechnung, Bewegung) keine weitere
-        Zuordnung bleibt (Doppel aus Altbeständen). Returns die Rechnungs-ID oder ``None``,
+        Zuordnung bleibt (Doppel aus Altbeständen). ``refill``: siehe ``_erase_traces``. Returns die Rechnungs-ID oder ``None``,
         wenn es die Zuordnung nicht gibt."""
         row = conn.execute('SELECT ip.InvoiceID, ip.BookingID, i.InvoiceNumber '
                            'FROM InvoicePayments ip JOIN Invoices i ON i.ID = ip.InvoiceID '
@@ -2542,9 +2546,97 @@ class InvoicePaymentsMixin:
                             (invoice_id, booking_id)).fetchone():
             children = self._payment_children(conn, booking_id, number)
             if children:
-                self._delete_booking_rows(conn, children)
+                traces = self._movement_traces(conn, invoice_id, booking_id, self._payment_revenue_coa(conn, children))
+                self._delete_payment_rows(conn, booking_id, children)
+                self._erase_traces(conn, booking_id, traces, refill)
         self._after_payment_removed(conn, invoice_id)
         return invoice_id
+
+    def _delete_payment_rows(self, conn, bank_id, row_ids):
+        """Buchungssätze einer Zahlung unter der Bankbewegung ``bank_id`` löschen, in der Transaktion von ``conn``. Hängt an einem ein Beleg, hängt er danach an
+        der Bankbewegung – jeder Beleg einmal, mit der Art seiner ersten Verknüpfung."""
+        conn.execute('INSERT OR IGNORE INTO BookingDocuments (Booking_ID, Document_ID, RelationType) SELECT ?, Document_ID, RelationType '
+                     f"FROM BookingDocuments WHERE Booking_ID IN ({','.join('?' * len(row_ids))}) ORDER BY Booking_ID, ID", [bank_id, *row_ids])
+        self._delete_booking_rows(conn, row_ids)
+
+    # ── Was eine Zuordnung an der Bankzeile hinterlässt ──────────────────────
+    @classmethod
+    def _movement_traces(cls, conn, invoice_id, booking_id, revenue_coa_id):
+        """Was die Zeile der Bankbewegung ``booking_id`` durch die Zuordnung zu diesem Beleg zeigt, als Felder von ``backfill_booking_fields`` – die EINE Stelle für
+        das Nachtragen (``trace_assignment``) und das Zurücknehmen (``_erase_traces``). Reine Anzeige: Gebucht ist die Zahlung in ihren Sätzen, und das Erlöskonto je
+        Steuersatz lernt ``resolve_revenue_coa`` nur aus ihnen.
+
+        Kunde und Beleg-Nr.; bei einem Beleg mit EINEM Satz dazu das Erlöskonto, auf das die Zuordnung gebucht hat (``revenue_coa_id``), sein Satz und die Steuer, die im
+        Betrag der ganzen Bewegung steckt. Bei Steuersatz je Position (``MixedTaxRates``) gibt es kein EINES Konto und keinen EINEN Satz (der Kopfsatz ist ein Platzhalter).
+        Die Erstattung einer Stornorechnung hinterlässt nur den Kunden: Ohne ihn füllte die Bankmaske ihn beim ersten Speichern ein (sie zeigt den Kontakt der Sätze
+        darunter), und „Öffnen und unverändert speichern“ änderte etwas."""
+        customer_id, number, rate, mixed, kind = conn.execute(
+            'SELECT CustomerId, InvoiceNumber, TaxRate, MixedTaxRates, InvoiceKind FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
+        if kind == STORNO_KIND:
+            return {'contact_id': customer_id}
+        traces = {'contact_id': customer_id, 'document_number': number}
+        if has_mixed_rates(mixed):
+            return traces
+        traces['coa_id'] = revenue_coa_id
+        tax_rate = cls._booking_tax_rate(rate) if isinstance(rate, (int, float)) else None       # Text in einer Zahlenspalte (SQL-Konsole) darf das Entfernen einer Zahlung …
+        if tax_rate:
+            amount = conn.execute('SELECT Amount FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()[0]
+            readable = type(amount) is int                                                      # … nicht scheitern lassen
+            traces['tax_rate'] = tax_rate
+            traces['tax_amount'] = from_minor(round_minor(tax_from_gross(abs(amount), round(tax_rate * 100, 4)), 2)) if readable else None
+        return traces
+
+    def trace_assignment(self, invoice_id, booking_id, revenue_coa_id=None):
+        """Nach einer Zuordnung an der Bankzeile eintragen, was dort noch leer ist (``_movement_traces``) – ein eigener Schritt der Oberfläche in eigener Transaktion:
+        Scheitert er, steht die Zuordnung trotzdem."""
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            if tx.conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?', (invoice_id, booking_id)).fetchone():       # inzwischen wieder entfernt?
+                self._backfill_in(tx.conn, booking_id, **self._movement_traces(tx.conn, invoice_id, booking_id, revenue_coa_id))
+
+    def _erase_traces(self, conn, booking_id, traces, refill=True):
+        """Eine Zuordnung ist mit ihren Sätzen entfernt: Was die Bankzeile noch genau so zeigt, wie die Zuordnung es eingetragen hat (``traces``), wird wieder leer – sonst gehörte
+        die Bewegung in Liste, Maske und Kontakt-Saldo weiter zur falschen Rechnung, und die nächste Zuordnung füllte nur, was leer ist. Was anders dasteht, bleibt; der Steuerbetrag
+        geht mit seinem Satz. Hängt noch eine andere Rechnung an der Bewegung (die älteste Zuordnung mit Sätzen), gelten für die geleerten Felder deren Werte – ``refill=False``, wenn
+        der Aufrufer sie gleich selbst füllt (der Umzug auf eine Ersatzrechnung).
+
+        **Der Kunde bleibt, wenn die Bank ihn als Auftraggeber oder Empfänger nennt** (``_contact_named``): Dann gehört ihm das Geld auch ohne die Rechnung und steht als sein Guthaben da.
+        Er bleibt auch, wenn noch eine andere Rechnung desselben Kunden an der Bewegung hängt, mit oder ohne Sätze der App.
+
+        Nicht angefasst wird eine Bewegung aus der WISO-Datenbank (``SourceGroup``): Was dort steht, nennt die Quelle."""
+        columns = {name: self._BOOKING_FIELD_COLUMNS[name] for name in traces}
+        found = conn.execute(f"SELECT RecipientClient, {', '.join(columns.values())} FROM Bookings WHERE ID = ? AND BookingType = 'bank' AND COALESCE(SourceGroup, '') = ''",
+                             (booking_id,)).fetchone()
+        if found is None:
+            return
+        recipient, *row = found
+
+        def same(name, stored):
+            value = traces[name]
+            if value is None or stored is None:
+                return False
+            if name == 'tax_rate':
+                return isinstance(stored, (int, float)) and abs(stored - value) < 1e-9
+            return stored == (to_minor(value) if name == 'tax_amount' else value)
+
+        erased = {name for name, stored in zip(columns, row) if same(name, stored)}
+        if 'tax_rate' in erased:
+            erased.add('tax_amount')
+        if 'contact_id' in erased and (self._contact_named(conn, recipient) == traces['contact_id'] or conn.execute(
+                'SELECT 1 FROM InvoicePayments ip JOIN Invoices i ON i.ID = ip.InvoiceID WHERE ip.BookingID = ? AND i.CustomerId = ?', (booking_id, traces['contact_id'])).fetchone()):
+            erased.remove('contact_id')
+        if not erased:
+            return
+        conn.execute(f"UPDATE Bookings SET {', '.join(f'{columns[name]} = NULL' for name in columns if name in erased)} WHERE ID = ?", (booking_id,))
+        if not refill:
+            return
+        for other_id, number in conn.execute('SELECT ip.InvoiceID, i.InvoiceNumber FROM InvoicePayments ip JOIN Invoices i ON i.ID = ip.InvoiceID '
+                                             'WHERE ip.BookingID = ? ORDER BY ip.ID', (booking_id,)).fetchall():
+            children = self._payment_children(conn, booking_id, number)
+            if children:
+                others = self._movement_traces(conn, other_id, booking_id, self._payment_revenue_coa(conn, children))
+                self._backfill_in(conn, booking_id, **{name: value for name, value in others.items() if name in erased})
+                break
 
     def unassign_invoice_payment(self, payment_id):
         """Eine Zuordnung entfernen: ihre Buchungssätze, die Zuordnung selbst, danach die
@@ -2564,7 +2656,9 @@ class InvoicePaymentsMixin:
         **Eine Zahlung geht nicht, solange eine andere Zuordnung derselben Rechnung ein Skonto trägt** (``SKONTO_REMOVAL_REFUSED``, ``_refund_removal_blocker``): Erst die Zahlung mit dem Skonto
         entfernen (oder beide zusammen) – das Skonto gehört zu der Zahlung, die die Rechnung schließt.
 
-        Returns die Rechnungs-ID; ``ValueError``, wenn es die Zuordnung nicht gibt, :class:`PaymentRemovalRefused` (auch ein
+        Die Bankzeile trägt danach nichts mehr von der Rechnung (``_erase_traces``), und ein Beleg an einem der Sätze hängt an ihr (``_delete_payment_rows``).
+
+        Returns die Rechnungs-ID; :class:`AssignmentGone`, wenn es die Zuordnung nicht gibt, :class:`PaymentRemovalRefused` (beides
         ``ValueError``), wenn das Guthaben sonst negativ würde oder ein Skonto an der Rechnung stehen bliebe."""
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
@@ -2573,7 +2667,7 @@ class InvoicePaymentsMixin:
                 raise PaymentRemovalRefused(blocker)
             invoice_id = self._unassign(tx.conn, payment_id)
         if invoice_id is None:
-            raise ValueError(f"InvoicePayment {payment_id} not found")
+            raise AssignmentGone(f"InvoicePayment {payment_id} not found")
         return invoice_id
 
     @classmethod
@@ -2677,7 +2771,7 @@ class InvoicePaymentsMixin:
         for payment_id in payment_ids:
             self._unassign(conn, payment_id)
         if conn.execute('SELECT 1 FROM Bookings WHERE ID = ?', (child_id,)).fetchone():
-            self._delete_booking_rows(conn, [child_id])
+            self._delete_payment_rows(conn, row[0], [child_id])
 
     def _assigned_bank_change_blocker(self, conn, bank_id, stored, fields):
         """Klartext, wenn ``fields`` – die Spalten, die der Aufrufer an der Bankbewegung ``bank_id`` schreibt (Namen und Euro-Werte
@@ -3035,7 +3129,7 @@ class InvoicePaymentsMixin:
             log_length = len(tx.log)
             try:
                 conn.execute('SAVEPOINT payment_move')
-                self._unassign(conn, pay_id)
+                self._unassign(conn, pay_id, refill=False)
                 rebooked = booked(self._assign_in_tx(tx, new_id, bank_id, part, new_context), part)
                 if rebooked and amount > part:
                     rebooked = booked(self._assign_in_tx(
@@ -3043,7 +3137,9 @@ class InvoicePaymentsMixin:
                         {'tax_rate': old_rate, 'account_id': account_id, 'bank_coa': move['bank_coas'][account_id],
                          'revenue_coa': revenue_coa_old, 'bank_coa_ids': move['bank_coa_ids']},
                         allow_cancelled=True), amount - part)
-                if not rebooked:
+                if rebooked:
+                    self._backfill_in(conn, bank_id, **self._movement_traces(conn, new_id, bank_id, revenue_coa_new))
+                else:
                     conn.execute('ROLLBACK TO payment_move')
                     del tx.log[log_length:]
                 conn.execute('RELEASE payment_move')
@@ -3120,6 +3216,11 @@ class InvoicePaymentsMixin:
                                  Buchungen („Forderung“ der Rechnung, Gegenbuchung der Stornorechnung);
         * ``legacy_cancelled_open`` eine von Hand stornierte Rechnung ohne Stornorechnung, deren
                                  Forderung noch in den Büchern steht;
+        * ``receivable_mismatch`` die Forderung der App steht nicht mit dem Betrag der Rechnung in den Büchern (geändert, oder
+                                 zweimal gebucht) – bei Steuersatz je Position meldet das ``rate_split_mismatch``;
+        * ``receivable_without_invoice`` die Forderung der App trägt eine Beleg-Nr., zu der es keine Rechnung gibt, ihr Text nennt aber eine
+                                 vorhandene (nur ohne ``invoice_id``). Ohne so einen Text ist es kein Befund: Ein Import kennt Forderungen zu
+                                 Rechnungen, die nie in der App waren;
         * ``refund_exceeds_credit`` zu einer Stornorechnung ist mehr erstattet als zur stornierten Rechnung
                                  gezahlt wurde (Σ Zuordnungen beider Belege < 0). Die App lässt es auf keinem Weg
                                  mehr entstehen (``_refund_removal_blocker``); die Kategorie meldet Eingriffe an
@@ -3152,8 +3253,8 @@ class InvoicePaymentsMixin:
 
         ``no_settlement`` und ``transfer_mismatch`` betrachten nur Zuordnungen, deren Buchung
         eine Bankbewegung ohne Sätze mit Quellklammer (``SourceGroup``) ist: Der WISO-Import
-        liefert seine Sätze selbst (und kennt Barzahlungen ohne Bankbewegung). Die beiden
-        letzten Kategorien zählen nur Forderungen, die die App selbst gebucht hat
+        liefert seine Sätze selbst (und kennt Barzahlungen ohne Bankbewegung). ``storno_counter_mismatch``, ``legacy_cancelled_open``,
+        ``receivable_mismatch`` und ``receivable_without_invoice`` zählen nur Forderungen, die die App selbst gebucht hat
         (``_app_receivable_amounts``), damit ein Import keinen Fehlalarm auslöst; ein intaktes Paar
         mit Guthaben (Zahlungen an der stornierten Rechnung) ergibt keinen Befund.
 
@@ -3386,12 +3487,25 @@ class InvoicePaymentsMixin:
 
         # Die Forderungen der App werden für alle Paare und Rechnungen zusammen einmal gelesen – je Rechnung nachzuschlagen
         # wäre quadratisch (``DocumentNumber`` ist nicht indiziert). Der Filter auf eine Rechnung liest gezielt.
-        app_receivables = self._app_receivable_amounts(conn) if invoice_id is None and (pairs or legacy) else None
+        app_receivables = self._app_receivable_amounts(conn) if invoice_id is None and with_receivable else None
 
         def app_receivables_of(number):
             if app_receivables is not None:
                 return app_receivables.get(number, [])
             return self._app_receivable_amounts(conn, number).get(number, [])
+
+        # Die Forderung einer Rechnung mit EINEM Satz steht genau mit ihrem Betrag in den Büchern – je Steuersatz prüft das ``_rate_findings``
+        for inv, number, gross in conn.execute(
+                "SELECT i.ID, i.InvoiceNumber, COALESCE(i.SumGross, 0) FROM Invoices i "
+                f"WHERE {is_invoice}{only} AND NOT (typeof(i.MixedTaxRates) = 'integer' AND i.MixedTaxRates = 1) ORDER BY i.InvoiceNumber", only_params).fetchall():
+            receivable = app_receivables_of(number) if number in with_receivable else None
+            booked = sum(amount for _booking_id, amount in receivable if type(amount) is int) if receivable else gross
+            if booked != gross:
+                ids = ', '.join(f'#{booking_id}' for booking_id, _amount in receivable)
+                add('receivable_mismatch', inv, number,
+                    f'Die Forderung ({ids}) steht mit {euro(booked)} in den Büchern, die Rechnung lautet über {euro(gross)}.')
+        if invoice_id is None:
+            findings.extend(self._strayed_receivables(conn))
 
         for original_id, original_number, storno_number in pairs:
             has_receivable = bool(app_receivables_of(original_number))
@@ -3427,6 +3541,26 @@ class InvoicePaymentsMixin:
                 f'{original_number} gezahlt wurde ({euro(paid)}).')
 
         findings.extend(self._rate_findings(conn, invoice_id))
+        return findings
+
+    def _strayed_receivables(self, conn):
+        """Die Befunde ``receivable_without_invoice``: Forderungen der App, deren Beleg-Nr. keiner Rechnung (mehr) gehört, während ihr Text („Rechnung <Nr.> <Kunde>“,
+        ``Database._receivable_fields``) eine vorhandene nennt. Rein lesend, zwei Abfragen, gleich wie groß der Bestand ist."""
+        receivable_sql, receivable_params = self._receivable_sql(conn.cursor(), alias='r')
+        rows = conn.execute(
+            "SELECT r.ID, COALESCE(r.DocumentNumber, ''), r.Amount, r.Text, COALESCE(r.SourceGroup, ''), r.CounterCOA_ID FROM Bookings r "
+            f"WHERE r.BookingType = 'entry' AND r.Text LIKE 'Rechnung %' AND {receivable_sql} "
+            'AND NOT EXISTS (SELECT 1 FROM Invoices i WHERE i.InvoiceNumber = r.DocumentNumber) ORDER BY r.ID', receivable_params).fetchall()
+        invoices = dict(conn.execute("SELECT InvoiceNumber, ID FROM Invoices WHERE DocumentType = 'invoice' OR DocumentType IS NULL")) if rows else {}
+        waiting_ids = self._waiting_coa_ids(conn)
+        findings = []
+        for booking_id, number, amount, text, source_group, counter in rows:
+            words = str(text).split(' ')[1:]                # die Nummer kann Leerzeichen enthalten: der längste Anfang, den es als Rechnung gibt
+            named = next((start for end in range(len(words), 0, -1) if (start := ' '.join(words[:end])) in invoices), None)
+            if named is not None and self._is_app_receivable(source_group, counter, waiting_ids):
+                carries = f'die Beleg-Nr. „{number}“, zu der es keine Rechnung gibt.' if number else 'keine Beleg-Nr.'
+                findings.append({'category': 'receivable_without_invoice', 'invoice_id': invoices[named], 'invoice_number': named,
+                                 'text': f'Die Forderung #{booking_id} ({fmt_eur(from_minor(amount if type(amount) is int else 0))}) dieser Rechnung trägt {carries}'})
         return findings
 
     def _rate_findings(self, conn, invoice_id):

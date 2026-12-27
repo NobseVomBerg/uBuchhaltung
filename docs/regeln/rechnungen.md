@@ -170,7 +170,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   - **Erlöskonto je Satz:** `_group_revenue_coa` (`resolve_revenue_coa` über `booking_rate`; 0 % hat bewusst keines, nie 4184/4185).
     Der Nutzer wählt keines (`revenue_coa_choice(mixed=…)` leer, `MIXED_NO_REVENUE_COA`). Gelernt wird aus `Bookings.TaxRate` des
     Satzes (`_learned_revenue_coa`), nie aus dem Kopf.
-  - Bankzeile bekommt nur Kunde und Beleg-Nr. (`_backfill_booking_skr`). Entfernen nimmt die ganze Zuordnung mit; Stufe 7 löst die
+  - Bankzeile bekommt nur Kunde und Beleg-Nr. (`_movement_traces`). Entfernen nimmt die ganze Zuordnung mit; Stufe 7 löst die
     Forderungszeilen gemeinsam (`zahlungen.md`).
   - **Skonto:** je Satz – ein Satz „Skonto-Konto an Bank“ je Gruppe, auf die Skonto entfällt (`tax_groups.split_skonto`, nur 19 %, 7 % und steuerfrei), siehe `zahlungen.md`.
 - **Stornieren** (`cancel_invoice`): Vorprüfung liest die Gruppen (nicht buchbar: 409 `MIXED_GROUPS_MISMATCH`/`MIXED_GROUP_NOT_POSITIVE`
@@ -498,7 +498,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 
 - **Route** `POST /invoice/cancel`, JSON `{"invoiceId", "date"}` (`invoiceId` streng Ganzzahl), in `_JSON_PATHS` und
   `_POST_ONLY_JSON_PATHS` (CSRF und Herkunft, GET 405). Knopf „Stornieren …“ nur bei Brutto > 0, mit Rückfrage und Stornodatum
-  (vorbelegt heute, nicht vor Rechnungsdatum, nicht nach heute).
+  (vorbelegt heute, nicht vor Rechnungsdatum, nicht nach heute; trägt die Rechnung selbst ein späteres Datum, geht genau dieses).
 - **Stornorechnung:** Nummer aus dem Kreis des **Jahres des Stornodatums** (`allocate_invoice_number`), Kopf der Ursprungsrechnung (auch Leistungszeitraum und
   Zahlungsart) ohne Fälligkeit und Skonto, `PaymentTerms` = `STORNO_PAYMENT_TEXT`, `InvoiceKind='storno'`, `CancelsInvoiceId`, Status `sent` mit `SentAt`,
   **Summen exakt negiert** (Minor Units × −1, nichts neu gerechnet), Positionen mit negativer Menge und positivem Einzelpreis,
@@ -507,7 +507,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Gegenbuchung, Neuberechnung) – ganz oder gar nicht, keine Nummer verbraucht. Konten der Forderung vorher in eigenen Verbindungen,
   erst wenn sich die Rechnung stornieren lässt.
 - Abgelehnt mit Klartext, nichts geschrieben: Stornodatum kein ISO-Datum, vor dem Rechnungsdatum oder **in der Zukunft** (400;
-  maßgeblich `_today()`, Ortsdatum des Servers – sonst entstünde ein Nummernkreis 2062; nur Demodaten übergeben `today`); unbekannte
+  maßgeblich `_today()`, Ortsdatum des Servers, bei einer vordatierten Rechnung ihr Datum – sonst entstünde ein Nummernkreis 2062; nur Demodaten übergeben `today`); unbekannte
   ID/Angebot (404); Stornorechnung, Entwurf/abgeschlossen, schon storniert mit Stornorechnung, unbekannter Status, Brutto ≤ 0, schon
   eine Stornorechnung (409; eindeutiger Index auf `CancelsInvoiceId` zusätzlich). Verweis ins Leere (`ForeignKeyError`): Klartext, 409.
 - **Die Forderung wird nie gelöscht:** Hat die App sie gebucht (`_is_app_receivable`, wie `_receivable_removal`, nur ohne Rücksicht auf

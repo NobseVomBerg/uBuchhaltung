@@ -165,7 +165,7 @@ class _Movement:
     """Eine Bewegung, einmal für alle Paare vorbereitet: die gekappten Felder, **die von der Bank kommen** (Verwendungszweck und Empfänger), ihre
     normalisierte Form, deren Verbindung (``haystack``: ``|`` ist kein Zeichen einer Nummer, über die Grenze eines Feldes hinweg trifft also nichts)
     und die Namenswörter des Empfängers. Beleg-Nr. und Kontakt der Bankzeile zählen bewusst NICHT: Eine Zuordnung trägt beides aus der Rechnung
-    ein (``_backfill_booking_skr``), und es bleibt nach dem Entfernen stehen – eine falsch zugeordnete und wieder gelöste Rechnung wäre sonst der
+    ein (``Database.trace_assignment``), und in älteren Beständen steht es auch nach dem Entfernen noch da – eine falsch zugeordnete und wieder gelöste Rechnung wäre sonst der
     stärkste Vorschlag, mit einer Begründung, die nicht stimmt."""
     __slots__ = ('id', 'amount', 'day', 'fields', 'normalized', 'haystack', 'words')
 
