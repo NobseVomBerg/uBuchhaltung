@@ -69,7 +69,7 @@ def test_the_mask_shows_to_the_cent_what_the_server_stores(world, entries, tmp_p
                 type(rows()[i].querySelector('.item-price'), fields[1]);
                 choose(rows()[i], fields[2]);
             }});
-            sent.length = 0;
+            sent.length = 0; docSending = false;                    // die Antwort auf das vorige Speichern kommt hier nie
             {SAVE_FUNCTION[kind]}();
             shown.push({{net: text('sum_net'), tax: text('tax_amount'), gross: text('sum_gross'), rates: snap().rateRows,
                         rows: rows().map(function (row) {{ return row.querySelector('.item-total').textContent; }}), data: sent[0].body || sent[0]}});

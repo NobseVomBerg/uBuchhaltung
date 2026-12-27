@@ -509,7 +509,8 @@ def test_the_dates_of_a_loaded_invoice_go_through(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('invoice', world, invoice_id), 'invoice', 'saveInvoice();'), 'invoice')
 
     assert payload['invoiceDate'] == '2026-06-07' and payload['deliveryDate'] == '2026-06-05'
-    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {'success': True, 'invoice_id': invoice_id}
+    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {
+        'success': True, 'invoice_id': invoice_id, 'loadedState': world.db.invoice_state(invoice_id)}
     assert cells(world.db, invoice_id) == ('text', '2026-06-07', 'text', '2026-06-05')
 
 
@@ -521,7 +522,8 @@ def test_the_dates_the_mask_sends_for_a_leap_day_go_through(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('invoice', world, invoice_id), 'invoice', program), 'invoice')
 
     assert payload['invoiceDate'] == '2024-02-29' and payload['deliveryDate'] == '2024-02-29'
-    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {'success': True, 'invoice_id': invoice_id}
+    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {
+        'success': True, 'invoice_id': invoice_id, 'loadedState': world.db.invoice_state(invoice_id)}
     assert cells(world.db, invoice_id) == ('text', '2024-02-29', 'text', '2024-02-29')
 
 
@@ -532,7 +534,7 @@ def test_the_date_of_a_loaded_quote_goes_through(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('quote', world, quote_id), 'quote', 'saveQuote();'), 'quote')
 
     assert payload['quoteDate'] == '2026-06-07'
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert cells(world.db, quote_id)[:2] == ('text', '2026-06-07')
 
 
@@ -543,5 +545,5 @@ def test_the_date_the_mask_sends_for_a_quote_on_a_leap_day_goes_through(world, t
     payload = sent_payload(run_mask(tmp_path, page_of('quote', world, quote_id), 'quote', "$('quote_date').value = '2024-02-29'; saveQuote();"), 'quote')
 
     assert payload['quoteDate'] == '2024-02-29'
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert cells(world.db, quote_id)[:2] == ('text', '2024-02-29')

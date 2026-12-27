@@ -353,9 +353,9 @@ const document = {
 const out = {messages: []}, sent = [], heard = {};
 const clone = value => JSON.parse(JSON.stringify(value === undefined ? null : value));
 const sandbox = {
-  document, console, window: {location: {href: ''}, addEventListener: (type, run) => { heard[type] = run; }}, sent,
+  document, console, history: {state: null}, window: {location: {href: ''}, addEventListener: (type, run) => (heard[type] = heard[type] || []).push(run)}, sent,
   emit: (name, value) => { out[name] = clone(value); },
-  record: (text, type) => out.messages.push([text, type]), pageshow: () => heard.pageshow(),
+  record: (text, type) => out.messages.push([text, type]), pageshow: () => heard.pageshow.forEach(run => run({persisted: false})),
   showConfirm: (text, ok) => ok(), appConfirm: (text, ok) => ok(),
   fetch: (url, options) => {
     sent.push({url, body: JSON.parse(options.body)});
@@ -723,7 +723,8 @@ def expected_payload(world, doc_id, **over):
         'items': [
             {'position': 1, 'quantity': 1, 'unit': 'Stk.', 'description': 'Beratung', 'unitPrice': 100, 'totalPrice': 100, 'taxRate': 19},
             {'position': 2, 'quantity': 1, 'unit': 'Stk.', 'description': 'Material', 'unitPrice': 50, 'totalPrice': 50, 'taxRate': 19}],
-        'orderNumber': 'B-17', 'deliveryDate': '2026-06-05', 'discountPercentage': 2, 'discountDays': 7, 'invoiceId': doc_id}
+        'orderNumber': 'B-17', 'deliveryDate': '2026-06-05', 'discountPercentage': 2, 'discountDays': 7, 'invoiceId': doc_id,
+        'loadedState': world.db.invoice_state(doc_id)}                 # der Stand, den die Maske zeigt (tests/test_masks_older_window.py)
     payload.update(over)
     return payload
 
@@ -752,9 +753,10 @@ def test_without_the_checkbox_the_quote_sends_exactly_the_payload_of_before(worl
         'introText': 'Guten Tag', 'closingText': 'Mit freundlichen Grüßen', 'taxRate': 0.19, 'showTax': True, 'status': 'draft',
         'items': [{'position': 1, 'quantity': 1, 'unit': 'Stk.', 'description': 'Beratung', 'unitPrice': 100, 'taxRate': 19},
                   {'position': 2, 'quantity': 1, 'unit': 'Stk.', 'description': 'Material', 'unitPrice': 50, 'taxRate': 19}],
-        'numberSuggestion': None, 'quoteId': quote_id}                  # der Vorschlag der Nummer: beim Bearbeiten ``null`` (tests/test_quote_numbering.py)
+        'numberSuggestion': None, 'quoteId': quote_id,                  # der Vorschlag der Nummer: beim Bearbeiten ``null`` (tests/test_quote_numbering.py)
+        'loadedState': world.db.invoice_state(quote_id)}                # der Stand, den die Maske zeigt (tests/test_masks_older_window.py)
     assert list(payload) == ['quoteNumber', 'quoteDate', 'customerId', 'ownCompanyId', 'validUntil', 'deliveryDate', 'serviceDateEnd', 'introText', 'closingText', 'taxRate',
-                             'showTax', 'status', 'items', 'numberSuggestion', 'quoteId']
+                             'showTax', 'status', 'items', 'numberSuggestion', 'quoteId', 'loadedState']
 
 
 @NO_NODE

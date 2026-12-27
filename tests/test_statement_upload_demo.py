@@ -186,7 +186,7 @@ def test_outside_the_demo_the_same_upload_is_taken_as_before(server_port, auto_l
 
 def test_outside_the_demo_an_unknown_import_is_still_404(server_port, auto_login):
     response = confirm(server_port, auto_login.csrf, import_id='gibt-es-nicht')
-    assert response.status == 404 and json.loads(response.text) == {'ok': False, 'error': 'Import nicht gefunden'}
+    assert response.status == 404 and json.loads(response.text) == {'ok': False, 'error': 'Diese Vorschau gibt es nicht mehr – sie ist schon importiert oder verworfen.'}
     response = confirm(server_port, auto_login.csrf)                                      # ohne ``import_id`` wie bisher 400
     assert response.status == 400 and json.loads(response.text) == {'ok': False, 'error': 'Fehlende import_id'}
 

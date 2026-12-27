@@ -1361,7 +1361,7 @@ def test_the_suggestion_line_names_the_best_invoice_and_takes_over_only_the_valu
     button = Dom(line).one('button')
     assert button['type'] == 'button' and button['onclick'] == f"this.form.elements['invoice_id'].value = '{w['one']}'"
     assert line.rstrip().endswith('Übernehmen</button>')
-    start = page.index('<form method="POST" action="/transactions/add">')
+    start = page.index('<form method="POST" action="/transactions/add" data-once>')
     assert 'id="invoiceSuggestion"' in page[start:page.index('</form>', start)]                  # im Formular, damit this.form das Auswahlfeld findet
 
 

@@ -320,7 +320,8 @@ def test_the_due_date_of_a_loaded_invoice_goes_through(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('invoice', world, invoice_id), 'invoice', 'saveInvoice();'), 'invoice')
 
     assert payload['dueDate'] == '2026-06-21'
-    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {'success': True, 'invoice_id': invoice_id}
+    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {
+        'success': True, 'invoice_id': invoice_id, 'loadedState': world.db.invoice_state(invoice_id)}
     assert due_cell(world.db, invoice_id) == ('text', '2026-06-21')
 
 
@@ -331,7 +332,8 @@ def test_the_due_date_the_mask_computes_when_the_field_is_cleared_goes_through(w
     payload = sent_payload(run_mask(tmp_path, page_of('invoice', world, invoice_id), 'invoice', "$('payment_due_date').value = ''; saveInvoice();"), 'invoice')
 
     assert payload['dueDate'] == '2026-06-21'                                # Rechnungsdatum plus das Zahlungsziel der Maske
-    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {'success': True, 'invoice_id': invoice_id}
+    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {
+        'success': True, 'invoice_id': invoice_id, 'loadedState': world.db.invoice_state(invoice_id)}
     assert due_cell(world.db, invoice_id) == ('text', '2026-06-21')
 
 
@@ -343,5 +345,6 @@ def test_the_empty_due_date_the_mask_sends_for_a_term_it_cannot_compute_goes_thr
     payload = sent_payload(run_mask(tmp_path, page_of('invoice', world, invoice_id), 'invoice', program), 'invoice')
 
     assert payload['dueDate'] == ''                                          # nie ``NaN-NaN-NaN``: Was sich nicht rechnen lässt, bleibt leer
-    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {'success': True, 'invoice_id': invoice_id}
+    assert json.loads(handlers.handle_invoice_save(json.dumps(payload).encode())) == {
+        'success': True, 'invoice_id': invoice_id, 'loadedState': world.db.invoice_state(invoice_id)}
     assert due_cell(world.db, invoice_id) == ('text', '')

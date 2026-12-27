@@ -597,7 +597,7 @@ const elements = {contact_form: make(), field_logo: make(), logo_preview_div: ma
                   field_first_name: make(), field_last_name: make()};
 const saveButton = make();
 const sandbox = {
-  document: {getElementById: id => elements[id] || null,
+  document: {getElementById: id => elements[id] || null, addEventListener() {},
              querySelector: selector => (selector === 'button[type="submit"][form="contact_form"]' ? saveButton : null)},
   window: {addEventListener() {}}, FileReader: class { readAsDataURL() {} },
   FormData: class { append() {} },

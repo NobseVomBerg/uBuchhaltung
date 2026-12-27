@@ -692,9 +692,10 @@ def test_with_the_preset_the_quote_sends_exactly_the_payload_of_before_even_with
         'introText': 'Guten Tag', 'closingText': 'Mit freundlichen Grüßen', 'taxRate': 0.19, 'showTax': True, 'status': 'draft',
         'items': [{'position': 1, 'quantity': 1, 'unit': 'Stk.', 'description': 'Beratung', 'unitPrice': 100, 'taxRate': 19},
                   {'position': 2, 'quantity': 1, 'unit': 'Stk.', 'description': 'Material', 'unitPrice': 50, 'taxRate': 19}],
-        'numberSuggestion': None, 'quoteId': quote_id}                  # der Vorschlag der Nummer: beim Bearbeiten ``null`` (tests/test_quote_numbering.py)
+        'numberSuggestion': None, 'quoteId': quote_id,                  # der Vorschlag der Nummer: beim Bearbeiten ``null`` (tests/test_quote_numbering.py)
+        'loadedState': world.db.invoice_state(quote_id)}                # der Stand, den die Maske zeigt (tests/test_masks_older_window.py)
     assert list(payload) == ['quoteNumber', 'quoteDate', 'customerId', 'ownCompanyId', 'validUntil', 'deliveryDate', 'serviceDateEnd', 'introText', 'closingText', 'taxRate',
-                             'showTax', 'status', 'items', 'numberSuggestion', 'quoteId']
+                             'showTax', 'status', 'items', 'numberSuggestion', 'quoteId', 'loadedState']
 
 
 @NO_NODE

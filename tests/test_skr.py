@@ -131,11 +131,12 @@ class TestShowInMenu:
         row = _by_number(tmp_db, 4400)
         assert (row[7] if len(row) > 7 else 1) == 1
 
-    def test_toggle(self, tmp_db):
+    def test_hide_and_show(self, tmp_db):
         tmp_db.insert_chart_of_accounts(4, 9801, 'X', 'G')
         cid = coa_id(4, 9801)
-        assert tmp_db.toggle_coa_show_in_menu(cid) == 0
-        assert tmp_db.toggle_coa_show_in_menu(cid) == 1
+        for visible in (0, 0, 1, 1):                                                        # der Aufruf nennt den Stand – zweimal dreht nichts zurück
+            tmp_db.set_coa_show_in_menu(cid, visible)
+            assert _by_number(tmp_db, 9801)[7] == visible
 
     def test_insert_hidden(self, tmp_db):
         tmp_db.insert_chart_of_accounts(4, 9802, 'X', 'G', show_in_menu=0)
@@ -153,13 +154,13 @@ class TestShowInMenu:
 class TestDropdownFilter:
     def test_hidden_account_not_offered(self, tmp_db):
         cid = coa_id(4, 4400)
-        tmp_db.toggle_coa_show_in_menu(cid)  # 4400 ausblenden
+        tmp_db.set_coa_show_in_menu(cid, 0)
         html = PageTransactions(tmp_db, date_from='2024-01-01', date_to='2024-12-31')
         assert f'value="{cid}"' not in html
 
     def test_selected_hidden_account_still_offered(self, tmp_db):
         cid = coa_id(4, 4400)
-        tmp_db.toggle_coa_show_in_menu(cid)  # ausblenden
+        tmp_db.set_coa_show_in_menu(cid, 0)
         bid = tmp_db.insert_booking(date_booking='2024-06-01', amount=5.0,
                                     coa_id=cid, booking_type='entry')
         html = PageTransactions(tmp_db, edit_transaction_id=bid,

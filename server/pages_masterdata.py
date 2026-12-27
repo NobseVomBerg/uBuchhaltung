@@ -13,6 +13,7 @@ from db.numbering import DEFAULT_NUMBER_FORMAT
 from db.reporting import CLEARING_ACCOUNT_NUMBER
 from money import fmt_eur
 from tax_groups import pct_text
+from . import masks
 from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number
 
 BUSINESS_ONLY_HINT = ('Auf einem reinen Geschäftskonto werden Kontoauszüge vollständig importiert; einzelne private Umsätze '
@@ -260,7 +261,8 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
     s += f'''
     <div class="grid2Cols gridMain">
     <div class="gridRightCol gridMiddle" style="order:2">
-        <form method="POST" action="/masterdata/articles/update">
+        <form method="POST" action="/masterdata/articles/update" data-once>
+        {masks.id_field()}
         <div class="rectRounded">
             <h2>{form_title}</h2>
             <div class="rowWithObjects">{action_buttons}</div>
@@ -575,7 +577,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         show_in_menu = row[7] if len(row) > 7 else 1
         eye_glyph = '&#128065;' if show_in_menu else '&#128683;'  # \ud83d\udc41 sichtbar / \ud83d\udeab ausgeblendet
         eye_title = 'Im Men\u00fc sichtbar \u2013 ausblenden' if show_in_menu else 'Ausgeblendet \u2013 einblenden'
-        eye_icon = (f"<a href='javascript:void(0)' onclick='toggleSkrMenu({row[0]})' class='action-icon' "
+        eye_icon = (f"<a href='javascript:void(0)' onclick='toggleSkrMenu({row[0]}, {0 if show_in_menu else 1})' class='action-icon' "
                     f"title='{eye_title}'>{eye_glyph}</a>")
         del_icon = ''
         if not is_standard:
@@ -615,8 +617,8 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
                 .catch(() => { window.location.href = url; });
         }
 
-        function toggleSkrMenu(id) {
-            fetch('/masterdata/skr/togglemenu?id=' + id, {method: 'POST'})
+        function toggleSkrMenu(id, on) {
+            fetch('/masterdata/skr/togglemenu?id=' + id + '&on=' + on, {method: 'POST'})
                 .then(r => r.text())
                 .then(html => {
                     const doc = new DOMParser().parseFromString(html, 'text/html');

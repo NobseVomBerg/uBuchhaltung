@@ -11,6 +11,8 @@ from urllib.parse import quote
 import demo
 import receipt_reading
 from db import Database
+from db.receipts import receipt_state
+from . import masks
 from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
@@ -263,7 +265,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         inf = _esc(row[5])
         info = receipt_files.file_info(row[4])
         s += (f'<tr class="receipt-row" data-date="{dt}" data-id="{rid}" data-number="{n}" data-filename="{fn}" '
-              f'data-file="{_esc(_file_text(info))}" data-info="{inf}">')
+              f'data-file="{_esc(_file_text(info))}" data-info="{inf}" data-state="{receipt_state(row)}">')
         s += (f'<td>{n}</td><td>{dt}</td><td>{fn}</td><td>{_file_cell(info, id_url)}</td>'
               f'{_read_cell(info, summaries.get(row[0]))}<td>{inf}</td>')
         s += (f'<td><a href="/receipts/edit?id={id_url}" title="Verknüpfte Buchungen ansehen und zuordnen">'
@@ -301,9 +303,10 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
             <!-- Neuer Beleg / Beleg bearbeiten -->
             <div class="rectRounded">
                 <h2 id="receiptFormTitle">Neuer Beleg</h2>
-                <form method="POST" action="/add_receipt" id="receiptForm">
+                <form method="POST" action="/add_receipt" id="receiptForm" data-once>
                     <input type="hidden" name="id" id="editId" value="">
     '''
+    s += masks.id_field() + masks.state_field(None)
     # Der Vorschlag folgt der Formatvorlage des Nummernkreises (frei eintippbar): maskieren. Das versteckte Feld hält ihn fest:
     # Ist die Nummer beim Absenden noch der Vorschlag, vergibt der Server frisch (ein zweites Fenster kann ihn verbraucht haben).
     s += f'<input type="hidden" name="number_suggestion" value="{_esc(next_receipt_number)}">'
@@ -312,7 +315,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
     '''
     s += f'<tr><td>Nummer:</td><td><input type="text" name="number" id="editNumber" value="{_esc(next_receipt_number)}"></td></tr>'
     s += '''
-                        <tr><td>Datum:</td><td><input type="date" name="date" id="editDate"></td></tr>
+                        <tr><td>Datum:</td><td><input type="date" name="date" id="editDate" required></td></tr>
                         <tr><td>Dateiname:</td><td><input type="text" name="filename" id="editFilename"
                             placeholder="JJJJMMTT Name (was gekauft wurde)"
                             title="Namenskonvention f&uuml;r eingehende Belege: JJJJMMTT Kunden-/Lieferantenname (kurze Liste der K&auml;ufe)"></td></tr>
@@ -507,6 +510,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         function editReceiptFromRow(el) {
             const row = el.closest('tr');
             document.getElementById('editId').value       = row.dataset.id;
+            document.getElementById('receiptForm').elements['loaded_state'].value = row.dataset.state;
             document.getElementById('editNumber').value   = row.dataset.number;
             document.getElementById('editDate').value     = row.dataset.date;
             document.getElementById('editFilename').value = row.dataset.filename;
@@ -756,8 +760,9 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None):
     # Jeder Wert stammt aus der Datenbank: in HTML maskiert, in den Adressen des onclick
     # prozentkodiert (ein nur HTML-maskiertes Hochkomma löst der Browser dort wieder auf).
     s+= f'''
-        <form method="POST" action="/update_receipt">
+        <form method="POST" action="/update_receipt" data-once>
             <input type="hidden" name="id" value="{_esc(receipt[0])}">
+            {masks.state_field(receipt_state(receipt))}
             <table class="form-table">
                 <tr><td>Nummer:</td><td><input type="text" name="number" value="{_esc(receipt[1])}"></td></tr>
                 <tr><td>Datum:</td><td><input type="date" name="date" id="receiptDate" value="{_esc(receipt[2])}"></td></tr>

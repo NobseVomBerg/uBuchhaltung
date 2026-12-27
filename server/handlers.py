@@ -26,6 +26,7 @@ from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
 from . import wiso_upload
+from .masks import MASK_USED, is_mask_id, loaded_state, once_per_mask, save_once
 from .pages import FUNCTION_REMEMBERED_TEXT, Header1, Header2, Header3, Footer
 from .pages_invoice import article_json
 from .pages_receipts import suggestions_empty_text
@@ -40,21 +41,21 @@ from db import receipt_proposal
 from importers.base import DETAIL_FIELDS
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
 from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
-from db.core import fk_explained, ForeignKeyError
+from db.core import fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, is_storno_row, normalize_service_end,
                          stored_payment_means)
-from db.invoice_lock import (DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
+from db.invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
                              bank_snapshot, buyer_snapshot, seller_snapshot, status_group)
 from db.invoice_storno import NO_COUNTER_BOOKING_HINT
 from db.invoice_versions import CorrectionInvalid
-from db.invoice_payments import (PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
+from db.invoice_payments import (ENTRY_CHANGED, PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, BankChangeRefused, PaymentRemovalRefused,
                                  has_mixed_rates)
 from db.invoice_repair import REBUILD_WARNING
 from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, MAX_RUNNING, NEW_RANGE, NumberRangeChanged, NumberRangeError,
                           NumberRangeExists, new_range_year, number_format_error)
-from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
+from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, as_candidate, candidate_state, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
 from db.accounts import DEFAULT_CASH_ACCOUNT
 from db.articles import ArticleExists
 from db.input_tax_dates import INPUT_TAX_DATE_INVALID, InputTaxDateRefused
@@ -74,12 +75,20 @@ def _form_text(post_data, name):
     return post_data.get(name, [''])[0]
 
 
+RECEIPT_DATE_INVALID = 'Bitte ein gültiges Belegdatum angeben.'
+RECEIPT_CHANGED = 'Dieser Beleg wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
+
+
+@once_per_mask
 def handle_add_receipt(db, post_data):
-    """Einen Beleg ohne Datei anlegen (Papierbeleg; die Dateien lädt die Belege-Seite über ``POST /receipts/upload`` hoch).
+    """Einen Beleg ohne Datei anlegen (Papierbeleg; die Dateien lädt die Belege-Seite über ``POST /receipts/upload`` hoch). Ohne gültiges Datum
+    ist es 400: Der Beleg stünde in keiner Liste, denn sie zeigt immer einen Zeitraum.
 
     Die Nummer wird verbraucht (``Database.insert_receipt_entry``). Ist die Nummer des Formulars noch der Vorschlag, den es beim
     Öffnen bekam (verstecktes Feld ``number_suggestion``), zählt sie nicht als eigene: Ein zweites Fenster kann ihn inzwischen
     verbraucht haben, vergeben wird frisch. Einen Pfad nimmt der Handler nicht an – ein mitgeschicktes ``path`` wird überhört."""
+    if parse_iso_date(_form_text(post_data, "date")) is None:
+        return 400, RECEIPT_DATE_INVALID
     number = _form_text(post_data, "number")
     if number == _form_text(post_data, "number_suggestion"):
         number = None
@@ -120,7 +129,8 @@ def receipt_update_message(result):
 
 
 def handle_update_receipt(db, post_data):
-    """Handle updating receipt. Ohne gültige ID: 400, nichts geschrieben. Den gespeicherten Pfad ändert das Formular nie – ein
+    """Handle updating receipt. Ohne gültige ID: 400, nichts geschrieben – ebenso ein neues Datum, das keines ist, und eine Maske, die einen
+    älteren Stand zeigt als den gespeicherten (``RECEIPT_CHANGED``). Den gespeicherten Pfad ändert das Formular nie – ein
     mitgeschicktes ``path`` wird überhört; ihn ändert nur ``Database.update_receipt``, wenn die Datei mit einer neuen Nummer umzieht.
 
     Weiter auf die Belegliste (``/receipts``); gibt es etwas zu melden (``receipt_update_message``), steht es als ``?msg=`` in der Adresse –
@@ -128,8 +138,15 @@ def handle_update_receipt(db, post_data):
     receipt_id = _form_id(post_data.get("id", [""])[0])
     if receipt_id is None:
         return 400, INVALID_REQUEST
-    result = db.update_receipt(receipt_id, _form_text(post_data, "number"), _form_text(post_data, "date"),
-                               _form_text(post_data, "filename"), _form_text(post_data, "info"))
+    date = _form_text(post_data, "date")
+    stored = db.get_receipt_by_id(receipt_id)
+    if parse_iso_date(date) is None and stored is not None and date != (stored[2] or ''):
+        return 400, RECEIPT_DATE_INVALID
+    try:
+        result = db.update_receipt(receipt_id, _form_text(post_data, "number"), date,
+                                   _form_text(post_data, "filename"), _form_text(post_data, "info"), loaded_state(post_data))
+    except RecordChanged:
+        return 400, RECEIPT_CHANGED
     message = receipt_update_message(result) if result.found else None
     return 303, "/receipts" if message is None else f"/receipts?msg={quote(message, safe='')}"
 
@@ -143,7 +160,7 @@ def _normalize_ws(s):
     return ' '.join((s or '').split())
 
 
-def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, protected=()):
+def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, protected=(), tx=None):
     """Text-Backfill für als Duplikat übersprungene Import-Transaktionen.
 
     Der frühere VBR-Parser schnitt Verwendungszwecke ab; ein Re-Import legt
@@ -162,6 +179,8 @@ def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, pro
     hat (ein eigener Umsatz, auch wenn sein kurzer Text ein Präfix des langen Textes eines Duplikats ist). Sie zählen wie jede andere Zeile mit: Mehrere passende Zeilen sind mehrdeutig. Was ein früherer
     Beleg desselben Laufs angelegt hat, lässt sich dagegen verlängern (derselbe Umsatz, einmal kurz und einmal lang gelesen).
 
+    ``tx``: die Transaktion des Imports, in der gelesen und geschrieben wird.
+
     Returns True, wenn ein Text aktualisiert wurde.
     """
     new_norm = _normalize_ws(new_text)
@@ -169,7 +188,7 @@ def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, pro
         return False
     candidates = []
     for booking_id, old_text in db.get_bookings_by_import_key(
-            trans_date, trans_amount, account_id):
+            trans_date, trans_amount, account_id, conn=tx.conn if tx else None):
         old_norm = _normalize_ws(old_text)
         if old_norm == new_norm:
             continue                      # bereits vollständig
@@ -178,7 +197,7 @@ def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, pro
             candidates.append(booking_id)
     if len(candidates) != 1 or candidates[0] in protected:
         return False
-    db.update_booking_text(candidates[0], new_text)
+    db.update_booking_text(candidates[0], new_text, tx=tx)
     return True
 
 
@@ -263,6 +282,11 @@ def _force_refusal(db, files, accounts, target_indices, force):
     return STALE_PREVIEW if stale else None
 
 
+IMPORT_NOT_FOUND = 'Diese Vorschau gibt es nicht mehr – sie ist schon importiert oder verworfen.'
+# Eine Vorschau wird immer nur von EINER Anfrage gelesen, importiert und zurückgeschrieben: Eine zweite Bestätigung (zweites Fenster) wartet und findet den Stand danach vor
+_IMPORT_LOCK = threading.Lock()
+
+
 def handle_confirm_import(db: Database, post_data):
     """Kontoauszug-Import bestätigen – einzelner Beleg oder alle.
 
@@ -292,6 +316,10 @@ def handle_confirm_import(db: Database, post_data):
     Duplikate und nicht in ``skipped``) und ``skipped_unselected`` (nicht gewählt). ``skipped_upload`` ist beim Einzelimport
     immer 0: jeder Aufruf liest den Bestand neu.
 
+    **Je Beleg EINE Transaktion** (``BEGIN IMMEDIATE``): Einordnen, Anlegen und Nachtragen der Texte sehen denselben Stand. Wird derselbe Auszug zugleich ein zweites Mal
+    bestätigt, wartet der zweite und findet lauter Duplikate; scheitert ein Umsatz, entsteht keiner des Belegs. Zwei Bestätigungen derselben Vorschau laufen
+    nacheinander (``_IMPORT_LOCK``).
+
     Im Demo-Modus gilt vor allem anderen 403 (``STATEMENTS_DEMO_REFUSED``): Ein Import aus der Zeit vor der Sperre des Uploads, der
     noch in ``pending_imports/`` liegt, lässt sich dort nicht mehr bestätigen – gelöscht wird nichts.
 
@@ -300,16 +328,19 @@ def handle_confirm_import(db: Database, post_data):
     if demo.is_active():
         return 403, json.dumps({'ok': False, 'error': STATEMENTS_DEMO_REFUSED})
     import_id = post_data.get("import_id", [""])[0]
-    file_index_raw = post_data.get("file_index", [""])[0]
-
     if not import_id:
         return 400, json.dumps({'ok': False, 'error': 'Fehlende import_id'})
+    with _IMPORT_LOCK:
+        # Die Kennung ist genau der Dateiname der Vorschau (32 Hex-Zeichen): ein Teil davon, ein Zusatz oder ein Pfad findet nichts – wie jede unbekannte
+        import_file = pending_import_path(userctx.user_data_dir(), import_id)
+        if import_file is None:
+            return 404, json.dumps({'ok': False, 'error': IMPORT_NOT_FOUND})
+        return _confirm_import(db, import_file, post_data)
 
-    # Die Kennung ist genau der Dateiname der Vorschau (32 Hex-Zeichen): ein Teil davon, ein Zusatz oder ein Pfad findet nichts – wie jede unbekannte
-    import_file = pending_import_path(userctx.user_data_dir(), import_id)
-    if import_file is None:
-        return 404, json.dumps({'ok': False, 'error': 'Import nicht gefunden'})
 
+def _confirm_import(db, import_file, post_data):
+    """Die Vorschau ``import_file`` importieren (``handle_confirm_import``, unter ``_IMPORT_LOCK``)."""
+    file_index_raw = post_data.get("file_index", [""])[0]
     try:
         with open(import_file, 'r', encoding='utf-8') as f:
             import_data = json.load(f)
@@ -403,61 +434,64 @@ def handle_confirm_import(db: Database, post_data):
             amounts = {}
             rows = duplicate_rows(transactions, account_id, amounts)
             dup_keys = {index: key for index, key, _ref in rows}
-            verdicts = classify_duplicates(rows, bank_stock_for(db, amounts, inserted_ids, forced_ids))
-            for position, trans in enumerate(transactions):
-                recipient = trans.get('recipient', '') or ''
-                text = trans.get('reference', '') or ''
-                foreign_iban = trans.get('foreign_iban', '') or ''
-                trans_date = trans.get('date')
-                trans_amount = trans.get('amount')
+            with db.transaction() as tx:
+                tx.conn.execute('BEGIN IMMEDIATE')
+                verdicts = classify_duplicates(rows, bank_stock_for(db, amounts, inserted_ids, forced_ids, conn=tx.conn))
+                for position, trans in enumerate(transactions):
+                    recipient = trans.get('recipient', '') or ''
+                    text = trans.get('reference', '') or ''
+                    foreign_iban = trans.get('foreign_iban', '') or ''
+                    trans_date = trans.get('date')
+                    trans_amount = trans.get('amount')
 
-                if not trans_date or trans_amount is None:
-                    skipped_invalid += 1
-                    continue
-                dup_source, suspect = verdicts[position]
-                if dup_source is not None and not (suspect and position in wanted):
-                    # Duplikat: nicht neu anlegen; Text für den späteren
-                    # Backfill vormerken (todo Buchungstext)
-                    dup_key = dup_keys[position]
-                    backfill_texts.setdefault(dup_key, set()).add(_normalize_ws(text))
-                    backfill_raw[dup_key] = (trans_date, trans_amount,
-                                             account_id, text)
-                    skipped += 1
-                    if dup_source == 'upload':
-                        skipped_upload += 1
-                    continue
-                if dup_source is None and chosen is not None and position not in chosen:
-                    skipped_unselected += 1
-                    continue
+                    if not trans_date or trans_amount is None:
+                        skipped_invalid += 1
+                        continue
+                    dup_source, suspect = verdicts[position]
+                    if dup_source is not None and not (suspect and position in wanted):
+                        # Duplikat: nicht neu anlegen; Text für den späteren
+                        # Backfill vormerken (todo Buchungstext)
+                        dup_key = dup_keys[position]
+                        backfill_texts.setdefault(dup_key, set()).add(_normalize_ws(text))
+                        backfill_raw[dup_key] = (trans_date, trans_amount,
+                                                 account_id, text)
+                        skipped += 1
+                        if dup_source == 'upload':
+                            skipped_upload += 1
+                        continue
+                    if dup_source is None and chosen is not None and position not in chosen:
+                        skipped_unselected += 1
+                        continue
 
-                booking_id = db.insert_booking(
-                    date_booking=trans_date,
-                    amount=trans_amount,
-                    account_id=account_id,
-                    foreign_bank_account=foreign_iban,
-                    recipient_client=recipient,
-                    text=text,
-                    document_number=None,
-                    booking_type='bank',
-                    log_description=f"{bank_code} bank statement import",
-                    bank_details={name: trans.get(name) for name in DETAIL_FIELDS}
-                )
-                inserted_ids.add(booking_id)
-                created_here.add(booking_id)
-                inserted += 1
-                if dup_source is not None:
-                    forced += 1
-                    forced_ids.add(booking_id)
-                any_inserted = True
+                    booking_id = db.insert_booking(
+                        date_booking=trans_date,
+                        amount=trans_amount,
+                        account_id=account_id,
+                        foreign_bank_account=foreign_iban,
+                        recipient_client=recipient,
+                        text=text,
+                        document_number=None,
+                        booking_type='bank',
+                        log_description=f"{bank_code} bank statement import",
+                        bank_details={name: trans.get(name) for name in DETAIL_FIELDS},
+                        tx=tx,
+                    )
+                    inserted_ids.add(booking_id)
+                    created_here.add(booking_id)
+                    inserted += 1
+                    if dup_source is not None:
+                        forced += 1
+                        forced_ids.add(booking_id)
+                    any_inserted = True
 
-            # Text-Backfill: nur für Schlüssel mit genau EINEM eindeutigen
-            # Text; pro Schlüssel höchstens ein Update pro Lauf.
-            for dup_key, texts in backfill_texts.items():
-                if len(texts) != 1:
-                    continue
-                b_date, b_amount, b_account, b_text = backfill_raw[dup_key]
-                if backfill_import_text(db, b_date, b_amount, b_account, b_text, protected=created_here | forced_ids):
-                    text_updated += 1
+                # Text-Backfill: nur für Schlüssel mit genau EINEM eindeutigen
+                # Text; pro Schlüssel höchstens ein Update pro Lauf.
+                for dup_key, texts in backfill_texts.items():
+                    if len(texts) != 1:
+                        continue
+                    b_date, b_amount, b_account, b_text = backfill_raw[dup_key]
+                    if backfill_import_text(db, b_date, b_amount, b_account, b_text, protected=created_here | forced_ids, tx=tx):
+                        text_updated += 1
 
             fl['imported'] = True
             result = {'file_index': i, 'filename': fl.get('filename'),
@@ -510,12 +544,13 @@ def handle_import_discard(db: Database, post_body: bytes):
     import_id = _json_request(post_body).get('importId')
     if not isinstance(import_id, str) or PENDING_ID.fullmatch(import_id) is None:
         raise InvalidRequest('importId ist keine gültige Kennung')
-    path = pending_import_path(userctx.user_data_dir(), import_id)
-    if path is not None:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+    with _IMPORT_LOCK:                              # nicht unter einem Import wegziehen, der gerade läuft
+        path = pending_import_path(userctx.user_data_dir(), import_id)
+        if path is not None:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
     return 200, json.dumps({'success': True})
 
 
@@ -791,11 +826,14 @@ def _tax_fits(amount, tax_amount):
     return not tax_amount or ((tax_amount > 0) == (amount > 0) and abs(tax_amount) <= abs(amount))
 
 
+ENTRY_IN_ROW_CHANGED = 'Diese Buchung wurde inzwischen geändert.'
+
+
 def _split_row_bookings(db, bank_id, own_ids, lines, account_id=None):
     """Die Buchung hinter jeder Zeile des Editors, die eine ``split_id`` mitbringt – geprüft, bevor irgendetwas geschrieben wird.
 
     Die ID kommt aus dem Formular, also vom Browser: Sie beweist nicht, dass der Nutzer die Buchung im Zuordnen-Widget gesehen hat.
-    ``lines``: ``[(Zeilennummer, Text der split_id)]`` der Zeilen, die gespeichert werden; ``own_ids``: die Sätze, die schon unter
+    ``lines``: ``[(Zeilennummer, Text der split_id, Text des split_state)]`` der Zeilen, die gespeichert werden; ``own_ids``: die Sätze, die schon unter
     der Bankbewegung hängen – sie dürfen in einer Zeile stehen. Jede andere ID wird der Bankbewegung zugeordnet
     (``ParentBooking_ID``) und muss deshalb ein Buchungssatz sein, den der Editor zuordnen darf (``Database.adoptable_entry_ids``,
     dieselbe Bedingung wie die Kandidaten des Widgets, nur ohne deren Grenze von 50). Abgelehnt werden: eine ID, die keine ganze Zahl
@@ -804,10 +842,13 @@ def _split_row_bookings(db, bank_id, own_ids, lines, account_id=None):
     (``Account_ID``; das Bankkonto der Bewegung selbst ausgenommen), einer, den der Abgleich gelöst hat (``resolved``), und was nie Geld bewegt (die Umbuchung
     zwischen Anlage- und Erfolgskonto, die Rücknahme einer Forderung). ``account_id``: das gespeicherte Bankkonto der Bewegung.
 
+    Die Werte einer zugeordneten Zeile stammen aus der Auswahl, also vom Öffnen der Maske. Die Zeile bringt deshalb den Änderungsstand mit, den die Auswahl
+    gezeigt hat (``split_state``, ``matching.candidate_state``): Steht der Satz inzwischen anders da, lehnt das Planen ab; leer wird nichts verglichen.
+
     Returns ``{Zeilennummer: (ID, Zeile der Buchung)}`` (die Zeile wie ``Database.get_booking_by_id``) in der Reihenfolge der
     Zeilen; sonst ``_Refused`` mit dem Klartext der ersten abgelehnten Zeile."""
     rows, first_seen = {}, set()
-    for number, text in lines:
+    for number, text, _state in lines:
         rid = _form_id(text)
         if rid is None:
             raise _Refused(f'Zeile {number}: unbekannte Buchung.')
@@ -815,8 +856,11 @@ def _split_row_bookings(db, bank_id, own_ids, lines, account_id=None):
             raise _Refused(f'Zeile {number}: Diese Buchung steht schon in einer anderen Zeile.')
         first_seen.add(rid)
         rows[number] = (rid, db.get_booking_by_id(rid))
+    states = {number: state for number, _text, state in lines}
     adoptable = db.adoptable_entry_ids([rid for rid, _row in rows.values() if rid not in own_ids], account_id)
     for number, (rid, row) in rows.items():
+        if rid in adoptable and states[number] and states[number] != candidate_state(as_candidate(row)):
+            raise _Refused(f'Zeile {number}: {ENTRY_IN_ROW_CHANGED} {RELOAD_PAGE}')
         if rid in own_ids or rid in adoptable:
             continue
         if row is None:
@@ -941,13 +985,14 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     texts = post_data.get('split_text', [])
     counters = post_data.get('split_counter_coa', [])
     shown = post_data.get('split_tax_shown', [])          # je Zeile '1': Die Maske hat die Steuer der Buchung in der Zeile gezeigt
+    states = post_data.get('split_state', [])             # je zugeordneter Zeile der Änderungsstand, den die Auswahl gezeigt hat
 
     def _at(seq, i, default=''):
         return seq[i] if i < len(seq) else default
 
     # Gelesen wird über den Index: Jede mitgeschickte Liste muss so lang sein wie die der Beträge – sonst gehörten Felder zu der falschen Zeile. Eine ganz fehlende oder leere Liste bleibt erlaubt (ältere
     # Aufrufer schicken manche Felder nicht, ``_at`` nimmt dann den Vorgabewert).
-    if any(values and len(values) != len(amounts) for values in (ids, coas, texts, docnrs, counters, rates, tax_amounts, shown)):
+    if any(values and len(values) != len(amounts) for values in (ids, coas, texts, docnrs, counters, rates, tax_amounts, shown, states)):
         raise _Refused(INVALID_REQUEST)
     # Die Maske schickt je Zeile ein ``split_id`` (leer = neue Zeile). Fehlte es ganz, gälten alle Zeilen als neu und jeder vorhandene Satz als entfernt.
     if amounts and len(ids) != len(amounts):
@@ -973,7 +1018,7 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     if len(lines) > MAX_SPLIT_ROWS:
         raise _Refused(f'Zu viele Buchungssätze in einer Bankbewegung (höchstens {MAX_SPLIT_ROWS}).')
     booking_rows = _split_row_bookings(db, bank_id, set(existing_by_id),
-                                       [(i + 1, _at(ids, i).strip()) for i in lines if _at(ids, i).strip()],
+                                       [(i + 1, _at(ids, i).strip(), _at(states, i)) for i in lines if _at(ids, i).strip()],
                                        bank_row[4] if bank_row else None)              # 4 = Account_ID
     planned = []
     for i in lines:
@@ -1176,8 +1221,13 @@ PAYMENT_ROW_READONLY = ('Dieser Buchungssatz gehört zu einer Rechnungszahlung u
                         'Bitte die Zuordnung an der Rechnung entfernen und neu zuordnen.')
 
 
+@once_per_mask(saved=lambda answer: answer[0] == 303)       # auch mit ``err=``: Die Buchung ist dann gespeichert (``PAYMENT_NOT_ASSIGNED``, ``ENTRY_BELONGS_HERE``)
 def handle_add_transaction(db: Database, post_data):
     """Handle manual booking entry (insert or update)
+
+    **Zwei Fenster:** Die Maske einer vorhandenen Buchung schickt den Änderungsstand mit, den sie beim Öffnen gezeigt hat (``loaded_state``,
+    ``Database.booking_state``: die Buchung und ihre Sätze). Steht sie inzwischen anders da, ist es 400 ``ENTRY_CHANGED`` – geprüft in der Transaktion des
+    Speicherns, vor dem ersten Schreiben.
 
     Eine Bankbewegung speichert die Maske in EINER Transaktion (``Database.save_bank_with_rows``): die Bankzeile und ihre Sätze
     gelingen gemeinsam oder gar nicht, und ins Replay-Log kommt erst etwas, wenn sie festgeschrieben sind. Mit Editor sind es alle
@@ -1237,6 +1287,11 @@ def handle_add_transaction(db: Database, post_data):
         revenue_coa_id = -1        # keine Ganzzahl: die Zuordnung lehnt es als „kein Erlöskonto“ ab
     # Buchungssatz-Editor der Bank-Maske aktiv? Dann kommen die Sätze von dort.
     has_split_rows = 'split_amount' in post_data
+    loaded = loaded_state(post_data)
+
+    def unchanged():
+        if loaded is not None and db.booking_state(transaction_id) != loaded:
+            raise _Refused(ENTRY_CHANGED)
 
     try:
         # Der Betrag muss eine endliche Zahl unter einer Billion sein: nan, inf oder 1e30 ließen
@@ -1357,7 +1412,8 @@ def handle_add_transaction(db: Database, post_data):
                     transaction_id, fields,
                     plan=lambda: _plan_split_rows(db, transaction_id, post_data,
                                                   _bank_counter_coa(db, eff_acct_id),
-                                                  date, date_tax, recipient, currency))
+                                                  date, date_tax, recipient, currency),
+                    check=unchanged)
             elif not is_bank:
                 # Ein anderes Bankkonto als das, das die Maske zeigt? 18 = ParentBooking_ID: Unter einer Bankbewegung gilt deren Konto
                 payment = db.standalone_payments([transaction_id]).get(transaction_id)
@@ -1365,9 +1421,12 @@ def handle_add_transaction(db: Database, post_data):
                     movement_id = db.save_entry_on_account(existing, account_id, fields, dict(
                         date_booking=date, date_tax=date_tax, amount=float(amount), foreign_bank_account=foreign_account,
                         recipient_client=recipient, contact_id=contact_id, currency=currency, tax_rate=tax_rate,
-                        tax_amount=tax_amount, text=text, document_number=document_nr or None))
+                        tax_amount=tax_amount, text=text, document_number=document_nr or None), check=unchanged)
                 else:
-                    db.update_booking_fields(transaction_id, log_description="Manual booking update", **fields)
+                    with db.transaction() as tx:
+                        tx.conn.execute('BEGIN IMMEDIATE')
+                        unchanged()
+                        db.update_booking_fields(transaction_id, log_description="Manual booking update", tx=tx, **fields)
             else:
                 # Ohne Editor: die Bankzeile und ihr automatischer Satz (Spiegel oder Kind) in EINER Transaktion – ganz
                 # oder gar nicht, auch wenn die Prüfung der Zuordnung ablehnt (``BankChangeRefused``). Was mit dem Satz
@@ -1380,7 +1439,8 @@ def handle_add_transaction(db: Database, post_data):
                     mirror=dict(date_booking=date, date_tax=date_tax, amount=float(amount),
                                 recipient_client=recipient, contact_id=contact_id, coa_id=coa_id,
                                 counter_coa_id=account_coa_id, currency=currency, tax_rate=tax_rate,
-                                tax_amount=tax_amount, text=text, document_number=document_nr or None))
+                                tax_amount=tax_amount, text=text, document_number=document_nr or None),
+                    check=unchanged)
         else:
             # Insert new booking.
             # If a bank account is provided the row is a bank movement;
@@ -1694,9 +1754,10 @@ def handle_delete_skr(db: Database, coa_id_val):
         return _skr_redirect("Konto gelöscht.")
     return _skr_redirect("Konto konnte nicht gelöscht werden (Standard-Konto?).", "error")
 
-def handle_toggle_skr_menu(db: Database, coa_id_val):
-    """Menü-Sichtbarkeit eines SKR-Kontos umschalten."""
-    db.toggle_coa_show_in_menu(coa_id_val)
+def handle_toggle_skr_menu(db: Database, coa_id_val, visible):
+    """Ein SKR-Konto in den Auswahlen zeigen (``visible``) oder ausblenden. Der Stand kommt aus der Anfrage: Ein zweiter Klick oder ein älteres
+    Fenster dreht ihn nicht zurück."""
+    db.set_coa_show_in_menu(coa_id_val, visible)
     return 303, "/masterdata/skr"
 
 #: Feste Sätze für Sicherung und Wiederherstellung (Seite *Daten*, ``msg=``): Klartext der Meldung kommt nur aus
@@ -3144,6 +3205,7 @@ def _vat_method_arg(post_data):
     return value, None
 
 
+@once_per_mask
 def handle_add_contact(db: Database, post_data):
     """Handle adding a new contact (Option C schema)"""
     from urllib.parse import quote
@@ -3331,6 +3393,7 @@ def _article_error_location(message):
     return f"/masterdata/articles?error={quote(message)}"
 
 
+@once_per_mask
 def handle_add_article(db: Database, post_data):
     """Handle adding a new article"""
     name = post_data.get('name', [''])[0]
@@ -3629,7 +3692,7 @@ def handle_booking_link_document(db, post_body: bytes):
     booking_id = _json_positive_id(data, 'bookingId')
     document_id = _json_positive_id(data, 'documentId')
     try:
-        result = db.link_receipt_to_booking(booking_id, document_id, _relation_type(data))
+        result = db.link_receipt_to_booking(booking_id, document_id, _relation_type(data), states=True)
     except LinkRefused as refusal:
         return 404, json.dumps({'success': False, 'error': str(refusal)})
     except Exception:
@@ -3638,7 +3701,8 @@ def handle_booking_link_document(db, post_body: bytes):
         return 500, json.dumps({'success': False, 'error': receipt_links.LINK_FAILED})
     return 200, json.dumps({'success': True, 'created': result.created, 'numberTaken': result.number_taken,
                             'documentNumber': result.document_number, 'numberInUse': result.number_in_use,
-                            'hasEntries': result.has_entries, **_link_lists(db, booking_id, document_id)})
+                            'hasEntries': result.has_entries, 'stateBefore': result.state_before, 'stateAfter': result.state_after,
+                            **_link_lists(db, booking_id, document_id)})
 
 
 def handle_booking_unlink_document(db, post_body: bytes):
@@ -4601,12 +4665,59 @@ def handle_invoice_save(post_body: bytes):
     schreibt sie als Berichtigung (neue Fassung, Protokoll).
     """
     data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
+    return _document_once(data, 'invoiceId', _save_invoice, INVOICE_MASK_USED)
+
+
+INVOICE_MASK_USED = 'Diese Maske ist schon gespeichert: Rechnung {number}. Zum Ändern bitte diese Rechnung öffnen.'
+QUOTE_MASK_USED = 'Diese Maske ist schon gespeichert: Angebot {number}. Zum Ändern bitte dieses Angebot öffnen.'
+QUOTE_CHANGED = 'Das Angebot wurde inzwischen geändert – bitte die Seite neu laden.'
+
+
+def _document_once(data, id_key, save, used):
+    """Eine Rechnung oder ein Angebot speichern (``save(data)`` liefert ``(ID, Antwort)``) und die Antwort als JSON. Ein NEUER Beleg entsteht je Maske nur einmal
+    (``maskId``, ``masks.save_once``): Dieselbe Maske noch einmal ist 409 mit dem Satz ``used`` und der ID des Belegs (``savedId``). Ohne ``maskId`` – ein Skript, ein
+    vorhandener Beleg – gibt es nichts wiederzuerkennen."""
+    mask_id = data.get('maskId')
+    if mask_id is not None and not is_mask_id(mask_id):
+        raise InvalidRequest('maskId ist keine gültige Kennung')
+
+    def run():
+        document_id, answer = save(data)
+        return answer, document_id                      # im Speicher bleibt nur die ID: Eine Nummer ist beliebig langer Text aus der Anfrage
     try:
-        return _save_invoice(data)
+        if mask_id is None or data.get(id_key) is not None:
+            return _json_body(run()[0])
+        answer, saved = save_once(mask_id, run)
+        if saved:
+            document = Database().get_invoice_by_id(saved)
+            text = MASK_USED if document is None else used.format(number=document[InvoiceCol.NUMBER])        # ohne Nummer: Der Beleg ist wieder gelöscht
+            return _json_body({'success': False, 'error': text, 'savedId': saved}, 409)
+        return _json_body(answer)
     except _SaveRefused as refusal:
         return _json_body({'success': False, 'error': refusal.text}, refusal.status)
     except Exception as e:
         return _save_failed(e)
+
+
+def _refuse_older_mask(db, tx, document_id, data, changed):
+    """Die Maske eines vorhandenen Belegs trägt den Änderungsstand, den sie beim Öffnen gezeigt hat (``loadedState``, ``Database.invoice_state``). Steht der Beleg
+    inzwischen anders da, lehnt das Speichern ab (409, ``changed``) – in der Transaktion ``tx``, vor dem ersten Schreiben. Ohne die Angabe wird nichts verglichen."""
+    loaded = data.get('loadedState')
+    if loaded is None:
+        return
+    if not tx.conn.in_transaction:
+        tx.conn.execute('BEGIN IMMEDIATE')
+    state = db.invoice_state(document_id, tx.conn)
+    if state is not None and state != loaded:
+        raise _SaveRefused(changed, 409)
+
+
+def _state_for_mask(db, tx, document_id, data):
+    """Der Änderungsstand nach dem Speichern, für die Antwort: Mit ihm speichert dieselbe Maske weiter, bis sie neu geladen ist. Gelesen in der Transaktion ``tx`` –
+    nach ihr könnte er schon die Änderung eines anderen Fensters enthalten. Nur für eine Maske, die mit ihm arbeitet (sie schickt ``maskId`` oder ``loadedState``)."""
+    if data.get('maskId') is None and data.get('loadedState') is None:
+        return {}
+    return {'loadedState': db.invoice_state(document_id, tx.conn)}
 
 
 def _open_invoice_fields(data):
@@ -4974,6 +5085,7 @@ def _invoice_id(data):
 
 
 def _save_invoice(data):
+    """Die Rechnung aus dem Formular speichern: ``(ID, Antwort)``."""
     from export.invoice_files import DOCUMENT_REMOVED, document_state, drop_outdated_documents
 
     # Check if this is an update (invoiceId present) or new invoice
@@ -5000,6 +5112,7 @@ def _save_invoice(data):
         with db.transaction() as tx:
             _refuse_gone_revenue_accounts(db, tx, item_rows)       # als Erstes: ein Konto, das es nicht mehr gibt, lehnt ab, bevor etwas geschrieben oder vergeben ist
             if is_update:
+                _refuse_older_mask(db, tx, invoice_id, data, CHANGED_MESSAGE)
                 db.update_invoice_fields(tx, invoice_id, invoice_data, item_rows)
             else:
                 # Die Nummer wird beim ersten Speichern vergeben – auch als Entwurf. Ist die Nummer des
@@ -5015,11 +5128,12 @@ def _save_invoice(data):
                 invoice_id = db.insert_invoice(invoice_data, tx=tx)
                 for item in item_rows:
                     db.insert_invoice_item({**item, 'invoice_id': invoice_id}, tx=tx)
+            state = _state_for_mask(db, tx, invoice_id, data)
     except InvoiceLocked as locked:
         raise _SaveRefused(str(locked), 409) from None
     except (DocumentNotFound, NumberRangeError) as refusal:
         raise _SaveRefused(str(refusal)) from None
-    result = {'success': True, 'invoice_id': invoice_id}
+    result = {'success': True, 'invoice_id': invoice_id, **state}
     if not is_update:
         result['invoice_number'] = invoice_data['invoice_number']
     warning = drop_outdated_documents(db, before) if before else None
@@ -5027,7 +5141,7 @@ def _save_invoice(data):
         result['warning'] = warning
         if warning == DOCUMENT_REMOVED:
             result['documentRemoved'] = True
-    return _json_body(result)
+    return invoice_id, result
 
 
 def _correct_invoice(db, invoice_id, invoice_data, item_rows, data):
@@ -5054,7 +5168,7 @@ def _correct_invoice(db, invoice_id, invoice_data, item_rows, data):
             warning = _generate_corrected_documents(db, invoice_id)
             if warning:
                 result['warning'] = warning
-    return _json_body(result)
+    return invoice_id, result
 
 
 def _generate_corrected_documents(db, invoice_id):
@@ -5188,6 +5302,7 @@ def handle_send_invoice_email(post_body: bytes):
 
 # ─── Asset-Handler ───────────────────────────────────────────────────────────
 
+@once_per_mask
 def handle_add_asset(db: Database, post_data: dict):
     """Neue Anlage anlegen. Eine fehlende Bezeichnung, ein ungültiges Datum, eine ungültige Zahl oder ID und ein gewählter Datensatz, den es nicht (mehr) gibt,
     lehnt die Anfrage mit 400 und Klartext ab (die Seite einer neuen Anlage hat keinen Meldungsweg), nichts wird geschrieben."""
@@ -5405,6 +5520,7 @@ def handle_asset_sale(db: Database, post_data: dict):
     return 303, f'/assets/view?id={asset_id}'
 
 
+@once_per_mask
 def handle_add_asset_category(db: Database, post_data: dict):
     """Neue AfA-Kategorie anlegen. Eine ungültige ID lehnt die Anfrage mit 400 ab; eine ungültige Nutzungsdauer und ein Konto, das es nicht (mehr) gibt,
     lehnt die Seite der AfA-Kategorien mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
@@ -5560,134 +5676,136 @@ def handle_quote_save(post_body: bytes):
     (``_check_day``), ``serviceDateEnd`` leer oder ein Ende nach dem Beginn (``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab). Position, Menge und Steuersätze stehen als
     Zahlen da, die Kontakte als IDs (``_store_as_numbers``, ``_contact_id``, wie bei der Rechnung); eine ID und ein Datum, die sich nicht lesen lassen, eine Position, die sich nicht lesen
     lässt, und eine Menge oder ein Satz, die sich nicht als die Zahl speichern lassen, mit der gerechnet wurde, lehnen ab, bevor etwas geschrieben ist."""
+    data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
+    return _document_once(data, 'quoteId', _save_quote, QUOTE_MASK_USED)
+
+
+def _save_quote(data):
+    """Das Angebot aus dem Formular speichern: ``(ID, Antwort)``."""
     from export.invoice_files import document_state, drop_outdated_documents
 
-    data = _json_request(post_body)         # kein gültiges Objekt: InvalidRequest → 400 (app.py)
+    quote_id = _document_id(data, 'quoteId', QUOTE_ID_INVALID)
+    is_update = quote_id is not None
+
+    quote_number = _trimmed(data.get('quoteNumber'))
+    quote_date = data.get('quoteDate')
+    customer_id = data.get('customerId')
+    own_company_id = data.get('ownCompanyId')
+    valid_until = data.get('validUntil')
+    delivery_date = data.get('deliveryDate')
+    service_end = data.get('serviceDateEnd')
+    intro_text = _sanitize_richtext(data.get('introText'))
+    closing_text = _sanitize_richtext(data.get('closingText'))
+    tax_rate = data.get('taxRate')
+    show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
+    status = data.get('status', 'draft')
+    if status not in _QUOTE_STATUSES or (status == 'converted' and not is_update):      # „Umgewandelt“ ist ein Angebot erst durch eine Rechnung
+        status = 'draft'
+    items = data.get('items', [])
+
+    if not quote_number or quote_date in (None, '') or not customer_id or not own_company_id:
+        raise _SaveRefused('Pflichtfelder fehlen')
+    if not items:
+        raise _SaveRefused('Mindestens eine Position erforderlich')
+    _check_day(quote_date, QUOTE_DATE_INVALID)
+    _check_optional_day(valid_until, VALID_UNTIL_INVALID)
+    # Das geplante Leistungsdatum und das Ende des Leistungszeitraums sind freiwillig: leer ist NULL, sonst ein Kalendertag und ein Ende nach dem Beginn
+    # (wie bei der Rechnung, ``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab)
+    if _blank(delivery_date):
+        delivery_date = None
+    else:
+        _check_day(delivery_date, DELIVERY_DATE_INVALID)
     try:
-        quote_id = _document_id(data, 'quoteId', QUOTE_ID_INVALID)
-        is_update = quote_id is not None
+        service_end = normalize_service_end(delivery_date, service_end)
+    except ValueError as invalid:
+        raise _SaveRefused(str(invalid), 400) from None
 
-        quote_number = _trimmed(data.get('quoteNumber'))
-        quote_date = data.get('quoteDate')
-        customer_id = data.get('customerId')
-        own_company_id = data.get('ownCompanyId')
-        valid_until = data.get('validUntil')
-        delivery_date = data.get('deliveryDate')
-        service_end = data.get('serviceDateEnd')
-        intro_text = _sanitize_richtext(data.get('introText'))
-        closing_text = _sanitize_richtext(data.get('closingText'))
-        tax_rate = data.get('taxRate')
-        show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
-        status = data.get('status', 'draft')
-        if status not in _QUOTE_STATUSES or (status == 'converted' and not is_update):      # „Umgewandelt“ ist ein Angebot erst durch eine Rechnung
-            status = 'draft'
-        items = data.get('items', [])
+    # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
+    # ``_tax_fields``, wie bei der Rechnung (es liest die Stammdaten nur, wenn eine ``taxRateId`` da ist)
+    db = Database()
+    stored_tax_rate, mixed, item_rates, snapshots = _tax_fields(db, data, items)
+    net_amount, tax_amount, gross_amount, line_nets = recompute_invoice_totals(
+        [{**item, 'taxRate': rate} for item, rate in zip(items, item_rates)],
+        Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
+        snapshots)
 
-        if not quote_number or quote_date in (None, '') or not customer_id or not own_company_id:
-            return json.dumps({'success': False, 'error': 'Pflichtfelder fehlen'}).encode()
-        if not items:
-            return json.dumps({'success': False, 'error': 'Mindestens eine Position erforderlich'}).encode()
-        _check_day(quote_date, QUOTE_DATE_INVALID)
-        _check_optional_day(valid_until, VALID_UNTIL_INVALID)
-        # Das geplante Leistungsdatum und das Ende des Leistungszeitraums sind freiwillig: leer ist NULL, sonst ein Kalendertag und ein Ende nach dem Beginn
-        # (wie bei der Rechnung, ``normalize_service_end``: ein Ende am Beginn wird NULL, ein Ende ohne Beginn lehnt ab)
-        if _blank(delivery_date):
-            delivery_date = None
-        else:
-            _check_day(delivery_date, DELIVERY_DATE_INVALID)
-        try:
-            service_end = normalize_service_end(delivery_date, service_end)
-        except ValueError as invalid:
-            raise _SaveRefused(str(invalid), 400) from None
+    customer_id = _contact_id(data, 'customerId')              # streng, wie bei der Rechnung: ``true`` ist nicht der Kontakt 1
+    customer = db.get_contact_by_id(customer_id) if customer_id else None
+    if not customer:
+        raise _SaveRefused('Kunde nicht gefunden')
+    own_company_id = _contact_id(data, 'ownCompanyId')
+    own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
+    if not own_company:
+        raise _SaveRefused('Eigene Firma nicht gefunden')
 
-        # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
-        # ``_tax_fields``, wie bei der Rechnung (es liest die Stammdaten nur, wenn eine ``taxRateId`` da ist)
-        db = Database()
-        stored_tax_rate, mixed, item_rates, snapshots = _tax_fields(db, data, items)
-        net_amount, tax_amount, gross_amount, line_nets = recompute_invoice_totals(
-            [{**item, 'taxRate': rate} for item, rate in zip(items, item_rates)],
-            Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
-            snapshots)
+    doc = {
+        'invoice_number': quote_number,
+        'invoice_date': quote_date,
+        'own_company_id': own_company_id,
+        **seller_snapshot(own_company),
+        'customer_id': customer_id,
+        **buyer_snapshot(customer),
+        'buyer_vat_id': customer[11] or '',
+        'currency': 'EUR',
+        'tax_category': 'S',
+        'tax_rate': stored_tax_rate,         # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
+        'mixed_tax_rates': mixed,
+        'sum_net': net_amount,
+        'tax_amount': tax_amount,
+        'sum_gross': gross_amount,
+        'amount_due': gross_amount,
+        'status': status,
+        'document_type': 'quote',
+        'valid_until': valid_until,
+        'delivery_date': delivery_date,
+        'service_date_end': service_end,
+        'intro_text': intro_text,
+        'closing_text': closing_text,
+    }
+    item_rows = [{
+        'position': item.get('position'),
+        'article_id': None,
+        'description': item.get('description'),
+        'quantity': item.get('quantity'),
+        'unit': item.get('unit', 'C62'),
+        'price_per_unit': item.get('unitPrice'),
+        'total_net': line_nets[idx],
+        'tax_category': 'S',
+        'tax_rate': item_rates[idx],
+        **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
+    } for idx, item in enumerate(items)]
+    _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – was sich nicht lesen oder als dieselbe Zahl speichern lässt, lehnt ab, bevor etwas geschrieben ist
 
-        customer_id = _contact_id(data, 'customerId')              # streng, wie bei der Rechnung: ``true`` ist nicht der Kontakt 1
-        customer = db.get_contact_by_id(customer_id) if customer_id else None
-        if not customer:
-            return json.dumps({'success': False, 'error': 'Kunde nicht gefunden'}).encode()
-        own_company_id = _contact_id(data, 'ownCompanyId')
-        own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
-        if not own_company:
-            return json.dumps({'success': False, 'error': 'Eigene Firma nicht gefunden'}).encode()
+    before = document_state(db, quote_id) if is_update else None
+    try:
+        with db.transaction() as tx:
+            _refuse_gone_revenue_accounts(db, tx, snapshots)      # als Erstes, wie bei der Rechnung
+            if is_update:
+                _refuse_older_mask(db, tx, quote_id, data, QUOTE_CHANGED)
+                _save_quote_update(tx, quote_id, doc)
+            else:
+                # Die Nummer wird beim ersten Speichern vergeben, wie bei der Rechnung: Ist die Nummer des Formulars noch der
+                # Vorschlag, den es beim Öffnen bekam (``numberSuggestion``), zählt sie nicht als eigene – ein zweites Fenster
+                # kann ihn inzwischen verbraucht haben, vergeben wird frisch; die Maske lädt das Angebot danach neu und zeigt die Nummer, die gilt.
+                requested = str(doc['invoice_number']).strip()
+                if requested == data.get('numberSuggestion'):
+                    requested = None
+                doc['invoice_number'] = db.allocate_document_number(tx.conn, 'quote', quote_date, requested)
+                quote_id = db.insert_invoice(doc, tx=tx)
 
-        doc = {
-            'invoice_number': quote_number,
-            'invoice_date': quote_date,
-            'own_company_id': own_company_id,
-            **seller_snapshot(own_company),
-            'customer_id': customer_id,
-            **buyer_snapshot(customer),
-            'buyer_vat_id': customer[11] or '',
-            'currency': 'EUR',
-            'tax_category': 'S',
-            'tax_rate': stored_tax_rate,         # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
-            'mixed_tax_rates': mixed,
-            'sum_net': net_amount,
-            'tax_amount': tax_amount,
-            'sum_gross': gross_amount,
-            'amount_due': gross_amount,
-            'status': status,
-            'document_type': 'quote',
-            'valid_until': valid_until,
-            'delivery_date': delivery_date,
-            'service_date_end': service_end,
-            'intro_text': intro_text,
-            'closing_text': closing_text,
-        }
-        item_rows = [{
-            'position': item.get('position'),
-            'article_id': None,
-            'description': item.get('description'),
-            'quantity': item.get('quantity'),
-            'unit': item.get('unit', 'C62'),
-            'price_per_unit': item.get('unitPrice'),
-            'total_net': line_nets[idx],
-            'tax_category': 'S',
-            'tax_rate': item_rates[idx],
-            **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
-        } for idx, item in enumerate(items)]
-        _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – was sich nicht lesen oder als dieselbe Zahl speichern lässt, lehnt ab, bevor etwas geschrieben ist
+            for row in item_rows:
+                db.insert_invoice_item({**row, 'invoice_id': quote_id}, tx=tx)
+            state = _state_for_mask(db, tx, quote_id, data)
+    except (DocumentNotFound, QuoteStatusLocked, NumberRangeError) as e:
+        raise _SaveRefused(str(e)) from None
 
-        before = document_state(db, quote_id) if is_update else None
-        try:
-            with db.transaction() as tx:
-                _refuse_gone_revenue_accounts(db, tx, snapshots)      # als Erstes, wie bei der Rechnung
-                if is_update:
-                    _save_quote_update(tx, quote_id, doc)
-                else:
-                    # Die Nummer wird beim ersten Speichern vergeben, wie bei der Rechnung: Ist die Nummer des Formulars noch der
-                    # Vorschlag, den es beim Öffnen bekam (``numberSuggestion``), zählt sie nicht als eigene – ein zweites Fenster
-                    # kann ihn inzwischen verbraucht haben, vergeben wird frisch; die Maske lädt das Angebot danach neu und zeigt die Nummer, die gilt.
-                    requested = str(doc['invoice_number']).strip()
-                    if requested == data.get('numberSuggestion'):
-                        requested = None
-                    doc['invoice_number'] = db.allocate_document_number(tx.conn, 'quote', quote_date, requested)
-                    quote_id = db.insert_invoice(doc, tx=tx)
-
-                for row in item_rows:
-                    db.insert_invoice_item({**row, 'invoice_id': quote_id}, tx=tx)
-        except (DocumentNotFound, QuoteStatusLocked, NumberRangeError) as e:
-            return json.dumps({'success': False, 'error': str(e)}).encode()
-
-        warning = drop_outdated_documents(db, before) if before else None
-        result = {'success': True, 'quote_id': quote_id}
-        if warning:
-            result['warning'] = warning
-        if not is_update and doc['invoice_number'] != str(quote_number):
-            result['quote_number'] = doc['invoice_number']          # der Vorschlag der Maske war inzwischen verbraucht: die Nummer, die gilt
-        return _json_body(result)
-    except _SaveRefused as refusal:
-        return _json_body({'success': False, 'error': refusal.text}, refusal.status)
-    except Exception as e:
-        return _save_failed(e)
+    warning = drop_outdated_documents(db, before) if before else None
+    result = {'success': True, 'quote_id': quote_id, **state}
+    if warning:
+        result['warning'] = warning
+    if not is_update and doc['invoice_number'] != str(quote_number):
+        result['quote_number'] = doc['invoice_number']          # der Vorschlag der Maske war inzwischen verbraucht: die Nummer, die gilt
+    return quote_id, result
 
 
 def _save_quote_update(tx, quote_id, doc):
@@ -6077,6 +6195,7 @@ def _wt_store(db: Database, fields, person_id=None, worktime_id=None):
     return _WT_MISSING if outcome == 'missing' else _WT_SAVE_FAILED
 
 
+@once_per_mask
 def handle_add_worktime(db: Database, post_data):
     """Neuen Arbeitszeit-Eintrag anlegen (mit Überschneidungssperre, ``_wt_store``)."""
     g = lambda k, d='': post_data.get(k, [d])[0]
@@ -6112,6 +6231,7 @@ def handle_update_worktime(db: Database, post_data):
     return _wt_saved_redirect(person_id, date_from, date_to, customer, fields)
 
 
+@once_per_mask
 def handle_mobile_add_worktime(db: Database, post_data):
     """Arbeitszeit-Eintrag von der mobilen Seite anlegen (``POST /m/worktime/add``): dieselbe Prüfstelle wie am PC
     (``_wt_parse``, ``_wt_store``), nur das Ziel der Weiterleitung ist ein anderes – die feste Adresse ``/m/worktime`` mit der
@@ -6452,6 +6572,7 @@ def _trip_add(db: Database, post_data):
     return person_id, error
 
 
+@once_per_mask
 def handle_add_trip(db: Database, post_data):
     """Neue Fahrt anlegen (benötigt Fahrer, Start-Datum und Ziel). Eine unmögliche Angabe oder ein Speicherfehler
     kommt als Meldung (``error``) auf die Fahrtenseite; gespeichert wird dann nichts."""
@@ -6460,6 +6581,7 @@ def handle_add_trip(db: Database, post_data):
     return 303, _trip_redirect(person_id, g('from'), g('to'), error, g('start_date').strip())
 
 
+@once_per_mask
 def handle_mobile_add_trip(db: Database, post_data):
     """Fahrt von der mobilen Seite anlegen (``POST /m/trip/add``): derselbe Kern wie am PC (``_trip_add``), nur das Ziel der
     Weiterleitung ist ein anderes – die feste Adresse ``/m/trip`` mit dem Fahrer, dazu ``saved=1`` oder die Meldung als
@@ -6635,7 +6757,12 @@ def handle_user_reset_password(post_data, session_token=None):
 
 
 def handle_user_toggle_admin(post_data):
+    """Einem Benutzer die Administratorrechte geben (``admin`` = ``1``) oder entziehen (``0``). Der Stand kommt aus dem Formular: Ein zweiter Klick oder ein
+    älteres Fenster gibt entzogene Rechte nicht zurück."""
     username = post_data.get('username', [''])[0].strip()
+    wanted = {'1': True, '0': False}.get(post_data.get('admin', [''])[0])
+    if wanted is None:
+        return _users_redirect(err=INVALID_REQUEST)
     if not auth.user_exists(username):
         return _users_redirect(err='Benutzer existiert nicht.')
     if username == userctx.get_auto_login():
@@ -6644,11 +6771,10 @@ def handle_user_toggle_admin(post_data):
     if username == demo.USERNAME:
         # Im Demo-Modus arbeitet jeder Besucher als dieser Benutzer.
         return _users_redirect(err='Der Demo-Benutzer kann kein Administrator werden.')
-    currently_admin = auth.is_admin(username)
-    if currently_admin and auth.count_admins() <= 1:
+    if not wanted and auth.is_admin(username) and auth.count_admins() <= 1:
         return _users_redirect(err='Der letzte Administrator kann nicht herabgestuft werden.')
-    auth.set_admin(username, not currently_admin)
-    state = 'Administrator' if not currently_admin else 'normaler Benutzer'
+    auth.set_admin(username, wanted)
+    state = 'Administrator' if wanted else 'normaler Benutzer'
     return _users_redirect(info=f'„{username}" ist jetzt {state}.')
 
 
@@ -6689,7 +6815,8 @@ def handle_user_auto_login(post_data, current_user):
 def handle_setup_save(db: Database, post_data: dict):
     """Speichert die Daten aus der Ersteinrichtungs-Seite.
 
-    Erstellt einen 'own'-Kontakt sowie (optional) ein Bankkonto.
+    Erstellt einen 'own'-Kontakt sowie (optional) ein Bankkonto – beides in EINER Transaktion, ganz oder gar nicht, und nur einmal: Gibt es schon einen
+    eigenen Kontakt, entsteht nichts, und die Seite sagt es (``PageSetup``); weitere legt der Nutzer in den Stammdaten an.
     Gibt (303, '/') bei Erfolg oder (200, html) bei Validierungsfehler zurück.
     """
     from .pages_setup import PageSetup
@@ -6707,52 +6834,45 @@ def handle_setup_save(db: Database, post_data: dict):
     if vat_error:
         return 200, PageSetup(db, message=vat_error)
 
+    iban = g('iban').replace(' ', '').strip()       # das Bankkonto ist optional: angelegt wird es nur mit einer IBAN
     try:
-        db.insert_contact(
-            contact_type='own',
-            entity_type='company',
-            display_name=company_name,
-            email=g('email').strip(),
-            phone=g('phone').strip(),
-            street=g('street').strip(),
-            postal_code=g('postal_code').strip(),
-            city=g('city').strip(),
-            country=g('country', 'DE').strip() or 'DE',
-            company_name=company_name,
-            legal_form=g('legal_form').strip(),
-            tax_id=g('tax_id').strip(),
-            vat_method=vat,
-        )
+        with _BANK_ACCOUNT_LOCK, db.transaction() as tx:            # die freie Nummer suchen und das Konto anlegen gehören zusammen
+            tx.conn.execute('BEGIN IMMEDIATE')
+            if db.has_own_contact(tx.conn):
+                return 200, PageSetup(db)
+            skr_number = free_bank_skr_number(db) if iban else None         # 1800 im Standard-Kontenrahmen; nie eine feste Nummer. Gelesen vor dem ersten Schreiben
+            db.insert_contact(
+                contact_type='own',
+                entity_type='company',
+                display_name=company_name,
+                email=g('email').strip(),
+                phone=g('phone').strip(),
+                street=g('street').strip(),
+                postal_code=g('postal_code').strip(),
+                city=g('city').strip(),
+                country=g('country', 'DE').strip() or 'DE',
+                company_name=company_name,
+                legal_form=g('legal_form').strip(),
+                tax_id=g('tax_id').strip(),
+                vat_method=vat,
+                tx=tx,
+            )
+            if iban and not db.insert_account(
+                    name=g('bank_name_label').strip() or 'Bankkonto',
+                    holder=company_name,
+                    number=iban,
+                    bic=g('bic').strip(),
+                    bank_name=g('bank_name').strip(),
+                    is_cash=0,
+                    skr_account=skr_number,
+                    tx=tx):
+                raise _Refused(ACCOUNT_NAME_IN_USE)                 # die Bezeichnung trägt schon ein anderes Konto (``Accounts.Name`` ist ``UNIQUE``)
+    except _Refused as refusal:
+        return 200, PageSetup(db, message=f'{NOTHING_SAVED} {refusal}')
     except Exception:
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
-        return 200, PageSetup(db, message='Die Kontaktdaten konnten nicht gespeichert werden. '
-                                          'Einzelheiten stehen im Server-Log.')
-
-    # Optionales Bankkonto anlegen (nur wenn IBAN angegeben)
-    iban = g('iban').replace(' ', '').strip()
-    if iban:
-        bank_name_label = g('bank_name_label').strip() or 'Bankkonto'
-        bic = g('bic').strip()
-        bank_name = g('bank_name').strip()
-        try:
-            with _BANK_ACCOUNT_LOCK:                # die freie Nummer suchen und das Konto anlegen gehören zusammen
-                created = db.insert_account(
-                    name=bank_name_label,
-                    holder=company_name,
-                    number=iban,
-                    bic=bic,
-                    bank_name=bank_name,
-                    is_cash=0,
-                    skr_account=free_bank_skr_number(db),       # 1800 im Standard-Kontenrahmen; nie eine feste Nummer
-                )
-        except Exception:
-            import traceback
-            traceback.print_exc()                   # der volle Fehler nur ins Server-Log, nie in die Antwort
-            return 200, PageSetup(db, message='Die Kontaktdaten sind gespeichert, aber das Bankkonto konnte nicht angelegt '
-                                              'werden. Einzelheiten stehen im Server-Log.')
-        if not created:                             # die Bezeichnung trägt schon ein anderes Konto (``Accounts.Name`` ist ``UNIQUE``)
-            return 200, PageSetup(db, message=f'Die Kontaktdaten sind gespeichert, aber das Bankkonto nicht: {ACCOUNT_NAME_IN_USE}')
+        return 200, PageSetup(db, message='Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.')
 
     return 303, '/'
 
@@ -6762,7 +6882,7 @@ def handle_setup_save(db: Database, post_data: dict):
 # allein die Datenbankschicht (``tax_groups.check_tax_entry``, in der Transaktion des Speicherns); der Handler entfernt den Leerraum am Rand, liest den Satz streng
 # (``tax_groups.parse_rate_bp``: Text, nie ``float``) und die IDs und die Reihenfolge über die Hilfen oben. Eine Ablehnung (``TaxRateRefused``, nur feste Sätze) kommt als
 # Meldung auf die Seite (``?err=``), nichts ist gespeichert; eine ungültige ID ist 400.
-from db.tax_rates import TAX_RATE_NOT_FOUND, TaxRateRefused
+from db.tax_rates import TaxRateRefused
 from tax_groups import parse_rate_bp
 
 TAX_RATES_PATH = '/masterdata/taxrates'
@@ -6794,6 +6914,7 @@ def _tax_rate_form(post_data):
                 active=(_form_text(post_data, 'active') == '1') if _form_text(post_data, 'active_field') == '1' else None), None
 
 
+@once_per_mask
 def handle_add_tax_rate(db: Database, post_data):
     """Einen Steuersatz anlegen (``POST /masterdata/taxrates/add``). Eine ungültige ID lehnt die Anfrage mit 400 ab; eine ungültige Reihenfolge und jede Regel eines Eintrags
     lehnen die Seite mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben. Ohne das Kennzeichen des Formulars ist der neue Eintrag wählbar."""
@@ -6828,14 +6949,12 @@ def handle_update_tax_rate(db: Database, post_data):
     return 303, TAX_RATES_PATH
 
 
-def handle_toggle_tax_rate(db: Database, entry_id):
-    """Einen Steuersatz wählbar machen oder abschalten (``POST /masterdata/taxrates/toggle?id=``): dreht den Stand um. Den letzten wählbaren Eintrag lässt es nicht abschalten,
-    einen unbekannten nicht anfassen – die Meldung geht als ``?err=`` auf die Liste, nichts ist geändert."""
-    entry = db.get_tax_rate(entry_id)
-    if entry is None:
-        return _tax_rate_err(TAX_RATES_PATH, TAX_RATE_NOT_FOUND)
+def handle_toggle_tax_rate(db: Database, entry_id, active):
+    """Einen Steuersatz wählbar machen (``active``) oder abschalten (``POST /masterdata/taxrates/toggle?id=&on=``). Der Stand kommt aus der Anfrage: Ein zweiter Klick oder
+    ein älteres Fenster dreht ihn nicht zurück. Den letzten wählbaren Eintrag lässt es nicht abschalten, einen unbekannten nicht anfassen – die Meldung geht als ``?err=`` auf
+    die Liste, nichts ist geändert."""
     try:
-        db.set_tax_rate_active(entry_id, not entry.active)
+        db.set_tax_rate_active(entry_id, active)
     except TaxRateRefused as refused:
         return _tax_rate_err(TAX_RATES_PATH, str(refused))
     return 303, TAX_RATES_PATH

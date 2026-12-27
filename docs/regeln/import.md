@@ -16,8 +16,11 @@
   - Die Kennung ist `secrets.token_hex(16)` (32 Hex-Zeichen) und zugleich der Dateiname `<Kennung>.json`; geschrieben wird mit `O_EXCL` und
     `O_NOFOLLOW`, nur für den Eigentümer lesbar – zwei Uploads teilen nie eine Datei. Der Name der hochgeladenen Datei steht nur im Inhalt.
   - Bestätigen und Verwerfen finden genau diese Kennung (`pending_import_path`: Länge und Zeichen geprüft, reguläre Datei, kein Link); ein Teil, ein
-    Zusatz, ein Pfad oder Großbuchstaben ergeben beim Bestätigen 404 „Import nicht gefunden“, wie jede unbekannte Kennung. Das Zurückschreiben nach
+    Zusatz, ein Pfad oder Großbuchstaben ergeben beim Bestätigen 404 `IMPORT_NOT_FOUND`, wie jede unbekannte Kennung. Das Zurückschreiben nach
     einem Teilimport ersetzt die Datei in einem Schritt (`rewrite_pending_import`).
+  - **Je Beleg EINE Transaktion, Bestätigungen nacheinander:** Einordnen (Duplikate), Anlegen und Nachtragen der Texte sehen denselben Stand (`BEGIN IMMEDIATE`).
+    Derselbe Auszug, zugleich in zwei Fenstern bestätigt, entsteht einmal; scheitert ein Umsatz, entsteht keiner des Belegs. Bestätigen und Verwerfen warten
+    aufeinander (`handlers._IMPORT_LOCK`). `tests/test_confirm_import_once.py`
   - „Verwerfen“ entfernt die Datei: `POST /import/discard` (JSON `{"importId"}`, `_JSON_PATHS` + `_POST_ONLY_JSON_PATHS`; Antwort 200, auch wenn sie
     schon fehlt; ungültige Kennung 400; im Demo-Modus 403).
   - Ein Upload räumt vorher die Vorschauen weg, die seit `PENDING_MAX_AGE` = 7 Tagen nicht geändert wurden (`sweep_pending_imports`: nur Namen einer

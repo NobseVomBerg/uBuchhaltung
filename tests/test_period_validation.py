@@ -35,7 +35,7 @@ from server.app import SimpleWebServer, _header_safe, _int_param
 from server.pages_dashboard import PageDashboard
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
-from tests.dom_helpers import Dom, assert_same_structure, data_block
+from tests.dom_helpers import Dom, assert_same_structure, data_block, without_mask_fields
 from tests.http_client import TIMEOUT, get, post
 
 SCRIPT = '<script>alert(1)</script>'
@@ -528,7 +528,7 @@ def test_period_is_encoded_wherever_a_page_puts_it_into_an_address_or_attribute(
     assert '<img src=x onerror=alert(1)>' not in sneaky
     assert '<script>alert(2)</script>' not in sneaky
     assert_same_structure(sneaky, benign)
-    a, b = Dom(sneaky), Dom(benign)
+    a, b = Dom(without_mask_fields(sneaky)), Dom(without_mask_fields(benign))
     for kind in ('a', 'select'):                         # Löschlinks, Personenauswahl
         assert [t.get('onclick') or t.get('onchange') for t in a.all(kind)] == \
             [t.get('onclick') or t.get('onchange') for t in b.all(kind)], kind
@@ -646,7 +646,7 @@ def test_hostile_period_in_the_address_is_dropped(server_port, zeiten, case):
         resp = get(server_port, f'{page}?{HOSTILE_QUERIES[case]}')
         assert resp.status == 200, page
         assert period_cookies(resp) == [], f'{page}: ein ungültiger Zeitraum darf keinen Cookie setzen'
-        assert resp.body == plain.body, f'{page}: die Seite zeigt etwas anderes als ohne Angabe'
+        assert without_mask_fields(resp.text) == without_mask_fields(plain.text), f'{page}: die Seite zeigt etwas anderes als ohne Angabe'
         assert_no_payload(resp.text)
 
 
@@ -658,7 +658,7 @@ def test_hostile_period_cookie_is_ignored(server_port, zeiten, cookie):
         resp = get(server_port, page, headers={'Cookie': cookie})
         assert resp.status == 200, page
         assert period_cookies(resp) == [], page
-        assert resp.body == plain.body, f'{page}: die Seite zeigt nicht den Standardzeitraum'
+        assert without_mask_fields(resp.text) == without_mask_fields(plain.text), f'{page}: die Seite zeigt nicht den Standardzeitraum'
         assert_no_payload(resp.text)
 
 

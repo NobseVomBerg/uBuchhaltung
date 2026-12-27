@@ -559,16 +559,13 @@ def test_a_failing_import_is_a_fixed_sentence_in_the_json_answer(tmp_db, capsys)
     assert 'could not convert' in capsys.readouterr().err                   # der volle Fehler steht im Server-Log
 
 
-@pytest.mark.parametrize('failing, sentence', [
-    ('insert_contact', 'Die Kontaktdaten konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.'),
-    ('insert_account', 'Die Kontaktdaten sind gespeichert, aber das Bankkonto konnte nicht angelegt werden. '
-                       'Einzelheiten stehen im Server-Log.'),
-])
-def test_the_first_setup_shows_a_fixed_sentence_when_saving_fails(tmp_db, monkeypatch, capsys, failing, sentence):
+@pytest.mark.parametrize('failing', ['insert_contact', 'insert_account'])
+def test_the_first_setup_shows_a_fixed_sentence_when_saving_fails(tmp_db, monkeypatch, capsys, failing):
     monkeypatch.setattr(Database, failing, boom)
     status, page = handlers.handle_setup_save(tmp_db, form(company_name='Muster GmbH', iban=IBAN))
     assert status == 200
-    assert sentence in html_lib.unescape(page) and SECRET not in page and 'geheimer' not in page
+    assert 'Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.' in html_lib.unescape(page)
+    assert SECRET not in page and 'geheimer' not in page
     assert SECRET in capsys.readouterr().err
 
 

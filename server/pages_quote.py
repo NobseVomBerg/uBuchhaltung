@@ -17,6 +17,7 @@ from db.invoices import QUOTE_CONVERTIBLE_STATUSES, SERVICE_PERIOD_MESSAGE, Invo
 from money import fmt_eur
 from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
+from . import masks
 from .pages import Header1, Header2, Header3, Footer, logo_url, script_json
 from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, _json_for_script, add_rows_html, article_json,
                             description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
@@ -192,6 +193,7 @@ def _quote_form_html(db: Database, quote_id=None):
     if quote_id:
         # Nur Angebote: die ID einer Rechnung zeigt hier kein fremdes Dokument im falschen
         # Formular, sondern das leere Formular für ein neues Angebot
+        loaded_state = db.invoice_state(quote_id)           # vor allem, was die Maske anzeigt (``masks.state_field``)
         existing = db.get_document(quote_id, 'quote')
         if existing:
             existing_items = db.get_invoice_items(quote_id)
@@ -263,6 +265,9 @@ def _quote_form_html(db: Database, quote_id=None):
     s += ('<input type="hidden" id="number_suggestion" value="'
           f'{"" if is_edit else _html.escape(quote_number)}">')
     s += f'<input type="hidden" id="is_edit_mode" value="{str(is_edit).lower()}">'
+    # Eine neue Maske legt einmal an, die eines vorhandenen Angebots nennt den Stand, den sie zeigt (``server/masks.py``)
+    s += f'<input type="hidden" id="mask_id" value="{"" if is_edit else masks.new_id()}">'
+    s += f'<input type="hidden" id="loaded_state" value="{loaded_state if is_edit else ""}">'
     s += f'<input type="hidden" id="quote_status_value" value="{_html.escape(str(quote_status))}">'
     s += f'<input type="hidden" id="pdf_exists" value="{str(pdf_file_exists).lower()}">'
     s += '<div id="quote_msg" class="no-pdf" style="display:none; margin-bottom:10px;"></div>'
@@ -574,18 +579,28 @@ def _quote_form_html(db: Database, quote_id=None):
                 numberSuggestion: isEdit ? null : (document.getElementById('number_suggestion').value || null)
             };
             if (mixed) data.taxMode = 'mixed';
-            if (isEdit) data.quoteId = parseInt(quoteId);
+            if (isEdit) {
+                data.quoteId = parseInt(quoteId);
+                data.loadedState = document.getElementById('loaded_state').value;
+            } else {
+                data.maskId = document.getElementById('mask_id').value;
+            }
             // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
             if (!mixed && showTax && mixHeadEntry() !== null) data.taxRateId = mixHeadEntry();
+            if (docSending) return;
+            docSending = true;
             const sent = docState();
             fetch('/quote/save', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)})
                 .then(r=>r.json())
                 .then(d=>{
+                    docSending = false;
+                    if (docAgain(d, 'ein Angebot', saveQuote)) return;
                     if (!d.success) { showMessage('Fehler beim Speichern: '+(d.error||'?'), 'error'); return; }
                     docSaved(sent, function() {
                         if (d.quote_number) document.getElementById('quote_number').value = d.quote_number;
                         // Ein zweites Speichern, bevor neu geladen ist, ändert dieses Angebot, statt ein weiteres anzulegen
                         document.getElementById('quote_id').value = String(d.quote_id);
+                        if (d.loadedState) document.getElementById('loaded_state').value = d.loadedState;
                     });
                     // Gespeichert, aber mit Hinweis (veraltetes PDF; der Vorschlag war inzwischen vergeben – dann gilt die Nummer des Servers): kurz anzeigen, dann weiter
                     if (d.quote_number) {
@@ -594,7 +609,7 @@ def _quote_form_html(db: Database, quote_id=None):
                         docDone('/quote?id=' + d.quote_id, d.warning, 'warn', 4000);
                     }
                 })
-                .catch(e=>showMessage('Fehler: '+e, 'error'));
+                .catch(e=>{ docSending = false; showMessage('Fehler: '+e, 'error'); });
         }
 
         function generateQuotePDF(){

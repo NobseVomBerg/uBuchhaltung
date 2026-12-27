@@ -14,6 +14,7 @@ import datetime
 import html as _html
 from urllib.parse import quote
 from db import Database
+from . import masks
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .period import period_filter_widget
 from .pages_worktime import _persons, note_script, saved_note, zeiten_submenu
@@ -314,6 +315,7 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
     if person_id is None:
         s += f'<p class="hint">{NO_DRIVER}</p>'
     s += f'''<form method="POST" action="/trips/add" id="trForm">
+        {masks.id_field()}
         <input type="hidden" name="id" id="trId" value="">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">

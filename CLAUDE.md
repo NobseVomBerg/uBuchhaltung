@@ -26,7 +26,7 @@ stehen in `docs/regeln/` – vor einer Änderung dort die passende Datei lesen u
 | `import.md` | Kontoauszug-Import (CAMT, PDF, CSV), WISO-Textexport und WISO-Datenbank |
 | `belege.md` | Belegdateien, Belege verknüpfen, Belegerkennung und Vorschläge |
 | `zeiten-fahrten.md` | Arbeitszeiten, Fahrtenbuch, Stundenzettel |
-| `oberflaeche.md` | Layout der Beleg-Seiten, Zeitraum-Menüzeile |
+| `oberflaeche.md` | Layout der Beleg-Seiten, Formulare abschicken (einmal anlegen, zwei Fenster), Zeitraum-Menüzeile |
 | `mobil.md` | Mobile Seiten unter `/m`: Gerüst, `mobil.css`, mobile Anmeldung und „Angemeldet bleiben“, Kennzahlen, Beleg, Arbeitszeit, Fahrt, Startbildschirm (Manifest, Symbole) |
 | `werkzeuge.md` | Diagnose-MCP-Server, Demo-Modus und Demodaten |
 | `ci.md` | Workflows, Docker-Image, Release, CLA-Prüfung |

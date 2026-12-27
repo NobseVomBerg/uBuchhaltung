@@ -16,6 +16,7 @@ import userctx
 from db import Database
 from version import APP_VERSION
 
+from . import masks
 from . import upload_handler
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data, stored_basis
 from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
@@ -199,6 +200,18 @@ RECEIPT_LIMITS = (
 # ``POST /wiso/fdb-upload-result`` nach dem Satz, den der Server zur Kennung im Kopf ``X-Upload-Attempt`` gemerkt hat (nur lesend; das
 # Skript der PC-Seiten mit denselben Helfern lädt diese Seite nicht). Es enthält keinen Wert vom Server; was auf der Seite erscheint
 # (Dateiname, Sätze der Antwort), geht nur über ``textContent``/``createElement``. Nur ``var`` und ``function``.
+_NEW_ID_JS = '''  // Eine Kennung (32 Hex-Zeichen, kein Geheimnis): eines Uploads – der Server merkt den Satz seiner Ablehnung unter ihr – oder einer Maske (server/masks.py)
+  function newAttempt() {
+    var bytes = (window.crypto && window.crypto.getRandomValues) ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
+    var id = '';
+    for (var i = 0; i < 16; i++) {
+      var value = bytes ? bytes[i] : Math.floor(Math.random() * 256);
+      id += (value < 16 ? '0' : '') + value.toString(16);
+    }
+    return id;
+  }
+'''
+
 _RECEIPT_JS = r'''<script>
 (function () {
   var BUSY_WAIT = 2000;        // Millisekunden, bis derselbe Beleg erneut angefragt wird, wenn der Server noch einen anderen liest
@@ -255,17 +268,7 @@ _RECEIPT_JS = r'''<script>
     if (total > 0) { bar.max = total; bar.value = loaded; }
   }
 
-  // Die Kennung eines Uploads (32 Hex-Zeichen, kein Geheimnis): Der Server merkt den Satz seiner Ablehnung unter ihr.
-  function newAttempt() {
-    var bytes = (window.crypto && window.crypto.getRandomValues) ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
-    var id = '';
-    for (var i = 0; i < 16; i++) {
-      var value = bytes ? bytes[i] : Math.floor(Math.random() * 256);
-      id += (value < 16 ? '0' : '') + value.toString(16);
-    }
-    return id;
-  }
-
+''' + _NEW_ID_JS + r'''
   // Der Satz, den der Server zu einem abgebrochenen Upload gemerkt hat. done(Satz oder '') – genau einmal, nie ein Fehler nach außen,
   // nach höchstens 5 Sekunden: Die Frist gilt für die Antwort selbst, ein AbortController (wo es ihn gibt) bricht die Anfrage zusätzlich ab.
   function askReason(attempt, done) {
@@ -437,9 +440,11 @@ _LOCATION_LABELS = {'own': 'eigener Ort', 'customer': 'Ort des Kunden'}
 # „Speichern“ schickt das Formular ab, ohne die Seite zu verlassen: Lehnt der Server ab, steht sein Satz über dem Knopf, und die Eingaben bleiben. Solange die
 # Antwort aussteht, schickt ein zweiter Tipp nichts (der Server prüft trotzdem selbst). Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder
 # das Token veraltet (403), hat der Server noch nichts getan: Dann geht das Formular den gewöhnlichen Weg, und der Browser zeigt, was los ist. Nach jeder anderen
-# Antwort kann der Eintrag schon gespeichert sein – ein zweites Abschicken legte ihn doppelt an.
+# Antwort kann der Eintrag schon gespeichert sein – ein zweites Abschicken legte ihn doppelt an. Hat diese Maske schon gespeichert („Zurück“ im Browser), sagt es
+# der Server (409, ``server/masks.py``), und der Nutzer entscheidet, ob aus ihr noch ein Eintrag entstehen soll.
 _SUBMIT_ONCE_JS = '''<script>
 (function () {
+''' + _NEW_ID_JS + '''
   var CHECK = ' – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.';
   Array.prototype.forEach.call(document.querySelectorAll('form[data-once]'), function (form) {
     var button = form.querySelector('button[type="submit"]');
@@ -453,20 +458,27 @@ _SUBMIT_ONCE_JS = '''<script>
       form.insertBefore(note, button);
       lock(false);
     }
-    form.addEventListener('submit', function (event) {
-      event.preventDefault();
+    function again(text) {
+      lock(false);
+      if (!window.confirm(text + ' Noch einen Eintrag daraus anlegen?')) return;
+      form.elements['mask_id'].value = newAttempt();
+      send();
+    }
+    function send() {
       if (sent) return;
       lock(true);
       Array.prototype.forEach.call(document.querySelectorAll('[role="status"], [role="alert"]'), function (note) { note.remove(); });
       fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function (response) {
         var address = new URL(response.url);
         var refusal = address.searchParams.get('error');
-        if (response.status === 403 || (response.redirected && address.pathname !== window.location.pathname)) form.submit();
+        if (response.status === 409) response.text().then(again);
+        else if (response.status === 403 || (response.redirected && address.pathname !== window.location.pathname)) form.submit();
         else if (!response.redirected) refused('Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + CHECK);
         else if (refusal) refused(refusal);
         else window.location.href = response.url;
       }, function () { refused('Keine Antwort vom Server' + CHECK); });
-    });
+    }
+    form.addEventListener('submit', function (event) { event.preventDefault(); send(); });
     /* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted) – am Ende des Ladens dagegen kann schon eine Antwort ausstehen */
     window.addEventListener('pageshow', function (event) { lock(sent && !event.persisted); });
   });
@@ -580,7 +592,7 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
     origin = ' (wie beim letzten Eintrag)' if last else ''
     customer_pairs = [('', '– kein Kunde –')] + [(cid, name) for cid, name in customer_names.items()]
     body += (f"   <form method='POST' action='{WORKTIME_ADD}' class='mBox' data-once>\n"
-             f"    {csrf_field()}\n"
+             f"    {csrf_field()}{masks.id_field()}\n"
              f"    <input type='hidden' name='person_id' value='{_esc(person_id)}'>\n"
              f"    <input type='hidden' name='location_mode' value='{_esc(mode)}'>\n"
              f"    <input type='hidden' name='location_city' value='{_esc(city if mode == 'other' else '')}'>\n"
@@ -668,7 +680,7 @@ def PageMobileTrip(db: Database, person_id, today: date, saved: bool = False, er
     last = db.get_last_trip(person_id)
     vehicles = ''.join(f"<option value='{_esc(name)}'>" for name in db.get_vehicles(person_id))
     body += (f"   <form method='POST' action='{TRIP_ADD}' class='mBox' data-once>\n"
-             f"    {csrf_field()}\n"
+             f"    {csrf_field()}{masks.id_field()}\n"
              f"    <input type='hidden' name='person_id' value='{_esc(person_id)}'>\n"
              f"    <label class='mField'><span>Datum</span><input type='date' name='start_date' value='{_esc(today.isoformat())}' required></label>\n"
              f"    <label class='mField'><span>Start (leer = eigene Adresse)</span><input type='text' name='start_point' maxlength='500'"

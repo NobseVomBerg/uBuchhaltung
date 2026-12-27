@@ -34,7 +34,7 @@ from server import pages_invoice, pages_quote
 from server.pages_invoice import PageInvoice
 from server.pages_quote import PageQuote
 from tax_groups import EXEMPT, MAX_LABEL_LENGTH, MAX_REASON_LENGTH, STANDARD
-from tests.dom_helpers import Dom, assert_same_structure, data_block
+from tests.dom_helpers import Dom, assert_same_structure, data_block, without_mask_fields
 from tests.test_tax_entries_mask import mask_list
 
 # Die drei, die ``str.replace`` bis 2.8.1 über die ganze Seite ersetzte (ihre Namen stehen im Quelltext nicht mehr) – dazu jeder Platzhalter, der heute noch in den Quelltexten der
@@ -165,7 +165,7 @@ def test_a_value_that_looks_like_a_placeholder_stays_untouched_and_nothing_else_
     for text in HOSTILE_TEXTS:
         assert text in hostile, f'{name}: der Text steht nicht in der Seite – der Vergleich wäre leer ({text[:12]})'
         assert harmless(text) in benign
-    assert unharmed(hostile) == benign, name
+    assert unharmed(without_mask_fields(hostile)) == without_mask_fields(benign), name
 
 
 def unharmed_json(value):

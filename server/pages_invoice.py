@@ -31,6 +31,7 @@ from export.invoice_files import is_quote, stored_invoice_path, version_files, w
 from .pages import (
     Header1, Header2, Header3, Footer, logo_url, script_json,
 )
+from . import masks
 from .period import period_filter_widget
 
 
@@ -1212,6 +1213,17 @@ SAVED_STATE_JS = r'''
             return field.value !== given;
         }
         var docLoaded = null, docTexts = {}, docDirty = docFields().some(docRefilled);
+        var docSending = false;                 // „Speichern“ ist unterwegs: Ein zweiter Klick schickt nichts
+        // Aus dieser Maske ist schon ein Beleg entstanden („Zurück“ im Browser, eine verlorene Antwort): Der Server nimmt sie nicht noch einmal an und nennt ihn
+        // (savedId). Ob trotzdem noch einer entsteht (what), entscheidet der Nutzer – dann mit einer neuen Kennung
+        function docAgain(answer, what, save) {
+            if (!answer.savedId) return false;
+            appConfirm(answer.error + ' Trotzdem noch ' + what + ' anlegen?', function () {
+                document.getElementById('mask_id').value = appUploadAttempt();
+                save();
+            });
+            return true;
+        }
         function docRemember(texts) {
             docTexts = texts;
             docLoaded = docState();
@@ -2107,6 +2119,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     if source_id:
         # Nur Rechnungen: die ID eines Angebots zeigt hier kein fremdes Dokument im falschen
         # Formular, sondern das leere Formular für eine neue Rechnung
+        loaded_state = db.invoice_state(source_id)          # vor allem, was die Maske anzeigt (``masks.state_field``)
         existing_invoice = db.get_document(source_id, 'invoice')
         if existing_invoice:
             existing_items = db.get_invoice_items(source_id)
@@ -2234,6 +2247,9 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None):
     s += f'<input type="hidden" id="invoice_status_value" value="{_html.escape(str(invoice_status))}">'
     s += f'<input type="hidden" id="invoice_locked" value="{str(locked).lower()}">'
     s += f'<input type="hidden" id="document_version" value="{document_version}">'
+    # Eine neue Maske legt einmal an, die einer vorhandenen Rechnung nennt den Stand, den sie zeigt (``server/masks.py``)
+    s += f'<input type="hidden" id="mask_id" value="{"" if is_edit_mode else masks.new_id()}">'
+    s += f'<input type="hidden" id="loaded_state" value="{loaded_state if is_edit_mode else ""}">'
     # Die Nummer im Feld ist nur ein Vorschlag, solange sie unverändert bleibt: Dann vergibt der Server beim
     # Speichern frisch (ein zweites Fenster kann den Vorschlag inzwischen verbraucht haben)
     s += ('<input type="hidden" id="number_suggestion" value="'
@@ -3333,6 +3349,9 @@ function copyInvoiceAsNew(invId) {{
             // Add invoice ID if editing
             if (isEdit) {
                 invoiceData.invoiceId = parseInt(invoiceId);
+                invoiceData.loadedState = document.getElementById('loaded_state').value;
+            } else {
+                invoiceData.maskId = document.getElementById('mask_id').value;
             }
             // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
             if (!mixed && showTax && mixHeadEntry() !== null) invoiceData.taxRateId = mixHeadEntry();
@@ -3349,6 +3368,8 @@ function copyInvoiceAsNew(invId) {{
 
         // Send to server
         function sendInvoice(invoiceData, isEdit, invoiceId) {
+            if (docSending) return;
+            docSending = true;
             const sent = docState();
             fetch('/invoice/save', {
                 method: 'POST',
@@ -3357,6 +3378,8 @@ function copyInvoiceAsNew(invId) {{
             })
             .then(response => response.json())
             .then(data => {
+                docSending = false;
+                if (docAgain(data, 'eine Rechnung', saveInvoice)) return;
                 if (data.success) {
                     // Stay in grid view with this invoice selected
                     const redirectId = isEdit ? invoiceId : String(data.invoice_id);
@@ -3367,6 +3390,7 @@ function copyInvoiceAsNew(invId) {{
                         if (otherNumber) document.getElementById('invoice_number').value = data.invoice_number;
                         // Ein zweites Speichern, bevor neu geladen ist, ändert diese Rechnung, statt eine weitere anzulegen
                         document.getElementById('invoice_id').value = redirectId;
+                        if (data.loadedState) document.getElementById('loaded_state').value = data.loadedState;
                         // Berichtigt: die Maske kennt jetzt die neue Fassung und vergleicht mit den Werten, die sie geschickt hat
                         if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;
                         Object.keys(initialOpenFields).forEach(function(key) { if (key in invoiceData) initialOpenFields[key] = invoiceData[key]; });
@@ -3393,6 +3417,7 @@ function copyInvoiceAsNew(invId) {{
                 }
             })
             .catch(err => {
+                docSending = false;
                 showMessage('Fehler beim Speichern: ' + err, 'error');
                 console.error('Save error:', err);
             });

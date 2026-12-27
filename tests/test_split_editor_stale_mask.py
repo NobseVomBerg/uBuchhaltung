@@ -141,7 +141,7 @@ def test_the_same_stale_form_without_the_field_still_deletes_the_payment(db):
     """Der Beleg dafür, dass der Test oben den Fehler trifft: Ohne das Feld (ein älterer Aufrufer) gilt alles wie bisher – die zwei Sätze der
     Zuordnung stehen nicht im Formular, gelten als entfernt, und mit ihnen geht die Zuordnung."""
     invoice, bank, stale = _stale_form_after_an_assignment(db)
-    del stale['split_loaded']
+    del stale['split_loaded'], stale['loaded_state']                          # auch der Änderungsstand der Maske hielte es auf (tests/test_masks_older_window.py)
 
     assert handle_add_transaction(db, stale) == (303, '/transactions')
 

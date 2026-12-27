@@ -190,7 +190,7 @@ def test_a_text_of_several_lines_stays_one_until_somebody_edits_it(world, tmp_pa
 
     out = run_page(tmp_path, html, kind, f"""
         var field = rows()[0].querySelector('.item-description'), shown = field.value;
-        var described = function (text) {{ if (text !== undefined) type(field, text); sent.length = 0; press({save_call!r}); return sent[0].body.items[0].description; }};
+        var described = function (text) {{ if (text !== undefined) type(field, text); sent.length = 0; docSending = false; press({save_call!r}); return sent[0].body.items[0].description; }};
         emit('untouched', press({actions(kind, doc_id)[0]!r})[0]);
         emit('descriptions', [described(), described('Beratung vor Ort!'), described(shown)]);""")
 

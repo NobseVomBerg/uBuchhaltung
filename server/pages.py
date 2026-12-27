@@ -262,8 +262,17 @@ function appConfirm(text, onOk, dateField) {
 function appConfirmHref(url, text) {
   appConfirm(text, function() { window.location.href = url; });
 }
+/* Verlässt ein Formular die Seite, schickt ein zweiter Klick nichts, bis die Antwort da ist: Der Browser bräche die erste Anfrage nur ab, ausgeführt hätte der Server
+   sie trotzdem. Nach 15 Sekunden geht der Knopf wieder – wer das Laden abgebrochen hat, steht noch auf der Seite. true: Es ist schon etwas unterwegs. */
+var appLeftAt = null;
+function appLeaving() {
+  if (appLeftAt !== null && Date.now() - appLeftAt < 15000) return true;
+  appLeftAt = Date.now();
+  return false;
+}
 /* Aktion mit Seiteneffekt (Löschen …) als POST abschicken – nie als Link/GET. */
 function appPost(url, fields) {
+  if (appLeaving()) return;
   var f = document.createElement('form');
   f.method = 'post'; f.action = url; f.hidden = true;
   Object.keys(fields || {}).forEach(function (name) {
@@ -283,28 +292,72 @@ function appPost(url, fields) {
 function appConfirmPost(url, text, fields) {
   appConfirm(text, function() { appPost(url, fields); });
 }
-/* Ein Formular abschicken, ohne die Seite zu verlassen: Lehnt der Server ab (seine Weiterleitung trägt error=), steht sein Satz als Meldung da und die
-   Eingaben bleiben – ebenso, wenn die Anmeldung abgelaufen oder der Server nicht erreichbar ist. Nimmt er an, geht es zu der Seite, auf die er leitet.
-   Solange eine Antwort aussteht, schickt ein zweiter Klick nichts. */
+/* Die Felder, wie der Browser sie mit dem Formular schickte: jeder Zeilenumbruch als CR LF (URLSearchParams allein ließe ihn, wie er im Feld steht) */
+function appFields(form) {
+  var fields = new URLSearchParams();
+  Array.from(new FormData(form)).forEach(function(field) { fields.append(field[0], String(field[1]).replace(/\\r\\n?|\\n/g, '\\r\\n')); });
+  return fields;
+}
+/* Ein Formular abschicken, ohne die Seite zu verlassen: Lehnt der Server ab (mit einem Satz oder mit error= in der Adresse), steht sein Satz als Meldung da
+   und die Eingaben bleiben – ebenso, wenn die Anmeldung abgelaufen oder der Server nicht erreichbar ist. Nimmt er an, geht es zu der Seite, auf die er leitet.
+   Solange eine Antwort aussteht, schickt ein zweiter Klick nichts. Hat die Maske schon gespeichert („Zurück“ im Browser), nimmt der
+   Server sie nicht noch einmal an (409, server/masks.py): Dann entscheidet der Nutzer, ob aus ihr noch ein Eintrag entstehen soll. */
 var appSubmitting = false;
-function appSubmit(form) {
+function appSubmit(form, submitter) {
   var check = ' – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.';
   if (appSubmitting) return;
   appSubmitting = true;
-  fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function(response) {
-    var refusal = new URL(response.url).searchParams.get('error');
-    if (refusal) throw appReadable(refusal);
-    if (!response.redirected) {                       /* nur eine Weiterleitung heißt „gespeichert“, aber nur 4xx heißt „nicht gespeichert“ */
-      throw appReadable(response.status >= 400 && response.status < 500 ? 'Der Server hat die Eingaben nicht angenommen (Status ' + response.status + ').'
-        : 'Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + check);
-    }
-    window.addEventListener('pageshow', function() { appSubmitting = false; }, {once: true});    /* „Zurück“ holt die Seite so, wie sie verlassen wurde */
-    window.location.href = response.url;
+  var action = submitter && submitter.hasAttribute('formaction') ? submitter.formAction : form.action;
+  fetch(action, {method: 'POST', headers: {'X-App-Submit': '1'}, body: appFields(form)}).then(function(response) {
+    var ours = (response.headers.get('Content-Type') || '').indexOf('application/json') === 0;
+    return (ours ? response.json() : Promise.resolve({location: response.redirected ? response.url : ''})).then(function(answer) {
+      if (answer.error && response.status === 409) {
+        appSubmitting = false;
+        appConfirm(answer.error + ' Noch einen Eintrag daraus anlegen?', function() {
+          form.elements['mask_id'].value = appUploadAttempt();
+          appSubmit(form, submitter);
+        });
+        return;
+      }
+      if (answer.error) throw appReadable(answer.error);
+      if (!answer.location) {                         /* nur eine Weiterleitung heißt „gespeichert“, aber nur 4xx heißt „nicht gespeichert“ */
+        throw appReadable(response.status >= 400 && response.status < 500 ? 'Der Server hat die Eingaben nicht angenommen (Status ' + response.status + ').'
+          : 'Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + check);
+      }
+      var refusal = new URL(answer.location, window.location.href).searchParams.get('error');
+      if (refusal) throw appReadable(refusal);
+      /* Ist das Ziel dieselbe Adresse, ersetzt der Browser den Eintrag im Verlauf: Dann führt kein „Zurück“ zu dieser Maske */
+      var state = form.elements['loaded_state'], target = new URL(answer.location, window.location.href).href;
+      if (state && state.value && target !== window.location.href) history.replaceState(Object.assign({}, history.state, {appSaved: true}), '');
+      window.location.href = answer.location;
+    });
   }).catch(function(error) {
     appSubmitting = false;
     appMsg(appErrorText(error, 'Das Speichern ließ sich nicht abschließen' + check), 'error');
   });
 }
+/* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted). Am Ende des Ladens kommt pageshow auch – da kann schon etwas unterwegs sein.
+   Hat die Maske ihren Datensatz geändert (loaded_state, server/masks.py), lädt sie dabei neu: Sie zeigt noch den Stand davor, und ihr nächstes Speichern gälte als veraltet.
+   Nicht mit reload(): Dabei setzt mancher Browser die alten Eingaben wieder ein. */
+window.addEventListener('pageshow', function(event) {
+  if (event.persisted) { appLeftAt = null; appSubmitting = false; }
+  if (history.state && history.state.appSaved) {
+    history.replaceState(Object.assign({}, history.state, {appSaved: false}), '');
+    window.location.replace(window.location.href.split('#')[0]);
+  }
+});
+/* Jedes Formular, das etwas ändert, geht einmal hinaus: eine Maske mit data-once über appSubmit, jedes andere auf dem gewöhnlichen Weg. Hat die Seite das Abschicken
+   selbst übernommen (preventDefault), geschieht hier nichts. */
+document.addEventListener('submit', function(event) {
+  var form = event.target;
+  if (event.defaultPrevented || !form || (form.method || '').toLowerCase() !== 'post') return;
+  if (form.hasAttribute('data-once')) {
+    event.preventDefault();
+    appSubmit(form, event.submitter);
+  } else if (appLeaving()) {
+    event.preventDefault();
+  }
+});
 /* Meldung am Seitenrand. Sie verschwindet nach 5 Sekunden (Fehler nie) – mit ``stay`` auch nicht: Dann bleibt sie, bis man sie anklickt
    oder die Seite verlässt (so bleibt eine Meldung nach einer Aktion lesbar, die zu einer anderen Seite führte). */
 var appMsgTimer = null;

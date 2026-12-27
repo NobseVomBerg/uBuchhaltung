@@ -90,6 +90,11 @@ def app_msg_arguments(dom):
     raise AssertionError('kein appMsg-Aufruf in der Seite')
 
 
+def without_mask_fields(page):
+    """Die Seite ohne die Kennung ihrer Maske (bei jedem Aufruf neu) und ohne deren Änderungsstand (``server/masks.py``): So lassen sich zwei sonst gleiche Seiten vergleichen."""
+    return re.sub(r'(<input type="hidden" (?:name|id)="(?:mask_id|loaded_state)" value=")[0-9a-f]{32}', r'\1', page)
+
+
 def assert_same_structure(hostile, benign):
     """Der Aufbau der Seite hängt nicht vom feindlichen Wert ab: dieselben Elemente in
     derselben Reihenfolge, dieselbe Zahl <script>-Blöcke, keine Ereignis-Attribute mit

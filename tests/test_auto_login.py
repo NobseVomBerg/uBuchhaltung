@@ -385,14 +385,14 @@ def test_the_auto_login_user_cannot_be_deleted_even_with_other_administrators(us
 
 def test_the_auto_login_user_cannot_be_demoted(users):
     userctx.set_auto_login("carla")
-    location = handlers.handle_user_toggle_admin({"username": ["carla"]})
+    location = handlers.handle_user_toggle_admin({"username": ["carla"], "admin": ["0"]})
     assert "automatisch angemeldet" in _query(location)["err"]
     assert auth.is_admin("carla") is True
 
 
 def test_other_users_can_still_be_deleted_and_demoted(users):
     userctx.set_auto_login("admin")
-    assert "info" in _query(handlers.handle_user_toggle_admin({"username": ["carla"]}))
+    assert "info" in _query(handlers.handle_user_toggle_admin({"username": ["carla"], "admin": ["0"]}))
     assert auth.is_admin("carla") is False
     assert "info" in _query(handlers.handle_user_delete({"username": ["bob"]}))
     assert auth.user_exists("bob") is False
@@ -403,7 +403,7 @@ def test_after_switching_off_the_user_can_be_demoted_again(users):
     _, login_as = handlers.handle_user_auto_login(
         {"action": ["disable"], "password": [NEW_PASSWORD], "password2": [NEW_PASSWORD]}, "carla")
     assert login_as == "carla"
-    assert "info" in _query(handlers.handle_user_toggle_admin({"username": ["carla"]}))
+    assert "info" in _query(handlers.handle_user_toggle_admin({"username": ["carla"], "admin": ["0"]}))
     assert auth.is_admin("carla") is False
 
 
@@ -414,7 +414,7 @@ def demo_user(users):
 
 
 def test_the_demo_user_cannot_be_made_an_administrator(demo_user):
-    location = handlers.handle_user_toggle_admin({"username": ["demo"]})
+    location = handlers.handle_user_toggle_admin({"username": ["demo"], "admin": ["1"]})
     assert "Demo" in _query(location)["err"]
     assert auth.is_admin("demo") is False
     assert auth.count_admins() == 2
@@ -428,7 +428,7 @@ def test_reserved_names_cannot_be_created_in_the_user_management(users, name):
 
 
 def test_other_users_can_still_be_promoted(demo_user):
-    location = handlers.handle_user_toggle_admin({"username": ["bob"]})
+    location = handlers.handle_user_toggle_admin({"username": ["bob"], "admin": ["1"]})
     assert "info" in _query(location)
     assert auth.is_admin("bob") is True
 

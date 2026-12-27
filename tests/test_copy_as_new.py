@@ -57,7 +57,7 @@ def test_the_trips_page_no_longer_saves_a_copy_at_once(tmp_db, person):
     """„Als neu speichern“ legte die Fahrt sofort an – mit demselben Datum, wenn es niemand vorher änderte."""
     html = PageTrips(tmp_db, person_id=person, **PERIOD)
     assert 'Als neu speichern' not in html and 'trSaveAsNewBtn' not in html
-    assert 'formaction' not in html
+    assert 'formaction=' not in html
 
 
 @pytest.mark.parametrize('script, prefix', [(_WORKTIME_JS, 'wt'), (_TRIPS_JS, 'tr')])

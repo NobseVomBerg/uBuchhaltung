@@ -265,14 +265,16 @@ def test_a_second_click_while_saving_sends_nothing(site):
 
 
 @NO_NODE
-def test_a_page_brought_back_by_the_browser_can_be_sent_again(site):
-    """„Zurück“ nach dem Speichern: Die Seite kommt so wieder, wie sie verlassen wurde."""
+def test_a_page_brought_back_by_the_browser_asks_before_it_adds_another_trip(site):
+    """„Zurück“ nach dem Speichern: Die Seite kommt so wieder, wie sie verlassen wurde. Der Server erkennt ihre Maske; ob aus ihr noch eine Fahrt wird, sagt der Nutzer."""
     out = site.use("""
         set('trStartDate', '2026-05-06'); set('trDestination', 'Berlin'); await submit('trForm');
         await submit('trForm'); out.before = out.posts.length;
-        fireWindow('pageshow'); set('trStartDate', '2026-05-07'); await submit('trForm');
+        fireWindow('pageshow'); set('trStartDate', '2026-05-07'); await submit('trForm'); out.asked = asked(); out.left = out.went.length;
+        agree(); await settled();
     """)
-    assert out['before'] == 1 and [row[2] for row in site.trips()] == ['2026-05-06', '2026-05-07']
+    assert out['before'] == 1 and out['asked'].endswith('Noch einen Eintrag daraus anlegen?') and (out['left'], len(out['went'])) == (1, 2)
+    assert [row[2] for row in site.trips()] == ['2026-05-06', '2026-05-07']
 
 
 UNCLEAR = 'Der Server hat unerwartet geantwortet (Status {}) – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.'

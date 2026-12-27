@@ -133,7 +133,7 @@ USER_FORMS = {
     '/users/create': {'username': 'carol', 'password': 'carol-geheim-1', 'is_admin': '1'},
     '/users/delete': {'username': 'bob'},
     '/users/reset-password': {'username': 'bob', 'password': NEW_PASSWORD},
-    '/users/toggle-admin': {'username': 'bob'},
+    '/users/toggle-admin': {'username': 'bob', 'admin': '1'},
     '/users/auto-login': {'action': 'enable'},
 }
 #: Was die Route bewirkt, wenn sie läuft – vorher falsch, danach wahr

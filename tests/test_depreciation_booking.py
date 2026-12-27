@@ -1332,7 +1332,7 @@ def test_form_leaves_out_hidden_accounts_except_the_asset_account_itself(tmp_db)
     db = tmp_db
     asset = db.insert_asset('Laptop Probe', f'{this_year()}-01-10', 1800.0, 3, coa_id=_coa(db, 520))
     for number in (520, 500, 6220):         # eigenes Anlagekonto, anderes Anlagekonto, Aufwandskonto
-        assert db.toggle_coa_show_in_menu(_coa(db, number)) == 0          # jetzt ausgeblendet
+        db.set_coa_show_in_menu(_coa(db, number), 0)
 
     _block, selects = _depreciation_form(PageAssetView(db, asset), asset, this_year())
 

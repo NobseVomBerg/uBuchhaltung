@@ -34,7 +34,7 @@ def site(server_port, tmp_path):
     db.insert_worktime(person, '2026-08-04', customer_id=anton, start_time='08:00', end_time='16:00', pause_minutes=30, location_mode='other', location_city='Baustelle Nord')
     return SimpleNamespace(
         db=db, token=token, person=person, anton=anton, berta=berta,
-        use=lambda program, path='/m/worktime': use_page(tmp_path, server_port, path, program, headers={'Cookie': f'session={token}'}),
+        use=lambda program, path='/m/worktime', **kwargs: use_page(tmp_path, server_port, path, program, headers={'Cookie': f'session={token}'}, **kwargs),
         rows=lambda: [(r[3], r[4], r[5], r[6], r[7], r[8], r[9]) for r in db.fetch_worktimes(person, DAY, DAY)])
 
 
@@ -139,9 +139,16 @@ def test_a_second_tap_while_saving_sends_nothing(site):
     assert len(out['posts']) == 1 and len(site.db.fetch_trips(site.person)) == 1
 
 
-def test_a_page_brought_back_by_the_browser_can_be_sent_again(site):
-    out = site.use(DAY_SET + SAVE + SAVE + "out.before = out.posts.length; fireWindow('pageshow'); set(named('date'), '2026-08-06');" + SAVE)
-    assert out['before'] == 1 and len(out['posts']) == 2 and len(site.db.fetch_worktimes(site.person)) == 3
+ASKED = 'Diese Maske ist schon gespeichert – es wurde nichts noch einmal angelegt. Noch einen Eintrag daraus anlegen?'
+
+
+@pytest.mark.parametrize('confirm, sent, stored', [(True, 3, ['2026-08-04', '2026-08-05', '2026-08-06']), (False, 2, ['2026-08-04', '2026-08-05'])], ids=['ja', 'nein'])
+def test_a_page_brought_back_by_the_browser_asks_before_it_adds_another_entry(site, confirm, sent, stored):
+    """„Zurück“ nach dem Speichern und noch einmal „Speichern“: Der Server erkennt die Maske, und der Nutzer entscheidet."""
+    out = site.use(DAY_SET + SAVE + SAVE + "out.before = out.posts.length; fireWindow('pageshow'); set(named('date'), '2026-08-06');" + SAVE
+                   + "out.locked = document.querySelector('button.mPrimary').disabled;", confirm=confirm)
+    assert out['before'] == 1 and out['confirmed'] == [ASKED] and len(out['posts']) == sent
+    assert sorted(row[2] for row in site.db.fetch_worktimes(site.person)) == stored and out['locked'] is confirm
 
 
 def test_the_end_of_loading_does_not_free_the_button_while_an_answer_is_due(site):

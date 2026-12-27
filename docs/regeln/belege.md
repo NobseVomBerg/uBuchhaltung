@@ -30,6 +30,7 @@
   - Eine eigene Nummer hebt den Zähler nur, wenn sie zur Vorlage passt und ihre laufende Nummer in 1 bis `MAX_RUNNING` (999 999 999) liegt; eine größere gilt als Text, ohne Fehler.
   - `consume_number` (Buchungsmaske) hebt den Zähler auf die gespeicherte Nummer, wenn sie darüber liegt – nie nach unten (eine Nummer, die eine Buchung trägt, wird nicht noch einmal vergeben).
   - Das Formular „Beleg hinzufügen“ (ohne Datei) verbraucht die Nummer ebenso (`number_suggestion`: unveränderte Nummer wird frisch vergeben) und nimmt nie einen Pfad.
+  - Ohne gültiges Datum (`parse_iso_date`: ein Kalendertag der Jahre 1900–2200) legt es nichts an (400 `RECEIPT_DATE_INVALID`): Die Liste zeigt immer einen Zeitraum, der Beleg stünde nirgends. Beim Ändern gilt dasselbe für ein geändertes Datum; ein Bestand ohne Datum lässt sich weiter umbenennen.
   - Löschen des Belegs mit der zuletzt vergebenen Nummer: Zähler geht um eins zurück, wenn die Nummer genau die ist, die der Kreis für ihre laufende Nummer vergibt („26B0001“ ist nicht „26B001“) und kein anderer Beleg und keine Buchung sie trägt (ohne Groß-/Kleinschreibung; `release_receipt_number`, in der Transaktion des Löschens). Eine Nummer mitten im Kreis bleibt Lücke und wird nie neu vergeben.
 - **Ändern** (`POST /update_receipt`, `Database.update_receipt`, seit 2.11.2; EINE Transaktion, Ergebnis `ReceiptUpdate`, Meldung als `?msg=` auf der Liste, nur über `script_json` + `appMsg`):
   - **Nummer von Hand geändert:** Sie wird so gespeichert, die Zähler ziehen nach – die bisherige geht zurück wie beim Löschen (`release_receipt_number`), die neue hebt jeden Kreis, zu dessen Vorlage sie passt, nur nach oben (`_lift_counters`). Es entsteht kein Kreis, umnummeriert wird nicht – die Hand gewinnt, auch wenn das Datum das Jahr wechselt.
@@ -67,12 +68,13 @@
   - Unterbleibt die Übernahme allein an 6: Antwort `numberInUse`, Seite „Die Beleg-Nr. wurde nicht übernommen: …“ als Hinweis, nicht als Erfolg; `hasEntries` ist wahr bei einer Bankbewegung mit Buchungssätzen (die Meldung sagt, dass diese ihre eigenen Nummern behalten).
   - Lösen entfernt nur die Verknüpfung, die Nummer bleibt (auch beim Löschen des Belegs).
 - **Listen der Antwort** (`documents`, `bookings`) liest `handlers._link_lists` NACH dem Commit: Scheitert das, bleibt die Antwort 200 mit leeren Listen und `stale: true` – nie 500 –, die Seite zeichnet nichts neu und bittet um Neuladen.
+- **Die Maske, aus der zugeordnet wird, bleibt aktuell** (`txKeepState`): Übernimmt die Buchung die Nummer, ändert sich ihr Änderungsstand (`oberflaeche.md`). Die Antwort nennt ihn vor und nach dem Zuordnen; zeigte die Maske den ersten, führt sie mit dem zweiten weiter – sonst bleibt sie veraltet.
 - **Eine Antwort gehört zur geöffneten Buchung:** `#txReceipts` trägt `data-booking`; `txAttach`/`txDetach` halten die ID beim Aufruf fest und prüfen im Antwortzweig als Erstes `txStill(<ID>)` – sonst fassen sie weder Liste, Feld Beleg-Nr. noch Meldung an; Treffer von `txReceiptSearch` werden ebenso nur dann gezeichnet.
 - Daten als JSON im Skriptblock (`script_json`); das Skript (`LINK_WIDGET_JS`, `RECEIPT_LINK_JS`, `TX_LINK_JS`) setzt sie nur über `textContent`/`createElement`/`.value`, nur `var` und `function`.
 - **Bekannte Grenzen der übernommenen Nummer:**
   - Eine aus dem WISO-Textexport importierte Buchung ohne Beleg-Nr., die so eine Nummer bekommt, wird beim erneuten Import derselben Textdatei nicht wiedererkannt und ohne Meldung doppelt angelegt.
   - Die Übernahme CSV → WISO-Datenbank nimmt sie nicht (neu angelegt, als mögliches Duplikat gemeldet); bekannte Quellgruppe wird weiter wiedererkannt, unter neuer Quellgruppe nicht (neu angelegt, alte Zeile gemeldet).
-  - Eine vor dem Zuordnen geöffnete Maske (zweites Fenster) schreibt beim Speichern ihr leeres Feld Beleg-Nr. zurück; eine schon exportierte Buchung trägt nach dem Zuordnen ein Belegfeld 1.
+  - Eine schon exportierte Buchung trägt nach dem Zuordnen ein Belegfeld 1.
 - Test: `tests/test_receipt_links.py`
 
 ## Belegerkennung

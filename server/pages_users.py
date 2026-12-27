@@ -60,6 +60,7 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
                 f'<form method="POST" action="/users/toggle-admin" style="display:inline">'
                 f'<input type="hidden" name="csrf" value="{csrf}">'
                 f'<input type="hidden" name="username" value="{u}">'
+                f'<input type="hidden" name="admin" value="{0 if is_admin else 1}">'
                 f'<button type="submit" class="coloredButton btn-sm bg-gray">{toggle_label}</button>'
                 f'</form> '
                 f'<form method="POST" action="/users/delete" style="display:inline" '

@@ -21,7 +21,7 @@
 
 ## Speichern auf beiden Seiten
 
-- **Ohne die Seite zu verlassen** (`appSubmit` in `server/pages.py`): Lehnt der Server ab (`error=` in seiner Weiterleitung), steht sein Satz als Meldung da und die Eingaben bleiben – ebenso bei abgelaufener Anmeldung oder ohne Antwort. Nur eine Weiterleitung heißt „gespeichert“: Dann geht der Browser dorthin, auch wenn die Seite dort scheitert. „Nicht angenommen“ sagt die Seite nur bei 4xx; nach jeder anderen Antwort (etwa 504 eines Proxys) kann der Eintrag gespeichert sein, und die Meldung rät, das vor dem nächsten Versuch zu prüfen. Solange die Antwort aussteht, schickt ein zweiter Klick nichts. Ohne Skript bleibt der gewöhnliche Weg.
+- **Ohne die Seite zu verlassen** (`appSubmit`, die Regeln in `oberflaeche.md`): Eine Ablehnung (`error=` in der Adresse) steht als Meldung da, die Eingaben bleiben. Dieselbe Maske legt nur einmal an – einzige Sicherung gegen eine doppelte Fahrt und einen doppelten Tag ohne Uhrzeit. Ohne Skript bleibt der gewöhnliche Weg.
 - **Steht der gespeicherte Eintrag nicht in der Liste** (Tag außerhalb des Zeitraums, Arbeitszeit eines anderen Kunden als in der Kopfzeile gewählt), trägt die Adresse `saved=<Tag>`, und die Seite sagt es (`_saved_args`, `saved_note`; nur ein ISO-Datum zählt).
 
 ## Fahrtenbuch

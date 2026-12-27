@@ -8,6 +8,7 @@ import os
 import json
 import re
 import itertools
+import hashlib
 from contextlib import contextmanager
 from decimal import Decimal
 from money import to_minor, from_minor
@@ -38,6 +39,23 @@ class ForeignKeyError(sqlite3.IntegrityError):
 
 class DeleteRefused(ValueError):
     """Ein Datensatz lässt sich nicht löschen, weil andere Daten auf ihn verweisen. Die Meldung ist Klartext für den Nutzer."""
+
+
+class RecordChanged(Exception):
+    """Der Datensatz steht nicht mehr so da, wie die Maske ihn beim Öffnen gezeigt hat (``row_state``): Es ist nichts geschrieben."""
+
+
+def row_state(rows):
+    """Der Änderungsstand: ein Prüfwert über gelesene Zeilen, gleich, solange jeder Wert darin gleich ist. Eine Maske bekommt ihn beim Öffnen und schickt ihn beim
+    Speichern zurück. Weicht er dann vom gespeicherten Stand ab, hat inzwischen ein anderes Fenster (oder der Import, der Abgleich) geschrieben, und die Maske
+    würde es mit ihren alten Werten überschreiben."""
+    return hashlib.sha256(repr([tuple(row) for row in rows]).encode('utf-8', 'backslashreplace')).hexdigest()[:32]
+
+
+def state_rows(cursor, skip=()):
+    """Die Zeilen von ``cursor`` für ``row_state`` ohne die Spalten ``skip``: Was eine Maske weder zeigt noch schreibt, überschreibt sie auch nicht."""
+    keep = [index for index, column in enumerate(cursor.description) if column[0] not in skip]
+    return [[row[index] for index in keep] for row in cursor]
 
 
 def reference_texts(conn, checks):
@@ -309,6 +327,15 @@ class _CoreMixin:
     def transaction(self):
         """Mehrere Schreibschritte atomar ausführen (siehe :class:`Transaction`)."""
         return Transaction(self)
+    @contextmanager
+    def _reading(self, conn=None):
+        """Eine Verbindung zum Lesen: die der laufenden Transaktion (``conn``; sie bleibt offen) oder eine eigene, die danach geschlossen ist."""
+        own = self._get_connection() if conn is None else None
+        try:
+            yield conn if own is None else own
+        finally:
+            if own is not None:
+                own.close()
     @staticmethod
     def _minor_opt(value):
         """to_minor, aber None bleibt None (fuer optionale Geldspalten)."""
