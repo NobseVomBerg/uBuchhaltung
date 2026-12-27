@@ -65,10 +65,12 @@ def top_level(user_dir):
 
 # ── Datenbanken ──────────────────────────────────────────────────────────────
 def write_db(path, value='original', rows=1, user_version=None, wal=False):
-    """Eine kleine SQLite-Datenbank (Tabelle T, erste Zeile ``value``) anlegen."""
+    """Eine kleine SQLite-Datenbank (Tabelle T, erste Zeile ``value``; dazu leer die Tabellen, an denen die App ihre Datenbank erkennt) anlegen."""
     user_version = version.SCHEMA_VERSION if user_version is None else user_version
     with contextlib.closing(sqlite3.connect(str(path))) as conn:
         conn.execute('CREATE TABLE T (X TEXT)')
+        for table in sorted(backup_mod.CORE_TABLES):
+            conn.execute(f'CREATE TABLE {table} (ID INTEGER PRIMARY KEY)')
         conn.executemany('INSERT INTO T VALUES (?)',
                          [(value if i == 0 else f'{value} {i} ' + 'x' * 10,) for i in range(rows)])
         conn.commit()

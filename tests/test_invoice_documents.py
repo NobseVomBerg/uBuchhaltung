@@ -168,10 +168,10 @@ def test_download_without_file_reports_short_error(inv_db):
 
 
 def test_download_finds_file_when_db_path_is_stale(inv_db):
-    """Fehlt der DB-Pfad, greift das Namensschema als Fallback."""
+    """Zeigt der DB-Pfad ins Leere, greift das Namensschema als Fallback."""
     invoice_id = _make_invoice(inv_db)
     generate_invoice_pdf(inv_db, invoice_id)
-    inv_db.update_invoice_pdf_path(invoice_id, None)
+    inv_db.update_invoice_pdf_path(invoice_id, '/umgezogen/26R001 Malermeister Pinsel.pdf')
 
     data, filename, error = stored_invoice_document(inv_db, invoice_id, 'pdf')
     assert error is None

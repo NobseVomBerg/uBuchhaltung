@@ -8,9 +8,9 @@ Ablauf, in dieser Reihenfolge und nur für das Datenverzeichnis des angemeldeten
 1. ``dirlock.exclusive`` wie beim Wiederherstellen: Es beginnt erst, wenn keine andere Anfrage dieses Benutzers mehr läuft (sonst
    Ablehnung, nichts geändert); solange es läuft, bekommen neue Anfragen 503.
 2. darin **nacheinander** (``backup._exclusive`` ist nicht wiedereintrittsfähig, ``create_backup`` nimmt es selbst): eine
-   Vollsicherung (``backup.create_backup(…, 'all')``). Scheitert sie, lässt sich das Archiv nicht lesen oder fehlt darin die
-   Datenbank, wird nichts gelöscht (``ResetRefused``). Eine Datei wird später nur gelöscht, wenn sie im Archiv steht
-   (``backup.archive_members``) – ohne 7-Zip folgt die Sicherung keinem Link auf einen Ordner.
+   Vollsicherung (``backup.create_backup(…, 'all', intact=True)``). Scheitert sie, ließe sie sich nicht zurückspielen (beschädigte Datenbank,
+   zu viele Dateien), lässt sich das Archiv nicht lesen oder fehlt darin die Datenbank, wird nichts gelöscht (``ResetRefused``). Eine Datei wird später nur gelöscht, wenn sie im
+   Archiv steht (``Created.members``) – eine, die sich nicht lesen ließ, fehlt dort.
 3. ``Database.reset_stock`` in EINER Transaktion (``db/reset.py``).
 4. erst nach dem Commit die Dateien: Dokumente der gelöschten Rechnungen und Angebote nur über ``stored_invoice_path`` und
    ``remove_document_file`` (Dokumentordner, nie „Fassungen“, nicht, wenn ein anderer Beleg sie führt), Belegdateien nur über
@@ -76,7 +76,7 @@ LOCK_TEXTS = {
 Outcome = collections.namedtuple('Outcome', 'counts archive files_removed files_kept documents_kept')
 Outcome.__doc__ = """``counts``: die Zähler aus ``ResetResult``; ``archive``: Dateiname der Sicherung davor; ``files_removed``: entfernte
 Dateien; ``files_kept``: Dateien, die noch liegen (nicht in der Sicherung, außerhalb der Ablage, nicht löschbar – Einzelheiten im
-Server-Log); ``documents_kept``: davon Rechnungs- und Angebotsdateien – sie könnte eine neue
+Server-Log); ``documents_kept``: davon Rechnungs- und Angebotsdateien – sie könnte eine importierte
 Rechnung mit derselben Nummer über das Namensschema finden, die Meldung sagt es deshalb eigens."""
 
 
@@ -95,11 +95,10 @@ def reset(db, timeout=None, cooldown=0):
     user_dir = userctx.user_data_dir()
     with dirlock.exclusive(user_dir, timeout=timeout, cooldown=cooldown):
         try:
-            archive, _size = backup_mod.create_backup(user_dir, db.db_name, 'all')
-            # Was gelöscht wird, muss im Archiv stehen: die Datenbank immer, jede Datei vor ihrem Löschen (``_remove_files``)
-            members = {_key(name) for name in backup_mod.archive_members(archive)}
-            if _key('buch.db') not in members:
-                raise backup_mod.BackupRefused('Die Sicherung enthält die Datenbank nicht.')
+            # Ließe sich die Sicherung nicht zurückspielen, wird nichts gelöscht (``intact``)
+            made = backup_mod.create_backup(user_dir, db.db_name, 'all', intact=True)
+            # Was gelöscht wird, muss im Archiv stehen: die Datenbank (das prüft ``create_backup``) und jede Datei vor ihrem Löschen (``_remove_files``)
+            members = {_key(name) for name in made.members}
         except backup_mod.BackupRefused as refused:
             raise ResetRefused(BACKUP_REFUSED.format(reason=refused)) from refused
         except Exception as failure:
@@ -127,7 +126,7 @@ def reset(db, timeout=None, cooldown=0):
         # entfernt das Aufräumen meist doch
         remaining = {path for path in remaining if os.path.lexists(path)}
         documents = {path for path in documents if os.path.lexists(path)}
-    return Outcome(result.counts, os.path.basename(archive), removed, len(remaining), len(documents))
+    return Outcome(result.counts, os.path.basename(made.path), removed, len(remaining), len(documents))
 
 
 def _key(relative):
@@ -234,7 +233,7 @@ def _sweep(user_dir, members, db_name):
         path = os.path.join(user_dir, name)
         if _is_link(path) and os.path.normcase(name) != os.path.normcase(receipt_files.BELEGE_DIR):
             # Nur ``Belege/`` darf ein Link sein (DEPLOYMENT.md); jeder andere Link bleibt, und hinter ihm wird nichts gelöscht – er
-            # könnte auf einen fremden Ordner zeigen, den die Sicherung mit 7-Zip mit aufgenommen hat
+            # könnte auf einen fremden Ordner zeigen, den die Sicherung mit aufgenommen hat
             print(f'Bestand leeren: Link im Datenordner, nicht angefasst: {path!r}')
             left.add(_path_key(path))
             continue
@@ -316,7 +315,7 @@ def summary(outcome):
                  'geöffnet) – Einzelheiten im Server-Log.')
     if outcome.documents_kept:
         text += (f' Darunter {amount(outcome.documents_kept, "Rechnungs- oder Angebotsdatei", "Rechnungs- und Angebotsdateien")}: '
-                 'bitte von Hand entfernen, sonst zeigt eine neue Rechnung mit derselben Nummer das alte Dokument.')
+                 'bitte von Hand entfernen, sonst zeigt eine importierte Rechnung mit derselben Nummer das alte Dokument.')
     text += (f' Der Stand davor – samt SQL-Protokoll und Importergebnissen, die mit entfernt wurden – liegt in der Sicherung '
              f'{outcome.archive} (Wiederherstellung mit „vorher löschen“).')
     return text

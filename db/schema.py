@@ -4,14 +4,30 @@
 """Database-Mixin: schema."""
 import contextlib
 import datetime
+import filecmp
 import sqlite3
 import os
 import json
+import re
 from decimal import Decimal
 from money import to_minor, from_minor
 from tax_groups import MIXED_TAX_RATES, pct_text
 from .accounts import DEFAULT_CASH_ACCOUNT
 from .matching import read_entry_form
+
+
+class DatabaseNotWritableError(RuntimeError):
+    """Die Datenbank muss umgestellt werden und lässt sich nicht beschreiben: schreibgeschützt, ohne Platz oder von einem anderen Programm gesperrt (etwa dem Container
+    der vorigen Version, der noch läuft). Sie wurde nicht verändert, und es entstand keine Kopie."""
+
+
+def same_content(first, second):
+    """Haben zwei Dateien denselben Inhalt? Was sich nicht lesen lässt (keine Rechte, ein Ordner, ein Link ins Leere), ist nicht dasselbe."""
+    filecmp.clear_cache()                     # es merkt sich Ergebnisse nach Größe und Zeitstempel
+    try:
+        return filecmp.cmp(first, second, shallow=False)
+    except OSError:
+        return False
 
 
 class SchemaTooNewError(RuntimeError):
@@ -340,7 +356,9 @@ class SchemaMixin:
 
         Die Kopie entsteht unter ``<Name>.part`` und bekommt ihren Namen erst, wenn sie vollständig
         und geprüft ist (``os.replace``): eine abgebrochene Sicherung hinterlässt nie eine Datei, die
-        wie eine gültige aussieht. Ein vorhandener Name wird nie überschrieben (laufende Nummer).
+        wie eine gültige aussieht. Ein vorhandener Name wird nie überschrieben (laufende Nummer). Liegt
+        von einem früheren Versuch schon eine Kopie mit demselben Inhalt da, bleibt es bei ihr: Scheitert
+        die Umstellung, versucht jede Anfrage sie neu und füllte sonst den Datenträger.
         Scheitert die Kopie, ``MigrationBackupError``; ein Rest wird entfernt. Returns den Pfad."""
         source_path = os.path.abspath(self.db_name)
         directory = os.path.join(os.path.dirname(source_path), 'backup')
@@ -369,6 +387,11 @@ class SchemaMixin:
                     destination.close()
             finally:
                 source.close()
+            for known in sorted(os.listdir(directory)):
+                path = os.path.join(directory, known)
+                if re.fullmatch(rf'[0-9]{{8}}_vor_{re.escape(label)}(_[0-9]+)?_{re.escape(name)}', known) and same_content(part, path):
+                    os.remove(part)
+                    return path
             os.replace(part, target)
         except Exception as exc:
             try:
@@ -438,7 +461,17 @@ class SchemaMixin:
         if self._migrate_had_tables and self._migrate_from_version < SCHEMA_VERSION:
             # Vor jedem Migrationslauf einer bestehenden Datenbank: ohne Sicherung kein Weg zurück
             # auf die vorherige Version (die Zahl in der Datenbank wird nie zurückgestempelt, die
-            # ältere Version öffnet die umgestellte Datenbank nicht)
+            # ältere Version öffnet die umgestellte Datenbank nicht). Zuerst die Frage, ob sich die Datenbank
+            # überhaupt beschreiben lässt: Ist sie gesperrt oder schreibgeschützt, scheitert die Umstellung ohnehin
+            # (BEGIN IMMEDIATE allein meldet einen Schreibschutz nicht; geschrieben wird derselbe Stand und dann verworfen)
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                conn.execute(f'PRAGMA user_version = {self._migrate_from_version}')
+                conn.rollback()
+            except sqlite3.OperationalError as exc:
+                raise DatabaseNotWritableError(
+                    f"Die Datenbank '{self.db_name}' muss auf Version {APP_VERSION} umgestellt werden und lässt sich nicht beschreiben ({exc}). Sie wurde nicht "
+                    "geöffnet und nicht verändert – bitte Schreibrechte und freien Speicherplatz prüfen und ob noch ein zweites Programm mit ihr arbeitet.") from exc
             self._backup_before_migration(APP_VERSION)
 
         # Chart of Accounts = Standard Konto Rahmen, 03/04 in Germany or 07 for Austria

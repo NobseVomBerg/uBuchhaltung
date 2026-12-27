@@ -16,6 +16,14 @@ ausgenommen; ebenso die Begleitdateien der Live-Datenbank
 (buch.db-journal/-wal/-shm): Ein Journal neben dem Schnappschuss würde ihn
 beim Öffnen verändern.
 
+Was in der Liste steht, ist fertig: Ein Archiv entsteht unter <Name>.part und
+bekommt seinen Namen zuletzt. Was zu "alle Daten" gehört, bestimmt mit und
+ohne 7-Zip derselbe Durchlauf (``_data_files``, er folgt Links auf Ordner); nach
+dem Packen wird das Archiv aufgelistet und damit verglichen. Eine Datei, die fehlt,
+verhindert die Sicherung nicht – die Meldung nennt sie (``Created.missing``,
+``problem_text``). Eine beschädigte Datenbank wird gesichert, das Archiv heißt
+JJJJMMTT_Backup_beschaedigt und steht nicht im Formular der Wiederherstellung.
+
 Wiederherstellen prüft erst, dann ersetzt es: Ein 7-Zip-Archiv wird vor dem
 Entpacken aufgelistet (nur 7z-Format, keine Links, keine absoluten oder
 aufwärts führenden Pfade), dann in ein Zwischenverzeichnis backup/restore_*
@@ -63,12 +71,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import zipfile
 import zlib
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 
 import version
+from db.receipts import DOCUMENT_PATHS, RECEIPT_PATHS
+from db.schema import same_content
 from importers.document_parser import _find_sevenzip
 
 from . import wiso_upload
@@ -90,6 +101,9 @@ _DRIVE_PATH = re.compile(r'[A-Za-z]:' if os.name == 'nt' else r'[A-Za-z]:([\\/]|
 
 # Alle 7-Zip-Aufrufe laufen mit stdin=DEVNULL: Ein passwortgeschütztes Archiv ließe 7-Zip
 # sonst bis zum Zeitlimit auf eine Eingabe warten (und so lange die Sperre halten).
+# Zeitlimit: Auflisten SEVENZIP_SECONDS, Packen und Entpacken dazu eine Sekunde je SEVENZIP_BYTES_PER_SECOND (ein kleines NAS mit langsamer Platte)
+SEVENZIP_SECONDS = 600
+SEVENZIP_BYTES_PER_SECOND = 500_000
 
 _LINKS_REJECTED = ('Archiv enthält symbolische Links und wird aus '
                    'Sicherheitsgründen nicht zurückgespielt.')
@@ -109,6 +123,11 @@ BUSY = ('Für dieses Datenverzeichnis läuft bereits eine Sicherung '
 NOT_FOUND = 'Die gewählte Sicherung wurde nicht gefunden.'
 UNSAFE_PATH = ('Unsicherer Pfad im Archiv (absolut, mit „..“ oder mit Zeilenumbruch) – '
                'die Sicherung wird nicht zurückgespielt.')
+DAMAGED = ('Die Datenbank ist beschädigt: Eine Sicherung davon lässt sich nicht zurückspielen. Bitte die älteren Sicherungen behalten '
+           'und die letzte unbeschädigte zurückspielen.')
+WHY_MISSING = ('Mögliche Gründe: nicht lesbar, größer als 2 GB, ein Link ins Leere oder schon im Datenordner nicht vorhanden. '
+               'Einzelheiten stehen im Server-Log.')
+NO_DATABASE = 'Die Datenbank ist nicht in das Archiv gelangt – die Sicherung wurde verworfen.'
 EXTRACT_FAILED = ('Das Archiv ließ sich nicht entpacken – es ist beschädigt, verschlüsselt oder unvollständig, oder im '
                   'Ordner backup/ fehlen Platz oder Schreibrechte. Am Datenverzeichnis wurde nichts geändert. '
                   'Einzelheiten stehen im Server-Log.')
@@ -130,6 +149,10 @@ MAX_RESTORE_FILE_BYTES = 2 * 1024 ** 3                 # die größte Einzeldate
 RESTORE_SPACE_MARGIN = wiso_upload.FREE_SPACE_MARGIN   # so viel Platz muss nach dem Entpacken frei bleiben
 RESTORE_TOO_MANY = (f'Die Sicherung enthält mehr als {_grouped(MAX_RESTORE_ENTRIES)} Einträge und wird nicht zurückgespielt. '
                     'Am Datenverzeichnis wurde nichts geändert.')
+TOO_MANY = (f'Der Datenordner enthält mehr als {_grouped(MAX_RESTORE_ENTRIES)} Dateien und Ordner: Eine Sicherung davon lässt sich nicht über '
+            'die App zurückspielen.')
+DATABASE_TOO_LARGE = (f'Die Datenbank ist größer als {MAX_RESTORE_FILE_BYTES // 1024 ** 3} GB: Eine Sicherung davon lässt sich nicht über die App '
+                      'zurückspielen.')
 RESTORE_FILE_TOO_LARGE = (f'Eine Datei in der Sicherung ist größer als {MAX_RESTORE_FILE_BYTES // 1024 ** 3} GB – die Sicherung wird '
                           'nicht zurückgespielt. Am Datenverzeichnis wurde nichts geändert.')
 RESTORE_NO_SPACE = ('Für das Entpacken der Sicherung ist nicht genug Platz frei. '
@@ -176,26 +199,43 @@ def _encodable(name):
     return True
 
 
+def restorable_backups(user_dir):
+    """Die Archive für das Formular der Wiederherstellung (``BackupEntry``), neueste zuerst: aus ``downloadable_backups`` ohne die Kopien vor einer
+    Programm-Umstellung und ohne die Archive, deren Datenbank schon beim Sichern beschädigt war – diese lehnt das Zurückspielen ab."""
+    return [entry for entry in downloadable_backups(user_dir) if entry.kind == 'archive' and DAMAGED_MARK not in entry.name]
+
+
 def list_backups(user_dir):
-    """Vorhandene Backup-Archive (reguläre Dateien, keine Ordner oder Links), neueste zuerst."""
-    d = os.path.join(user_dir, 'backup')
-    if not os.path.isdir(d):
-        return []
-    return sorted((f for f in os.listdir(d)
-                   if f.endswith(('.7zip', '.7z', '.zip')) and 'Backup' in f and _encodable(f)
-                   and os.path.isfile(os.path.join(d, f)) and not os.path.islink(os.path.join(d, f))),
-                  reverse=True)
+    """Die Namen aus :func:`restorable_backups`."""
+    return [entry.name for entry in restorable_backups(user_dir)]
 
 
-def _next_archive_path(user_dir, ext):
-    """Freien Archivnamen bestimmen: JJJJMMTT_Backup[_n].<ext>.
+# So heißt ein Archiv oder eine aufgehobene Datenbank, bis sie vollständig ist. Nur die eigenen Reste räumt die nächste Sicherung weg (``.tmp`` hängt 7-Zip an) –
+# nie die Teildatei einer Programm-Umstellung
+PART_SUFFIX = '.part'
+_PARTIAL_ARCHIVE = re.compile(r'[0-9]{8}_(Backup\w*\.(7zip|zip)\.(part|tmp)(\..+)?|ersetzt(_[0-9]+)?_buch\.db\.part)', re.ASCII)
+DAMAGED_MARK = '_beschaedigt'
+
+
+def _drop_partial_archives(user_dir):
+    """Reste eines Abbruchs (``_PARTIAL_ARCHIVE``) aus backup/ entfernen – nur unter ``_exclusive``: Dann schreibt dort niemand."""
+    folder = backup_dir(user_dir)
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if _PARTIAL_ARCHIVE.fullmatch(name) and os.path.isfile(path) and not os.path.islink(path):
+            with suppress(OSError):
+                os.remove(path)
+
+
+def _next_archive_path(user_dir, ext, damaged=False):
+    """Freien Archivnamen bestimmen: JJJJMMTT_Backup[_beschaedigt][_n].<ext>. Vergeben ist auch, was mit ``.part`` daliegt (ein Link dieses Namens).
 
     Verglichen wird ohne Groß-/Kleinschreibung: Auf einem Dateisystem, das sie nicht unterscheidet, träfe der neue Name sonst
-    eine vorhandene Datei (``20261120_BACKUP.ZIP``), und das Aufräumen eines Teilarchivs in ``create_backup`` löschte sie."""
+    eine vorhandene Datei (``20261120_BACKUP.ZIP``)."""
     d = backup_dir(user_dir)
     stamp = datetime.now().strftime('%Y%m%d')
-    base = f'{stamp}_Backup'
-    existing = {os.path.splitext(f)[0].casefold() for f in os.listdir(d)}
+    base = f'{stamp}_Backup' + (DAMAGED_MARK if damaged else '')
+    existing = {os.path.splitext(f.removesuffix(PART_SUFFIX))[0].casefold() for f in os.listdir(d)}
     name, n = base, 1
     while name.casefold() in existing:
         n += 1
@@ -203,75 +243,286 @@ def _next_archive_path(user_dir, ext):
     return os.path.join(d, name + ext)
 
 
-def _snapshot_db(db_path, dest_path):
-    """Konsistente Kopie der SQLite-DB via Backup-API (transaktionssicher)."""
-    src = sqlite3.connect(db_path)
-    dst = sqlite3.connect(dest_path)
+def _reports(failure, *codes):
+    """Trägt die Ausnahme einen dieser Fehler von SQLite (ohne die Unterart)?"""
+    code = getattr(failure, 'sqlite_errorcode', None)
+    return isinstance(failure, sqlite3.DatabaseError) and code is not None and code & 0xFF in codes
+
+
+def is_damage(failure):
+    """Meldet SQLite mit dieser Ausnahme eine beschädigte Datei – nicht: gesperrt, kein Platz, keine Rechte?"""
+    return _reports(failure, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _readonly(db_path):
+    return sqlite3.connect(pathlib.Path(os.path.abspath(db_path)).as_uri() + '?mode=ro', uri=True)
+
+
+def is_damaged(db_path):
+    """Ist diese Datenbank beschädigt? Die Ausnahme einer Anfrage sagt nicht, welche Datei sie meint (``is_damage``). Gründlicher als beim Sichern: Auch ein Index, der
+    nicht zu seiner Tabelle passt, lässt eine Abfrage so scheitern."""
     try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
+        with closing(_readonly(db_path)) as conn:
+            return conn.execute('PRAGMA integrity_check(1)').fetchone() != ('ok',)
+    except sqlite3.DatabaseError as failure:            # gesperrt, keine Rechte, nicht da: sagt nichts darüber
+        return is_damage(failure)
 
 
-def create_backup(user_dir, db_path, scope='all'):
-    """Backup erstellen. scope: 'db' (nur Datenbank) oder 'all' (alle Daten).
+def _snapshot_db(db_path, dest_path):
+    """Konsistente Kopie der SQLite-DB via Backup-API (transaktionssicher). Returns ``True``, wenn sie unbeschädigt ist. Kann SQLite die Datei gar nicht lesen,
+    ist es eine Kopie Byte für Byte: Vielleicht lässt sich daraus noch etwas retten."""
+    try:
+        with closing(sqlite3.connect(db_path)) as src, closing(sqlite3.connect(dest_path)) as dst:
+            src.backup(dst)
+        unharmed, _version, tables = _database_state(dest_path)
+        return unharmed and bool(tables)
+    except sqlite3.DatabaseError as failure:
+        if not is_damage(failure):
+            raise
+        shutil.copyfile(db_path, dest_path)
+        return False
 
-    Returns (archive_path, size_bytes).
+
+def _unsafe_member(path):
+    """Ein Pfad, den ein Archiv nicht tragen darf: absolut, mit Laufwerk oder mit ``..`` – das Zurückspielen lehnt ein Archiv mit einem solchen Eintrag ganz ab."""
+    return bool(path.startswith(('/', '\\')) or _DRIVE_PATH.match(path) or '..' in re.split(r'[/\\]', path))
+
+
+DataFiles = collections.namedtuple('DataFiles', 'files unusable folders')
+DataFiles.__doc__ = """Was zu „alle Daten“ gehört, Pfade relativ zum Datenordner mit ``/``: ``files`` mit ihrer Größe, ``unusable`` (lässt sich nicht sichern) mit
+dem Grund, ``folders``: die Ordner, auch leere."""
+
+
+def _data_files(user_dir):
+    """Den Datenordner durchgehen: :class:`DataFiles`. Nicht dabei sind die Ordner aus ``_EXCLUDED_DIRS``, die Live-Datenbank (sie kommt als
+    Schnappschuss) und ihre Begleitdateien, alle nur auf der obersten Ebene: ``Belege/tests/`` gehört dazu.
+
+    Einem Link auf einen Ordner wird gefolgt (``Belege/`` auf einem anderen Laufwerk). Nicht sichern lassen sich ein Ordner ohne Leserecht,
+    ein Link ins Leere, auf einen der ausgenommenen Ordner oder in einen, in dem er selbst liegt, was weder Datei noch Ordner ist, und was
+    das Zurückspielen ablehnt (ein unzulässiger Name, eine zu große Datei): Damit käme aus dem ganzen Archiv nichts zurück."""
+    files, unusable, folders = {}, {}, set()
+    pending = [('', tuple(os.path.realpath(os.path.join(user_dir, name)) for name in _EXCLUDED_DIRS))]
+    while pending:
+        folder, above = pending.pop()
+        path = os.path.join(user_dir, *folder.split('/'))
+        real = os.path.realpath(path)
+        if real in above:
+            unusable[folder] = 'Link im Kreis oder auf einen ausgenommenen Ordner'
+            continue
+        try:
+            names = os.listdir(path)
+        except OSError as failure:
+            unusable[folder] = str(failure)
+            continue
+        folders.add(folder)
+        for name in names:
+            if not folder and (name in _EXCLUDED_DIRS or os.path.normcase(name) in ('buch.db', *_DB_SIDECARS)):
+                continue
+            relative = f'{folder}/{name}' if folder else name
+            try:
+                info = os.stat(os.path.join(path, name))
+            except (OSError, ValueError) as failure:
+                unusable[relative] = str(failure)
+                continue
+            if re.search(r'[\r\n]', name) or _unsafe_member(relative):
+                unusable[relative] = 'ein Name, den das Archiv nicht tragen darf'
+            elif stat.S_ISDIR(info.st_mode):
+                pending.append((relative, above + (real,)))
+            elif not stat.S_ISREG(info.st_mode):
+                unusable[relative] = 'weder Datei noch Ordner'
+            elif info.st_size > MAX_RESTORE_FILE_BYTES:
+                unusable[relative] = 'zu groß, das Zurückspielen lehnte das Archiv ab'
+            else:
+                files[relative] = info.st_size
+    return DataFiles(files, unusable, folders - {''})
+
+
+def _sevenzip_seconds(size):
+    """Zeitlimit für das Packen oder Entpacken von ``size`` Bytes."""
+    return SEVENZIP_SECONDS + size / SEVENZIP_BYTES_PER_SECOND
+
+
+def _pack_sevenzip(sevenzip, target, user_dir, db_copy, data):
+    """Schnappschuss und Dateien mit 7-Zip packen, in einem Aufruf: Ein zweiter schriebe das Archiv neu. Genannt werden der Schnappschuss (er liegt trotz
+    vollem Pfad oben im Archiv) und die Einträge der obersten Ebene, dazu als Ausnahme, was sich weiter unten nicht sichern lässt; ``-spd`` nimmt ``*`` und
+    ``?`` darin wörtlich, nach ``--`` ist nichts mehr ein Schalter. Eine Warnung (Datei nicht lesbar) steht nur im Server-Log – was fehlt, ergibt der
+    Vergleich danach. ``RuntimeError``, wenn 7-Zip scheitert."""
+    top = sorted({name.split('/')[0] for name in (*data.files, *data.folders)})
+    left_out = ['-x!' + name.replace('/', os.sep) for name in sorted(data.unusable) if '/' in name]
+    done = subprocess.run([sevenzip, 'a', '-bd', '-t7z', '-spd', '-y', *left_out, target, '--', db_copy, *top], cwd=user_dir, capture_output=True,
+                          timeout=_sevenzip_seconds(os.path.getsize(db_copy) + sum(data.files.values())), stdin=subprocess.DEVNULL)
+    output = done.stderr.decode(errors='replace')
+    if done.returncode not in (0, 1):
+        raise RuntimeError(f'7-Zip-Fehler: {output[:2000]}')
+    if done.returncode:
+        print(f'7-Zip-Warnung beim Sichern: {output[:2000]}', file=sys.stderr)
+
+
+def _pack_zip(target, user_dir, db_copy, data):
+    """Schnappschuss und Dateien ohne 7-Zip packen. Eine Datei, die sich nicht (ganz) lesen lässt, kommt nicht ins Archiv, auch nicht ihr Anfang; ein Fehler beim
+    Schreiben des Archivs (voller Datenträger) bricht ab."""
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.write(db_copy, 'buch.db')
+        for name in sorted(data.files):
+            path, broken = os.path.join(user_dir, *name.split('/')), None
+            if not _encodable(name):
+                print(f'Datei nicht gesichert, ein zip kann den Namen nicht tragen: {name!r}', file=sys.stderr)
+                continue
+            try:
+                source = open(path, 'rb')
+            except OSError as failure:
+                print(f'Datei nicht gesichert: {name!r}: {failure}', file=sys.stderr)
+                continue
+            with source:
+                try:
+                    info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)       # ein Datum vor 1980 kennt das Format nicht
+                except OSError as failure:                                                      # gerade gelöscht
+                    print(f'Datei nicht gesichert: {name!r}: {failure}', file=sys.stderr)
+                    continue
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with archive.open(info, 'w', force_zip64=info.file_size > 2 ** 30) as entry:
+                    while True:
+                        try:
+                            chunk = source.read(1 << 20)
+                        except OSError as failure:
+                            broken = failure
+                            break
+                        if not chunk:
+                            break
+                        entry.write(chunk)
+            if broken:
+                archive.infolist().remove(info)                 # was schon geschrieben ist, bleibt als Lücke in der Datei: Das Verzeichnis des Archivs kennt es nicht
+                archive.NameToInfo.pop(info.filename, None)
+                print(f'Datei nicht gesichert: {name!r}: {broken}', file=sys.stderr)
+
+
+def _pack(user_dir, db_copy, data, damaged):
+    """Packen und den Pfad der Teildatei zurückgeben: mit 7-Zip, und wenn keines da ist oder es an diesem Bestand scheitert, ohne. Ein Lesefehler mitten in einer
+    Datei (ein defekter Sektor) kostet bei 7-Zip das ganze Archiv – ohne 7-Zip fehlt nur diese Datei."""
+    sevenzip = _find_sevenzip()
+    if sevenzip:
+        part = _next_archive_path(user_dir, '.7zip', damaged) + PART_SUFFIX
+        try:
+            _pack_sevenzip(sevenzip, part, user_dir, db_copy, data)
+            return part
+        except (RuntimeError, OSError) as failure:
+            print(f'{failure}\nDie Sicherung wird ohne 7-Zip gepackt.', file=sys.stderr)
+            _drop_partial_archives(user_dir)
+    part = _next_archive_path(user_dir, '.zip', damaged) + PART_SUFFIX
+    _pack_zip(part, user_dir, db_copy, data)
+    return part
+
+
+def _missing(expected, members, user_dir, db_copy):
+    """Was in der Sicherung fehlt, als ``{Pfad relativ zum Datenordner: Grund}``: was der Durchlauf gesehen hat (``expected``, mit dem Grund, wenn er einen
+    kennt), im Archiv nicht steht und noch da ist, und jede Datei, die der Schnappschuss nennt und die nicht im Archiv steht – ein Beleg stünde nach dem
+    Zurückspielen ohne sie da. Was inzwischen gelöscht ist und die Datenbank nicht nennt (die Zwischendatei eines Imports), fehlt niemandem."""
+    missing, gone = {}, []
+    for name in expected.keys() - members:
+        try:
+            os.lstat(os.path.join(user_dir, *name.split('/')))
+        except (FileNotFoundError, NotADirectoryError):
+            gone.append(name)
+            continue
+        except OSError:                                 # nicht nachzusehen heißt nicht gelöscht
+            pass
+        missing[name] = expected[name] or 'nicht lesbar'
+    try:
+        with closing(sqlite3.connect(db_copy)) as conn:
+            receipts, documents = ([path for (path,) in conn.execute(query)] for query in (RECEIPT_PATHS, DOCUMENT_PATHS))
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'InvoiceDocumentVersions'").fetchone():
+                receipts += [f'invoices/{path}' for (path,) in conn.execute('SELECT RelPath FROM InvoiceDocumentVersions')]
+    except sqlite3.Error as failure:
+        print(f'Die Dateipfade der gesicherten Datenbank ließen sich nicht lesen: {failure}', file=sys.stderr)
+        return missing | dict.fromkeys(gone, 'während der Sicherung gelöscht')
+    saved = referenced_paths(user_dir, [os.path.join(user_dir, *name.split('/')) for name in members])
+    settled = saved | referenced_paths(user_dir, [os.path.join(user_dir, *name.split('/')) for name in missing])           # im Archiv oder schon genannt
+    respelled, movable = {_folded(path) for path in saved}, set(documents)
+    for path in dict.fromkeys(receipts + documents):
+        if not isinstance(path, str) or not path.strip() or '\0' in path:
+            continue
+        places, parts = referenced_paths(user_dir, [path, path.replace('\\', '/')]), re.split(r'[/\\]', path)
+        if places & settled or any(_folded(place) in respelled and os.path.exists(place) for place in places):
+            continue
+        # Nach einem Umzug des Datenordners nennt die Datenbank für Rechnungen und Angebote noch den alten Ort: Die App findet das Dokument dann im heutigen Ordner
+        # unter demselben Jahr und Namen (``invoice_files._file_elsewhere``). Einen Beleg oder eine Fassung öffnet sie nur am Pfad
+        if path in movable and '/'.join(parts[-3:]) in members:
+            continue
+        missing[parts[-1] if os.path.isabs(path) or _DRIVE_PATH.match(path) else path] = (
+            'steht in der Datenbank, liegt aber nicht im Datenordner' if any(map(os.path.exists, places)) else 'steht in der Datenbank, die Datei gibt es nicht')
+    return missing
+
+
+def _folded(path):
+    """Ein Pfad ohne Groß-/Kleinschreibung und in einer Form der Umlaute: Manches Dateisystem (macOS, SMB) öffnet eine Datei auch unter einer anderen Schreibweise."""
+    return unicodedata.normalize('NFC', path).casefold()
+
+
+def _flush(path):
+    """Die Datei auf die Platte schreiben lassen, bevor sie ihren Namen bekommt: Nach einem Stromausfall trüge sonst eine leere Datei den Namen einer Sicherung."""
+    with open(path, 'r+b') as handle:
+        os.fsync(handle.fileno())
+
+
+Created = collections.namedtuple('Created', 'path size members missing refused')
+Created.__doc__ = """Eine fertige Sicherung. ``path``, ``size``: das Archiv; ``members``: die Dateien darin (wie ``archive_members``); ``missing``: Dateien und Ordner, die
+hineingehören und fehlen, als sortierte Pfade relativ zum Datenordner; ``refused``: warum das Zurückspielen das Archiv ablehnt (``DAMAGED``, ``DATABASE_TOO_LARGE``,
+``TOO_MANY``), sonst leer."""
+
+
+def problem_text(created):
+    """Was die Meldung zu einer Sicherung außer ihrem Namen sagen muss: warum sie sich nicht zurückspielen lässt und welche Dateien fehlen (die ersten drei,
+    die Zahl dazu). Leer, wenn alles stimmt."""
+    texts = [created.refused] if created.refused else []
+    if created.missing:
+        shown = ', '.join('„' + (name if len(name) <= 80 else name[:40] + '…' + name[-39:]) + '“' for name in created.missing[:3])
+        start = ('In der Sicherung fehlt: ' if len(created.missing) == 1 else 'In der Sicherung fehlen: ' if len(created.missing) <= 3 else
+                 f'In der Sicherung fehlen {len(created.missing)} Dateien oder Ordner, darunter: ')
+        texts.append(f'{start}{shown}. {WHY_MISSING}')
+    return ' '.join(texts).encode('utf-8', 'replace').decode('utf-8')          # ein Name aus anderen Bytes: Die Meldung steht in einer Adresse
+
+
+def create_backup(user_dir, db_path, scope='all', intact=False):
+    """Eine Sicherung anlegen. ``scope``: ``'db'`` (nur Datenbank) oder ``'all'`` (alle Daten). Returns :class:`Created`.
+
+    Das Archiv entsteht unter ``<Name>.part`` und bekommt seinen Namen erst, wenn es vollständig ist, die Datenbank darin steht und es auf der Platte liegt.
+    Eine beschädigte Datenbank wird gesichert, ebenso ein Bestand, der dem Zurückspielen zu groß ist (``Created.refused``); mit ``intact`` ist beides
+    ``BackupRefused``, bevor etwas gepackt wird.
     """
     with _exclusive(user_dir):
         # Absolute Pfade: der 7z-Aufruf läuft mit cwd=user_dir – ein relativer
         # Archivpfad würde dort doppelt aufgelöst und das Archiv landet daneben
         user_dir = os.path.abspath(user_dir)
         db_path = os.path.abspath(db_path)
-        sevenzip = _find_sevenzip()
-        ext = '.7zip' if sevenzip else '.zip'
-        archive = _next_archive_path(user_dir, ext)
+        _drop_partial_archives(user_dir)
 
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                db_copy = os.path.join(tmp, 'buch.db')
-                _snapshot_db(db_path, db_copy)
-
-                if sevenzip:
-                    if scope == 'all':
-                        # Alles außer backup/, users/, tests/, upload_tmp/, der Live-DB (die kommt als Snapshot)
-                        # und deren Begleitdateien (-journal/-wal/-shm).
-                        # -x! (ohne r) trifft nur die oberste Ebene – gleichnamige Unterordner
-                        # weiter unten (z. B. Belege/tests/) gehören zur Sicherung.
-                        excludes = ([f'-x!{d}' for d in _EXCLUDED_DIRS]
-                                    + [f'-x!{n}' for n in ('buch.db',) + _DB_SIDECARS])
-                        r = subprocess.run([sevenzip, 'a', '-bd', '-y', archive, '*'] + excludes,
-                                           cwd=user_dir, capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
-                        if r.returncode not in (0, 1):   # 1 = Warnung (z.B. Datei gerade gesperrt)
-                            raise RuntimeError(f'7-Zip-Fehler: {r.stderr.decode(errors="replace")[:200]}')
-                    r = subprocess.run([sevenzip, 'a', '-bd', '-y', archive, db_copy],
-                                       capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
-                    if r.returncode not in (0, 1):
-                        raise RuntimeError(f'7-Zip-Fehler: {r.stderr.decode(errors="replace")[:200]}')
-                else:
-                    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zf:
-                        zf.write(db_copy, 'buch.db')
-                        if scope == 'all':
-                            for root, dirs, files in os.walk(user_dir):
-                                rel_root = os.path.relpath(root, user_dir)
-                                top = rel_root.split(os.sep)[0]
-                                if top in _EXCLUDED_DIRS:
-                                    dirs[:] = []
-                                    continue
-                                for f in files:
-                                    rel = os.path.normpath(os.path.join(rel_root, f))
-                                    if rel == 'buch.db' or rel in _DB_SIDECARS:
-                                        continue   # Live-DB: Snapshot ist schon drin, ihr Journal gehört nicht daneben
-                                    zf.write(os.path.join(root, f), rel)
-        except BaseException:
-            # Ein halbes Archiv stünde sonst in der Liste zum Herunterladen. Der Name war frei (``_next_archive_path``):
-            # Die Datei, die hier liegen könnte, hat dieser Lauf angelegt.
-            with suppress(OSError):
-                os.remove(archive)
-            raise
-
-        return archive, os.path.getsize(archive)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_copy = os.path.join(tmp, 'buch.db')
+            damaged = not _snapshot_db(db_path, db_copy)
+            # Erst danach nachsehen, was da ist: So ist jede Datei dabei, die der Schnappschuss schon nennt
+            data = _data_files(user_dir) if scope == 'all' else DataFiles({}, {}, set())
+            refused = (DAMAGED if damaged else DATABASE_TOO_LARGE if os.path.getsize(db_copy) > MAX_RESTORE_FILE_BYTES else
+                       TOO_MANY if len(data.files) + len(data.folders) + 1 > MAX_RESTORE_ENTRIES else '')
+            if refused and intact:
+                raise BackupRefused(refused)
+            try:
+                part = _pack(user_dir, db_copy, data, damaged)
+                members = archive_members(part)
+                if 'buch.db' not in members:
+                    raise BackupRefused(NO_DATABASE)
+                missing = _missing(dict.fromkeys(data.files, '') | data.unusable, members, user_dir, db_copy) if scope == 'all' else {}
+                _flush(part)
+                size = os.path.getsize(part)
+                archive = part.removesuffix(PART_SUFFIX)
+                if os.path.lexists(archive):                            # während des Packens dazugekommen, etwa von Hand hineinkopiert
+                    archive = _next_archive_path(user_dir, os.path.splitext(archive)[1], damaged)
+                os.replace(part, archive)
+            except BaseException:
+                _drop_partial_archives(user_dir)
+                raise
+        for name, reason in sorted(missing.items()):
+            print(f'Nicht in der Sicherung {os.path.basename(archive)}: {name!r} ({reason})', file=sys.stderr)
+        return Created(archive, size, members, sorted(missing), refused)
 
 
 class _SourceNotEmptied(OSError):
@@ -369,7 +620,7 @@ def _check_7z_listing(sevenzip, archive):
     prüft sie vor dem Entpacken. Eine ``Size``, die keine Zahl aus ASCII-Ziffern ist, macht die Datei zu einem nicht lesbaren Archiv.
     """
     r = subprocess.run([sevenzip, 'l', '-slt', '-t7z', '--', archive],
-                       capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+                       capture_output=True, timeout=SEVENZIP_SECONDS, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise BackupRefused('Die Datei ist kein lesbares 7-Zip-Archiv.')
     in_entries = False
@@ -391,8 +642,7 @@ def _check_7z_listing(sevenzip, archive):
             raise BackupRefused(UNSAFE_PATH)
         if key == 'Path':
             count += 1
-            if (value.startswith(('/', '\\')) or _DRIVE_PATH.match(value)
-                    or '..' in re.split(r'[/\\]', value)):
+            if _unsafe_member(value):
                 print(f'Sicherung abgelehnt, Pfad im Archiv: {value!r}', file=sys.stderr)
                 raise BackupRefused(UNSAFE_PATH)
         elif key == 'Size':
@@ -427,11 +677,10 @@ def _check_extract_size(count, total, largest, staging):
 
 
 def archive_members(archive):
-    """Die Dateien eines eigenen Archivs (``create_backup``) als Menge relativer Pfade mit ``/`` – rein lesend. Damit prüft das Leeren
-    des Bestands (``server/stock_reset.py``), dass eine Datei wirklich gesichert ist, bevor es sie löscht: Ohne 7-Zip folgt die
-    Sicherung keinem Link auf einen Ordner, und eine Warnung von 7-Zip (nicht lesbare Datei) gilt dort als Erfolg.
-    ``BackupRefused``, wenn sich das Archiv nicht lesen lässt."""
-    if archive.endswith('.zip'):
+    """Die Dateien eines eigenen Archivs (``create_backup``, auch noch unter ``.part``) als Menge relativer Pfade mit ``/`` – rein lesend. Damit
+    vergleicht die Sicherung, was fehlt, und das Leeren des Bestands (``server/stock_reset.py``) löscht nur, was wirklich gesichert ist: Eine
+    Warnung von 7-Zip (nicht lesbare Datei) gilt dort als Erfolg. ``BackupRefused``, wenn sich das Archiv nicht lesen lässt."""
+    if archive.removesuffix(PART_SUFFIX).endswith('.zip'):
         try:
             with zipfile.ZipFile(archive) as zf:
                 return {name.rstrip('/') for name in zf.namelist() if not name.endswith('/')}
@@ -442,16 +691,16 @@ def archive_members(archive):
         raise BackupRefused('Kein 7-Zip installiert – die Sicherung lässt sich nicht lesen.')
     # -sccUTF-8: die Liste in UTF-8, nicht in der Codepage der Konsole – sonst fände sich „Müller.pdf“ nicht wieder
     r = subprocess.run([sevenzip, 'l', '-slt', '-sccUTF-8', '-t7z', '--', archive],
-                       capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+                       capture_output=True, timeout=SEVENZIP_SECONDS, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
     members, entry, entries = set(), {}, False
     # Nur an \n trennen (wie ``_check_7z_listing``): Dateinamen dürfen Zeichen wie U+2028 enthalten. Ein Eintrag endet an einer
-    # Leerzeile und trägt jeden Schlüssel genau einmal, darunter immer „Path“, „Size“ und „Attributes“; ein Ordner hat ein Attribut, das
-    # mit „D“ beginnt. Streng gelesen: Eine Zeile, die nicht „Name = Wert“ ist, ein doppelter Schlüssel oder ein Eintrag ohne diese drei
+    # Leerzeile und trägt jeden Schlüssel genau einmal, darunter immer „Path“, „Size“ und „Attributes“; ein Ordner hat ein „D“ im ersten
+    # Wort seiner Attribute („D drwxr-xr-x“, schreibgeschützt „RD dr-xr-xr-x“). Streng gelesen: Eine Zeile, die nicht „Name = Wert“ ist, ein doppelter Schlüssel oder ein Eintrag ohne diese drei
     # Schlüssel wäre ein Dateiname mit Zeilenumbruch – dann gilt die Sicherung als nicht lesbar, statt dass ein Name sich als ein anderer
     # Eintrag ausgibt.
-    for line in r.stdout.decode('utf-8', errors='replace').replace('\r\n', '\n').split('\n') + ['']:
+    for line in r.stdout.decode('utf-8', errors='surrogateescape').replace('\r\n', '\n').split('\n') + ['']:      # wie ``os.listdir`` die Namen liest
         if line.strip() == '----------':
             entries = True                   # davor steht der Kopf; sein „Path“ ist das Archiv selbst
             continue
@@ -468,7 +717,7 @@ def archive_members(archive):
         if entry:
             if not {'Path', 'Size', 'Attributes'} <= set(entry):
                 raise BackupRefused('Die Sicherung ließ sich nicht lesen.')
-            if not entry['Attributes'].startswith('D'):
+            if 'D' not in entry['Attributes'].partition(' ')[0]:
                 path = entry['Path']
                 members.add(path.replace('\\', '/') if os.sep == '\\' else path)
         entry = {}
@@ -482,7 +731,7 @@ def _extract(archive, dest):
         count, total, largest = _check_7z_listing(sevenzip, archive)
         _check_extract_size(count, total, largest, dest)
         r = subprocess.run([sevenzip, 'x', '-bd', '-y', '-t7z', f'-o{dest}', archive],
-                           capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+                           capture_output=True, timeout=_sevenzip_seconds(total), stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             print(f'7-Zip-Fehler beim Entpacken: {r.stderr.decode(errors="replace")[:2000]}', file=sys.stderr)
             raise BackupRefused(EXTRACT_FAILED)
@@ -517,26 +766,42 @@ def _drop_unwanted(staging):
             _remove_entry(os.path.join(staging, name))
 
 
-def _check_database(db_file):
-    """Datenbank aus der Sicherung nur lesend prüfen: unversehrt, nicht leer und nicht neuer
-    als das Programm."""
+def _database_state(db_file):
+    """Eine Datenbankdatei nur lesend prüfen: ``(unversehrt, Stand des Schemas, Namen der Tabellen)`` – dieselbe Frage beim Sichern und beim Zurückspielen. Ein
+    Fehler, der nichts über die Datei sagt (kein Platz, keine Rechte), ist eine Ausnahme."""
     try:
-        conn = sqlite3.connect(pathlib.Path(os.path.abspath(db_file)).as_uri() + '?mode=ro', uri=True)
-        try:
+        with closing(_readonly(db_file)) as conn:
             check = conn.execute('PRAGMA quick_check').fetchall()
             user_version = conn.execute('PRAGMA user_version').fetchone()[0]
-            tables = conn.execute(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
-        finally:
-            conn.close()
-    except sqlite3.DatabaseError:
-        raise BackupRefused('Die Datenbank in der Sicherung ist beschädigt.') from None
-    if check != [('ok',)]:
+            tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.DatabaseError as failure:
+        if not is_damage(failure):
+            raise
+        return False, 0, set()
+    return check == [('ok',)], user_version, tables
+
+
+# Ohne diese Tabellen ist es keine Datenbank der App; es gibt sie in jedem Stand
+CORE_TABLES = {'Accounts', 'Bookings', 'ChartOfAccounts'}
+# Die Ordner der App im Datenordner eines Benutzers
+DATA_FOLDERS = {'Belege', 'Documents', 'invoices', 'quotes', 'logos'}
+
+
+def _check_database(db_file):
+    """Datenbank aus der Sicherung nur lesend prüfen: unversehrt, nicht leer, von der App und nicht neuer
+    als das Programm."""
+    try:
+        unharmed, user_version, tables = _database_state(db_file)
+    except sqlite3.DatabaseError as failure:
+        raise BackupRefused('Die Datenbank in der Sicherung ließ sich nicht prüfen. Einzelheiten stehen im Server-Log.') from failure
+    if not unharmed:
         raise BackupRefused('Die Datenbank in der Sicherung ist beschädigt.')
     if not tables:
         # Eine leere Datei gilt SQLite als gültige, leere Datenbank – zurückgespielt
         # ersetzte sie die Buchhaltung durch nichts
         raise BackupRefused('Die Datenbank in der Sicherung ist leer.')
+    if not CORE_TABLES <= tables:
+        raise BackupRefused('Die Datenbank in der Sicherung stammt nicht von uBuchhaltung.')
     if user_version > version.SCHEMA_VERSION:
         raise BackupRefused(
             f'Die Sicherung stammt aus einer neueren Programmversion '
@@ -565,6 +830,16 @@ def _check_staging(staging, user_dir, wipe):
             if stat.S_ISREG(info.st_mode) and info.st_size > MAX_RESTORE_FILE_BYTES:
                 raise BackupRefused(RESTORE_FILE_TOO_LARGE)
 
+    if not os.path.isfile(os.path.join(staging, 'buch.db')):
+        # Den Datenordner selbst gepackt statt seines Inhalts: Alles landete eine Ebene zu tief, und die Datenbank bliebe die heutige. Liegt eine unter den
+        # Belegen oder Rechnungen, ist es nur eine Datei darin
+        for root, dirs, files in os.walk(staging):
+            if root == staging:
+                dirs[:] = [name for name in dirs if name not in DATA_FOLDERS]
+            if 'buch.db' in files:
+                folder = os.path.relpath(root, staging).replace(os.sep, '/')
+                raise BackupRefused(f'Die Datenbank liegt im Archiv in einem Unterordner („{folder if len(folder) <= 80 else folder[:79] + "…"}“). Bitte '
+                                    'den Inhalt dieses Ordners packen, nicht den Ordner selbst. Am Datenverzeichnis wurde nichts geändert.')
     _drop_unwanted(staging)
     if not os.listdir(staging):
         raise BackupRefused('Archiv enthält keine Daten.')
@@ -710,6 +985,87 @@ def has_archive(user_dir, archive_name):
     return os.path.isfile(archive) and not os.path.islink(archive)
 
 
+NO_DATABASE_RESTORED = 'Das Archiv enthält keine Datenbank: Die Buchungen sind unverändert.'
+FORMER_LOST = 'Die bisherige, nicht lesbare Datenbank ließ sich nicht aufheben. Einzelheiten stehen im Server-Log.'
+SOUND_NOT_KEPT = ('Die heutige Datenbank ist unversehrt, aber neuer als das Programm oder gerade gesperrt, und ließ sich vor dem Ersetzen nicht im Ordner '
+                  'backup/ aufheben (Platz, Schreibrechte). Am Datenverzeichnis wurde nichts geändert. Einzelheiten stehen im Server-Log.')
+Restored = collections.namedtuple('Restored', 'database former lost', defaults=(None, False))
+Restored.__doc__ = """Was ``restore_backup`` getan hat. ``database``: Die Datenbank ist ersetzt (sonst kamen nur Dateien zurück); ``former``: der Name, unter dem die
+bisherige bei den Sicherungen liegt, sonst ``None``; ``lost``: Sie hätte dort liegen sollen, und das ist gescheitert (``_keep_unusable_database``)."""
+
+
+def _keep_unusable_database(user_dir):
+    """Lässt sich die heutige Datenbank nicht öffnen – beschädigt oder neuer als das Programm –, sie vor dem Ersetzen in backup/ aufheben
+    (``JJJJMMTT_ersetzt[_n]_buch.db``): Was nach der letzten Sicherung dazukam, steht nur in ihr. Returns ``(Name oder None, ob das Aufheben gescheitert ist)``.
+    Scheitert es bei einer beschädigten, geht es weiter: Auf einer sterbenden Platte zählt die Sicherung. Eine unversehrte (auch eine nur gesperrte) wird nie
+    ersetzt, ohne aufgehoben zu sein (``BackupRefused``)."""
+    path = os.path.join(user_dir, 'buch.db')
+    if not os.path.exists(path):
+        return None, False
+    # Ein offenes Journal zurückrollen, wie es jedes Öffnen tut: Ohne es wäre die aufgehobene Datei halb geschrieben
+    with suppress(sqlite3.Error), closing(sqlite3.connect(path)) as conn:
+        conn.execute('PRAGMA user_version').fetchone()
+    try:
+        try:
+            unharmed, user_version, _tables = _database_state(path)
+            unharmed = unharmed and not is_damaged(path)
+            if unharmed and user_version <= version.SCHEMA_VERSION:
+                return None, False
+        except sqlite3.DatabaseError as failure:                        # nicht zu prüfen: gesperrt ist nicht beschädigt, alles andere (Lesefehler, keine Rechte) wie beschädigt
+            print(f'Die bisherige Datenbank ließ sich nicht prüfen: {failure}', file=sys.stderr)
+            unharmed = _reports(failure, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        folder, stamp, number = backup_dir(user_dir), datetime.now().strftime('%Y%m%d'), 1
+        name = f'{stamp}_ersetzt_buch.db'
+        while os.path.lexists(os.path.join(folder, name)):
+            number += 1
+            name = f'{stamp}_ersetzt_{number}_buch.db'
+        _put_aside(path, os.path.join(folder, name), unharmed)
+        return name, False
+    except (OSError, sqlite3.DatabaseError) as failure:
+        if unharmed:
+            raise BackupRefused(SOUND_NOT_KEPT) from failure
+        print(f'Die bisherige Datenbank wurde vor dem Zurückspielen nicht aufgehoben: {failure}', file=sys.stderr)
+        return None, True
+
+
+def _put_aside(path, target, unharmed):
+    """Die Datenbank ``path`` zusätzlich unter ``target`` führen, bevor eine andere Datei an ihre Stelle tritt: als zweiten Namen derselben Datei – das braucht
+    keinen Platz –, wo es den nicht gibt (anderes Dateisystem), als Kopie. Steht ein Teil einer unversehrten noch in ``buch.db-wal``, als Schnappschuss."""
+    wal = path + '-wal'
+    pending = unharmed and os.path.exists(wal) and os.path.getsize(wal) > 0
+    if not pending:
+        with suppress(OSError, NotImplementedError):
+            os.link(os.path.realpath(path), target)
+            return
+    part = target + PART_SUFFIX
+    try:
+        if pending:
+            _snapshot_db(path, part)
+            with closing(sqlite3.connect(part)) as conn:                # eine Datei für sich, ohne ``-wal`` und ``-shm`` daneben
+                conn.execute('PRAGMA journal_mode = DELETE')
+        else:
+            shutil.copyfile(path, part)
+        with suppress(OSError):
+            shutil.copystat(path, part)                                 # auch die Rechte: Was nur der Benutzer lesen darf, bleibt so
+        os.replace(part, target)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(part)
+        raise
+
+
+def _drop_needless_copy(user_dir, name, before):
+    """Nach einem gescheiterten Zurückspielen: Steht die bisherige Datenbank (``before``: ihr ``os.stat``) noch oder wieder an ihrem Platz, ist die aufgehobene
+    (``name``) überflüssig – sonst legte jeder Versuch eine weitere an."""
+    path, kept = os.path.join(user_dir, 'buch.db'), os.path.join(user_dir, 'backup', name)
+    with suppress(OSError):
+        now = os.stat(path)
+        # Größe und Zeit dazu: Manches Netzlaufwerk nennt für jede Datei dieselbe Nummer
+        untouched = os.path.samestat(before, now) and (before.st_size, before.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
+        if untouched or same_content(kept, path):
+            os.remove(kept)
+
+
 def restore_backup(user_dir, archive_name, wipe=False):
     """Backup wiederherstellen – erst prüfen, dann ersetzen.
 
@@ -720,7 +1076,7 @@ def restore_backup(user_dir, archive_name, wipe=False):
     Programm). Scheitert das, wirft die Funktion ``BackupRefused`` (eine ``RuntimeError``) und das
     Datenverzeichnis ist unverändert; ein unbekanntes Archiv oder ein Link als Archiv ist ``BackupNotFound``.
     Nicht zurückgespielt werden backup/, users/, tests/ und upload_tmp/ sowie die
-    Begleitdateien der Datenbank (buch.db-journal/-wal/-shm).
+    Begleitdateien der Datenbank (buch.db-journal/-wal/-shm). Returns :class:`Restored`.
 
     wipe=True: vorhandene Daten (außer backup/, users/, tests/ und upload_tmp/) werden durch die
     Sicherung ersetzt, die dafür eine Datenbank enthalten muss. Besteht sie nur aus der
@@ -749,10 +1105,16 @@ def restore_backup(user_dir, archive_name, wipe=False):
         try:
             _extract(archive, staging)
             _check_staging(staging, user_dir, wipe)
-            if wipe:
-                _replace_all(staging, user_dir)
-            else:
-                _overlay(staging, user_dir)
+            database = os.path.isfile(os.path.join(staging, 'buch.db'))
+            former, lost = _keep_unusable_database(user_dir) if database else (None, False)
+            before = os.stat(os.path.join(user_dir, 'buch.db')) if former else None
+            try:
+                (_replace_all if wipe else _overlay)(staging, user_dir)
+            except BaseException:
+                if former:
+                    _drop_needless_copy(user_dir, former, before)
+                raise
+            return Restored(database, former, lost)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -770,8 +1132,11 @@ DOWNLOAD_SEND_TIMEOUT = 120
 # JJJJMMTT_vor_<Version>[_n]_<Datei>; die Datei des Benutzers heißt buch.db.
 _MIGRATION_NAME = re.compile(r'[0-9]{8}_vor_([0-9]+\.[0-9]+\.[0-9]+)(?:_[0-9]+)?_buch\.db')
 
-# kind: 'archive' (Archiv der Datensicherung) oder 'migration' (Kopie der Datenbank vor einer Umstellung, ``version`` nennt
-# die Programmversion, auf die umgestellt wurde)
+# Die Datenbank, die sich nicht öffnen ließ und beim Zurückspielen ersetzt wurde (``_keep_unusable_database``)
+_FORMER_NAME = re.compile(r'[0-9]{8}_ersetzt(?:_[0-9]+)?_buch\.db')
+
+# kind: 'archive' (Archiv der Datensicherung), 'migration' (Kopie der Datenbank vor einer Umstellung, ``version`` nennt
+# die Programmversion, auf die umgestellt wurde) oder 'former' (eine beim Zurückspielen ersetzte Datenbank)
 BackupEntry = collections.namedtuple('BackupEntry', 'name kind size mtime version')
 
 DOWNLOAD_NOT_FOUND = 'Diese Sicherung gibt es nicht.'
@@ -791,8 +1156,8 @@ def _plain_name(name):
 
 
 def downloadable_backups(user_dir):
-    """Was in backup/ zum Herunterladen angeboten wird, neueste zuerst: die Archive der Datensicherung (wie ``list_backups``)
-    und die Kopien der Datenbank vor einer Programm-Umstellung – nur reguläre Dateien, nie ein Ordner (restore_*, replaced_*)
+    """Was in backup/ zum Herunterladen angeboten wird, neueste zuerst: die Archive der Datensicherung (wie ``list_backups``),
+    die Kopien der Datenbank vor einer Programm-Umstellung und beim Zurückspielen ersetzte Datenbanken – nur reguläre Dateien, nie ein Ordner (restore_*, replaced_*)
     oder ein Link. backup/ wird dabei nicht angelegt (fehlt der Ordner, ist die Liste leer)."""
     try:
         scan = os.scandir(os.path.join(user_dir, 'backup'))
@@ -813,6 +1178,8 @@ def downloadable_backups(user_dir):
             if name.endswith(('.7zip', '.7z', '.zip')) and 'Backup' in name:
                 entries.append(BackupEntry(name, 'archive', info.st_size, info.st_mtime, None))
                 continue
+            if _FORMER_NAME.fullmatch(name):
+                entries.append(BackupEntry(name, 'former', info.st_size, info.st_mtime, None))
             migration = _MIGRATION_NAME.fullmatch(name)
             if migration:
                 entries.append(BackupEntry(name, 'migration', info.st_size, info.st_mtime, migration.group(1)))

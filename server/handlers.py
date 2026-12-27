@@ -1773,7 +1773,8 @@ DB_EXPORT_REFUSED = 'Der DB-Export steht nur Administratoren zur Verfügung.'
 
 
 def handle_backup_create(db: Database, post_data):
-    """Backup des Benutzer-Datenverzeichnisses erstellen ('db' oder 'all'). Eine Ablehnung des Moduls
+    """Backup des Benutzer-Datenverzeichnisses erstellen ('db' oder 'all'). Ist die Datenbank beschädigt oder fehlt eine Datei, sagt es die
+    Meldung (``backup=refused`` bzw. ``incomplete``, ``backup.problem_text``). Eine Ablehnung des Moduls
     (``BackupRefused``) nennt ihren Klartext, jeder andere Fehler ``BACKUP_FAILED`` – nie den Text der Ausnahme. Aus einer Sitzung mit
     „Angemeldet bleiben“ ``(403, FUNCTION_REMEMBERED_TEXT)``, vor allem anderen."""
     import traceback
@@ -1784,9 +1785,11 @@ def handle_backup_create(db: Database, post_data):
     if scope not in ('db', 'all'):
         scope = 'all'
     try:
-        archive, size = backup_mod.create_backup(userctx.user_data_dir(), db.db_name, scope)
-        return 303, (f'/miscellaneous?backup=ok'
-                     f'&file={quote(os.path.basename(archive))}&size={size}')
+        made = backup_mod.create_backup(userctx.user_data_dir(), db.db_name, scope)
+        result = 'refused' if made.refused else 'incomplete' if made.missing else 'ok'
+        problem = backup_mod.problem_text(made)
+        return 303, (f'/miscellaneous?backup={result}&file={quote(os.path.basename(made.path))}&size={made.size}'
+                     + (f"&msg={quote(problem, safe='')}" if problem else ''))
     except backup_mod.BackupRefused as refused:
         if refused.__cause__ is not None:
             traceback.print_exc()                   # worauf die Meldung („Einzelheiten stehen im Server-Log“) verweist
@@ -1797,7 +1800,8 @@ def handle_backup_create(db: Database, post_data):
 
 
 def handle_backup_restore(db: Database, post_data):
-    """Backup wiederherstellen (mode: 'overwrite' Default oder 'wipe'). Meldungen wie bei ``handle_backup_create``.
+    """Backup wiederherstellen (mode: 'overwrite' Default oder 'wipe'). Meldungen wie bei ``handle_backup_create``; ``restore=files``: Das Archiv
+    enthielt keine Datenbank. ``db`` ist hier ``None``: Lässt sie sich nicht öffnen, ist das gerade der Grund, eine Sicherung zurückzuspielen.
 
     Das Wiederherstellen läuft allein (``dirlock.exclusive``, ``dirlock`` außen und ``backup._exclusive`` innen): Es beginnt erst, wenn
     keine andere Anfrage dieses Benutzers mehr läuft; ist das nach ``RESTORE_WAIT_SECONDS`` nicht der Fall, wird mit dem Klartext der
@@ -1820,8 +1824,11 @@ def handle_backup_restore(db: Database, post_data):
     timeout, cooldown = ((dirlock.DEMO_WAIT_SECONDS, dirlock.DEMO_COOLDOWN_SECONDS) if demo.is_active() else (None, 0))
     try:
         with dirlock.exclusive(user_dir, timeout=timeout, cooldown=cooldown):
-            backup_mod.restore_backup(user_dir, archive, wipe=(mode == 'wipe'))
-        return 303, f'/miscellaneous?restore=ok&file={quote(os.path.basename(archive))}'
+            restored = backup_mod.restore_backup(user_dir, archive, wipe=(mode == 'wipe'))
+        note = (backup_mod.NO_DATABASE_RESTORED if not restored.database else backup_mod.FORMER_LOST if restored.lost else
+                f'Die bisherige Datenbank liegt als {restored.former} bei den Sicherungen.' if restored.former else '')
+        return 303, (f"/miscellaneous?restore={'ok' if restored.database else 'files'}&file={quote(os.path.basename(archive))}"
+                     + (f"&msg={quote(note, safe='')}" if note else ''))
     except (backup_mod.BackupRefused, dirlock.DirBusy) as refused:
         if refused.__cause__ is not None:
             traceback.print_exc()                   # worauf die Meldung („Einzelheiten stehen im Server-Log“) verweist

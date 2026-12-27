@@ -361,8 +361,9 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - **DATEV-Export:** Buchungsstapel als DATEV-CSV je Kalenderjahr. Der Stapel bildet nach, was WISO Mein Büro schreibt; ob das Steuerbüro ihn annimmt, klärt es selbst.
   Berater- und Mandantennummer stehen im Kontaktformular der eigenen Firma. Bankbewegungen ohne Buchungssatz und unstimmige Splits meldet der Export,
   bevor er schreibt. Regeln: [`docs/regeln/auswertungen.md`](docs/regeln/auswertungen.md)
-- **Datensicherung und Wiederherstellung:** Archiv nach `<Datenordner>/backup/` (7-Zip, sonst `.zip`; nur Datenbank oder alle Daten); vorhandene Sicherungen
-  lassen sich herunterladen und löschen (nicht im Demo-Modus). Regeln: [`docs/regeln/sicherung.md`](docs/regeln/sicherung.md)
+- **Datensicherung und Wiederherstellung:** Archiv nach `<Datenordner>/backup/` (7-Zip, sonst `.zip`; nur Datenbank oder alle Daten). Fehlt darin eine Datei oder ist
+  die Datenbank beschädigt, sagt es die Meldung; lässt sich die Datenbank nicht mehr lesen, zeigen die Seiten die Wiederherstellung. Vorhandene Sicherungen lassen sich
+  herunterladen und löschen (nicht im Demo-Modus). Regeln: [`docs/regeln/sicherung.md`](docs/regeln/sicherung.md)
 - **Reste einer abgebrochenen Wiederherstellung** zeigt die Seite an; entfernt werden sie nur auf Wunsch, einzeln angehakt und mit Bestätigungswort.
 - **Werte, die keine Zahlen sind:** Steht in einer Zahlenspalte Text (möglich nach einer zurückgespielten Sicherung oder über die SQL-Konsole), nennt die
   Seite Tabelle, Spalte und Zahl der Zeilen. Die App meldet das nur; berichtigt wird von Hand.

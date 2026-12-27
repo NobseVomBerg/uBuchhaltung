@@ -80,7 +80,7 @@ def test_a_leftover_address_parameter_changes_nothing(server_port, auto_login, v
     resp = get(server_port, '/miscellaneous?' + urllib.parse.urlencode({'testdata': value}))
     assert resp.status == 200
     assert offers_test_data(resp.text) == []
-    assert value not in resp.text
+    assert resp.text.count(value) == get(server_port, '/miscellaneous').text.count(value)          # „refused“ heißt auch ein Ergebnis der Sicherung
 
 
 @pytest.mark.parametrize('path', ['/miscellaneous', '/setup'])

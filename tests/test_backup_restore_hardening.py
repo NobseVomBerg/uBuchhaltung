@@ -357,7 +357,7 @@ def test_a_failing_file_across_filesystems_leaves_the_old_database_in_place(
 # ── „vorher löschen“ mit einer Nur-Datenbank-Sicherung ───────────────────────
 def _database_only_archive(how, user_dir, fmt, tmp_path):
     if how == 'create_backup-db':
-        archive, _ = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db')
+        archive = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db').path
         assert archive.endswith(fmt.ext)
         return os.path.basename(archive)
     files = {'buch.db': db_bytes(tmp_path, value='aus Sicherung')}
@@ -582,13 +582,13 @@ def test_unusual_but_harmless_names_are_not_mistaken_for_unsafe_ones(user_dir, f
 
 # -- Kein Passwort-Prompt, strenge Auflistung ---------------------------------------
 def test_every_sevenzip_call_runs_without_stdin(user_dir, sevenzip_archives, tmp_path, sevenzip_calls):
-    """Listing, Entpacken und beide Aufrufe der Sicherung: Ein passwortgeschütztes Archiv ließe
+    """Listing, Entpacken und beide Aufrufe einer Sicherung (Packen, Auflisten): Ein passwortgeschütztes Archiv ließe
     7-Zip sonst auf eine Eingabe warten, die nie kommt."""
     name = sevenzip_archives.build(user_dir, standard_files(tmp_path))
     backup_mod.restore_backup(user_dir, name, wipe=False)
     backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
     backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db')
-    assert subcommands(sevenzip_calls) == ['l', 'x', 'a', 'a', 'a']
+    assert subcommands(sevenzip_calls) == ['l', 'x', 'a', 'l', 'a', 'l']
     for command, kwargs in zip(sevenzip_calls, sevenzip_calls.kwargs):
         assert kwargs.get('stdin') == subprocess.DEVNULL, f'{command[1]} ohne stdin=DEVNULL'
 
@@ -960,7 +960,7 @@ def test_the_lock_is_free_again_after_an_error(user_dir, zip_only, tmp_path, mon
     with pytest.raises(OSError, match='Datenträger voll'):
         backup_mod.create_backup(user_dir, _database(user_dir), 'all')
     monkeypatch.setattr(backup_mod, '_snapshot_db', real)
-    archive, _ = backup_mod.create_backup(user_dir, _database(user_dir), 'all')   # Sperre frei
+    archive = backup_mod.create_backup(user_dir, _database(user_dir), 'all').path   # Sperre frei
     assert os.path.isfile(archive)
 
 
@@ -968,7 +968,7 @@ def test_the_lock_is_free_again_after_a_successful_run(user_dir, zip_only, tmp_p
     name = zip_only.build(user_dir, standard_files(tmp_path))
     for wipe in (False, True, False):
         backup_mod.restore_backup(user_dir, name, wipe=wipe)
-    archive, _ = backup_mod.create_backup(user_dir, _database(user_dir), 'all')
+    archive = backup_mod.create_backup(user_dir, _database(user_dir), 'all').path
     assert os.path.isfile(archive)
 
 

@@ -571,7 +571,7 @@ def test_a_2_0_x_backup_can_be_restored_and_is_migrated_on_the_next_start(old_16
     user_dir.mkdir()
     db_path = user_dir / 'buch.db'
     db_path.write_bytes(Path(old_1600).read_bytes())
-    archive, _size = backup_module.create_backup(str(user_dir), str(db_path), scope='db')
+    archive = backup_module.create_backup(str(user_dir), str(db_path), scope='db').path
     db_path.unlink()
     db_path.write_bytes(b'')                                       # die laufende Datenbank ist hin
 

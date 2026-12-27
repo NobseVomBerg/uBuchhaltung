@@ -72,7 +72,7 @@ def assert_refused_in_plain_text(resp):
 def stock_up(who):
     """Was die Sicherungen eines Benutzers brauchen: ein echtes Archiv (nur Datenbank, vor der Buchung), danach eine Buchung, ein Ordner und eine Kopie
     einer abgebrochenen Wiederherstellung. Liefert den Namen des Archivs."""
-    archive, _size = backup_mod.create_backup(user_dir(who), who.db.db_name, 'db')
+    archive = backup_mod.create_backup(user_dir(who), who.db.db_name, 'db').path
     who.db.insert_booking('2026-01-05', 10, text='Probe')
     folder = os.path.join(user_dir(who), 'backup', 'replaced_ab12cd34')
     os.makedirs(folder)

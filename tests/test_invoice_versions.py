@@ -31,6 +31,7 @@ from db.invoice_lock import ARCHIVE_FAILED_MESSAGE
 from server import backup as backup_mod
 from server.pages import script_json
 from server.pages_invoice import PageInvoice, delete_question
+from tests.backup_helpers import write_db
 from tests.document_helpers import read_file, write_file
 from tests.dom_helpers import Dom
 from tests.invoice_world import (build_world, columns, make_invoice, make_payload, run_sql, save,
@@ -500,13 +501,10 @@ def archive_format(request, monkeypatch):
 def test_backup_and_restore_keep_the_versions_folder(archive_format, tmp_path):
     user = tmp_path / 'user'
     user.mkdir()
-    con = sqlite3.connect(user / 'buch.db')
-    con.execute('CREATE TABLE T (X TEXT)')
-    con.commit()
-    con.close()
+    write_db(user / 'buch.db')
     rel = os.path.join('invoices', '2026', 'Fassungen', '7', '26R001 Müller & Söhne – versendet bis 2026-11-12.pdf')
     write_file(str(user / rel), b'%PDF-1.4 Fassung')
-    archive, _ = backup_mod.create_backup(str(user), str(user / 'buch.db'), 'all')
+    archive = backup_mod.create_backup(str(user), str(user / 'buch.db'), 'all').path
 
     restored = tmp_path / 'entpackt'
     os.makedirs(restored / 'backup')

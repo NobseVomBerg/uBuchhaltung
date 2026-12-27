@@ -35,6 +35,7 @@ import datetime
 import functools
 import itertools
 import os
+import re
 import shutil
 import threading
 import uuid
@@ -53,6 +54,7 @@ _IDX_BUYER_REFERENCE = 21
 _IDX_ROUTE_ID = 22
 _IDX_PDF_PATH = 41
 _IDX_XML_PATH = 42
+_IDX_SENT_AT = 53
 
 
 # Erzeugen und Aufräumen laufen nacheinander: Eine Rechnung, die ein zweites Fenster gerade versendet, verliert so nie ihr neues Dokument, und das PDF eines Stands,
@@ -159,13 +161,17 @@ def invoice_file_path(invoice, extension: str, db=None) -> str:
     """Vollständiger Ablagepfad für ``extension`` ("pdf" / "xml") – Rechnung: das Jahr des Rechnungsdatums, Angebot: das laufende.
 
     Mit ``db``: Gehört der Name schon zur abgelegten Datei eines ANDEREN Belegs (zwei Nummern, die
-    zum selben Dateinamen werden, etwa durch ersetzte Sonderzeichen), bekommt der Dateiname die ID
-    des Belegs als Zusatz – die Datei eines anderen Belegs wird nie überschrieben."""
+    zum selben Dateinamen werden, etwa durch ersetzte Sonderzeichen) oder zu einer Datei, die die Datenbank
+    keinem Beleg zuordnet (:func:`_own_file`), bekommt der Dateiname die ID des Belegs als Zusatz – überschrieben
+    wird nur die eigene."""
     folder = os.path.join(documents_root(invoice), str(datetime.date.today().year)) if is_quote(invoice) else invoice_dir(invoice)
     invoice_id = _col(invoice, 0)
+    if db is None or invoice_id is None:
+        return os.path.join(folder, next(_file_names(invoice, extension)))
+    own = _changeable_file(db, invoice, extension)
     for name in _file_names(invoice, extension):
         path = os.path.join(folder, name)
-        if db is None or invoice_id is None or not db.document_path_in_use(path, invoice_id):
+        if not db.document_path_in_use(path, invoice_id) and (not os.path.lexists(path) or _same_file(path, own)):
             return path
 
 
@@ -208,13 +214,9 @@ def drop_stale_file(old_path, new_path, db=None, invoice_id=None, invoice=None):
     bleibt die Datei außerdem liegen, wenn ein anderer Beleg auf sie verweist – sonst
     ließe sich über einen umgebogenen Pfad die archivierte PDF einer fremden Rechnung löschen.
     """
-    if not old_path or not new_path:
+    if not old_path or not new_path or _same_file(old_path, new_path):      # dieselbe Datei unter anderem Namen ist kein Vorgänger, sondern das eben geschriebene Dokument
         return
     try:
-        # Dieselbe Datei unter anderem Namen (ein Link; Windows und macOS trennen „GmbH“ und „gmbh“ nicht) ist kein Vorgänger, sondern das eben geschriebene Dokument
-        if (os.path.abspath(old_path) == os.path.abspath(new_path)
-                or os.path.exists(old_path) and os.path.exists(new_path) and os.path.samefile(old_path, new_path)):
-            return
         # Ein Vorgänger ist eine Datei derselben Art: Ein gespeicherter Pfad, der per SQL auf die PDF (oder das XML) derselben
         # Rechnung zeigt, darf sie nicht das Leben kosten, wenn die andere Datei neu geschrieben wird
         if os.path.splitext(old_path)[1].lower() != os.path.splitext(new_path)[1].lower():
@@ -225,14 +227,16 @@ def drop_stale_file(old_path, new_path, db=None, invoice_id=None, invoice=None):
 
 
 def drop_former_files(db, invoice, kind, new_path):
-    """Nach dem Schreiben eines Dokuments seine Vorgänger entfernen (:func:`drop_stale_file`): die Datei am gespeicherten Pfad – Nummer oder Kunde haben sich geändert – und
-    die, die in einem Bestand noch unter dem ungekürzten Namen liegt. Bliebe sie, wäre sie wieder das Dokument der Rechnung, sobald das neue entfernt oder als Fassung
-    abgelegt ist. Könnte sie nach ihrem Namen auch die einer anderen Rechnung sein, bleibt sie (:func:`_may_be_anothers`)."""
+    """Nach dem Schreiben eines Dokuments seinen Vorgänger entfernen (:func:`drop_stale_file`): die Datei am gespeicherten Pfad – Nummer oder Kunde haben sich geändert. Führt
+    er nicht mehr zu ihr, weil der Datenordner umgezogen ist, ist es die im heutigen (:func:`_file_elsewhere`) oder die unter dem ungekürzten Namen, wie sie in einem Bestand
+    heißt – außer sie könnte nach ihrem Namen auch die einer anderen Rechnung sein (:func:`_may_be_anothers`)."""
     index, extension, _label = _KINDS[kind]
-    drop_stale_file(_col(invoice, index), new_path, db, _col(invoice, 0), invoice)
-    long_named = _stored_under_whole_name(invoice, extension, db)
-    if long_named and not _may_be_anothers(db, invoice, long_named):
-        drop_stale_file(long_named, new_path, db, _col(invoice, 0), invoice)
+    filed = _col(invoice, index)
+    drop_stale_file(filed, new_path, db, _col(invoice, 0), invoice)
+    if filed and not path_in_documents(filed, invoice):
+        for former in (_file_elsewhere(db, invoice, filed, extension), _stored_under_whole_name(invoice, extension, db)):
+            if former and not _may_be_anothers(db, invoice, former):
+                drop_stale_file(former, new_path, db, _col(invoice, 0), invoice)
 
 
 def remove_document_file(path, db=None, invoice_id=None, invoice=None):
@@ -385,12 +389,10 @@ def archive_sent_documents(db, invoice_id: int, today=None):
     Zurückholen auf Entwurf und beim Berichtigen. Was dort hinkommt, ist die Datei, die der Kunde bekommen hat: Sie wird
     nie überschrieben (ein vergebener Name bekommt einen Zähler) und nie gelöscht.
 
-    Verschoben wird nur, was der Nutzer als Dokument der Rechnung sieht (``stored_invoice_path``:
-    gespeicherter Pfad im Dokumentordner, sonst die Datei am Namensschema) und kein anderer Beleg als
-    seine Datei führt – dazu die Datei am Namensschema, wenn der gespeicherte Pfad woandershin zeigt.
-    Ein gespeicherter Pfad außerhalb des Dokumentordners bleibt, wo er ist, ebenso eine Datei, die
-    schon in einem Ordner „Fassungen“ liegt (ein umgebogener Pfad verschiebt nie die Fassung eines
-    anderen Belegs). Das Eintragen der geleerten Pfade ist Sache des Aufrufers.
+    Verschoben wird nur, was der Nutzer als Dokument der Rechnung sieht (``stored_invoice_path``) und kein anderer Beleg als
+    seine Datei führt. Zeigt der gespeicherte Pfad auf die Datei eines anderen Belegs oder in einen Ordner „Fassungen“ (er lässt
+    sich per SQL umbiegen), bleibt sie, wo sie ist, und die Datei am Namensschema zählt (:func:`_changeable_file`). Das Eintragen
+    der geleerten Pfade ist Sache des Aufrufers.
 
     Scheitert ein Verschieben, geht das schon Verschobene zurück und es folgt ein ``OSError``.
 
@@ -400,24 +402,15 @@ def archive_sent_documents(db, invoice_id: int, today=None):
         return []
     day = today or datetime.date.today().isoformat()
     folder = versions_dir(invoice)
+    paths = [_changeable_file(db, invoice, kind) or _file_of_old_stock(db, invoice, kind) for kind in ('pdf', 'xml')]        # beide, bevor die erste umzieht
     moved = []
     try:
-        for kind in ('pdf', 'xml'):
-            # Das Dokument, das die Rechnung führt, und die Datei am Namensschema – zeigt der
-            # gespeicherte Pfad woandershin, bliebe die versendete Datei sonst als Entwurfsdatei liegen
-            candidates = [stored_invoice_path(db, invoice_id, kind, invoice)[0],
-                          _stored_by_name(invoice, _KINDS[kind][1], db)]
-            for path in candidates:
-                # Was schon eine Fassung ist (auch die eines anderen Belegs), bleibt, wo es ist;
-                # eine schon verschobene Datei gibt es an ihrem Platz nicht mehr
-                if (not path or not os.path.isfile(path) or _in_versions(path)
-                        or db.document_path_in_use(path, invoice_id)):
-                    continue
-                stem, extension = os.path.splitext(os.path.basename(path))
-                os.makedirs(folder, exist_ok=True)
-                target = _version_name(folder, stem, extension, day)
-                shutil.move(path, target)
-                moved.append((path, target))
+        for path in filter(None, paths):
+            stem, extension = os.path.splitext(os.path.basename(path))
+            os.makedirs(folder, exist_ok=True)
+            target = _version_name(folder, stem, extension, day)
+            shutil.move(path, target)
+            moved.append((path, target))
     except OSError:
         restore_archived(moved)
         raise
@@ -550,30 +543,33 @@ def generate_invoice_documents(db, invoice_id: int, with_xml=None,
 
 
 def _same_file(first, second) -> bool:
-    """Zeigen beide Pfade (nach Auflösen von Links) auf dieselbe Datei? Alles, was kein Pfad ist, nicht."""
+    """Zeigen beide Pfade auf dieselbe Datei – nach Auflösen von Links oder unter anderer Schreibweise (Windows und macOS trennen „GmbH“ und „gmbh“ nicht)?
+    Alles, was kein Pfad ist, nicht."""
+    if not (isinstance(first, str) and isinstance(second, str) and first and second):
+        return False
     try:
-        return (isinstance(first, str) and isinstance(second, str) and bool(first) and bool(second)
-                and os.path.realpath(first) == os.path.realpath(second))
+        return os.path.realpath(first) == os.path.realpath(second) or (os.path.exists(first) and os.path.exists(second) and os.path.samefile(first, second))
     except (OSError, ValueError):
         return False
 
 
 def _may_be_anothers(db, invoice, path):
-    """Heißt die Datei so, wie auch die einer anderen Rechnung heißen kann (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem sie
-    gehört – deren gespeicherter Pfad kann veraltet sein. Verglichen werden die Namen des Schemas (:func:`_file_names`), gekürzt und ungekürzt."""
-    wanted = os.path.splitext(path)[0].casefold()
-
-    def names(row):
-        folder = invoice_dir(row)
-        for stem in {invoice_file_stem(row), _whole_stem(row)}:
-            yield from (os.path.join(folder, name) for name in itertools.islice(_file_names(row, 'pdf', stem), 2))
-    return any(_col(row, 0) != _col(invoice, 0) and any(os.path.splitext(name)[0].casefold() == wanted for name in names(row))
-               for row in db.fetch_invoices())
+    """Heißt die Datei so, wie auch die eines anderen Belegs heißen kann (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem sie
+    gehört – dessen gespeicherter Pfad kann veraltet sein. Verglichen werden die Namen des Schemas (:func:`_file_names`), gekürzt und ungekürzt, bei einer Rechnung samt
+    Jahresordner (den eines Angebots kennt der Datensatz nicht)."""
+    folder, wanted = os.path.split(os.path.splitext(path)[0].casefold())
+    quote = is_quote(invoice)
+    for row in db.fetch_quotes() if quote else db.fetch_invoices():
+        if _col(row, 0) != _col(invoice, 0) and (quote or invoice_dir(row).casefold() == folder):
+            names = (name for stem in {invoice_file_stem(row), _whole_stem(row)} for name in itertools.islice(_file_names(row, 'pdf', stem), 2))
+            if any(os.path.splitext(name)[0].casefold() == wanted for name in names):
+                return True
+    return False
 
 
 def _drop_document(db, invoice, invoice_id, kind, stored=None):
-    """Die abgelegte Datei einer Rechnung entfernen (``kind``: ``'pdf'`` | ``'xml'``): den gespeicherten Pfad UND die Datei am Namensschema – der gespeicherte
-    Pfad kann veraltet sein, und ohne die zweite Datei fände der Download die alte über den Rückfall am Namensschema weiter (:func:`stored_invoice_path`).
+    """Die abgelegte Datei einer Rechnung entfernen (``kind``: ``'pdf'`` | ``'xml'``): die am gespeicherten Pfad; führt er nicht zu ihr, die, die der Download
+    stattdessen fände (:func:`_file_elsewhere`).
     Entfernt wird nur eine Datei mit der Endung ihrer Art und nie die andere Datei dieses Belegs (ein Pfad lässt sich per SQL auf sie biegen);
     ``remove_document_file`` löscht nur im Dokumentordner, nie in „Fassungen“ und nie die Datei eines anderen Belegs. Der gespeicherte Pfad wird in jedem
     Fall geleert. ``invoice``: die Zeile, unter deren Namen die Datei liegt; ``stored``: die Zeile mit den heutigen Pfaden, wenn es eine andere ist."""
@@ -581,12 +577,13 @@ def _drop_document(db, invoice, invoice_id, kind, stored=None):
     paths = invoice if stored is None else stored
     filed = _col(paths, index)
     other = _col(paths, _IDX_PDF_PATH if kind == 'xml' else _IDX_XML_PATH)
-    named = _stored_by_name(invoice, extension, db)
-    if named and not _same_file(named, filed) and _may_be_anothers(db, invoice, named):
-        named = None
-    for path in (filed, named):
+
+    def remove(path):
         if isinstance(path, str) and os.path.splitext(path)[1].lower() == '.' + extension and not _same_file(path, other):
             remove_document_file(path, db, invoice_id, invoice)
+
+    remove(filed)
+    remove(_file_elsewhere(db, invoice, filed, extension))               # stimmte der Pfad, gibt es jetzt keine mehr
     if filed:
         (db.update_invoice_xml_path if kind == 'xml' else db.update_invoice_pdf_path)(invoice_id, None)
 
@@ -618,12 +615,13 @@ def drop_outdated_documents(db, before):
     old_row, old_state = before
     document_id = _col(old_row, 0)
 
-    def stored():
-        return any(stored_invoice_path(db, document_id, kind, old_row)[0] for kind in _KINDS)
+    def stored(*rows):
+        return any(stored_invoice_path(db, document_id, kind, row)[0] for kind in _KINDS for row in rows)
 
     try:
         row, state = document_state(db, document_id)
-        if state == old_state or not stored():
+        # Unter dem alten Namen und am heutigen Pfad: Ein Dokument kann entstanden sein, während gespeichert wurde
+        if state == old_state or not stored(old_row, row):
             return None
         if is_quote(row):
             return DOCUMENT_OUTDATED
@@ -631,7 +629,7 @@ def drop_outdated_documents(db, before):
             return None
         for kind in _KINDS:
             _drop_document(db, old_row, document_id, kind, row)
-        return DOCUMENT_OUTDATED if stored() else DOCUMENT_REMOVED
+        return DOCUMENT_OUTDATED if stored(None) else DOCUMENT_REMOVED        # None: die Zeile, wie sie jetzt ist
     except Exception as e:
         print(f"Veraltete Dokumente zu Beleg {document_id} nicht entfernt: {e}")
         return DOCUMENT_OUTDATED
@@ -704,13 +702,69 @@ def _stored_under(stem, invoice, extension, db=None):
     return None
 
 
+def _own_file(db, invoice, kind):
+    """Die Datei, die die Datenbank einem Beleg zuordnet; sonst ``None``.
+
+    Ohne gespeicherten Pfad gibt es keine: Der Name allein sagt nicht, wem eine Datei gehört. Nach dem Zurückspielen einer älteren Sicherung liegt noch das Dokument
+    einer Rechnung da, die es nicht mehr gibt, und die nächste an denselben Kunden bekommt ihre Nummer – sie darf es weder zeigen noch überschreiben oder löschen."""
+    index, extension, _label = _KINDS[kind]
+    path = _col(invoice, index)
+    if path and not path_in_documents(path, invoice):
+        print(f"Dokumentpfad außerhalb des Dokumentordners ignoriert "
+              f"(Dokument {_col(invoice, 0)}, {kind}): {path!r}")
+    elif path and os.path.isfile(path):
+        return path
+    return _file_elsewhere(db, invoice, path, extension)
+
+
+def _file_elsewhere(db, invoice, path, extension):
+    """Die Datei eines Belegs, dessen gespeicherter Pfad ``path`` nicht zu ihr führt, weil der Datenordner umgezogen ist (auch von einem anderen System her, ``C:\\…``) oder
+    jemand ihn umgebogen hat: im heutigen Dokumentordner im selben Jahresordner unter demselben Namen, sonst die am Namensschema – außer so kann auch die eines anderen Belegs
+    heißen (:func:`_may_be_anothers`). ``None`` ohne gespeicherten Pfad und wenn er stimmt und es die Datei nur nicht mehr gibt: Was dann so ähnlich heißt, ist eine fremde."""
+    if not isinstance(path, str) or not path or (path_in_documents(path, invoice) and not os.path.lexists(path)):
+        return None
+    moved = os.path.join(documents_root(invoice), *re.split(r'[\\/]', path)[-2:])
+    if (os.path.splitext(moved)[1].lower() == '.' + extension and _is_document_file(moved, invoice)
+            and not db.document_path_in_use(moved, _col(invoice, 0))):
+        return moved
+    named = _stored_by_name(invoice, extension, db)
+    return named if named and not _may_be_anothers(db, invoice, named) else None
+
+
+def _changeable_file(db, invoice, kind):
+    """Die Datei eines Belegs, die ersetzt oder verschoben werden darf: seine (:func:`_own_file`), aber nie eine Fassung, eine Datei der anderen Art oder die, die ein
+    anderer Beleg führt – auf alles das lässt sich ein gespeicherter Pfad per SQL biegen. Sonst ``None``."""
+    index, extension, _label = _KINDS[kind]
+    own = _own_file(db, invoice, kind)
+    if own and (_in_versions(own) or os.path.splitext(own)[1].lower() != '.' + extension or db.document_path_in_use(own, _col(invoice, 0))):
+        own = _file_elsewhere(db, invoice, _col(invoice, index), extension)
+    return own
+
+
+def _file_of_old_stock(db, invoice, kind):
+    """Die Datei am Namensschema zu einer versendeten Rechnung, die die App nicht selbst versendet hat (Import, Bestand ohne Versandzeitpunkt) und zu der die Datenbank keine
+    nennt; sonst ``None``. Zu einer, die sie versendet hat, kennt sie den Pfad – fehlt er, ist das Erzeugen gescheitert, und was so heißt, ist eine fremde Datei.
+    PDF und XML eines Belegs heißen gleich: Heißt die gespeicherte andere Datei anders, gehört auch diese ihm nicht."""
+    index, extension, _label = _KINDS[kind]
+    if _col(invoice, index) or is_quote(invoice) or _col(invoice, _IDX_STATUS) not in FROZEN_STATUSES or _col(invoice, _IDX_SENT_AT):
+        return None
+    other = _col(invoice, _IDX_XML_PATH if kind == 'pdf' else _IDX_PDF_PATH)
+    named = _stored_by_name(invoice, extension, db)
+    same_name = isinstance(other, str) and named and _stem_of(other) == _stem_of(named)
+    return named if not other or same_name else None
+
+
+def _stem_of(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
 def stored_invoice_path(db, invoice_id: int, kind: str = 'pdf', invoice=None):
     """Pfad des abgelegten Dokuments einer Rechnung (bzw. eines Angebots).
 
     Der in der Datenbank gespeicherte Pfad zählt nur im Dokumentordner des Nutzers
-    (:func:`path_in_documents`). Liegt er außerhalb, gilt er als nicht vorhanden – dann
-    greift der Fallback über das Namensschema –; die Antwort verrät davon nichts, nur das
-    Server-Log. Wer ein gespeichertes Dokument öffnet (Download, E-Mail-Anhang) oder anzeigt,
+    (:func:`path_in_documents`). Liegt er außerhalb, wird die Datei im heutigen Dokumentordner gesucht (:func:`_file_elsewhere`);
+    die Antwort verrät davon nichts, nur das Server-Log. Ohne gespeicherten Pfad zählt der Name nur bei einer
+    versendeten Rechnung, die nicht die App versendet hat (:func:`_file_of_old_stock`). Wer ein gespeichertes Dokument öffnet (Download, E-Mail-Anhang) oder anzeigt,
     ob es eines gibt (Listen, Formulare), holt den Pfad hier.
 
     ``invoice`` ist die schon geladene Zeile (``SELECT *``); damit entfällt das erneute Lesen,
@@ -719,22 +773,12 @@ def stored_invoice_path(db, invoice_id: int, kind: str = 'pdf', invoice=None):
     Returns:
         tuple: ``(pfad, fehlertext)`` – bei Erfolg ist der Fehlertext ``None``, sonst der Pfad.
     """
-    idx, extension, label = _KINDS[kind]
     if invoice is None:
         invoice = db.get_invoice_by_id(invoice_id)
     if not invoice:
         return None, 'Rechnung nicht gefunden.'
-
-    path = _col(invoice, idx)
-    if path and not path_in_documents(path, invoice):
-        print(f"Dokumentpfad außerhalb des Dokumentordners ignoriert "
-              f"(Dokument {invoice_id}, {kind}): {path!r}")
-        path = None
-    # Fallback: Datei am Namensschema suchen, falls der DB-Pfad fehlt oder
-    # veraltet ist (z. B. nach einem Umzug des Datenverzeichnisses).
-    if not path or not os.path.isfile(path):
-        path = _stored_by_name(invoice, extension, db)
-
+    label = _KINDS[kind][2]
+    path = _own_file(db, invoice, kind) or _file_of_old_stock(db, invoice, kind)
     if not path:
         hint = ' – bitte zuerst erzeugen' if is_quote(invoice) else ''
         return None, f'Kein {label} vorhanden{hint}.'

@@ -204,13 +204,13 @@ def test_a_quote_finds_its_own_file_when_the_stored_path_is_gone(world):
     first, second = quote(world, 'A/1', 'Text des ersten Angebots'), quote(world, 'A1', 'Text des zweiten Angebots')
     for quote_id in (first, second):
         handlers.handle_quote_pdf_generate(quote_id)
-    run_sql(world.db, 'UPDATE Invoices SET PDFPath = NULL WHERE ID = ?', second)
+    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/umgezogen/A1.pdf' WHERE ID = ?", second)
     assert 'Text des zweiten Angebots' in text_of(world, second)[0]
     world.db.delete_quote(first)                                                                # seine Datei bleibt liegen, gehört aber niemandem mehr
     assert 'Text des zweiten Angebots' in text_of(world, second)[0]
 
 
-def test_without_a_stored_path_the_file_of_the_latest_year_counts(world):
+def test_without_a_usable_path_the_file_of_the_latest_year_counts(world):
     """Der Datensatz kennt das Jahr der Erzeugung nicht: Liegt das Angebot in mehreren Jahresordnern, ist das neueste Dokument seines."""
     quote_id = quote(world, '26A6')
     handlers.handle_quote_pdf_generate(quote_id)
@@ -218,8 +218,10 @@ def test_without_a_stored_path_the_file_of_the_latest_year_counts(world):
     for year in ('2023', '2021', '2022'):
         write_file(os.path.join(os.path.dirname(os.path.dirname(path)), year, os.path.basename(path)), f'aus {year}'.encode())
     os.remove(path)
-    run_sql(world.db, 'UPDATE Invoices SET PDFPath = NULL WHERE ID = ?', quote_id)
+    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/umgezogen/26A6.pdf' WHERE ID = ?", quote_id)
     assert stored_invoice_document(world.db, quote_id)[0] == b'aus 2023'
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', '/umgezogen/quotes/2021/' + os.path.basename(path), quote_id)
+    assert stored_invoice_document(world.db, quote_id)[0] == b'aus 2021'                       # der gespeicherte Pfad nennt das Jahr
 
 
 def test_a_quote_never_gets_the_file_of_another_one(world):
@@ -269,6 +271,7 @@ def test_the_file_of_an_earlier_year_stays(world):
     for name in (os.path.basename(path), '26A5 Früherer Name.pdf'):
         earlier = write_file(os.path.join(os.path.dirname(os.path.dirname(path)), '2024', name), b'aus einem anderen Jahr')
         run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', earlier, quote_id)
+        os.remove(path)
         handlers.handle_quote_pdf_generate(quote_id)
         assert columns(world.db, quote_id)['PDFPath'] == path and os.path.isfile(path) and os.path.isfile(earlier)
 
@@ -384,7 +387,7 @@ def test_a_document_filed_under_the_whole_long_name_is_still_found_and_moves_alo
     assert filed.startswith('26R100 Zweckverband Abfall') and ' – versendet bis ' in filed and not os.path.exists(path)
 
 
-@pytest.mark.parametrize('stored', ['gespeichert', 'veraltet', 'leer'])
+@pytest.mark.parametrize('stored', ['gespeichert', 'veraltet'])
 def test_a_draft_filed_under_the_whole_long_name_has_one_document_after_making_it_again(world, stored):
     """Auch wenn der gespeicherte Pfad ins Leere zeigt (der Datenordner ist umgezogen): Bliebe die alte Datei liegen, wäre sie nach der nächsten Änderung
     wieder das Dokument der Rechnung."""
@@ -393,7 +396,7 @@ def test_a_draft_filed_under_the_whole_long_name_has_one_document_after_making_i
     doc_id = make_invoice(world, buyerReference=ROUTE)
     folder = invoice_dir(world.db.get_invoice_by_id(doc_id))
     old = [write_file(os.path.join(folder, f'26R100 {name}.{kind}'), b'alt') for kind in ('pdf', 'xml')]
-    paths = {'gespeichert': [str(path) for path in old], 'veraltet': ['/frueher/26R100.pdf', '/frueher/26R100.xml'], 'leer': [None, None]}[stored]
+    paths = {'gespeichert': [str(path) for path in old], 'veraltet': ['/frueher/26R100.pdf', '/frueher/26R100.xml']}[stored]
     run_sql(world.db, 'UPDATE Invoices SET PDFPath = ?, XMLPath = ? WHERE ID = ?', *paths, doc_id)
     made = generate_invoice_documents(world.db, doc_id)
     assert document_names() == sorted([made['pdf_filename'], made['xml_filename']]) and not any(os.path.exists(path) for path in old)
@@ -407,9 +410,10 @@ def test_the_long_named_file_of_another_invoice_stays(world):
     call_customer(world, name)
     first = make_invoice(world, number='26R1/00')
     path = write_file(os.path.join(invoice_dir(world.db.get_invoice_by_id(first)), f'26R100 {name}.pdf'), b'%PDF-1.4 der ersten')
-    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/frueher/26R100.pdf' WHERE ID = ?", first)
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', '/frueher/invoices/2026/' + os.path.basename(path), first)
     second = make_invoice(world, number='26R100')
     own = write_file(os.path.join(os.path.dirname(path), f'26R100 {name} (ID {second}).pdf'), b'%PDF-1.4 der zweiten, alt')
+    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/frueher/26R100 zwei.pdf' WHERE ID = ?", second)
     made = generate_invoice_documents(world.db, second)['pdf_path']
     assert os.path.exists(path) and stored_invoice_document(world.db, first)[0] == b'%PDF-1.4 der ersten'
     assert made not in (str(path), str(own)) and not os.path.exists(own)          # mit ihrer ID im Namen gehört die Datei sicher ihr
@@ -420,7 +424,9 @@ def test_the_long_named_file_of_another_invoice_stays_when_only_the_whole_names_
     call_customer(world, 'Los')
     first = make_invoice(world, number='N' * 70 + ' Kurt')
     path = write_file(os.path.join(invoice_dir(world.db.get_invoice_by_id(first)), 'N' * 70 + ' Kurt Los.pdf'), b'%PDF-1.4 der ersten')
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', '/frueher/invoices/2026/' + os.path.basename(path), first)
     call_customer(world, 'Kurt Los')
     second = make_invoice(world, number='N' * 70)
+    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/frueher/N Kurt Los zwei.pdf' WHERE ID = ?", second)
     assert generate_invoice_documents(world.db, second)['pdf_path'] != str(path)
     assert os.path.exists(path) and stored_invoice_document(world.db, first)[0] == b'%PDF-1.4 der ersten'

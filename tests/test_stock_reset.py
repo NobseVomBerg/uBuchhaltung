@@ -320,7 +320,7 @@ def test_the_archive_lists_the_database_and_the_files(stock, monkeypatch, with_7
         monkeypatch.setattr(backup_mod, '_find_sevenzip', lambda: None)                 # die Ersatzlösung: .zip
     elif backup_mod._find_sevenzip() is None:
         pytest.skip('7-Zip nicht installiert')
-    archive, _size = backup_mod.create_backup(stock.root, stock.db.db_name, 'all')
+    archive = backup_mod.create_backup(stock.root, stock.db.db_name, 'all').path
     assert archive.endswith('.7zip' if with_7zip else '.zip')
     members = backup_mod.archive_members(archive)
     assert {'buch.db', 'Belege/2024/B24001_beleg.pdf', 'invoices/2024/R24001_Kunde.pdf', 'logos/logo_test.png'} <= members
@@ -328,8 +328,7 @@ def test_the_archive_lists_the_database_and_the_files(stock, monkeypatch, with_7
 
 
 def test_a_file_missing_in_the_backup_is_not_deleted(stock, monkeypatch):
-    """Ohne 7-Zip folgt die Sicherung keinem Link auf einen Ordner (und eine Warnung von 7-Zip gilt als Erfolg): Was nicht im Archiv
-    steht, bleibt liegen und wird gezählt."""
+    """Eine Datei, die sich nicht lesen ließ, verhindert die Sicherung nicht: Was nicht im Archiv steht, bleibt liegen und wird gezählt."""
     listed = backup_mod.archive_members
     monkeypatch.setattr(backup_mod, 'archive_members',
                         lambda archive: listed(archive) - {'Belege/2024/B24001_beleg.pdf'})
@@ -343,6 +342,15 @@ def test_a_backup_without_the_database_deletes_nothing(stock, monkeypatch):
     with pytest.raises(reset_mod.ResetRefused) as refused:
         stock_reset.reset(stock.db)
     assert 'nichts gelöscht' in str(refused.value) and _unchanged(stock)
+
+
+def test_a_damaged_database_deletes_nothing(stock, monkeypatch):
+    """Aus der Sicherung davor ließe sie sich nicht zurückspielen – das Leeren wäre endgültig."""
+    monkeypatch.setattr(backup_mod, '_database_state', lambda db_file: (False, 0, 0))
+    with pytest.raises(reset_mod.ResetRefused) as refused:
+        stock_reset.reset(stock.db)
+    assert str(refused.value) == stock_reset.BACKUP_REFUSED.format(reason=backup_mod.DAMAGED)
+    assert _unchanged(stock) and os.path.exists(stock.files.receipt) and backup_mod.downloadable_backups(stock.root) == []
 
 
 def test_an_unreadable_backup_deletes_nothing(stock, monkeypatch):
@@ -563,7 +571,9 @@ _ENTRY = ('Path = {path}\nSize = 1\nPacked Size = 1\nModified = 2026-11-30 00:00
 
 @pytest.mark.parametrize('listing', [
     _ENTRY.format(path='Belege/a.pdf') + '\n' + _ENTRY.format(path='buch.db'),            # gewöhnlich
-], ids=['gewoehnlich'])
+    *('\n'.join([_ENTRY.format(path='Belege').replace('Attributes = A', f'Attributes = {attributes}'), _ENTRY.format(path='Belege/a.pdf'), _ENTRY.format(path='buch.db')])
+      for attributes in ('D drwxr-xr-x', 'RD dr-xr-xr-x', 'D_ drwxr-xr-x')),                # der Ordner selbst zählt nie, auch schreibgeschützt nicht
+], ids=['gewoehnlich', 'Ordner', 'schreibgeschuetzter-Ordner', 'Ordner-anders-geschrieben'])
 def test_the_7zip_listing_is_read_entry_by_entry(monkeypatch, listing):
     assert _members_of(monkeypatch, listing) == {'Belege/a.pdf', 'buch.db'}
 

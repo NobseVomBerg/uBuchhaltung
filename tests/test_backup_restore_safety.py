@@ -478,7 +478,7 @@ def test_create_backup_leaves_the_database_companions_out(user_dir, fmt):
     os.makedirs(os.path.join(user_dir, 'Belege'), exist_ok=True)
     with open(os.path.join(user_dir, 'Belege', 'buch.db-wal'), 'wb') as f:
         f.write(b'\0' * 16)                 # gleichnamig, aber nicht oberste Ebene: gehört dazu
-    archive, _ = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
+    archive = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all').path
     names = archive_names(archive)
     assert 'buch.db' in names
     for sidecar in SIDECARS:
@@ -845,7 +845,7 @@ def test_http_restore_wipe_brings_back_the_saved_state(server_port, auto_login, 
     auto_login.db.insert_article(name='Probeartikel', unit_price=10, tax_rate=19)
     with open(os.path.join(user, 'notiz.txt'), 'w', encoding='utf-8') as f:
         f.write('Notiz zur Sicherung')
-    archive, _ = backup_mod.create_backup(user, auto_login.db.db_name, 'all')
+    archive = backup_mod.create_backup(user, auto_login.db.db_name, 'all').path
     auto_login.db.insert_article(name='Zweiter Artikel', unit_price=20, tax_rate=19)
     with open(os.path.join(user, 'neu.txt'), 'w', encoding='utf-8') as f:
         f.write('nach der Sicherung')

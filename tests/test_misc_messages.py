@@ -78,6 +78,10 @@ def test_the_stderr_of_sevenzip_never_reaches_the_message_of_a_backup(tmp_db, us
     monkeypatch.setattr(backup_mod, '_find_sevenzip', lambda: '/fake/7z')
     monkeypatch.setattr(backup_mod.subprocess, 'run', lambda command, *a, **k: SimpleNamespace(
         returncode=2, stdout=b'', stderr=f'ERROR: {SECRET}: Zugriff verweigert'.encode()))
+
+    def fails_too(*args):                                             # der Ersatzweg ohne 7-Zip
+        raise OSError(f'{SECRET} voll')
+    monkeypatch.setattr(backup_mod, '_pack_zip', fails_too)
     _, _, query, location = answer(handlers.handle_backup_create(tmp_db, {'scope': ['db']}))
     assert query['msg'] == [handlers.BACKUP_FAILED] and 'geheim' not in urllib.parse.unquote(location)
     assert SECRET in capsys.readouterr().err
@@ -276,13 +280,13 @@ def test_the_scripts_of_the_page_show_the_message_only_as_text(server_port, auto
     page = get(server_port, '/miscellaneous').text
     for use in ("'❌ DATEV-Export Fehler: ' + miscMsg", "'⚠️ DATEV-Export: ' + miscMsg",
                 "'\\u274c Fehler: ' + miscMsg", "'Backup fehlgeschlagen: ' + miscMsg", "'Wiederherstellung fehlgeschlagen: ' + miscMsg",
-                "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg", "+ miscMsg\n",
+                "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg", "+ miscMsg\n", "(stay && miscMsg ? '. ' + miscMsg : '')",
                 "(ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg"):
         assert use in page, use
-    # die Definition und dreizehn Stellen, die sie anzeigen, zwei davon im Skript für das Entfernen der Reste (der DB-Export steht auf der
-    # About-Seite; er meldet sein Ergebnis dort aus dem Server, ohne ``miscMsg`` – dazu tests/test_data_page_cleanup.py)
+    # die Definition und achtzehn Stellen, die sie lesen oder anzeigen: vier im Skript der Wiederherstellung, drei in dem der Sicherung, je zwei in denen für das
+    # Löschen, die Reste und das Leeren, fünf bei den Importen und Exporten (der DB-Export steht auf der About-Seite; er meldet sein Ergebnis dort aus dem Server, ohne ``miscMsg`` – dazu tests/test_data_page_cleanup.py)
     assert "appMsg(miscMsg, status === 'ok' ? 'success' : 'error')" in page
-    assert page.count('miscMsg') == 14
+    assert page.count('miscMsg') == 19
     assert 'miscMsg' not in get(server_port, '/about').text
     for forbidden in ("p.get('msg')", 'decodeURIComponent(p.get'):
         assert forbidden not in page

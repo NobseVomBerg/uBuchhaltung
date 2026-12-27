@@ -75,13 +75,13 @@ def test_generating_again_keeps_each_name(inv_db):
         assert generate_invoice_documents(inv_db, second)['pdf_path'] == paths
 
 
-def test_a_leftover_file_that_belongs_to_no_document_is_still_overwritten(inv_db):
-    """Die Prüfung gilt abgelegten Dateien anderer Belege, nicht jeder Datei im Ordner."""
+def test_a_leftover_file_that_belongs_to_no_document_is_not_overwritten(inv_db):
+    """Sie kann das Dokument einer Rechnung sein, die eine zurückgespielte Sicherung nicht kennt (``tests/test_former_document.py``)."""
     invoice_id = _make_invoice(inv_db)
     leftover = write_file(os.path.join(userctx.DATA_ROOT, 'invoices', '2026', '26R001 Malermeister Pinsel.pdf'),
                           b'%PDF-1.4 Rest')
     _, path = generate_invoice_pdf(inv_db, invoice_id)
-    assert path == leftover and read_file(leftover).startswith(b'%PDF') and read_file(leftover) != b'%PDF-1.4 Rest'
+    assert os.path.basename(path) == f'26R001 Malermeister Pinsel (ID {invoice_id}).pdf' and read_file(leftover) == b'%PDF-1.4 Rest'
 
 
 def test_a_missing_stored_path_never_finds_the_file_of_another_document(inv_db):
@@ -96,5 +96,5 @@ def test_a_missing_stored_path_never_finds_the_file_of_another_document(inv_db):
 def test_the_fallback_by_name_still_works_for_a_document_nobody_else_uses(inv_db):
     invoice_id = _make_invoice(inv_db)
     _, pdf = generate_invoice_pdf(inv_db, invoice_id)
-    inv_db.update_invoice_pdf_path(invoice_id, None)
+    inv_db.update_invoice_pdf_path(invoice_id, '/umgezogen/26R001 Malermeister Pinsel.pdf')
     assert stored_invoice_path(inv_db, invoice_id, 'pdf')[0] == pdf

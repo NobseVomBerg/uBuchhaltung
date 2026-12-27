@@ -51,7 +51,11 @@
     Schrift nicht kennt, steht als „?“ da und wird gemeldet (`invoice_files.missing_text`: `hints` der Rechnung, `warning` des Angebots).
 - **Dateiname** `<Nummer> <Kunde>` (`invoice_file_stem`): höchstens `STEM_BYTES` (120) Bytes, davon die Nummer 60; ein sehr langer Kundenname wird gekürzt, nie mitten in einem Zeichen
   – sonst scheiterten Versenden, Berichtigen und Zurückholen am Dateisystem. Eine Datei, die noch ungekürzt heißt, bleibt das Dokument des Belegs (`_stored_by_name`), bis ein neues entsteht (`drop_former_files`).
-- **Dateinamen-Kollision:** gehört der Zielpfad der Datei eines anderen Belegs, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`, für Rechnung und Angebot);
+- **Der Name allein sagt nie, wem eine Datei gehört** (`_own_file`): Nach dem Zurückspielen einer älteren Sicherung liegen die Dokumente späterer Rechnungen noch da, und die nächste an denselben Kunden bekommt dieselbe Nummer. Ohne gespeicherten
+  Pfad hat ein Beleg darum kein Dokument; was die Datenbank nicht zuordnet, wird weder gezeigt noch überschrieben, verschoben oder gelöscht (das neue bekommt `(ID n)`). Zeigt der gespeicherte Pfad aus dem Dokumentordner hinaus (der Datenordner ist
+  umgezogen), gilt die Datei im selben Jahresordner unter demselben Namen, erst danach die am Namensschema, wenn nicht auch die eines anderen Belegs so heißen kann (`_file_elsewhere`, `_may_be_anothers`); stimmt er und fehlt nur die Datei, gilt keine andere. Ohne Pfad zählt der Name allein bei einer versendeten Rechnung,
+  die nicht die App versendet hat (`SentAt` leer: Import; `_file_of_old_stock`), nie bei einem Angebot. Nicht lockern. `tests/test_former_document.py`
+- **Dateinamen-Kollision:** gibt es die Datei am Zielpfad schon und ist sie nicht die eigene, bekommt der Name `(ID n)` (`invoice_file_path(…, db)`, für Rechnung und Angebot);
   der Rückfall über das Schema nimmt nie die Datei eines anderen Belegs. **Das Dokument zeigt nie den Stand der Zahlungen** (`prepaid` = 0).
 - **Geschrieben wird nie auf ein vorhandenes Dokument** (`write_document`: Teildatei daneben, dann `os.replace`): Scheitert das Schreiben, bleibt das bisherige, wie es war –
   eine halbe Datei gälte als Dokument der Rechnung und ginge an den Kunden. `tests/test_document_files.py`

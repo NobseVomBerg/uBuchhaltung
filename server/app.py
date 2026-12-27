@@ -7,6 +7,7 @@ Main HTTP server class with routing
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import parse_qs, quote, urlsplit
 from http.cookies import SimpleCookie
+import collections
 import contextlib
 import datetime
 import html
@@ -16,7 +17,7 @@ import socket
 import ssl
 import sys
 import unicodedata
-from db import Database, DeleteRefused, MigrationBackupError, SchemaTooNewError
+from db import Database, DatabaseNotWritableError, DeleteRefused, MigrationBackupError, SchemaTooNewError
 from db.ustva import KIND_QUARTER, USTVA_PDF_NOT_IST_TEXT, quarter_end_month
 from export.pdf_core import LOGO_CONTENT_TYPES, logo_extension
 import os
@@ -48,7 +49,7 @@ from .pages_masterdata import (
 )
 from .pages_tax_rates import PageTaxRates
 from .pages_contacts import PageContacts, PageContactNew, PageContactEdit
-from .pages_miscellaneous import NUMBERS_ERROR_JSON, PageMiscellaneous, PageNonNumeric
+from .pages_miscellaneous import NUMBERS_ERROR_JSON, PageDatabaseUnusable, PageMiscellaneous, PageNonNumeric
 from .pages_transactions import PageTransactions
 from .pages_dashboard import PageDashboard, stored_basis, stored_view
 from .pages_bwa import BWA_CSV_FAILED_TEXT, PDF_FAILED_TEXT, BwaQuery, PageBwa, read_pdf_query, read_variant
@@ -500,6 +501,21 @@ OPEN_FAILED_PAGE = ("<h1>Datenbank konnte nicht geöffnet werden</h1><p>Beim Öf
                     "aufgetreten. Einzelheiten stehen im Server-Log.</p>")
 OPEN_FAILED_TEXT = 'Die Datenbank konnte nicht geöffnet werden – Einzelheiten stehen im Server-Log.'
 
+# Lässt sich mit der Datenbank nicht arbeiten, zeigt die Antwort den Weg zurück (``_respond_unusable``) – nur in diesen beiden Fällen: Ist sie bloß gesperrt oder
+# fehlen Rechte, wäre das Zurückspielen einer älteren Sicherung der falsche Rat. ``short``: der Satz der JSON-Routen
+UnusableDatabase = collections.namedtuple('UnusableDatabase', 'title text short')
+DAMAGED_DATABASE = UnusableDatabase(
+    'Die Datenbank ist beschädigt',
+    'Sie lässt sich nicht oder nur zum Teil lesen, etwa nach einem Stromausfall oder einem Fehler der Festplatte. Bitte die letzte unbeschädigte Sicherung '
+    'zurückspielen; was danach erfasst wurde, fehlt dann. Einzelheiten stehen im Server-Log.',
+    'Die Datenbank ist beschädigt – bitte auf der Seite „Daten“ die letzte unbeschädigte Sicherung zurückspielen.')
+NEWER_DATABASE = UnusableDatabase(
+    'Datenbank ist neuer als das Programm',
+    'Diese Datenbank wurde von einer neueren Version von uBuchhaltung angelegt oder geändert. Sie wurde nicht geöffnet und nicht verändert. Bitte die neuere '
+    'Programmversion verwenden; Einzelheiten stehen im Server-Log. Wer bei dieser Version bleiben will, spielt eine Sicherung aus ihrer Zeit zurück – was danach '
+    'erfasst wurde, fehlt dann.',
+    'Die Datenbank ist neuer als das Programm – bitte die neuere Programmversion verwenden.')
+
 
 def _json_failure(text):
     """Die Antwort einer JSON-Route auf einen Fehler mit allen Schlüsseln, die die Seiten lesen: ``success``/``error``, ``ok``/``error`` (Import der
@@ -763,8 +779,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         return Database()
 
     def _open_db(self, general=True):
-        """Wie ``_maybe_db``; stammt die Datenbank von einer neueren Programmversion,
-        wird das dem Nutzer gesagt (Antwort gesendet, Rückgabe ``False``).
+        """Wie ``_maybe_db``; ist die Datenbank beschädigt oder stammt sie von einer neueren Programmversion,
+        wird das dem Nutzer gesagt, mit dem Weg zurück (``_respond_unusable``; Antwort gesendet, Rückgabe ``False``).
 
         Jede andere Ausnahme beim Öffnen endet mit der festen Antwort ``OPEN_FAILED_*`` (500, JSON, wo die Seite JSON erwartet; der volle
         Fehler im Server-Log). Der Aufruf steht in ``_dispatch_get`` und ``_dispatch_post`` vor ihrem ``try``, und ``handle_one_request`` der
@@ -779,11 +795,17 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         except SchemaTooNewError as e:
             print(f"FEHLER: {e}")
             self._drain_body()
-            self.respond(500, "<h1>Datenbank ist neuer als das Programm</h1>"
-                              "<p>Diese Datenbank wurde von einer neueren Version von "
-                              "uBuchhaltung angelegt oder geändert. Sie wurde nicht geöffnet "
-                              "und nicht verändert. Bitte die neuere Programmversion verwenden; "
-                              "Einzelheiten stehen im Server-Log.</p>")
+            self._respond_unusable(NEWER_DATABASE)
+            return False
+        except DatabaseNotWritableError as e:
+            print(f"FEHLER: {e}")
+            self._drain_body()
+            self.respond(500, "<h1>Datenbank lässt sich nicht beschreiben</h1>"
+                              "<p>Die Datenbank muss auf eine neuere Programmversion umgestellt "
+                              "werden, lässt sich aber nicht beschreiben. Sie wurde nicht geöffnet "
+                              "und nicht verändert. Bitte Schreibrechte und freien Speicherplatz im "
+                              "Ordner der Datenbank prüfen und ob die vorige Programmversion noch "
+                              "läuft; Einzelheiten stehen im Server-Log.</p>")
             return False
         except MigrationBackupError as e:
             print(f"FEHLER: {e}")
@@ -795,17 +817,32 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                               "verändert. Bitte Schreibrechte und freien Speicherplatz im Ordner "
                               "der Datenbank prüfen; Einzelheiten stehen im Server-Log.</p>")
             return False
-        except Exception:
+        except Exception as failure:
             if not general:
                 raise
             import traceback
             traceback.print_exc()
             self._drain_body()
-            if self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES:
+            if backup.is_damage(failure):
+                self._respond_unusable(DAMAGED_DATABASE)
+            elif self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES:
                 self._respond_json(500, _json_failure(OPEN_FAILED_TEXT))
             else:
                 self.respond(500, OPEN_FAILED_PAGE)
             return False
+
+    def _respond_unusable(self, reason):
+        """500 zu ``DAMAGED_DATABASE`` oder ``NEWER_DATABASE``: der Grund und die Wiederherstellung (``PageDatabaseUnusable``), auf den JSON-Routen der Satz."""
+        if self.path.split('?', 1)[0] in _JSON_ANSWER_ROUTES:
+            self._respond_json(500, _json_failure(reason.short))
+            return
+        try:
+            page = PageDatabaseUnusable(reason.title, reason.text, self._query().get('msg', [None])[0])
+        except Exception:                           # etwa backup/ ohne Leserecht: dann wenigstens der Grund
+            import traceback
+            traceback.print_exc()
+            page = f'<h1>{reason.title}</h1><p>{reason.text}</p>'
+        self.respond(500, page)
 
     def _session_token(self):
         raw = self.headers.get('Cookie')
@@ -1473,6 +1510,10 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         """500 auf eine unerwartete Ausnahme der Anfrage (der volle Fehler steht schon im Server-Log): als JSON mit den Schlüsseln, die die Seiten
         lesen (``_json_failure``; ``as_json``: die Routen aus ``_JSON_ANSWER_ROUTES``) oder als feste Seite.
 
+        Meldet SQLite eine beschädigte Datei und ist es die Datenbank des angemeldeten Benutzers, zeigt die Antwort den Weg zurück
+        (``_respond_unusable``) – nie bei der Benutzerdatenbank ``auth.db``: Eine Sicherung zurückzuspielen, hülfe dort nicht, und wer nicht
+        angemeldet ist, bekommt keine Namen von Sicherungen zu sehen.
+
         Nur auf diesem Fehlerweg läuft die Bestandsprüfung ``Database.non_numeric_values``: Stehen in Zahlenspalten Werte, die keine Zahlen
         sind, ist das der wahrscheinlichste Grund – die Antwort nennt dann Tabellen und Spalten (nie einen Wert, einen Ausnahmetext oder einen
         Pfad), mit dem Verweis auf die Seite *Daten*. Ohne Funde, oder scheitert die Prüfung selbst, bleibt es beim allgemeinen Fehler.
@@ -1487,6 +1528,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self._headers_buffer = []               # nie hinausgegangene Köpfe: sonst stünden zwei Statuszeilen in einer Antwort
             self._cache_control_sent = False        # und ``end_headers`` schriebe keinen eigenen Cache-Control dazu
             self._session_cookie_sent = False
+        if backup.is_damage(sys.exception()) and userctx.get_user() is not None and backup.is_damaged(userctx.user_db_path()):
+            self._respond_unusable(DAMAGED_DATABASE)
+            return
         findings, page = [], None
         try:
             findings = [] if db is None else db.non_numeric_values()
@@ -2354,14 +2398,15 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if self._answer_failures(None, self._auth_routes_post):
             userctx.clear()
             return
-        db = self._open_db()
+        # Das Wiederherstellen braucht die Datenbank nicht: Lässt sie sich nicht öffnen, ist das gerade der Grund dafür
+        db = None if self.path.split('?', 1)[0] == '/backup/restore' else self._open_db()
         if db is False:
             return
         self._answer_failures(db, self._post_routes, db)
         # Nach jeder schreibenden Anfrage: die Jahresbuchungen der App auf den Stand des Bestands bringen. Die Antwort ist da schon
-        # gesendet – ein Fehler hier steht nur im Server-Log (``handlers.sync_year_end_bookings``). Nicht ohne Datenbank (Ersteinrichtung)
-        # und nicht nach dem Wiederherstellen einer Sicherung: Der wiederhergestellte Stand bleibt, wie er ist, bis zur nächsten Anfrage.
-        if db and self.path.split('?', 1)[0] != '/backup/restore':
+        # gesendet – ein Fehler hier steht nur im Server-Log (``handlers.sync_year_end_bookings``). Nicht ohne Datenbank (Ersteinrichtung, und
+        # nach dem Wiederherstellen einer Sicherung: Der wiederhergestellte Stand bleibt, wie er ist, bis zur nächsten Anfrage).
+        if db:
             handlers.sync_year_end_bookings(db)
 
     def _answer_failures(self, db, branch, *args, answered=True):

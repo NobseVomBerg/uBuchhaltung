@@ -503,6 +503,7 @@ def test_a_year_folder_that_is_a_symlink_out_of_the_quote_folder_is_skipped(worl
     symlink(os.path.dirname(world.foreign), os.path.join(world.quotes, '2030'))
     write_file(os.path.join(os.path.dirname(world.foreign), f'{STEM["quote"]}.pdf'), SECRET)
     real = write_file(os.path.join(world.quotes, '2025', f'{STEM["quote"]}.pdf'), PDF)
+    set_column(world.db, world.quote, 'PDFPath', '/umgezogen/angebot.pdf')
     assert stored_invoice_path(world.db, world.quote, 'pdf') == (real, None)
 
 

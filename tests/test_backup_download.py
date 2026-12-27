@@ -20,9 +20,11 @@ import http.client
 import os
 import re
 import socket
+import sqlite3
 import time
 import tracemalloc
 import urllib.parse
+from contextlib import closing
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -109,7 +111,7 @@ def raw_get(port, path, read_bytes):
 
 # ── Eine Sicherung holen ─────────────────────────────────────────────────────
 def test_a_backup_is_delivered_byte_for_byte_as_a_download(server_port, auto_login):
-    archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'all')
+    archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'all')[:2]
     name = os.path.basename(archive)
     resp = get(server_port, url(name))
     assert resp.status == 200
@@ -153,7 +155,10 @@ def test_the_copy_a_migration_really_writes_is_found_under_its_name(tmp_path):
     user_dir.mkdir()
     path = str(user_dir / 'buch.db')
     Database(db_name=path)
-    for _ in range(2):
+    for name in ('Handkasse', 'Sparbuch'):                              # jedes Mal ein anderer Inhalt: Eine gleiche Kopie entstünde kein zweites Mal
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute('INSERT INTO Accounts (Name) VALUES (?)', (name,))
+            conn.commit()
         installation.stamp_user_version(path, version.SCHEMA_VERSION - 1)
         Database(db_name=path)                                      # die Umstellung legt backup/<Datum>_vor_<Version>_buch.db an
     found = backup_mod.downloadable_backups(str(user_dir))
@@ -340,14 +345,14 @@ def test_a_running_download_does_not_hold_the_lock(server_port, auto_login):
     sock, head = raw_get(server_port, url(NAME), 1024)
     try:
         assert head.startswith(b'HTTP/1.1 200')                      # die Köpfe sind da, der Server hängt im Senden
-        archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'db')
+        archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'db')[:2]
         assert os.path.getsize(archive) == size
     finally:
         sock.close()
 
 
 def test_a_backup_can_be_downloaded_although_the_database_cannot_be_opened(server_port, auto_login):
-    archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'all')
+    archive, size = backup_mod.create_backup(admin_dir(), auto_login.db.db_name, 'all')[:2]
     installation.stamp_user_version(auto_login.db.db_name, version.SCHEMA_VERSION + 1)         # stammt aus einer neueren Version
     assert get(server_port, '/miscellaneous').status == 500
     resp = get(server_port, url(os.path.basename(archive)))
@@ -612,22 +617,22 @@ def _small_user_dir(tmp_path):
     return str(user_dir)
 
 
-@pytest.mark.parametrize('failing_call', [1, 2], ids=['erster-Aufruf', 'zweiter-Aufruf'])
-def test_a_failed_sevenzip_run_leaves_no_partial_archive(tmp_path, monkeypatch, failing_call):
+def test_an_archive_that_cannot_be_listed_leaves_nothing(tmp_path, monkeypatch):
+    """Scheitert schon das Packen, packt die App ohne 7-Zip (``tests/test_backup_create.py``)."""
     user_dir = _small_user_dir(tmp_path)
     monkeypatch.setattr(backup_mod, '_find_sevenzip', lambda: '/fake/7z')
     calls = []
 
     def run(command, *args, **kwargs):
-        calls.append(command)
-        archive = command[command.index('-y') + 1]
-        with open(archive, 'ab') as handle:                          # 7-Zip schreibt das Archiv unter dem endgültigen Namen
-            handle.write(b'7z halb')
-        return SimpleNamespace(returncode=2 if len(calls) == failing_call else 0, stdout=b'', stderr=b'ERROR: kaputt')
+        calls.append(command[1])
+        if command[1] == 'a':
+            with open(command[command.index('-y') + 1], 'ab') as handle:
+                handle.write(b'7z halb')
+        return SimpleNamespace(returncode=2 if command[1] == 'l' else 0, stdout=b'', stderr=b'ERROR: kaputt')
     monkeypatch.setattr(backup_mod.subprocess, 'run', run)
-    with pytest.raises(RuntimeError, match='7-Zip-Fehler'):
+    with pytest.raises(RuntimeError, match='nicht lesen'):
         backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
-    assert len(calls) == failing_call
+    assert calls == ['a', 'l']
     assert tree(os.path.join(user_dir, 'backup')) == []
     assert backup_mod.list_backups(user_dir) == [] and backup_mod.downloadable_backups(user_dir) == []
 
@@ -635,18 +640,18 @@ def test_a_failed_sevenzip_run_leaves_no_partial_archive(tmp_path, monkeypatch, 
 def test_a_failed_zip_run_leaves_no_partial_archive_and_keeps_other_files(tmp_path, monkeypatch):
     user_dir = _small_user_dir(tmp_path)
     keep = put('20250101_Backup.zip', b'eine fruehere Sicherung', user_dir)
-    real = backup_mod.zipfile.ZipFile.write
+    real = backup_mod.zipfile.ZipFile.open
 
-    def full_disk(self, filename, arcname=None, *args, **kwargs):
-        if arcname == 'notiz.txt':
+    def full_disk(self, name, mode='r', *args, **kwargs):
+        if mode == 'w' and name.filename == 'notiz.txt':
             raise OSError('Datenträger voll (Test)')
-        return real(self, filename, arcname, *args, **kwargs)
-    monkeypatch.setattr(backup_mod.zipfile.ZipFile, 'write', full_disk)
+        return real(self, name, mode, *args, **kwargs)
+    monkeypatch.setattr(backup_mod.zipfile.ZipFile, 'open', full_disk)
     with pytest.raises(OSError, match='Datenträger voll'):
         backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
     assert tree(os.path.join(user_dir, 'backup')) == ['20250101_Backup.zip'] and read(keep) == b'eine fruehere Sicherung'
-    monkeypatch.setattr(backup_mod.zipfile.ZipFile, 'write', real)
-    archive, _ = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')   # die Sperre ist frei
+    monkeypatch.setattr(backup_mod.zipfile.ZipFile, 'open', real)
+    archive = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all').path   # die Sperre ist frei
     assert os.path.isfile(archive)
 
 

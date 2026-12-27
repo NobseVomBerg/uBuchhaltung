@@ -19,6 +19,11 @@ from .numbering import KEPT_NO_COUNTER
 #: und ob er überhaupt eine gespeicherte Datei hat (``has_file``: sonst gibt es nichts, was bei der alten Nummer liegen bliebe)
 ReceiptUpdate = namedtuple('ReceiptUpdate', 'found number renumbered old_number kept moved has_file')
 
+#: Die gespeicherten Dateipfade, jeder einmal: der Belege und der Dokumente von Rechnungen und Angeboten (``stored_file_paths``, Datensicherung)
+RECEIPT_PATHS = "SELECT Path FROM Documents WHERE COALESCE(Path, '') <> ''"
+DOCUMENT_PATHS = ("SELECT PDFPath FROM Invoices WHERE COALESCE(PDFPath, '') <> '' "
+                  "UNION SELECT XMLPath FROM Invoices WHERE COALESCE(XMLPath, '') <> ''")
+
 
 def _year_changed(old_date, new_date):
     """Liegen die beiden Daten in verschiedenen Jahren? Nur, wenn beide ein ISO-Datum sind (``is_iso_date``) – sonst ``False``: Ein Datum, das
@@ -247,10 +252,7 @@ class ReceiptsMixin:
         gehört (die Reste einer Wiederherstellung), löst sie selbst auf."""
         conn = self._get_connection()
         try:
-            return [path for (path,) in conn.execute(
-                "SELECT Path FROM Documents WHERE COALESCE(Path, '') <> '' "
-                "UNION SELECT PDFPath FROM Invoices WHERE COALESCE(PDFPath, '') <> '' "
-                "UNION SELECT XMLPath FROM Invoices WHERE COALESCE(XMLPath, '') <> ''")]
+            return [path for (path,) in conn.execute(f'{RECEIPT_PATHS} UNION {DOCUMENT_PATHS}')]
         finally:
             conn.close()
     def receipt_link_counts(self):
