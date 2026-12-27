@@ -39,5 +39,5 @@ def parse_untrusted_xml(data: bytes, max_bytes: int) -> ET.Element:
         return ET.fromstring(data)
     except UnsafeXml:
         raise
-    except (ET.ParseError, expat.ExpatError) as error:
+    except (ET.ParseError, expat.ExpatError, LookupError, ValueError) as error:      # die beiden letzten: eine Kodierung, die der Parser nicht kennt
         raise UnsafeXml('invalid', str(error)) from error

@@ -11,6 +11,9 @@
 - Ablage der Seite *Buchungen*: `#dropZone`/`#fileInput`/`#uploadStatus` stehen im Bereich, den `openEditForm` austauscht. Hörer
   an `document.body`, Elemente bei jedem Ereignis neu suchen; nie ein Hörer oder eine Konstante an diesen Elementen
   (`tests/test_statement_upload_listeners.py`).
+- **Es gibt EINE Vorschau, und keine Karte verschwindet still:** Ein Upload wartet, solange ein Import läuft (`importBusy`); solange Karten offen sind (`openCards`), ersetzt er sie erst
+  nach einer Rückfrage; während er läuft, ruhen Importieren und Verwerfen (`lockPreview`). Kam kein Kontoauszug mit Umsätzen an, bleiben die offenen Karten stehen, darüber steht nur, was
+  mit den Dateien war (`#uploadNotes`). `tests/test_statement_upload_over_preview.py`
 - Die Vorschau baut ihre Karten mit `createElement`/`textContent` (`renderCard`), nie mit `innerHTML`.
 - **Zwischenablage der Vorschau** (`pending_imports/`, `document_parser.save_parsed_data`):
   - Die Kennung ist `secrets.token_hex(16)` (32 Hex-Zeichen) und zugleich der Dateiname `<Kennung>.json`; geschrieben wird mit `O_EXCL` und
@@ -26,6 +29,21 @@
   - Ein Upload räumt vorher die Vorschauen weg, die seit `PENDING_MAX_AGE` = 7 Tagen nicht geändert wurden (`sweep_pending_imports`: nur Namen einer
     Vorschau, ein Link nur selbst, ein Ordner nie). `tests/test_pending_imports.py`
 
+### Mehrere Auszüge in einer PDF
+
+- Jede Seite nennt in ihrem Kopf ihren Auszug; `pdftext.statement_sections` beginnt einen neuen, wo eine Seite ein Merkmal ANDERS nennt als die Seiten davor – oder wo dieselbe Seite zum
+  zweiten Mal kommt, gleich bis auf die Uhrzeit (derselbe Auszug doppelt in der Datei). Was eine Seite nicht nennt, trennt nie: Eine Seite ohne Kopf (Hinweisseite) bleibt beim Auszug vor ihr. Gelesen wird nur der Kopf,
+  nie der Zweck einer Buchung.
+  - Volksbank (`vbr.page_head`): Nummer und Erstellungsdatum; Kontonummer und IBAN **nur auf Blatt 1** – ein Folgeblatt trennt sich nie wegen seines Kontos ab.
+  - DKB (`document_parser._dkb_page_head`): Nummer, Zeitraum, Kontonummer, IBAN – nur von einer Seite mit Spaltentiteln oder einer Buchung; eine Anlage nennt andere Zeiträume.
+- **Konto, Datum und Jahr kommen aus dem Kopf der Seiten mit Tabelle** (`_head_text`, `_dkb_head_text`), nie aus einer fremden Seite davor (Brief, Anlage) und nie aus dem Zweck der ersten
+  Buchung: Sonst stünden die Umsätze auf dem falschen Konto. Bei der Volksbank zählt für das Konto nur die erste dieser Seiten. Ohne IBAN im Kopf `no_iban`. Buchungszeilen auf einer Seite ohne die Tabelle der Volksbank (der Auszug einer anderen Bank in derselben
+  Datei) ergeben `unparsed`.
+- Jeder Auszug wird für sich gelesen – Jahr, Konto, Belegdatum, Saldoprüfung aus seinen eigenen Seiten – und bekommt seine Karte („Name (Auszug 2)“, wie bei CAMT). Im Ergebnis stehen die weiteren
+  in `following` des ersten (`BankStatement.following`); bei EINEM Auszug fehlt der Schlüssel. Bricht das Lesen eines DKB-Auszugs ab, werden die übrigen trotzdem gelesen.
+- Die Datei wird einmal abgelegt, nach dem Belegdatum des ersten. Für die Duplikate zählen die Auszüge wie einzelne Dateien.
+- `tests/test_statement_several_in_one_file.py`
+
 ### CAMT und PDF
 
 - CAMT (`importers/camt.py`): gelesen werden der Kontoauszug camt.053 (`BkToCstmrStmt`/`Stmt`) und der Kontobericht camt.052
@@ -35,6 +53,9 @@
   `no_balance`. Gebucht ist nur der Status `BOOK` (`Sts`, `Sts/Cd`, `Sts/Prtry`); ohne Statusangabe gilt ein Umsatz im Auszug als gebucht,
   im Bericht nicht (`STRICT_STATUS`: er kann vorgemerkte Umsätze tragen) – Befund `skipped_status`. Die Umsätze eines Berichts kommen im
   Auszug wieder; die Duplikaterkennung fängt sie, soweit Konto, Buchungstag und Betrag gleich sind. `tests/test_camt_report.py`
+- Verwendungszweck: der freie Text (`Ustrd`), sonst die Angabe der Bank (`AddtlTxInf`, `AddtlNtryInf`), dahinter die Nummern eines strukturierten Zwecks (`Strd`: `CdtrRefInf/Ref`,
+  `RfrdDocInf/Nb`). Sie stehen HINTER der Angabe, damit der Text eines früheren Imports ihr Anfang bleibt und der Text-Backfill ihn ergänzt.
+- Eine beschädigte Datei (XML, ZIP, unbekannte Kodierung) ist ein Fehler DIESER Datei mit festem Satz (`CamtError`, sonst `CAMT_UNREADABLE`); der Befund des Parsers steht nur im Server-Log.
 - Storno-Richtung = `CdtDbtInd`; Saldoprüfung exakt in Decimal/Minor Units; DTD/Entities abgelehnt
   (`importers/safe_xml.py`, `parse_untrusted_xml`, auch von der Belegerkennung genutzt); ZIP nur im Speicher mit Grenzen;
   Beträge ≥ 10¹² sind Fehler. Diese Schutzmaßnahmen nicht aufweichen.
@@ -47,13 +68,22 @@
 - Saldoprüfung für alle Formate: `pdftext.find_balances` (lineare Laufzeit), `plausibility.check_balance`; `balance` = stimmt
   nicht, `no_balance` = nicht gefunden – nichts wird geraten.
 - Der Betrag am Zeilenende eines Volksbank-Auszugs wird in linearer Laufzeit gelesen (`_AMOUNT`, `tests/test_vbr_amount.py`).
-- Volksbank-PDF: Jahr nur aus dem Kopf (`header_year`, sonst `no_year`); Buchung nach `latest` → Vorjahr (`_booking_date`);
+- Volksbank-PDF: Jahr nur aus dem Kopf (`header_year`, sonst `no_year`). Nennt der Auszug den Tag des alten Kontostands und den seiner Erstellung, liegt jede Buchung dazwischen, im Auszugsjahr
+  oder im Jahr davor oder danach (`_booking_date`); fehlt der alte Kontostand, gehört eine Buchung nach der Erstellung ins Vorjahr. **Für beide Banken** (`pdftext.day_in_period`): Ein Tag außerhalb
+  des Zeitraums zählt höchstens 31 Tage daneben (`MAX_DAYS_AFTER_DOCUMENT`), sonst bleibt er leer, ebenso wenn zwei Jahre gleich gut passen;
   nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`), nie das heutige; Buchungskopf ohne lesbaren Betrag
-  = `unparsed`; Saldozeilen und Strichzeilen (U+2500–U+257F) gehören zu keiner Buchung. `daterange` meldet auch ein Datum mehr
+  = `unparsed`. **Jede Zeile zwischen zwei Buchungsköpfen gehört zur Buchung** – auch „4711“, „Blattner GmbH“ oder „Bitte beachten Sie …“: Kopf und Fuß jeder Seite sind vorher ab (`page_parts`; der
+  Fuß steht hinter der letzten Buchung der Seite, zuunterst: genau zwei Nummern, der Schlüssel „K…“, die Fußnote – eine Zahl darüber gehört noch zur Buchung; ohne die Fußnote fallen nur die
+  Nummern mit ihrem Schlüssel weg). Ausgenommen sind Saldozeilen, Strichzeilen (U+2500–U+257F), Verweise am Seitenwechsel („Übertrag auf Blatt 2 …“, `_CARRY_LINE`) und die
+  Formularnummern, die auf den Seiten dieses Auszugs im Fuß stehen (`form_numbers`) – erkannt am Fuß, nie an ihrer Form. Die IBAN der Gegenseite liest `pdftext.find_foreign_iban` wie bei der DKB (unten).
+  Eine Zeile „Abschluss …“ macht die Bank zum Empfänger – bei einer Zahlung (`_PAYMENTS`) nur, wenn sie einen Tag nennt.
+  `tests/test_document_parser.py`. `daterange` meldet auch ein Datum mehr
   als 31 Tage NACH dem Belegdatum (`MAX_DAYS_AFTER_DOCUMENT`). Ein als Auszug erkanntes PDF ohne Umsätze ist eine Warnung, kein
   Beleg. Texte fest in `FILE_WARN_LABELS`.
 - DKB-PDF (`DocumentParser.parse_bank_statement_dkb`): Jahr nur aus dem Zeitraum im Kopf (`_dkb_year_range`, sonst `None`: Die Buchungen
-  tragen dann das laufende Jahr, und der Auszug trägt `no_year`); nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`),
+  tragen dann das laufende Jahr, und der Auszug trägt `no_year`). Über den Jahreswechsel entscheidet der Zeitraum selbst (`_dkb_booking_date`, `day_in_period`): ein Tag,
+  den er zweimal enthält (ein Jahr und länger), bleibt leer. Jede Zeile zwischen zwei Buchungsköpfen gehört zur Buchung, auch eine Überweisung an die Bank selbst: Salden, Fußzeile und Zeilen des
+  Vordrucks gibt es nur hinter der letzten Buchung einer Seite (`_dkb_page_lines`, `_DKB_FORM_LINE`); beide Salden mit ihren Beträgen beenden die Seite immer (`_DKB_BALANCE_BLOCK`). Nicht existierendes Datum = `None` (Befund `date`, Vorschau `incomplete`),
   nie das heutige; bricht das Lesen mitten im Auszug ab, bleibt das Gelesene mit dem Befund `parse_error`
   (`tests/test_dkb_pdf_dates.py`). Die Spalte (Belastung oder Gutschrift) liest der Leser an der Lage des Datumsworts in der
   Datumsspalte ab: Eine Zeile verbraucht das nächste Datumswort nur, wenn es ihren Buchungstag nennt (`own_top`). Ein Buchungskopf ohne
@@ -70,9 +100,9 @@
   steht – nie das einer Buchung desselben Tags mit anderem Betrag. **Spalte ohne eigenes Datumswort:** Sie wird an den Betragswörtern abgelesen:
   Alle Wörter der Seite mit diesem Betrag, wo sie auch stehen, liegen auf derselben Seite der Spaltengrenze (`_DKB_CREDIT_X0`); sonst
   bleibt der Betrag leer (`amount`, Vorschau `incomplete`, am Auszug `no_balance`) – das Vorzeichen wird nie aus der Art der Buchung
-  geraten. **IBAN der Gegenseite** (`_dkb_foreign_iban`): hinter dem Feldnamen `IBAN`, ganz – auch in Gruppen gedruckt –, sie endet
-  am Ende einer Gruppe und wird nie auf eine Länge geschnitten; für ein Land der Tabelle (`_DKB_IBAN_LENGTHS`) in genau dessen Länge,
-  für jedes andere nur, wenn genau EIN Gruppenende passende Prüfziffern ergibt; ohne passende Prüfziffern leer.
+  geraten. **IBAN der Gegenseite** (`pdftext.foreign_iban`, beide Banken): hinter dem Feldnamen `IBAN`, ganz – auch in Gruppen gedruckt –, sie endet
+  am Ende einer Gruppe und wird nie auf eine Länge geschnitten; für ein Land der Tabelle (`IBAN_LENGTHS`) in genau dessen Länge,
+  für jedes andere nur, wenn sie mindestens zur Hälfte aus Ziffern besteht und genau EIN Gruppenende passende Prüfziffern ergibt; ohne passende Prüfziffern leer.
 
 ### PDF im Kindprozess lesen – nicht aufweichen
 
@@ -121,6 +151,8 @@
 - **Seite *Buchungen*:** Ein Fehlschlag ist ein Fehler DIESER Datei (`other_files`, `status: error`) mit einem festen Satz – bei `time` `STATEMENT_TIMEOUT` („Die Datei ließ sich nicht in der vorgesehenen Zeit lesen und
   wurde nicht importiert.“), bei `busy` `STATEMENT_BUSY` („Gerade wird eine andere Datei gelesen – bitte die Datei gleich noch einmal hochladen. Es wurde nichts importiert.“), sonst `STATEMENT_UNREADABLE` („Die Datei
   ließ sich nicht lesen und wurde nicht importiert.“). Nichts wird abgelegt, nichts kommt in die Vorschau; die übrigen Dateien des Uploads und die nächsten Anfragen laufen normal weiter. Der Grund steht nur im Server-Log.
+- **Eine Datei ohne Umsätze sieht nie wie erledigt aus:** Gab die PDF keinen Text her, nennt der Leser den Grund (`problem`: `encrypted`, `unreadable`, `no_text`; `pdftext.extract_text`) – auch wenn ihr Name nach
+  einem Auszug klingt –, und die Seite warnt mit einem festen Satz (`PDF_SENTENCES`); abgelegt wird sie wie jede andere. Zu jeder Datei, die kein Kontoauszug ist, sagt die Seite, dass keine Umsätze importiert sind.
 
 ### DKB-CSV (`importers/dkb_csv.py`)
 
@@ -178,7 +210,10 @@
   mit gleicher Referenz. Beim Einzelimport ist sie Bestand wie jede andere Zeile. Ohne `force` entscheidet allein die Zählung die Zahl (`tests/test_import_bank_refs.py`).
 - Der Text-Backfill (`backfill_import_text`) überschreibt nie den Text einer Zeile, die derselbe Beleg gerade angelegt hat oder die ein `force` angelegt hat (`protected`); sie zählt aber wie
   jede passende Zeile für die Mehrdeutigkeit. Was ein früherer Beleg desselben Laufs angelegt hat, lässt sich weiter verlängern (kurzer Text zuerst, langer danach).
-- Grenzen: CAMT-Sammelbuchung gegen PDF-Summenzeile (die PDF-Seite hat keine Referenz); zwei verschiedene Auszüge desselben Tags mit je einem echten, gleichen
+  **Nie an eine Bewegung mit anderer Bankreferenz** (`_backfill_rows`): Gibt es zur Referenz des Umsatzes ihre Bewegung, kommt nur sie in Frage, sonst eine ohne Referenz; ein Umsatz ohne Referenz
+  (PDF, CSV) kann jede meinen. Ein verdächtiges Duplikat trägt so nie seinen Text in eine fremde Bewegung. Tragen schon so viele Bewegungen genau diesen Text, wie es Umsätze mit ihm gibt,
+  bekommt ihn keine weitere.
+- Grenzen: CAMT-Sammelbuchung gegen PDF-Summenzeile (die PDF-Seite hat keine Referenz); zwei verschiedene Auszüge desselben Tags (auch in EINER PDF) mit je einem echten, gleichen
   Umsatz, wenn nicht beide eine Bankreferenz tragen (mit verschiedenen: verdächtig, erzwingbar). Ein Umsatz ohne Referenz (PDF, CSV) lässt sich nicht erzwingen.
 - `text_differs` (Duplikat aus anderer Datei mit nicht passendem Verwendungszweck): nur Hinweis.
 - Umsatz ohne Datum oder Betrag: in Vorschau und Import gleich nicht importierbar (`incomplete`, `skipped_invalid`). Betrag 0,00 €

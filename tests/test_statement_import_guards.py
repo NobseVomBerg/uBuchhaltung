@@ -393,6 +393,36 @@ def test_without_latest_the_year_applies_to_every_line():
     assert _dates(DEC + JAN, 2025)[0] == ["2025-12-30", "2025-01-02"]
 
 
+@pytest.mark.parametrize("year, opened, latest, day, expected", [
+    pytest.param(2024, date(2024, 11, 29), date(2025, 1, 2), "02.01.", "2025-01-02", id="Dezember-Auszug-im-Januar-erstellt"),
+    pytest.param(2024, date(2024, 11, 29), date(2025, 1, 2), "30.12.", "2024-12-30", id="seine-Dezember-Zeile"),
+    pytest.param(2024, date(2024, 11, 29), date(2025, 1, 2), "29.11.", "2024-11-29", id="am-Tag-des-alten-Kontostands"),
+    pytest.param(2025, date(2024, 12, 20), date(2025, 1, 3), "30.12.", "2024-12-30", id="Januar-Auszug-mit-Dezember-Zeile"),
+    pytest.param(2025, date(2024, 12, 20), date(2025, 1, 3), "02.01.", "2025-01-02", id="Januar-Auszug"),
+    pytest.param(2024, date(2024, 2, 29), date(2025, 6, 15), "15.03.", "2024-03-15", id="ein-Jahr-spaeter-noch-einmal-erstellt"),
+    pytest.param(2025, date(2025, 1, 31), date(2025, 2, 28), "30.01.", "2025-01-30", id="vor-dem-alten-Kontostand-und-kein-anderes-Jahr-passt"),
+    pytest.param(2023, date(2023, 11, 30), date(2024, 3, 5), "29.02.", "2024-02-29", id="Schalttag-nur-im-Folgejahr"),
+    pytest.param(2025, date(2024, 12, 20), date(2025, 1, 3), "04.01.", "2025-01-04", id="einen-Tag-nach-der-Erstellung"),
+    pytest.param(2025, date(2025, 1, 31), date(2025, 2, 28), "15.07.", None, id="weit-ausserhalb-des-Zeitraums"),
+    pytest.param(2025, date(2024, 11, 30), date(2025, 3, 5), "29.02.", None, id="Schalttag-den-der-Zeitraum-nicht-hat"),
+    pytest.param(2025, date(2025, 1, 31), date(2025, 2, 28), "31.02.", None, id="den-Tag-gibt-es-nie"),
+    pytest.param(2025, date(2205, 1, 31), date(2025, 2, 28), "15.02.", "2025-02-15", id="unlesbarer-alter-Kontostand-zaehlt-nicht"),
+    pytest.param(2024, date(2024, 11, 29), None, "02.01.", "2024-01-02", id="ohne-Erstellungsdatum-keine-Korrektur"),
+])
+def test_a_booking_lies_between_the_old_balance_and_the_creation_of_the_statement(year, opened, latest, day, expected):
+    (booking,) = parse_text(f"{day} {day} Lastschrift 1,00 S\nA\n", year, latest=latest, opened=opened)
+    assert booking["date"] == expected
+
+
+def test_the_day_of_the_old_balance_is_read_from_the_statement(tmp_path):
+    """Nr. 12/2024, erstellt am 02.01.2025: Die Buchung vom 02.01. gehört ins Jahr der Erstellung."""
+    opening = OPENING_LINE.replace(OPENING_LINE.split("vom ")[1][:10], "29.11.2024")
+    pdf = statement_pdf(tmp_path, [head("12/2024", "02.01.2025") + [opening, "30.12. 30.12. Lastschrift PN:931 120,50 S", "Muster AG", "Rechnung alter Kontostand vom 01.02.2025",
+                                                                  "02.01. 02.01. Gutschrift PN:931 300,00 H", "Beispiel Kunde GmbH", CLOSING_LINE] + FOOT])
+    statement = importers.parse_statement(pdf, "auszug.pdf")
+    assert [t.date for t in statement.transactions] == ["2024-12-30", "2025-01-02"] and statement.warnings == []
+
+
 def test_a_date_that_exists_only_in_the_year_before_takes_that_year():
     leap_day = "29.02. 29.02. Lastschrift 1,00 S\nA\n"
     assert _dates(leap_day, 2025, datetime(2025, 3, 5))[0] == ["2024-02-29"]
@@ -547,6 +577,14 @@ def test_a_real_statement_with_the_closing_on_a_later_page(tmp_path):
     assert [(t.date, t.amount) for t in statement.transactions] == [("2024-12-30", -120.5), ("2025-01-02", 300.0)]
     assert statement.transactions[0].recipient == "Musterhaendler GmbH"
     assert statement.warnings == []
+
+
+def test_the_form_number_between_the_lines_of_a_full_page_is_no_purpose_but_an_invoice_number_is(tmp_path):
+    """Auf der vollen Seite 1 liegt die Formularnummer zwischen zwei Zeilen der Buchung. Erkannt ist sie an den Füßen der Seiten dieses Auszugs."""
+    page1 = head() + [OPENING_LINE, *A_BOOKING[:2], "0128", "000", "Rechnungsnummer", "4711", "Danke", *FOOT[2:]]
+    page2 = head() + [*B_BOOKING, CLOSING_LINE] + FOOT
+    statement = importers.parse_statement(statement_pdf(tmp_path, [page1, page2]), "auszug.pdf")
+    assert statement.transactions[0].reference == "Rechnungsnummer\n4711\nDanke" and statement.warnings == []
 
 
 def test_a_real_statement_with_a_wrong_closing_balance_is_flagged(tmp_path):

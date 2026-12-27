@@ -7,11 +7,13 @@ Lesen mitten im Auszug ab, als ``parse_error``. Nie steht das heutige Datum an e
 
 Namen, Beträge und Daten sind erfundene Testwerte; die IBAN ist die erlaubte Test-IBAN.
 """
+import datetime
 import json
 import os
 
 import pytest
 
+from importers import document_parser, pdftext
 from importers.document_parser import DocumentParser
 from tests.test_backup_download import admin_dir
 from tests.test_statement_import_guards import OWN_IBAN
@@ -128,3 +130,49 @@ def test_a_reading_that_breaks_off_still_reports_the_missing_year(tmp_path, monk
 def test_a_complete_reading_carries_no_finding(tmp_path):
     result = read(tmp_path, dkb_pages(3))
     assert len(result['transactions']) == 15 and result['warnings'] == []
+
+
+# ── Über den Jahreswechsel entscheidet der Zeitraum ──────────────────────────
+
+@pytest.mark.parametrize('period, days', [
+    ('vom 05.12.2015 bis 04.01.2016', {'10.12.': '2015-12-10', '31.12.': '2015-12-31', '04.01.': '2016-01-04'}),
+    ('vom 30.12.2015 bis 05.10.2016', {'30.12.': '2015-12-30', '02.10.': '2016-10-02', '15.06.': '2016-06-15'}),     # Oktober im zweiten Jahr
+    ('vom 30.06.2015 bis 05.01.2016', {'15.07.': '2015-07-15', '30.09.': '2015-09-30', '04.01.': '2016-01-04'}),     # Juli bis September im ersten Jahr
+    ('vom 05.12.2015 bis 04.01.2016', {'03.12.': '2015-12-03', '05.01.': '2016-01-05'}),                              # knapp daneben: das nächstliegende Jahr
+    ('vom 05.02.2016 bis 04.03.2016', {'10.02.': '2016-02-10', '28.12.': '2016-12-28'}),                              # ein Jahr im Kopf: dieses Jahr, wie immer
+])
+def test_a_booking_day_lies_in_the_period_of_the_statement(tmp_path, period, days):
+    result = read(tmp_path, dkb_pdf([(day, 'Lastschrift', '1,00', 'S', ['Muster AG']) for day in days], closing='1,00', period=period))
+    assert [t['date'] for t in result['transactions']] == list(days.values())
+
+
+def test_a_day_that_the_period_contains_twice_stays_empty(tmp_path):
+    """Ein Zeitraum über ein Jahr: Der 30.12. kann 2015 oder 2016 sein – leer und gemeldet, nie geraten."""
+    rows = [(day, 'Lastschrift', '1,00', 'S', ['Muster AG']) for day in ('30.12.', '15.06.')]
+    result = read(tmp_path, dkb_pdf(rows, closing='1,00', period='vom 30.12.2015 bis 30.12.2016'))
+    assert [(t['date'], t['warnings']) for t in result['transactions']] == [(None, ['date']), ('2016-06-15', [])]
+    assert [t['date'] for t in read(tmp_path, dkb_pdf(rows, closing='1,00', period='vom 30.12.2015 bis 05.01.2018'))['transactions']] == [None, None]
+
+
+@pytest.mark.parametrize('period, day, expected', [
+    ('vom 05.12.2015 bis 04.01.2016', '04.02.', '2016-02-04'), ('vom 05.12.2015 bis 04.01.2016', '05.02.', None),              # 31 Tage danach, 32 Tage danach
+    ('vom 05.12.2015 bis 04.01.2016', '04.11.', '2015-11-04'), ('vom 05.12.2015 bis 04.01.2016', '03.11.', None),              # 31 Tage davor, 32 Tage davor
+    ('vom 05.12.2015 bis 04.01.2016', '15.07.', None),
+    ('vom 01.12.2016 bis 05.03.2017', '29.02.', None),                                                                          # im Zeitraum gibt es den Tag nicht
+])
+def test_a_day_far_from_the_period_is_not_dated_but_reported(tmp_path, period, day, expected):
+    booking = read(tmp_path, dkb_pdf([credit(day)], closing='1.300,00', period=period))['transactions'][0]
+    assert (booking['date'], booking['warnings']) == (expected, [] if expected else ['date'])
+
+
+def test_a_period_over_many_years_is_not_tried_year_by_year(monkeypatch):
+    tried = []
+    monkeypatch.setattr(pdftext, 'day_of', lambda *parts: tried.append(parts))
+    assert document_parser._dkb_booking_date('15.06.', 1, 9999, (datetime.date(1, 1, 1), datetime.date(9999, 12, 31))) is None and tried == []
+
+
+@pytest.mark.parametrize('period, days', [('vom 31.11.2015 bis 04.01.2016', ['2016-01-06', '2015-12-10']), ('vom 05.12.2015 bis 31.02.2016', ['2016-01-06', '2015-12-10']),
+                                          ('vom 05.12.2016 bis 04.01.2015', ['2015-01-06', '2016-12-10'])])            # rückwärts: auch kein lesbarer Zeitraum
+def test_without_a_readable_period_the_months_from_october_on_belong_to_the_first_year(tmp_path, period, days):
+    result = read(tmp_path, dkb_pdf([DEBIT, credit('10.12.')], period=period))
+    assert [t['date'] for t in result['transactions']] == days

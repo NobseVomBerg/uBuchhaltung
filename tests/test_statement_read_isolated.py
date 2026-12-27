@@ -1481,7 +1481,8 @@ def test_every_broad_except_on_the_reading_path_passes_a_memory_error_on_or_is_l
     assert missing == [], f'{missing}: Ein breites except ohne pdftext.out_of_memory(...) und ohne Eintrag in OTHER_BROAD_HANDLERS'
     assert listed == set(OTHER_BROAD_HANDLERS), set(OTHER_BROAD_HANDLERS) - listed                          # kein veralteter Eintrag
     assert passing == {('importers/pdftext.py', 'extract_text'), ('importers/vbr.py', 'parse'), ('importers/__init__.py', 'find_importer'),
-                       ('importers/document_parser.py', 'parse_bank_statement_dkb')}                                  # die Leser, die das Dokument wirklich öffnen, und die Erkennung
+                       ('importers/document_parser.py', 'parse_bank_statement_dkb'),
+                       ('importers/document_parser.py', '_read_dkb_statement')}                                       # die Leser, die das Dokument wirklich öffnen, und die Erkennung
     assert all(reason for reason in OTHER_BROAD_HANDLERS.values())
 
 

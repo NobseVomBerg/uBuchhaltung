@@ -38,8 +38,11 @@ Befund-Schlüssel auf Beleg-Ebene (``BankStatement.warnings``):
 ====================  =======================================================
 """
 import io
+import lzma
 import re
+import sys
 import zipfile
+import zlib
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import List, Optional, Tuple
@@ -84,7 +87,8 @@ def _parse_xml(data: bytes) -> ET.Element:
         if e.reason == 'dtd':
             raise CamtError('XML mit DTD/Entity-Deklaration wird aus Sicherheitsgründen '
                             'nicht gelesen (CAMT enthält keine).') from None
-        raise CamtError(f'Kein gültiges XML: {e.detail}') from None
+        print(f'CAMT-Import: XML nicht lesbar ({e.detail[:200]!r})', file=sys.stderr)        # der Befund des Parsers steht nur im Server-Log
+        raise CamtError('Kein gültiges XML – die Datei ist beschädigt oder unvollständig.') from None
 
 
 def _local(tag) -> str:
@@ -214,19 +218,27 @@ def _tx_amount(tx):
     return _path(tx, 'Amt')
 
 
+def _structured_references(rmt) -> List[str]:
+    """Die Nummern eines strukturierten Verwendungszwecks (``RmtInf/Strd``): Referenz des Zahlungsempfängers (``CdtrRefInf/Ref``) und
+    Nummern der genannten Belege (``RfrdDocInf/Nb``), jede einmal, in Dateireihenfolge, durch ``clean_bank_text``."""
+    numbers = []
+    for part in _children(rmt, 'Strd') if rmt is not None else ():
+        numbers.append(_text(part, 'CdtrRefInf', 'Ref'))
+        numbers += [_text(document, 'Nb') for document in _children(part, 'RfrdDocInf')]
+    return list(dict.fromkeys(number for number in map(clean_bank_text, numbers) if number))
+
+
 def _reference(entry, tx) -> str:
-    lines = []
-    if tx is not None:
-        rmt = _path(tx, 'RmtInf')
-        if rmt is not None:
-            lines = [(u.text or '').strip() for u in _children(rmt, 'Ustrd')]
-        text = ' '.join(l for l in lines if l)
-        if text:
-            return text
-        text = _text(tx, 'AddtlTxInf')
-        if text:
-            return text
-    return _text(entry, 'AddtlNtryInf')
+    """Der Verwendungszweck: der freie Text (``Ustrd``), sonst die Angabe der Bank zum Umsatz. Ist er nur strukturiert angegeben, stehen
+    seine Nummern HINTER dieser Angabe: So ist der Text eines früheren Imports sein Anfang, und ein zweiter ergänzt ihn."""
+    if tx is None:
+        return _text(entry, 'AddtlNtryInf')
+    rmt = _path(tx, 'RmtInf')
+    lines = [(u.text or '').strip() for u in _children(rmt, 'Ustrd')] if rmt is not None else []
+    text = ' '.join(l for l in lines if l)
+    if text:
+        return text
+    return ' '.join(filter(None, [_text(tx, 'AddtlTxInf') or _text(entry, 'AddtlNtryInf'), *_structured_references(rmt)]))
 
 
 def _counterparty(tx, indicator: str) -> Tuple[str, str]:
@@ -399,12 +411,16 @@ def parse_xml(data: bytes) -> List[BankStatement]:
     return [_statement_from(s, statement_name in STRICT_STATUS) for s in stmts]
 
 
+#: Was ``zipfile`` und die Entpacker bei einem beschädigten oder fremden Archiv werfen
+_BROKEN_ZIP = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, ValueError, NotImplementedError, RuntimeError)
+
+
 def _read_zip(data: bytes) -> List[Tuple[str, bytes]]:
     """XML-Einträge eines ZIP – nur im Speicher, begrenzt."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
-        raise CamtError('Kein gültiges ZIP-Archiv.')
+    except _BROKEN_ZIP:
+        raise CamtError('Kein gültiges ZIP-Archiv.') from None
     files = []
     total = 0
     with zf:
@@ -423,8 +439,9 @@ def _read_zip(data: bytes) -> List[Tuple[str, bytes]]:
             try:
                 with zf.open(info) as fh:
                     content = fh.read(MAX_XML_BYTES + 1)   # Größenangabe nicht trauen
-            except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as e:
-                raise CamtError(f'{info.filename}: nicht lesbar ({e}).')
+            except _BROKEN_ZIP as e:
+                print(f'CAMT-Import: Eintrag eines ZIP nicht lesbar ({e!r})', file=sys.stderr)
+                raise CamtError(f'{info.filename}: nicht lesbar – das ZIP-Archiv ist beschädigt.') from None
             if len(content) > MAX_XML_BYTES:
                 raise CamtError(f'{info.filename}: Datei ist zu groß.')
             total += len(content)

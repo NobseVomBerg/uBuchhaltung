@@ -901,3 +901,55 @@ def test_the_box_of_the_drawn_card_counts_for_the_button_and_goes_into_the_impor
     assert json.loads(sent["force"]) == {"1": [0]} and "selection" not in sent
     out = _node(tmp_path, _preview_source(books), dict(run, action=["updateForce('1')"]))                   # ohne Haken: nur die neuen
     assert out["elements"]["btnimp-1"]["text"] == "Importieren (1 neu)"
+
+
+# ── Der Text-Nachtrag trifft nie eine Bewegung mit anderer Referenz ──────────
+
+def _texts_by_ref(db):
+    with closing(db._get_connection()) as conn:
+        return dict(conn.execute("SELECT COALESCE(d.BankRef, ''), b.Text FROM Bookings b LEFT JOIN BankTransactionDetails d ON d.Booking_ID = b.ID WHERE b.BookingType = 'bank'"))
+
+
+LONG = "Miete Stellplatz 7"
+
+
+@pytest.mark.parametrize("stock, refs, after", [
+    pytest.param([("", "Miete"), ("", LONG)], [""], ["Miete", LONG], id="ohne-Referenzen"),
+    pytest.param([("A", "Miete"), ("B", LONG)], [""], ["Miete", LONG], id="Auszug-ohne-Referenz"),
+    pytest.param([("", "Miete"), ("", LONG)], ["C"], ["Miete", LONG], id="Bestand-ohne-Referenz"),
+    pytest.param([("", ""), ("", LONG)], [""], ["", LONG], id="leerer-Text"),
+    pytest.param([("", "Miete"), ("", LONG)], ["", ""], [LONG, LONG], id="zwei-Umsaetze-einer-fehlt-noch"),
+    pytest.param([("", "Miete")], [""], [LONG], id="noch-keiner-da"),
+])
+def test_a_text_that_already_has_its_booking_is_not_written_into_a_second_one(db_two_accounts, pending_factory, stock, refs, after):
+    """Gleicher Tag, gleicher Betrag: Trägt eine Bewegung den Text des Umsatzes schon, ist sie gemeint – nicht die andere, deren kürzerer Text sein Anfang ist."""
+    for ref, text in stock:
+        _seed(db_two_accounts, [ref], text=text)
+    file = _file(refs)
+    for transaction in file["transactions"]:
+        transaction["reference"] = LONG
+    _run(db_two_accounts, pending_factory, [file])
+    with closing(db_two_accounts._get_connection()) as conn:
+        assert [row[0] for row in conn.execute("SELECT Text FROM Bookings WHERE BookingType = 'bank' ORDER BY ID")] == after
+
+
+@pytest.mark.parametrize("stock, rows, after, updated", [
+    pytest.param({"A": ""}, [("B", "Rechnung 12")], {"A": ""}, 0, id="verdaechtig-gegen-leeren-Text"),
+    pytest.param({"A": "Miete"}, [("B", "Miete Stellplatz 7")], {"A": "Miete"}, 0, id="verdaechtig-gegen-einen-Anfang"),
+    pytest.param({"A": "Miete"}, [("A", "Miete Stellplatz 7")], {"A": "Miete Stellplatz 7"}, 1, id="dieselbe-Referenz"),
+    pytest.param({"A": "Miete", "B": ""}, [("A", "Miete Stellplatz 7")], {"A": "Miete Stellplatz 7", "B": ""}, 1, id="dieselbe-Referenz-neben-einer-leeren"),
+    pytest.param({"A": "Beitrag", "": "Miete"}, [("A", "Miete Stellplatz 7")], {"A": "Beitrag", "": "Miete"}, 0, id="ihre-Bewegung-ist-da-und-heisst-anders"),
+    pytest.param({"": "Miete"}, [("A", "Miete Stellplatz 7")], {"": "Miete Stellplatz 7"}, 1, id="Bestand-ohne-Referenz"),
+    pytest.param({"A": "Miete"}, [("", "Miete Stellplatz 7")], {"A": "Miete Stellplatz 7"}, 1, id="Umsatz-ohne-Referenz"),
+    pytest.param({"A": "Miete", "": "Beitrag"}, [("A", "Miete Stellplatz 7"), ("C", "Miete Stellplatz 7")], {"A": "Miete Stellplatz 7", "": "Beitrag"}, 1, id="zwei-gleiche-Texte-einer-hat-seine-Bewegung"),
+    pytest.param({"A": "Beitrag", "B": "Miete"}, [("A", "Miete Stellplatz 7"), ("C", "Miete Stellplatz 7")], {"A": "Beitrag", "B": "Miete"}, 0, id="zwei-gleiche-Texte-einer-verdaechtig"),
+])
+def test_the_backfill_never_writes_into_a_booking_with_another_reference(db_two_accounts, pending_factory, stock, rows, after, updated):
+    for ref, text in stock.items():
+        _seed(db_two_accounts, [ref], text=text)
+    file = _file([ref for ref, _text in rows])
+    for transaction, (_ref, text) in zip(file["transactions"], rows):
+        transaction["reference"] = text
+    (result,) = _run(db_two_accounts, pending_factory, [file])
+    assert _texts_by_ref(db_two_accounts) == after
+    assert (result["inserted"], result["skipped"], result["text_updated"]) == (0, len(rows), updated)

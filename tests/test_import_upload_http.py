@@ -647,7 +647,9 @@ def test_hostile_file_and_row_texts_stay_text(tmp_path, db_two_accounts):
 
     box, head, first, second = tree.root["children"]
     assert [_text(n) for n in box["children"]] == [
-        f"⚠ {HOSTILE_TAG}.pdf: {HOSTILE_TAG}", f"✓ {HOSTILE_TAG}.pdf abgelegt ({HOSTILE_TAG})", f"✓ {HOSTILE_TAG}.txt hochgeladen"]
+        f"⚠ {HOSTILE_TAG}.pdf: {HOSTILE_TAG}",
+        f"{HOSTILE_TAG}.pdf: kein Kontoauszug erkannt, keine Umsätze importiert – abgelegt ({HOSTILE_TAG})",
+        f"{HOSTILE_TAG}.txt: kein unterstütztes Format, keine Umsätze importiert – abgelegt"]
     (title, account, counts, warning, note, problems, toggle, listing, imports) = first["children"]
     assert title["children"][0]["tag"] == "strong" and _text(title["children"][0]) == HOSTILE_TAG + ".xml"
     assert _text(account) == f"{HOSTILE_TAG} · {HOSTILE_TAG} · {HOSTILE_DATE} · Konto: {HOSTILE_TAG}"
