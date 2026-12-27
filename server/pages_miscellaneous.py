@@ -14,6 +14,7 @@ from datetime import datetime as _datetime
 from urllib.parse import quote as _quote
 import auth as _auth
 import demo as _demo
+import userctx as _userctx
 from db import Database
 from db import datev_keys as _datev_keys
 from db.settings import SETTING_DATEV_EXPORTED_BY
@@ -567,6 +568,106 @@ def _notice_groups(items):
     return s
 
 
+def _message_script(msg):
+    """Der Skriptblock mit der Meldung einer Weiterleitung (``?msg=``): Die Skripte der Kästen zeigen ``miscMsg`` nur als Text."""
+    from server.pages import script_json
+    return '<script>var miscMsg = ' + script_json(msg[:MSG_MAX_LENGTH] if isinstance(msg, str) else '') + ';</script>'
+
+
+def _backup_table(can_delete):
+    """Die vorhandenen Sicherungen zum Herunterladen und (``can_delete``) Löschen: Archive, Kopien vor einer Programm-Umstellung und beim Zurückspielen ersetzte
+    Datenbanken (Positivliste in ``backup.downloadable_backups``, dieselbe für beide Wege). Jeder Wert aus dem Dateisystem wird maskiert; der Link trägt den Namen
+    prozentkodiert, der Knopf „Löschen“ den Namen als JSON (``appConfirmPost`` schickt ihn im Formularfeld ``file``). Im Demo-Modus teilen alle Besucher ein
+    Verzeichnis: Dort gibt es den Knopf nicht (``POST /backup/delete`` ist 403)."""
+    from server.backup import DAMAGED_MARK, downloadable_backups
+    from server.pages import script_json
+    entries = downloadable_backups(_userctx.user_data_dir())
+    if not entries:
+        return '<p class="muted">Noch keine Sicherungen vorhanden.</p>'
+    s = ('<h3>Vorhandene Sicherungen</h3><table class="backupTable"><tr><th>Datei</th><th>Art</th><th>Angelegt</th>'
+         '<th class="num">Größe</th><th></th></tr>')
+    for entry in entries:
+        kind = {'migration': f'vor Umstellung auf {entry.version} (nur Datenbank)', 'former': 'beim Zurückspielen ersetzte Datenbank'}.get(
+            entry.kind, 'Sicherung, Datenbank beschädigt' if DAMAGED_MARK in entry.name else 'Sicherung')
+        link = _html.escape('/backup/download?file=' + _quote(entry.name, safe=''), quote=True)
+        delete = ''
+        if can_delete:
+            note = ' Über sie führt der Weg zurück auf die Version vor der Umstellung.' if entry.kind == 'migration' else ''
+            question = _html.escape(script_json(f'Sicherung {entry.name} wirklich löschen?{note}'), quote=True)
+            file = _html.escape(script_json(entry.name), quote=True)
+            delete = (' <button type="button" class="coloredButton btn-sm bg-red" '
+                      f'onclick="appConfirmPost(\'/backup/delete\', {question}, {{file: {file}}})">Löschen</button>')
+        s += (f'<tr><td>{_html.escape(entry.name)}</td><td>{_html.escape(kind)}</td>'
+              f'<td>{_html.escape(_date_label(entry.mtime))}</td>'
+              f'<td class="num">{_html.escape(_size_label(entry.size))}</td>'
+              f'<td><a href="{link}">Herunterladen</a>{delete}</td></tr>')
+    s += '</table>'
+    if any(entry.kind == 'migration' for entry in entries):
+        s += ('<p class="hint">Sicherungen vor einer Programm-Umstellung stehen nicht im Formular der Wiederherstellung; '
+              'zurückspielen wie im README beschrieben.</p>')
+    return s
+
+
+def _restore_form():
+    """Der Inhalt des Kastens „Wiederherstellung“: das Formular und das Skript, das sein Ergebnis meldet; in einer Sitzung mit „Angemeldet bleiben“ der feste Satz."""
+    from server.backup import restorable_backups
+    from server.pages import FUNCTION_REMEMBERED_TEXT
+    s = '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
+    if _auth.remembered_request():
+        return s + f'<p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>'
+    backups = restorable_backups(_userctx.user_data_dir())
+    if backups:
+        options = ''.join(f'<option value="{_html.escape(entry.name)}">{_html.escape(entry.name)} '
+                          f'({_html.escape(_date_label(entry.mtime))}, {_html.escape(_size_label(entry.size))})</option>' for entry in backups)
+        s += f'''
+        <p>Stellt ein Archiv aus <code>backup/</code> im Benutzerverzeichnis wieder her.
+        Sicherungen mit „nur DB“ lassen sich nur ohne „vorher löschen“ zurückspielen.</p>
+        <form method="POST" action="/backup/restore"
+              onsubmit="return confirm('Backup wirklich wiederherstellen? Aktuelle Daten werden ersetzt!')">
+            <div class="rowWithObjects">Archiv:&nbsp;<select name="archive">{options}</select></div>
+            <div class="rowWithObjects">
+                <label><input type="radio" name="mode" value="wipe"> vorhandene Daten vorher löschen</label>
+                <label><input type="radio" name="mode" value="overwrite" checked> vorhandene Daten überschreiben</label>
+            </div>
+            <br>
+            <button type="submit" class="coloredButton bg-red">&#x267B;&#xFE0F; Wiederherstellen</button>
+        </form>
+        '''
+    else:
+        s += '<p class="muted">Noch keine Backups vorhanden.</p>'
+    return s + '''
+        <script>
+        (function() {
+            const p = new URLSearchParams(window.location.search);
+            const status = p.get('restore');
+            if (!status) return;
+            // files: Das Archiv enthielt keine Datenbank. Steht ein Hinweis dabei, bleibt die Meldung stehen
+            const types = {ok: 'success', files: 'warn'};
+            const text = types[status] ? 'Backup wiederhergestellt: ' + p.get('file') + (miscMsg ? '. ' + miscMsg : '') : 'Wiederherstellung fehlgeschlagen: ' + miscMsg;
+            document.addEventListener('DOMContentLoaded', () => appMsg(text, types[status] || 'error', !!(types[status] && miscMsg)));
+        })();
+        (function() {
+            // Entfernen der Reste (Kasten darunter): Die Meldung steht hier, weil der Kasten nach dem Entfernen fehlen kann
+            const status = new URLSearchParams(window.location.search).get('leftovers');
+            if (!status || !miscMsg) return;
+            document.addEventListener('DOMContentLoaded', () => appMsg(miscMsg, status === 'ok' ? 'success' : 'error'));
+        })();
+        </script>
+        '''
+
+
+def PageDatabaseUnusable(title, text, msg=None):
+    """Statt jeder Seite, wenn die Datenbank beschädigt oder neuer als das Programm ist: der Grund und der Weg zurück – die Wiederherstellung und die vorhandenen
+    Sicherungen zum Herunterladen. Gelesen wird nur ``backup/``, nie die Datenbank. ``title`` und ``text`` sind feste Sätze, ``msg`` wie bei ``PageMiscellaneous``."""
+    s = Header1() + Header2() + Header3() + _message_script(msg)
+    # Untereinander: Die Seite erscheint auch statt einer mobilen
+    s += f'<div class="grid1Col gridMain"><div class="rectRounded"><h1>{_html.escape(title)}</h1><p>{_html.escape(text)}</p></div>'
+    s += '<div class="rectRounded">' + _restore_form() + '</div>'
+    if not _auth.remembered_request():
+        s += '<div class="rectRounded">' + _backup_table(can_delete=False) + '</div>'             # auch das Löschen ginge über die Datenbank
+    return s + '</div>' + Footer()
+
+
 def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm: bool = False,
                       datev_from=None, datev_to=None, datev_check=None, msg=None):
     """Generate the Daten page (backup and restore, DATEV export, WISO imports, check of the payment assignments).
@@ -589,7 +690,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s = Header1('miscellaneous')
     s += Header2()
     s += Header3()
-    s += '<script>var miscMsg = ' + _script_json(msg[:MSG_MAX_LENGTH] if isinstance(msg, str) else '') + ';</script>'
+    s += _message_script(msg)
 
     s += '<div class="grid3Cols gridMain">'
     # Zwei Kästen in einem DIV: DATEV-Export und Zahlungszuordnungen (die Datenbank-Übersicht, die SQL-Konsole und der
@@ -748,7 +849,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     from urllib.parse import parse_qs as _parse_qs, urlparse as _urlparse
 
     # Letztes Import-Ergebnis einlesen (falls vorhanden)
-    import userctx as _userctx
     _result_path = _os.path.join(_userctx.user_data_dir(), 'wiso_import_result.json')
     _last_result = None
     if _os.path.exists(_result_path):
@@ -1288,12 +1388,10 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s += '\t</div>'
 
     # ── Datensicherung ────────────────────────────────────────────────────────
-    from server.backup import downloadable_backups as _downloadable_backups, list_backups as _list_backups
     from server.pages import FUNCTION_REMEMBERED_TEXT as _REMEMBERED_TEXT
     # In einer Sitzung mit „Angemeldet bleiben“ sind die Wege der Sicherungen zu (``auth.remembered_request``: ``POST /backup/…`` und der Download): Statt der
     # Formulare, Verweise und Skripte der Kästen „Datensicherung“ und „Wiederherstellung“ steht dort der feste Satz; der Ordner ``backup/`` wird nicht gelesen
     _remembered = _auth.remembered_request()
-    _backups = [] if _remembered else _list_backups(_userctx.user_data_dir())
 
     # Zwei Spalten breit: Die Liste der Sicherungen (Name, Art, Datum, Größe, Herunterladen, Löschen) bricht in einer einzelnen Spalte
     # jeden Dateinamen mitten im Wort um; mit der Wiederherstellung daneben ist die letzte Zeile des Rasters voll
@@ -1314,49 +1412,22 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             </div>
         </form>
         '''
-        # Vorhandene Sicherungen zum Herunterladen und Löschen: Archive und Kopien vor einer Programm-Umstellung (Positivliste in
-        # ``backup.downloadable_backups``, dieselbe für beide Wege). Jeder Wert aus dem Dateisystem wird maskiert; der Link trägt den Namen
-        # prozentkodiert, der Knopf „Löschen“ den Namen als JSON (``appConfirmPost`` schickt ihn im Formularfeld ``file``). Im Demo-Modus
-        # teilen alle Besucher ein Verzeichnis: Dort gibt es den Knopf nicht (``POST /backup/delete`` ist 403).
-        _entries = _downloadable_backups(_userctx.user_data_dir())
-        _can_delete = not _demo.is_active()
-        if _entries:
-            s += ('<h3>Vorhandene Sicherungen</h3><table class="backupTable"><tr><th>Datei</th><th>Art</th><th>Angelegt</th>'
-                  '<th class="num">Größe</th><th></th></tr>')
-            for _entry in _entries:
-                _kind = 'Sicherung' if _entry.kind == 'archive' else f'vor Umstellung auf {_entry.version} (nur Datenbank)'
-                _link = _html.escape('/backup/download?file=' + _quote(_entry.name, safe=''), quote=True)
-                _delete = ''
-                if _can_delete:
-                    _note = '' if _entry.kind == 'archive' else ' Über sie führt der Weg zurück auf die Version vor der Umstellung.'
-                    _question = _html.escape(_script_json(f'Sicherung {_entry.name} wirklich löschen?{_note}'), quote=True)
-                    _file = _html.escape(_script_json(_entry.name), quote=True)
-                    _delete = (' <button type="button" class="coloredButton btn-sm bg-red" '
-                               f'onclick="appConfirmPost(\'/backup/delete\', {_question}, {{file: {_file}}})">Löschen</button>')
-                s += (f'<tr><td>{_html.escape(_entry.name)}</td><td>{_html.escape(_kind)}</td>'
-                      f'<td>{_html.escape(_date_label(_entry.mtime))}</td>'
-                      f'<td class="num">{_html.escape(_size_label(_entry.size))}</td>'
-                      f'<td><a href="{_link}">Herunterladen</a>{_delete}</td></tr>')
-            s += '</table>'
-            if any(_entry.kind == 'migration' for _entry in _entries):
-                s += ('<p class="hint">Sicherungen vor einer Programm-Umstellung stehen nicht im Formular der Wiederherstellung; '
-                      'zurückspielen wie im README beschrieben.</p>')
-        else:
-            s += '<p class="muted">Noch keine Sicherungen vorhanden.</p>'
+        s += _backup_table(can_delete=not _demo.is_active())
         s += '''
         <script>
         (function() {
             const p = new URLSearchParams(window.location.search);
             const status = p.get('backup');
             if (!status) return;
-            let text, type;
-            if (status === 'ok') {
+            // Beschädigte Datenbank oder fehlende Datei: Die Sicherung liegt da, die Meldung sagt, was an ihr fehlt, und bleibt stehen
+            const types = {ok: 'success', incomplete: 'warn', refused: 'error'};
+            const type = types[status] || 'error', stay = status === 'incomplete' || status === 'refused';
+            let text = 'Backup fehlgeschlagen: ' + miscMsg;
+            if (types[status]) {
                 const kb = Math.round(parseInt(p.get('size') || '0') / 1024);
-                text = 'Backup erstellt: ' + p.get('file') + ' (' + kb + ' KB)'; type = 'success';
-            } else {
-                text = 'Backup fehlgeschlagen: ' + miscMsg; type = 'error';
+                text = 'Backup erstellt: ' + p.get('file') + ' (' + kb + ' KB)' + (stay && miscMsg ? '. ' + miscMsg : '');
             }
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, type));
+            document.addEventListener('DOMContentLoaded', () => appMsg(text, type, stay));
         })();
         (function() {
             // Löschen einer Sicherung: Der Vorspann steht fest, vom Server kommt nur der Name bzw. der Grund der Ablehnung
@@ -1373,50 +1444,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     # ── Wiederherstellung und Bestand leeren (gestapelt in der letzten Zelle des Rasters) ─────────────────────
     s += '\t<div class="grid1Col gridMiddle">'
     s += '\t<div class="rectRounded">'
-    s += '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
-    if _remembered:
-        s += f'<p class="hint">{_html.escape(_REMEMBERED_TEXT, quote=True)}</p>'
-    elif _backups:
-        _opts = ''.join(f'<option value="{_html.escape(b)}">{_html.escape(b)}</option>' for b in _backups)
-        s += f'''
-        <p>Stellt ein Archiv aus <code>backup/</code> im Benutzerverzeichnis wieder her.
-        Sicherungen mit „nur DB“ lassen sich nur ohne „vorher löschen“ zurückspielen.</p>
-        <form method="POST" action="/backup/restore"
-              onsubmit="return confirm('Backup wirklich wiederherstellen? Aktuelle Daten werden ersetzt!')">
-            <div class="rowWithObjects">Archiv:&nbsp;<select name="archive">{_opts}</select></div>
-            <div class="rowWithObjects">
-                <label><input type="radio" name="mode" value="wipe"> vorhandene Daten vorher löschen</label>
-                <label><input type="radio" name="mode" value="overwrite" checked> vorhandene Daten überschreiben</label>
-            </div>
-            <br>
-            <button type="submit" class="coloredButton bg-red">&#x267B;&#xFE0F; Wiederherstellen</button>
-        </form>
-        '''
-    else:
-        s += '<p class="muted">Noch keine Backups vorhanden.</p>'
-    if not _remembered:
-        s += '''
-        <script>
-        (function() {
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('restore');
-            if (!status) return;
-            let text, type;
-            if (status === 'ok') {
-                text = 'Backup wiederhergestellt: ' + p.get('file'); type = 'success';
-            } else {
-                text = 'Wiederherstellung fehlgeschlagen: ' + miscMsg; type = 'error';
-            }
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, type));
-        })();
-        (function() {
-            // Entfernen der Reste (Kasten darunter): Die Meldung steht hier, weil der Kasten nach dem Entfernen fehlen kann
-            const status = new URLSearchParams(window.location.search).get('leftovers');
-            if (!status || !miscMsg) return;
-            document.addEventListener('DOMContentLoaded', () => appMsg(miscMsg, status === 'ok' ? 'success' : 'error'));
-        })();
-        </script>
-        '''
+    s += _restore_form()
     s += '\t</div>'
     s += _leftovers_box(_userctx.user_data_dir(), db)
     s += _reset_box(db)

@@ -75,10 +75,15 @@ def test_mail_without_a_message_text_uses_the_default_text_with_the_invoice_numb
     assert f'die Rechnung {INVOICE_NUMBER}' in text and text.rstrip().endswith('Eigene Firma GmbH')
 
 
-def test_mail_attaches_the_pdf_even_if_the_database_path_is_missing(mail):
-    set_column(mail.db, mail.invoice, 'PDFPath', None)                    # Fallback über das Namensschema
+def test_mail_attaches_the_pdf_even_if_the_stored_path_is_not_right_any_more(mail):
+    set_column(mail.db, mail.invoice, 'PDFPath', '/umgezogen/rechnung.pdf')                    # der Datenordner ist umgezogen: Fallback über das Namensschema
     assert send(invoice_id=mail.invoice, **MAIL) == {'success': True}
     assert mail.smtp.attachments()[0][0] == f'{INVOICE_NUMBER} Malermeister Pinsel.pdf'
+
+
+def test_mail_does_not_attach_a_file_the_database_does_not_know(mail):
+    set_column(mail.db, mail.invoice, 'PDFPath', None)
+    assert send(invoice_id=mail.invoice, **MAIL)['success'] is False and mail.smtp.sent == []
 
 
 def test_mail_without_a_stored_pdf_sends_nothing(mail):

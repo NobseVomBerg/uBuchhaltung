@@ -85,13 +85,14 @@ def test_a_draft_is_deleted_with_its_items_its_documents_and_its_number(world):
     assert row(db, other) is not None and os.path.isfile(other_pdf)  # die andere Rechnung bleibt, samt Datei
 
 
-def test_the_documents_of_a_draft_without_a_stored_path_go_too(world):
-    """Der Pfad in der Datenbank fehlt (Altbestand): die Datei am Namensschema gehört trotzdem dazu."""
+@pytest.mark.parametrize('stored, goes', [('/umgezogen/26R100.pdf', True), (None, False)], ids=['umgezogen', 'ohne-Pfad'])
+def test_the_file_at_the_name_goes_only_when_the_database_knew_one(world, stored, goes):
+    """Ohne gespeicherten Pfad sagt der Name allein nicht, wem die Datei gehört (``tests/test_former_document.py``)."""
     invoice_id = make_invoice(world, 'draft')
     pdf, _xml = with_documents(world, invoice_id)
-    world.db.update_invoice_pdf_path(invoice_id, None)
+    world.db.update_invoice_pdf_path(invoice_id, stored)
     assert delete(world, invoice_id) == (303, '/invoice')
-    assert not os.path.exists(pdf)
+    assert os.path.exists(pdf) is not goes
 
 
 def test_a_file_that_another_document_points_to_stays(world):

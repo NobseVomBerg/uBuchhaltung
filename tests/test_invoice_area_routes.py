@@ -183,8 +183,9 @@ def test_quote_download_with_inline_opens_in_the_browser(server_port, books):
     assert resp.status == 200 and resp.headers['Content-Disposition'].startswith('inline;')
 
 
-def test_quote_download_finds_the_newest_file_by_name_when_the_database_path_is_missing(server_port, books):
+def test_quote_download_finds_the_newest_file_by_name_when_the_stored_path_is_not_right_any_more(server_port, books):
     # Das Jahr im Ordnernamen ist das der Erzeugung, das der Datensatz nicht kennt: der neueste Treffer zählt
+    books.db.update_invoice_pdf_path(books.quote, '/umgezogen/angebot.pdf')
     name = f'{QUOTE_NUMBER} {CUSTOMER}.pdf'
     write_file(os.path.join(books.quotes, '2024', name), b'%PDF-1.4 alt')
     write_file(os.path.join(books.quotes, '2025', name), b'%PDF-1.4 neu')

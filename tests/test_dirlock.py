@@ -126,6 +126,7 @@ class RestoreSpy:
             self._action()
         if self._error:
             raise self._error
+        return backup_mod.Restored(True)
 
 
 def admin_dir():
@@ -537,7 +538,7 @@ def test_another_user_stays_served_while_the_directory_of_one_is_restored(server
 def test_a_real_restore_over_http_succeeds_and_the_server_answers_normally_afterwards(server_port, auto_login):
     user = admin_dir()
     auto_login.db.insert_article(name='Probeartikel', unit_price=10, tax_rate=19)
-    archive, _ = backup_mod.create_backup(user, auto_login.db.db_name, 'all')
+    archive = backup_mod.create_backup(user, auto_login.db.db_name, 'all').path
     auto_login.db.insert_article(name='Zweiter Artikel', unit_price=20, tax_rate=19)
     name = os.path.basename(archive)
     resp = post(server_port, '/backup/restore', csrf=auto_login.csrf, form={'archive': name, 'mode': 'wipe'})
@@ -553,7 +554,7 @@ def test_a_real_restore_over_http_succeeds_and_the_server_answers_normally_after
 def test_other_requests_get_503_while_the_real_restore_runs(server_port, auto_login, monkeypatch):
     """Mit dem echten ``restore_backup``, angehalten mitten im Entpacken: Auch die innere Sperre (``backup._exclusive``) hält."""
     user = admin_dir()
-    archive, _ = backup_mod.create_backup(user, auto_login.db.db_name, 'all')
+    archive = backup_mod.create_backup(user, auto_login.db.db_name, 'all').path
     name = os.path.basename(archive)
     blocker = Blocker()
     monkeypatch.setattr(backup_mod, '_extract', blocker.wrap(backup_mod._extract))

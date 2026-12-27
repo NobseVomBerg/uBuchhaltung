@@ -159,7 +159,7 @@ def test_an_ordinary_backup_still_restores(user_dir, monkeypatch, kind):
         monkeypatch.setattr(backup_mod, '_find_sevenzip', lambda: None)
     else:
         require_sevenzip()
-    archive, size = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
+    archive, size = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')[:2]
     assert archive.endswith('.zip' if kind == 'zip' else '.7zip') and size > 0
     with open(os.path.join(user_dir, 'notiz.txt'), 'w', encoding='utf-8') as handle:
         handle.write('später geändert')

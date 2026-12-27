@@ -1,8 +1,31 @@
 # Sicherung, Wiederherstellung, Seite „Daten“ und About
 
+## Sichern (`backup.create_backup`)
+
+- **Fertig oder gar nicht:** Das Archiv entsteht als `<Name>.part`, wird aufgelistet, auf die Platte geschrieben und bekommt zuletzt seinen Namen. Reste eines Abbruchs (`JJJJMMTT_Backup….part`) räumt die nächste Sicherung unter
+  `_exclusive` weg – nie die Teildatei einer Programm-Umstellung.
+- **Eine Quelle für „alle Daten“:** `_data_files` bestimmt mit und ohne 7-Zip, was hineingehört, und folgt dabei Links auf Ordner (nicht im Kreis). 7-Zip bekommt die Einträge der obersten Ebene und die Ausnahmen (`-spd`, nie `*`), der
+  Ersatzweg jede Datei. Was das Zurückspielen ablehnt (`_unsafe_member`, Zeilenumbruch im Namen, über 2 GB), bleibt draußen: Ein einziger Eintrag machte das ganze Archiv unbrauchbar.
+- **Was fehlt, wird genannt** (`_missing`): Nach dem Packen vergleicht die App mit `archive_members`; dazu kommt jede Datei, die der Schnappschuss nennt und die nicht darin steht (`Belege/` auf einem Laufwerk, das nicht eingehängt ist; ein Beleg am alten
+  Ort außerhalb des Datenordners). Ein Dokument mit altem Pfad zählt im selben Jahr unter demselben Namen, wie die App es findet, einen Beleg öffnet sie nur am Pfad.
+  Die Meldung nennt die ersten drei (`problem_text`, nur Pfade relativ zum Datenordner), das Server-Log alle mit dem Grund. Inzwischen Gelöschtes, das die Datenbank nicht nennt, fehlt niemandem.
+- **Eine einzelne Datei verhindert nie die Sicherung:** Scheitert 7-Zip an diesem Bestand (ein Lesefehler mitten in einer Datei), packt die App ohne 7-Zip und lässt nur diese Datei aus, nie ihren Anfang darin. Ein Fehler beim
+  Schreiben des Archivs (voller Datenträger) bricht ab.
+- **Was „ok“ heißt, lässt sich zurückspielen:** Der Schnappschuss wird genauso geprüft wie beim Zurückspielen (`_database_state`), und es gelten dieselben Grenzen. Eine beschädigte Datenbank wird trotzdem gesichert, notfalls Byte für
+  Byte: Das Archiv heißt dann `…_Backup_beschaedigt`, steht nicht in der Auswahl der Wiederherstellung, und die Meldung rät, die älteren Sicherungen zu behalten. „Bestand leeren“ verlangt ein Archiv, das sich zurückspielen lässt
+  (`intact=True`) – nicht lockern. Beschädigt heißt nur, was SQLite so meldet (`is_damage`), nicht: gesperrt, kein Platz, keine Rechte.
+- Zeitlimit für 7-Zip nach Menge (`SEVENZIP_SECONDS`, `SEVENZIP_BYTES_PER_SECOND`), beim Packen und beim Entpacken. Liste und Auswahl: neueste zuerst nach dem Datum der Datei, mit Datum und Größe. `tests/test_backup_create.py`
+
 ## Wiederherstellen (`server/backup.py`)
 
-- Ablauf: Archiv auflisten (`-t7z`, keine Links, keine absoluten/`..`-Pfade) → nach `backup/restore_*` entpacken → prüfen (keine Symlinks, Datenbank lesbar, nicht neuer als das Programm) → erst dann ersetzen.
+- Ablauf: Archiv auflisten (`-t7z`, keine Links, keine absoluten/`..`-Pfade) → nach `backup/restore_*` entpacken → prüfen (keine Symlinks, Datenbank lesbar, von der App (`CORE_TABLES`), nicht neuer als das Programm) → erst dann ersetzen.
+  Liegt `buch.db` nur in einem Unterordner (der Datenordner selbst gepackt statt sein Inhalt; nicht: unter `DATA_FOLDERS`), wird abgelehnt; ein Archiv ganz ohne Datenbank bringt nur seine Dateien zurück, und die Meldung sagt es (`restore=files`).
+- **Ohne die Datenbank erreichbar:** `POST /backup/restore` öffnet sie nicht (`_dispatch_post`). Ist sie beschädigt oder neuer als das Programm, zeigt jede Seite, die sie braucht, den Grund und die Wiederherstellung (`PageDatabaseUnusable`,
+  `_respond_unusable`; JSON-Routen den Satz). Bei jedem anderen Fehler (gesperrt, keine Rechte) steht dort nur der feste Satz: Eine ältere Sicherung zurückzuspielen, wäre der falsche Rat – nicht aufweichen. Dasselbe gilt, wenn eine
+  andere Datei beschädigt ist (`auth.db`): Die Seite gibt es nur für den angemeldeten Benutzer und nur, wenn seine eigene Datenbank betroffen ist (`is_damaged` sieht nach). `tests/test_database_unusable.py`
+- **Die ersetzte Datenbank geht dabei nicht verloren:** Lässt sich die bisherige nicht öffnen, liegt sie danach als `JJJJMMTT_ersetzt[_n]_buch.db` bei den Sicherungen (`_keep_unusable_database`; herunterladen und löschen, nicht zurückspielen).
+  Nur in ihr steht, was nach der letzten Sicherung dazukam. Aufgehoben wird sie als zweiter Name derselben Datei (braucht keinen Platz), sonst als Kopie. Scheitert beides, wird eine beschädigte trotzdem ersetzt, und die Meldung sagt es;
+  eine unversehrte, nur neuere wird dann nicht ersetzt (`SOUND_NOT_KEPT`, auch eine gerade gesperrte) – nicht lockern. Scheitert das Zurückspielen, bleibt keine überzählige Kopie liegen.
 - Alter Stand nach `backup/replaced_*`, erst nach Erfolg entfernt (`replaced_*` nie automatisch aufräumen). Über Dateisystemgrenzen kopieren statt umbenennen; `buch.db` zuletzt;
   „vorher löschen“ mit Nur-Datenbank-Sicherung abgelehnt. **Diese Reihenfolgen nie umdrehen.**
 - Sicherung und Wiederherstellung sperren sich je Datenverzeichnis (`_exclusive`). Nie gesichert/gelöscht/überschrieben: `backup/`, `users/`, `tests/`, `upload_tmp/` (`_EXCLUDED_DIRS`, EINE Liste für alle drei Wege).
@@ -13,8 +36,7 @@
   Das Formular nennt die gezeigte Zahl der Zwischendateien (`temp_count`, verstecktes Feld, `_form_int`): Mit Häkchen bei den Zwischendateien muss die frisch gebildete Liste genau so viele nennen, sonst wird nichts entfernt, auch kein Ordner (`LEFTOVERS_CHANGED`); ohne Häkchen zählt die Zahl nicht. `tests/test_restore_leftovers.py`
 - **Gemerkte Sitzung:** `POST /backup/create`, `/backup/restore`, `/backup/delete` und `/backup/leftovers/remove` antworten für jeden Benutzer in einer Sitzung mit „Angemeldet bleiben“ 403 mit `pages.FUNCTION_REMEMBERED_TEXT` als Klartext (`_respond_form_result`), vor allem anderen im Handler (nach der Demo-Ablehnung): nichts gelesen, nichts geschrieben, kein Zwischenordner (`auth.remembered_request`, `sicherheit.md`, `tests/test_remember_locks.py`).
 - **Meldungen:** Ablehnung = `BackupRefused` (`RuntimeError`; unbekanntes Archiv/Link als Archiv: `BackupNotFound`, zugleich `FileNotFoundError`) mit Klartext – nie Serverpfad, 7-Zip-Ausgabe oder Systemausnahme (nur Server-Log).
-  Scheitert `create_backup`, wird das Teilarchiv entfernt (der Name war frei). `list_backups` nennt nur reguläre Dateien, keine Ordner oder Links;
-  `_next_archive_path` vergleicht ohne Groß-/Kleinschreibung. Scheitert beim Überschreiben die Datenbank: `OVERLAY_DB_FAILED`; bleibt eine Begleitdatei liegen: `OVERLAY_SIDECARS_LEFT`.
+  `list_backups` nennt nur reguläre Dateien, keine Ordner oder Links; `_next_archive_path` vergleicht ohne Groß-/Kleinschreibung. Scheitert beim Überschreiben die Datenbank: `OVERLAY_DB_FAILED`; bleibt eine Begleitdatei liegen: `OVERLAY_SIDECARS_LEFT`.
 - **Wiederherstellen läuft allein** (`server/dirlock.py`):
   - Jede Anfrage eines angemeldeten Benutzers läuft unter der Lesesperre seines Datenverzeichnisses (`SimpleWebServer._run_locked`; `do_GET`/`do_POST` bestehen nur aus `_gate()` und `_run_locked` – keinen Zweig daran vorbei bauen).
     Ausgenommen `_LOCK_FREE_ROUTES`: `/backup/download`, `/receipts/file` (`_SELF_LOCKING_ROUTES`: nimmt die Lesesperre selbst, nur zum Nachschlagen und Öffnen; gesendet wird ohne sie – unter Windows, wo sich eine geöffnete Datei nicht ersetzen lässt, mit ihr bis zum Ende des Sendens: `_SEND_RECEIPT_UNDER_LOCK`; `belege.md`) und die festen Dateien ohne Daten (`_OPEN_STATIC_ROUTES`: `/buch.css`, `/mobil.css`, `/favicon.ico`, Manifest und Symbole des Startbildschirms) – nur GET.
@@ -25,7 +47,7 @@
 
 ## Sicherungen herunterladen (`GET /backup/download?file=<Name>`)
 
-- Angeboten wird nur, was `backup.downloadable_backups` nennt (Positivliste): Archive und Kopien vor einer Programm-Umstellung (`<Datum>_vor_<Version>[_n]_buch.db`, nur herunterladbar); reguläre Dateien direkt in `backup/`;
+- Angeboten wird nur, was `backup.downloadable_backups` nennt (Positivliste): Archive, Kopien vor einer Programm-Umstellung (`<Datum>_vor_<Version>[_n]_buch.db`) und ersetzte Datenbanken (`<Datum>_ersetzt[_n]_buch.db`), beide nur herunterladbar; reguläre Dateien direkt in `backup/`;
   nie `restore_*`/`replaced_*`, `.part`/`.tmp`, Verstecktes, Ordner, Links, Pfadanteile. Alles andere: dieselbe 404 ohne Pfad.
 - Öffnen mit `O_NOFOLLOW` + `realpath`-Prüfung, kurz unter `_exclusive` (wartet `DOWNLOAD_WAIT_SECONDS` = 5 s, sonst 409). Geliefert **ohne Sperre in Stücken** (`copy_to` je 1 MiB, `SEND_CHUNK`), nie ganz im Speicher;
   Zeitgrenze je Stück `DOWNLOAD_SEND_TIMEOUT` = 120 s; `Cache-Control: no-store`. `Range` überhört, kein `HEAD`; Fehler nach den Köpfen schließt die Verbindung. Ein Dateiname, der sich nicht als UTF-8 schreiben lässt, wird weder gelistet noch geliefert.
@@ -50,11 +72,11 @@
   `keep`) – eine neue Tabelle muss dort eingeordnet werden (`tests/test_stock_reset.py`).
 - **Ablauf, Reihenfolge nicht umdrehen:** Demo → 403; kein Administrator (`auth.admin_tools_allowed`) → 403 (ein Administrator in einer Sitzung mit „Angemeldet bleiben“: derselbe Status mit dem festen Satz `pages.FUNCTION_REMEMBERED_TEXT`); Feld `confirm_word` nicht genau
   `LEEREN` → Meldung, nichts geändert. Dann `dirlock.exclusive` (wie Wiederherstellen, eigene Ablehnungstexte `stock_reset.LOCK_TEXTS`), darin
-  **nacheinander** Vollsicherung (`create_backup(…, 'all')`; scheitert sie, ist das Archiv unlesbar oder fehlt darin `buch.db`:
-  `ResetRefused`, nichts gelöscht) → `reset_stock` in EINER
+  **nacheinander** Vollsicherung (`create_backup(…, 'all', intact=True)`; scheitert sie, ließe sie sich nicht zurückspielen, ist das
+  Archiv unlesbar oder fehlt darin `buch.db`: `ResetRefused`, nichts gelöscht) → `reset_stock` in EINER
   Transaktion (`BEGIN IMMEDIATE`, Fremdschlüssel an; ein Verweis, der danach neu ins Leere zeigt: `ResetRefused`, Rollback; ein schon
   vorher kaputter hält nicht auf) → Replay-Log nach dem Commit → **erst dann Dateien**.
-- **Dateien** nur, wenn sie im Archiv stehen (`backup.archive_members`; ohne 7-Zip folgt die Sicherung keinem Link auf einen Ordner), und
+- **Dateien** nur, wenn sie im Archiv stehen (`Created.members`; eine, die sich nicht lesen ließ, fehlt dort), und
   nur über die Prüfstellen: Rechnungen/Angebote `stored_invoice_path` + `remove_document_file` (Dokumentordner, nie
   „Fassungen“, nicht wenn ein anderer Beleg sie führt), Belege `receipt_files.remove_receipt_file` (nur `Belege/<Jahr>/<Name>`; was
   dieser erste Durchgang liegen lässt – Ordner des Kontoauszug-Imports, `Documents/`, „Fassungen“ –, räumt der letzte Schritt unten auf).
@@ -70,7 +92,7 @@
   Rechnungs- und Angebotsdokumente samt „Fassungen“, `pending_imports/`, `db-export.sql`, Kopien der Datenbank, jede andere Datei –, aber
   nur, was im Archiv steht, und nie über einen Link hinaus: Von den Links direkt im Datenordner wird nur `Belege/` geleert (auf einem
   anderen Laufwerk, `DEPLOYMENT.md`), der Link selbst bleibt; jeder andere Link (auch eine Windows-Verzeichnisverbindung) bleibt samt Ziel
-  unangetastet – die Sicherung mit 7-Zip kann einem Link folgen und sonst einen fremden Ordner zum Löschen freigeben. Ein Link weiter
+  unangetastet – die Sicherung folgt Links und gäbe sonst einen fremden Ordner zum Löschen frei. Ein Link weiter
   unten wird nur selbst entfernt. Leer gewordene Ordner gehen mit.
   `files_kept` zählt jede liegengebliebene Datei einmal (nach beiden Durchgängen, nach dem, was wirklich noch liegt).
 - **Neuaufbau danach** (Text `RESET_NEXT` auf *Daten*): zuerst der Import der WISO-Datenbank, Kontoauszüge oder CSV-Exporte nur für

@@ -353,9 +353,9 @@ def test_a_ubl_in_the_versions_folder_is_never_removed(world, tmp_path):
     assert os.path.isfile(kept)                                               # eine versendete Fassung bleibt immer
 
 
-def test_both_candidates_of_an_old_ubl_are_removed_and_nothing_is_found_afterwards(world):
-    """Der gespeicherte Pfad kann veraltet sein, daneben liegt ein UBL am Namensschema: Fiele nur eines, fände der Download das
-    andere über den Rückfall am Namensschema weiter."""
+def test_the_stored_old_ubl_is_removed_and_nothing_is_found_afterwards(world):
+    """Daneben liegt ein UBL am Namensschema, das die Datenbank nicht nennt: Es bleibt (der Name allein sagt nicht, wem es gehört), und der Download
+    findet es nicht."""
     invoice_id = _invoice(world)
     first = generate_invoice_documents(world.db, invoice_id)
     stale = write_file(os.path.join(os.path.dirname(first['xml_path']), 'veraltet.xml'), b'<Invoice/>')
@@ -364,7 +364,7 @@ def test_both_candidates_of_an_old_ubl_are_removed_and_nothing_is_found_afterwar
 
     generate_invoice_documents(world.db, invoice_id)
 
-    assert not os.path.exists(stale) and not os.path.exists(first['xml_path'])
+    assert not os.path.exists(stale) and os.path.exists(first['xml_path'])
     assert not row(world.db, invoice_id)[XML_PATH]
     assert stored_invoice_path(world.db, invoice_id, 'xml')[0] is None
 
@@ -381,7 +381,7 @@ def test_the_download_answers_404_once_the_old_ubl_is_dropped(auto_login, server
     response = post_action(server_port, f'/invoice/pdf_generate?id={books.invoice}', books.csrf)
 
     assert response.status == 200 and json.loads(response.text)['xml_filename'] is None
-    assert not os.path.exists(stale) and not os.path.exists(by_name)
+    assert not os.path.exists(stale) and os.path.exists(by_name)
     missing = get(server_port, f'/invoice/xml_download?id={books.invoice}')
     assert missing.status == 404 and missing.text == 'Kein XRechnung (XML) vorhanden.'
 

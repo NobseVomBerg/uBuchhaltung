@@ -23,17 +23,14 @@ import sqlite3
 import pytest
 
 from server import backup as backup_mod
+from tests.backup_helpers import write_db
 
 
 @pytest.fixture
 def user_dir(tmp_path):
     d = tmp_path / 'user'
     d.mkdir()
-    conn = sqlite3.connect(d / 'buch.db')
-    conn.execute('CREATE TABLE T (X TEXT)')
-    conn.execute("INSERT INTO T VALUES ('original')")
-    conn.commit()
-    conn.close()
+    write_db(d / 'buch.db')
     (d / 'Belege').mkdir()
     (d / 'Belege' / 'beleg1.txt').write_text('Beleginhalt', encoding='utf-8')
     (d / 'notiz.txt').write_text('Notiz Version 1', encoding='utf-8')
@@ -53,8 +50,8 @@ def _db_value(user_dir):
 
 
 def test_create_backup_naming_and_numbering(user_dir):
-    a1, size1 = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db')
-    a2, _ = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db')
+    a1, size1 = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db')[:2]
+    a2 = backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'db').path
 
     assert os.path.dirname(a1) == os.path.join(user_dir, 'backup')
     assert re.match(r'^\d{8}_Backup\.(7zip|zip)$', os.path.basename(a1)), a1
@@ -66,7 +63,7 @@ def test_create_backup_naming_and_numbering(user_dir):
 
 def test_restore_overwrite_keeps_new_files(user_dir):
     db_path = os.path.join(user_dir, 'buch.db')
-    archive, _ = backup_mod.create_backup(user_dir, db_path, 'all')
+    archive = backup_mod.create_backup(user_dir, db_path, 'all').path
 
     # Nach dem Backup: DB und Datei ändern, neue Datei anlegen
     conn = sqlite3.connect(db_path)
@@ -89,7 +86,7 @@ def test_restore_overwrite_keeps_new_files(user_dir):
 
 def test_restore_wipe_removes_new_files_keeps_backups(user_dir):
     db_path = os.path.join(user_dir, 'buch.db')
-    archive, _ = backup_mod.create_backup(user_dir, db_path, 'all')
+    archive = backup_mod.create_backup(user_dir, db_path, 'all').path
 
     with open(os.path.join(user_dir, 'neu.txt'), 'w', encoding='utf-8') as f:
         f.write('nach dem Backup entstanden')
@@ -104,7 +101,7 @@ def test_restore_wipe_removes_new_files_keeps_backups(user_dir):
 
 def test_db_scope_contains_only_db(user_dir):
     db_path = os.path.join(user_dir, 'buch.db')
-    archive, _ = backup_mod.create_backup(user_dir, db_path, 'db')
+    archive = backup_mod.create_backup(user_dir, db_path, 'db').path
 
     # In leeres Verzeichnis entpacken und Inhalt prüfen
     import shutil, tempfile
@@ -150,7 +147,7 @@ def _add_test_artifacts(user_dir):
 
 
 def _backup_all(user_dir, archive_format):
-    archive, _ = backup_mod.create_backup(user_dir, os.path.join(user_dir, "buch.db"), "all")
+    archive = backup_mod.create_backup(user_dir, os.path.join(user_dir, "buch.db"), "all").path
     assert archive.endswith(".zip" if archive_format == "zip" else ".7zip")   # der gewollte Weg
     return archive
 

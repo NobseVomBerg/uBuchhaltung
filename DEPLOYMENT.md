@@ -153,9 +153,14 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
   Herunterladen, Wiederherstellen und Löschen gehen nur in einer gewöhnlichen Anmeldung (am PC oder am Handy ohne den Haken).
   Bleibt nach einem Absturz mitten im Wiederherstellen ein Ordner `backup/replaced_…` zurück, enthält er den Stand von
   davor – von dort zurückkopieren und den Ordner erst danach löschen. Regeln: `docs/regeln/sicherung.md`.
-- Ist ein Ordner im Datenverzeichnis nur ein Link auf einen anderen Ort (z. B. Belege auf einem NAS), ersetzt „vorher
-  löschen“ bei der Wiederherstellung den Link durch einen normalen Ordner; das Linkziel bleibt unberührt. Als eigenes
-  Volume eingebundene Ordner bleiben eingebunden.
+- Ist ein Ordner im Datenverzeichnis nur ein Link auf einen anderen Ort (z. B. Belege auf einem NAS), steht sein Inhalt mit
+  in der Sicherung. „Vorher löschen“ ersetzt bei der Wiederherstellung den Link durch einen normalen Ordner; das Linkziel
+  bleibt unberührt. Als eigenes Volume eingebundene Ordner bleiben eingebunden.
+- Fehlt in einer Sicherung eine Datei (keine Leserechte, ein Link ins Leere, ein Laufwerk, das nicht eingehängt ist),
+  entsteht sie trotzdem, und die Meldung nennt die Datei.
+- Ist die Datenbank beschädigt, zeigen die Seiten statt ihres Inhalts die Wiederherstellung mit den vorhandenen Sicherungen.
+  Die ersetzte Datei bleibt als `backup/JJJJMMTT_ersetzt_buch.db` liegen. Eine Sicherung der beschädigten Datenbank heißt
+  `…_Backup_beschaedigt` und lässt sich nicht zurückspielen – dann die älteren behalten.
 - Das Löschen eines Nutzers in der Benutzerverwaltung entfernt nur das Login; sein Datenverzeichnis bleibt erhalten und
   kann bei Bedarf von Hand entfernt werden. Die Benutzerverwaltung ändert nur, wer sich ohne „Angemeldet bleiben“ angemeldet hat – in
   einer Sitzung mit dem Haken ist sie nur lesbar (auch das eigene Passwort und die automatische Anmeldung lassen sich dort nicht ändern).

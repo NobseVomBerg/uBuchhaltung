@@ -7,7 +7,7 @@ Die Database-Klasse wird aus Domaenen-Mixins komponiert; das oeffentliche
 Interface (from db import Database / coa_id) bleibt unveraendert.
 """
 from .core import _CoreMixin, DeleteRefused, coa_id
-from .schema import MigrationBackupError, SchemaMixin, SchemaTooNewError
+from .schema import DatabaseNotWritableError, MigrationBackupError, SchemaMixin, SchemaTooNewError
 from .seed import SeedMixin
 from .receipts import ReceiptsMixin
 from .document_readings import DocumentReadingsMixin
@@ -42,4 +42,4 @@ class Database(SchemaMixin, SeedMixin, ReceiptsMixin, DocumentReadingsMixin, Wor
     pass
 
 
-__all__ = ["Database", "DeleteRefused", "MigrationBackupError", "SchemaTooNewError", "TaxRateRefused", "coa_id"]
+__all__ = ["Database", "DatabaseNotWritableError", "DeleteRefused", "MigrationBackupError", "SchemaTooNewError", "TaxRateRefused", "coa_id"]

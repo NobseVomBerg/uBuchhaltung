@@ -181,7 +181,7 @@ def test_a_file_whose_name_fits_two_invoices_stays(world):
     """``26R1/07`` und ``26R107`` ergeben denselben Dateinamen; der gespeicherte Pfad der ersten zeigt noch auf den Ordner vor einem Umzug."""
     other, (path, _) = filed('invoice', world, invoiceNumber='26R1/07')
     doc_id = store('invoice', world, invoiceNumber='26R107')['invoice_id']
-    run_sql(world.db, "UPDATE Invoices SET PDFPath = '/umgezogen/26R107.pdf', XMLPath = NULL WHERE ID = ?", other)
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ?, XMLPath = NULL WHERE ID = ?', '/umgezogen/invoices/2026/' + os.path.basename(path), other)
     assert stored_invoice_path(world.db, other, 'pdf')[0] == path
 
     store('invoice', world, doc_id, invoiceNumber='26R107', paymentTerms='Danke')
