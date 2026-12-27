@@ -67,7 +67,7 @@ def test_what_the_app_books_and_prints_for_one_tax_rate_is_what_it_did_at_2_6_6(
     monkeypatch.setattr('db.invoices.new_invoice_payment', lambda accounts, invoice_date: {})
     # Ebenso der Schritt, mit dem das Entfernen einer Zahlung Beleg-Nr., Kunde und Kontierung der Rechnung wieder von der Bankbewegung nimmt: In der Datei bleiben sie dort stehen.
     # Geprüft ist er in ``tests/test_payment_removed.py``.
-    monkeypatch.setattr(Database, '_erase_traces', lambda self, conn, booking_id, traces: None)
+    monkeypatch.setattr(Database, '_erase_traces', lambda self, *args: None)
     snapshot = json.loads(helpers.json_text(helpers.build_snapshot(tmp_db, key)))    # die Form der Datei: Schlüssel als Text, Tupel als Listen
     if WRITE:
         _write_case(key, snapshot)

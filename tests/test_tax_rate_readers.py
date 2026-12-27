@@ -92,6 +92,8 @@ READERS = {
                                                  '(_mixed_receivable_accounts), nie den Kopfsatz; ein Beleg mit einem Satz und Momentaufnahme der Stammdaten '
                                                  'bekommt – wie beim Versenden (_send_key, _entry_receivable_accounts) – das Wartekonto genau seines Satzes '
                                                  '(nicht _tax_rate_key, der auf ganze Prozent rundet)'),
+    ('db/invoices.py', '_booked_receivable'): ('Forderung vergleichen: das Wartekonto, auf das die Rechnung bucht; bei einem Beleg mit Steuersatz je Position (MixedTaxRates) '
+                                               'die Wartekonten seiner Satzgruppen, nie das des Kopfsatzes'),
     ('db/invoices.py', '_receivable_fields'): ('Forderung buchen und vergleichen: Satz und Steuer der Forderungszeile; bei einem Beleg mit Steuersatz je Position (MixedTaxRates) '
                                                'die der Satzgruppe (je Gruppe eine Zeile), nie der Kopfsatz'),
     ('db/invoices.py', '_learned_revenue_row'): ('Erlöskonto lernen (``_learned_revenue_coa`` liest die ID daraus): Der Satz der Rechnung bestimmt den Schlüssel; bei '
