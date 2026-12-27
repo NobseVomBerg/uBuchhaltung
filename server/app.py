@@ -1305,7 +1305,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             else:
                 content_type, disposition = 'application/octet-stream', 'attachment'
             with opened.source as source:
-                name = str(row[3] or '').strip() or opened.name
+                name = receipt_files.download_name(row[3], opened.name)
                 disposition_header, filename_header = content_disposition(disposition, name), quote(name, safe='')
                 previous_timeout = self.connection.gettimeout()
                 try:
@@ -2077,7 +2077,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
                 hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageReceipts(db, date_from, date_to, err=qs.get("err", [None])[0],
-                                               msg=qs.get("msg", [None])[0]), headers=hdrs)
+                                               msg=qs.get("msg", [None])[0], saved=qs.get("saved", [None])[0]), headers=hdrs)
             elif route in _SEARCH_PATHS:
                 # Rein lesend, aber mit Herkunftsprüfung wie die Datei eines Belegs: die Treffer sind Daten des Benutzers
                 suggestions = route == "/receipts/suggestions"
@@ -2102,7 +2102,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(status_code, body, content_type="application/json")
             elif self.path.startswith("/receipts/edit"):
                 qs = self._query()
-                self.respond(200, PageReceiptEdit(db, _id_param(qs), uploaded=_uploaded_param(qs)))
+                date_from, date_to, _ = resolve_period({}, self.headers.get('Cookie'))
+                self.respond(200, PageReceiptEdit(db, _id_param(qs), uploaded=_uploaded_param(qs), period=(date_from, date_to)))
             elif self.path == "/transactions" or self.path.startswith("/transactions?"):
                 qs = self._query()
                 date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))

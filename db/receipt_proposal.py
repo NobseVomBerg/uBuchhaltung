@@ -90,7 +90,7 @@ def proposal_refusal(reading, reader_version, bank_amount, bank_currency, has_ch
     (``has_children``: auch ein gesperrter Zahlungssatz ist einer); ihre Währung ist nicht Euro (leer gilt als Euro); ihr Betrag ist keine ganze Zahl
     ungleich 0; die Lesung ist nicht brauchbar (``usable_gross``: Status ``ok``, Währung leer oder ``EUR``, Brutto ungleich 0); sie stammt von älteren
     Regeln als ``reader_version``; ihr Brutto ist nicht der Betrag der Bank auf den Cent (Skonto, Teilzahlung); die Zahlungsrichtung passt nicht zur Art
-    (``direction_fits``: Rechnung erwartet einen Ausgang, Gutschrift einen Eingang)."""
+    (``direction_fits``: Rechnung erwartet einen Ausgang, Gutschrift und Rechnung mit negativem Brutto einen Eingang)."""
     if has_children:
         return REFUSE_HAS_ROWS
     if ('' if bank_currency is None else str(bank_currency).strip().upper()) not in ('', 'EUR'):
@@ -105,7 +105,7 @@ def proposal_refusal(reading, reader_version, bank_amount, bank_currency, has_ch
         return REFUSE_OUTDATED
     if abs(gross) != abs(bank_amount):
         return REFUSE_AMOUNT
-    if not direction_fits(reading.get('Kind'), bank_amount):
+    if not direction_fits(reading.get('Kind'), bank_amount, gross):
         return REFUSE_DIRECTION
     return None
 

@@ -1000,7 +1000,7 @@ def test_to_row_has_exactly_the_columns_and_json_for_raw():
             row['InvoiceNumber'], row['Kind'], row['Text']) == (
         'ok', 'einvoice_cii', receipt_reading.READER_VERSION, '2026-03-04', 1190000, 1000000, 190000, 0.19, 'EUR',
         'Muster GmbH', 'DE123456789', 'R-100', 'invoice', None)
-    assert receipt_reading.READER_VERSION == 1
+    assert receipt_reading.READER_VERSION == 2
     raw = json.loads(row['Raw'])
     assert raw['notes'] == [] and raw['checks'] == {'sum': 'ok'} and raw['fields'] == json.loads(
         json.dumps(reading.raw['fields']))

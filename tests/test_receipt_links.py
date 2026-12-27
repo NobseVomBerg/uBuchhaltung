@@ -26,6 +26,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import unicodedata
 import urllib.parse
 from decimal import Decimal
 
@@ -529,6 +530,17 @@ def test_the_search_ignores_the_spelling_even_for_umlauts_and_sharp_s(tmp_db):
     assert find_bookings(tmp_db, 'er-7') == [owner]
 
 
+def test_an_umlaut_is_found_whether_it_is_stored_as_one_character_or_as_two(tmp_db):
+    """Dateinamen vom Mac tragen „ü“ als „u“ mit zwei Punkten dahinter: Sie sehen gleich aus und werden gleich gefunden."""
+    apart = unicodedata.normalize('NFD', 'Müller Büro.pdf')
+    assert apart != 'Müller Büro.pdf'
+    whole, split = add_receipt(tmp_db, 'R-1', filename='Müller Büro.pdf'), add_receipt(tmp_db, 'R-2', filename=apart)
+    for query in ('Müller', 'MÜLLER', unicodedata.normalize('NFD', 'büro')):
+        assert find_receipts(tmp_db, query) == [split, whole], query
+    booking = add_booking(tmp_db, recipient_client=unicodedata.normalize('NFD', 'Müller & Söhne'))
+    assert find_bookings(tmp_db, 'söhne') == [booking]
+
+
 def test_percent_and_underscore_are_ordinary_characters_in_the_search(tmp_db):
     percent = add_receipt(tmp_db, 'R-1', info='100% sicher')
     underscore = add_receipt(tmp_db, 'R-2', info='a_b')
@@ -555,7 +567,19 @@ def test_a_date_or_the_start_of_one_finds_the_receipts_and_bookings_of_that_time
     assert find_bookings(tmp_db, '2026-05') == [booking] and find_bookings(tmp_db, '2026-06-01') == [other]
 
 
-@pytest.mark.parametrize('query', ['12,50', '-12.50', '12.5', '+12,5', ' 12,50 '])
+@pytest.mark.parametrize('query, found', [
+    ('4.3.2026', ['R-2']), ('04.03.2026', ['R-2']), ('04.03.26', ['R-2']), ('03.2026', ['R-1', 'R-2']), ('3/2026', ['R-1', 'R-2']), ('4.3.2024', []), ('31.2.2026', []),
+    ('4.3.', []), ('3.26', [])])
+def test_a_german_date_or_month_finds_the_same_as_the_stored_form(tmp_db, query, found):
+    for number, date in (('R-1', '2026-03-28'), ('R-2', '2026-03-04'), ('R-3', '2026-04-01'), ('R-4', '2025-03-04')):
+        add_receipt(tmp_db, number, date=date)
+        add_booking(tmp_db, date_booking=date, document_number=number)
+    numbers = {row[0]: row[1] for row in tmp_db.fetch_receipts()}
+    assert [numbers[receipt] for receipt in find_receipts(tmp_db, query)] == found
+    assert [number_of(tmp_db, booking) for booking in find_bookings(tmp_db, query)] == found
+
+
+@pytest.mark.parametrize('query', ['12,50', '-12.50', '12.5', '+12,5', ' 12,50 ', '12,50 €', '12,50€', '€ 12,50', '12,50 EUR', 'EUR 12,50', '-12,50 eur'])
 def test_an_amount_finds_the_bookings_with_that_amount_whatever_the_sign(tmp_db, query):
     paid = add_booking(tmp_db, amount=Decimal('-12.50'))
     received = add_booking(tmp_db, amount=Decimal('12.50'))
@@ -573,6 +597,9 @@ def test_the_search_term_is_read_as_text_date_and_amount_where_it_can_be():
     assert receipt_links.search_terms('abc1') == ('abc1', None, None)                 # mit Ziffer, aber kein Betrag
     assert receipt_links.search_terms('') == ('', None, None)
     assert receipt_links.search_terms('١٢')[2] is None                                # Ziffern anderer Schriften sind kein Betrag
+    assert receipt_links.search_terms('5.3.2026') == ('5.3.2026', '2026-03-05', None)  # der Text bleibt, wie er eingegeben ist
+    assert receipt_links.search_terms('12 €') == ('12 €', None, 120000) and receipt_links.search_terms('€') == ('€', None, None)
+    assert receipt_links.search_terms('12 € 5')[2] is None and receipt_links.search_terms('12€50')[2] is None and receipt_links.search_terms('12 EURO')[2] is None and receipt_links.search_terms('NEUR 12')[2] is None
 
 
 def test_results_come_newest_first_and_the_limit_applies(tmp_db):

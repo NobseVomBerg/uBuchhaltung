@@ -648,22 +648,25 @@ def test_a_credit_note_is_named_and_an_unknown_kind_is_left_out():
     assert 'Art' not in {f['label'] for f in payload_of(Kind='sonstiges')['fields']}
 
 
+VERSION = receipt_reading.READER_VERSION            # die Leseregeln von heute; davor: „(ältere Regeln)“
+
+
 @pytest.mark.parametrize('summary, text', [
-    (('ok', 1190000, 'EUR', 'Muster GmbH', 1), '119,00 EUR · Muster GmbH'),
-    (('ok', 1190000, None, None, 1), '119,00'),
-    (('ok', None, 'EUR', 'Muster GmbH', 1), 'Muster GmbH'),
-    (('ok', None, None, None, 1), 'gelesen'),
-    (('ok', None, None, '   ', 1), 'gelesen'),
-    (('ok', 1190000, 'EUR', 'x' * 30, 1), '119,00 EUR · ' + 'x' * 30),
-    (('ok', 1190000, 'EUR', 'x' * 31, 1), '119,00 EUR · ' + 'x' * 29 + '…'),
-    (('ok', 1190000, 'EUR', 'Muster GmbH', 0), '119,00 EUR · Muster GmbH (ältere Regeln)'),
-    (('no_text', None, None, None, 1), 'nicht lesbar (kein Text – Scan oder Bild)'),
-    (('empty', 1190000, 'EUR', 'Muster GmbH', 1), 'nichts gefunden'),
-    (('failed', None, None, None, 0), 'Lesen fehlgeschlagen (ältere Regeln)'),
-    (('unsupported', None, None, None, 1), 'nicht lesbar (Dateityp)'),
-    (('too_large', None, None, None, 1), 'nicht gelesen (zu groß oder zu aufwendig)'),
-    (('seltsam', None, None, None, 1), 'unbekannter Stand'),
-    ((None, None, None, None, 1), 'unbekannter Stand')])
+    (('ok', 1190000, 'EUR', 'Muster GmbH', VERSION), '119,00 EUR · Muster GmbH'),
+    (('ok', 1190000, None, None, VERSION), '119,00'),
+    (('ok', None, 'EUR', 'Muster GmbH', VERSION), 'Muster GmbH'),
+    (('ok', None, None, None, VERSION), 'gelesen'),
+    (('ok', None, None, '   ', VERSION), 'gelesen'),
+    (('ok', 1190000, 'EUR', 'x' * 30, VERSION), '119,00 EUR · ' + 'x' * 30),
+    (('ok', 1190000, 'EUR', 'x' * 31, VERSION), '119,00 EUR · ' + 'x' * 29 + '…'),
+    (('ok', 1190000, 'EUR', 'Muster GmbH', VERSION - 1), '119,00 EUR · Muster GmbH (ältere Regeln)'),
+    (('no_text', None, None, None, VERSION), 'nicht lesbar (kein Text – Scan oder Bild)'),
+    (('empty', 1190000, 'EUR', 'Muster GmbH', VERSION), 'nichts gefunden'),
+    (('failed', None, None, None, VERSION - 1), 'Lesen fehlgeschlagen (ältere Regeln)'),
+    (('unsupported', None, None, None, VERSION), 'nicht lesbar (Dateityp)'),
+    (('too_large', None, None, None, VERSION), 'nicht gelesen (zu groß oder zu aufwendig)'),
+    (('seltsam', None, None, None, VERSION), 'unbekannter Stand'),
+    ((None, None, None, None, VERSION), 'unbekannter Stand')])
 def test_the_text_of_the_list_column(summary, text):
     assert receipt_reader.summary_text(summary) == text
 
@@ -945,7 +948,8 @@ def test_the_list_reader_goes_one_receipt_at_a_time_with_the_busy_rules_of_the_r
     assert 'data.busy && attempts < READ_MAX_ATTEMPTS' in READ_JS and 'setTimeout(next, READ_BUSY_WAIT)' in READ_JS
     assert "progress.textContent = 'Lese Beleg ' + (position + 1) + ' von ' + ids.length + ' …';" in READ_JS
     assert "cancel.textContent = 'Abbrechen';" in READ_JS and 'cancelled = true;' in READ_JS and 'if (cancelled || position >= ids.length)' in READ_JS
-    assert ".catch(function () { return null; })" in READ_JS and 'counts.failed += 1;' in READ_JS         # ein Fehler zählt und hält nichts an
+    # ein Fehler zählt und hält nichts an – nur eine abgelaufene Anmeldung beendet die Schleife (``tests/test_upload_feedback.py`` lässt das Skript laufen)
+    assert ".catch(function (error) { return error && error.expired ? error : null; })" in READ_JS and 'counts.failed += 1;' in READ_JS
     assert "counts.read + ' gelesen, ' + counts.unreadable + ' nicht lesbar'" in READ_JS
     assert 'location.reload()' in READ_JS and 'if (typeof done ===' in READ_JS
 

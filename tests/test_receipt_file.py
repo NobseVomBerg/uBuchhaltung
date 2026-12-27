@@ -127,6 +127,17 @@ def test_without_a_name_the_file_name_on_disk_is_used(server_port, auto_login):
     assert resp.headers['Content-Disposition'].startswith('attachment; filename="26B001_rechnung.pdf"')
 
 
+@pytest.mark.parametrize('stored, shown, expected', [
+    ('26B001_rechnung.pdf', '20260304 Muster GmbH (Toner)', '20260304 Muster GmbH (Toner).pdf'),       # so schlägt es die Maske vor: ohne Endung
+    ('26B001_rechnung.pdf', 'Rechnung 4.3.2026', 'Rechnung 4.3.2026.pdf'), ('26B001_foto.JPG', 'foto.jpg', 'foto.jpg'), ('26B001_foto.jpg', 'Foto.JPG', 'Foto.JPG'),
+    ('26B001_rechnung.pdf', 'rechnung.txt', 'rechnung.txt.pdf'),                                       # die Datei bestimmt die Endung, nicht der Name
+    ('26B001_ohne_endung', 'Notiz', 'Notiz'), ('26B001_archiv.tar.gz', 'Archiv', 'Archiv.gz'), ('26B001_rechnung.pdf', '  ', '26B001_rechnung.pdf')])
+def test_the_download_carries_the_extension_of_the_stored_file(server_port, auto_login, stored, shown, expected):
+    receipt = add(auto_login.db, 'Belege/2026/' + stored, filename=shown)
+    for address in (url(receipt), url(receipt, 1)):
+        assert urllib.parse.unquote(get(server_port, address).headers['X-Filename']) == expected
+
+
 def test_the_connection_stays_usable_after_a_whole_download(server_port, auto_login):
     from tests.http_client import KeepAlive
     receipt = add(auto_login.db, 'Belege/2026/26B001_a.pdf', os.urandom(300_000))

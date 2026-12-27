@@ -18,7 +18,8 @@ Punkte (und je eine Begründung als fester Satz) gibt es für:
   (bis ``POINTS_DATE``, je ``DATE_STEP_DAYS`` Tage Abstand einer weniger).
 
 Die Belegart bestimmt die erwartete Zahlungsrichtung: Eine Rechnung (oder ein Beleg ohne Art) wird bezahlt – erwartet wird ein Ausgang
-(Betrag < 0) –, bei einer Gutschrift kommt Geld herein (Betrag > 0). Passt die Richtung nicht, trägt der Vorschlag die Begründung
+(Betrag < 0) –, bei einer Gutschrift und bei einer Rechnung mit negativem Brutto (Korrekturrechnung, Guthaben) kommt Geld herein (Betrag > 0).
+Passt die Richtung nicht, trägt der Vorschlag die Begründung
 ``REASON_DIRECTION`` und steht hinter denen mit passender Richtung; ausgeschlossen wird er nicht.
 
 Eine Buchung, die schon einen Beleg trägt, steht immer hinter allen anderen. Gerechnet wird in einem Durchgang: Wortmenge und
@@ -149,14 +150,15 @@ def usable_gross(reading) -> int | None:
     return gross if is_int(gross) and gross != 0 else None
 
 
-def direction_fits(kind, amount) -> bool:
-    """Passt die Zahlungsrichtung einer Buchung zur Belegart? ``kind`` ist ``Kind`` der Lesung: Eine Rechnung (``invoice``, auch leer)
-    wird bezahlt, erwartet wird ein Ausgang (``amount`` < 0); eine Gutschrift (``credit_note``) bringt Geld herein (``amount`` > 0).
-    Ein Betrag, der keine ganze Zahl ist, und eine unbekannte Art „passen“: Es wird nichts geraten."""
+def direction_fits(kind, amount, gross=None) -> bool:
+    """Passt die Zahlungsrichtung einer Buchung zum Beleg? ``kind`` und ``gross`` sind ``Kind`` und ``GrossMinor`` der Lesung: Eine Rechnung (``invoice``,
+    auch leer) wird bezahlt, erwartet wird ein Ausgang (``amount`` < 0) – mit negativem Brutto (Korrekturrechnung, Abrechnung mit Guthaben) kommt das Geld
+    zurück, erwartet wird ein Eingang. Eine Gutschrift (``credit_note``) bringt immer Geld herein (``amount`` > 0): Manche druckt ihren Betrag mit Minus, manche
+    ohne. Ein Betrag, der keine ganze Zahl ist, und eine unbekannte Art „passen“: Es wird nichts geraten."""
     if not is_int(amount):
         return True
     if kind is None or kind == '' or kind == 'invoice':
-        return amount < 0
+        return amount > 0 if is_int(gross) and gross < 0 else amount < 0
     if kind == 'credit_note':
         return amount > 0
     return True
@@ -185,12 +187,12 @@ def text_field(candidate: dict, key: str) -> str:
     return _text(candidate.get(key))[:MAX_FIELD_LENGTH]
 
 
-def _rate(candidate, target: int, day: datetime.date | None, number: str, document_words: frozenset[str],
-          kind) -> Suggestion | None:
+def _rate(candidate, day: datetime.date | None, number: str, document_words: frozenset[str],
+          kind, gross: int) -> Suggestion | None:
     if not isinstance(candidate, dict):
         return None
     booking_id, amount = candidate.get('id'), candidate.get('amount')
-    if not is_int(booking_id) or not is_int(amount) or abs(amount) != target:
+    if not is_int(booking_id) or not is_int(amount) or abs(amount) != abs(gross):
         return None
     score = 0
     reasons = [REASON_AMOUNT]
@@ -209,7 +211,7 @@ def _rate(candidate, target: int, day: datetime.date | None, number: str, docume
         if -WINDOW_DAYS_BEFORE <= distance <= WINDOW_DAYS_AFTER:
             score += max(0, POINTS_DATE - abs(distance) // DATE_STEP_DAYS)
             reasons.append(_day_reason(distance))
-    mismatch = not direction_fits(kind, amount)
+    mismatch = not direction_fits(kind, amount, gross)
     if mismatch:
         reasons.append(REASON_DIRECTION)
     linked = bool(candidate.get('linked'))
@@ -227,7 +229,7 @@ def _order(suggestion: Suggestion) -> tuple:
 def rank_candidates(reading: dict, candidates: list[dict], doc_date: str | None) -> list[Suggestion]:
     """Die Kandidaten in eine Rangfolge bringen: höchstens ``MAX_SUGGESTIONS`` Vorschläge, nach ``(schon verknüpft, Richtung passt
     nicht, −Punkte, Abstand zum Belegdatum, ID)`` – die verknüpften zuletzt, innerhalb davon die mit unpassender Zahlungsrichtung
-    (``direction_fits``, nach ``Kind`` der Lesung) hinter denen mit passender.
+    (``direction_fits``, nach ``Kind`` und Vorzeichen des Brutto) hinter denen mit passender.
 
     ``reading``: die Lesung des Belegs (``Database.get_document_reading``). Ohne brauchbaren Bruttobetrag (``usable_gross``: Status
     ``ok``, Währung leer oder ``EUR``, Betrag ungleich 0) gibt es keine Vorschläge. ``doc_date``: das maßgebliche Datum des Belegs
@@ -248,5 +250,5 @@ def rank_candidates(reading: dict, candidates: list[dict], doc_date: str | None)
     document_words = name_words(_text(reading.get('SenderName')) + ' ' + _text(reading.get('Text')))
     day = iso_day(doc_date)
     kind = reading.get('Kind')
-    rated = (_rate(candidate, abs(gross), day, number, document_words, kind) for candidate in candidates)
+    rated = (_rate(candidate, day, number, document_words, kind, gross) for candidate in candidates)
     return heapq.nsmallest(MAX_SUGGESTIONS, (suggestion for suggestion in rated if suggestion is not None), key=_order)

@@ -34,7 +34,7 @@ from .import_preview import (UploadClassifier, bank_stock_for, classify_duplicat
                              match_account)
 from .period import parse_iso_date, valid_period
 from .richtext import sanitize_richtext as _sanitize_richtext
-from .upload_handler import STATEMENTS_DEMO_REFUSED
+from .upload_handler import RECEIPT_NO_NUMBER_HINT, STATEMENTS_DEMO_REFUSED
 from db import Database
 from db import datev_keys
 from db import receipt_proposal
@@ -85,15 +85,33 @@ def handle_add_receipt(db, post_data):
 
     Die Nummer wird verbraucht (``Database.insert_receipt_entry``). Ist die Nummer des Formulars noch der Vorschlag, den es beim
     Öffnen bekam (verstecktes Feld ``number_suggestion``), zählt sie nicht als eigene: Ein zweites Fenster kann ihn inzwischen
-    verbraucht haben, vergeben wird frisch. Einen Pfad nimmt der Handler nicht an – ein mitgeschicktes ``path`` wird überhört."""
-    if parse_iso_date(_form_text(post_data, "date")) is None:
+    verbraucht haben, vergeben wird frisch – und ein Beleg aus dem Vorjahr bekommt eine Nummer seines Jahres. Ist die vergebene Nummer
+    nicht die, die das Formular zeigte, sagt es die Seite (``receipt_added_message``): Sie steht vielleicht schon auf dem Papier. Einen Pfad
+    nimmt der Handler nicht an – ein mitgeschicktes ``path`` wird überhört."""
+    day = _form_text(post_data, "date")
+    if parse_iso_date(day) is None:
         return 400, RECEIPT_DATE_INVALID
-    number = _form_text(post_data, "number")
-    if number == _form_text(post_data, "number_suggestion"):
-        number = None
-    db.insert_receipt_entry(number, _form_text(post_data, "date"), _form_text(post_data, "filename"),
-                            _form_text(post_data, "info"))
-    return 303, "/receipts"
+    shown = _form_text(post_data, "number")
+    requested = None if shown == _form_text(post_data, "number_suggestion") else shown
+    _receipt_id, number = db.insert_receipt_entry(requested, day, _form_text(post_data, "filename"), _form_text(post_data, "info"))
+    return 303, _receipts_location(receipt_added_message(db, shown.strip(), number, day), post_data)
+
+
+def _receipts_location(message, post_data):
+    """Die Adresse der Belegliste nach dem Speichern. ``message`` steht als ``msg=`` darin – die Seite zeigt es nur über ``script_json`` und ``appMsg``. Liegt der
+    Beleg nicht im Zeitraum, den die Liste zeigte (Felder ``from``/``to``), steht dort auch sein Tag (``saved=``), und die Seite sagt, warum er fehlt
+    (``pages_worktime.saved_note``)."""
+    period = valid_period(_form_text(post_data, "from"), _form_text(post_data, "to"))
+    args = f"&msg={quote(message, safe='')}" if message else ''
+    if period is not None:
+        args += _saved_args(_form_text(post_data, "date"), *period)
+    return "/receipts" + args.replace('&', '?', 1)
+
+
+# Meldungen zu „Neuer Beleg“ (feste Sätze, eingesetzt werden nur Nummern): Die vergebene Nummer ist nicht die, die das Formular zeigte
+RECEIPT_NUMBER_OF_YEAR = 'Der Beleg hat die Nummer {new} bekommen, nicht {shown}: Sein Datum liegt in einem anderen Jahr.'
+RECEIPT_NUMBER_NEXT = 'Der Beleg hat die Nummer {new} bekommen, nicht {shown}: Das ist inzwischen die nächste freie.'
+RECEIPT_NUMBER_GIVEN = 'Der Beleg hat die Nummer {new} bekommen.'
 
 # Meldungen zu „Beleg ändern“ (feste Sätze, eingesetzt wird nur eine Nummer): Wechselt das Datum eines Belegs mit unveränderter Nummer in ein
 # anderes Jahr, bekommt er die nächste Nummer des Kreises dieses Jahres – oder behält seine, und die Seite sagt, warum (``Database.update_receipt``)
@@ -109,6 +127,19 @@ def _shown_number(number):
     """Eine Nummer für die Meldung: höchstens ``RECEIPT_NUMBER_SHOWN`` Zeichen, ein längerer Rest wird zu „…“."""
     text = str(number or '')
     return text if len(text) <= RECEIPT_NUMBER_SHOWN else text[:RECEIPT_NUMBER_SHOWN - 1] + '…'
+
+
+def receipt_added_message(db, shown, number, day):
+    """Die Meldung zu einem neuen Beleg, wenn seine Nummer (``number``) nicht die ist, die das Formular zeigte (``shown``, leer: es stand keine da) – sonst ``None``.
+    ``day``: sein Datum. Liegt es in einem Jahr mit einem anderen Nummernkreis als das laufende, ist das der Grund."""
+    if number == shown:
+        return None
+    if not number:
+        return RECEIPT_NO_NUMBER_HINT
+    if not shown:
+        return RECEIPT_NUMBER_GIVEN.format(new=_shown_number(number))
+    other_year = db.peek_next_number('receipt_company', int(day[:4]))[1] != db.peek_next_number('receipt_company')[1]
+    return (RECEIPT_NUMBER_OF_YEAR if other_year else RECEIPT_NUMBER_NEXT).format(new=_shown_number(number), shown=_shown_number(shown))
 
 
 def receipt_update_message(result):
@@ -132,8 +163,7 @@ def handle_update_receipt(db, post_data):
     älteren Stand zeigt als den gespeicherten (``RECEIPT_CHANGED``). Den gespeicherten Pfad ändert das Formular nie – ein
     mitgeschicktes ``path`` wird überhört; ihn ändert nur ``Database.update_receipt``, wenn die Datei mit einer neuen Nummer umzieht.
 
-    Weiter auf die Belegliste (``/receipts``); gibt es etwas zu melden (``receipt_update_message``), steht es als ``?msg=`` in der Adresse –
-    die Seite zeigt es nur über ``script_json`` und ``appMsg``."""
+    Weiter auf die Belegliste (``_receipts_location``), mit der Meldung, wenn es etwas zu sagen gibt (``receipt_update_message``)."""
     receipt_id = _form_id(post_data.get("id", [""])[0])
     if receipt_id is None:
         return 400, INVALID_REQUEST
@@ -146,8 +176,7 @@ def handle_update_receipt(db, post_data):
                                    _form_text(post_data, "filename"), _form_text(post_data, "info"), loaded_state(post_data))
     except RecordChanged:
         return 400, RECEIPT_CHANGED
-    message = receipt_update_message(result) if result.found else None
-    return 303, "/receipts" if message is None else f"/receipts?msg={quote(message, safe='')}"
+    return 303, _receipts_location(receipt_update_message(result) if result.found else None, post_data)
 
 
 def delete_receipt_with_file(db, receipt_id):

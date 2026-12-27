@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 import uuid
 from datetime import datetime
 
@@ -192,6 +193,7 @@ const sandbox = {
   // die Helfer des Seitenfußes (``pages.appUploadAttempt``/``appUploadReason``): eine feste Kennung, der Satz des Servers aus dem Szenario
   appUploadAttempt: () => 'ab'.repeat(16),
   appUploadReason: attempt => { asked.push(attempt); return Promise.resolve(scenario.reason || ''); },
+  window: {addEventListener() {}},
   console: {log() {}},
 };
 vm.createContext(sandbox);
@@ -343,6 +345,171 @@ def test_a_network_error_is_shown_and_nothing_reloads(server_port, auto_login, t
     assert [(note['text'], note['className']) for note in out['notes']] == [
         ('Fehler beim Hochladen: Error: offline', 'errorColor')]
     assert out['delays'] == []
+
+
+# ── Eine Ablage, ein Upload: gesperrt vom Abschicken bis zum Ende des Lesens ───
+# Jede Anfrage bleibt offen, bis ein Schritt sie beantwortet. Nach jedem Schritt steht da, was der Nutzer sieht und was unterwegs ist.
+STEPS = r"""
+const vm = require('vm');
+const fs = require('fs');
+const [, , sourceFile, stepsFile] = process.argv;
+function element(tag) {
+  const node = {tagName: tag, className: '', children: [], listeners: {}, disabled: false, hidden: false, value: 'C:/auswahl.pdf', classList: {add() {}, remove() {}},
+                addEventListener(name, handler) { this.listeners[name] = handler; }, appendChild(child) { this.children.push(child); return child; }};
+  let text = '';
+  Object.defineProperty(node, 'textContent', {get() { return text + node.children.map(child => child.textContent).join(' / '); }, set(value) { text = value; node.children = []; }});
+  return node;
+}
+const byId = {}, open = [], sent = [], messages = [], hrefs = [], delays = [], pageListeners = {};
+const answer = body => ({ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(body))});
+const sandbox = {
+  document: {body: element('body'), getElementById: id => byId[id] || (byId[id] = element('div')), createElement: tag => element(tag)},
+  window: {addEventListener(name, handler) { pageListeners[name] = handler; }},
+  location: {reload() { hrefs.push('neu laden'); }, set href(value) { hrefs.push(value); }},
+  setTimeout: (fn, delay) => { delays.push(delay); }, FormData: class { append() {} },
+  fetch: url => { sent.push(url); return new Promise((resolve, reject) => open.push({resolve, reject})); },
+  appMsg: (text, kind) => messages.push([text, kind]), appUploadAttempt: () => 'ab'.repeat(16), appUploadReason: () => Promise.resolve(''), console: {log() {}},
+  A: [{name: 'a.pdf'}], B: [{name: 'b.pdf'}],
+  drop: files => byId.dropZone.listeners.drop({preventDefault() {}, stopPropagation() {}, dataTransfer: {files}}),
+  created: (...ids) => open.shift().resolve(answer({success: true, files: ids.map(id => ({filename: 'x.pdf', status: 'created', id, number: '26B00' + id, date: '2026-03-04', dateRead: true}))})),
+  warned: id => open.shift().resolve(answer({success: true, files: [{filename: 'x.pdf', status: 'created', id, number: '', date: '2026-03-04', dateRead: true, hint: 'ein Hinweis'}]})),
+  read: () => open.shift().resolve(answer({success: true, reading: {status: 'ok'}})),
+  refuse: () => open.shift().resolve({ok: false, status: 413, text: () => Promise.resolve('{"error": "Zu groß."}')}),
+  broken: () => open.shift().reject(new Error('offline')),
+  expired: () => { const error = new Error('Die Anmeldung ist abgelaufen.'); error.readable = true; error.expired = true; open.shift().reject(error); },
+  back: () => pageListeners.pageshow({persisted: true}),
+  leave: () => pageListeners.beforeunload({preventDefault() { messages.push('Seite verlassen?'); }}),
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
+(async () => {
+  const out = [];
+  for (const step of JSON.parse(fs.readFileSync(stepsFile, 'utf8'))) {
+    vm.runInContext(step, sandbox);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    out.push({locked: byId.fileButton.disabled, choice: byId.fileInput.value, sent: sent.splice(0), messages: messages.splice(0), hrefs: hrefs.splice(0), delays: delays.splice(0),
+              status: byId.uploadStatus ? byId.uploadStatus.textContent : '', box: byId.readBox ? byId.readBox.textContent : ''});
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+BUSY = ['Gerade werden Belege hochgeladen oder gelesen – bitte warten.', 'warn']
+UPLOAD, READ = '/receipts/upload', '/receipts/read'
+
+
+def run_steps(tmp_path, port, *steps):
+    paths = [tmp_path / name for name in ('steps.js', 'page.js', 'steps.json')]
+    for path, text in zip(paths, (STEPS, receipts_script(port), json.dumps(['setUploadBusy(false)', *steps]))):
+        path.write_text(text, encoding='utf-8')
+    done = subprocess.run([NODE, *map(str, paths)], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)[1:]
+
+
+@NO_NODE
+def test_a_second_upload_is_refused_until_the_first_is_read_and_its_receipt_opens(server_port, auto_login, tmp_path):
+    """Nach dem Lesen wechselt die Seite zum Beleg: Ein zweiter Upload wäre dabei abgebrochen worden, ohne dass es jemand sieht."""
+    out = run_steps(tmp_path, server_port, 'uploadFiles(A)', 'drop(B)', 'created(7)', 'drop(B)', 'uploadFiles(B)', 'readReceipts([9])', 'read()', 'drop(B)', 'back()')
+    assert [step['sent'] for step in out] == [[UPLOAD], [], [READ], [], [], [], [], [], []]
+    assert [step['messages'] for step in out] == [[], [BUSY], [], [BUSY], [BUSY], [BUSY], [], [BUSY], []]
+    assert [step['hrefs'] for step in out if step['hrefs']] == [['/receipts/edit?id=7&uploaded=1&date_read=1'], ['neu laden']]      # über „Zurück“ kommt sie frisch wieder
+    assert all(step['locked'] for step in out)
+    assert '26B007' in out[3]['status'] and 'Lese Beleg 1 von 1' in out[3]['box']          # die abgelehnte Datei ändert nichts an der Anzeige
+
+
+@NO_NODE
+def test_leaving_the_page_asks_only_while_the_files_are_on_their_way(server_port, auto_login, tmp_path):
+    """„Beleg hinzufügen“, ein anderer Zeitraum: Der Browser bräche den Upload sonst ab. Das Lesen lässt sich nachholen, es fragt nicht nach."""
+    ask = ['Seite verlassen?']
+    out = run_steps(tmp_path, server_port, 'leave()', 'uploadFiles(A)', 'leave()', 'created(1, 2)', 'leave()', 'read()', 'read()', 'leave()')
+    assert [step['messages'] for step in out] == [[], [], ask, [], [], [], [], []]
+    for answered in ('refuse()', 'broken()'):
+        assert [step['messages'] for step in run_steps(tmp_path, server_port, 'uploadFiles(A)', 'leave()', answered, 'leave()')] == [[], ask, [], []], answered
+
+
+def test_the_locked_button_is_not_remembered_over_a_reload(server_port, auto_login):
+    """Firefox merkt sich „gesperrt“ an einem Knopf über das Neuladen hinweg, außer er trägt ``autocomplete="off"``."""
+    assert re.search(r'<button id="fileButton" autocomplete="off" ', get(server_port, '/receipts').text)
+
+
+@NO_NODE
+def test_going_back_to_a_page_that_is_free_changes_nothing(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'back()', 'uploadFiles(A)', 'refuse()', 'back()')
+    assert [step['hrefs'] for step in out] == [[], [], [], []] and 'Zu groß.' in out[3]['status']
+
+
+@NO_NODE
+def test_several_files_keep_the_place_locked_until_the_page_reloads(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'uploadFiles(A)', 'created(1, 2)', 'read()', 'read()', 'drop(B)')
+    assert [step['sent'] for step in out] == [[UPLOAD], [READ], [READ], [], []] and all(step['locked'] for step in out)
+    assert out[3]['delays'] == [3000] and out[4]['messages'] == [BUSY]
+
+
+@NO_NODE
+def test_reading_from_the_list_locks_the_place_too_and_waits_for_a_running_upload(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'readReceipts([1])', 'drop(B)', 'read()', 'drop(B)')
+    assert [step['sent'] for step in out] == [[READ], [], [], []] and [step['messages'] for step in out] == [[], [BUSY], [], [BUSY]]
+    assert all(step['locked'] for step in out) and out[2]['delays'] == [2000]              # danach lädt die Seite neu
+    waiting = run_steps(tmp_path, server_port, 'uploadFiles(A)', 'readReceipts([1])')
+    assert waiting[1]['sent'] == [] and waiting[1]['messages'] == [BUSY]
+
+
+@NO_NODE
+@pytest.mark.parametrize('answered', ['refuse()', 'broken()'])
+def test_a_refused_upload_frees_the_place_and_the_same_file_can_be_chosen_again(server_port, auto_login, tmp_path, answered):
+    out = run_steps(tmp_path, server_port, 'uploadFiles(A)', answered, 'uploadFiles(A)')
+    assert out[0]['locked'] and not out[1]['locked'] and out[1]['choice'] == '' and 'Fehler beim Hochladen' in out[1]['status']
+    assert out[2]['sent'] == [UPLOAD] and out[2]['messages'] == []
+
+
+@NO_NODE
+def test_a_result_with_a_warning_frees_the_place_because_the_page_stays(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'uploadFiles(A)', 'warned(3)', 'drop(B)', 'read()', 'uploadFiles(B)')
+    assert out[1]['locked'] and out[2]['messages'] == [BUSY]                               # noch wird gelesen
+    assert not out[3]['locked'] and out[3]['delays'] == [] and 'Liste aktualisieren' in out[3]['status'] and 'ein Hinweis' in out[3]['status']
+    assert out[4]['sent'] == [UPLOAD]
+
+
+@NO_NODE
+def test_an_expired_login_ends_the_reading_says_so_and_neither_reloads_nor_leaves(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'readReceipts([1, 2, 3])', 'read()', 'expired()')
+    assert [step['sent'] for step in out] == [[READ], [READ], []]                          # der dritte Beleg wird nicht mehr angefragt
+    assert out[2]['box'] == '1 gelesen, 0 nicht lesbar (abgebrochen). / Die Anmeldung ist abgelaufen.'
+    assert (out[2]['locked'], out[2]['delays'], out[2]['hrefs']) == (False, [], [])
+    single = run_steps(tmp_path, server_port, 'uploadFiles(A)', 'created(7)', 'expired()')
+    assert (single[2]['locked'], single[2]['delays'], single[2]['hrefs']) == (False, [], []) and '26B007' in single[2]['status']
+
+
+@NO_NODE
+def test_another_error_while_reading_counts_and_the_next_receipt_is_read(server_port, auto_login, tmp_path):
+    out = run_steps(tmp_path, server_port, 'readReceipts([1, 2])', 'broken()', 'read()')
+    assert out[1]['sent'] == [READ] and out[2]['box'] == '1 gelesen, 0 nicht lesbar, 1 fehlgeschlagen.' and out[2]['delays'] == [2000]
+
+
+# ── Das Suchfeld über der Liste ──────────────────────────────────────────────
+FILTER = r"""
+const vm = require('vm');
+const {script, rows, queries} = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
+const field = {value: ''};
+const nodes = rows.map(data => ({style: {}, getAttribute: name => data[name] || null}));
+const sandbox = {document: {getElementById: () => field, querySelectorAll: () => nodes}};
+vm.createContext(sandbox);
+vm.runInContext(script, sandbox);
+console.log(JSON.stringify(queries.map(query => { field.value = query; sandbox.filterReceipts(); return nodes.map(node => node.style.display !== 'none'); })));
+"""
+
+
+@NO_NODE
+def test_the_search_field_of_the_list_finds_an_umlaut_whether_it_is_one_character_or_two(server_port, auto_login, tmp_path):
+    (script,) = [text for text in Dom(get(server_port, '/receipts').text).scripts if 'function filterReceipts(' in text]
+    apart = unicodedata.normalize('NFD', 'Müller Büro.pdf')
+    data = {'script': script, 'rows': [{'data-filename': 'Müller Büro.pdf'}, {'data-info': apart}, {'data-number': '26B001'}],
+            'queries': ['müller', unicodedata.normalize('NFD', 'BÜRO'), '26b', '']}
+    (tmp_path / 'filter.js').write_text(FILTER, encoding='utf-8')
+    (tmp_path / 'filter.json').write_text(json.dumps(data), encoding='utf-8')
+    done = subprocess.run([NODE, str(tmp_path / 'filter.js'), str(tmp_path / 'filter.json')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [[True, True, False], [True, True, False], [False, False, True], [True, True, True]]
 
 
 # ── appMsg: Eine Meldung mit dem dritten Argument bleibt ─────────────────────

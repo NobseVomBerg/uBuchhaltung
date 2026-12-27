@@ -26,28 +26,43 @@ LINK_FAILED = 'Die Verknüpfung konnte nicht gespeichert werden. Einzelheiten st
 UNLINK_FAILED = 'Die Verknüpfung konnte nicht gelöst werden. Einzelheiten stehen im Server-Log.'
 KIND_LABELS = {'bank': 'Bankbewegung', 'child': 'Satz einer Bankbewegung', 'entry': 'Buchungssatz'}
 _DATE_PREFIX = re.compile(r'[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?')
+_DATE_GERMAN = re.compile(r'(?:([0-9]{1,2})\.)?([0-9]{1,2})[./]([0-9]{4})|([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{2})')
+_CURRENCY_MARK = re.compile(r'\A(?:€|EUR) ?|(?<=[0-9]) ?(?:€|EUR)\Z', re.IGNORECASE)      # vor oder hinter der Zahl
 
 
 def _text(value):
     return '' if value is None else str(value)
 
 
+def _date_prefix(q):
+    """Der Suchbegriff als Datum oder dessen Anfang, so wie es gespeichert ist (``JJJJ``, ``JJJJ-MM``, ``JJJJ-MM-TT``): Er steht schon so da oder deutsch
+    (``5.3.2026``, ``05.03.26``, ``03.2026``, ``03/2026``). ``None``, wenn er keines ist. Ob es den Tag gibt, ist gleich: Ein falscher findet nichts."""
+    if _DATE_PREFIX.fullmatch(q):
+        return q
+    german = _DATE_GERMAN.fullmatch(q)
+    if german is None:
+        return None
+    day, month, year, short_day, short_month, short_year = german.groups()
+    if short_year:
+        day, month, year = short_day, short_month, '20' + short_year
+    return '-'.join([year, month.zfill(2)] + ([day.zfill(2)] if day else []))
+
+
 def search_terms(q):
     """Was die Suche aus dem Suchbegriff liest: ``(text, date_prefix, amount_minor)``.
 
-    ``text`` ist der Begriff ohne Rücksicht auf die Schreibweise (``casefold``); ``date_prefix`` der Begriff selbst, wenn er ein
-    Datum oder dessen Anfang ist (``JJJJ``, ``JJJJ-MM``, ``JJJJ-MM-TT``), sonst ``None``; ``amount_minor`` der Betrag in Minor Units
-    ohne Vorzeichen, wenn der Begriff eine Ziffer enthält und als Betrag lesbar ist (``money.parse_amount``: ``12,50``, ``-12.50``,
-    ``12.5``), sonst ``None``."""
+    ``text`` ist der Begriff ohne Rücksicht auf die Schreibweise (``casefold``); ``date_prefix`` das Datum oder dessen Anfang, wenn er eines ist
+    (``_date_prefix``), sonst ``None``; ``amount_minor`` der Betrag in Minor Units ohne Vorzeichen, wenn der Begriff eine Ziffer enthält und als
+    Betrag lesbar ist (``money.parse_amount``: ``12,50``, ``-12.50``, ``12.5``) – ein ``€`` oder ``EUR`` davor oder dahinter zählt nicht mit –,
+    sonst ``None``."""
     text = q.casefold()
-    date_prefix = q if _DATE_PREFIX.fullmatch(q) else None
     amount_minor = None
     if any('0' <= char <= '9' for char in q):
         try:
-            amount_minor = to_minor(abs(parse_amount(q)))
+            amount_minor = to_minor(abs(parse_amount(_CURRENCY_MARK.sub('', q, count=1))))
         except ValueError:
             amount_minor = None
-    return text, date_prefix, amount_minor
+    return text, _date_prefix(q), amount_minor
 
 
 def file_state(stored):

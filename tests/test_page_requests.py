@@ -234,9 +234,9 @@ def test_an_expired_login_is_named_instead_of_a_technical_error(site, tmp_path):
     auth.delete_session(site.token)
 
     out = site.run(tmp_path, page, """emit('answers', [await attempt('/articles/quick-add', article), await attempt('/about')]);
-        await fetch('/articles/quick-add', article).catch(function (error) { emit('text', [appErrorText(error, 'fester Satz'), appErrorText(new Error('intern'), 'fester Satz')]); });""")
+        await fetch('/articles/quick-add', article).catch(function (error) { emit('text', [appErrorText(error, 'fester Satz'), appErrorText(new Error('intern'), 'fester Satz'), error.expired]); });""")
 
-    assert out['answers'] == ['Fehler: ' + EXPIRED] * 2 and out['text'] == [EXPIRED, 'fester Satz'] and site.names() == []
+    assert out['answers'] == ['Fehler: ' + EXPIRED] * 2 and out['text'] == [EXPIRED, 'fester Satz', True] and site.names() == []       # expired: eine Schleife hört daran auf
 
 
 @pytest.fixture
