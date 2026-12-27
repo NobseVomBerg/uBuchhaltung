@@ -17,6 +17,7 @@ tauschen die Zuordnungen.
 """
 import datetime
 import math
+import unicodedata
 
 from .matching import (FORM_LIQUID_FIRST, FORM_TRANSFER, MIRROR_FORMS, ASSET_ACCOUNT_RANGE,
                        REVENUE_ACCOUNT_RANGE)
@@ -276,10 +277,18 @@ def is_vat_row(key, kind, rate) -> bool:
     return key in VAT_KEYS or (key == 0 and kind in (KIND_VAT, KIND_INVOICE_CHAIN))
 
 
+#: Striche, die im Belegfeld ein gewöhnlicher Bindestrich sind: Der gedruckte Strich einer Nummer kommt aus einem PDF auch
+#: als weicher Trennstrich (U+00AD) an, am Zeilenende als U+0002 oder U+FFFE, ein geschützter als U+2011 oder U+2010. Wo die
+#: Zeichentabelle des Stapels einen nicht kennt (auch U+2012 und das Minuszeichen U+2212), stünde dort sonst ein „?“
+_HYPHENS = dict.fromkeys((0x02, 0xAD, 0x2010, 0x2011, 0x2012, 0x2212, 0xFFFE), '-')
+
+
 def beleg_field(text) -> str:
-    """Belegfeld 1: die Beleg-Nr. ohne Leerzeichen und anderen Leerraum, höchstens 36 Zeichen (die Länge des
-    DATEV-Feldes); sonst unverändert – WISO kürzt sie nicht auf 12 Stellen."""
-    return ''.join(str(text or '').split())[:BELEG_MAX]
+    """Belegfeld 1: die Beleg-Nr. ohne Leerzeichen und anderen Leerraum, ohne Steuerzeichen und unsichtbare
+    Formatzeichen, jeder Strich aus ``_HYPHENS`` als „-“, höchstens 36 Zeichen (die Länge des DATEV-Feldes); sonst
+    unverändert – WISO kürzt sie nicht auf 12 Stellen."""
+    return ''.join(char for char in str(text or '').translate(_HYPHENS)
+                   if not char.isspace() and unicodedata.category(char) not in ('Cc', 'Cf'))[:BELEG_MAX]
 
 
 def _number(value, lowest, highest):

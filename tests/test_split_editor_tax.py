@@ -263,6 +263,51 @@ def test_the_single_mask_refuses_it_too(db, amount, tax):
     assert query(db, 'SELECT Amount, TaxAmount FROM Bookings WHERE ID = ?', (booking,)) == [(-1190000, -190000)]
 
 
+@pytest.mark.parametrize('percent', ['5', '5.5', '7', '14', '16', '19', '28', '29', '57'])
+def test_the_single_mask_shows_the_rate_as_it_was_typed_and_saving_it_unchanged_keeps_it(db, percent):
+    """0,07 mal 100 ist als Kommazahl 7.000000000000001: Das Feld zeigt den Satz wie die Zeile des Editors, und unverändert gespeichert bleibt er derselbe."""
+    assert handle_add_transaction(db, _entry(db, '-119.00', '', tax_rate=[percent]))[0] == 303
+    [(entry, rate)] = query(db, "SELECT ID, TaxRate FROM Bookings WHERE BookingType = 'entry'")
+    post, _options = open_form(db, entry)
+    assert post['tax_rate'] == [percent] and rate == float(percent) / 100 and post['amount'] == ['-119.00']
+    submit(db, post)
+    assert query(db, 'SELECT TaxRate FROM Bookings WHERE ID = ?', (entry,)) == [(rate,)]
+
+
+@pytest.mark.parametrize('amount, tax, shown', [(-1190000, -190000, ('-119.00', '-19.00')), (-1190050, -190008, ('-119.0050', '-19.0008')), (50000000, None, ('5000.00', ''))])
+def test_the_single_mask_shows_the_amounts_in_cents_and_every_digit_that_is_stored(db, amount, tax, shown):
+    """Betrag und Steuerbetrag stehen wie in der Zeile des Editors: zwei Nachkommastellen, und alle vier nur, wenn der gespeicherte Wert Bruchteile eines Cents trägt."""
+    entry = db.insert_booking('2026-02-02', -119.00, coa_id=coa(db, 6815), booking_type='entry', tax_rate=0.19)
+    execute(db, 'UPDATE Bookings SET Amount = ?, TaxAmount = ? WHERE ID = ?', (amount, tax, entry))
+    post, _options = open_form(db, entry)
+    assert (post['amount'][0], post['tax_amount'][0]) == shown
+    submit(db, post)
+    assert query(db, 'SELECT Amount, TaxAmount FROM Bookings WHERE ID = ?', (entry,)) == [(amount, tax)]
+
+
+@pytest.mark.parametrize('stored, shown', [(0.10725, '10.72'), (0, ''), (0.0, ''), (19, '1900')])
+def test_a_rate_the_single_mask_cannot_show_exactly_stays_when_it_comes_back_unchanged(db, stored, shown):
+    """Ein Satz mit mehr als zwei Nachkommastellen, eine gespeicherte 0 oder ein Satz in Prozent (ein Altbestand): Kommt der gezeigte Text zurück, hat ihn niemand geändert – wie im Editor.
+    Ein anderer Text gilt, auch ein leerer."""
+    entry = db.insert_booking('2026-02-02', -119.00, coa_id=coa(db, 6815), booking_type='entry')
+    execute(db, 'UPDATE Bookings SET TaxRate = ? WHERE ID = ?', (stored, entry))
+    post, _options = open_form(db, entry)
+    assert post['tax_rate'] == [shown]
+    submit(db, post)
+    assert query(db, 'SELECT TaxRate, typeof(TaxRate) FROM Bookings WHERE ID = ?', (entry,)) == [(stored, 'real')]
+    for text, expected in (('7', 0.07), ('', None)):
+        submit(db, dict(open_form(db, entry)[0], tax_rate=[text]))
+        assert query(db, 'SELECT TaxRate FROM Bookings WHERE ID = ?', (entry,)) == [(expected,)]
+
+
+def test_a_stored_rate_that_is_no_number_leaves_the_field_of_the_single_mask_empty(db):
+    entry = db.insert_booking('2026-02-02', -119.00, coa_id=coa(db, 6815), booking_type='entry')
+    execute(db, "UPDATE Bookings SET TaxRate = 'x' WHERE ID = ?", (entry,))
+    post, _options = open_form(db, entry)
+    assert post['tax_rate'] == ['']
+    submit(db, post)                                                                            # und das Speichern scheitert nicht an ihm
+
+
 def test_rows_of_the_editor_without_a_bank_movement_are_refused(db):
     """Den Editor gibt es nur zu einer Bankbewegung: Ohne sie fielen die Zeilen still weg – und mit ihnen die Prüfung der Steuer."""
     entry = db.insert_booking('2026-02-02', -119.00, coa_id=coa(db, 6815), tax_rate=0.19, tax_amount=-19.00, booking_type='entry')

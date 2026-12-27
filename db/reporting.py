@@ -328,7 +328,8 @@ def _dashboard_month_list(date_from, date_to):
 
 class EuerEntry(NamedTuple):
     """Ein Satz, den ``get_euer_data`` liest (``ReportingMixin._euer_entries``), wie die Datenbank ihn trägt – die Beträge ungeprüft, der Steuerbetrag
-    und der Steuersatz ohne NULL (0). ``parent_date``: das Datum der Bankbewegung (nur Sektion 1), sonst ``None``."""
+    und der Steuersatz ohne NULL (0). ``parent_date``: das Datum der Bankbewegung (nur Sektion 1), sonst ``None``. In Sektion 3 rechnet die EÜR ohne Steuer
+    (``tax_amount`` und ``tax_rate`` sind 0); was gebucht ist, steht in ``booked_tax`` und ``booked_rate`` – für die Umsatzsteuer-Voranmeldung, die jede Steuer nennt."""
     amount: object
     coa_id: object
     counter_coa_id: object
@@ -338,6 +339,8 @@ class EuerEntry(NamedTuple):
     parent_date: object
     entry_date: object
     section: int               # 1, 2 (auch 2b) oder 3
+    booked_tax: object = 0     # nur Sektion 3
+    booked_rate: object = 0
 
 
 class EuerCashScope(NamedTuple):
@@ -371,17 +374,18 @@ class EuerTotals(NamedTuple):
 
 def _ustva_entry(booking_id, entry: EuerEntry, source: str, scan: EuerScan, coa_numbers: dict, set_date=None, document_dates=()):
     """Ein gelesener Satz als ``db.ustva.UstvaEntry``: Form und Art wie in ``get_euer_data`` (``read_entry_form``, ``is_asset_transfer``; ein Satz der Sektion 3
-    ist immer eine Umbuchung ohne Geldfluss), Kontonummern statt IDs und die Beträge streng gelesen (``_strict_minor``). Ein Datum, das kein Text ist
+    ist immer eine Umbuchung ohne Geldfluss – hier mit der Steuer, wie gebucht), Kontonummern statt IDs und die Beträge streng gelesen (``_strict_minor``). Ein Datum, das kein Text ist
     (per SQL-Konsole schreibbar), liegt in keinem Zeitraum: leerer Text. ``set_date`` (das gesetzte Vorsteuer-Datum, streng gelesen) und ``document_dates`` (die Daten der
     betrachteten Belege, ``db.ustva.document_dates_of``) bestimmen sein Vorsteuer-Datum (``db.ustva.input_tax_date``)."""
     from .ustva import UstvaEntry, input_tax_date
     form = read_entry_form(entry.stored_form, entry.coa_id, entry.counter_coa_id, scan.liquid_coa_ids)
     asset_transfer = entry.section == 3 or is_asset_transfer(entry.coa_id, entry.counter_coa_id, scan.liquid_coa_ids, scan.asset_coa_ids,
                                                               scan.pl_coa_ids, form=form)
+    tax_amount, tax_rate = (entry.booked_tax, entry.booked_rate) if entry.section == 3 else (entry.tax_amount, entry.tax_rate)
     entry_date, parent_date = [value if value is None or isinstance(value, str) else '' for value in (entry.entry_date, entry.parent_date)]
     moment = input_tax_date(set_date, document_dates, entry_date, parent_date if parent_date is not None else entry_date)
     return UstvaEntry(booking_id, source, form, coa_numbers.get(entry.coa_id), coa_numbers.get(entry.counter_coa_id), _strict_minor(entry.amount),
-                      _strict_minor(entry.tax_amount), entry.tax_rate, entry_date, parent_date, asset_transfer,
+                      _strict_minor(tax_amount), tax_rate, entry_date, parent_date, asset_transfer,
                       set_date, tuple(document_dates), moment.date, moment.origin, moment.refused)
 
 
@@ -852,7 +856,8 @@ class ReportingMixin:
         # Eine solche Umbuchung trägt keine Zahlung, also auch keine Vorsteuer: Steuerbetrag
         # und -satz bleiben außen vor, der Betrag gilt, wie gebucht, als Aufwand (sonst käme
         # z. B. aus „6220 an 0520“ +119 mit 19 % eine Vorsteuer auf 1406 dazu). Der
-        # Anlagenkauf mit Vorsteuer läuft als Kind einer Bankbewegung (Sektion 1).
+        # Anlagenkauf mit Vorsteuer läuft als Kind einer Bankbewegung (Sektion 1). Die gebuchte
+        # Steuer steht daneben (``booked_tax``): Die Voranmeldung nennt sie.
         if unfiltered:
             asset_cond, asset_params = '', []
             if asset_coa_ids:
@@ -863,7 +868,7 @@ class ReportingMixin:
             cursor.execute(f"""
               SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID,
                   EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = e.ID),
-                  e.EntryForm, e.DateBooking
+                  e.EntryForm, e.DateBooking, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0)
                 FROM Bookings e
                 WHERE e.BookingType = 'entry'
                   AND e.ParentBooking_ID IS NULL
@@ -873,7 +878,7 @@ class ReportingMixin:
                                WHERE d.Booking_ID = e.ID){asset_cond})
             """, [date_from, date_to] + asset_params)
             for (booking_id, amount, coa_id, counter_coa_id, depreciation_linked,
-                 stored_form, entry_date) in cursor.fetchall():
+                 stored_form, entry_date, booked_tax, booked_rate) in cursor.fetchall():
                 if depreciation_linked or is_asset_transfer(
                         coa_id, counter_coa_id, liquid_coa_ids, asset_coa_ids, pl_coa_ids,
                         form=read_entry_form(stored_form, coa_id, counter_coa_id,
@@ -881,7 +886,7 @@ class ReportingMixin:
                     if booking_id not in entries:          # nur ein Satz, den Sektion 3 als erste findet
                         asset_transfer_ids.add(booking_id)
                     entries.setdefault(booking_id,
-                                       EuerEntry(amount, coa_id, counter_coa_id, 0, 0, stored_form, None, entry_date, 3))
+                                       EuerEntry(amount, coa_id, counter_coa_id, 0, 0, stored_form, None, entry_date, 3, booked_tax, booked_rate))
         if only_asset_transfers:
             entries = {booking_id: entries[booking_id] for booking_id in asset_transfer_ids}
 
@@ -1379,7 +1384,8 @@ class ReportingMixin:
                     "CAST(e.Text AS BLOB), CAST(e.DocumentNumber AS BLOB) FROM Bookings e LEFT JOIN Bookings p ON p.ID = e.ParentBooking_ID "
                     f"WHERE e.ID IN ({','.join('?' * len(block))})", block).fetchall():
                 read = _read_for_input_date(cash, values[1], values[2], account_id, depreciation_linked, bank_child, standalone)
-                entry = _ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_INPUT_DATE if read else SOURCE_STANDALONE, scan, coa_numbers, set_dates[booking_id])
+                section = 3 if standalone and depreciation_linked and not read else 0                  # wie ``_euer_entries``: ein Satz des AfA-Plans ohne Bank und Kasse ist keine Zahlung
+                entry = _ustva_entry(booking_id, EuerEntry(*values, section, *values[3:5]), SOURCE_INPUT_DATE if read else SOURCE_STANDALONE, scan, coa_numbers, set_dates[booking_id])
                 row = set_date_row(entry, names, _name_text(text), _name_text(number), resolved=status == 'resolved', parent_without_account=not standalone and not bank_child,
                                    not_an_entry=book_type != 'entry')
                 if row is not None:

@@ -304,8 +304,8 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     single_month = (d_from.year == d_to.year and d_from.month == d_to.month)
 
     customers = _form_customers(db, person_id, customer)
-    own_rows = list(db.fetch_contacts(contact_type='own'))
-    own_city = (own_rows[0][7] if own_rows else '') or ''
+    own = db.get_own_contact()
+    own_city = (own[7] if own else '') or ''
     customer_city = {str(c[0]): (c[7] or '') for c in customers}
     customer_names = {c[0]: c[3] for c in customers}
 

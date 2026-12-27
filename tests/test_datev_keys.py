@@ -320,9 +320,26 @@ def test_belegfeld_without_blanks_and_up_to_36_characters(text, expected):
     assert dk.beleg_field(text) == expected
 
 
+@pytest.mark.parametrize('text, expected', [
+    ('RE\x00123\x1b\x7f', 'RE123'), ('\x00\x01', ''), ('R\x811\x9d', 'R1'),                    # Steuerzeichen (C0, DEL, C1)
+    ('RE\u200b2026\u200e-1', 'RE2026-1'), ('\ufeffR1', 'R1'),                                   # unsichtbare Formatzeichen: Nullbreite, Schreibrichtung, BOM
+    ('R1–2_ä€', 'R1–2_ä€')])                                                                 # was die Zeichentabelle des Stapels kennt, bleibt
+def test_belegfeld_carries_no_control_or_invisible_characters(text, expected):
+    assert dk.beleg_field(text) == expected
+
+
+@pytest.mark.parametrize('text', ['RE\u00ad2026\u00ad17', 'RE-2026\x02\r\n17', 'RE\ufffe2026-\r\n17', 'RE\u20112026\u201017', 'RE\u22122026\u201217'])
+def test_every_kind_of_hyphen_of_a_copied_number_is_a_plain_one_in_the_belegfeld(text):
+    """Der gedruckte Strich einer Nummer kommt aus einem PDF auch als weicher Trennstrich (U+00AD) an, am Zeilenende als U+0002 oder U+FFFE, ein geschützter als U+2011 oder U+2010. Fiele er weg,
+    stünde im Stapel eine andere Nummer als auf der Rechnung, und zwei verschiedene könnten gleich werden."""
+    assert dk.beleg_field(text) == 'RE-2026-17' == dk.beleg_field(text).encode('cp1252').decode('cp1252')
+    assert dk.beleg_field('2026\u00ad11') != dk.beleg_field('202\u00ad611')
+
+
 def test_belegfeld_is_cut_at_the_field_length_and_not_before():
     assert dk.beleg_field('x' * 36) == 'x' * 36 and dk.beleg_field('x' * 37) == 'x' * 36
     assert dk.beleg_field('x' * 100) == 'x' * 36 and len(dk.beleg_field('ab ' * 30)) == 36
+    assert dk.beleg_field('\x01x' * 40) == 'x' * 36                                     # gekürzt wird nach dem Bereinigen
 
 
 # ── Strenge Prüfung der Werte, die in den Stapel gehen ───────────────────────

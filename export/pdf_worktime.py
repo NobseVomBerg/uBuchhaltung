@@ -257,8 +257,7 @@ def generate_worktime_pdf(db: Database, person_id, date_from, date_to, with_note
     person_name = _person_name(person, person_id)
     person_city = (person[7] if person else '') or ''
 
-    own_rows = list(db.fetch_contacts(contact_type='own'))
-    own = own_rows[0] if own_rows else None
+    own = db.get_own_contact()
     own_name = (own[3] if own else '') or ''
     own_city = (own[7] if own else '') or ''
     if not person_city:

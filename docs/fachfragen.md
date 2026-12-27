@@ -102,24 +102,28 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
     gebuchten Betrag. Offen: Gehört die unentgeltliche Wertabgabe in den Zeitraum der Nutzung statt der
     Zahlung, und ist der gebuchte Anteil die richtige Bemessungsgrundlage? Dieselbe Umbuchung ohne
     Bankbewegung und ohne Kasse (z. B. Kfz-Privatnutzung) steht weiter unter „Nicht zugeordnet“.
+25. **Inzahlunggabe einer Anlage** (Umbuchung „0520 an 4845“ mit 19 %, ohne Geldfluss): Die Seite zählt die
+    Umsatzsteuer in keiner Kennzahl und nennt den Satz unter „Nicht zugeordnet“; die EÜR führt den Betrag brutto
+    auf dem Erlöskonto. Offen: Gehört der Tausch bei Ist-Versteuerung mit dem Tag der Umbuchung in Kennzahl 81,
+    und steht seine Umsatzsteuer in der Anlage EÜR in einer eigenen Zeile?
 
 ## Lohnzahlungen
 
-25. **Erstattungen der Krankenkasse (Umlagen U1/U2):** Die App zählt Zahlungen auf den Konten des Lohnblocks
+26. **Erstattungen der Krankenkasse (Umlagen U1/U2):** Die App zählt Zahlungen auf den Konten des Lohnblocks
     (3720–3725, 3727–3759, 3770–3785, 3790–3796) als Betriebsausgabe und zeigt sie unter „Personal“; eine
     Erstattung auf demselben Konto mindert diese Ausgabe. Offen: Ist die Erstattung in der Anlage EÜR eine
     Betriebseinnahme oder eine Minderung der Personalausgaben? Für das Ergebnis ist es gleich, für die Zeilen nicht.
-26. **Lohnsteuer und Beiträge über den Jahreswechsel:** Die App zählt eine Lohnzahlung im Monat der Zahlung.
+27. **Lohnsteuer und Beiträge über den Jahreswechsel:** Die App zählt eine Lohnzahlung im Monat der Zahlung.
     Offen: Für welche dieser Zahlungen (Lohnsteuer, Sozialversicherungsbeiträge, Nettolohn) gilt die Regel der
     regelmäßig wiederkehrenden Ausgaben in den ersten zehn Tagen des neuen Jahres, und wie wird der Fall gebucht?
 
 ## Geringwertige Wirtschaftsgüter
 
-27. **Konto der Jahresbuchung:** Die App bucht geringwertige Wirtschaftsgüter zum Jahresende „6260 an 0670“ aus. Der
+28. **Konto der Jahresbuchung:** Die App bucht geringwertige Wirtschaftsgüter zum Jahresende „6260 an 0670“ aus. Der
     Kontenrahmen SKR04 kennt daneben das Konto 6262. Offen: Welches der beiden Konten gehört zur Ausbuchung vom
     Anlagekonto 0670?
-28. **Jahr der Anschaffung:** Die App rechnet mit dem Buchungsjahr des Kaufs. Nach § 9a EStDV ist das Jahr der
+29. **Jahr der Anschaffung:** Die App rechnet mit dem Buchungsjahr des Kaufs. Nach § 9a EStDV ist das Jahr der
     Anschaffung das Jahr der Lieferung. Offen: Wie wird ein Kauf gebucht, der in einem Jahr geliefert und im
     anderen bezahlt wird?
-29. **Eine Summe je Jahr:** Die App bucht je Jahr eine Summe. Offen: Genügt das zusammen mit den einzelnen
+30. **Eine Summe je Jahr:** Die App bucht je Jahr eine Summe. Offen: Genügt das zusammen mit den einzelnen
     Kaufbuchungen auf 0670, oder braucht jedes Wirtschaftsgut seine eigene Ausbuchung?

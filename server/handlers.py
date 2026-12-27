@@ -822,7 +822,7 @@ def split_amount_text(amount):
 
 
 def split_rate_text(rate):
-    """Steuersatz, wie der Editor ihn zeigt (Spalte „St.%“): ``0.19`` → ``'19'``, keiner → ``''`` (siehe ``split_amount_text``)."""
+    """Steuersatz, wie der Editor ihn zeigt (Spalte „St.%“) und die Einzelmaske: ``0.19`` → ``'19'``, keiner → ``''`` (siehe ``split_amount_text``)."""
     return f"{round(float(rate) * 100, 2):g}" if rate else ''
 
 
@@ -1362,7 +1362,7 @@ def handle_add_transaction(db: Database, post_data):
         rate_pct, tax_amount_value = _finite_number(tax_rate, None), _finite_number(tax_amount, None)
         if (tax_rate.strip() and rate_pct is None) or (tax_amount.strip() and tax_amount_value is None):
             return 400, 'Steuersatz und Steuerbetrag müssen Zahlen sein.'
-        tax_rate = rate_pct / 100 if rate_pct is not None else None
+        sent_rate, tax_rate = tax_rate.strip(), rate_pct / 100 if rate_pct is not None else None
         tax_amount = tax_amount_value
 
         # Eine neue Bankbewegung als Zahlung zu einer Rechnung: erst prüfen, dann anlegen –
@@ -1404,6 +1404,8 @@ def handle_add_transaction(db: Database, post_data):
                 coa_id = existing[8]
                 tax_rate = existing[13]
                 tax_amount = float(existing[14]) if existing[14] is not None else None
+            elif isinstance(existing[13], (int, float)) and sent_rate == split_rate_text(existing[13]):
+                tax_rate = existing[13]                      # der Satz kam zurück, wie die Maske ihn zeigt: nicht geändert, wie im Editor
 
             # Update the bank booking itself (COA stays on bank row for
             # display; the real accounting entry is the child)
@@ -5294,12 +5296,12 @@ def handle_send_invoice_email(post_body: bytes):
 
     invoice_number = invoice[InvoiceCol.NUMBER]
     
-    # Get seller contact for sender information
-    own_contacts = db.fetch_contacts(contact_type='own')
-    if not own_contacts:
+    # Absender ist die eigene Firma der Rechnung; nennt sie keine (ein Import), die eigene Firma der App
+    own_company_id = invoice[InvoiceCol.OWN_COMPANY_ID]
+    own_contact = (db.get_contact_by_id(own_company_id) if own_company_id else None) or db.get_own_contact()
+    if not own_contact:
         return json.dumps({'success': False, 'error': 'Keine Absender-Kontaktdaten gefunden'}).encode()
     
-    own_contact = own_contacts[0]
     sender_name = own_contact[4] or own_contact[3] or 'Ihre Firma'
     sender_email = own_contact[9] or ''  # Email
     
@@ -6005,8 +6007,8 @@ def _wt_resolve_city(db: Database, mode, customer_id, free_text, stored=None):
             and (mode == 'own' or stored[4] == customer_id)):
         return stored[9]
     if mode == 'own':
-        own = list(db.fetch_contacts(contact_type='own'))
-        return (own[0][7] if own else '') or ''
+        own = db.get_own_contact()
+        return (own[7] if own else '') or ''
     if mode == 'customer':
         if customer_id:
             c = db.get_contact_by_id(customer_id)
@@ -6333,19 +6335,23 @@ def handle_worktime_zip(db: Database, person_id, date_from, date_to, with_notes=
     return 200, zip_bytes, filename
 
 
+def _report_company(db: Database) -> str:
+    """Der Firmenname im Kopf einer Auswertung als PDF: der Name der eigenen Firma (``Database.get_own_contact``) – '' ohne eigenen Kontakt, die Zeile entfällt dann."""
+    own = db.get_own_contact()
+    return (own[3] if own else '') or ''
+
+
 def handle_bwa_pdf(db: Database, query, with_accounts: bool, today: datetime.date):
     """PDF der betriebswirtschaftlichen Auswertung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
 
     ``query`` ist die geprüfte Abfrage (``pages_bwa.read_pdf_query``: ``year``, ``month``, ``variant``), ``with_accounts`` druckt die Konten
     unter jeder Zeile, ``today`` steht als „Erstellt am“ im Kopf. Der Download ist ein GET: Er liest nur und legt nichts auf der Platte ab.
-    Der Firmenname im Kopf ist der des ersten eigenen Kontakts, sonst bleibt er weg. Ein Fehler steht nur im Server-Log."""
+    Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.bwa import bwa_filename
     from export.pdf_bwa import generate_bwa_pdf
     try:
         report = db.get_bwa(query.year, query.month, query.variant)
-        own = list(db.fetch_contacts(contact_type='own'))
-        company = (own[0][3] if own else '') or ''
-        pdf_bytes = generate_bwa_pdf(report, with_accounts, company, today)
+        pdf_bytes = generate_bwa_pdf(report, with_accounts, _report_company(db), today)
         return pdf_bytes, bwa_filename(query.year, query.month, query.variant)
     except Exception:
         import traceback
@@ -6375,16 +6381,14 @@ def handle_euer_pdf(db: Database, query, today: datetime.date):
 
     ``query`` ist die geprüfte Abfrage (``pages_euer.read_euer_pdf_query``: ``date_from``, ``date_to``), ``today`` steht als „Erstellt am“
     im Kopf. Die Zahlen sind die der Seite und des Kastens im Dashboard (``db.euer.euer_statement``), ohne Kontofilter. Der Download ist
-    ein GET: Er liest nur und legt nichts auf der Platte ab. Der Firmenname im Kopf ist der des ersten eigenen Kontakts, sonst bleibt er
-    weg. Ein Fehler steht nur im Server-Log."""
+    ein GET: Er liest nur und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur
+    im Server-Log."""
     from db.euer import euer_filename, euer_statement
     from db.reporting import bank_skr_numbers
     from export.pdf_euer import generate_euer_pdf
     try:
         statement = euer_statement(db.get_euer_data(query.date_from, query.date_to), bank_skr_numbers(db.fetch_accounts()))
-        own = list(db.fetch_contacts(contact_type='own'))
-        company = (own[0][3] if own else '') or ''
-        pdf_bytes = generate_euer_pdf(statement, query.date_from, query.date_to, company, today)
+        pdf_bytes = generate_euer_pdf(statement, query.date_from, query.date_to, _report_company(db), today)
         return pdf_bytes, euer_filename(query.date_from, query.date_to)
     except Exception:
         import traceback
@@ -6397,14 +6401,12 @@ def handle_susa_pdf(db: Database, query, today: datetime.date):
 
     ``query`` ist die geprüfte Abfrage (``pages_susa.read_susa_pdf_query``: ``year``, ``month``), ``today`` steht als „Erstellt am“ im Kopf. Die
     Zahlen sind die der Seite (``Database.get_susa``). Der Download ist ein GET: Er liest nur – kein Steuerdatum, keine Datei auf der Platte. Der
-    Firmenname im Kopf ist der des ersten eigenen Kontakts, sonst bleibt er weg. Ein Fehler steht nur im Server-Log."""
+    Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.susa import susa_filename
     from export.pdf_susa import generate_susa_pdf
     try:
         report = db.get_susa(query.year, query.month)
-        own = list(db.fetch_contacts(contact_type='own'))
-        company = (own[0][3] if own else '') or ''
-        pdf_bytes = generate_susa_pdf(report, company, today)
+        pdf_bytes = generate_susa_pdf(report, _report_company(db), today)
         return pdf_bytes, susa_filename(query.year, query.month)
     except Exception:
         import traceback
@@ -6434,15 +6436,12 @@ def handle_liquidity_pdf(db: Database, query, with_accounts: bool, today: dateti
 
     ``query`` ist die geprüfte Abfrage (``pages_bwa.read_pdf_query``: ``year``, ``month``, ``variant``), ``with_accounts`` druckt die Konten unter jeder
     Zeile, ``today`` steht als „Erstellt am“ im Kopf. Die Zahlen sind die der Seite (``Database.get_liquidity``). Der Download ist ein GET: Er liest nur
-    und legt nichts auf der Platte ab. Der Firmenname im Kopf ist der des ersten eigenen Kontakts, sonst bleibt er weg. Ein Fehler steht nur im
-    Server-Log."""
+    und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.liquidity import liquidity_filename
     from export.pdf_liquidity import generate_liquidity_pdf
     try:
         report = db.get_liquidity(query.year, query.month, query.variant)
-        own = list(db.fetch_contacts(contact_type='own'))
-        company = (own[0][3] if own else '') or ''
-        pdf_bytes = generate_liquidity_pdf(report, with_accounts, company, today)
+        pdf_bytes = generate_liquidity_pdf(report, with_accounts, _report_company(db), today)
         return pdf_bytes, liquidity_filename(query.year, query.month, query.variant)
     except Exception:
         import traceback
@@ -6455,14 +6454,12 @@ def handle_ustva_pdf(db: Database, query, today: datetime.date):
 
     ``query`` ist die geprüfte Abfrage (``pages_ustva.read_ustva_pdf_query``: ``year``, ``month``, ``kind``), ``today`` steht als „Erstellt am“ im Kopf. Die
     Zahlen sind die der Seite (``Database.get_ustva``). Ob die Besteuerungsart Zahlen zulässt, prüft die Route vorher. Der Download ist ein GET: Er liest nur
-    und legt nichts auf der Platte ab. Der Firmenname im Kopf ist der des ersten eigenen Kontakts, sonst bleibt er weg. Ein Fehler steht nur im Server-Log."""
+    und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.ustva import ustva_filename
     from export.pdf_ustva import generate_ustva_pdf
     try:
         report = db.get_ustva(query.year, query.month, query.kind)
-        own = list(db.fetch_contacts(contact_type='own'))
-        company = (own[0][3] if own else '') or ''
-        pdf_bytes = generate_ustva_pdf(report, company, today)
+        pdf_bytes = generate_ustva_pdf(report, _report_company(db), today)
         return pdf_bytes, ustva_filename(query.year, query.month, query.kind)
     except Exception:
         import traceback
