@@ -220,6 +220,12 @@ def is_storno_row(row):
     return row is not None and len(row) > InvoiceCol.INVOICE_KIND and row[InvoiceCol.INVOICE_KIND] == STORNO_KIND
 
 
+def is_credit_note_row(row):
+    """Ist die Invoices-Zeile eine Gutschrift: eine Rechnung mit negativem Brutto, die keine Stornorechnung ist? Ihr lässt sich eine Auszahlung zuordnen
+    (``Database.assign_payout``), nie eine Zahlung."""
+    return row is not None and not is_storno_row(row) and (row[InvoiceCol.SUM_GROSS] or 0) < 0
+
+
 class InvoicesMixin:
     def fetch_invoices(self, status=None, doc_type='invoice'):
         """Fetch documents, optionally filtered by status.
@@ -539,9 +545,7 @@ class InvoicesMixin:
             if conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ?',
                             (invoice_id,)).fetchone():
                 raise InvoiceNotDeletable('Zu dieser Rechnung sind Zahlungen zugeordnet.')
-            receivable_sql, receivable_params = self._receivable_sql(conn.cursor())
-            if conn.execute(f"SELECT 1 FROM Bookings WHERE DocumentNumber = ? AND BookingType = 'entry' "
-                            f"AND {receivable_sql}", [number, *receivable_params]).fetchone():
+            if self._receivable_rows(conn, number):
                 raise InvoiceNotDeletable('Zu dieser Rechnung gibt es eine Forderungsbuchung.')
             # War die Rechnung schon einmal versendet, kann der Kunde ein Dokument mit dieser Nummer haben:
             # Sie wird nie wieder vergeben, die Lücke bleibt. Das weiß nach dem Löschen nur noch das Protokoll
@@ -1008,7 +1012,7 @@ class InvoicesMixin:
         Kleinunternehmer-Rechnung das Konto der Heilbehandlung. Die Zahlungen von Rechnungen mit 19 oder 7 % ohne Erlöskonto (die Vorbelegung der
         Stammdaten) lehren weiter.
         Auch ein Satz mit negativem Betrag lehrt nichts: Die Sätze einer Erstattung
-        (``assign_storno_refund``) nehmen den Erlös zurück, sie nennen kein Erlöskonto für künftige
+        (``assign_storno_refund``) oder Auszahlung (``assign_payout``) nehmen den Erlös zurück, sie nennen kein Erlöskonto für künftige
         Zahlungen. Der jüngste passende Satz gewinnt. Das Konto der Bankzeile oder der Sätze eines Imports
         sagt nichts über das Erlöskonto (es kann ein Bankkonto, ein Aufwandskonto oder das
         Wartekonto sein) und zählt nicht. Das Ergebnis gilt nur, wenn es ein Erlöskonto ist
@@ -1375,12 +1379,20 @@ class InvoicesMixin:
     def _receivable_rows(self, conn, number):
         """Die Forderungsbuchungen zu einer Rechnungsnummer (``db.matching.receivable_condition``)
         mit dem, was über ihr Löschen entscheidet: ``[(ID, ParentBooking_ID, SourceGroup, COA_ID,
-        CounterCOA_ID)]``, in der Transaktion von ``conn``."""
+        CounterCOA_ID)]``, in der Transaktion von ``conn``. Bei einer Rechnung mit negativem Brutto auch die, die ein Import andersherum führt
+        („… an Debitoren“, ``_receivable_reversal_sql``) – sonst buchte ein Statuswechsel eine zweite daneben. Das ist sie nur mit dem Betrag der Rechnung, in einem Satz oder allen
+        zusammen: Ein Nachlass oder Skonto mit dieser Beleg-Nr. ist keine Forderung."""
+        columns = "SELECT ID, ParentBooking_ID, COALESCE(SourceGroup, ''), COA_ID, CounterCOA_ID, Amount FROM Bookings WHERE DocumentNumber = ?"
         receivable_sql, receivable_params = self._receivable_sql(conn.cursor())
-        return conn.execute(
-            "SELECT ID, ParentBooking_ID, COALESCE(SourceGroup, ''), COA_ID, CounterCOA_ID FROM Bookings "
-            f"WHERE DocumentNumber = ? AND BookingType = 'entry' AND {receivable_sql} ORDER BY ID",
-            [number, *receivable_params]).fetchall()
+        rows = conn.execute(f"{columns} AND BookingType = 'entry' AND {receivable_sql}", [number, *receivable_params]).fetchall()
+        reversal_sql, reversal_params = self._receivable_reversal_sql(conn.cursor())
+        reversals = conn.execute(f'{columns} AND {reversal_sql}', [number, *reversal_params]).fetchall()
+        if reversals:
+            (gross,) = conn.execute('SELECT SumGross FROM Invoices WHERE InvoiceNumber = ? AND SumGross < 0', (number,)).fetchone()
+            amounts = [row[5] for row in reversals if type(row[5]) is int]
+            if -gross in amounts or sum(amounts) == -gross:
+                rows += reversals
+        return [row[:5] for row in sorted(rows, key=lambda row: row[0])]
 
     @classmethod
     def _waiting_coa_ids(cls, conn):
@@ -1477,7 +1489,7 @@ class InvoicesMixin:
         if head is None:
             return None
         row = invoice_row(conn, head[0])
-        if any(row_id != booking_id and other == counter for row_id, _parent, _source, _coa, other in self._receivable_rows(conn, number)):
+        if any(row_id != booking_id and counter in sides for row_id, _parent, _source, *sides in self._receivable_rows(conn, number)):
             return None
         try:
             booked = self._booked_receivable(conn, row, counter)
@@ -1690,7 +1702,7 @@ class InvoicesMixin:
                                           limit=20, amount=None):
         """Bank-Zahlungsausgänge mit freiem Rest (``_outgoing_free_minor``: der Rest rechnet über ``bank_effect`` wie die
         Split-Summe, ein Import-Spiegel auf dem Konto der Bewegung verbraucht sie) – die Kandidaten für die Erstattung
-        einer Stornorechnung (``assign_storno_refund``). Wie ``get_unallocated_bank_bookings``: Bewegungen mit genau dem freien Rest ``amount``
+        einer Stornorechnung (``assign_storno_refund``) und die Auszahlung einer Gutschrift (``assign_payout``). Wie ``get_unallocated_bank_bookings``: Bewegungen mit genau dem freien Rest ``amount``
         stehen vorn, dann die des Kontakts, danach Datum absteigend; ``contact_only=True`` filtert hart auf den Kontakt. Der Aufwand wächst linear mit dem
         Bestand: Der freie Rest aller Ausgänge kommt aus wenigen gesammelten Abfragen, nicht je Bewegung eine.
 
@@ -1715,7 +1727,8 @@ class InvoicesMixin:
         """Offene Posten eines Kontakts für die Kontaktseite.
 
         Forderungen sind die versendeten Rechnungen (``PAYABLE_STATUSES``) mit Rest – eine
-        Stornorechnung nie; ein Guthaben ist der freie Rest eines Zahlungseingangs des Kontakts oder
+        Stornorechnung nie, eine offene Gutschrift (negatives Brutto) mit ihrem negativen Rest: Sie mindert den Saldo wie
+        auf dem Debitorenkonto; ein Guthaben ist der freie Rest eines Zahlungseingangs des Kontakts oder
         das Guthaben eines Storno-Paares des Kontakts (Zahlungen auf die stornierte Rechnung,
         ``get_storno_credits_for_contact``): Beides steht auf dem Debitorenkonto im Haben. Nicht versendete
         (abgeschlossene) Rechnungen werden getrennt geführt und gehen nicht in den Saldo ein –
@@ -1743,7 +1756,7 @@ class InvoicesMixin:
                   AND (DocumentType = 'invoice' OR DocumentType IS NULL)
                   AND InvoiceKind IS NOT 'storno'
                   AND Status IN ({marks})
-                  AND (AmountDue IS NULL OR AmountDue > 0)
+                  AND (AmountDue IS NULL OR AmountDue > 0 OR (AmountDue < 0 AND SumGross < 0))
                 ORDER BY InvoiceDate DESC, ID DESC
             ''', (contact_id, *statuses)).fetchall()
             return [self._euro_row(r, 4) for r in rows]

@@ -520,6 +520,28 @@ def test_a_credit_note_and_its_repayment_are_linked_once(db, tmp_path):
     assert (payments['payments_linked'], payments['payment_warnings']) == (0, []) and len(payments_of(db, '2026001')) == 1
 
 
+@pytest.mark.parametrize('bank, notes', [
+    (True, []),
+    (False, ['Rechnung 2026001: Die Zahlung über -119,00 € ist schon einer anderen Buchung zugeordnet – nicht noch einmal zugeordnet, bitte prüfen, ob sie doppelt gebucht ist.']),
+], ids=['Kontoumsatz-der-Datei', 'Kontoauszug'])
+def test_a_payout_that_the_app_assigned_is_not_linked_a_second_time(db, tmp_path, bank, notes):
+    """Die Gutschrift kam offen herein und mit ihr ihre Forderung („Wartekonto an Debitoren“), ausgezahlt wurde sie in der App. Die neuere Datei führt dieselbe Auszahlung."""
+    def source(paid):
+        tables = with_line(-119.0) if bank else {}
+        file = (WisoFile(**{**tables, **({} if paid or not bank else {'payments': []})}).invoice(1, '2026001', gross=-119.0, paystate=30 if paid else 10)
+                .booking(WAITING, DEBTORS, 119.0, 'Gutschrift', group=800, day='2026-01-10', ref='2026001', invoice=1))
+        return file.booking(DEBTORS, BANK, 119.0, 'Auszahlung', group=900, day=PAID, invoice=1, payment=51) if paid else file
+    run(db, source(False).write(tmp_path / 'a.fdb'))
+    movement = movements(db)[0][0] if bank else statement(db, -119.0)
+    assert db.assign_payout(invoice_id(db), movement).ok and db.find_payment_inconsistencies() == []
+    before = payments_of(db, '2026001')
+
+    _result, payments = run(db, source(True).write(tmp_path / 'b.fdb'))
+
+    assert (payments['payments_linked'], payments['payment_warnings']) == (0, notes)
+    assert payments_of(db, '2026001') == before and open_amount(db, '2026001') == 0
+
+
 # ── Umbuchungen, Raten, Erstattungen: Was ist dieselbe Zahlung? ──────────────
 
 CLEARING = 1360

@@ -210,7 +210,7 @@ def test_the_fixed_sentences():
     assert SKONTO_RATE == 'Skonto lässt sich für den Steuersatz dieser Rechnung noch nicht ausbuchen.'
     assert SKONTO_NO_REST == 'Nach dieser Zahlung bleibt kein Rest – es gibt kein Skonto auszubuchen.'
     assert SKONTO_TOO_LARGE == 'Der Rest nach dieser Zahlung ({rest}) ist größer als das Skonto der Rechnung ({skonto}).'
-    assert SKONTO_REFUND == 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung.'
+    assert SKONTO_REFUND == 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung oder Auszahlung.'
     assert SKONTO_STORNO_EDITED == ('Die Skonto-Buchung einer Zahlung dieser Rechnung wurde geändert – bitte die Zahlung erst entfernen und neu zuordnen.')
     assert SKONTO_NOT_CENTS == 'Skonto lässt sich nur für einen Rest in ganzen Cent ausbuchen.'
     assert SKONTO_ALREADY == 'An dieser Rechnung ist schon ein Skonto gebucht.'

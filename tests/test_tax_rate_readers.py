@@ -74,6 +74,8 @@ READERS = {
     ('db/invoice_payments.py', '_refund_plan'): ('Erstattung einer Stornorechnung: Satz und Steuer der stornierten Rechnung; mit Steuersatz je Position '
                                                  '(MixedTaxRates) an beiden Belegen erstattet sie je Satz (_mixed_refund_parts), der Kopfsatz wird nie gelesen; '
                                                  'trägt nur einer von beiden das Kennzeichen, wird abgelehnt'),
+    ('db/invoice_payments.py', '_payout_plan'): ('Auszahlung einer Gutschrift: Satz und Steuer der Rechnung; mit Steuersatz je Position (MixedTaxRates) wird sie abgelehnt, '
+                                                 'bevor der Kopfsatz gelesen wird'),
     ('db/invoice_payments.py', '_skonto_state'): ('Zahlung mit Skonto (assign_invoice_payment(…, skonto=True)): Kopfsatz eines Belegs mit einem Satz für das Skonto-Konto und die Steuer des '
                                                   'Skontos (skonto_rate_key: nur 19 %, 7 %, 0 % und § 19 haben eines, jeder andere Kopfsatz lehnt ab; ein Satz aus den Stammdaten gilt '
                                                   'mit seinem Kopfsatz wie jeder andere); ein Beleg mit Steuersatz je Position (MixedTaxRates) bucht das Skonto je Satzgruppe '
@@ -126,6 +128,8 @@ READERS = {
     ('server/pages_invoice.py', '_invoice_form_html'): ('Rechnungsmaske: Satz und Häkchen „Umsatzsteuer ausweisen“, Erlöskonto-Wahl, Zuordnung neu aufbauen; '
                                                         'die Erlöskonto-Wahl des Zahlungs- und des Neuaufbau-Kastens gibt es bei einem Beleg mit Steuersatz je '
                                                         'Position (MixedTaxRates) und bei einem Erlöskonto aus den Stammdaten nie'),
+    ('server/pages_invoice.py', '_outgoing_revenue_choice'): ('Kasten Erstattung und Auszahlung: Erlöskonto-Wahl – bei einem Beleg mit Steuersatz je Position '
+                                                              '(MixedTaxRates) oder mit einem Erlöskonto aus den Stammdaten nie'),
     ('server/pages_invoice.py', '_refund_box_html'): ('Kasten Erstattung: Erlöskonto-Wahl – bei einer Stornorechnung mit Steuersatz je Position '
                                                       '(MixedTaxRates) oder mit einem Erlöskonto aus den Stammdaten nie'),
     ('server/pages_quote.py', '_quote_form_html'): 'Angebotsmaske: Satz und Häkchen „Umsatzsteuer ausweisen“',

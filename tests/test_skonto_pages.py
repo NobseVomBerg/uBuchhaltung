@@ -259,7 +259,7 @@ def test_a_credit_note_takes_no_discount_and_nothing_is_written(routes):
 
     assert link({'invoice_id': storno.storno_id, 'transaction_id': refund, 'skonto': True}) == (400, SKONTO_REFUND)
     assert installation.dump(routes.db_name) == before
-    assert SKONTO_REFUND == 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung.'
+    assert SKONTO_REFUND == 'Skonto gibt es nur bei einer Zahlung, nicht bei einer Erstattung oder Auszahlung.'
     # ohne ``skonto`` (und mit ``false``) ist es die Erstattung wie immer
     assert link({'invoice_id': storno.storno_id, 'transaction_id': refund, 'skonto': False})[0] == 200
     assert routes.get_storno_credit(storno.storno_id) == 0

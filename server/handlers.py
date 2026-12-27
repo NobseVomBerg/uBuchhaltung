@@ -44,7 +44,7 @@ from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
 from db.core import fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
-                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_storno_row, normalize_service_end,
+                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end,
                          stored_payment_means)
 from db.invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
                              bank_snapshot, buyer_snapshot, seller_snapshot, status_group)
@@ -4198,7 +4198,7 @@ def _trace_assignment(db, invoice_id, booking_id, revenue_coa_id=None):
 
 
 def resolve_receivable_after_assignment(db, invoice_id):
-    """Nach einer Zuordnung über die Oberfläche (Zahlung oder Erstattung): Die Forderung der Rechnung gilt sofort als ausgeglichen, wenn die
+    """Nach einer Zuordnung über die Oberfläche (Zahlung, Erstattung oder Auszahlung): Die Forderung der Rechnung gilt sofort als ausgeglichen, wenn die
     Zahlungen sie decken (``Database.resolve_covered_receivables``) – sonst stünde sie bis zum nächsten Auto-Abgleich weiter in der Liste der
     Buchungen. Die Zuordnung ist dann schon gespeichert: Ein Fehler hier darf sie nicht kippen, der nächste Abgleich holt den Schritt nach."""
     try:
@@ -4232,16 +4232,16 @@ def link_booking_to_invoice_capped(db, invoice_id, booking_id, amount=None, reve
 def handle_link_invoice_payment(post_body: bytes):
     """Link invoice to a payment booking via InvoicePayments table.
 
-    Für eine Stornorechnung ist es die Erstattung: Die ausgehende Bankbewegung wird ihr zugeordnet
-    (``Database.assign_storno_refund``, gekappt auf Guthaben und freien Rest der Bewegung; ``amount_paid`` ist
-    der gewünschte Erstattungsbetrag). An der Bankzeile bleibt davon nur der Kunde (``Database._movement_traces``).
+    Für eine Stornorechnung ist es die Erstattung, für eine Rechnung mit negativem Betrag die Auszahlung: Die ausgehende Bankbewegung wird ihr zugeordnet
+    (``Database.assign_storno_refund``, gekappt auf Guthaben und freien Rest der Bewegung, bzw. ``Database.assign_payout``, gekappt auf den offenen Betrag und den freien Rest;
+    ``amount_paid`` ist der gewünschte Betrag, positiv). An der Bankzeile bleibt davon nur der Kunde (``Database._movement_traces``).
 
     **Skonto (seit 2.9.0):** ``skonto`` – ein JSON-Wahrheitswert, fehlt es, ist es ``false`` (wie ``reissue`` und ``execute``); alles andere (``null``, ``"true"``, ``1``) ist 400
     „Ungültige Parameter“, nichts geschieht. Mit ``true`` schließt die Zahlung die Rechnung mit Skonto (``assign_invoice_payment(…, skonto=True)``: der Rest nach der Zahlung wird
-    ausgebucht, die Regeln und ihre festen Sätze stehen dort). An einer Stornorechnung gibt es kein Skonto: ``true`` ist dort 400 ``SKONTO_REFUND``, bevor etwas geschrieben wird.
+    ausgebucht, die Regeln und ihre festen Sätze stehen dort). Erstattung und Auszahlung kennen kein Skonto: ``true`` ist dort 400 ``SKONTO_REFUND``, bevor etwas geschrieben wird.
 
     **Genau dieser Betrag (``exact``, 2.9.2):** ``exact`` – ebenfalls ein JSON-Wahrheitswert, fehlt es, ist es ``false``, alles andere ist 400 „Ungültige Parameter“ – gilt nur zusammen mit ``amount_paid``
-    (ohne Betrag 400 „Ungültige Parameter“) und nie an einer Stornorechnung (dort ebenso 400, bevor etwas geschrieben wird). Mit ``true`` ordnet die Zuordnung genau ``amount_paid`` zu oder lehnt ab
+    (ohne Betrag 400 „Ungültige Parameter“) und nie bei Erstattung oder Auszahlung (dort ebenso 400, bevor etwas geschrieben wird). Mit ``true`` ordnet die Zuordnung genau ``amount_paid`` zu oder lehnt ab
     (``PAYMENT_STATE_CHANGED``, 400, nichts geschrieben), wenn Rest der Rechnung oder freier Rest der Bewegung inzwischen kleiner sind: „Alle eindeutigen zuordnen“ auf der Seite *Buchungen* schickt so den
     gezeigten Betrag. Die Zuordnung mit einem Klick auf „Zuordnen“ schickt es nie.
 
@@ -4265,13 +4265,14 @@ def handle_link_invoice_payment(post_body: bytes):
 
     try:
         invoice = db.get_document(invoice_id, 'invoice')
-        if is_storno_row(invoice):
+        if is_storno_row(invoice) or is_credit_note_row(invoice):
             if skonto:
-                return 400, SKONTO_REFUND                  # eine Erstattung kennt kein Skonto; vor dem ersten Schreiben
+                return 400, SKONTO_REFUND                  # Geld an den Kunden kennt kein Skonto; vor dem ersten Schreiben
             if exact:
                 return 400, "Ungültige Parameter"          # und keinen „genau diesen Betrag“: Das ist der Weg der Übersicht der Zahlungseingänge
-            refund = db.assign_storno_refund(invoice_id, transaction_id, amount_paid, revenue_coa_id)
-            ok, err = refund.ok, refund.message
+            assign = db.assign_storno_refund if is_storno_row(invoice) else db.assign_payout
+            assigned = assign(invoice_id, transaction_id, amount_paid, revenue_coa_id)
+            ok, err = assigned.ok, assigned.message
             if ok:
                 _trace_assignment(db, invoice_id, transaction_id)
         else:
