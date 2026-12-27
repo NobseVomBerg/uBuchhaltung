@@ -17,6 +17,7 @@ from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
 from .pages import Header1, Header2, Header3, Footer, script_json
+from .pages_worktime import note_script, saved_note
 from .period import period_filter_widget
 from .upload_handler import RECEIPTS_DEMO_REFUSED
 
@@ -49,6 +50,14 @@ UPLOADED_YEAR_TEXT = ('Liegt das Datum in einem anderen Jahr, vergibt die App be
 def _esc(value):
     """Wert aus Datenbank oder Anfrage für HTML-Text und -Attribute maskieren (NULL = leer)."""
     return _html.escape(str(value if value is not None else ''), quote=True)
+
+
+def _period_fields(period):
+    """Der Zeitraum der Belegliste als versteckte Felder ihrer Formulare (``from``/``to``; ``None``: keine): Liegt der gespeicherte Beleg außerhalb, sagt es die Liste
+    (``handlers._receipts_location``)."""
+    if not period or None in period:
+        return ''
+    return ''.join(f'<input type="hidden" name="{name}" value="{_esc(day)}">' for name, day in zip(('from', 'to'), period))
 
 
 def _file_text(info):
@@ -125,13 +134,14 @@ def _unread_box(count, ids):
 # was auf der Seite erscheint, geht nur über ``textContent``.
 READ_JS = r'''
         // Belege lesen (2.6.0): nacheinander je Beleg EINE Anfrage an /receipts/read – der Server liest immer nur einen zurzeit. Den
-        // Fortschritt zeigt der Kasten #readBox, nur als Text. Eine Anfrage, die scheitert, zählt und hält die Schleife nicht an.
+        // Fortschritt zeigt der Kasten #readBox, nur als Text. Eine Anfrage, die scheitert, zählt und hält die Schleife nicht an – außer die
+        // Anmeldung ist abgelaufen: Dann scheiterte jede weitere, der Kasten sagt es und bleibt stehen.
         var READ_BUSY_WAIT = 2000;       // Millisekunden, bis derselbe Beleg erneut angefragt wird, wenn der Server noch einen anderen liest
         var READ_MAX_ATTEMPTS = 30;      // so oft wird derselbe Beleg höchstens angefragt, danach geht es mit dem nächsten weiter
-        var readRunning = false;
 
         function readOne(id) {
-            // Die Antwort als Objekt – oder null (kein Netz, kein JSON): Dieses Versprechen wird nie abgelehnt.
+            // Die Antwort als Objekt – oder null (kein Netz, kein JSON): Dieses Versprechen wird nie abgelehnt. Ist die Anmeldung abgelaufen, kommt
+            // der Fehler selbst an (appReadable mit expired).
             return fetch('/receipts/read', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                             body: JSON.stringify({documentId: id})})
                 .then(function (response) { return response.text(); })
@@ -140,17 +150,21 @@ READ_JS = r'''
                     try { data = JSON.parse(text); } catch (e) { data = null; }
                     return (data && typeof data === 'object') ? data : null;
                 })
-                .catch(function () { return null; });
+                .catch(function (error) { return error && error.expired ? error : null; });
         }
 
         function readReceipts(ids, done) {
-            if (readRunning) return;
-            readRunning = true;
+            // done gibt nur der Upload mit, er hält die Ablage schon gesperrt. Der Knopf über der Liste sperrt sie selbst: Danach lädt die Seite neu.
+            if (!done) {
+                if (uploadBusy) { appMsg(UPLOAD_BUSY, 'warn'); return; }
+                setUploadBusy(true);
+            }
             var box = document.getElementById('readBox');
             var counts = {read: 0, unreadable: 0, failed: 0};
             var position = 0;
             var attempts = 0;
             var cancelled = false;
+            var expired = '';
             var progress = document.createElement('p');
             var cancel = document.createElement('button');
             cancel.type = 'button';
@@ -165,12 +179,19 @@ READ_JS = r'''
             function finish() {
                 var text = counts.read + ' gelesen, ' + counts.unreadable + ' nicht lesbar';
                 if (counts.failed) text += ', ' + counts.failed + ' fehlgeschlagen';
-                if (cancelled) text += ' (abgebrochen)';
+                if (cancelled || expired) text += ' (abgebrochen)';
                 var summary = document.createElement('p');
                 summary.textContent = text + '.';
                 box.textContent = '';
                 box.appendChild(summary);
-                readRunning = false;
+                if (expired) {
+                    var reason = document.createElement('p');
+                    reason.className = 'errorColor';
+                    reason.textContent = expired;
+                    box.appendChild(reason);
+                    setUploadBusy(false);
+                    return;
+                }
                 if (typeof done === 'function') done(text);
                 else setTimeout(function () { location.reload(); }, 2000);
             }
@@ -180,6 +201,7 @@ READ_JS = r'''
                 attempts += 1;
                 progress.textContent = 'Lese Beleg ' + (position + 1) + ' von ' + ids.length + ' …';
                 readOne(ids[position]).then(function (data) {
+                    if (data && data.expired) { expired = data.message; finish(); return; }
                     if (data && data.busy && attempts < READ_MAX_ATTEMPTS) {
                         setTimeout(next, READ_BUSY_WAIT);
                         return;
@@ -199,7 +221,7 @@ READ_JS = r'''
 '''
 
 
-def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None):
+def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None, saved=None):
     """Generate receipts page with upload functionality
 
     ``err``: Klartext, warum eine Aktion abgelehnt wurde (z. B. ein Beleg, auf den Buchungen verweisen, lässt sich
@@ -207,7 +229,9 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
 
     ``msg``: ein Hinweis nach einer Aktion, die gelungen ist (z. B. der Beleg hat wegen seines neuen Datums eine neue Nummer bekommen,
     ``handlers.receipt_update_message``); wie ``err`` aus der Adresse und nur als Meldung am Seitenrand, in der Art ``info``, auf
-    ``MSG_MAX_LENGTH`` Zeichen gekürzt und ohne Zeitgeber (``appMsg(…, true)``: sie bleibt, bis man sie anklickt oder die Seite verlässt)."""
+    ``MSG_MAX_LENGTH`` Zeichen gekürzt und ohne Zeitgeber (``appMsg(…, true)``: sie bleibt, bis man sie anklickt oder die Seite verlässt).
+
+    ``saved``: der Tag eines eben gespeicherten Belegs, der nicht in der Liste steht (``saved_note``) – sein Satz steht hinter ``msg`` in derselben Meldung."""
     current_year = datetime.datetime.now().year
 
     rows = db.fetch_receipts()
@@ -291,7 +315,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
                 <div id="dropZone">
                     <p>Dateien hier ablegen (Drag &amp; Drop)</p>
                     <input type="file" id="fileInput" multiple>
-                    <button onclick="document.getElementById('fileInput').click()">Oder Dateien ausw&auml;hlen</button>
+                    <button id="fileButton" autocomplete="off" onclick="document.getElementById('fileInput').click()">Oder Dateien ausw&auml;hlen</button>
                 </div>
                 <div id="uploadStatus"></div>
         '''
@@ -306,7 +330,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
                 <form method="POST" action="/add_receipt" id="receiptForm" data-once>
                     <input type="hidden" name="id" id="editId" value="">
     '''
-    s += masks.id_field() + masks.state_field(None)
+    s += masks.id_field() + masks.state_field(None) + _period_fields((date_from, date_to))
     # Der Vorschlag folgt der Formatvorlage des Nummernkreises (frei eintippbar): maskieren. Das versteckte Feld hält ihn fest:
     # Ist die Nummer beim Absenden noch der Vorschlag, vergibt der Server frisch (ein zweites Fenster kann ihn verbraucht haben).
     s += f'<input type="hidden" name="number_suggestion" value="{_esc(next_receipt_number)}">'
@@ -351,7 +375,22 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         const dropZone = document.getElementById('dropZone');
         const fileInput = document.getElementById('fileInput');
         const uploadStatus = document.getElementById('uploadStatus');
-        
+        const UPLOAD_BUSY = 'Gerade werden Belege hochgeladen oder gelesen – bitte warten.';
+        let uploadBusy = false;
+        let uploadSending = false;
+
+        // Ein Upload zurzeit, vom Abschicken bis zum Ende des Lesens: Danach lädt die Seite neu oder öffnet den Beleg und bräche einen zweiten
+        // Upload ab, ohne dass es jemand sieht. Frei wird die Ablage darum nur, wenn die Seite stehen bleibt.
+        // autocomplete="off" am Knopf: Sonst merkt sich Firefox „gesperrt“ über das Neuladen hinweg.
+        function setUploadBusy(busy) {
+            uploadBusy = busy;
+            document.getElementById('fileButton').disabled = busy;
+            if (!busy) fileInput.value = '';               // dieselbe Datei lässt sich noch einmal wählen
+        }
+        // Wer die Seite verlässt, während die Dateien noch unterwegs sind, wird gefragt. Kommt sie über „Zurück“ gesperrt wieder, lädt sie neu.
+        window.addEventListener('beforeunload', (e) => { if (uploadSending) { e.preventDefault(); e.returnValue = ''; } });
+        window.addEventListener('pageshow', (e) => { if (e.persisted && uploadBusy) location.reload(); });
+
         // Drag & Drop Events
         dropZone.addEventListener('dragenter', (e) => {
             e.preventDefault();
@@ -417,6 +456,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         // Datum stammt).
         function showUploadResult(response, data) {
             if (!response.ok || data === null || data.error || data.success === false) {
+                setUploadBusy(false);
                 showUploadStatus('Fehler beim Hochladen: ' + (data && data.error ? data.error
                     : 'Der Server hat die Anfrage abgelehnt (Status ' + response.status + ').'), 'errorColor');
                 return;
@@ -446,6 +486,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
             });
             const afterwards = () => {
                 if (problem) {
+                    setUploadBusy(false);
                     const refresh = document.createElement('button');
                     refresh.type = 'button';
                     refresh.className = 'coloredButton btn-sm bg-gray';
@@ -469,9 +510,10 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         function uploadFiles(files) {
             console.log('uploadFiles called with', files.length, 'files');
             if (files.length === 0) return;
-            
-            showUploadStatus('Uploading...');
-            
+            if (uploadBusy) { appMsg(UPLOAD_BUSY, 'warn'); return; }
+            setUploadBusy(true);
+            showUploadStatus('Wird hochgeladen …');
+
             const formData = new FormData();
             for (let i = 0; i < files.length; i++) {
                 formData.append('files', files[i]);
@@ -480,12 +522,14 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
             // Lehnt der Server ab, während der Browser noch sendet, kommt seine Antwort nicht an: Die Kennung im Kopf lässt den Satz
             // seiner Ablehnung nachfragen (appUploadReason). Ohne Satz bleibt es bei der Meldung des Browsers.
             const attempt = appUploadAttempt();
+            uploadSending = true;
             fetch('/receipts/upload', {
                 method: 'POST',
                 headers: {'X-Upload-Attempt': attempt},
                 body: formData
             })
             .then(response => response.text().then(text => {
+                uploadSending = false;
                 let data = null;
                 try {
                     const parsed = JSON.parse(text);
@@ -496,7 +540,9 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
                 showUploadResult(response, data);
             }))
             .catch(error => {
+                uploadSending = false;
                 appUploadReason(attempt).then(reason => {
+                    setUploadBusy(false);
                     showUploadStatus('Fehler beim Hochladen: ' + (reason || error), 'errorColor');
                 });
             });
@@ -531,14 +577,14 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
         }
 
         function filterReceipts() {
-            const search = document.getElementById('receiptSearch').value.toLowerCase();
+            const search = document.getElementById('receiptSearch').value.normalize('NFC').toLowerCase();
 
             document.querySelectorAll('.receipt-row').forEach(row => {
                 const rowText = (
                     (row.getAttribute('data-number') || '') + ' ' +
                     (row.getAttribute('data-filename') || '') + ' ' +
                     (row.getAttribute('data-info') || '')
-                ).toLowerCase();
+                ).normalize('NFC').toLowerCase();                  // ein Umlaut kann als zwei Zeichen gespeichert sein (Dateien vom Mac)
 
                 let show = true;
                 if (search && !rowText.includes(search)) show = false;
@@ -551,9 +597,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None)
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')
-    if msg:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(msg[:MSG_MAX_LENGTH]) + ',"info",true);});</script>')
+    s += note_script(' '.join(text for text in ((msg or '')[:MSG_MAX_LENGTH], saved_note(saved, date_from, date_to)) if text))
     s+= Footer()
     return s
 
@@ -730,13 +774,15 @@ def _suggestions_area(db, receipt_id, reading, payload):
     return area, data
 
 
-def PageReceiptEdit(db: Database, receipt_id, uploaded=None):
+def PageReceiptEdit(db: Database, receipt_id, uploaded=None, period=None):
     """Generate receipt edit page. ``receipt_id``: die ID des Belegs (die Belegnummer ist nicht eindeutig); eine unbekannte ID
     zeigt „Beleg nicht gefunden.“
 
     ``uploaded``: ``UPLOADED_READ`` oder ``UPLOADED_UPLOAD_DAY``, wenn die Belege-Seite diesen Beleg nach dem Upload einer einzelnen
     Datei geöffnet hat – dann steht über dem Formular ein Absatz mit festen Sätzen (``UPLOADED_TEXTS``, ``UPLOADED_YEAR_TEXT``; im
     zweiten Fall in Warnfarbe), sonst (``None``, jeder andere Wert) nichts.
+
+    ``period``: der Zeitraum ``(von, bis)``, den die Belegliste gerade zeigt (``_period_fields``).
 
     Unter dem Formular steht der Kasten „Gelesen“ (die Lesung der Datei, ``_reading_box``), danach die verknüpften Buchungen, bei einer
     gelesenen Datei die Vorschläge (``_suggestions_area``) und eine Suche nach Buchungen zum Zuordnen (``receipt_links``): Die Daten
@@ -762,7 +808,7 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None):
     s+= f'''
         <form method="POST" action="/update_receipt" data-once>
             <input type="hidden" name="id" value="{_esc(receipt[0])}">
-            {masks.state_field(receipt_state(receipt))}
+            {masks.state_field(receipt_state(receipt))}{_period_fields(period)}
             <table class="form-table">
                 <tr><td>Nummer:</td><td><input type="text" name="number" value="{_esc(receipt[1])}"></td></tr>
                 <tr><td>Datum:</td><td><input type="date" name="date" id="receiptDate" value="{_esc(receipt[2])}"></td></tr>

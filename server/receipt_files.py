@@ -108,11 +108,19 @@ def remove_quietly(path):
 # ── Namen ────────────────────────────────────────────────────────────────────
 def display_name(original):
     """Der Name einer hochgeladenen Datei, wie er in ``Documents.Filename`` steht und angezeigt wird: nur der Name (``\\`` zählt
-    als Trenner), ohne Steuerzeichen und unsichtbare Formatzeichen (Unicode-Kategorien ``Cc`` und ``Cf``: auch die C1-Steuerzeichen
-    und die Richtungsumkehr U+202E, die „gnp.pdf“ als „pdf.png“ erscheinen ließe) und ohne Leerraum am Rand, höchstens
-    ``DISPLAY_NAME_LIMIT`` Zeichen; leer ergibt ``Beleg``."""
-    name = os.path.basename(str(original or '').replace('\\', '/'))
+    als Trenner), Unicode in NFC (ein Umlaut ist EIN Zeichen; macOS schickt ihn als zwei), ohne Steuerzeichen und unsichtbare Formatzeichen
+    (Unicode-Kategorien ``Cc`` und ``Cf``: auch die C1-Steuerzeichen und die Richtungsumkehr U+202E, die „gnp.pdf“ als „pdf.png“ erscheinen
+    ließe) und ohne Leerraum am Rand, höchstens ``DISPLAY_NAME_LIMIT`` Zeichen; leer ergibt ``Beleg``."""
+    name = unicodedata.normalize('NFC', os.path.basename(str(original or '').replace('\\', '/')))
     return ''.join(char for char in name if unicodedata.category(char) not in ('Cc', 'Cf')).strip()[:DISPLAY_NAME_LIMIT] or 'Beleg'
+
+
+def download_name(shown, stored):
+    """Der Name, unter dem der Browser die Datei eines Belegs speichert: der angezeigte (``shown``, ``Documents.Filename``), ohne ihn der auf der Platte (``stored``).
+    Fehlt ihm die Endung der abgelegten Datei – der Name ist frei änderbar –, kommt sie dazu: Ohne sie öffnet der Rechner die Datei nicht."""
+    name = str(shown or '').strip() or stored
+    extension = os.path.splitext(stored)[1]
+    return name if name.lower().endswith(extension.lower()) else name + extension
 
 
 def safe_file_part(text):

@@ -346,6 +346,14 @@ def test_an_invoice_with_an_incoming_payment_and_a_credit_note_with_an_outgoing_
     assert refusal(reading(Kind='invoice'), bank_amount=GROSS) == REFUSE_DIRECTION
 
 
+def test_an_invoice_with_a_negative_gross_goes_with_the_money_that_comes_in():
+    """Korrekturrechnung, Abrechnung mit Guthaben: Die Zeile hat den Betrag der Bank; die Steuer bleibt leer, mit Hinweis (``proposal_tax`` liest nur ein positives Brutto)."""
+    negative = reading(GrossMinor=-GROSS, NetMinor=-NET, TaxMinor=-TAX)
+    assert refusal(negative, bank_amount=GROSS) is None and refusal(negative, bank_amount=-GROSS) == REFUSE_DIRECTION
+    proposal = propose(negative, bank_amount=GROSS)
+    assert (proposal.ok, proposal.amount_minor, proposal.tax_rate, proposal.tax_minor) == (True, GROSS, None, None) and HINT_TAX in proposal.hints
+
+
 @pytest.mark.parametrize('kind, amount, fits', [
     (None, -GROSS, True), ('', -GROSS, True), ('invoice', -GROSS, True), (None, GROSS, False), ('credit_note', GROSS, True),
     ('credit_note', -GROSS, False), ('unbekannt', GROSS, True), ('unbekannt', -GROSS, True)])

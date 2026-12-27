@@ -21,7 +21,8 @@
 * Die Antwort nennt je Beleg, ob das Datum aus der Datei stammt (``dateRead``; sonst ist der Tag des Uploads eingesetzt), und die Seite des Belegs
   sagt es nach dem Upload einer einzelnen Datei (``/receipts/edit?id=<n>&uploaded=1&date_read=0|1``).
 * Vor dem ersten gelesenen Byte stehen das CSRF-Token, die Herkunft, der Demo-Modus (abgeschaltet) und die Größe.
-* Das Formular „Beleg hinzufügen“ (Papierbeleg) verbraucht die Nummer jetzt auch; ein Pfad wird dort nie angenommen.
+* Das Formular „Beleg hinzufügen“ (Papierbeleg) verbraucht die Nummer jetzt auch; ein Pfad wird dort nie angenommen. Bekommt der Beleg eine andere
+  Nummer, als das Formular zeigte, oder steht er nicht im Zeitraum der Liste, sagt es die Seite.
 
 Alle Namen, Nummern und Inhalte sind erfundene Testwerte; „heute“ ist ein festes Datum (``receipt_files._today``), das laufende Jahr
 des Kreises ebenso (``numbering._current_year``).
@@ -31,7 +32,8 @@ import json
 import os
 import re
 import sqlite3
-from urllib.parse import quote
+import unicodedata
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
@@ -42,8 +44,8 @@ from db import Database, numbering
 from db.receipts import ReceiptUpdate
 from server import receipt_files
 from server.app import MAX_UPLOAD_BODY
-from server.handlers import (RECEIPT_FILE_STAYS, RECEIPT_KEPT_IN_USE, RECEIPT_KEPT_NO_COUNTER, RECEIPT_KEPT_NOT_LAST,
-                             RECEIPT_RENUMBERED, receipt_update_message)
+from server.handlers import (RECEIPT_FILE_STAYS, RECEIPT_KEPT_IN_USE, RECEIPT_KEPT_NO_COUNTER, RECEIPT_KEPT_NOT_LAST, RECEIPT_NUMBER_GIVEN, RECEIPT_NUMBER_NEXT,
+                             RECEIPT_NUMBER_OF_YEAR, RECEIPT_RENUMBERED, receipt_update_message)
 from server.pages import script_json
 from server.upload_handler import (MAX_RECEIPT_FILES, RECEIPT_EMPTY_FILE, RECEIPT_NO_NUMBER_HINT, RECEIPT_STATEMENT_HINT,
                                    RECEIPT_TOO_MANY_FILES, RECEIPT_UPLOAD_FAILED, RECEIPTS_DEMO_REFUSED)
@@ -161,6 +163,18 @@ def test_an_uploaded_file_becomes_a_receipt_with_number_date_name_and_file(serve
     assert staging_is_empty()                                                                  # das Lesen hinterließ nichts
     assert not os.path.exists(os.path.join(admin_dir(), 'pending_imports'))
     assert not os.path.exists(os.path.join(admin_dir(), 'Documents'))                          # nicht der Ordner des Imports
+
+
+@pytest.mark.parametrize('name, content_type, content', [
+    pytest.param('Rechnung 4711.eml', 'message/rfc822', b'From: rechnung@example.com\r\nSubject: Rechnung 4711\r\n\r\nGesamtbetrag 119,00 EUR\r\n', id='E-Mail'),
+    pytest.param('Bestellung.mht', 'multipart/related', b'Content-Type: multipart/related; boundary="b"\r\n\r\n--b\r\n\r\n<p>x</p>\r\n--b--\r\n', id='gespeicherte-Webseite')])
+def test_a_mail_or_a_saved_web_page_is_a_receipt_with_its_whole_content(server_port, circle, name, content_type, content):
+    """Der Browser nennt den Typ der Datei; der Server legt ihren Inhalt ab, ohne ihn auszulegen."""
+    body = (f'--XB\r\nContent-Disposition: form-data; name="files"; filename="{name}"\r\nContent-Type: {content_type}\r\n\r\n').encode() + content + b'\r\n--XB--\r\n'
+    (entry,) = created(send(server_port, 'POST', '/receipts/upload', {'Origin': own_origin(server_port), 'X-CSRF-Token': circle.csrf,
+                                                                      'Content-Type': 'multipart/form-data; boundary=XB'}, body))
+    assert (entry['status'], entry['filename'], entry['number']) == ('created', name, '26B001')
+    assert read(belege('2026', '26B001_' + name)) == content
 
 
 def test_two_files_get_two_numbers_in_order_and_each_file_its_own_name(server_port, circle):
@@ -357,6 +371,7 @@ def test_the_stored_file_name_is_a_plain_safe_name(original, expected):
 
 @pytest.mark.parametrize('original, expected', [
     ('rechnung.pdf', 'rechnung.pdf'), ('../../x.pdf', 'x.pdf'), ('C:\\a\\b.pdf', 'b.pdf'), ('a\x00b\n.pdf', 'ab.pdf'),
+    (unicodedata.normalize('NFD', 'Müller Büro.pdf'), 'Müller Büro.pdf'), (unicodedata.normalize('NFD', 'ä' * 300), 'ä' * 255),       # Umlaute vom Mac: ein Zeichen statt zwei
     ('   ', 'Beleg'), ('', 'Beleg'), ('/', 'Beleg'), ('<b>x.pdf', '<b>x.pdf'), ('y' * 400, 'y' * 255),
 ])
 def test_the_shown_name_is_the_name_without_path_and_control_characters(original, expected):
@@ -912,8 +927,99 @@ def test_the_form_takes_the_proposed_number_and_uses_it_up(server_port, circle):
 
 def test_a_proposal_that_another_window_used_up_is_replaced_by_the_next_number(server_port, circle):
     add_receipt(server_port, circle, number='26B001', number_suggestion='26B001')
-    add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', filename='zweites-fenster.pdf')
+    second = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', filename='zweites-fenster.pdf')
     assert [row[1] for row in circle.db.fetch_receipts()] == ['26B001', '26B002'] and counter(circle.db) == 2
+    assert note_of(second) == RECEIPT_NUMBER_NEXT.format(new='26B002', shown='26B001')                  # die Seite sagt, welche Nummer es wurde
+
+
+def note_of(response):
+    """Die Meldung (``msg=``) in der Adresse der Weiterleitung – ``None``, wenn es keine gibt."""
+    assert response.status == 303, response.text
+    return parse_qs(urlsplit(response.headers['Location']).query).get('msg', [None])[0]
+
+
+def test_a_receipt_of_last_year_says_which_number_it_got_instead_of_the_one_shown(server_port, circle):
+    """Jeden Januar der Normalfall: Das Formular zeigt die nächste Nummer des laufenden Jahres, der Beleg vom Dezember bekommt eine des Vorjahres."""
+    number, suggestion = form_values(get(server_port, '/receipts').text)
+    response = add_receipt(server_port, circle, number=number, number_suggestion=suggestion, date='2025-12-28')
+    note = RECEIPT_NUMBER_OF_YEAR.format(new='25B001', shown='26B001')
+    assert response.headers['Location'] == '/receipts?msg=' + quote(note, safe='')
+    assert f'appMsg({script_json(note)},"info",true)' in get(server_port, response.headers['Location']).text
+    assert [row[1] for row in circle.db.fetch_receipts()] == ['25B001'] and counters(circle.db) == {2025: 1, 2026: 0}
+
+
+@pytest.mark.parametrize('form, stored, note', [
+    pytest.param({'number': ''}, '26B001', RECEIPT_NUMBER_GIVEN.format(new='26B001'), id='leeres-Feld'),
+    pytest.param({'number': '', 'date': '2025-12-28'}, '25B001', RECEIPT_NUMBER_GIVEN.format(new='25B001'), id='leeres-Feld-Vorjahr'),
+    pytest.param({'number': 'ER-77'}, 'ER-77', None, id='eigene-Nummer'), pytest.param({'number': '  ER-77 '}, 'ER-77', None, id='eigene-Nummer-mit-Leerraum'),
+    pytest.param({'number': 'ER-77', 'date': '2025-12-28'}, 'ER-77', None, id='eigene-Nummer-Vorjahr'),
+    pytest.param({'number': '25B001', 'date': '2025-12-28'}, '25B001', None, id='die-Nummer-des-Vorjahres-getippt'),
+    pytest.param({'number': '26B001', 'date': '2027-01-05'}, '26B001', None, id='Datum-in-der-Zukunft')])
+def test_only_a_number_that_the_form_did_not_show_is_named(server_port, circle, form, stored, note):
+    response = add_receipt(server_port, circle, **{'number_suggestion': '26B001', **form} if form['number'] else form)
+    assert (circle.db.fetch_receipts()[0][1], note_of(response)) == (stored, note)
+
+
+def test_a_circle_without_a_year_names_the_other_window_as_the_reason_not_the_year(server_port, auto_login):
+    auto_login.db.insert_number_range('receipt_company', 2026, 'B', current_number=0, number_format='{l}{nnn}')
+    first = add_receipt(server_port, auto_login, number='B001', number_suggestion='B001', date='2025-12-28')
+    second = add_receipt(server_port, auto_login, number='B001', number_suggestion='B001', date='2025-12-29')
+    assert (note_of(first), note_of(second)) == (None, RECEIPT_NUMBER_NEXT.format(new='B002', shown='B001'))
+
+
+def test_a_circle_that_gives_no_number_any_more_says_that_the_receipt_has_none(server_port, circle):
+    range_id = circle.db.fetch_number_ranges('receipt_company')[0][0]
+    with contextlib.closing(sqlite3.connect(circle.db.db_name)) as con, con:
+        con.execute("UPDATE NumberRanges SET NumberFormat = 'Beleg' WHERE ID = ?", (range_id,))        # inzwischen geändert: ohne Zähler
+    response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001')
+    assert (circle.db.fetch_receipts()[0][1], note_of(response)) == ('', RECEIPT_NO_NUMBER_HINT)
+
+
+# ── Ein Beleg außerhalb des Zeitraums der Liste ──────────────────────────────
+OUTSIDE = 'Gespeichert für den {day}. Der Tag liegt außerhalb des angezeigten Zeitraums.'
+YEAR_2026 = {'from': '2026-01-01', 'to': '2026-12-31'}
+
+
+def period_fields(page):
+    return {field['name']: field['value'] for field in Dom(page).all('input') if field.get('type') == 'hidden' and field.get('name') in ('from', 'to')}
+
+
+def test_a_new_receipt_that_the_list_does_not_show_is_named_with_its_day(server_port, circle):
+    shown = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text
+    assert period_fields(shown) == YEAR_2026                                                            # der Zeitraum der Liste geht mit dem Formular
+    response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', date='2025-12-28', **YEAR_2026)
+    note = RECEIPT_NUMBER_OF_YEAR.format(new='25B001', shown='26B001')
+    assert response.headers['Location'] == f'/receipts?msg={quote(note, safe="")}&saved=2025-12-28'
+    list_2026 = response.headers['Location'] + '&from=2026-01-01&to=2026-12-31'
+    assert app_msg_arguments(Dom(get(server_port, list_2026).text)) == [note + ' ' + OUTSIDE.format(day='28.12.2025'), 'info', True]     # EINE Meldung
+    list_2025 = response.headers['Location'] + '&from=2025-01-01&to=2025-12-31'
+    assert app_msg_arguments(Dom(get(server_port, list_2025).text)) == [note, 'info', True]              # dort steht er: der zweite Satz entfällt
+
+
+def test_the_note_about_the_day_stands_alone_when_the_number_is_the_one_shown(server_port, circle):
+    response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', **{'from': '2026-05-01', 'to': '2026-05-31'})
+    assert response.headers['Location'] == f'/receipts?saved={DAY}'
+    page = Dom(get(server_port, response.headers['Location'] + '&from=2026-05-01&to=2026-05-31').text)
+    assert app_msg_arguments(page) == [OUTSIDE.format(day='04.03.2026'), 'info', True]
+    inside = add_receipt(server_port, circle, number='26B002', number_suggestion='26B002', **YEAR_2026)
+    assert inside.headers['Location'] == '/receipts'
+
+
+def test_changing_the_date_out_of_the_period_says_it_too_from_the_list_and_from_the_page_of_the_receipt(server_port, circle):
+    (entry,) = created(upload(server_port, circle, ('rechnung.pdf', plain_pdf())))
+    page = send(server_port, 'GET', f"/receipts/edit?id={entry['id']}", {'Cookie': 'period=2026-01-01..2026-12-31'})
+    assert period_fields(page.text) == YEAR_2026                                                        # der Zeitraum, den die Liste gerade zeigt
+    response = post(server_port, '/update_receipt', headers={'Origin': own_origin(server_port)}, csrf=circle.csrf,
+                    form={'id': entry['id'], 'number': '26B001', 'date': '2025-12-31', 'filename': 'rechnung.pdf', 'info': '', **YEAR_2026})
+    assert response.headers['Location'] == f"/receipts?msg={quote(RECEIPT_RENUMBERED.format(new='25B001'), safe='')}&saved=2025-12-31"
+
+
+@pytest.mark.parametrize('period', [{'from': '"><script>', 'to': '2026-12-31'}, {'from': '2026-01-01'}, {'from': '', 'to': ''}, {'from': '2026-13-01', 'to': '2026-12-31'}])
+def test_a_period_that_is_none_changes_nothing(server_port, circle, period):
+    response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', **period)
+    assert response.headers['Location'] == '/receipts'
+    hostile = get(server_port, '/receipts?saved=' + quote('"><script>alert(1)</script>', safe='')).text
+    assert '<script>alert(1)' not in hostile and 'Gespeichert für den' not in hostile
 
 
 def test_an_own_number_stays_and_raises_the_counter_but_never_lowers_it(server_port, circle):

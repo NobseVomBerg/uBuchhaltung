@@ -57,7 +57,7 @@ from typing import Optional
 
 from money import FACTOR, MAX_PARSED_AMOUNT
 
-READER_VERSION = 1
+READER_VERSION = 2
 
 # Grenzen – bei jedem Aufruf gelesen, nie als Standardwert gebunden: Die Tests verkleinern sie per monkeypatch.
 MAX_READ_BYTES = 30 * 1024 * 1024          # eine Datei, die darüber liegt, wird nicht gelesen

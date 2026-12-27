@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from money import to_minor, from_minor
 import threading
+import unicodedata
 
 
 def coa_id(framework, account_number):
@@ -593,8 +594,9 @@ def search_limit(limit):
 
 
 def fold_text(value):
-    """Text für die Suche ohne Rücksicht auf die Schreibweise (``str.casefold``, auch Umlaute und ß); NULL bleibt NULL."""
-    return None if value is None else str(value).casefold()
+    """Text für die Suche ohne Rücksicht auf die Schreibweise (``str.casefold``, auch Umlaute und ß) und darauf, ob ein Umlaut als ein oder als zwei Zeichen
+    gespeichert ist (Unicode NFC); NULL bleibt NULL."""
+    return None if value is None else unicodedata.normalize('NFC', str(value)).casefold()
 
 
 def add_fold_function(conn):

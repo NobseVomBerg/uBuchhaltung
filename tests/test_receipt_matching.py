@@ -193,7 +193,7 @@ def test_only_the_amount_without_its_sign_has_to_match():
     wrong = [candidate(1, amount=GROSS + 1), candidate(2, amount=-GROSS + 1), candidate(3, amount=0), candidate(4, amount=GROSS * 10)]
     right = [candidate(5, amount=-GROSS), candidate(6, amount=GROSS)]                # eine Ausgabe wie eine Einnahme von 119,00
     assert ids(rank(reading(), wrong + right)) == [5, 6]
-    assert ids(rank(reading(GrossMinor=-GROSS), wrong + right)) == [5, 6]            # und umgekehrt: ein negativer Beleg passt zu +119,00
+    assert ids(rank(reading(GrossMinor=-GROSS), wrong + right)) == [6, 5]            # ein negativer Beleg passt auch zu beiden – das Geld kommt herein: +119,00 zuerst
     assert rank(reading(), wrong) == []
 
 
@@ -345,6 +345,23 @@ def test_a_booking_that_already_carries_a_receipt_comes_last_and_says_so():
     ('invoice', None, True), ('invoice', '119', True), ('invoice', 1.5, True), ('credit_note', True, True)], ids=repr)
 def test_the_kind_of_the_receipt_expects_a_direction_and_what_is_no_number_fits(kind, amount, fits):
     assert direction_fits(kind, amount) is fits
+
+
+@pytest.mark.parametrize('kind, amount, gross, fits', [
+    ('invoice', GROSS, -GROSS, True), ('invoice', -GROSS, -GROSS, False), (None, GROSS, -GROSS, True), ('', -GROSS, -GROSS, False),     # Korrekturrechnung, Guthaben
+    ('invoice', -GROSS, GROSS, True), ('invoice', GROSS, GROSS, False), ('invoice', -GROSS, 0, True), ('invoice', -GROSS, None, True), ('invoice', -GROSS, '-119', True),
+    ('credit_note', GROSS, -GROSS, True), ('credit_note', -GROSS, -GROSS, False),            # eine Gutschrift bringt Geld herein, auch mit Minus gedruckt
+    ('etwas Anderes', -GROSS, -GROSS, True), ('invoice', None, -GROSS, True)], ids=repr)
+def test_an_invoice_with_a_negative_gross_expects_the_money_to_come_in(kind, amount, gross, fits):
+    assert direction_fits(kind, amount, gross) is fits
+
+
+def test_the_booking_of_a_correction_invoice_comes_before_a_foreign_payment_of_the_same_amount():
+    paid_elsewhere = candidate(1, amount=-GROSS, recipient='Anderer Laden')
+    refund = candidate(2, amount=GROSS, recipient='Muster GmbH', text='Korrektur RE-2026-0042')
+    first, second = rank(reading(GrossMinor=-GROSS), [paid_elsewhere, refund])
+    assert (first.booking_id, first.mismatch) == (2, False) and REASON_DIRECTION not in first.reasons
+    assert (second.booking_id, second.mismatch) == (1, True) and REASON_DIRECTION in second.reasons
 
 
 @pytest.mark.parametrize('kind', ['invoice', None, ''], ids=repr)

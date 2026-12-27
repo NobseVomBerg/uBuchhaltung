@@ -496,7 +496,9 @@ window.addEventListener('unhandledrejection', function(event) {
   var plainFetch = window.fetch;
   function answered(response) {
     if (response.redirected && new URL(response.url).pathname === '/login') {
-      throw appReadable('Die Anmeldung ist abgelaufen. Bitte in einem neuen Tab anmelden und es dann hier noch einmal versuchen – die Eingaben stehen noch hier.');
+      var expired = appReadable('Die Anmeldung ist abgelaufen. Bitte in einem neuen Tab anmelden und es dann hier noch einmal versuchen – die Eingaben stehen noch hier.');
+      expired.expired = true;        /* wer mehrere Anfragen nacheinander schickt, hört hier auf */
+      throw expired;
     }
     return response;
   }

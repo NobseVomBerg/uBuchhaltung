@@ -19,12 +19,14 @@ import subprocess
 import sys
 import time
 import types
+import unicodedata
 import warnings
 
 import pytest
 
 import childproc
 import receipt_reading
+from db.receipt_matching import REASON_NUMBER, rank_candidates
 from export.einvoice_model import _VAT_ID_RULES as MODEL_VAT_ID_RULES, tax_id_kind
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
@@ -134,10 +136,229 @@ def test_what_is_no_clean_amount_is_not_read(text):
 
 
 def test_an_amount_next_to_other_amounts_in_columns_is_still_read():
-    reading = read('Gesamtbetrag 100,00 19,00 119,00')
-    assert reading.gross_minor == 1000000                                               # der ERSTE Betrag hinter der Bezeichnung
+    assert read('Summe netto 100,00 19,00 119,00').net_minor == 1000000                  # der ERSTE Betrag hinter der Bezeichnung
     assert read('Gesamtbetrag: 12,50 EUR Skonto 2,00 %').gross_minor == 125000
     assert read('Gesamtbetrag 5 119,00 EUR').gross_minor is None                         # 5 119,00: Menge und Preis oder 5.119,00?
+
+
+# ── Brutto: der ganze Betrag, kein Teil davon ────────────────────────────────
+
+NO_GROSS = (None, ['bad_gross_minor'])
+
+
+def gross_of(*lines):
+    reading = read(*lines)
+    return reading.gross_minor, reading.notes
+
+
+@pytest.mark.parametrize('line', [
+    # die Steuer, die im Gesamtbetrag steckt
+    'Im Gesamtbetrag enthaltene MwSt 19 %: 19,00 EUR', 'Im Rechnungsbetrag enthaltene Umsatzsteuer 19%: 19,00 EUR', 'Rechnungsbetrag enthält 19 % MwSt: 19,00 EUR',
+    'Der Rechnungsbetrag enthält 19,00 EUR MwSt', 'Im Rechnungsbetrag sind 19,00 EUR MwSt enthalten', 'Im Rechnungsbetrag sind 19,00 EUR (19 %) MwSt enthalten',
+    'Im Gesamtbetrag sind 19 % MwSt = 19,00 EUR enthalten', 'Enthaltene MwSt im Gesamtbetrag: 19,00 EUR', 'MwSt. im Rechnungsbetrag 19 %: 19,00', 'Steueranteil am Gesamtbetrag 19,00 EUR',
+    'Der Gesamtbetrag beinhaltet 19,00 EUR Umsatzsteuer', 'Gesamtbetrag, darin 19 % MwSt: 19,00 EUR', 'Gesamtbetrag, davon MwSt 19,00 EUR', 'Im Gesamtbetrag enthaltene MwSt: 7,00 EUR + 19,00 EUR = 26,00 EUR',
+    'Gesamtbetrag MwSt 19,00 EUR', 'Gesamtbetrag Umsatzsteuer 19,00 EUR', 'Gesamtbetrag Umsatzsteuer, einschl. Zinsen: 19,00 EUR', 'Gesamtbetrag Steuerbetrag 19,00 EUR', 'Gesamtbetrag Steuern 19,00 EUR', 'Gesamtbetrag (MwSt) 19,00 EUR',
+    # etwas anderes, das darin steckt oder davon abgeht
+    'Gesamtbetrag inkl. 19,00 EUR MwSt', 'Im Gesamtbetrag sind Versandkosten von 4,90 EUR enthalten', 'abzgl. 2 % Skonto vom Rechnungsbetrag: 2,38 EUR',
+    'Gesamtbetrag Lohnkosten: 59,50 EUR', 'Rechnungsbetrag Arbeitskosten 59,50 EUR',
+    # was nach Skonto oder Anzahlung bleibt
+    'Rechnungsbetrag abzgl. 2 % Skonto: 116,62 EUR', 'Rechnungsbetrag bei Skontoabzug: 116,62 EUR', 'Rechnungsbetrag bei Zahlung bis 10.03.2026 (2 % Skonto): 116,62 EUR',
+    'Gesamtbetrag abzüglich geleisteter Anzahlung: 69,00 EUR', 'Gesamtbetrag abzgl. Abschlag 69,00 EUR', 'Gesamtbetrag nach Abzug der Anzahlung 69,00 EUR', 'Gesamtbetrag abzgl. bereits geleisteter Zahlungen 69,00 EUR',
+    # die Steuer kommt noch dazu
+    'Gesamtbetrag 100,00 EUR zzgl. 19 % MwSt', 'Gesamtbetrag 100,00 EUR zzgl. 19 % MwSt 19,00 EUR', 'Gesamtbetrag: 100,00 € zuzüglich MwSt', 'Gesamtbetrag 100,00 EUR plus 19 % MwSt',
+    'Gesamtbetrag 100,00 EUR + 19 % MwSt', 'Gesamtbetrag 100,00 EUR +19% MwSt.', 'Gesamtbetrag 100,00 EUR + USt.', 'Gesamtbetrag 100,00 EUR + 19 % MwSt 19,00 EUR',
+    'Gesamtbetrag 100,00 EUR ohne MwSt', 'Gesamtbetrag 100,00 EUR exkl. MwSt', 'Gesamtbetrag 100,00 EUR ohne MwSt und Versand 5,00 EUR', 'Gesamtbetrag 100,00 EUR netto', 'Gesamtbetrag 100,00 EUR (netto)', 'Gesamtbetrag 100,00 EUR, netto',
+    'Gesamtbetrag ohne MwSt 100,00 EUR', 'Gesamtbetrag exkl. MwSt 100,00 EUR', 'Gesamtbetrag (MwSt. nicht enthalten) 100,00 EUR', 'Gesamtbetrag 100,00 EUR, MwSt. noch nicht enthalten',
+    'Gesamtbetrag exkl. Versand 100,00 EUR', 'Gesamtbetrag zuzüglich Versand 100,00 EUR', 'Gesamtbetrag (zzgl. 19 % MwSt.) 100,00 EUR', 'Gesamtbetrag (ohne MwSt) 100,00 EUR',
+    'Gesamtbetrag 100,00 EUR zzgl. der gesetzlichen Mehrwertsteuer', 'Gesamtbetrag 100,00 EUR zzgl. 19 %', 'Gesamtsumme netto 20,00 30,00 50,00', 'Gesamtsumme netto 50,00 EUR (20,00 EUR + 30,00 EUR)',
+    'Gesamtbetrag 100,00 EUR zzgl. 19 % MwSt auf 100,00 EUR'])
+def test_an_amount_that_is_only_a_part_of_the_gross_or_lacks_the_tax_is_not_the_gross(line):
+    assert gross_of(line) == NO_GROSS, line
+    assert gross_of(line, 'Zu zahlen: 119,00 EUR') == (1190000, []), line                          # der Betrag unter der schwächeren Bezeichnung zählt …
+    assert gross_of(line, 'Zu zahlen: 2,00 EUR') == NO_GROSS, line                                 # … aber nur, wenn er nicht kleiner ist
+
+
+@pytest.mark.parametrize('line', ['Noch zu zahlen: 69,00 EUR', 'Noch zu zahlender Betrag: 69,00 EUR', 'Zu zahlen: 0,00 EUR'])
+def test_what_is_still_to_be_paid_is_the_gross_only_when_nothing_in_the_document_is_larger(line):
+    left = 0 if '0,00' in line.split() else 690000
+    assert gross_of(line) == gross_of('Bereits bezahlt 0,00 EUR', line, 'Datum: 04.03.2026') == (left, []), line
+    assert gross_of('Summe 119,00 EUR', 'Anzahlung 50,00 EUR', line) == NO_GROSS, line
+    assert gross_of('Total 119,00 EUR', 'Betrag dankend erhalten', line) == (1190000, []), line
+    assert gross_of('Position 50,00 EUR', 'Rabatt -50,00 EUR', 'Gesamtbetrag 0,00 EUR', line) == (0, []), line
+
+
+def test_other_parts_are_no_gross_even_when_no_line_names_the_total():
+    assert gross_of('Zahlbetrag mit Skonto 116,62 EUR') == gross_of('Total VAT 19,00 EUR') == NO_GROSS
+
+
+@pytest.mark.parametrize('line, largest', [
+    # mehrere Beträge nebeneinander, keiner die Summe der übrigen
+    ('Gesamtbetrag 100,00 119,00', '119,00'), ('Gesamtbetrag 100,00 € 19,00 € 120,00 €', '120,00'),
+    # der Betrag hinter der Bezeichnung lässt sich nicht sicher lesen: Der nächste ist nicht der gesuchte
+    ('Gesamtbetrag (119,00 EUR) darin 19,00 EUR', '119,00'), ('Gesamtbetrag 1 119,00 EUR davon 19,00 EUR', '1.119,00'), ('Gesamtbetrag 1,119.00 EUR davon 19,00 EUR', '1.119,00'),
+    ("Gesamtbetrag 1'119,00 EUR davon 19,00 EUR", '1.119,00'), ('Gesamtbetrag (99,00 EUR) inkl. MwSt, Kaution 119,00 EUR', '119,00'), ('Gesamtbetrag 119,00 EUR - davon 19,00 EUR', '119,00'),
+    ('Gesamtbetrag 119.00 EUR davon 19,00 EUR', '119,00'), ('Gesamtbetrag inkl. MwSt (119,00 EUR) Skonto 2,38 EUR', '119,00'),
+    # erst die Steuer oder ein anderer Teil, dahinter ein größerer Betrag
+    ('Gesamtbetrag inkl. 19,00 EUR MwSt: 119,00 EUR', '119,00'), ('Gesamtbetrag inkl. 4,90 EUR Versand: 123,90 EUR', '123,90'), ('Gesamtbetrag (inkl. 19 % MwSt.: 19,00 EUR) 119,00 EUR', '119,00'),
+    ('Rechnungsbetrag inkl. 19 % MwSt = 19,00 €: 119,00 €', '119,00'), ('Gesamtbetrag 100,00 EUR netto 119,00 EUR gesamt', '119,00'), ('Gesamtbetrag (davon MwSt. 19,00 EUR) 119,00 EUR', '119,00'),
+    ('Gesamtbetrag 20,00 30,00 50,00 9,50 59,50', '59,50'), ('Gesamtsumme netto 100,00 EUR, 119,00 EUR', '119,00'), ('Gesamtbetrag 100,00 EUR ohne MwSt. 119,00 EUR', '119,00')])
+def test_a_gross_that_stands_there_but_cannot_be_read_stays_empty_and_no_smaller_amount_replaces_it(line, largest):
+    assert gross_of(line) == NO_GROSS, line
+    assert gross_of(line, 'Anzahlung 50,00 EUR', 'Zu zahlen: 58,00 EUR', 'Datum: 04.03.2026') == NO_GROSS, line          # der Restbetrag ist nicht das Brutto
+    minor = int(largest.replace('.', '').replace(',', '')) * 100
+    assert gross_of(line, f'Zu zahlen: {largest} EUR') == (minor, []), line                        # beide Zeilen nennen denselben Betrag
+    assert gross_of(line, 'Rechnungsbetrag: 45,00 EUR') == (450000, []), line                      # unter derselben Art Bezeichnung gilt, was klar dasteht
+
+
+def test_a_number_with_a_gap_counts_in_full_as_the_smallest_possible_gross():
+    assert gross_of('Gesamtbetrag 1 119,00 EUR davon 19,00 EUR', 'Zu zahlen: 619,00 EUR') == NO_GROSS
+
+
+@pytest.mark.parametrize('line', [
+    'Gesamtbetrag inkl. 19% MwSt. 119,00 EUR', 'Gesamtbetrag einschl. 19 % Umsatzsteuer 119,00 EUR', 'Gesamtbetrag mit MwSt 119,00', 'Gesamtbetrag 119,00 EUR inkl. 19 % MwSt',
+    'Gesamtbetrag inkl. 119,00 EUR', 'Gesamtbetrag inkl.: 119,00 EUR', 'Gesamtbetrag: 119,00 € (enthält 19,00 € MwSt)', 'Gesamtbetrag 119,00 EUR, darin enthalten 19 % MwSt 19,00 EUR',
+    'Gesamtbetrag 119,00 EUR MwSt 19 % 19,00 EUR', 'Gesamtbetrag 119,00 EUR Netto 100,00 EUR MwSt 19,00 EUR', 'Gesamtbetrag 119,00 EUR netto 100,00 EUR', 'Gesamtbetrag 119,00 EUR (ohne MwSt. 100,00 EUR)', 'Gesamtbetrag 119,00 EUR / exkl. MwSt.: EUR 100,00', 'Gesamtbetrag: 119,00 EUR (Netto 100,00 EUR, MwSt 19,00 EUR)', 'Im Rechnungsbetrag von 119,00 EUR sind 19,00 EUR MwSt enthalten',
+    'Rechnungsbetrag 119,00 EUR zahlbar ohne Abzug', 'Gesamtbetrag (steuerfrei nach § 4 UStG) 119,00 EUR', 'Gesamtbetrag (Steuerschuldnerschaft des Leistungsempfängers) 119,00',
+    'Gesamtbetrag August 119,00 EUR', 'Gesamtbetrag Menthol 119,00 EUR',                  # „ust“ und „enth“ mitten im Wort sagen nichts
+    'Gesamtbetrag Grundsteuer 119,00 EUR', 'Gesamtbetrag 119,00 EUR USt-IdNr. DE123456789', 'Gesamtbetrag 119,00 EUR MwSt. 19 %', 'Gesamtbetrag USt-IdNr. DE123456789 119,00 EUR',
+    # ein Datum, ein Satz und die Nummer der Rechnung sind kein Betrag
+    'Gesamtbetrag zum 02.03.2026: 119,00 EUR', 'Gesamtbetrag bis zum 15.03 119,00 EUR', 'Gesamtbetrag inkl. 19,00 % MwSt 119,00 EUR', 'Gesamtbetrag der Rechnung Nr. 2026.12 119,00 EUR',
+    # in der Klammer steht die Steuer, oder sie merkt nur etwas an
+    'Gesamtbetrag inkl. MwSt (19,00 EUR) 119,00 EUR', 'Rechnungsbetrag inkl. 19 % MwSt. (19,00 EUR): 119,00 EUR', 'Gesamtbetrag (19 % MwSt.) 119,00 EUR', 'Gesamtbetrag (MwSt. enthalten): 119,00 EUR',
+    'Gesamtbetrag (enthält 19 % MwSt.) 119,00 EUR', 'Gesamtbetrag MwSt. inkl. 119,00 EUR', 'Gesamtbetrag, 19 % MwSt. enthalten: 119,00 EUR',
+    'Gesamtbetrag 119,00 EUR / 130,00 USD', 'Gesamtbetrag 119,00 -5,00',                                 # zwei Währungen, zwei Vorzeichen: keine Tabellenzeile
+    # dahinter ein größerer Betrag, der nichts mit ihm zu tun hat
+    'Rechnungsbetrag inkl. MwSt. 119,00 EUR Neuer Abschlag ab April 130,00 EUR', 'Rechnungsbetrag (inkl. 19 % MwSt.) 119,00 EUR; Restforderung gesamt 500,00 EUR',
+    # keine Steuer, die fehlen könnte
+    'Gesamtbetrag ohne Umsatzsteuer gemäß § 19 UStG: 119,00 EUR', 'Gesamtbetrag (keine MwSt., § 19 UStG) 119,00 EUR', 'Gesamtbetrag 119,00 EUR ohne MwSt. nach § 19 UStG',
+    'Gesamtbetrag 119,00 EUR ohne MwSt (Kleinunternehmer)', 'Gesamtbetrag (Umsatzsteuer: Reverse Charge) 119,00', 'Gesamtbetrag keine Umsatzsteuer 119,00 EUR', 'Gesamtbetrag MwSt.-frei 119,00 EUR',
+    'Der Gesamtbetrag enthält keine Umsatzsteuer: 119,00 EUR', 'Gesamtbetrag 119,00 EUR zzgl. 0 % MwSt.', 'Gesamtbetrag 119,00 EUR + 0,00 % USt', 'Gesamtbetrag ohne MwSt.-Ausweis (§ 25 UStG) 119,00 EUR',
+    'Gesamtbetrag (MwSt. nicht ausweisbar, § 25a UStG) 119,00 EUR', 'Gesamtbetrag 119,00 EUR ohne MwSt.-Ausweis (Differenzbesteuerung)', 'Endbetrag, USt. nicht berechnet: 119,00 EUR',
+    # „netto“, „zzgl.“ und „Skonto“ als Zahlungsbedingung
+    'Rechnungsbetrag ohne Skonto: 119,00 EUR', 'Rechnungsbetrag vor Skonto: 119,00 EUR', 'Rechnungsbetrag (kein Skonto): 119,00 EUR', 'Gesamtbetrag (skontofähig) 119,00 EUR',
+    'Rechnungsbetrag ohne Abzug von Skonto 119,00 EUR', 'Rechnungsbetrag zahlbar ohne jeden Abzug, Zahlungsziel 14 Tage: 119,00 EUR', 'Rechnungsbetrag ohne weiteren Abzug von Skonto 119,00 EUR', 'Rechnungsbetrag bei Zahlung ohne Skonto: 119,00 EUR', 'Rechnungsbetrag 119,00 EUR abzgl. 2 % Skonto 2,38 EUR',
+    'Gesamtbetrag abzgl. 10 % Rabatt: 119,00 EUR', 'Rechnungsbetrag abzgl. Rabatt, Zahlung bis 24.03.2026: 119,00 EUR', 'Rechnungsbetrag Anzahlung 119,00 EUR', 'Rechnungsbetrag der 1. Abschlagsrechnung 119,00 EUR',
+    'Rechnungsbetrag 119,00 EUR netto Kasse', 'Rechnungsbetrag 119,00 EUR netto zahlbar innerhalb 14 Tagen', 'Rechnungsbetrag 119,00 EUR, 14 Tage netto', 'Rechnungsbetrag 119,00 EUR. Bei Verzug zzgl. 9 % Zinsen',
+    'Gesamtbetrag 119,00 EUR zzgl. Versand', 'Gesamtbetrag 119,00 EUR zzgl. Versand, inkl. 19 % MwSt', 'Gesamtbetrag 119,00 EUR zzgl. Versand inkl. 19 % MwSt',
+    # eine leere Spalte, zweimal derselbe Betrag
+    'Gesamtbetrag 119,00 0,00', 'Gesamtbetrag 0,00 119,00', 'Gesamtbetrag 119,00 0,00 119,00', 'Gesamtbetrag 119,00 EUR 119,00 EUR',
+    # der größte Betrag ist die Summe der übrigen
+    'Gesamtsumme 100,00 € 19,00 € 119,00 €', 'Gesamtbetrag 100,00 19,00 119,00', 'Gesamtbetrag 119,00 EUR 100,00 EUR 19,00 EUR', 'Gesamtbetrag 100,00 EUR 19 % 19,00 EUR 119,00 EUR',
+    'Gesamtbetrag 119,00 EUR = 100,00 EUR + 19,00 EUR', 'Gesamtbetrag 50,00 3,50 55,04 10,46 119,00', 'Gesamtbetrag 100,00 EUR; 19,00 EUR; 119,00 EUR',
+    'Gesamtbetrag 100,00 EUR (19 %) 19,00 EUR 119,00 EUR', 'Gesamtbetrag 100,00 EUR + 19 % MwSt. 19,00 EUR = 119,00 EUR', 'Gesamtbetrag 100,00 EUR zzgl. 19 % MwSt 19,00 EUR = 119,00 EUR',
+    'Rechnungsbetrag 100,00 EUR, MwSt. 19,00 EUR, gesamt 119,00 EUR', 'Gesamtsumme netto 100,00 EUR MwSt 19,00 EUR brutto 119,00 EUR', 'Gesamtbetrag 100,00 19,00 119,00 abzgl. Skonto 2,38',
+    'Rechnungsbetrag 119,00 EUR abzgl. Anzahlung 50,00 EUR, Rest 69,00 EUR'])
+def test_the_gross_is_still_read_when_the_line_says_more_about_it(line):
+    assert gross_of(line, 'Zu zahlen: 69,00 EUR') == (1190000, []), line                           # der Restbetrag daneben ändert nichts
+
+
+@pytest.mark.parametrize('lines', [
+    ('Total EUR 119,00', 'Anzahlung 50,00 EUR', 'Zu zahlen: 69,00 EUR'), ('Total inkl. MwSt. 119,00 EUR', '2 % Skonto 2,38 EUR', 'Zahlbetrag bis 10.03.2026: 116,62 EUR'),
+    ('Reparatur brutto 119,00 EUR', 'Versicherung zahlt 104,00 EUR', 'Zu zahlen 15,00 EUR'), ('Total 119,00 EUR', 'Bezahlt mit Karte -119,00 EUR', 'Zu zahlen 0,00 EUR'),
+    ('Summe netto 100,00 EUR', 'MwSt 19,00 EUR', 'Total 119,00 EUR', 'Zu zahlen: 58,00 EUR'), ('MwSt 19 % 19,00 EUR', 'Total 119,00 EUR', 'Zu zahlen: 58,00 EUR'),
+    ('Total 119,00 EUR', 'Bereits gezahlt 59,50 EUR', 'Zu zahlen 59,50 EUR'), ('Total 119,00 EUR', 'abzgl. Anzahlung 59,50 EUR', 'Zu zahlen 59,50 EUR')])
+def test_a_larger_total_is_the_gross_when_the_document_proves_it(lines):
+    """Der Unterschied steht bei einer Zahlung oder beim Skonto, oder das „Total“ ist Netto + Steuer."""
+    assert gross_of(*lines) == gross_of(*lines[::-1]) == (1190000, []), lines
+
+
+@pytest.mark.parametrize('lines', [
+    ('Artikel A UVP brutto 199,00 EUR', 'Ihr Preis 119,00 EUR'), ('Zwischensumme brutto 149,00 EUR', 'Rabatt 20 % -30,00 EUR'), ('Versandgewicht brutto (kg): 250,00',),
+    ('Auftragssumme brutto: 1.190,00 EUR', 'Abschlag netto 100,00 EUR', 'zzgl. 19 % MwSt. 19,00 EUR'), ('Schadenhöhe brutto 4.760,00 EUR', 'Honorar 100,00 EUR', 'zzgl. 19 % MwSt. 19,00 EUR'),
+    ('Voraussichtliche Jahreskosten brutto 1.300,00 EUR', 'Anzahlung 50,00 EUR'), ('Artikel A brutto 11,90 EUR', 'Artikel B brutto 107,10 EUR'),
+    ('Auftrag brutto 200,00 EUR', 'Anzahlung 81,00 EUR', 'Summe netto 100,00 EUR', 'MwSt 19 % 19,00 EUR'),              # „zu zahlen“ ist selbst Netto + Steuer
+    ('Auftrag brutto 238,00 EUR', '1. Abschlag 50 % 119,00 EUR')])                                 # der Abschlag, nicht der Rest danach
+def test_any_other_larger_amount_named_brutto_leaves_the_amount_to_pay(lines):
+    assert gross_of(*lines, 'Zu zahlen: 119,00 EUR') == gross_of('Zu zahlen: 119,00 EUR', *lines) == (1190000, []), lines
+    assert gross_of(*lines, 'Rechnungsbetrag: 119,00 EUR', 'Zu zahlen: 5,00 EUR') == (1190000, []), lines                       # die stärkste Bezeichnung gilt immer
+    assert gross_of('Rechnungsbetrag: 119,00 EUR', 'Auftrag brutto 169,00 EUR', 'Anzahlung 50,00 EUR') == (1190000, [])
+
+
+@pytest.mark.parametrize('lines', [
+    ('Gesamtsumme netto 1.000,00 EUR', 'abzgl. 1. Abschlag netto -900,00 EUR', 'Restsumme netto 100,00 EUR', 'zzgl. 19 % MwSt. 19,00 EUR'),
+    ('Gesamtsumme netto 125,00 EUR', 'abzgl. 20 % Nachlass -25,00 EUR', 'Nettobetrag 100,00 EUR', '19 % MwSt. 19,00 EUR')])
+def test_an_amount_to_pay_that_is_net_plus_tax_counts_below_a_larger_net_sum(lines):
+    assert gross_of(*lines, 'Zu zahlen 119,00 EUR')[0] == 1190000 and gross_of(*lines, 'Zahlbetrag 119,00 EUR')[0] == 1190000
+    assert gross_of(*lines, 'Zu zahlen 90,00 EUR')[0] is None                                      # ohne diesen Beweis bleibt es leer
+
+
+def test_the_proof_tries_only_a_few_amounts():
+    positions = [f'Position netto {number},00 EUR' for number in range(100, 100 + text_rules.MAX_CANDIDATES)]
+    lines = ('Gesamtbetrag netto 500,00 EUR', 'MwSt 19 % 19,00 EUR', 'Zu zahlen: 119,00 EUR')         # der erste Betrag neben „netto“ ist einer davon
+    assert gross_of(*positions[:-1], *lines)[0] == 1190000 and gross_of(*positions, *lines)[0] is None
+
+
+@pytest.mark.parametrize('tax, proves', [('MwSt 19 % 19,00 EUR', True), ('MwSt 19 % 19,02 EUR', False), ('MwSt 7 % 19,00 EUR', False), ('MwSt 19,00 EUR', False), ('MwSt 0 % 0,00 EUR', False)])
+def test_a_tax_with_its_rate_proves_the_amount_it_is_part_of(tax, proves):
+    """Auf den Cent, und nur mit einem Satz: Das Netto nach dem Rabatt muss nirgends „netto“ heißen."""
+    lines = ('Gesamtsumme netto 125,00 EUR', 'abzgl. 20 % Rabatt -25,00 EUR', 'Summe nach Rabatt 100,00 EUR', tax, 'Zahlbetrag 119,00 EUR')
+    assert gross_of(*lines) == ((1190000, []) if proves else NO_GROSS)
+
+
+def test_the_sum_of_an_account_is_no_gross():
+    for line in ('Rechnungsbetrag 119,00 EUR inkl. 19 % MwSt., offen aus Vormonat 20,00 EUR, gesamt 139,00 EUR', 'Rechnungsbetrag 119,00 EUR, darin 19 % MwSt., Vormonat 20,00 EUR, gesamt 139,00 EUR',
+                 'Rechnungsbetrag 119,00 EUR, Rückstand 20,00 EUR, gesamt 139,00 EUR'):
+        assert gross_of(line) == (1190000, []), line
+
+
+def test_an_english_total_with_the_tax_included_is_the_gross():
+    for line in ('Total inc. VAT 119,00 EUR', 'Total (inc. VAT) 119,00 EUR', 'Total (VAT included) 119,00', 'Total including 19% VAT 119,00 EUR'):
+        assert gross_of(line) == (1190000, []), line
+
+
+def test_the_word_brutto_further_on_in_the_line_names_the_gross():
+    line = 'Gesamtsumme netto 100,00 EUR, brutto inkl. 19 % MwSt 119,00 EUR'
+    assert gross_of(line) == gross_of(line, 'Zu zahlen: 69,00 EUR') == gross_of(line + ', zu zahlen 69,00 EUR') == (1190000, [])
+
+
+@pytest.mark.parametrize('sentence', ['Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', 'Kleinunternehmer im Sinne von §19 Abs. 1 UStG', 'Als Kleinunternehmer stelle ich keine MwSt in Rechnung.',
+                                      'Gebrauchtgegenstände, Sonderregelung nach § 25a UStG', 'Differenzbesteuerung', 'Steuerschuldnerschaft des Leistungsempfängers', 'Leistung nach § 13b UStG'])
+def test_a_document_without_any_tax_names_its_gross_as_the_amount_without_tax(sentence):
+    """Der Satz steht meist in einer eigenen Zeile. Ohne ihn fehlt die Steuer noch."""
+    for line in ('Gesamtbetrag (ohne MwSt.) 119,00 EUR', 'Gesamtbetrag 119,00 EUR ohne Umsatzsteuer', 'Gesamtbetrag netto 119,00 EUR', 'Gesamtbetrag 119,00 EUR netto', 'Rechnungsbetrag MwSt. 0 % 119,00 EUR'):
+        assert gross_of(line, sentence, 'Zu zahlen: 69,00 EUR') == (1190000, []), line
+        assert gross_of(line, 'Porto steuerfrei nach § 4 Nr. 11b UStG', 'Auskunft nach § 19 Abs. 2 der Satzung') == NO_GROSS, line
+        assert gross_of(line, sentence, 'MwSt 19 % 22,61 EUR') == NO_GROSS, line                   # der Grund gilt nicht für den ganzen Beleg
+        assert gross_of(line, sentence, 'MwSt 0,00 EUR') == (1190000, []), line
+    assert gross_of('Gesamtbetrag zzgl. Versand 119,00 EUR', sentence) == NO_GROSS                 # was sonst fehlt, fehlt auch hier
+
+
+@pytest.mark.parametrize('below', ['zzgl. 19 % MwSt. 19,00 EUR', '+ 19 % MwSt 19,00 EUR', 'Zuzüglich der gesetzlichen Mehrwertsteuer', 'plus 19 % MwSt'])
+def test_a_total_with_the_tax_added_in_the_next_line_is_not_the_gross(below):
+    assert gross_of('Gesamtsumme 100,00 EUR', below) == NO_GROSS
+    assert gross_of('Gesamtsumme 100,00 EUR', below, 'Endbetrag 119,00 EUR') == gross_of('Gesamtsumme 100,00 EUR', below, 'Zu zahlen 119,00 EUR') == (1190000, [])
+    for line in ('Gesamtbetrag inkl. MwSt 119,00 EUR', 'Gesamtbetrag brutto 119,00 EUR', 'Gesamtbetrag steuerfrei 119,00 EUR'):
+        assert gross_of(line, below) == (1190000, []), line                                        # die Zeile sagt selbst, dass nichts fehlt
+    assert gross_of('Gesamtsumme 119,00 EUR', 'Datum: 04.03.2026', below)[0] == 1190000            # nur die Zeile unmittelbar darunter
+
+
+def test_other_lines_below_the_total_change_nothing():
+    for below in ('zzgl. 0 % MwSt. 0,00 EUR', '+ 0 % USt.', 'zzgl. Versand', 'ohne Umsatzsteuer gemäß § 19 UStG', 'ohne Umsatzsteuer (steuerfrei nach § 4 UStG)', 'ohne MwSt., Steuerschuldnerschaft des Leistungsempfängers', 'enthaltene MwSt 19 % 19,00 EUR', 'MwSt. 19 % 19,00 EUR', 'inkl. 19 % MwSt', 'Alle Preise zzgl. 19 % MwSt', 'exkl. MwSt. 100,00 EUR', 'ohne MwSt. 100,00 EUR'):
+        assert gross_of('Gesamtbetrag 119,00 EUR', below) == (1190000, []), below
+
+
+def test_a_measure_is_no_amount():
+    """„Paketgewicht brutto: 12,50 kg“: Hinter der Bezeichnung steht ein Gewicht, kein Geld."""
+    for unit in ('kg', 'KG', 'STK', 'g', 't', 'l', 'ml', 'm', 'm²', 'm³', 'm2', 'qm', 'km', 'h', 'kWh', 'Std', 'Stk', 'Stück', 'Std.', 'Stunden', 'Tage', 'Nächte', 'Monate', 'Liter', 'L', 'Ltr.', 'lfm', 'Paar'):
+        assert gross_of(f'Paketgewicht brutto: 12,50 {unit}') == (None, []) and read(f'Gewicht netto 12,50{unit}').net_minor is None, unit
+        assert read(f'Gesamtsumme 12,50 {unit} 119,00 EUR').gross_minor == 1190000, unit
+    for behind in ('EUR/kg', 'Kasse', 'gesamt', 'GmbH', 'Lastschrift', 'monatlich', 'm. Skonto', 'St. Gallen'):
+        assert read(f'Gesamtbetrag: 119,00 {behind}').gross_minor == 1190000, behind
+    reading = read('Paketgewicht brutto 12,50 kg', 'Gewicht netto 11,00 kg', 'Summe netto 100,00 EUR', 'Gesamtbetrag 5,00 St. 119,00 EUR')
+    assert (reading.gross_minor, reading.net_minor, reading.notes) == (1190000, 1000000, [])
+
+
+def test_a_price_per_piece_is_no_total():
+    for line in ('Gesamtsumme 7 Std. à 17,00 EUR 119,00 EUR', 'Total 7 Nächte à EUR 17,00 119,00 EUR', 'Gesamtsumme 7,00 h x 17,00 EUR = 119,00 EUR', 'Gesamtsumme 7 × 17,00 119,00', 'Gesamtbetrag 7 Stück je 17,00 EUR: 119,00 EUR'):
+        assert read(line).gross_minor == 1190000, line
+    for line in ('Gesamtbetrag* 119,00 EUR', 'Gesamtbetrag Box 119,00 EUR', 'Gesamtbetrag Projekte 119,00 EUR'):
+        assert read(line).gross_minor == 1190000, line                                             # ein Fußnotenstern und Wörter, die so enden
+
+
+def test_the_currency_of_a_gross_in_columns_is_the_sign_at_the_gross():
+    assert read('Gesamtbetrag 100,00 19,00 119,00 EUR').currency == 'EUR'
+    foreign = read('Gesamtbetrag 100,00 19,00 119,00 USD')
+    assert (foreign.gross_minor, foreign.notes) == (None, ['foreign_currency'])
 
 
 # ── Beträge: das Vorzeichen muss eindeutig sein ──────────────────────────────
@@ -168,6 +389,11 @@ def test_the_sign_rules_hold_for_every_amount_not_only_the_gross():
     assert (reading.net_minor, reading.gross_minor) == (None, 1190000)
     assert read('MwSt. 19%: 19,00-').tax_minor is None and read('MwSt. 19%: - 19,00').tax_minor is None
     assert read('MwSt. 19%: -19,00').tax_minor == -190000
+
+
+def test_a_net_behind_an_amount_that_cannot_be_read_is_not_taken_from_the_next_one():
+    assert read('Summe netto (100,00 EUR) 19,00 EUR').net_minor is None and read('Summe netto 1 100,00 EUR 19,00 EUR').net_minor is None
+    assert read('Summe netto am 02.03.2026: 100,00 EUR').net_minor == 1000000
 
 
 def test_a_dash_behind_an_amount_voids_only_that_amount():
@@ -474,6 +700,56 @@ def test_a_token_without_a_digit_a_date_a_wrong_start_or_too_long_is_no_number(l
     assert read(line).invoice_number is None, line
 
 
+@pytest.mark.parametrize('text, number', [
+    ('RE2026 4812', 'RE2026 4812'), ('RE2026 4812 vom 02.03.2026', 'RE2026 4812'), ('RE2026 4812 v. 2.3.26', 'RE2026 4812'), ('RE2026 4812 02.03.2026', 'RE2026 4812'),
+    ('RE2026 4812 Datum: 02.03.2026', 'RE2026 4812'), ('RE2026 4812, Kunde 7', 'RE2026 4812'), ('RE2026 4812, 4813 Kunde', 'RE2026 4812'), ('RE2026 4812.', 'RE2026 4812'), ('RE2026 4812 / Kunde 7', 'RE2026 4812'),
+    ('RE2026 4812 02/03/2026', 'RE2026 4812'), ('17/03/2026', '17/03/2026'), ('2026 0042', '2026 0042'), ('RE-2026 4711', 'RE-2026 4711'), ('2026-03 0017', '2026-03 0017'), ('78-1234 5678 9012', '78-1234 5678 9012'),
+    ('RE2026 4812*', 'RE2026 4812'), ('RE2026 4812* (bitte angeben)', 'RE2026 4812'), ('2026 / 17.', '2026 / 17'), ('RE2026 17.', 'RE2026 17'), ('RE-2026-4711 2. Mahnung', 'RE-2026-4711'), ('RE2026 4812 2. Mahnung', 'RE2026 4812'),
+    ('RE2026 4812 v.04.03.2026', 'RE2026 4812'), ('RE2026 4812 Kd.-Nr. 10023', 'RE2026 4812'), ('RE2026 4812 Kundennr.10023', 'RE2026 4812'), ('RE2026 4812 - Kunde 7', 'RE2026 4812'),
+    # hinter einer vollständigen Nummer: die rechte Spalte der Kopfzeile, die Seite
+    ('RE-2026-4711 12345 Musterstadt', 'RE-2026-4711'), ('2026-4711 10023 04.03.2026', '2026-4711'), ('2026/03/0017 1', '2026/03/0017'), ('2026-0042 1/2', '2026-0042'), ('2026-0042 - 1/2', '2026-0042'), ('2026-17 KW12', '2026-17'), ('2026-17 14 Tage netto', '2026-17'),
+    ('RE-2026-4711 LS-2026-002', 'RE-2026-4711'), ('A/2026/17 10023', 'A/2026/17'), ('2026-4711 5678 9012', '2026-4711 5678 9012'), ('1234 5678 9012', '1234 5678 9012'), ('RE2026 4812 DE123456789', 'RE2026 4812'),
+    ('2026-4711* (bitte angeben)', '2026-4711'), ('4711#', '4711'), ('4711+', '4711'), ('4711 / 2026', '4711 / 2026'), ('2026 / 7', '2026 / 7'), ('12 345 678', '12 345 678'), ('78 1234 5678 9012', '78 1234 5678 9012'),                        # Gruppen, wie sie auf der Rechnung stehen
+    ('2026-MÜ-01', '2026-MÜ-01'), ('2026*001', '2026*001'), ('RE2026\N{EN DASH}0042', 'RE2026\N{EN DASH}0042'), ('A+B-17', 'A+B-17'), ('2026#17', '2026#17')])
+def test_the_number_is_read_whole_with_its_groups_umlauts_and_signs(text, number):
+    assert read(f'Rechnungsnummer: {text}').invoice_number == number
+
+
+@pytest.mark.parametrize('text', [
+    # wo hört sie auf?
+    'RE2026 4812 Seite 1 von 2', '4711 12345 Musterstadt', '4711 19 % MwSt', '12 34 56 78 90 12 34', 'RE2026 ' + '1234567 ' * 5, 'RE2026 4812 Kunde 7', 'RE2026 10 Std.',
+    'RE2026 5', '4711 1/2', '4711 - 1/2', '12 345 6', 'RE-2026 1',                                         # die Seite oder die letzte Gruppe?
+    '2026 A17', 'RE2026 4812a', '4711 K10023', '2026-07 KW12', 'RE2026 4812 / B2',                         # gehört das Wort mit Buchstaben dazu?
+    '4711 10023', '4711 10023 04.03.2026', '17 10023', 'RE-4711 LS-2026-002', 'VR-1234 A5678', '815 4711', '9000123456 01.',                       # die Kundennummer?
+    '4711(alt)', '2026=17', '4711\\4712', '2026١٢'])                                                       # mitten im Wort abgeschnitten
+def test_a_number_whose_end_is_open_stays_empty_instead_of_being_cut(text):
+    assert read(f'Rechnungsnummer: {text}').invoice_number is None, text
+
+
+@pytest.mark.parametrize('behind', [
+    'Kundennummer 815', 'Kundennummer: 815', '02.03.2026', '2026-03-02', '2.3.26', '119,00 EUR', '1.190,00 EUR', '/ Kunde 815', '\N{EN DASH} Seite 1', '/ 02.03.2026', '- 02.03.2026',
+    '02/03/2026', '3/2/26', '2026/03/02', '02/03/2026 815', '03/2026', '3.2026', '03-2026', '01.03.2026-31.03.2026', '01.03.2026 - 31.03.2026', '01.03. - 31.03.2026',
+    '01.03.\N{EN DASH}31.03.', '2026-03-01\N{EN DASH}2026-03-31', 'DE123456789', 'ATU12345678', '01.-31.03.2026', '04-03-2026', '20260304', '04.03.2026/1', '04.03', 'März/2026', 'Mrz-2026', '04.Mrz.2026',
+    'v.04.03.2026', 'vom04.03.2026', 'Kd.-Nr.10023', 'Kundennr.10023', 'Kunde:10023', '2.Mahnung', 'S.1/2', '/ 1.Abschlag', '1. Mahnung', '(1/2)', '12:30 Uhr', 'vom', '-', '/', 'März 2026', '١٢'])
+def test_what_is_no_group_of_the_number_ends_it(behind):
+    assert read(f'Rechnungsnummer: 4711 {behind}').invoice_number == '4711', behind
+
+
+@pytest.mark.parametrize('mark', [',', ';', ')', '.', ':', '|', '"'])
+def test_a_mark_right_behind_the_number_closes_it(mark):
+    assert read(f'Rechnungsnummer: 4711{mark}').invoice_number == '4711'
+    assert read(f'Rechnungsnummer: 4711{mark} 4712 Kunde').invoice_number == '4711'
+
+
+def test_the_whole_number_finds_the_booking_of_this_invoice_not_the_one_of_the_month_before():
+    """Zwei gleich hohe Abbuchungen desselben Absenders: Nur die ganze Nummer sagt, welche die richtige ist."""
+    row = read('Hosting Muster GmbH', 'Rechnungsnummer: RE2026 4812', 'Rechnungsdatum: 02.04.2026', 'Gesamtbetrag 39,90 EUR').to_row()
+    earlier, right = ({'id': n, 'date': day, 'amount': -399000, 'text': text, 'recipient': 'Hosting Muster GmbH', 'number': '', 'contact_name': '', 'linked': False}
+                      for n, day, text in ((1, '2026-04-07', 'RE2026 4711'), (2, '2026-04-20', 'RE2026 4812')))
+    found = rank_candidates(row, [earlier, right], row['DocDate'])
+    assert [suggestion.booking_id for suggestion in found] == [2, 1] and REASON_NUMBER in found[0].reasons and REASON_NUMBER not in found[1].reasons
+
+
 def test_different_numbers_are_a_conflict_and_the_same_number_twice_is_not():
     assert read('Rechnungsnummer: R-1', 'Rechnungs-Nr.: R-2').notes == ['conflict_invoice_number']
     same = read('Rechnungsnummer: R-1', 'Rechnungs-Nr.: R-1')
@@ -581,6 +857,48 @@ def test_the_own_company_is_never_the_sender_but_another_one_is():
     assert read('Muster GmbH & Co. KG', own=(['Muster GmbH'], [])).sender_name is None            # der eigene Name steckt darin
     assert read('Muster GmbH', 'Beispiel AG', own=(['Muster GmbH'], [])).sender_name == 'Beispiel AG'
     assert read('Muster GmbH', own=(['', '  ', 'Beispiel AG'], [])).sender_name == 'Muster GmbH'  # ein leerer Name steckt nicht in jedem
+
+
+@pytest.mark.parametrize('lines', [
+    ['Nordlicht Technik GmbH & Co KG'], ['Nordlicht Technik GmbH'], ['NORDLICHT-TECHNIK GMBH'], ['Nordlicht Technik GmbH &', 'Co. KG'], ['Nordlicht Technik', 'GmbH & Co. KG'],
+    ['Nordlicht  Technik GmbH & Co. KG Rechnung'], ['An die Nordlicht Technik GmbH & Co. KG']])
+def test_the_own_company_is_recognized_in_other_spellings_shortened_and_on_two_lines(lines):
+    own = (['Nordlicht Technik GmbH & Co. KG'], [])
+    alone, with_sender = read(*lines, 'Rechnung', own=own), read('Beispiel AG', *lines, own=own)
+    assert (alone.sender_name, alone.notes) == (None, [])
+    assert (with_sender.sender_name, with_sender.notes) == ('Beispiel AG', [])                     # sie macht den Absender auch nicht mehrdeutig
+
+
+def test_an_umlaut_of_the_own_name_counts_whether_it_is_one_character_or_two():
+    own = (['Müller Technik GmbH'], [])
+    assert read(unicodedata.normalize('NFD', 'Müller Technik GmbH'), own=own).sender_name is None
+    assert read('Müller Technik GmbH', own=([unicodedata.normalize('NFD', 'Müller Technik GmbH')], [])).sender_name is None
+
+
+def test_a_company_that_only_shares_a_word_with_the_own_name_is_still_the_sender():
+    own = (['Nordlicht Technik GmbH & Co. KG'], [])
+    for name in ('Technik Muster AG', 'Nordwind Technik GmbH', 'Licht GmbH', 'GmbH Muster AG'):
+        assert read(name, own=own).sender_name == name, name
+    assert read('Farm Muster GmbH', own=(['M & M'], [])).sender_name == 'Farm Muster GmbH'         # „far[m m]uster“: verglichen wird ab dem Wortanfang
+
+
+@pytest.mark.parametrize('line', [
+    '0,512 kg x 1,99 EUR/kg', '0,512 KG x 1,99 EUR/KG', 'Zement 25 kg', 'Zement 25 KG', 'Hauptstr. 1, 3. OG / EG', 'Hauptstr. 1 EG links', 'Hauptstr. 1, 1. UG', 'Hauptstr. 1, UG',
+    'All prices inc VAT', 'se habla español', 'ag', 'AG Musterstadt HRB 1234', 'GmbH & Co. KG', 'Co. KG', 'GmbH'])
+def test_a_weight_a_floor_a_court_and_a_legal_form_without_a_name_are_no_sender(line):
+    assert read(line).sender_name is None, line
+    both = read('Muster GmbH', line)
+    assert (both.sender_name, both.notes) == ('Muster GmbH', []), line                             # und keiner, der den Absender mehrdeutig macht
+
+
+@pytest.mark.parametrize('name', ['Bauverein 1904 eG', 'Studio 54 AG', 'Studio 54 UG (haftungsbeschränkt)', 'Web2 KG', '1&1 Muster AG', 'Muster GmbH & Co KG', 'Müller + Söhne KG', 'MUSTER LTD', 'Muster INC'])
+def test_a_name_with_a_number_or_a_short_legal_form_in_its_usual_spelling_is_the_sender(name):
+    assert read(name).sender_name == name
+
+
+def test_the_same_company_in_two_spellings_is_one_sender():
+    both = read('Muster GmbH & Co. KG', 'Muster GmbH & Co KG')
+    assert (both.sender_name, both.notes) == ('Muster GmbH & Co. KG', [])
 
 
 def test_only_the_first_fifteen_lines_of_the_first_page_name_the_sender():
@@ -827,6 +1145,23 @@ def test_lines_full_of_matches_are_slow_but_never_more_than_a_few_seconds(patter
     started = time.perf_counter()
     text_rules.read_text([text], OWN)
     assert time.perf_counter() - started < 5.0
+
+
+def test_a_line_full_of_the_same_label_is_judged_once(monkeypatch):
+    """Nur die Bezeichnung, die am nächsten am Betrag steht, antwortet: Sonst liefe die Prüfung der ganzen Zeile je Bezeichnung einmal."""
+    judged, judge = [], text_rules._whole_amount
+    monkeypatch.setattr(text_rules, '_whole_amount', lambda text, label, *rest: judged.append(label.start()) or judge(text, label, *rest))
+    assert read('total ' * 48 + '1,00').gross_minor == 10000 and judged == [47 * 6]
+    judged.clear()
+    assert read('Rechnungsbetrag netto, Gesamtbetrag 119,00 EUR, Endbetrag 119,00 EUR').gross_minor == 1190000 and len(judged) == 2
+
+
+def test_thousands_of_different_amounts_do_not_multiply():
+    """Netto + Steuer als Beweis und der größte Betrag des Belegs: Beides darf nicht je Treffer alle anderen ansehen."""
+    lines = [line for number in range(1000, 3500) for line in (f'Nettobetrag {number},00', f'MwSt {number},01 EUR', f'noch zu zahlen {number},02')]
+    started = time.perf_counter()
+    reading = text_rules.read_text(['\n'.join(lines[:text_rules.MAX_LINES])], OWN)
+    assert time.perf_counter() - started < 5.0 and reading.status in ('ok', 'empty')
 
 
 def _decimal_is_compiled():

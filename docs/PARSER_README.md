@@ -275,8 +275,11 @@ Kindprozess mit hartem Zeitlimit; verknüpft wird nichts ohne Klick. Schutzregel
   Gutschrift; eine Gutschrift trägt positive Beträge). Was nicht streng passt, bleibt leer mit Befund `bad_<Feld>`.
 * **Textregeln:** Ein Betrag steht als `1.234,56` oder `119,00` in derselben Zeile HINTER seiner Bezeichnung
   (Rechnungsbetrag, Gesamtbetrag, Zahlbetrag, brutto, netto, Zwischensumme …, mit Rangfolge). Nicht gelesen werden `19,00 %`,
-  Beträge mit unklarem Vorzeichen (`- € 119,00`, `(119,00)`, `119,00 CR`) und Leerzeichen als Tausendertrenner. Die Steuer
-  steht HINTER dem Steuerwort; bei mehreren Beträgen gilt der, der als einziger zum Satz der Zeile passt. Die Währung gilt
+  Beträge mit unklarem Vorzeichen (`- € 119,00`, `(119,00)`, `119,00 CR`), Maße (`12,50 kg`), Einzelpreise (`à 85,00`) und
+  Leerzeichen als Tausendertrenner. Das Brutto ist der ganze Betrag: weder ein Teil davon („Im Gesamtbetrag enthaltene MwSt
+  19,00“) noch ein Rest („noch zu zahlen“) noch ein Betrag ohne Steuer („100,00 zzgl. MwSt“); stehen Netto, Steuer und Brutto
+  in einer Zeile, ist es die Summe. Die Rechnungsnummer gilt ganz, mit ihren Gruppen („RE2026 4812“), oder gar nicht. Die
+  Steuer steht HINTER dem Steuerwort; bei mehreren Beträgen gilt der, der als einziger zum Satz der Zeile passt. Die Währung gilt
   am Betrag (`€`/`EUR` Euro; `$`, `£`, `USD`, `CHF`, `GBP` machen ihn fremd). Mehrere verschiedene Werte für ein Feld
   bleiben leer (`conflict_<Feld>`); nur bei Brutto, Netto und Steuer entscheidet die Summenprobe (`by_checksum`). Jedes
   gelesene Feld nennt Zeile und Seite; die Proben (Netto + Steuer = Brutto, Netto × Satz = Steuer) stehen in `Raw`. Ein
@@ -290,4 +293,4 @@ Kindprozess mit hartem Zeitlimit; verknüpft wird nichts ohne Klick. Schutzregel
 * **Vorschläge:** Zu einer gelesenen Datei (Status `ok`, Euro), die an keiner Buchung hängt, schlägt die Seite des Belegs
   bis zu fünf Bankbewegungen oder eigenständige Buchungen vor (Betrag gleich dem Brutto, Datum von 7 Tagen vor bis 90 Tage
   nach dem Belegdatum), geordnet nach Rechnungsnummer, gemeinsamen Namenswörtern und Nähe zum Datum; eine Rechnung erwartet
-  einen Ausgang, eine Gutschrift einen Eingang (`db/receipt_matching.py`). Zugeordnet wird über „Belege verknüpfen“.
+  einen Ausgang, eine Gutschrift oder eine Rechnung mit negativem Betrag einen Eingang (`db/receipt_matching.py`). Zugeordnet wird über „Belege verknüpfen“.
