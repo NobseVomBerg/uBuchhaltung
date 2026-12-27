@@ -612,11 +612,11 @@ const [, , sourceFile, scenarioFile] = process.argv;
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
 
 const byId = {};
-const element = () => ({value: '', textContent: '', hidden: true, action: '', style: {display: ''}, scrollIntoView() {}});
+const element = () => ({value: '', textContent: '', hidden: true, action: '', style: {display: ''}, elements: {loaded_state: {value: ''}}, scrollIntoView() {}});
 const rows = scenario.rows.map(data => {
   const attributes = {'data-number': data.number, 'data-filename': data.filename, 'data-info': data.info,
                       'data-file': data.file, 'data-path': data.path};
-  return {dataset: {id: data.id, number: data.number, date: data.date, filename: data.filename, info: data.info, file: data.file},
+  return {dataset: {id: data.id, number: data.number, date: data.date, filename: data.filename, info: data.info, file: data.file, state: data.state},
           style: {display: ''}, getAttribute: name => (name in attributes ? attributes[name] : null)};
 });
 const sandbox = {
@@ -631,7 +631,7 @@ vm.runInContext('editReceiptFromRow', sandbox)({closest: () => rows[scenario.edi
 const field = id => byId[id] || (byId[id] = element());
 out.edit = {id: field('editId').value, number: field('editNumber').value, date: field('editDate').value,
             filename: field('editFilename').value, info: field('editInfo').value, fileText: field('editFileText').textContent,
-            fileRowHidden: field('editFileRow').hidden, action: field('receiptForm').action,
+            fileRowHidden: field('editFileRow').hidden, action: field('receiptForm').action, state: field('receiptForm').elements.loaded_state.value,
             newHidden: field('btnNew').style.display, editShown: field('btnEdit').style.display,
             hasPathField: 'editPath' in byId, linksHref: field('editLinks').href, linksRowHidden: field('editLinksRow').hidden};
 out.search = {};
@@ -644,9 +644,9 @@ console.log(JSON.stringify(out));
 """
 
 ROWS = [
-    {'id': '1', 'number': '26B001', 'date': DAY, 'filename': 'Strom Januar.pdf', 'info': 'Abschlag', 'file': '26B001_Strom Januar.pdf',
+    {'id': '1', 'number': '26B001', 'date': DAY, 'filename': 'Strom Januar.pdf', 'info': 'Abschlag', 'file': '26B001_Strom Januar.pdf', 'state': 'a1',
      'path': 'Belege/2026/geheimer-ordner/x.pdf'},
-    {'id': '2', 'number': 'ER-7', 'date': DAY, 'filename': 'Papierbeleg', 'info': 'Büromaterial', 'file': 'keine Datei', 'path': ''},
+    {'id': '2', 'number': 'ER-7', 'date': DAY, 'filename': 'Papierbeleg', 'info': 'Büromaterial', 'file': 'keine Datei', 'path': '', 'state': 'b2'},
 ]
 
 
@@ -665,7 +665,7 @@ def test_the_edit_script_fills_the_form_names_the_file_as_text_and_the_search_co
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
     assert out['edit'] == {'id': '1', 'number': '26B001', 'date': DAY, 'filename': 'Strom Januar.pdf', 'info': 'Abschlag',
-                           'fileText': '26B001_Strom Januar.pdf', 'fileRowHidden': False, 'action': '/update_receipt',
+                           'fileText': '26B001_Strom Januar.pdf', 'fileRowHidden': False, 'action': '/update_receipt', 'state': 'a1',
                            'newHidden': 'none', 'editShown': '', 'hasPathField': False,
                            'linksHref': '/receipts/edit?id=1', 'linksRowHidden': False}      # 2.5.12: der Link zu den Buchungen des Belegs
     assert out['search'] == {'26b001': [True, False], 'strom': [True, False], 'Büromaterial': [False, True], 'ER-7': [False, True],

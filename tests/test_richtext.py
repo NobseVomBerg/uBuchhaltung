@@ -29,7 +29,7 @@ from export.richtext import ALLOWED_TAGS, MAX_DEPTH, sanitize_richtext, text_as_
 from server import handlers
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document, as_user, row, set_column
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, without_mask_fields
 from tests.test_quote import _all_content_bytes
 
 TAG = re.compile(r'<(/?)([a-z0-9]+)>')
@@ -364,7 +364,7 @@ def test_legacy_quote_text_stored_raw_is_filtered_when_the_form_shows_it(tmp_db,
     set_column(tmp_db, quote, 'IntroText', sanitize_richtext(text))
     set_column(tmp_db, quote, 'ClosingText', sanitize_richtext('<b>Gruß</b>' + text))
     with as_user():
-        assert PageQuote(tmp_db, {}, quote) == html
+        assert without_mask_fields(PageQuote(tmp_db, {}, quote)) == without_mask_fields(html)
 
 
 # ── PDF-Satz ─────────────────────────────────────────────────────────────────

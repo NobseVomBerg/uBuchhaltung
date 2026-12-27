@@ -8,10 +8,10 @@ import os
 import json
 import re
 from decimal import Decimal
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 from money import fmt_eur, to_minor, from_minor
 from db import datev_keys
-from db.core import add_fold_function, fold_text, search_limit
+from db.core import add_fold_function, fold_text, row_state, search_limit, state_rows
 from db.matching import (
     ENTRY_FORMS, FORM_LIQUID_FIRST, SAME_MOVEMENT_DAYS, SIDE_COUNTER, derive_entry_form, is_bank_effective, is_mirror_row, money_side,
     purpose_in_counter, read_entry_form, reform,
@@ -115,6 +115,8 @@ class LinkResult(NamedTuple):
     document_number: str     # die Beleg-Nr. der Buchung nach dem Verknüpfen ('' = keine)
     number_in_use: bool      # nicht übernommen, weil eine andere Buchung diese oder eine ähnliche Nummer trägt
     has_entries: bool        # die Buchung ist eine Bankbewegung mit Buchungssätzen (sie erben die Nummer nicht)
+    state_before: Optional[str] = None      # nur mit ``states``: der Änderungsstand der Buchung (``booking_state``) vor dem Verknüpfen ...
+    state_after: Optional[str] = None       # ... und danach – eine Maske, die den ersten zeigt, führt mit dem zweiten weiter
 
 
 class BankDetails(NamedTuple):
@@ -161,6 +163,10 @@ def _paid_by_clearing(transfers, amount, unbooked):
         text = ENTRY_CLEARING_TRANSFERS.format(count=len(transfers), amount=fmt_eur(from_minor(total), symbol=False),
                                                date=german_date(max(transfer.date for transfer in transfers)))
     return ENTRY_PAID_BY_CLEARING.format(transfers=text)
+
+
+#: Spalten einer Buchung, die ihre Maske weder zeigt noch schreibt: Ändert sich eine davon, überschreibt eine offene Maske nichts
+_NOT_IN_STATE = frozenset({'BookingGroup_ID', 'Status', 'AutoMirror', 'SourceGroup'})
 
 
 class BookingsMixin:
@@ -548,20 +554,17 @@ class BookingsMixin:
         count = cursor.fetchone()[0]
         conn.close()
         return count
-    def bank_stock(self, date, amount, account_id):
+    def bank_stock(self, date, amount, account_id, conn=None):
         """Der Bestand, den ``check_booking_exists`` zählt – dieselbe Bedingung (Datum, Betrag, Konto), mit der Bankreferenz je Zeile: ``[(Buchungs-ID, Bankreferenz)]``, nach ID, ``''`` =
         keine (oder nicht lesbar: ``clean_bank_text``). Die Länge der Liste ist genau die Zahl, die ``check_booking_exists`` liefert; dieses bleibt unverändert (auch für ``db/wiso_import.py``)."""
         from importers.base import clean_bank_text
-        conn = self._get_connection()
-        try:
-            rows = conn.execute('''
+        with self._reading(conn) as reader:
+            rows = reader.execute('''
                 SELECT b.ID, d.BankRef FROM Bookings b
                 LEFT JOIN BankTransactionDetails d ON d.Booking_ID = b.ID
                 WHERE b.DateBooking=? AND b.Amount=? AND b.Account_ID=?
                 ORDER BY b.ID
             ''', (date, to_minor(amount or 0), account_id)).fetchall()
-        finally:
-            conn.close()
         return [(booking_id, clean_bank_text(bank_ref)) for booking_id, bank_ref in rows]
     def get_bank_details(self, booking_id):
         """Die Zusatzfelder der Bankbewegung ``booking_id`` aus ihrem CAMT-Auszug als :class:`BankDetails` – oder ``None``, wenn es keine Zeile gibt oder nichts davon lesbar ist. Jeder Wert geht
@@ -721,31 +724,36 @@ class BookingsMixin:
         finally:
             conn.close()
 
-    def get_bookings_by_import_key(self, date, amount, account_id):
+    def booking_state(self, booking_id, conn=None):
+        """Der Änderungsstand einer Buchung samt den Buchungssätzen, die ihr Editor zeigt (``row_state``) – ``None``, wenn es sie nicht gibt. Ohne ``_NOT_IN_STATE`` und
+        ohne die ausgeblendeten Spiegel: Der Abgleich legt sie jederzeit an, die Maske rührt sie nicht an. ``conn``: die Verbindung der laufenden Transaktion."""
+        with self._reading(conn) as reader:
+            ids = [booking_id, *self._split_rows_dropped(reader, booking_id, ())]
+            rows = state_rows(reader.execute(f"SELECT * FROM Bookings WHERE ID IN ({','.join('?' * len(ids))}) ORDER BY ID", ids), _NOT_IN_STATE)
+        return row_state(rows) if rows else None
+
+    def get_bookings_by_import_key(self, date, amount, account_id, conn=None):
         """Buchungen zum Import-Duplikatschlüssel (Datum, Betrag, Konto).
 
         Grundlage für den Text-Backfill beim Re-Import von Kontoauszügen.
         Returns: [(ID, Text)]
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT ID, Text FROM Bookings
-            WHERE DateBooking=? AND Amount=? AND Account_ID=?
-        ''', (date, to_minor(amount or 0), account_id))
-        rows = cursor.fetchall()
-        conn.close()
-        return rows
+        with self._reading(conn) as reader:
+            return reader.execute('''
+                SELECT ID, Text FROM Bookings
+                WHERE DateBooking=? AND Amount=? AND Account_ID=?
+            ''', (date, to_minor(amount or 0), account_id)).fetchall()
 
-    def update_booking_text(self, booking_id, text):
-        """Nur das Text-Feld einer Buchung setzen (Text-Backfill).
+    def update_booking_text(self, booking_id, text, tx=None):
+        """Nur das Text-Feld einer Buchung setzen (Text-Backfill) – mit ``tx`` in deren Transaktion.
 
         Entry-Kindbuchungen, deren Text noch leer ist oder dem alten
         Bank-Text entspricht, ziehen mit – Bank-Zeile und Buchungssatz
         bleiben so konsistent. Abweichende Kind-Texte bleiben unberührt.
         """
-        with self.transaction() as tx:
-            tx.conn.execute('BEGIN IMMEDIATE')
+        with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
+            if not tx.conn.in_transaction:
+                tx.conn.execute('BEGIN IMMEDIATE')
             cursor = tx.conn.cursor()
             cursor.execute('SELECT Text FROM Bookings WHERE ID=?', (booking_id,))
             row = cursor.fetchone()
@@ -1331,7 +1339,7 @@ class BookingsMixin:
                 raise BankChangeRefused(BANK_CHANGE_SAME_ACCOUNT)
             self.update_booking_fields(row_id, log_description="Bank account change (entry follows)", tx=tx, keep_datev_key=True, **{side: new_coa_id})
 
-    def save_entry_on_account(self, stored, account_id, fields, movement):
+    def save_entry_on_account(self, stored, account_id, fields, movement, check=None):
         """Einen eigenständigen Buchungssatz speichern, für den in seiner Maske ein ANDERES Bankkonto gewählt ist – in EINER Transaktion.
 
         ``stored``: die Zeile, die die Maske gelesen hat (``get_booking_by_id``); steht sie inzwischen anders da, wird abgelehnt. ``fields``: was die Maske am
@@ -1346,6 +1354,8 @@ class BookingsMixin:
 
         Ein mitgebrachter BU-Schlüssel bleibt, wenn nur ein Zahlungskonto gegen ein anderes wechselt; mit einer gefüllten Geldseite fällt er wie im Editor.
 
+        ``check``: wie bei ``save_bank_with_rows``.
+
         Der Satz selbst trägt danach kein Konto in ``Account_ID`` mehr. Abgelehnt (:class:`BankChangeRefused`, nichts geschrieben) wird außerdem ein Satz, der kein
         Geld bewegt (``standalone_payments`` kennt ihn nicht), ein Konto ohne Nummer im Kontenrahmen oder mit der Nummer des bisherigen und dasselbe Konto auf
         beiden Seiten.
@@ -1354,6 +1364,8 @@ class BookingsMixin:
         entry_id = stored[0]
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
+            if check:
+                check()
             if self.get_booking_by_id(entry_id) != stored:
                 raise BankChangeRefused(ENTRY_CHANGED)
             payment = self.standalone_payments([entry_id]).get(entry_id)
@@ -1393,7 +1405,7 @@ class BookingsMixin:
             self.update_booking_fields(entry_id, log_description="Manual booking update", tx=tx, **fields)
             return existing_id
 
-    def save_bank_with_rows(self, bank_id, bank_fields=None, plan=None, mirror=None):
+    def save_bank_with_rows(self, bank_id, bank_fields=None, plan=None, mirror=None, check=None):
         """Eine Bankbewegung und ihre Buchungssätze in EINER Transaktion speichern – mit Editor die Sätze des Editors, ohne Editor den
         automatischen Satz (Spiegel oder Kind): ganz oder gar nicht, und ins Replay-Log (``tx.log``) kommt erst etwas, wenn sie
         festgeschrieben ist – in der Reihenfolge Bankzeile, Zeilen, Abhängen bzw. Bankzeile, automatischer Satz. Jeder Fehler, auch eine
@@ -1424,7 +1436,8 @@ class BookingsMixin:
 
         Ablauf: Schreibsperre holen (``BEGIN IMMEDIATE``), dann **planen – vor dem ersten Schreiben**: ``plan`` liest über eigene
         Verbindungen; unter der Sperre ändert kein anderer Schreiber den Stand, und solange diese Transaktion noch nichts
-        geschrieben hat, dürfen jene Verbindungen lesen. Eine Ablehnung des Plans kommt so vor dem ersten Schreiben. Dann die
+        geschrieben hat, dürfen jene Verbindungen lesen. Eine Ablehnung des Plans kommt so vor dem ersten Schreiben. Danach, ebenfalls vor
+        dem ersten Schreiben, ``check``: ein Aufruf ohne Argumente, dessen Ausnahme das Speichern ablehnt (die veraltete Maske). Dann die
         Bankzeile, dann die Sätze (``_write_split_rows_in``: neue, geänderte, zugeordnete, entfernte) bzw. der Satz aus ``mirror``
         (``_write_mirror_in``).
 
@@ -1448,6 +1461,8 @@ class BookingsMixin:
                 stored = tx.conn.execute('SELECT Amount, Account_ID, DateBooking FROM Bookings WHERE ID = ?',
                                          (bank_id,)).fetchone()
             planned = plan() if plan else None
+            if check:
+                check()
             mirror_step = self._mirror_step(tx.conn, bank_id, mirror) if mirror is not None else None
             move = (self._account_move(tx.conn, bank_id, stored[1], bank_fields['account_id'])
                     if stored is not None and bank_fields and 'account_id' in bank_fields else None)
@@ -1507,7 +1522,7 @@ class BookingsMixin:
             # Link already exists
         finally:
             conn.close()
-    def link_receipt_to_booking(self, booking_id, document_id, relation_type=RELATION_DEFAULT):
+    def link_receipt_to_booking(self, booking_id, document_id, relation_type=RELATION_DEFAULT, states=False):
         """Einen Beleg einer Buchung zuordnen – der Weg der Oberfläche (Maske und Seite des Belegs). Prüfen, Zeile und
         Beleg-Nr. laufen in EINER Transaktion (``BEGIN IMMEDIATE``): ganz oder gar nicht. Gibt es die Buchung oder den Beleg nicht
         (mehr), ist es eine :class:`LinkRefused` mit Klartext, und nichts ist geschrieben. Das Zuordnen ist idempotent: Gibt es die
@@ -1537,6 +1552,9 @@ class BookingsMixin:
 
         Innerhalb der Transaktion nur Bausteine mit ``tx`` – nie eine öffentliche Methode, die selbst ``BEGIN`` ausführt.
 
+        ``states``: Das Ergebnis nennt dazu den Änderungsstand der Buchung vor und nach dem Verknüpfen. Die Maske, aus der zugeordnet wurde, speichert mit dem neuen
+        weiter, ohne neu zu laden – wenn sie vorher den gespeicherten zeigte.
+
         Returns :class:`LinkResult`."""
         if relation_type not in RELATION_TYPES:
             relation_type = RELATION_DEFAULT
@@ -1550,6 +1568,7 @@ class BookingsMixin:
             receipt = tx.conn.execute('SELECT CAST(Number AS TEXT) FROM Documents WHERE ID = ?', (document_id,)).fetchone()
             if receipt is None:
                 raise LinkRefused(RECEIPT_GONE)
+            state_before = self.booking_state(booking_id, tx.conn) if states else None
             stored = tx.conn.execute('SELECT RelationType FROM BookingDocuments WHERE Booking_ID = ? AND Document_ID = ?',
                                      (booking_id, document_id)).fetchone()
             if stored is None:
@@ -1568,7 +1587,9 @@ class BookingsMixin:
             if take:
                 self.update_booking_fields(booking_id, log_description='Receipt link: document number', tx=tx,
                                            document_number=number)
-            return LinkResult(stored is None, take, number if take else current, in_use, has_entries)
+            return LinkResult(stored is None, take, number if take else current, in_use, has_entries,
+                              state_before, self.booking_state(booking_id, tx.conn) if states else None)
+
     def unlink_receipt_from_booking(self, booking_id, document_id):
         """Die Verknüpfung einer Buchung mit einem Beleg lösen. Returns ``True``, wenn es sie gab (``False``: es gab sie nicht –
         das Lösen ist idempotent).

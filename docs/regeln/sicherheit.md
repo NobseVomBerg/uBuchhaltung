@@ -22,6 +22,7 @@
   - Ohne Administrator ist nur `/setup`, `/setup/start` erreichbar (alles andere leitet dorthin); ohne Sitzung kein CSRF-Token – es schützen Herkunfts- und Hostnamen-Prüfung.
   - Maßgeblich ist `auth.admin_exists()`, nicht `config.json`: Fehlt die Datei oder ist sie unlesbar, obwohl es einen Administrator gibt, antwortet der Türsteher mit 503 + Hinweis statt mit der Ersteinrichtung – nie aufweichen.
   - `config.json` atomar schreiben (`userctx._write_config`).
+- **Eigene Firma und erstes Bankkonto** (`POST /setup/save`, `handle_setup_save`): in EINER Transaktion, beides oder nichts, und nur, solange es keinen eigenen Kontakt gibt – danach zeigt `/setup` statt des Formulars, wo die Angaben stehen (`tests/test_setup_save.py`).
 - Nur die Ablage `data/users/<Name>/`; `userctx.get_mode()` kennt nur `'multi'` und `None`, anderes gilt als nicht eingerichtet.
 - **Umzug von Altbeständen** (`layout.migrate()`, beim Start vor allem anderen, `run_server()` prüft noch einmal): verschiebt 1.x-Ablage (Daten direkt in `data/`) nach `data/users/admin/`, passt Dateipfade an, schaltet automatische Anmeldung ein; nichts wird gelöscht/überschrieben. Altbestand wird an Rohwerten aus `userctx._read_config()` erkannt, nicht über `get_mode()`.
 - **Anmeldung** nur über `auth.attempt_login` (`handlers.handle_login` → `LoginOutcome`), nie direkt `authenticate`.

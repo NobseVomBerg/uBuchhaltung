@@ -958,11 +958,11 @@ def test_the_form_without_a_number_and_without_any_circle_creates_the_circle_of_
     pytest.param('2026-13-45', id='kein-Kalendertag'), pytest.param('', id='leer'),
 ])
 def test_a_date_that_is_no_valid_date_never_creates_a_circle_for_its_year(server_port, auto_login, bad_date):
-    """Das Formular „Beleg hinzufügen“ nimmt jedes Datum (der Browser lässt auch „0202-05-01“ zu): Nur ein gültiges ISO-Datum der Jahre 1900–2200
-    bestimmt das Belegjahr – sonst gilt das laufende (hier 2026), und es entsteht kein Kreis für ein Jahr, das es nie gab."""
-    assert add_receipt(server_port, auto_login, number='', date=bad_date).status == 303
-    assert [row[1] for row in auto_login.db.fetch_receipts()] == ['26B001']
-    assert [row[2] for row in auto_login.db.fetch_number_ranges('receipt_company')] == [2026]
+    """Der Browser lässt auch „0202-05-01“ zu: Nur ein gültiges ISO-Datum der Jahre 1900–2200 bestimmt ein Belegjahr. Alles andere lehnt das Formular ab – es entsteht
+    kein Beleg und kein Kreis für ein Jahr, das es nie gab."""
+    refused = add_receipt(server_port, auto_login, number='', date=bad_date)
+    assert (refused.status, refused.text) == (400, 'Bitte ein gültiges Belegdatum angeben.')
+    assert auto_login.db.fetch_receipts() == [] and auto_login.db.fetch_number_ranges('receipt_company') == []
 
 
 @pytest.mark.parametrize('number', [
@@ -994,9 +994,9 @@ def test_the_form_never_takes_a_path_and_a_missing_field_is_no_error(server_port
     response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', path='/etc/passwd')
     assert response.status == 303 and circle.db.fetch_receipts()[0][4] == ''
     bare = post(server_port, '/add_receipt', headers={'Origin': own_origin(server_port)},
-                form={'number': '26B777'}, csrf=circle.csrf)                                          # kein Datum, kein Name, keine Info
+                form={'number': '26B777', 'date': DAY}, csrf=circle.csrf)                             # kein Name, keine Info
     assert bare.status == 303
-    assert circle.db.fetch_receipts()[1][1:] == ('26B777', '', '', '', '')
+    assert circle.db.fetch_receipts()[1][1:] == ('26B777', DAY, '', '', '')
 
 
 def test_changing_a_receipt_by_hand_never_changes_its_stored_path(server_port, circle):

@@ -1,4 +1,4 @@
-# Oberfläche: Layout und Zeitraum-Menüzeile
+# Oberfläche: Layout, Abschicken und Zeitraum-Menüzeile
 
 ## Styling
 
@@ -19,3 +19,27 @@
   - **Auswertungen nehmen den gemeinsamen Zeitraum** (Adresse > Cookie > laufendes Jahr, `resolve_period`); die Monatsauswertungen (BWA, Summen- und Saldenliste, Liquidität, Umsatzsteuer-Voranmeldung) leiten den Monat daraus ab (`period.period_month`):
     genau ein Kalendermonat → dieser; sonst der Monat des Bis-Datums (ganzes Jahr = Dezember), im laufenden Jahr höchstens der laufende Monat.
   - Eine Zusatzauswahl einer Seite (z. B. „Darstellung“ von BWA und Liquidität oder „Anmeldezeitraum“ (`art`) der Umsatzsteuer-Voranmeldung: kleines GET-Formular mit versteckten Feldern `from`/`to`) steht im Inhalt in der Zeile mit dem PDF-Knopf – nie in der Menüzeile. Die Voranmeldung ist eine Monatsauswertung mit Monatsknöpfen `always`; `art` steht in den Adressen der Knöpfe, solange es nicht `monat` ist.
+
+## Abschicken: einmal anlegen, nichts überschreiben
+
+- **Bis zur Antwort geht nichts ein zweites Mal hinaus** (`Footer`): Eine Maske mit Eingaben trägt `data-once` und geht über `appSubmit` – ohne die Seite zu verlassen: Lehnt der
+  Server ab, steht sein Satz als Meldung da und die Eingaben bleiben, ebenso bei abgelaufener Anmeldung oder ohne Antwort. Jedes andere Formular und jede Aktion (`appPost`)
+  verlässt die Seite und sperrt weitere für höchstens 15 Sekunden (`appLeaving`). Schickt ein Skript selbst ab, ruft es `appSubmit(form)`, nie `form.submit()`.
+  - `appSubmit` schickt die Felder wie der Browser (`appFields`: jeder Umbruch als CR LF) und den Kopf `X-App-Submit`: `_respond_form_result` antwortet dann mit JSON (`location` oder
+    `error`) statt mit einer Weiterleitung, der das Skript sonst selbst folgte. „Nicht angenommen“ sagt die Seite nur bei 4xx; nach jeder anderen Antwort (etwa 504 eines Proxys) kann der Eintrag gespeichert sein, und die Meldung rät, das zu prüfen.
+  - Rechnung und Angebot schicken JSON und sperren mit `docSending`; die Seiten am Handy haben ihr eigenes Skript (`mobil.md`).
+- **Eine Maske legt höchstens einmal an** (`server/masks.py`): Wer etwas Neues anlegt, das nicht schon Name oder Nummer eindeutig machen, trägt eine Kennung (`masks.id_field`; JSON
+  `maskId`), und der Handler ist mit `@once_per_mask` umschlossen (Rechnung und Angebot: `_document_once`). Kommt dieselbe Maske noch einmal – Doppelklick, „Zurück“ und erneut „Speichern“, eine verlorene Antwort –, ist es 409, und die
+  Seite fragt, ob aus ihr noch ein Eintrag entstehen soll (dann mit neuer Kennung). Die zweite Anfrage wartet auf die erste; eine Ablehnung verbraucht die Maske nicht.
+  - **Die Kennung schreibt der Server in die Seite, nie das Skript beim Laden:** Nach „Zurück“ zeigt der Browser die Seite aus seinem Speicher – nur so ist es dieselbe Maske.
+  - Gemerkt sind je Benutzer die letzten 1000 gespeicherten Masken, nur im Speicher und nur mit einer ID oder einem Ja – nie mit Text aus der Anfrage. Ohne das Feld (ein Skript) wird nichts geprüft.
+- **Ein älteres Fenster überschreibt nichts:** Die Maske einer Buchung, eines Belegs, einer Rechnung und eines Angebots trägt den Änderungsstand, den sie zeigt (`masks.state_field`;
+  JSON `loadedState`; `db.core.row_state`). Weicht er beim Speichern vom gespeicherten ab, ist nichts geschrieben und ein Satz sagt es – geprüft unter der Schreibsperre, vor dem
+  ersten Schreiben.
+  - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die ausgeblendeten Spiegel), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**
+  - Die Seite liest den Stand VOR den Werten, die sie zeigt – andersherum hielte sie eine Änderung dazwischen für ihre eigene.
+  - „Zurück“ auf eine Maske, die ihren Datensatz schon gespeichert hat, lädt sie neu (`appSaved` am Eintrag des Verlaufs; mit `location.replace`, denn `reload()` setzt in manchem Browser die alten Eingaben wieder ein): Sie zeigte sonst den Stand davor und gälte als veraltet.
+  - Ändert die Maske selbst etwas, ohne neu zu laden, nennt ihr die Antwort den neuen Stand, gelesen in derselben Transaktion (Beleg zuordnen: `stateBefore`/`stateAfter`; Rechnung und
+    Angebot: `loadedState`).
+- **Ein Umschalter nennt den Stand, den der Nutzer will** (`on=1|0`, Benutzerverwaltung `admin=1|0`), nie „umdrehen“.
+- Tests: `tests/test_masks_once.py`, `tests/test_masks_older_window.py`, die Skripte `tests/test_masks_script.py`

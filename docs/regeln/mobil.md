@@ -108,8 +108,9 @@ der Gerätetest: `docs/aufgaben.md`.
   über dem Knopf, und die Eingaben bleiben. Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder das Token veraltet (403),
   hat der Server noch nichts getan: Das Formular geht den gewöhnlichen Weg. **Nach jeder anderen Antwort nie von selbst noch einmal** – der
   Eintrag kann schon gespeichert sein; der Satz rät, das zu prüfen.
-- Doppeltipp: Der Knopf ist gesperrt, solange die Antwort aussteht (Komfort); maßgeblich ist die Transaktion des Servers. Einträge
-  ohne Uhrzeit (Urlaub, Krank, Feiertag) prüft die Überschneidungsregel nicht – zwei Anfragen legen sie zweimal an.
+- Doppeltipp: Der Knopf ist gesperrt, solange die Antwort aussteht (Komfort); maßgeblich ist der Server: Einträge mit Uhrzeit hält die
+  Überschneidungsregel auf, jeden anderen (Urlaub, Krank, Feiertag) die Kennung der Maske (`mask_id`, `oberflaeche.md`). Kommt dieselbe Maske
+  noch einmal („Zurück“ und erneut „Speichern“), antwortet er mit 409, und die Seite fragt, ob aus ihr noch ein Eintrag entstehen soll.
 - Tests: `tests/test_mobile_worktime.py`, die Abläufe mit den Skripten beider Formulare `tests/test_mobile_form_script.py`.
 
 ## Fahrt (`/m/trip`)
@@ -121,8 +122,8 @@ der Gerätetest: `docs/aufgaben.md`.
 - **Speichern:** `POST /m/trip/add` (`handlers.handle_mobile_add_trip`), eine Formular-Route mit Token. Derselbe Kern wie am PC
   (`handlers._trip_add`: `_trip_fields`, `insert_trip`, `zeiten-fahrten.md`) – die mobile Aktion bestimmt nur das Ziel: die feste
   Adresse `/m/trip?person=<ID>` mit `saved=1` oder der Meldung als `error=`.
-- **„Bleibt locker“ gilt auch hier:** kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis. Deshalb hält auch nichts eine
-  doppelt abgeschickte Fahrt auf; der Knopf sperrt sich beim Abschicken (`data-once`).
+- **„Bleibt locker“ gilt auch hier:** kein Anschluss an die Vorfahrt, weder Fehler noch Hinweis. Eine doppelt abgeschickte Fahrt hält die
+  Kennung der Maske auf (`mask_id`).
 - Tests: `tests/test_mobile_trip.py`.
 
 ## Startbildschirm

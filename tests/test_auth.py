@@ -344,8 +344,8 @@ def test_handler_last_admin_protected(monkeypatch, tmp_path):
     # letzter Admin: weder löschen noch herabstufen
     loc = handlers.handle_user_delete({"username": ["admin"]})
     assert "err=" in loc and auth.user_exists("admin")
-    loc = handlers.handle_user_toggle_admin({"username": ["admin"]})
-    assert "err=" in loc and auth.is_admin("admin") is True
+    loc = handlers.handle_user_toggle_admin({"username": ["admin"], "admin": ["0"]})
+    assert "letzte" in loc and auth.is_admin("admin") is True
 
 
 def test_handler_create_invalid_username(monkeypatch, tmp_path):

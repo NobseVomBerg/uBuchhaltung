@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: accounts."""
+import contextlib
 import sqlite3
 import traceback
 import os
@@ -187,21 +188,10 @@ class AccountsMixin:
         while n in taken:
             n += 1
         return n
-    def toggle_coa_show_in_menu(self, id):
-        """ShowInMenu eines Kontos umschalten. Returns neuer Wert (0/1) oder None."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute('SELECT ShowInMenu FROM ChartOfAccounts WHERE ID = ?', (id,))
-            row = cursor.fetchone()
-            if row is None:
-                return None
-            new_val = 0 if row[0] else 1
-            cursor.execute('UPDATE ChartOfAccounts SET ShowInMenu = ? WHERE ID = ?', (new_val, id))
-            conn.commit()
-            return new_val
-        finally:
-            conn.close()
+    def set_coa_show_in_menu(self, id, visible):
+        """Ein Konto des Kontenrahmens in den Auswahlen zeigen (``visible``) oder ausblenden (``ShowInMenu``)."""
+        with self.transaction() as tx:
+            tx.conn.execute('UPDATE ChartOfAccounts SET ShowInMenu = ? WHERE ID = ?', (1 if visible else 0, id))
     def fetch_accounts(self):
         conn = self._get_connection()
         cursor = conn.cursor()
@@ -249,34 +239,28 @@ class AccountsMixin:
         (Vorbild ``_ensure_small_business_revenue_coa``). Nur aufrufen, wo eine Kasse mit
         1600 angelegt wird – nicht bei Seitenaufrufen."""
         return self._ensure_standard_coa(DEFAULT_CASH_ACCOUNT, 'Kasse', 'Umlaufvermögenskonten')
-    def insert_account(self, name, holder, number, bic, bank_name, is_cash=0, skr_account=None, business_only=True):
+    def insert_account(self, name, holder, number, bic, bank_name, is_cash=0, skr_account=None, business_only=True, tx=None):
         """Konto anlegen. ``business_only``: Kennzeichen „reines Geschäftskonto“ (Standard ``True``; ``False`` = gemischt
         genutzt, beim Import lassen sich einzelne Umsätze auswählen) – nur ``True``/``False``/0/1, sonst ``ValueError``.
         Liefert ``True``, wenn das Konto angelegt ist, ``False``, wenn die Datenbank es ablehnt (die Bezeichnung trägt schon ein
-        anderes Konto, ``UNIQUE(Name)``) – dann ist nichts geschrieben."""
+        anderes Konto, ``UNIQUE(Name)``) – dann ist nichts geschrieben. ``tx``: optionale :class:`db.core.Transaction`, in der geschrieben wird."""
         business_only = _business_only_value(business_only)
         # Kassenkonten bekommen standardmäßig SKR 1600 (Kasse); das Konto wird bei Bedarf angelegt
         if is_cash and not skr_account:
             self.ensure_cash_coa()
             skr_account = DEFAULT_CASH_ACCOUNT
-        conn = self._get_connection()
-        cursor = conn.cursor()
         sql_template = '''
                 INSERT INTO Accounts (Name, Owner, Number, BIC, BankName, IsCash, SKRAccount, BusinessOnly)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'''
         params = (name, holder, number, bic, bank_name, is_cash, skr_account, business_only)
         try:
-            cursor.execute(sql_template, params)
-            conn.commit()
-            # Log SQL after successful commit
-            self._log_sql(sql_template, params, "Insert new account")
+            with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
+                tx.conn.execute(sql_template, params)
+                tx.log.append((sql_template, params, "Insert new account"))
             return True
         except sqlite3.IntegrityError as e:
             print("Error inserting account:", e)
-            conn.rollback()
             return False
-        finally:
-            conn.close()
     def update_account(self, account_id, name, holder, number, bic, bank_name, skr_account=None, business_only=None):
         """Konto ändern. ``business_only``: ``None`` lässt das Kennzeichen „reines Geschäftskonto“ unverändert, sonst
         ``True``/``False``/0/1 (alles andere ist ``ValueError``, nichts wird geschrieben). Liefert ``False``, wenn die Datenbank

@@ -242,7 +242,8 @@ def test_assigning_a_booking_without_tax_with_empty_fields_leaves_its_tax_column
 
 def test_a_mask_opened_before_the_booking_got_its_tax_does_not_clear_it(db):
     """Die Buchung hatte beim Öffnen der Maske keine Steuer (die Option ist leer, das Skript setzt keine Marke); ein zweites Fenster trägt
-    sie danach ein. Zuordnen und Speichern mit der alten Maske löscht sie nicht: Die Zeile hat sie nie gezeigt."""
+    sie danach ein. Zuordnen und Speichern mit der alten Maske löscht sie nicht: Der Änderungsstand der Zeile lehnt ab – und auch ohne ihn (ein älteres Skript) bleibt sie, denn die Zeile hat
+    sie nie gezeigt."""
     bank = _movement(db, EXPENSE_19['amount'])
     booking = _own(db, EXPENSE_19)
     execute(db, 'UPDATE Bookings SET TaxRate = NULL, TaxAmount = NULL WHERE ID = ?', (booking,))
@@ -250,8 +251,10 @@ def test_a_mask_opened_before_the_booking_got_its_tax_does_not_clear_it(db):
     option = _option(options, booking)
     assert (option['rate'], option['tax']) == ('', '')
     execute(db, 'UPDATE Bookings SET TaxRate = 0.19, TaxAmount = ? WHERE ID = ?', (minor('-19.00'), booking))
+    before = snapshot(db)
 
-    submit(db, adopt_row(post, option))
+    assert handle_add_transaction(db, adopt_row(post, option))[0] == 400 and snapshot(db) == before
+    submit(db, adopt_row(post, option, split_state=''))
 
     assert _column(db, booking, 'ParentBooking_ID') == bank and _tax(db, booking) == (0.19, minor('-19.00'))
 
@@ -490,6 +493,7 @@ def test_the_script_takes_the_tax_of_the_option_into_the_row(db):
 
     assert re.search(r"querySelector\('\[name=split_tax_rate\]'\)\.value\s*=\s*opt\.dataset\.rate", body)
     assert re.search(r"querySelector\('\[name=split_tax_amount\]'\)\.value\s*=\s*opt\.dataset\.tax", body)
+    assert re.search(r"querySelector\('\[name=split_state\]'\)\.value\s*=\s*opt\.dataset\.state", body)
     # die Marke – nur, wenn die Option eine Steuer trägt: Die Zeile zeigt sie
     assert re.search(r"if \(opt\.dataset\.rate \|\| opt\.dataset\.tax\) row\.querySelector\('\[name=split_tax_shown\]'\)\.value\s*=\s*'1'", body)
     assert 'innerHTML' not in body

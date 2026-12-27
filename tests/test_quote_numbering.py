@@ -48,7 +48,8 @@ def _save(payload):
     resp = json.loads(handlers.handle_quote_save(json.dumps(payload).encode()))
     if resp.get('success') and payload.get('quoteId') is None:
         number = handlers.Database().get_invoice_by_id(resp['quote_id'])[1]
-        assert resp == {'success': True, 'quote_id': resp['quote_id'], **({'quote_number': number} if number != payload['quoteNumber'] else {})}
+        state = {'loadedState': handlers.Database().invoice_state(resp['quote_id'])} if 'maskId' in payload else {}
+        assert resp == {'success': True, 'quote_id': resp['quote_id'], **state, **({'quote_number': number} if number != payload['quoteNumber'] else {})}
         resp['quote_number'] = number
     return resp
 

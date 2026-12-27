@@ -38,7 +38,7 @@ PAYLOAD = '"><img src=x onerror=alert(1)>'
 # Die Sätze stehen hier ausgeschrieben, nicht aus ``handlers`` gelesen: Ändert sich einer, schlägt der Test an.
 MISSING = 'Bitte eine Bezeichnung angeben.'
 IN_USE = 'Ein anderes Konto heißt schon so.'
-SETUP_IN_USE = 'Die Kontaktdaten sind gespeichert, aber das Bankkonto nicht: Ein anderes Konto heißt schon so.'
+SETUP_IN_USE = 'Es ist nichts gespeichert. Ein anderes Konto heißt schon so.'
 CASH_NOTE = 'Kasse-Konto: Der Typ kann nicht geändert werden.'
 LIST = (303, '/masterdata/bankaccounts')
 

@@ -118,6 +118,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Tabelle: Schreibweisen → Code → Anzeige; ein neuer Code muss in der Liste zu BR-CL-23 stehen). Die deutsche Schreibweise gilt vor dem Code („STK“ ist ein Stück). Was die
   Tabelle nicht kennt („VE“) oder was zweierlei heißt („MM“), geht als „Stück“ hinaus und wird gemeldet; durchgereicht wird ein Code nur, wenn die App ihn
   selbst anzeigt (`LABELS`, `_SAME`: Import).
+- **Eine Maske, ein Beleg; ein älteres Fenster überschreibt nichts** (`oberflaeche.md`): `/invoice/save` und `/quote/save` legen je `maskId` einmal an (`handlers._document_once`: sonst 409 mit der Nummer und
+  `savedId`) und vergleichen beim Ändern `loadedState` mit `Database.invoice_state` (sonst 409, nichts geschrieben). Eine versendete Rechnung prüft stattdessen ihre Fassung (`documentVersion`, „Berichtigen“).
 
 ## Steuer je Satzgruppe
 

@@ -665,11 +665,12 @@ def test_linking_over_http_answers_with_the_result_and_both_lists(server_port, a
     db = auto_login.db
     receipt = add_receipt(db, '26B001', filename='beleg.pdf', info='Strom')
     booking = add_booking(db, amount=Decimal('-12.50'), recipient_client='Stadtwerke Muster', text='Abschlag')
+    before = db.booking_state(booking)
     resp = link(server_port, auto_login, booking, receipt)
     assert resp.status == 200 and resp.headers['Content-Type'].startswith('application/json')
     assert json.loads(resp.text) == {
         'success': True, 'created': True, 'numberTaken': True, 'documentNumber': '26B001', 'numberInUse': False, 'hasEntries': False,
-        'stale': False,
+        'stale': False, 'stateBefore': before, 'stateAfter': db.booking_state(booking),
         'documents': [{'id': receipt, 'number': '26B001', 'date': DAY, 'filename': 'beleg.pdf', 'info': 'Strom', 'file': 'none',
                        'inline': False, 'relation': 'receipt', 'relationLabel': 'Beleg'}],
         'bookings': [{'id': booking, 'date': DAY, 'amount': '-12,50', 'currency': 'EUR', 'recipient': 'Stadtwerke Muster',
@@ -1027,7 +1028,7 @@ def test_the_mask_of_a_booking_has_the_receipts_after_the_form_and_no_field_in_i
     booking = add_booking(db, amount=Decimal('100.00'))
     db.link_booking_to_document(booking, receipt, 'other')
     html = PageTransactions(db, edit_transaction_id=booking, date_from='2026-01-01', date_to='2026-12-31')
-    start = html.index('<form method="POST" action="/transactions/add">')
+    start = html.index('<form method="POST" action="/transactions/add" data-once>')
     end = html.index('</form>', start)
     assert 'txReceipt' not in html[start:end] and 'TX_RECEIPTS' not in html[start:end]       # nichts davon im Formular …
     assert 'txReceipts' in html[end:] and 'txReceiptQuery' in html[end:]                      # … sondern danach, im selben Rahmen

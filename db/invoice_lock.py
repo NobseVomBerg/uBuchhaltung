@@ -34,7 +34,7 @@ from decimal import Decimal, InvalidOperation
 from money import to_minor
 from tax_groups import booking_rate, group_label
 from .contacts import website_of
-from .core import fk_explained
+from .core import fk_explained, row_state, state_rows
 from .invoice_payments import (ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS, MixedNotBookable, PAYMENT_MARK, STORNO_KIND,
                                PaymentMoveFailed, has_mixed_rates, rate_sentence, small_business_revenue_number,
                                uses_small_business_rule)
@@ -335,6 +335,10 @@ def stored_items(conn, invoice_id):
     return conn.execute(STORED_ITEMS_SQL, (invoice_id,)).fetchall()
 
 
+#: Spalten eines Belegs, die das Speichern der Maske nicht schreibt: Ändert sich eine davon, überschreibt eine offene Maske nichts
+_NOT_IN_STATE = frozenset({'Status', 'QuoteStatusBefore', 'SentAt', 'PDFPath', 'XMLPath', 'CreatedAt', 'UpdatedAt'})
+
+
 def _snapshot_key(values):
     """Die Momentaufnahme eines Steuersatzes aus den Stammdaten, wie ``_items_differ`` sie vergleicht – ``None`` ohne eine. ``values``: die vier Werte in der Reihenfolge von
     ``ITEM_SNAPSHOT_COLUMNS`` (gelesen wird nach dem Namen der Spalte, nie nach der Stelle). **Das Merkmal ist der Satz in Hundertstel Prozent** (``TaxRateBp`` nicht
@@ -623,6 +627,14 @@ def _begin_immediate(conn):
 
 
 class InvoiceLockMixin:
+    def invoice_state(self, document_id, conn=None):
+        """Der Änderungsstand einer Rechnung oder eines Angebots (``row_state``): der Kopf ohne ``_NOT_IN_STATE`` und die Positionen (ohne ihre IDs – das Speichern legt
+        sie neu an). ``None``, wenn es den Beleg nicht gibt. ``conn``: die Verbindung der laufenden Transaktion."""
+        with self._reading(conn) as reader:
+            head = state_rows(reader.execute('SELECT * FROM Invoices WHERE ID = ?', (document_id,)), _NOT_IN_STATE)
+            items = state_rows(reader.execute('SELECT * FROM InvoiceItems WHERE InvoiceId = ? ORDER BY Position, ID', (document_id,)), ('ID', 'InvoiceId'))
+        return row_state(head + items) if head else None
+
     def update_invoice_fields(self, tx, invoice_id, invoice_data, items=None, correcting=False):
         """Eine gespeicherte Rechnung in der Transaktion ``tx`` aktualisieren – die einzige Stelle,
         die den Kopf einer Rechnung beim Speichern im Formular überschreibt.

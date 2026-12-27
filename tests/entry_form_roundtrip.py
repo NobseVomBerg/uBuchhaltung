@@ -71,7 +71,7 @@ class _Form(HTMLParser):
                     'value': value, 'amount': attrs.get('data-amount', ''),
                     'docnr': attrs.get('data-docnr', ''), 'text': attrs.get('data-text', ''),
                     'coa': attrs.get('data-coa', ''), 'rate': attrs.get('data-rate', ''),
-                    'tax': attrs.get('data-tax', '')})
+                    'tax': attrs.get('data-tax', ''), 'state': attrs.get('data-state', '')})
             self._option = None
         elif tag == 'select' and self._select is not None:
             name, options, is_adopt, disabled = self._select
@@ -122,12 +122,13 @@ def add_row(post, **values):
 
 def adopt_row(post, option, **row):
     """Das Skript der Seite (``splitAdopt``): eine Zeile aus der Vorlage mit den Angaben der
-    gewählten Buchung – Betrag, Beleg-Nr., Text, Zweckkonto, Steuersatz und -betrag, dazu die Marke ``split_tax_shown``, wenn die Option eine Steuer trägt. ``row`` überschreibt
+    gewählten Buchung – Betrag, Beleg-Nr., Text, Zweckkonto, Steuersatz und -betrag, dazu ihr Änderungsstand und die Marke ``split_tax_shown``, wenn die Option eine Steuer
+    trägt. ``row`` überschreibt
     Felder der Zeile (``split_amount=…``), wie wenn der Nutzer sie danach ändert."""
     values = dict(split_id=option['value'], split_amount=option['amount'],
                   split_docnr=option['docnr'], split_text=option['text'],
                   split_tax_rate=option.get('rate', ''), split_tax_amount=option.get('tax', ''),
-                  split_tax_shown='1' if option.get('rate') or option.get('tax') else '')
+                  split_tax_shown='1' if option.get('rate') or option.get('tax') else '', split_state=option.get('state', ''))
     if option['coa']:
         values['split_coa'] = option['coa']
     values.update(row)

@@ -68,10 +68,22 @@ def PageSetupStart(error_msg=None, username='admin') -> str:
 
 
 def PageSetup(db: Database, message: str = '') -> str:
-    """Einseitige Ersteinrichtungs-Seite: Formular für die eigenen Daten und das Bankkonto → POST /setup/save."""
+    """Einseitige Ersteinrichtungs-Seite: Formular für die eigenen Daten und das Bankkonto → POST /setup/save. Gibt es schon einen eigenen Kontakt,
+    steht statt des Formulars da, wo die Angaben jetzt zu finden sind."""
     s = Header1()
     s+= Header2()
     s+= Header3()
+    if db.has_own_contact():
+        return s + '''
+<div class="grid1Col700 gridMain">
+  <div class="rectRounded">
+    <h2>Die Einrichtung ist abgeschlossen</h2>
+    <p>Deine Firma steht in den Stammdaten unter <a href="/masterdata/contacts">Kontakte</a>, dein Bankkonto unter
+       <a href="/masterdata/bankaccounts">Bankkonten</a>. Dort lässt sich beides ändern und ergänzen.</p>
+    <p><a href="/">Zum Dashboard</a></p>
+  </div>
+</div>
+''' + Footer()
 
     error_html = ''
     if message:

@@ -133,7 +133,7 @@ def test_the_stammdaten_page_does_not_offer_the_user_management(server_port, dem
 @pytest.mark.parametrize("path, form", [
     ("/users/create", {"username": "eindringling", "password": PASSWORD, "is_admin": "1"}),
     ("/users/reset-password", {"username": "demo", "password": "neues-passwort"}),
-    ("/users/toggle-admin", {"username": "demo"}),
+    ("/users/toggle-admin", {"username": "demo", "admin": "1"}),
     ("/users/delete", {"username": "demo"}),
     ("/users/auto-login", {"action": "enable"}),
 ])
@@ -344,9 +344,9 @@ def test_the_administrator_cannot_make_demo_an_administrator_via_the_user_manage
     auth.create_user("demo", PASSWORD, allow_reserved=True)
     token = auth.create_session("admin")
     resp = post(server_port, "/users/toggle-admin", headers={"Cookie": f"session={token}"},
-                csrf=auth.csrf_for(token), form={"username": "demo"})
+                csrf=auth.csrf_for(token), form={"username": "demo", "admin": "1"})
     assert resp.status == 303
-    assert "err=" in resp.headers["Location"]
+    assert "err=" in resp.headers["Location"] and "Demo" in resp.headers["Location"]
     assert auth.is_admin("demo") is False
 
 

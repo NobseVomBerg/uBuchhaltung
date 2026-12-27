@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 unsix IT Engineering
+# Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
+"""Das Abschicken im Browser: Ein zweiter Klick schickt nichts, „Zurück“ und noch einmal „Speichern“ fragt nach, und eine Ablehnung lässt die Eingaben stehen.
+
+Die echten Seiten laufen mit ihren Skripten gegen den echten Server (``tests/page_js.py``). Alle Namen und Werte sind erfunden.
+"""
+import json
+import re
+import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+from server import handlers
+from tests.dom_helpers import Dom
+from tests.http_client import get
+from tests.invoice_world import build_world
+from tests.page_js import NO_NODE, use_page
+from tests.test_document_mask_saved import document, run_page, world  # noqa: F401 – ``world`` ist eine Fixture
+from tests.test_mixed_tax_mask import KINDS, SAVE_FUNCTION, page_of
+
+pytestmark = NO_NODE
+
+DAY = '2026-03-05'
+ASKED = 'Diese Maske ist schon gespeichert – es wurde nichts noch einmal angelegt. Noch einen Eintrag daraus anlegen?'
+FORM = """document.querySelector('form[action="{}"]')"""
+
+
+@pytest.fixture
+def site(server_port, auto_login, tmp_path):
+    db = auto_login.db
+
+    def count(table):
+        with closing(sqlite3.connect(db.db_name)) as con:
+            return con.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+    return SimpleNamespace(db=db, world=build_world(db), count=count, page=lambda path: get(server_port, path).text,
+                           use=lambda path, program: use_page(tmp_path, server_port, path, program))
+
+
+# Je Maske: Seite, Adresse des Formulars, was der Nutzer einträgt, die Tabelle – und die Adresse des Knopfs, wenn das Formular mehrere hat
+MASKS = {
+    'Buchung': ('/transactions', '/transactions/add', {'date': DAY, 'recipient': 'Papierladen', 'amount': '-11.90'}, 'Bookings', None),
+    'Beleg': ('/receipts', '/add_receipt', {'date': DAY, 'filename': 'Quittung'}, 'Documents', None),
+    'Anlage': ('/assets/new', '/assets/add', {'name': 'Rechner', 'purchase_date': DAY, 'purchase_price': '900', 'useful_life_years': '3'}, 'Assets', None),
+    'AfA-Kategorie': ('/asset_categories', '/asset_categories/update', {'name': 'Werkzeug', 'useful_life_years': '5'}, 'AssetCategories', '/asset_categories/add'),
+    'Artikel': ('/masterdata/articles', '/masterdata/articles/update', {'name': 'Schraube', 'unit_price': '1'}, 'Articles', '/masterdata/articles/add'),
+    'Steuersatz': ('/masterdata/taxrates', '/masterdata/taxrates/update', {'label': '19 % (Zweitname)', 'rate': '19'}, 'TaxRates', '/masterdata/taxrates/add'),
+}
+
+
+def entered(form, fields):
+    """Der Nutzer füllt das Formular ``form`` aus (``const form``); die Seite erfährt davon nichts – hier geht es ums Abschicken."""
+    return f"const form = {FORM.format(form)};" + ''.join(f"form.elements['{name}'].value = '{value}';" for name, value in fields.items())
+
+
+@pytest.mark.parametrize('name', MASKS)
+def test_a_mask_goes_out_once_and_asks_after_going_back(site, name):
+    """``pageshow`` kommt auch am Ende des Ladens (nicht ``persisted``) – da kann schon jemand gespeichert haben."""
+    page, action, fields, table, button = MASKS[name]
+    if name == 'Buchung':
+        fields = {**fields, 'account': site.world.bank}
+    before = site.count(table)
+    out = site.use(page, entered(action, fields) + f"""
+        const button = {FORM.format(action).replace('form[action', 'input[formaction').replace(action, button) if button else 'null'};
+        submit(form, button); fireWindow('pageshow', false); await submit(form, button); await submit(form, button); out.first = out.posts.length;
+        fireWindow('pageshow'); await submit(form, button); out.asked = asked(); out.second = out.posts.length; out.left = out.went.length;
+        agree(); await settled();
+    """)
+    assert (out['first'], out['second'], len(out['posts'])) == (1, 2, 3)
+    assert out['asked'] == ASKED and out['left'] == 1 and len(out['went']) == 2
+    assert {path for path, _ in out['posts']} == {button or action} and site.count(table) == before + 2
+    first, again, last = (sent['mask_id'] for _, sent in out['posts'])
+    assert first == again != last
+
+
+def test_who_does_not_agree_gets_no_second_entry(site):
+    page, action, fields, table, _ = MASKS['Beleg']
+    out = site.use(page, entered(action, fields) + "await submit(form); fireWindow('pageshow'); await submit(form); out.asked = asked(); await settled(); out.form = fields(form);")
+    assert out['asked'] == ASKED and len(out['posts']) == 2 and len(out['went']) == 1 and site.count(table) == 1
+    assert out['form']['filename'] == 'Quittung'
+
+
+def test_a_refused_booking_keeps_what_was_entered(site):
+    """Der Satz des Servers steht da, die Eingaben auch, und der Knopf geht wieder."""
+    page, action, fields, table, _ = MASKS['Buchung']
+    out = site.use(page, entered(action, {**fields, 'account': site.world.bank, 'date': ''}) + f"""
+        await submit(form); out.message = message(); out.form = fields(form);
+        form.elements['date'].value = '{DAY}'; await submit(form);
+    """)
+    assert out['message'] == handlers.BOOKING_DATE_INVALID and out['form']['recipient'] == 'Papierladen'
+    assert len(out['posts']) == 2 and len(out['went']) == 1 and site.count(table) == 1
+
+
+@pytest.mark.parametrize('new', [True, False], ids=['neu', 'vorhanden'])
+def test_a_refused_contact_keeps_what_was_entered(site, new):
+    """Der Server lehnt mit einer Weiterleitung ab, deren Adresse die Meldung trägt (``error=``): Die Maske folgt ihr nicht."""
+    db = site.db
+    for number in ('K-1', 'K-2'):
+        db.insert_contact(entity_type='company', company_name=f'Firma {number}', customer_number=number)
+    contact = max(row[0] for row in db.fetch_contacts())
+    page, action = ('/masterdata/contacts', 'add') if new else (f'/masterdata/contacts/edit?id={contact}', 'update')
+    before = site.count('Contacts')
+    out = site.use(page, entered(f'/masterdata/contacts/{action}', {'company_name': 'Papierladen GmbH', 'customer_number': 'K-1', 'city': 'Musterstadt'})
+                   + "await submit(form); out.message = message(); out.form = fields(form);")
+    assert out['message'] == 'Die Kunden-/Kontaktnummer ist schon vergeben.' and out['went'] == []
+    assert (out['form']['company_name'], out['form']['customer_number'], out['form']['city']) == ('Papierladen GmbH', 'K-1', 'Musterstadt')
+    assert site.count('Contacts') == before and len(out['posts']) == 1
+
+
+def test_the_older_window_is_told_and_keeps_its_entries(site):
+    booking = site.db.insert_booking(DAY, -10, account_id=site.world.bank, booking_type='bank', text='alt', recipient_client='Alt')
+    out = site.use(f'/transactions/edit?id={booking}', f"""
+        const form = {FORM.format('/transactions/add')};
+        await fetch('/transactions/add', {{method: 'POST', body: new URLSearchParams({{...fields(form), text: 'richtig'}})}});
+        form.elements['recipient'].value = 'Neu'; await submit(form); out.message = message(); out.form = fields(form);
+    """)
+    assert out['message'].startswith('Diese Buchung wurde inzwischen geändert') and out['form']['recipient'] == 'Neu' and out['went'] == []
+    assert (site.db.get_booking_by_id(booking)[6], site.db.get_booking_by_id(booking)[15]) == ('Alt', 'richtig')
+
+
+def test_the_list_of_receipts_takes_the_state_of_the_chosen_row(site):
+    """Ein Formular für alle Zeilen: Mit „Bearbeiten“ kommt der Stand der gewählten hinein – und der Beleg, den ein anderes Fenster geändert hat, bleibt."""
+    for number in ('26B001', '26B002'):
+        site.db.insert_receipt(number, DAY, 'Quittung', None, '')
+    first, second = site.db.fetch_receipts()
+    program = f"""
+        const form = $('receiptForm'), edit = id => editReceiptFromRow([...document.querySelectorAll('tr[data-id]')].find(row => row.dataset.id === String(id)).querySelector('a'));
+        edit({second[0]}); edit({first[0]}); set('editInfo', 'neu'); await submit(form); out.message = message();
+    """
+    assert site.use('/receipts', program)['message'] == ''
+    assert [row[5] for row in site.db.fetch_receipts()] == ['neu', '']
+
+    out = site.use('/receipts', f"await fetch('/update_receipt', {{method: 'POST', body: new URLSearchParams({{id: '{first[0]}', number: '26B001', date: '{DAY}', filename: 'Quittung', info: 'anders'}})}});"
+                   + program)
+    assert out['message'].startswith('Dieser Beleg wurde inzwischen geändert') and out['went'] == []
+    assert [row[5] for row in site.db.fetch_receipts()] == ['anders', '']
+
+
+@pytest.mark.parametrize('persisted', ['true', 'false'], ids=['aufgehoben', 'aus-dem-Speicher'])
+def test_going_back_to_the_mask_of_a_saved_record_loads_it_again(site, persisted):
+    """Die Maske zeigt den Stand vor ihrem eigenen Speichern – so gälte sie als veraltet, und das nächste Speichern lehnte ab, obwohl kein anderes Fenster im Spiel ist."""
+    booking = site.db.insert_booking(DAY, -10, account_id=site.world.bank, booking_type='bank', text='alt', recipient_client='Alt')
+    out = site.use(f'/transactions/edit?id={booking}', f"""
+        const form = {FORM.format('/transactions/add')};
+        fireWindow('pageshow', {persisted}); out.before = out.reloaded || 0;
+        form.elements['recipient'].value = 'Neu'; await submit(form); out.saved = out.went.length;
+        fireWindow('pageshow', {persisted}); out.back = out.reloaded; fireWindow('pageshow', {persisted}); out.again = out.reloaded;
+    """)
+    assert (out['before'], out['saved'], out['back'], out['again']) == (0, 1, 1, 1) and out['replaced'] == f'/transactions/edit?id={booking}'
+
+
+def test_a_mask_that_leads_to_its_own_address_is_not_loaded_twice(site):
+    """Die Liste der Belege leitet auf sich selbst: Der Browser ersetzt den Eintrag im Verlauf und behält seinen Zustand – mit dem Merkmal lüde die neue Seite gleich noch einmal."""
+    site.db.insert_receipt('26B001', DAY, 'Quittung', None, '')
+    program = "editReceiptFromRow(document.querySelector('tr[data-id] a')); set('editInfo', 'neu'); await submit($('receiptForm')); fireWindow('pageshow', false);"
+    out = site.use('/receipts', program)
+    assert out['went'] == ['/receipts'] and 'reloaded' not in out and site.db.fetch_receipts()[0][5] == 'neu'
+    year = site.use(f'/receipts?from={DAY[:4]}-01-01&to={DAY[:4]}-12-31', program.replace("'neu'", "'neuer'"))          # von hier führt „Zurück“ wieder auf die Maske
+    assert year['went'] == ['/receipts'] and year['reloaded'] == 1 and site.db.fetch_receipts()[0][5] == 'neuer'
+
+
+def test_going_back_keeps_the_entries_of_a_refused_or_a_new_mask(site):
+    booking = site.db.insert_booking(DAY, -10, account_id=site.world.bank, booking_type='bank', text='alt')
+    refused = site.use(f'/transactions/edit?id={booking}', f"const form = {FORM.format('/transactions/add')}; form.elements['date'].value = ''; await submit(form); fireWindow('pageshow');")
+    page, action, fields, _, _ = MASKS['Beleg']                             # die Liste trägt das Feld für den Stand auch leer
+    new = site.use(f'{page}?from={DAY}&to={DAY}', entered(action, fields) + "await submit(form); fireWindow('pageshow');")
+    assert len(refused['posts']) == len(new['posts']) == 1 and new['went'] == [page] and 'reloaded' not in refused and 'reloaded' not in new
+
+
+def test_lines_arrive_as_an_ordinary_form_sends_them(site):
+    """Ein Formular schickt jeden Umbruch als CR LF, ``URLSearchParams`` nicht: Ein mehrzeiliger Verwendungszweck stünde nach unverändertem Speichern anders da."""
+    page, action, fields, _, _ = MASKS['Buchung']
+    out = site.use(page, entered(action, {**fields, 'account': site.world.bank}) + "form.elements['text'].value = 'eins\\nzwei\\r\\ndrei\\rvier'; await submit(form);")
+    assert out['posts'][0][1]['text'] == 'eins\r\nzwei\r\ndrei\r\nvier' and len(out['went']) == 1
+
+
+# ── Alle anderen Formulare und Aktionen ──────────────────────────────────────
+
+PLAIN = '/masterdata/bankaccounts'
+
+def test_a_plain_form_leaves_the_page_once(site):
+    """Jedes andere Formular geht den gewöhnlichen Weg; bis die Antwort da ist, schickt kein zweiter Klick etwas."""
+    (form,) = [form for form in Dom(site.page(PLAIN)).all('form') if form.get('action') == PLAIN + '/update']
+    assert form['method'].lower() == 'post' and 'data-once' not in form
+    out = site.use(PLAIN, f"""
+        const form = {FORM.format(PLAIN + '/update')};
+        out.first = fire('submit', form).defaultPrevented; fireWindow('pageshow', false); out.second = fire('submit', form).defaultPrevented;
+        fireWindow('pageshow'); out.back = fire('submit', form).defaultPrevented;
+    """)
+    assert (out['first'], out['second'], out['back']) == (False, True, False)
+
+
+def test_after_a_while_a_plain_form_can_be_sent_again(site):
+    """Wer das Laden abgebrochen hat, steht noch auf der Seite."""
+    out = site.use(PLAIN, f"""
+        const form = {FORM.format(PLAIN + '/update')}, now = Date.now; let later = 0; Date.now = () => now() + later;
+        out.sent = [0, 14000, 16000].map(wait => {{ later = wait; return !fire('submit', form).defaultPrevented; }});
+    """)
+    assert out['sent'] == [True, False, True]
+
+
+def test_a_form_the_page_handles_itself_and_a_search_are_left_alone(site):
+    out = site.use(PLAIN, f"""
+        const form = {FORM.format(PLAIN + '/update')};
+        form.addEventListener('submit', event => event.preventDefault()); fire('submit', form); fire('submit', form);
+        const search = document.createElement('form'); search.method = 'get'; document.body.append(search);
+        out.search = [1, 2].map(() => fire('submit', search).defaultPrevented);
+        out.free = !appLeaving();
+    """)
+    assert out['search'] == [False, False] and out['free'] is True and out['posts'] == []
+
+
+def test_an_action_goes_out_once(site):
+    """``appPost`` (Löschen, Status setzen): Der zweite Klick baut kein zweites Formular."""
+    out = site.use(PLAIN, """
+        const made = [], create = document.createElement.bind(document);
+        document.createElement = tag => { const node = create(tag); if (tag === 'form') { made.push(node); node.submit = () => {}; } return node; };
+        appPost('/a?id=1'); appPost('/a?id=1'); out.made = made.length; fireWindow('pageshow'); appPost('/a?id=1'); out.back = made.length;
+    """)
+    assert (out['made'], out['back']) == (1, 2)
+
+
+# ── Einen Beleg aus der Maske zuordnen ───────────────────────────────────────
+
+@pytest.mark.parametrize('changed, kept', [('', True), ("$('state').value = 'x';", False)], ids=['aktuelle-Maske', 'veraltete-Maske'])
+def test_the_state_of_the_mask_follows_its_own_change_only(site, changed, kept):
+    """Zeigte die Maske schon vorher nicht den gespeicherten Stand, fällt das beim Speichern weiter auf."""
+    site.db.insert_receipt('26B007', DAY, 'Rechnung', None, '')
+    receipt = site.db.fetch_receipts()[0][0]
+    booking = site.db.insert_booking(DAY, -10, account_id=site.world.bank, booking_type='bank', text='alt')
+    out = site.use(f'/transactions/edit?id={booking}', f"""
+        const state = {FORM.format('/transactions/add')}.elements['loaded_state'], shown = {'state.value' if kept else "(state.value = 'x')"};
+        txAttach({receipt}); await settled(); out.state = [shown, state.value];
+    """)
+    before, after = out['state']
+    assert (after == site.db.booking_state(booking) != before) if kept else (after == before == 'x')
+
+
+# ── Rechnung und Angebot ─────────────────────────────────────────────────────
+
+ANSWERS = """
+var answers = %s;
+fetch = function (url, options) {
+  sent.push({url: url, body: JSON.parse(options.body)});
+  var answer = answers.shift();
+  return answer ? Promise.resolve({json: function () { return Promise.resolve(answer); }}) : Promise.reject(new Error('Netz'));
+};
+"""
+FILL = "$('customer_select').value = '{customer}'; $('{kind}_date').value = '2026-06-07'; rows()[0].querySelector('.item-description').value = 'Beratung';"
+DOCUMENTS = pytest.mark.parametrize('kind', KINDS)
+
+
+def play(tmp_path, world, kind, answers, program, doc_id=None):                                    # noqa: F811
+    """Die Maske (neu oder mit ``doc_id``) mit diesen Antworten des Servers, eine je Anfrage – ``None``: Das Netz fällt aus. ``save()`` ist „Speichern“; zurück kommt
+    neben dem, was ``program`` ausgibt, der Inhalt jeder Anfrage (``sent``)."""
+    fill = '' if doc_id else FILL.format(customer=world.cust, kind=kind)
+    out = run_page(tmp_path, page_of(kind, world, doc_id), kind,
+                   ANSWERS % json.dumps(answers) + fill + f"var save = {SAVE_FUNCTION[kind]}; (async function () {{ {program} }})();")
+    return {**out, 'sent': [request['body'] for request in out['sent']]}
+
+
+@DOCUMENTS
+@pytest.mark.parametrize('new', [True, False], ids=['neu', 'vorhanden'])
+def test_a_second_click_on_save_sends_no_second_document(world, tmp_path, kind, new):              # noqa: F811
+    doc_id = None if new else document(world, kind)
+    out = play(tmp_path, world, kind, [{'success': True, f'{kind}_id': 7}] * 2, "save(); save();", doc_id)
+    assert len(out['sent']) == 1
+
+
+@DOCUMENTS
+@pytest.mark.parametrize('first', [{'success': False, 'error': 'Pflichtfelder fehlen'}, None], ids=['abgelehnt', 'Netz-weg'])
+def test_after_a_failed_save_the_button_works_again(world, tmp_path, kind, first):                 # noqa: F811
+    out = play(tmp_path, world, kind, [first, {'success': True, f'{kind}_id': 7}], "save(); await settle(); save();")
+    first, second = (body['maskId'] for body in out['sent'])
+    assert first == second                                                                         # die Maske ist noch nicht verbraucht
+
+
+@DOCUMENTS
+def test_a_saved_mask_goes_on_with_the_state_of_the_answer(world, tmp_path, kind):                 # noqa: F811
+    """Bis die Seite neu geladen ist, bearbeitet dieselbe Maske den neuen Beleg – mit dem Stand, den die Antwort nennt."""
+    out = play(tmp_path, world, kind, [{'success': True, f'{kind}_id': 7, 'loadedState': 'a1'}, {'success': True, f'{kind}_id': 7, 'loadedState': 'b2'}, None], "save(); await settle(); save(); await settle(); save();")
+    first, *later = out['sent']
+    assert first['maskId'] and f'{kind}Id' not in first and 'loadedState' not in first
+    assert [(body[f'{kind}Id'], body['loadedState'], 'maskId' in body) for body in later] == [(7, 'a1', False), (7, 'b2', False)]
+
+
+@DOCUMENTS
+@pytest.mark.parametrize('agree', [True, False], ids=['ja', 'nein'])
+def test_a_mask_that_has_saved_before_asks_before_it_makes_another_document(world, tmp_path, kind, agree):        # noqa: F811
+    """„Zurück“ im Browser und noch einmal „Speichern“: Der Server nennt den Beleg, der schon entstanden ist."""
+    used = {'success': False, 'error': 'Diese Maske ist schon gespeichert: 26X001.', 'savedId': 7}
+    out = play(tmp_path, world, kind, [used, {'success': True, f'{kind}_id': 8}], f"""
+        if (!{json.dumps(agree)}) appConfirm = function (text) {{ asked.push(text); }};
+        save(); await settle(); emit('asked', asked); emit('id', $('{kind}_id').value);""")
+    assert out['asked'] == [f"Diese Maske ist schon gespeichert: 26X001. Trotzdem noch {'eine Rechnung' if kind == 'invoice' else 'ein Angebot'} anlegen?"]
+    masks = [body['maskId'] for body in out['sent']]
+    assert len(masks) == len(set(masks)) == (2 if agree else 1) and out['id'] == ('8' if agree else '')
+    assert all(re.fullmatch('[0-9a-f]{32}', mask) for mask in masks)

@@ -12,6 +12,7 @@ from db.assets import METHOD_BOOKED
 from db.matching import ASSET_ACCOUNT_RANGE
 from db.year_end import (GWG_AMBIGUOUS, GWG_EXPENSE_MISSING, GWG_NO_ACCOUNT, GWG_OFF, GWG_OWN_ACCOUNT, GWG_TAX_UNCLEAR, GWG_UNREADABLE)
 from money import fmt_eur, from_minor
+from . import masks
 from .pages import Header1, Header2, Header3, Footer, script_json
 
 
@@ -450,9 +451,8 @@ def _asset_form(db: Database, asset=None, parent_asset=None):
         s += f'<p>🔗 Erweiterung von: <strong>{_html.escape(str(parent_asset[2] or ""))}</strong></p>'
         s += f'<p class="hint">{EXTENSION_FORM_HINT}</p>'
 
-    s += f'<form method="POST" action="{action}">'
-    if is_edit:
-        s += f'<input type="hidden" name="asset_id" value="{_esc(asset_id)}">'
+    s += f'<form method="POST" action="{action}" data-once>'
+    s += f'<input type="hidden" name="asset_id" value="{_esc(asset_id)}">' if is_edit else masks.id_field()
     s += f'<input type="hidden" name="parent_id" value="{_esc(v["parent_id"])}">'
 
     # Category select – with JS prefill of useful_life and method. Die Nutzungsdauer ist eine Zahl; steht in der
@@ -720,8 +720,8 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
     <div class="gridRightCol" style="order:2">
         <div class="rectRounded">
         <h2>{form_title}</h2>
-        <form method="POST" action="/asset_categories/update">
-            {id_row}
+        <form method="POST" action="/asset_categories/update" data-once>
+            {id_row or masks.id_field()}
             <table class="form-table">
                 <tr><td>Bezeichnung:*</td><td><input type="text" name="name" value="{ec_name}" required></td></tr>
                 <tr><td>Nutzungsdauer (Jahre):*</td><td><input type="number" name="useful_life_years" value="{ec_years}" min="1" max="50" required></td></tr>

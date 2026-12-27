@@ -99,18 +99,18 @@ def duplicate_rows(transactions, account_id, amounts):
     return rows
 
 
-def bank_stock_for(db, amounts, inserted_ids=(), forced_ids=()):
+def bank_stock_for(db, amounts, inserted_ids=(), forced_ids=(), conn=None):
     """``stock_for`` für ``classify_duplicates``: der Bestand der Datenbank zu einem Schlüssel (``Database.bank_stock``), je Schlüssel EINMAL gelesen – beim ersten Zugriff.
 
     ``[(Quelle, Referenz, erzwungen)]`` nach Buchungs-ID: Quelle ``upload`` für eine Buchung aus ``inserted_ids`` (der Lauf hat sie selbst angelegt), sonst ``db``; ``erzwungen`` für eine aus
-    ``forced_ids`` (der Lauf hat sie trotz Duplikatverdacht angelegt)."""
+    ``forced_ids`` (der Lauf hat sie trotz Duplikatverdacht angelegt). ``conn``: die Verbindung der Transaktion, die danach anlegt."""
     cache = {}
 
     def stock_for(key):
         if key not in cache:
             date, _amount, account_id = key
             cache[key] = [("upload" if booking_id in inserted_ids else "db", ref, booking_id in forced_ids)
-                          for booking_id, ref in db.bank_stock(date, amounts[key], account_id)]
+                          for booking_id, ref in db.bank_stock(date, amounts[key], account_id, conn)]
         return cache[key]
 
     return stock_for

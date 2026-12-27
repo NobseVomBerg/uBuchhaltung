@@ -10,13 +10,14 @@ from decimal import Decimal
 import demo
 from db import Database
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
-from db.matching import (bank_effect, coa_in_soll, is_bank_effective, is_mirror_row, ledger_form, purpose_in_counter,
+from db.matching import (bank_effect, candidate_state, coa_in_soll, is_bank_effective, is_mirror_row, ledger_form, purpose_in_counter,
                          settled_transit_coa_ids)
 from db.euer import german_date
 from db.invoices import InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
 from db.receipt_proposal import HINT_ACCOUNT_HIDDEN, REFUSE_HAS_ROWS
+from . import masks
 from .handlers import NO_ACCOUNT, PAYMENT_ROW_READONLY, split_amount_text, split_rate_text, split_step, split_tax_text
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .pages_invoice import SKONTO_JS, revenue_coa_choice, skonto_check_html
@@ -268,10 +269,18 @@ function txTakeNumber(number) {
     if (field && !field.value.trim()) field.value = number;
     if (typeof SPLIT_BANK_DOCNR !== 'undefined' && !SPLIT_BANK_DOCNR) SPLIT_BANK_DOCNR = number;
 }
+function txKeepState(data) {
+    /* Das Zuordnen kann die Buchung ändern (Beleg-Nr.): Der Änderungsstand der Maske zieht mit – sonst hielte das nächste Speichern sie für veraltet. Nur, wenn sie
+       vorher den gespeicherten Stand zeigte: Was ein anderes Fenster geändert hat, fällt weiter auf. */
+    var form = document.querySelector('form[action="/transactions/add"]');
+    var field = form ? form.elements['loaded_state'] : null;
+    if (field && field.value === data.stateBefore) field.value = data.stateAfter;
+}
 function txAttach(documentId) {
     var bookingId = TX_LINK_BOOKING_ID;
     linkPost('/bookings/link-document', bookingId, documentId).then(function (data) {
         if (!txStill(bookingId)) return;
+        txKeepState(data);
         if (linkStale(data)) return;
         txReceiptsRender(data.documents);
         if (data.numberTaken) txTakeNumber(data.documentNumber);
@@ -618,9 +627,13 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     edit_trans = None
     edit_recipient = ""
     edit_text = ""
+    # Eine neue Maske legt einmal an, die einer vorhandenen Buchung nennt den Stand, den sie zeigt – gelesen vor allem, was sie anzeigt (``masks.state_field``)
+    mask_field = masks.id_field()
     if edit_transaction_id:
+        booking_state = db.booking_state(edit_transaction_id)
         edit_trans = db.get_booking_by_id(edit_transaction_id)
         if edit_trans:
+            mask_field = masks.state_field(booking_state)
             edit_recipient = _html.escape(edit_trans[6] or "")  # RecipientClient
             edit_text = _html.escape(edit_trans[15] or "")      # Text
 
@@ -839,7 +852,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         <div class="rectRounded" style="order:2">
         <h2>{form_title}</h2>
         {prefill_note}{payment_row_note}
-        <form method="POST" action="/transactions/add">
+        <form method="POST" action="/transactions/add" data-once>
+                {mask_field}
                 <table class="form-table">
                     {id_display}{detail_rows}
                     <tr><td>Buchungsdatum:</td><td><input type="date" name="date" value="{_html.escape(str(edit_trans[1]), quote=True) if edit_trans else ""}" required></td></tr>
@@ -1025,6 +1039,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 f'<tr class="{cls}"{style}{nobank_attr}>'
                 f'<td><input type="hidden" name="split_id" value="{rid}">'
                 f'<input type="hidden" name="split_tax_shown" value="{tax_shown}">'
+                f'<input type="hidden" name="split_state" value="">'                   # erst ``splitAdopt`` füllt ihn (``candidate_state``)
                 f'<input type="text" name="split_text" value="{text}"'
                 f' title="{text}"{readonly}>{hint}</td>'
                 f'<td><input type="number" step="{split_step(amount)}" class="noButtons splitAmount"'
@@ -1071,7 +1086,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             adopt_opts += (f'<option value="{c[0]}" data-amount="{split_amount_text(c[2])}"'
                            f' data-docnr="{_attr(c[3])}" data-text="{_attr(c[4])}"'
                            f' data-coa="{_attr(purpose)}" data-rate="{_attr(_rate_text(c[9]))}"'
-                           f' data-tax="{_attr(_tax_text(c[10]))}">{_html.escape(label)}</option>')
+                           f' data-tax="{_attr(_tax_text(c[10]))}" data-state="{candidate_state(c)}">{_html.escape(label)}</option>')
         if adopt_opts:
             adopt_widget = (
                 '<select id="adoptSelect" style="max-width:340px;">'
@@ -1196,6 +1211,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     row.className = 'splitRow';
                     row.style.display = '';
                     row.querySelector('[name=split_id]').value = opt.value;
+                    row.querySelector('[name=split_state]').value = opt.dataset.state;
                     row.querySelector('.splitAmount').value = opt.dataset.amount;
                     row.querySelector('[name=split_docnr]').value = opt.dataset.docnr || '';
                     row.querySelector('[name=split_text]').value = opt.dataset.text || '';

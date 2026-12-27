@@ -14,6 +14,7 @@ import demo
 from db import Database
 from db.contacts import VAT_METHOD_LABELS, vat_method
 from money import fmt_eur
+from . import masks
 from .handlers import LOGO_DEMO_REFUSED
 
 
@@ -183,7 +184,7 @@ _LOGO_JS = r'''
             if (form) form.addEventListener('submit', function(ev) {
                 if (_logoUploadPromise) {
                     ev.preventDefault();
-                    _logoUploadPromise.then(function() { form.submit(); });
+                    _logoUploadPromise.then(function() { appSubmit(form); });
                 }
             });
         })();
@@ -418,8 +419,8 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
     # _TYPE_EXCL_JS clientseitig und der Handler serverseitig.
     type_section = _checkbox_grid(CONTACT_TYPES, 'type_keys', active_type_keys)
 
-    s  = f'<form method="POST" action="{form_action}" id="contact_form">'
-    s += extra_hidden
+    s  = f'<form method="POST" action="{form_action}" id="contact_form" data-once>'
+    s += extra_hidden + (masks.id_field() if c is None else '')
     s += f'<input type="hidden" name="entity_type" value="{entity_type}">'
     s += f'''
     <table class="form-table">

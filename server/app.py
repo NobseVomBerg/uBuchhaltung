@@ -1310,12 +1310,18 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         """Antwort auf das Ergebnis eines Formular-Handlers ``(Status, Text)``. Bei Erfolg und bei einer Meldung auf der Seite
         (303) ist der Text die Adresse der Weiterleitung – ``location`` ersetzt sie, wo die Route sie festlegt. Eine Ablehnung
         (ab 400: ungültige Anfrage, nichts gespeichert; 500: Fehler ohne Fehlertext) ist der Klartext im Body – sonst stünde
-        er im ``Location``-Kopf, und der Browser zeigte eine leere Seite."""
+        er im ``Location``-Kopf, und der Browser zeigte eine leere Seite.
+
+        Ein Formular, das ``appSubmit`` ohne Verlassen der Seite geschickt hat (Kopf ``X-App-Submit``), bekommt dieselbe Antwort als JSON – ``{"location"}``
+        bzw. ``{"error"}`` mit dem Status der Ablehnung: Einer Weiterleitung folgte das Skript selbst, und der Browser lüde die Seite danach noch einmal."""
         status_code, text = result
-        if status_code >= 400:
+        target = text if location is None else location
+        if self.headers.get('X-App-Submit'):
+            self._respond_json(status_code if status_code >= 400 else 200, {'error': text} if status_code >= 400 else {'location': target})
+        elif status_code >= 400:
             self.respond(status_code, text, content_type="text/plain; charset=utf-8")
         else:
-            self.respond(status_code, "", headers={"Location": text if location is None else location})
+            self.respond(status_code, "", headers={"Location": target})
 
     def _post_action_routes(self, db, post_data=None):
         """Aktionen mit Seiteneffekt (Löschen, Umschalten, Lösen). Parameter stehen
@@ -1337,6 +1343,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         if invalid:
             self.respond(400, "Ungültige oder fehlende ID.", content_type="text/plain; charset=utf-8")
             return True
+        # Ein Umschalter nennt den Stand, den der Nutzer will: „umdrehen“ täte bei einem zweiten Klick das Gegenteil
+        wanted = {('1',): True, ('0',): False}.get(tuple(qs.get("on", ())))
+        if path in ("/masterdata/skr/togglemenu", "/masterdata/taxrates/toggle") and wanted is None:
+            self.respond(400, handlers.INVALID_REQUEST, content_type="text/plain; charset=utf-8")
+            return True
         if path == "/masterdata/articles/delete":
             self._respond_after_delete(db.delete_article, item_id, "/masterdata/articles", "error")
         elif path == "/masterdata/contacts/delete":
@@ -1345,7 +1356,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             status_code, location = handlers.handle_delete_skr(db, item_id)
             self.respond(status_code, "", headers={"Location": location})
         elif path == "/masterdata/skr/togglemenu":
-            status_code, location = handlers.handle_toggle_skr_menu(db, item_id)
+            status_code, location = handlers.handle_toggle_skr_menu(db, item_id, wanted)
             self.respond(status_code, "", headers={"Location": location})
         elif path == "/masterdata/skr/add_standard":
             added = db.add_missing_standard_accounts()
@@ -1364,7 +1375,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         elif path == "/masterdata/taxrates/delete":
             self._respond_after_delete(db.delete_tax_rate, item_id, "/masterdata/taxrates", "err")
         elif path == "/masterdata/taxrates/toggle":
-            status_code, location = handlers.handle_toggle_tax_rate(db, item_id)
+            status_code, location = handlers.handle_toggle_tax_rate(db, item_id, wanted)
             self.respond(status_code, "", headers={"Location": location})
         elif path == "/assets/delete":
             try:
@@ -2489,8 +2500,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 status_code, location = handlers.handle_convert_quote_to_invoice(post_data)
                 self.respond(status_code, "", headers={"Location": location})
             elif self.path == "/add_receipt":
-                status_code, location = handlers.handle_add_receipt(db, post_data)
-                self.respond(status_code, "", headers={"Location": location})
+                self._respond_form_result(handlers.handle_add_receipt(db, post_data))
             elif self.path == "/update_receipt":
                 self._respond_form_result(handlers.handle_update_receipt(db, post_data))
             elif self.path == "/confirm_transactions":
@@ -2534,11 +2544,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path == pages_mobile.TRIP_ADD:
                 self._respond_form_result(handlers.handle_mobile_add_trip(db, post_data))
             elif self.path == "/trips/add":
-                status_code, location = handlers.handle_add_trip(db, post_data)
-                self.respond(status_code, "", headers={"Location": location})
+                self._respond_form_result(handlers.handle_add_trip(db, post_data))
             elif self.path == "/trips/update":
-                status_code, location = handlers.handle_update_trip(db, post_data)
-                self.respond(status_code, "", headers={"Location": location})
+                self._respond_form_result(handlers.handle_update_trip(db, post_data))
             # Articles
             elif self.path == "/masterdata/articles/add":
                 self._respond_form_result(handlers.handle_add_article(db, post_data))

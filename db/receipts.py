@@ -9,7 +9,7 @@ import traceback
 from collections import namedtuple
 from decimal import Decimal
 from money import to_minor, from_minor
-from .core import DeleteRefused, add_fold_function, fold_text, reference_texts, search_limit
+from .core import DeleteRefused, RecordChanged, add_fold_function, fold_text, reference_texts, row_state, search_limit
 from .invoice_versions import is_iso_date
 from .numbering import KEPT_NO_COUNTER
 
@@ -24,6 +24,11 @@ def _year_changed(old_date, new_date):
     """Liegen die beiden Daten in verschiedenen Jahren? Nur, wenn beide ein ISO-Datum sind (``is_iso_date``) – sonst ``False``: Ein Datum, das
     sich nicht lesen lässt, löst nie eine neue Nummer aus."""
     return is_iso_date(old_date) and is_iso_date(new_date) and old_date[:4] != new_date[:4]
+
+
+def receipt_state(row):
+    """Der Änderungsstand eines Belegs (``row_state``). ``row``: seine Zeile aus ``Documents`` (``fetch_receipts``, ``get_receipt_by_id``)."""
+    return row_state([row])
 
 
 class ReceiptsMixin:
@@ -111,9 +116,10 @@ class ReceiptsMixin:
         finally:
             if conn is not None:
                 conn.close()
-    def update_receipt(self, receipt_id, number, date, filename, info):
+    def update_receipt(self, receipt_id, number, date, filename, info, loaded_state=None):
         """Nummer, Datum, Dateiname und Info eines Belegs ändern – in EINER Transaktion (``BEGIN IMMEDIATE``). Returns ein ``ReceiptUpdate``;
-        gibt es den Beleg nicht, wird nichts geschrieben (``found`` ist ``False``).
+        gibt es den Beleg nicht, wird nichts geschrieben (``found`` ist ``False``). ``loaded_state``: der Änderungsstand, den die Maske beim Öffnen
+        gezeigt hat (``receipt_state``); steht der Beleg inzwischen anders da, ist es :class:`RecordChanged`, und nichts ist geschrieben. ``None`` prüft nichts.
 
         * **Die Nummer ist von Hand geändert** (anders als gespeichert, ohne Leerraum am Rand verglichen): Sie wird so gespeichert, und die
           Zähler ziehen nach – die bisherige Nummer geht zurück (``release_receipt_number``: nur die zuletzt vergebene ihres Kreises, die
@@ -148,11 +154,13 @@ class ReceiptsMixin:
         moved = None
         try:
             conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT Number, Date, Path FROM Documents WHERE ID = ?', (receipt_id,)).fetchone()
+            row = conn.execute('SELECT * FROM Documents WHERE ID = ?', (receipt_id,)).fetchone()
             if row is None:
                 conn.rollback()
                 return ReceiptUpdate(False, '', False, '', None, False, False)
-            stored, stored_date, path = (row[0] or '').strip(), row[1], row[2]
+            if loaded_state is not None and receipt_state(row) != loaded_state:
+                raise RecordChanged()
+            stored, stored_date, path = (row[1] or '').strip(), row[2], row[4]        # Documents: ID, Number, Date, Filename, Path, Info
             has_file = bool(str(path or '').strip())
             plan = kept = new_number = None
             if typed == stored and stored and _year_changed(stored_date, date):

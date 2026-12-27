@@ -12,6 +12,7 @@ import unicodedata
 from decimal import Decimal
 from typing import NamedTuple, Optional
 from money import to_minor, from_minor, is_covered
+from .core import row_state
 
 
 def is_bank_effective(coa_id, counter_coa_id, bank_coa_ids) -> bool:
@@ -1025,6 +1026,20 @@ SAME_MOVEMENT_DAYS = 14
 CLEARING_DAYS = 60
 
 _ID_CHUNK = 500      # so viele IDs je ``IN (…)``: unter der Parametergrenze jeder SQLite-Version
+
+#: Was die Auswahl „vorhandene Buchung zuordnen“ von einem Satz liest (``get_unlinked_entry_bookings``), als Stellen seiner ganzen Zeile (``get_booking_by_id``)
+_CANDIDATE_COLUMNS = (0, 1, 11, 16, 15, 6, 8, 9, 22, 13, 14)
+
+
+def as_candidate(row):
+    """Die ganze Zeile einer Buchung (``get_booking_by_id``) in der Form von ``get_unlinked_entry_bookings``."""
+    return tuple(row[index] for index in _CANDIDATE_COLUMNS)
+
+
+def candidate_state(candidate):
+    """Der Änderungsstand eines Satzes in der Auswahl (``row_state``), aus denselben Werten, die sie zeigt: Dazwischen kann niemand schreiben."""
+    return row_state([candidate])
+
 
 #: Die Spalten eines Kandidaten des Auto-Abgleichs, in der Reihenfolge von ``_Cand``.
 _CAND_COLUMNS = 'ID, Text, COA_ID, CounterCOA_ID, DocumentNumber, RecipientClient, Amount, EntryForm, Account_ID'

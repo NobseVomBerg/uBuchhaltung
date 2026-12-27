@@ -140,7 +140,7 @@ def test_a_save_never_writes_through_a_link_or_over_a_file(tmp_path, monkeypatch
 def test_confirm_finds_only_the_exact_id(db_two_accounts, pending_factory, wrong):
     identifier = pending_factory([_statement()])
     status, body = handlers.handle_confirm_import(db_two_accounts, {'import_id': [wrong(identifier)]})
-    assert (status, json.loads(body)) == (404, {'ok': False, 'error': 'Import nicht gefunden'})
+    assert (status, json.loads(body)) == (404, {'ok': False, 'error': 'Diese Vorschau gibt es nicht mehr – sie ist schon importiert oder verworfen.'})
     assert _names() == [f'{identifier}.json']                                  # die Datei ist unberührt, nichts importiert
     status, body = handlers.handle_confirm_import(db_two_accounts, {'import_id': [identifier]})
     assert status == 200 and json.loads(body)['results'][0]['inserted'] == 1
@@ -150,7 +150,7 @@ def test_confirm_does_not_take_an_older_style_name(db_two_accounts):
     _put('20260310_101530_combined_1_files.json', json.dumps({'files': [_statement()]}))
     for identifier in ('20260310_101530', '20260310_101530_combined_1_files', '2026'):
         status, body = handlers.handle_confirm_import(db_two_accounts, {'import_id': [identifier]})
-        assert status == 404 and json.loads(body) == {'ok': False, 'error': 'Import nicht gefunden'}
+        assert status == 404 and json.loads(body) == {'ok': False, 'error': 'Diese Vorschau gibt es nicht mehr – sie ist schon importiert oder verworfen.'}
 
 
 @NOT_A_LINK
@@ -162,7 +162,7 @@ def test_a_link_named_like_a_preview_is_found_by_nobody(db_two_accounts, tmp_pat
     os.symlink(str(target), os.path.join(_folder(), f'{identifier}.json'))
     assert pending_import_path(userctx.user_data_dir(), identifier) is None
     status, body = handlers.handle_confirm_import(db_two_accounts, {'import_id': [identifier]})
-    assert status == 404 and json.loads(body)['error'] == 'Import nicht gefunden'
+    assert status == 404 and json.loads(body)['error'] == 'Diese Vorschau gibt es nicht mehr – sie ist schon importiert oder verworfen.'
     assert handlers.handle_import_discard(db_two_accounts, json.dumps({'importId': identifier}).encode()) == (200, '{"success": true}')
     assert os.path.islink(os.path.join(_folder(), f'{identifier}.json')) and target.exists()      # weder gelesen noch entfernt
 

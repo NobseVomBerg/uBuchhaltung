@@ -21,7 +21,7 @@ import pytest
 
 from db.trips import LOGBOOK_MAX_GAPS, logbook_gaps
 from server.pages_trips import PageTrips
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import Dom, assert_same_structure, without_mask_fields
 from tests.http_client import get
 from tests.installation import dump
 
@@ -358,7 +358,7 @@ def test_the_result_appears_only_after_a_request(tmp_db, drivers):
 def test_a_half_request_checks_nothing(tmp_db, drivers, kwargs):
     erika, _ = drivers
     _add(tmp_db, erika, '2026-03-02', 'B-XY 1', 100, 150)
-    assert _page(tmp_db, erika, **kwargs) == _page(tmp_db, erika)
+    assert without_mask_fields(_page(tmp_db, erika, **kwargs)) == without_mask_fields(_page(tmp_db, erika))
 
 
 def test_a_gapless_year_says_so_with_the_summary(tmp_db, drivers):
@@ -508,7 +508,7 @@ def test_over_http_an_invalid_request_checks_nothing_and_is_no_error(server_port
     plain = get(server_port, _check_url(person=books))
     resp = get(server_port, _check_url(person=books, **params))
     assert resp.status == 200
-    assert resp.body == plain.body                                                # dieselbe Seite wie ohne Anfrage
+    assert without_mask_fields(resp.text) == without_mask_fields(plain.text)              # dieselbe Seite wie ohne Anfrage
 
 
 def test_over_http_the_vehicle_is_trimmed_and_500_characters_are_still_answered(server_port, auto_login, books):

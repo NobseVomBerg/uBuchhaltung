@@ -323,7 +323,7 @@ def test_the_mask_sends_both_values_of_a_loaded_quote_and_the_server_keeps_them(
     payload = sent_payload(run_mask(tmp_path, PageQuote(world.db, {}, quote_id), 'quote', 'saveQuote();'), 'quote')
 
     assert (payload['deliveryDate'], payload['serviceDateEnd']) == (START, END)
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert stored(world.db, quote_id) == ('text', START, 'text', END)
 
 
@@ -334,7 +334,7 @@ def test_the_mask_sends_null_for_empty_fields_and_the_server_keeps_null(world, t
     payload = sent_payload(run_mask(tmp_path, PageQuote(world.db, {}, quote_id), 'quote', 'saveQuote();'), 'quote')
 
     assert payload['deliveryDate'] is None and payload['serviceDateEnd'] is None             # ``value || null``
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert stored(world.db, quote_id) == NOTHING
 
 
@@ -346,7 +346,7 @@ def test_the_mask_sends_cleared_fields_as_null_and_the_server_clears_the_columns
     payload = sent_payload(run_mask(tmp_path, PageQuote(world.db, {}, quote_id), 'quote', program), 'quote')
 
     assert payload['deliveryDate'] is None and payload['serviceDateEnd'] is None
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert stored(world.db, quote_id) == NOTHING
 
 
@@ -358,7 +358,7 @@ def test_the_mask_sends_a_start_alone(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, PageQuote(world.db, {}, quote_id), 'quote', program), 'quote')
 
     assert payload['deliveryDate'] == START and payload['serviceDateEnd'] is None
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert stored(world.db, quote_id) == ('text', START, 'null', None)
 
 
@@ -370,7 +370,7 @@ def test_the_mask_sends_an_end_on_the_start_day_like_the_invoice_mask_and_the_se
     payload = sent_payload(run_mask(tmp_path, PageQuote(world.db, {}, quote_id), 'quote', program), 'quote')
 
     assert (payload['deliveryDate'], payload['serviceDateEnd']) == (START, START)
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert stored(world.db, quote_id) == ('text', START, 'null', None)
 
 

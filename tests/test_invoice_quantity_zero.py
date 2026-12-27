@@ -280,7 +280,7 @@ def sent_payloads(out, kind):
 def typing_program(kind, texts):
     """Jeden Text in das Mengenfeld der ersten Zeile tippen, danach lesen, was die Maske zeigt, und speichern."""
     return (f"var shown = []; {json.dumps(texts)}.forEach(function (text) {{ type(rows()[0].querySelector('.item-quantity'), text); "
-            f"shown.push([rows()[0].querySelector('.item-total').textContent, $('sum_net').textContent]); {SAVE_FUNCTION[kind]}(); }}); emit('shown', shown);")
+            f"shown.push([rows()[0].querySelector('.item-total').textContent, $('sum_net').textContent]); docSending = false; {SAVE_FUNCTION[kind]}(); }}); emit('shown', shown);")
 
 
 @NO_NODE

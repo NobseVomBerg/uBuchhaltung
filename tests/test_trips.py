@@ -160,4 +160,4 @@ def test_save_as_new_creates_copy(tmp_db):
     html = PageTrips(tmp_db, person_id=drv, date_from="2026-06-01",
                      date_to="2026-06-30", edit_id=orig)
     assert 'onclick="trCopyAsNew()"' in html and "Als neu kopieren" in html
-    assert 'formaction' not in html and "Als neu speichern" not in html
+    assert 'formaction=' not in html and "Als neu speichern" not in html

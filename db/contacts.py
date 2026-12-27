@@ -226,13 +226,15 @@ class ContactsMixin:
                        # Besteuerungsart (nur ein eigener Kontakt, Firma oder Person; sonst NULL)
                        vat_method=None,
                        # Webseite (freier Text; leer oder nur Leerraum = keine)
-                       website=None):
+                       website=None,
+                       tx=None):
         """Insert a new contact with sub-table records.
 
         ``vat_method``: ``'ist'`` oder ``'soll'`` (nur ein eigener Kontakt trägt sie, jeder andere bekommt NULL);
         ``None`` und ein leerer Text lassen sie leer, alles andere ist ein ``ValueError`` mit Klartext.
-        ``website``: gespeichert ohne Leerraum am Rand (``_website_value``); ``None``, leer oder nur Leerraum = NULL."""
-        conn = self._get_connection()
+        ``website``: gespeichert ohne Leerraum am Rand (``_website_value``); ``None``, leer oder nur Leerraum = NULL.
+        ``tx``: optionale :class:`db.core.Transaction`, in der geschrieben wird (Commit und Zurückrollen sind dann Sache des Aufrufers)."""
+        conn = tx.conn if tx else self._get_connection()
         cursor = conn.cursor()
         if not customer_number or not str(customer_number).strip():
             customer_number = None
@@ -296,18 +298,19 @@ class ContactsMixin:
                             (contact_id, rk)
                         )
 
-            conn.commit()
+            if not tx:
+                conn.commit()
             return contact_id          # Aufrufer braucht ihn für Verknüpfungen
-        except sqlite3.IntegrityError as e:
-            conn.rollback()
-            print(f'Error inserting contact: {e}')
-            raise _contact_refusal(e) from e
         except Exception as e:
-            conn.rollback()
+            if not tx:
+                conn.rollback()
             print(f'Error inserting contact: {e}')
+            if isinstance(e, sqlite3.IntegrityError):
+                raise _contact_refusal(e) from e
             raise
         finally:
-            conn.close()
+            if not tx:
+                conn.close()
     def update_contact(self, contact_id, contact_type='customer', entity_type='company',
                        display_name=None, customer_number=None, abbreviation='',
                        email='', phone='', notes='', logo='',

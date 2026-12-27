@@ -29,6 +29,7 @@ import export.pdfa as pdfa
 from server import app as server_app
 from server.app import _ACTION_PATHS
 from tests.document_helpers import CUSTOMER, INVOICE_NUMBER, make_books, state
+from tests.dom_helpers import without_mask_fields
 from tests.http_client import get, own_origin, post
 
 # Seiten, die ein bestimmtes Objekt zeigen: (Pfad, Name des ID-Parameters)
@@ -76,7 +77,7 @@ def test_an_invalid_filter_value_counts_as_not_given(server_port, books, path, n
     assert plain.status == 200
     for query in (f'?{name}=abc', f'?{name}=', f'?{name}=1.5'):
         resp = get(server_port, path + query)
-        assert resp.status == 200 and resp.body == plain.body, query
+        assert resp.status == 200 and without_mask_fields(resp.text) == without_mask_fields(plain.text), query
 
 
 def test_the_dashboard_keeps_the_valid_accounts_and_drops_the_others(server_port, books):

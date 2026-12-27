@@ -297,7 +297,7 @@ def test_the_form_of_an_existing_entry_shows_what_is_stored(server_port, world):
     assert [value for value, selected in options(text, 'revenue_coa_id') if selected] == [str(world.revenue)]
     assert [value for value, selected in options(text, 'vat_coa_id') if selected] == [str(world.test_vat)]
     assert [value for value, selected in options(text, 'input_tax_coa_id') if selected] == [str(world.test_input)]
-    assert 'formaction' not in text and '← Abbrechen' in text
+    assert 'formaction=' not in text and '← Abbrechen' in text
     assert dom.one('input', type='submit')['value'] == 'Aktualisieren'
 
 
@@ -557,10 +557,10 @@ def test_an_action_without_a_valid_id_is_a_400_and_nothing_changes(server_port, 
 
 
 def test_toggling_turns_an_entry_off_and_on_and_leads_back_to_the_list(server_port, world):
-    first = submit(server_port, world, f'{LIST}/toggle?id=2')
+    first = submit(server_port, world, f'{LIST}/toggle?id=2&on=0')
     state_after_first = [row[8] for row in rows(world.db)]
     page = get(server_port, LIST).text
-    second = submit(server_port, world, f'{LIST}/toggle?id=2')
+    second = submit(server_port, world, f'{LIST}/toggle?id=2&on=1')
 
     assert (first.status, first.headers['Location']) == (303, LIST) and (second.status, second.headers['Location']) == (303, LIST)
     assert state_after_first == [1, 0] and [row[8] for row in rows(world.db)] == [1, 1]
@@ -571,7 +571,7 @@ def test_the_last_selectable_entry_cannot_be_toggled_off_or_deleted_and_the_page
     submit(server_port, world, f'{LIST}/delete?id=2')
     before = rows(world.db)
 
-    toggled = submit(server_port, world, f'{LIST}/toggle?id=1')
+    toggled = submit(server_port, world, f'{LIST}/toggle?id=1&on=0')
     deleted = submit(server_port, world, f'{LIST}/delete?id=1')
     updated = submit(server_port, world, f'{LIST}/update', form(world, id='1', label='19 %', rate='19', revenue_coa_id='', active=''))
 
@@ -606,7 +606,7 @@ def test_deleting_is_always_allowed_while_another_entry_is_selectable_also_with_
 
 
 def test_toggling_or_deleting_an_entry_that_does_not_exist(server_port, world):
-    toggled = submit(server_port, world, f'{LIST}/toggle?id=99999')
+    toggled = submit(server_port, world, f'{LIST}/toggle?id=99999&on=0')
     deleted = submit(server_port, world, f'{LIST}/delete?id=99999')
 
     assert toggled.headers['Location'] == err_location('Diesen Steuersatz gibt es nicht (mehr).')

@@ -171,8 +171,8 @@ def test_after_a_restart_of_the_server_the_page_gets_a_new_token_and_sends_the_r
         emit('answer', await attempt('/articles/quick-add', article)); emit('meta', metas['csrf-token'].content); emit('untouched', article);
         scenario.article.name = 'Schulung Test'; article.body = JSON.stringify(scenario.article);
         emit('next', await attempt('/articles/quick-add', article));
-        var form = {method: 'post', elements: {}, querySelector: function () { return this.field; }, field: {value: ''}};
-        listeners['document submit'][0]({target: form}); emit('form', form.field.value);""")
+        var form = {method: 'post', elements: {}, hasAttribute: function () { return false; }, querySelector: function () { return this.field; }, field: {value: ''}};
+        listeners['document submit'].forEach(function (hear) { hear({target: form}); }); emit('form', form.field.value);""")
 
     assert out['answer']['success'] is True and out['next']['success'] is True and site.names() == ['Beratung Test', 'Schulung Test']        # jede genau einmal
     assert out['requests'] == [['POST', '/articles/quick-add', old], ['GET', '/about', None], ['POST', '/articles/quick-add', new], ['POST', '/articles/quick-add', new]]

@@ -281,14 +281,14 @@ class SeedMixin:
         - kein Kontakt mit ContactType='own' existiert, UND
         - kein echtes Bankkonto (IsCash=0) angelegt ist.
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM Contacts WHERE ContactType='own'")
-        has_own = cursor.fetchone()[0] > 0
-        cursor.execute("SELECT COUNT(*) FROM Accounts WHERE IsCash=0")
-        has_bank = cursor.fetchone()[0] > 0
-        conn.close()
-        return not has_own and not has_bank
+        with self._reading() as conn:
+            has_bank = conn.execute("SELECT 1 FROM Accounts WHERE IsCash=0 LIMIT 1").fetchone() is not None
+            return not has_bank and not self.has_own_contact(conn)
+
+    def has_own_contact(self, conn=None) -> bool:
+        """Gibt es einen eigenen Kontakt (``ContactType='own'``)? Dann ist die Ersteinrichtung erledigt (``handlers.handle_setup_save``)."""
+        with self._reading(conn) as reader:
+            return reader.execute("SELECT 1 FROM Contacts WHERE ContactType='own' LIMIT 1").fetchone() is not None
     def load_test_seed_data(self, include_invoices=True, include_dated=True):
         """Lädt Testdaten aus seed_data/test/ (Kontakte, Bankkonten, Belege, Buchungen).
 

@@ -13,9 +13,10 @@ Skripte der Seite global anlegen:
   Datumsfeld schon während des Tippens meldet;
 * ``pick(name, wert)`` – der Nutzer wählt einen Knopf einer Gruppe;
 * ``fields(formular)`` – was das Formular schickte: ``{Name: Wert}`` aller Felder, die ihm gehören und nicht gesperrt sind;
-* ``await submit(formular)`` – abschicken und warten, bis alle Anfragen beantwortet sind. Schickt die Seite nicht selbst, wird sie verlassen: ``out.left`` ist
-  dann die Adresse, bei der ein Browser ankäme (``out.native``, wenn ihr Skript das Formular selbst so abschickt). Verlässt ihr Skript die Seite, steht das Ziel
-  in ``out.went``;
+* ``await submit(formular, knopf)`` – abschicken (mit diesem Knopf) und warten, bis alle Anfragen beantwortet sind. Schickt die Seite nicht selbst, wird sie
+  verlassen: ``out.left`` ist dann die Adresse, bei der ein Browser ankäme (``out.native``, wenn ihr Skript das Formular selbst so abschickt). Verlässt ihr Skript die
+  Seite, steht das Ziel in ``out.went``; lädt es sie neu, zählt ``out.reloaded``;
+* ``asked()`` – der Text der offenen Rückfrage, ``null`` ohne eine; ``agree()`` – ihr „OK“;
 * ``message()`` – der Text der Meldung am Seitenrand; ``out.posts`` – die abgeschickten Anfragen (Adresse, Felder).
 
 Ein Feld gehört wie im Browser dem Formular, das beim Lesen offen war – auch außerhalb seines Teilbaums. Zahl-, Datums- und Uhrzeitfelder verwerfen, was sie
@@ -53,6 +54,8 @@ const attribute = (element, name) => Object.defineProperty(element, name, {confi
 
 function asControl(element) {
   attribute(element, 'name');
+  if (element.localName === 'button') Object.defineProperty(element, 'type', {get: () => element.getAttribute('type') || 'submit'});
+  Object.defineProperty(element, 'formAction', {get: () => new URL(element.getAttribute('formaction') || '', scenario.base).href});
   element.readOnly = element.hasAttribute('readonly');
   if (element.localName === 'select') {
     const options = () => [...element.descendants()].filter(node => node.localName === 'option');
@@ -86,6 +89,11 @@ function grow(parent, node) {
   if (node.tag === 'form') {
     forms.push(element);
     attribute(element, 'action'); attribute(element, 'method');
+    Object.defineProperty(element, 'elements', {get: () => {
+      const own = allControls().filter(control => ownerOf(control) === element);
+      own.forEach(control => { if (control.name && !(control.name in own)) own[control.name] = control; });
+      return own;
+    }});
     element.submit = () => { out.native = true; };             // das Skript schickt das Formular ohne sich selbst ab: Der Browser verlässt die Seite
   }
   node.children.forEach(child => grow(element, child));
@@ -110,7 +118,9 @@ async function request(url, init = {}) {
   headers.set('Origin', scenario.base);
   for (const [name, value] of Object.entries(scenario.headers)) headers.set(name, value);
   if ((init.method || 'GET').toUpperCase() === 'POST') out.posts.push([pathOf(url), Object.fromEntries(new URLSearchParams(String(init.body || '')))]);
-  return fetch(new URL(url, scenario.base), Object.assign({}, init, {headers}));
+  const answer = await fetch(new URL(url, scenario.base), Object.assign({}, init, {headers})), body = await answer.arrayBuffer();     // samt Inhalt: settled() wartet darauf
+  return Object.defineProperties(new Response(body.byteLength ? body : null, {status: answer.status, headers: answer.headers}),
+                                 {url: {value: answer.url}, redirected: {value: answer.redirected}});
 }
 const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(done => setImmediate(done)); };
 async function settled() {
@@ -133,10 +143,13 @@ function fire(type, target, extra = {}) {
 
 const location = {search: new URL(scenario.path, scenario.base).search, pathname: new URL(scenario.path, scenario.base).pathname};
 Object.defineProperty(location, 'href', {get: () => scenario.base + scenario.path, set: url => out.went.push(pathOf(url))});
+location.replace = url => { out.reloaded = (out.reloaded || 0) + 1; out.replaced = pathOf(url); };
+const history = {state: null, pushState(state) { this.state = state; }, replaceState(state) { this.state = state; }};
 const element = field => (typeof field === 'string' ? document.getElementById(field) : field);
 const sandbox = {
-  document, location, console, Headers, Response, URL, URLSearchParams, FormData, AbortController, Promise, out, scenario, fire, settled,
+  document, location, history, console, Headers, Response, URL, URLSearchParams, FormData, AbortController, Promise, out, scenario, fire, settled,
   setTimeout: () => 0, clearTimeout: () => {},
+  confirm: text => { out.confirmed = [...(out.confirmed || []), text]; return scenario.confirm; },
   fetch: (url, init) => { const answer = request(url, init); open.add(answer); answer.finally(() => open.delete(answer)).catch(() => {}); return answer; },
   addEventListener: (type, listener) => (windowListeners[type] = windowListeners[type] || []).push(listener),
   fireWindow: (type, persisted = true) => (windowListeners[type] || []).forEach(listener => listener({type, persisted})),
@@ -149,9 +162,11 @@ const sandbox = {
   },
   fields: form => Object.fromEntries(new FormData(element(form))),
   message: () => (document.getElementById('app_msg') || {}).textContent,
-  submit: async form => {
+  asked: () => (document.getElementById('app_confirm').style.display === 'flex' ? document.getElementById('app_confirm_text').textContent : null),
+  agree: () => document.getElementById('app_confirm_ok').onclick(),
+  submit: async (form, submitter = null) => {
     const target = element(form);
-    if (!fire('submit', target).defaultPrevented) out.left = pathOf((await request(target.action, {method: 'POST', body: new URLSearchParams(new FormData(target))})).url);
+    if (!fire('submit', target, {submitter}).defaultPrevented) out.left = pathOf((await request(target.action, {method: 'POST', body: new URLSearchParams(new FormData(target))})).url);
     await settled();
   },
 };
@@ -201,11 +216,12 @@ class _Tree(HTMLParser):
         self._add(data)
 
 
-def use_page(tmp_path, port, path, program, headers=None):
-    """Die Seite ``path`` holen und mit ``program`` bedienen (siehe oben); ``headers`` begleitet jede Anfrage (die Anmeldung: ``{'Cookie': …}``)."""
+def use_page(tmp_path, port, path, program, headers=None, confirm=True):
+    """Die Seite ``path`` holen und mit ``program`` bedienen (siehe oben); ``headers`` begleitet jede Anfrage (die Anmeldung: ``{'Cookie': …}``), ``confirm``: die
+    Antwort auf jede Rückfrage des Browsers (``window.confirm``; ihre Texte stehen in ``out.confirmed``)."""
     answer = get(port, path, headers=headers)
     assert answer.status == 200, (answer.status, answer.text[:200])
-    scenario = {'tree': _Tree(answer.text).roots, 'path': path, 'base': own_origin(port), 'headers': headers or {}, 'program': program}
+    scenario = {'tree': _Tree(answer.text).roots, 'path': path, 'base': own_origin(port), 'headers': headers or {}, 'program': program, 'confirm': confirm}
     harness, data = tmp_path / 'page_js.js', tmp_path / 'page_js.json'
     harness.write_text(MINI_DOM_JS + _HARNESS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')

@@ -285,7 +285,7 @@ def test_fetch_route_with_valid_token_reaches_the_handler(server_port, auto_logi
 
 # -- alle Aktionspfade ----------------------------------------------------------
 _ACTION_QUERY = ("id=99999&number=nr-99999"
-                 "&person=1&from=2026-01-01&to=2026-12-31")
+                 "&person=1&from=2026-01-01&to=2026-12-31&on=1")
 
 # Redirect-Ziel je Aktionspfad bei einer Anfrage mit nicht vorhandenen IDs
 _POST_LOCATION = {

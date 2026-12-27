@@ -220,14 +220,14 @@ def test_the_id_the_mask_sends_when_editing_goes_through_and_the_answer_carries_
 
     assert type(payload['quoteId']) is int and payload['quoteId'] == quote_id               # ``parseInt`` des Felds: eine Zahl im JSON, nie Text
     answer, status = send(payload)
-    assert (answer, status) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert (answer, status) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert type(answer['quote_id']) is int
 
 
 @NO_NODE
 def test_the_mask_sends_no_id_for_a_new_quote(world, tmp_path):
     quote_id = make_doc('quote', world, ONE_RATE, mixed=False, number='26A101')
-    program = "$('quote_id').value = ''; $('quote_number').value = '26A200'; saveQuote();"          # die Seite eines neuen Angebots trägt kein ``quote_id``
+    program = f"$('quote_id').value = ''; $('mask_id').value = '{'a' * 32}'; $('quote_number').value = '26A200'; saveQuote();"     # wie die Seite eines neuen Angebots
 
     payload = sent_payload(run_mask(tmp_path, page_of('quote', world, quote_id), 'quote', program), 'quote')
 
@@ -243,7 +243,7 @@ def test_the_valid_until_of_a_loaded_quote_goes_through(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('quote', world, quote_id), 'quote', 'saveQuote();'), 'quote')
 
     assert payload['validUntil'] == '2026-07-07'
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert cells(world.db, quote_id)[:2] == ('text', '2026-07-07')
 
 
@@ -254,5 +254,5 @@ def test_a_cleared_valid_until_goes_through_as_null(world, tmp_path):
     payload = sent_payload(run_mask(tmp_path, page_of('quote', world, quote_id), 'quote', "$('valid_until').value = ''; saveQuote();"), 'quote')
 
     assert payload['validUntil'] is None                                                    # ``value || null``
-    assert send(payload) == ({'success': True, 'quote_id': quote_id}, 200)
+    assert send(payload) == ({'success': True, 'quote_id': quote_id, 'loadedState': world.db.invoice_state(quote_id)}, 200)
     assert cells(world.db, quote_id)[:2] == ('null', None)

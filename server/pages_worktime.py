@@ -15,6 +15,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 from db import Database
+from . import masks
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .period import parse_iso_date, period_filter_widget
 
@@ -527,6 +528,7 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
     if person_id is None:
         s += f'<p class="hint">{NO_PERSON}</p>'
     s += f'''<form method="POST" action="/worktime/add" id="wtForm">
+        {masks.id_field()}
         <input type="hidden" name="id" id="wtId" value="">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
