@@ -49,6 +49,14 @@ STATEMENT_TIMEOUT = 'Die Datei ließ sich nicht in der vorgesehenen Zeit lesen u
 STATEMENT_BUSY = 'Gerade wird eine andere Datei gelesen – bitte die Datei gleich noch einmal hochladen. Es wurde nichts importiert.'
 STATEMENT_UNREADABLE = 'Die Datei ließ sich nicht lesen und wurde nicht importiert.'
 STATEMENT_SENTENCES = {'time': STATEMENT_TIMEOUT, 'busy': STATEMENT_BUSY}       # jede andere Kennung: ``STATEMENT_UNREADABLE``
+STATEMENT_EMPTY = 'Kontoauszug erkannt, aber keine Umsätze gelesen.'
+# Eine PDF, die keinen Text hergab (``problem`` des Lesers, ``pdftext.extract_text``): abgelegt wie jede andere, aber nie als Erfolg gemeldet
+PDF_SENTENCES = {
+    'encrypted': 'Die PDF ist mit einem Kennwort geschützt – keine Umsätze importiert. Bitte ohne Kennwort speichern und noch einmal hochladen.',
+    'unreadable': 'Die PDF ließ sich nicht lesen (beschädigt oder leer) – keine Umsätze importiert.',
+    'no_text': 'Die PDF enthält keinen Text (vermutlich ein Scan) – keine Umsätze importiert.',
+}
+CAMT_UNREADABLE = 'Die Datei ließ sich nicht als CAMT-Auszug lesen – keine Umsätze importiert.'
 
 # Kontoauszug-Upload der Buchungen-Seite (``POST /upload_receipts``) und Bestätigung des Imports (``POST /confirm_transactions``):
 # im Demo-Modus abgeschaltet – die Besucher teilen ein Verzeichnis, keine Datei eines Besuchers kommt auf den Server
@@ -75,6 +83,10 @@ def _collect_camt(name, content, statement_files, other_files):
     except CamtError as e:
         other_files.append({'filename': name, 'status': 'error', 'error': str(e)})
         return
+    except Exception:
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort; die übrigen Dateien laufen weiter
+        other_files.append({'filename': name, 'status': 'error', 'error': CAMT_UNREADABLE})
+        return
     for label, statement in parsed:
         data = check_statement(statement).as_dict()
         data['filename'] = label
@@ -94,13 +106,40 @@ def _collect_csv(name, content, statement_files, other_files):
         other_files.append({'filename': name, 'status': 'warning', 'error': str(e)})
         return
     except Exception:
-        import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
         other_files.append({'filename': name, 'status': 'warning', 'error': UNREADABLE})
         return
     data = check_statement(statement).as_dict()
     data['filename'] = name
     statement_files.append(data)
+
+
+def _collect_pdf(filename, parsed, reported, statement_files, other_files):
+    """Das Gelesene einer PDF einreihen: ``parsed`` das Ergebnis des Lesers, ``reported`` der gemeldete Pfad der abgelegten Datei.
+
+    Enthält die Datei mehrere Auszüge, bekommt jeder seine eigene Karte (wie bei CAMT: „Name (Auszug 2)“). Ein Auszug ohne Umsätze und eine
+    PDF, die sich nicht lesen ließ, sind eine Warnung – nie eine Datei, die wie erledigt aussieht."""
+    if 'transactions' not in parsed:
+        problem = PDF_SENTENCES.get(parsed.get('problem'))
+        other_files.append({'filename': filename, 'status': 'warning', 'error': problem, 'path': reported} if problem
+                           else {'filename': filename, 'status': 'organized', 'path': reported})
+        return
+    statements = [parsed, *(parsed.get('following') or [])]
+    for number, statement in enumerate(statements, 1):
+        label = filename if len(statements) == 1 else f'{filename} (Auszug {number})'
+        if statement['transactions']:
+            statement_files.append({
+                'filename': label,
+                'bank_code': statement.get('bank_code'),
+                'iban': statement.get('iban'),
+                'document_date': statement.get('document_date'),
+                'currency': statement.get('currency'),
+                # Befunde zum ganzen Beleg (Saldo, nicht lesbare Zeile …): die Vorschau zeigt sie
+                'warnings': list(statement.get('warnings') or []),
+                'transactions': statement['transactions'],
+            })
+        else:
+            other_files.append({'filename': label, 'status': 'warning', 'error': STATEMENT_EMPTY, 'path': reported})
 
 
 def _stage(name, content):
@@ -208,33 +247,7 @@ def handle_file_upload(request_handler, db):
                     reported = _to_documents(staged, safe_name, content)       # ohne Datum bleibt die Datei im Zwischenordner
                 else:
                     reported = os.path.relpath(new_path, documents)
-                transactions = parsed_data.get('transactions') or []
-
-                if transactions:
-                    statement_files.append({
-                        'filename': filename,
-                        'bank_code': parsed_data.get('bank_code'),
-                        'iban': parsed_data.get('iban'),
-                        'document_date': parsed_data.get('document_date'),
-                        'currency': parsed_data.get('currency'),
-                        # Befunde zum ganzen Beleg (Saldo, nicht lesbare Zeile …): die Vorschau zeigt sie
-                        'warnings': list(parsed_data.get('warnings') or []),
-                        'transactions': transactions,
-                    })
-                elif 'transactions' in parsed_data:
-                    # Als Kontoauszug erkannt, aber nichts gelesen: nicht wie ein abgelegter Beleg melden
-                    other_files.append({
-                        'filename': filename,
-                        'status': 'warning',
-                        'error': 'Kontoauszug erkannt, aber keine Umsätze gelesen.',
-                        'path': reported,
-                    })
-                else:
-                    other_files.append({
-                        'filename': filename,
-                        'status': 'organized',
-                        'path': reported,
-                    })
+                _collect_pdf(filename, parsed_data, reported, statement_files, other_files)
             else:
                 _to_documents(staged, safe_name, content)
                 other_files.append({'filename': filename, 'status': 'uploaded'})

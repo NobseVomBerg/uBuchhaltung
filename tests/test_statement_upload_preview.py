@@ -12,9 +12,11 @@ Namen, Beträge und Daten sind erfundene Testwerte; die IBAN ist die erlaubte Te
 """
 import json
 import os
+import re
 
 import pytest
 
+from server.upload_handler import PDF_SENTENCES
 from tests.test_backup_download import admin_dir
 from tests.test_statement_import_guards import (A_BOOKING, B_BOOKING, CLOSING_LINE, FOOT, OPENING_LINE, OWN_IBAN, head, make_pdf,
                                                 one_page)
@@ -116,3 +118,37 @@ def test_a_statement_without_transactions_is_filed_with_its_bank_and_reported_as
     assert data['other_files'] == [{'filename': 'leer.pdf', 'status': 'warning', 'error': 'Kontoauszug erkannt, aber keine Umsätze gelesen.',
                                     'path': os.path.join('..', 'Belege', '2025', 'Konten', 'VBR', 'leer.pdf')}]
     assert files_below(os.path.join(admin_dir(), 'Belege')) == ['2025/Konten/VBR/leer.pdf']
+
+
+# ── Eine PDF ohne lesbaren Text sieht nie wie erledigt aus ───────────────────
+
+def with_password(pdf):
+    """Dieselbe PDF, verschlüsselt mit einem Kennwort: ein Wörterbuch, dessen Prüfsumme zu keinem leeren Kennwort passt."""
+    lock = b'99 0 obj\n<< /Filter /Standard /V 1 /R 2 /O <' + b'11' * 32 + b'> /U <' + b'22' * 32 + b'> /P -44 >>\nendobj\n'
+    objects, rest = pdf[:pdf.rindex(b'\nxref') + 1], pdf[pdf.rindex(b'\nxref') + 1:]
+    trailer = re.search(rb'trailer\s*<<(.*?)>>\s*startxref', rest, re.S).group(1)
+    ident = b'<00112233445566778899aabbccddeeff>'
+    return objects + lock + b'trailer\n<<' + trailer + b' /Encrypt 99 0 R /ID [' + ident + b' ' + ident + b'] >>\nstartxref\n0\n%%EOF\n'
+
+
+A_STATEMENT = make_pdf(one_page(OPENING_LINE, *A_BOOKING, *B_BOOKING, CLOSING_LINE))
+
+
+@pytest.mark.parametrize('name, content, reason', [
+    ('kontoauszug_maerz.pdf', with_password(A_STATEMENT), 'encrypted'),
+    ('vbr.pdf', with_password(A_STATEMENT), 'encrypted'),                         # der Name klingt nach einem Auszug: trotzdem das Kennwort nennen
+    ('halb.pdf', A_STATEMENT[:len(A_STATEMENT) // 2], 'unreadable'),
+    ('leer.pdf', b'', 'unreadable'),
+    ('notiz.pdf', b'keine PDF', 'unreadable'),
+    ('scan.pdf', make_pdf([[]]), 'no_text'),
+])
+def test_a_pdf_without_readable_text_is_a_warning_with_its_reason(server_port, giro, name, content, reason):
+    data = json.loads(upload(server_port, giro, (name, content), ('gut.pdf', A_STATEMENT)).text)
+    assert data['other_files'] == [{'filename': name, 'status': 'warning', 'error': PDF_SENTENCES[reason], 'path': name}]
+    assert [f['filename'] for f in data['files']] == ['gut.pdf']                  # die Datei daneben kommt wie sonst in die Vorschau
+    with open(os.path.join(admin_dir(), 'Documents', name), 'rb') as handle:
+        assert handle.read() == content                                           # abgelegt ist sie trotzdem
+
+
+def test_every_reason_of_the_reader_has_its_sentence_and_names_the_missing_import():
+    assert set(PDF_SENTENCES) == {'encrypted', 'unreadable', 'no_text'} and all('keine Umsätze importiert' in text for text in PDF_SENTENCES.values())

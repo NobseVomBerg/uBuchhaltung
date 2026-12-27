@@ -1499,10 +1499,22 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             const box = document.getElementById('uploadStatus');
             if (box) box.replaceChildren();
         }
+        function clearPicker() {
+            const picker = document.getElementById('fileInput');
+            if (picker) picker.value = '';   // gleiche Datei erneut wählbar
+        }
+        // Die Karten der Vorschau, die noch niemand importiert hat (eine importierte verschwindet)
+        function openCards() { return Array.from(document.querySelectorAll('#importPreview [id^="beleg-"]')); }
         function uploadFiles(files) {
             if (files.length === 0) return;
             if (uploadBusy) { appMsg('Upload läuft bereits – bitte warten.', 'warn'); return; }
+            // Eine neue Vorschau ersetzt die alte: nie unter einem laufenden Import weg, und eine noch nicht importierte nur auf Nachfrage
+            if (importBusy) { clearPicker(); appMsg('Ein Import läuft noch – bitte die Datei danach noch einmal hochladen.', 'warn'); return; }
+            const open = openCards().length;
+            if (open && !confirm((open === 1 ? 'Ein Kontoauszug in der Vorschau ist' : open + ' Kontoauszüge in der Vorschau sind')
+                                 + ' noch nicht importiert. Der neue Upload ersetzt die Vorschau. Trotzdem hochladen?')) { clearPicker(); return; }
             uploadBusy = true;
+            lockPreview();
             const startButton = dropZoneButton();
             if (startButton) startButton.disabled = true;
             const waitBox = document.getElementById('uploadStatus');
@@ -1518,7 +1530,6 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 .then(data => {
                     clearUploadStatus();
                     if (data.error) { appMsg('Fehler: ' + data.error, 'error'); return; }
-                    currentImportId = data.import_id;
                     renderPreview(data);
                 })
                 .catch(err => appUploadReason(attempt).then(reason => {
@@ -1527,10 +1538,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 }))
                 .finally(() => {
                     uploadBusy = false;
+                    lockPreview();
                     const endButton = dropZoneButton();
                     if (endButton) endButton.disabled = false;
-                    const picker = document.getElementById('fileInput');
-                    if (picker) picker.value = '';   // gleiche Datei erneut wählbar
+                    clearPicker();
                 });
         }
 
@@ -1564,6 +1575,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             return el('span', 'badge bg-green', 'OK');
         }
 
+        // Das Ergebnis eines Uploads zeigen. Kam ein Kontoauszug mit Umsätzen dazu, ersetzt seine Vorschau die alte (deren Datei auf dem Server
+        // entfällt); sonst bleiben die offenen Karten stehen, darüber steht nur, was mit den Dateien war.
         function renderPreview(data) {
             const host = document.getElementById('importPreview');
             const files = data.files || [];
@@ -1572,22 +1585,27 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
 
             if (others.length) {
                 const box = el('div', 'rectRounded');
+                box.id = 'uploadNotes';
                 others.forEach(o => {
                     if (o.status === 'error' || o.status === 'warning')
                         box.append(el('div', 'errorColor', '⚠ ' + str(o.filename) + ': ' + str(o.error)));
                     else if (o.status === 'organized')
-                        box.append(el('div', '', '✓ ' + str(o.filename) + ' abgelegt (' + str(o.path) + ')'));
+                        box.append(el('div', '', str(o.filename) + ': kein Kontoauszug erkannt, keine Umsätze importiert – abgelegt (' + str(o.path) + ')'));
                     else
-                        box.append(el('div', '', '✓ ' + str(o.filename) + ' hochgeladen'));
+                        box.append(el('div', '', str(o.filename) + ': kein unterstütztes Format, keine Umsätze importiert – abgelegt'));
                 });
                 parts.push(box);
             }
 
             if (!files.length) {
+                if (others.length) appMsg('Kein Kontoauszug mit Umsätzen erkannt – es wurde nichts importiert.', 'warn');
+                if (openCards().length) Array.from(host.childNodes).forEach(node => { if (node.id !== 'uploadNotes') parts.push(node); });
+                else discardImport();
                 host.replaceChildren(...parts);
-                if (others.length) appMsg(others.length + ' Datei(en) verarbeitet.', 'info');
                 return;
             }
+            discardImport();
+            currentImportId = data.import_id;
 
             const importable = files.filter(f => f.status !== 'error').length;
             const head = el('div', 'rectRounded rowWithObjects');
@@ -1611,7 +1629,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             card.append(title);
 
             const account = el('div', 'muted');
-            account.append((f.bank_code || '') + ' · ' + (f.iban || 'IBAN?') + ' · ' + (f.document_date || '') + ' · Konto: ',
+            account.append((f.bank_code || '') + ' · ' + (f.iban || 'IBAN?') + ' · ' + clip(f.document_date, 10) + ' · Konto: ',
                            f.account_name ? str(f.account_name) : el('span', 'errorColor', 'nicht gefunden'));
             card.append(account);
 
@@ -1773,7 +1791,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             const count = document.getElementById('selcount-' + idx);
             if (count) count.textContent = n + ' von ' + m + ' ausgewählt';
             const btn = document.getElementById('btnimp-' + idx);
-            if (btn) { btn.textContent = 'Importieren (' + n + ' ausgewählt' + (forced ? ', ' + forced + ' trotzdem' : '') + ')'; btn.disabled = importBusy || n + forced === 0; }
+            if (btn) { btn.textContent = 'Importieren (' + n + ' ausgewählt' + (forced ? ', ' + forced + ' trotzdem' : '') + ')'; btn.disabled = importBusy || uploadBusy || n + forced === 0; }
         }
         // Verdächtige Duplikate (andere Bankreferenz): die Positionen, deren Kästchen „trotzdem importieren“ angehakt ist – das Feld ``force`` des Imports
         function forceOf(idx) {
@@ -1802,14 +1820,18 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             });
         }
 
-        // Während ein Import läuft, alle Import-/Verwerfen-Buttons sperren –
-        // Doppelklicks lösen sonst parallele Requests und Fehlermeldungen aus.
+        // Während ein Import oder ein Upload läuft, alle Import-/Verwerfen-Buttons sperren – Doppelklicks lösen sonst parallele Requests und
+        // Fehlermeldungen aus, und ein Upload tauscht die Vorschau aus.
         let importBusy = false;
-        function setImportBusy(busy) {
-            importBusy = busy;
+        function lockPreview() {
+            const busy = importBusy || uploadBusy;
             document.querySelectorAll('.btnImportBeleg, .btnImportAll, .btnDismiss')
                 .forEach(b => { b.disabled = busy; });
             if (!busy) document.querySelectorAll('.btnImportBeleg').forEach(b => updateSelection(b.dataset.idx));
+        }
+        function setImportBusy(busy) {
+            importBusy = busy;
+            lockPreview();
         }
 
         function postImport(params) {
@@ -1822,7 +1844,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         }
 
         function importBeleg(idx) {
-            if (importBusy) return;
+            if (importBusy || uploadBusy) return;
             setImportBusy(true);
             const chosen = selectionOf(idx);
             const forced = forceOf(idx);
@@ -1845,7 +1867,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         }
 
         function importAll() {
-            if (importBusy) return;
+            if (importBusy || uploadBusy) return;
             setImportBusy(true);
             const selection = {};
             const force = {};
@@ -1871,14 +1893,17 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
               .finally(() => setImportBusy(false));
         }
 
-        function dismissPreview() {
-            // Die Datei der Vorschau auf dem Server entfernen (die Antwort ist gleichgültig: Fehlt sie, ist sie schon weg)
+        // Die Datei der Vorschau auf dem Server entfernen (die Antwort ist gleichgültig: Fehlt sie, ist sie schon weg)
+        function discardImport() {
             if (currentImportId) {
                 fetch('/import/discard', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                           body: JSON.stringify({importId: currentImportId})}).catch(() => {});
             }
-            document.getElementById('importPreview').replaceChildren();
             currentImportId = null;
+        }
+        function dismissPreview() {
+            discardImport();
+            document.getElementById('importPreview').replaceChildren();
         }
 
         function refreshTable() {

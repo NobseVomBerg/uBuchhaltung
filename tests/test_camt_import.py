@@ -216,3 +216,66 @@ def test_absurd_amounts_do_not_crash():
     for amt in ("1E+100", "99999999999999999999.99", "NaN", "Infinity"):
         (st,) = parse_xml(_simple_doc(amt, "0.00", [(amt, "CRDT", "")]))
         assert "balance" in st.warnings and st.transactions == []
+
+
+# ── Strukturierter Verwendungszweck ──────────────────────────────────────────
+
+def _purpose(remittance, bank_text="GUTSCHRIFT UEBERWEISUNG"):
+    """Der Zweck eines Umsatzes mit dieser ``RmtInf`` und der Angabe der Bank (``AddtlTxInf``)."""
+    details = f"<NtryDtls><TxDtls>{remittance}{f'<AddtlTxInf>{bank_text}</AddtlTxInf>' if bank_text else ''}</TxDtls></NtryDtls>"
+    (st,) = parse_xml(_simple_doc("0.00", "119.00", [("119.00", "CRDT", details)]))
+    return st.transactions[0].reference
+
+
+REFERENCE = "<Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd></CdOrPrtry></Tp><Ref>RF18R26001</Ref></CdtrRefInf></Strd>"
+DOCUMENTS = "<Strd><RfrdDocInf><Nb>R26001</Nb></RfrdDocInf><RfrdDocInf><Nb>R26002</Nb></RfrdDocInf></Strd>"
+
+
+@pytest.mark.parametrize("remittance, bank_text, expected", [
+    (f"<RmtInf>{REFERENCE}</RmtInf>", "GUTSCHRIFT", "GUTSCHRIFT RF18R26001"),
+    (f"<RmtInf>{DOCUMENTS}</RmtInf>", "GUTSCHRIFT", "GUTSCHRIFT R26001 R26002"),
+    (f"<RmtInf>{DOCUMENTS}{REFERENCE}{DOCUMENTS}</RmtInf>", "", "R26001 R26002 RF18R26001"),                         # jede einmal, in Dateireihenfolge
+    (f"<RmtInf><Ustrd>Rechnung 12</Ustrd>{REFERENCE}</RmtInf>", "GUTSCHRIFT", "Rechnung 12"),                         # der freie Text geht vor
+    ("<RmtInf><Strd><CdtrRefInf><Ref>NOTPROVIDED</Ref></CdtrRefInf></Strd></RmtInf>", "GUTSCHRIFT", "GUTSCHRIFT"),    # ein Platzhalter ist keine Nummer
+    ("<RmtInf><Strd/></RmtInf>", "GUTSCHRIFT", "GUTSCHRIFT"), ("", "GUTSCHRIFT", "GUTSCHRIFT"), ("", "", ""),
+])
+def test_the_numbers_of_a_structured_purpose_stand_behind_the_text_of_the_bank(remittance, bank_text, expected):
+    assert _purpose(remittance, bank_text) == expected
+
+
+# ── Beschädigte Dateien: ein fester Satz, die übrigen Dateien laufen weiter ──
+
+def _broken_zip():
+    """Ein ZIP, dessen gepackte Daten beschädigt sind: Verzeichnis und Namen stimmen, das Entpacken scheitert."""
+    data = bytearray(_zip([("auszug.xml", _simple_doc("0.00", "1.00", [("1.00", "CRDT", "")]))]))
+    start = data.index(b"auszug.xml") + len(b"auszug.xml")
+    data[start + 5:start + 25] = b"\xff" * 20
+    return bytes(data)
+
+
+def test_a_damaged_zip_is_an_error_of_this_file_only(tmp_db, capsys):
+    from server import upload_handler
+    with pytest.raises(CamtError, match=r"^auszug\.xml: nicht lesbar – das ZIP-Archiv ist beschädigt\.$"):
+        parse_upload("kaputt.zip", _broken_zip())
+    statements, others = [], []
+    upload_handler._collect_camt("kaputt.zip", _broken_zip(), statements, others)
+    assert statements == [] and [(o["filename"], o["status"]) for o in others] == [("kaputt.zip", "error")]
+
+
+def test_any_other_failure_of_the_reader_is_a_fixed_sentence_too(monkeypatch, capsys):
+    from server import upload_handler
+
+    def explode(_name, _data):
+        raise RuntimeError("Geheimnis im Ausnahmetext")
+    monkeypatch.setattr("importers.camt.parse_upload", explode)
+    statements, others = [], []
+    upload_handler._collect_camt("auszug.xml", b"<a/>", statements, others)
+    assert statements == [] and others == [{"filename": "auszug.xml", "status": "error", "error": upload_handler.CAMT_UNREADABLE}]
+    assert "Geheimnis" in capsys.readouterr().err                      # der volle Fehler steht im Server-Log
+
+
+@pytest.mark.parametrize("data", [b"<a>", b"", b'<?xml version="1.0" encoding="gibt-es-nicht"?><Document/>', b'<?xml version="1.0" encoding="shift_jis"?><Document/>'])
+def test_the_text_of_the_parser_stays_in_the_log(data, capsys):
+    with pytest.raises(CamtError, match=r"^Kein gültiges XML – die Datei ist beschädigt oder unvollständig\.$"):
+        parse_xml(data)
+    assert "CAMT-Import: XML nicht lesbar" in capsys.readouterr().err

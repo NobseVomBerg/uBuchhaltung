@@ -132,10 +132,12 @@ class BankStatement:
     warnings: List[str] = field(default_factory=list)
     #: ISO-4217-Code, den der Beleg selbst nennt (CAMT); ``None`` = keine Angabe oder keine lesbare
     currency: Optional[str] = None
+    #: Die weiteren Auszüge derselben Datei (PDF mit mehreren Auszügen), in ihrer Reihenfolge; sie tragen selbst keine
+    following: List['BankStatement'] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        """Serialisieren im Format, das die Import-Vorschau erwartet."""
-        return {
+        """Serialisieren im Format, das die Import-Vorschau erwartet; ``following`` steht nur darin, wenn die Datei mehrere Auszüge enthält."""
+        data = {
             'bank_code': self.bank_code,
             'iban': self.iban,
             'document_date': self.document_date,
@@ -143,6 +145,9 @@ class BankStatement:
             'transactions': [t.as_dict() for t in self.transactions],
             'warnings': list(self.warnings),
         }
+        if self.following:
+            data['following'] = [statement.as_dict() for statement in self.following]
+        return data
 
 
 class StatementImporter:
@@ -151,7 +156,8 @@ class StatementImporter:
     Zwei Pflichten, mehr nicht:
 
     * ``detect(filename, text)`` – ist dieser Beleg meiner?
-    * ``parse(filepath, text)``  – liefere ihn als :class:`BankStatement`.
+    * ``parse(filepath, text)``  – liefere ihn als :class:`BankStatement`; enthält die Datei
+      mehrere Auszüge, stehen die weiteren in ``following`` des ersten.
 
     Die Plausibilitätsprüfung läuft zentral (siehe ``importers.parse_statement``)
     und muss von den Modulen nicht wiederholt werden.

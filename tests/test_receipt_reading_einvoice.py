@@ -552,14 +552,18 @@ def test_the_shared_xml_guard_names_its_reason():
     assert parse_untrusted_xml(b'<a/>', 4).tag == 'a'
     with pytest.raises(UnsafeXml) as caught:
         parse_untrusted_xml(b'<a>', 1000)
-    assert caught.value.detail                                        # der Befund des Parsers, für die CAMT-Meldung
+    assert caught.value.detail                                        # der Befund des Parsers, nur für das Server-Log
+    for encoding in (b'gibt-es-nicht', b'shift_jis', b'punycode'):       # eine Kodierung, die der Parser nicht kennt: ein Befund, keine andere Ausnahme
+        with pytest.raises(UnsafeXml) as caught:
+            parse_untrusted_xml(b'<?xml version="1.0" encoding="' + encoding + b'"?><a/>', 1000)
+        assert caught.value.reason == 'invalid'
 
 
 def test_camt_keeps_its_messages_on_top_of_the_shared_guard(monkeypatch):
     with pytest.raises(camt.CamtError, match=r'^XML mit DTD/Entity-Deklaration wird aus Sicherheitsgründen nicht gelesen '
                                               r'\(CAMT enthält keine\)\.$'):
         camt.parse_xml(DTD_XML)
-    with pytest.raises(camt.CamtError, match=r'^Kein gültiges XML: .+'):
+    with pytest.raises(camt.CamtError, match=r'^Kein gültiges XML – die Datei ist beschädigt oder unvollständig\.$'):
         camt.parse_xml(b'<a>')
     monkeypatch.setattr(camt, 'MAX_XML_BYTES', 10)
     with pytest.raises(camt.CamtError, match=r'^XML-Datei ist zu groß\.$'):

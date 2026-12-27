@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from importers.document_parser import (_DKB_FIELDS, _DKB_FIELDS_OF_A_BOOKING, _DKB_IBAN_LENGTHS, DocumentParser, _dkb_cut_fields,
-                                       _dkb_foreign_iban, _iban_checks)
+from importers.document_parser import _DKB_FIELDS, _DKB_FIELDS_OF_A_BOOKING, DocumentParser, _dkb_cut_fields, _dkb_page_lines
+from importers.pdftext import IBAN_LENGTHS, foreign_iban, iban_checks
 from tests.test_dkb_pdf_dates import DEBIT, credit, read
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
 from tests.test_statement_read_isolated import dkb_pdf
@@ -314,6 +314,8 @@ def test_the_foreign_iban_is_read_whole(tmp_path, line):
     ('IBAN: BE68 5390 0754 7034 Musterfirma', 'BE68539007547034'),
     ('IBAN: XK05 1212 0123 4567 8906 Musterfirma', 'XK051212012345678906'),        # Land ohne bekannte Länge: genau EIN Gruppenende passt
     ('IBAN: XK05 2159 0109 2815 9013 Musterfirma', ''),                            # … hier passen zwei (nach 16 und nach 20 Zeichen): keines gilt
+    ('IBAN Re 12 Bitte beachten Sie', ''), ('IBAN Kd 78 Bitte beachten Sie', ''),  # Wörter, deren Buchstaben zufällig passende Prüfziffern ergeben
+    ('IBAN Kd 63 Kurs 4711 Teil 2', ''),
     ('IBAN: DE8937040044053201300012345', ''),                                     # nie auf die Länge geschnitten
     ('IBAN: DE89 3704 0044 0532 0130 00X', ''),
     ('IBAN: DE89370400440532013000BIC: TESTDEFFXXX', IBAN),                        # „BIC:“ klebt an der IBAN
@@ -326,7 +328,7 @@ def test_the_foreign_iban_is_read_whole(tmp_path, line):
     ('IBAN: DE00 0000 0000 0000 0000 00 IBAN: DE89 3704 0044 0532 0130 00', IBAN), # die erste, deren Prüfziffern passen
 ])
 def test_an_iban_counts_only_whole_and_with_fitting_check_digits(text, found):
-    assert _dkb_foreign_iban(text) == found
+    assert foreign_iban(text) == found
 
 
 def test_the_continuation_on_the_next_page_gives_the_iban_whole(tmp_path):
@@ -350,25 +352,28 @@ def made_up_iban(country, length):
 
 
 def test_the_table_of_lengths_is_the_one_written_down_here():
-    assert _DKB_IBAN_LENGTHS == LENGTHS
+    assert IBAN_LENGTHS == LENGTHS
 
 
 @pytest.mark.parametrize('country, length', sorted(LENGTHS.items()))
 def test_an_iban_of_every_listed_country_is_read_whole_in_groups_and_in_one_piece(country, length):
     iban = made_up_iban(country, length)
     grouped = ' '.join(iban[at:at + 4] for at in range(0, len(iban), 4))
-    assert _iban_checks(iban) and len(iban) == length
-    assert _dkb_foreign_iban(f'IBAN: {grouped} Musterfirma Nord') == iban
-    assert _dkb_foreign_iban(f'IBAN: {iban} BIC: TESTDEFFXXX') == iban
-    assert _dkb_foreign_iban(f'IBAN: {grouped[:-1]} Musterfirma') == ''                # ein Zeichen fehlt: nichts, nie ein Stück davon
-    assert _dkb_foreign_iban(f'IBAN: {grouped}7 Musterfirma') == ''                    # eines zu viel: nichts, nie auf die Länge geschnitten
+    assert iban_checks(iban) and len(iban) == length
+    assert foreign_iban(f'IBAN: {grouped} Musterfirma Nord') == iban
+    assert foreign_iban(f'IBAN: {iban} BIC: TESTDEFFXXX') == iban
+    assert foreign_iban(f'IBAN: {grouped[:-1]} Musterfirma') == ''                # ein Zeichen fehlt: nichts, nie ein Stück davon
+    assert foreign_iban(f'IBAN: {grouped}7 Musterfirma') == ''                    # eines zu viel: nichts, nie auf die Länge geschnitten
 
 
 def test_reading_the_iban_takes_time_in_proportion_to_the_text():
     """Sehr viele ``IBAN``-Felder ohne IBAN dahinter: Jedes liest nur so weit, wie eine IBAN reichen kann."""
     started = time.perf_counter()
-    assert _dkb_foreign_iban('IBAN ' * 200_000 + 'IBAN: DE89 3704 0044 0532 0130 00') == IBAN
+    assert foreign_iban('IBAN ' * 200_000 + 'IBAN: DE89 3704 0044 0532 0130 00') == IBAN
     assert time.perf_counter() - started < 20
+    started = time.perf_counter()
+    assert foreign_iban('IBAN:' * 40_000 + 'IBAN: DE89 3704 0044 0532 0130 00') == IBAN                  # ohne Leerzeichen: ein einziges langes Wort
+    assert time.perf_counter() - started < 5
 
 
 # ── Das eigene Datumswort ────────────────────────────────────────────────────
@@ -420,3 +425,83 @@ def test_the_own_amount_word_counts_wherever_it_stands(own):
         '04.01. 04.01. Lastschrift 50,00\nMuster AG\n05.01. 05.01. Gutschrift 50,00\nBeispiel Kunde GmbH\n',
         ('50,00', own[0], own[1]), ('05.01.', 30, 220), ('50,00', 520, 220)))
     assert rows == [('2016-01-04', None), ('2016-01-05', 50.0)]
+
+
+# ── Was zur Buchung gehört und was zum Vordruck ──────────────────────────────
+
+BANK_ITSELF = ('07.01.', 'Lastschrift', '100,00', 'S', ['DEUTSCHE KREDITBANK AG', 'IBAN: DE89 3704 0044 0532 0130 00', 'Rate Darlehen'])
+
+
+def texts(result):
+    return [(t['date'][5:], t['amount'], t['recipient'], t['reference']) for t in result['transactions']]
+
+
+def test_a_transfer_to_the_bank_itself_does_not_end_the_page(tmp_path):
+    """„DEUTSCHE KREDITBANK AG“ mit einer IBAN dahinter ist nur am Ende der Seite die Fußzeile."""
+    result = read(tmp_path, pages_pdf([[DEBIT, BANK_ITSELF, credit('08.01.')], [SMALL_DEBIT]], closing='1.029,50'))
+    assert texts(result) == [('01-06', -120.5, 'Musterhaendler GmbH', 'Rechnung 4711'), ('01-07', -100.0, 'DEUTSCHE KREDITBANK AG', 'Lastschrift'),
+                             ('01-08', 300.0, 'Beispiel Kunde GmbH', 'Gutschrift'), ('01-09', -50.0, 'Muster Strom AG', 'Lastschrift')]
+    assert result['transactions'][1]['foreign_iban'] == IBAN and result['warnings'] == []
+
+
+@pytest.mark.parametrize('pages', [[[DEBIT, BANK_ITSELF]], [[DEBIT, BANK_ITSELF], [credit('08.01.')]]], ids=['vor-den-Salden', 'vor-der-Fusszeile'])
+def test_a_transfer_to_the_bank_as_the_last_booking_of_a_page_keeps_its_recipient(tmp_path, pages):
+    result = read(tmp_path, pages_pdf(pages, closing='779,50' if len(pages) == 1 else '1.079,50'))
+    assert texts(result)[1] == ('01-07', -100.0, 'DEUTSCHE KREDITBANK AG', 'Lastschrift') and result['transactions'][1]['foreign_iban'] == IBAN
+    assert result['warnings'] == []
+
+
+@pytest.mark.parametrize('behind, kept', [
+    (['DEUTSCHE KREDITBANK AG', 'IBAN: DE89 3704', 'ALTER KONTOSTAND 1,00 +'], ['DEUTSCHE KREDITBANK AG', 'IBAN: DE89 3704']),               # Empfänger, dann die Salden, keine Fußzeile
+    (['Muster AG', 'DEUTSCHE KREDITBANK AG IBAN: DE02', 'ALTER KONTOSTAND 1,00 +'], ['Muster AG']),                                         # Fußzeile vor den Salden
+    (['Muster AG', 'ALTER KONTOSTAND 1,00 +', 'DEUTSCHE KREDITBANK AG IBAN: DE02'], ['Muster AG']),
+    (['DEUTSCHE KREDITBANK AG IBAN: DE02'], []),                                                                                           # allein: die Fußzeile
+])
+def test_what_stands_behind_the_last_booking_of_a_page(behind, kept):
+    lines, last = _dkb_page_lines('\n'.join(['Bu.Tag Wert', '04.01. 04.01. Lastschrift 1,00', *behind]))
+    assert last == 1 and [line for line in lines[last + 1:] if line] == kept
+
+
+@pytest.mark.parametrize('body, header', [
+    (['Muster AG', 'Rechnung 1'], 1), (['DEUTSCHE KREDITBANK AG IBAN: DE89 3704', 'Rate Darlehen'], 1),
+    (['Muster AG', 'ALTER KONTOSTAND 5,00 laut Schreiben', '05.01. 05.01. Gutschrift 2,00', 'Kunde Zwei'], 4),                                # ein Zweck kurz vor den Salden nennt einen Betrag
+])
+def test_both_balances_with_their_amounts_end_the_page_whatever_follows(body, header):
+    """Unter den Salden kann eine Abrechnung stehen, deren Zeilen wie ein Buchungskopf aussehen."""
+    kept = ['Bu.Tag Wert', '04.01. 04.01. Lastschrift 1,00', *body]
+    behind = ['ALTER KONTOSTAND 1.000,00 +', 'NEUER KONTOSTAND 999,00 +', 'Abrechnung 30.12.2016', '01.10. 31.12. Habenzinsen 1,23', 'DEUTSCHE KREDITBANK AG IBAN: DE02']
+    lines, last = _dkb_page_lines('\n'.join(kept + behind))
+    assert last == header and [line for line in lines if line] == kept
+
+
+def test_the_footer_under_a_booking_without_details_is_no_recipient(tmp_path):
+    bare = ('07.01.', 'Entgelt', '1,00', 'S', [])
+    result = read(tmp_path, pages_pdf([[DEBIT, bare], [credit('08.01.')]], closing='1.178,50'))
+    assert texts(result)[1] == ('01-07', -1.0, 'Entgelt', 'Entgelt') and result['transactions'][1]['foreign_iban'] == ''
+
+
+@pytest.mark.parametrize('details', [
+    ['Seite 8 Verlag GmbH', 'Rechnung 1'], ['Muster AG', 'Kontonummer 4711'], ['Muster AG', 'Entgelt Kontoauszug Nummer 3'], ['DEUTSCHE KREDITBANK AG', 'Rate Darlehen'],
+    ['Muster AG', 'Guthaben sind als Gutschein ausgezahlt'], ['Bu.Tag Verlag', 'Heft 3'], ['Muster AG', 'NEUER KONTOSTAND siehe Schreiben'], ['Muster AG', 'ALTER KONTOSTAND siehe Schreiben'],
+    ['Muster AG', 'Seite 2'],
+])
+def test_every_line_between_two_bookings_belongs_to_the_first(tmp_path, details):
+    result = read(tmp_path, dkb_pdf([('06.01.', 'Lastschrift', '120,50', 'S', details), credit('08.01.')]))
+    assert texts(result) == [('01-06', -120.5, details[0], details[1]), ('01-08', 300.0, 'Beispiel Kunde GmbH', 'Gutschrift')] and result['warnings'] == []
+
+
+def test_every_line_of_a_continuation_belongs_to_its_booking(tmp_path):
+    rest = ('07.01.', 'Gutschrift', 'Fortsetzung', 'H', ['Kontonummer 4711', 'DEUTSCHE KREDITBANK Musterstadt', 'Danke'])
+    first = ('07.01.', 'Gutschrift', '10,00', 'H', ['Beispiel Kunde GmbH', 'Abschlag'])
+    result = read(tmp_path, pages_pdf([[DEBIT, first], [rest, credit('09.01.')]], closing='1.189,50'))
+    assert texts(result)[1][3] == 'Abschlag\nGutschrift Fortsetzung\nKontonummer 4711\nDEUTSCHE KREDITBANK Musterstadt\nDanke' and result['warnings'] == []
+
+
+@pytest.mark.parametrize('details, kept', [
+    (['Seite 8 Verlag GmbH', 'Rechnung 1'], ('Seite 8 Verlag GmbH', 'Rechnung 1')), (['DEUTSCHE KREDITBANK AG', 'Rate Darlehen'], ('DEUTSCHE KREDITBANK AG', 'Rate Darlehen')),
+    (['Muster AG', 'Rechnung 1', 'Seite 1 von 3', 'Guthaben sind als Einlagen geschuetzt'], ('Muster AG', 'Rechnung 1')),
+    (['Muster AG', 'Rechnung 1', 'Seite 1/3'], ('Muster AG', 'Rechnung 1')), (['Muster AG', 'Rechnung 1', 'DEUTSCHE KREDITBANK AG 10117 Musterstadt'], ('Muster AG', 'Rechnung 1')),
+])
+def test_behind_the_last_booking_the_lines_of_the_form_are_left_out(tmp_path, details, kept):
+    result = read(tmp_path, dkb_pdf([('06.01.', 'Lastschrift', '120,50', 'S', details)], closing='879,50'))
+    assert texts(result) == [('01-06', -120.5, *kept)] and result['warnings'] == []

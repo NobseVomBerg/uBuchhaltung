@@ -11,7 +11,7 @@ gewinnt dadurch nichts, was sie nicht schon durch dieses Modul hat.
 
 Was der Leser nicht sicher lesen konnte, meldet er als Befund am Auszug
 (``no_year``, ``parse_error``, ``unparsed``) oder an der Buchung (leeres Datum → ``date``, leerer Betrag → ``amount``);
-dieses Modul reicht die Befunde weiter.
+dieses Modul reicht die Befunde weiter. Enthält die PDF mehrere Auszüge, wird jeder für sich gelesen und geprüft (``following``).
 """
 from typing import Optional
 
@@ -35,6 +35,17 @@ class DkbImporter(StatementImporter):
     def parse(self, filepath: str, text: Optional[str] = None) -> BankStatement:
         from importers.document_parser import DocumentParser
         raw = DocumentParser.__new__(DocumentParser).parse_bank_statement_dkb(filepath)
+        further = raw.get('following') or []
+        if further:                                           # mehrere Auszüge in der Datei: Jeder wird an den Salden seiner eigenen Seiten geprüft
+            text = raw['text']
+        elif text is None:
+            text = pdftext.extract_text(filepath)
+        statement = self._statement(raw, text)
+        statement.following = [self._statement(other, other['text']) for other in further]
+        return statement
+
+    def _statement(self, raw: dict, text: str) -> BankStatement:
+        """EINEN Auszug aus dem Ergebnis des Lesers; die Salden stehen in *text*."""
         statement = BankStatement(
             bank_code=raw.get('bank_code') or self.bank_code,
             iban=raw.get('iban'),
@@ -45,7 +56,5 @@ class DkbImporter(StatementImporter):
         for key in raw.get('warnings') or []:                 # ``no_year``, ``parse_error``, ``unparsed``: was der Leser nicht sicher lesen konnte
             if key not in statement.warnings:
                 statement.warnings.append(key)
-        if text is None:
-            text = pdftext.extract_text(filepath)
         check_balance(statement, *pdftext.find_balances(text))
         return statement

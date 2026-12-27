@@ -356,6 +356,6 @@ def test_dismissing_the_preview_asks_the_server_to_discard_the_file(tmp_path, bo
 def test_the_page_script_posts_json_to_the_discard_route(tmp_db):
     from tests.test_import_upload_http import _page_script
     script = _page_script(tmp_db)
-    dismiss = script[script.index('function dismissPreview()'):script.index('function refreshTable()')]
+    dismiss = script[script.index('function discardImport()'):script.index('function refreshTable()')]
     assert "fetch('/import/discard', {method: 'POST', headers: {'Content-Type': 'application/json'}" in dismiss
     assert 'JSON.stringify({importId: currentImportId})' in dismiss and 'currentImportId = null' in dismiss

@@ -188,7 +188,19 @@ def _normalize_ws(s):
     return ' '.join((s or '').split())
 
 
-def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, protected=(), tx=None):
+def _backfill_rows(stock, refs):
+    """Die Bewegungen aus ``stock`` (``[(ID, Bankreferenz)]``), die ein übersprungener Umsatz mit einer der Referenzen ``refs`` meinen kann: Eine mit
+    einer ANDEREN Referenz ist ein anderer Umsatz. Gibt es zu jeder Referenz ihre Bewegung, sind es genau diese, sonst auch die ohne Referenz.
+    Ein Umsatz ohne Referenz (``''``: PDF, CSV) kann jede meinen."""
+    if '' in refs:
+        return {booking_id for booking_id, _ref in stock}
+    same = {booking_id for booking_id, ref in stock if ref in refs}
+    if refs <= {ref for _booking_id, ref in stock}:
+        return same
+    return same | {booking_id for booking_id, ref in stock if not ref}
+
+
+def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, refs, protected=(), tx=None):
     """Text-Backfill für als Duplikat übersprungene Import-Transaktionen.
 
     Der frühere VBR-Parser schnitt Verwendungszwecke ab; ein Re-Import legt
@@ -203,6 +215,10 @@ def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, pro
     (b) ein bewusst GELEERTER Text wird neu befüllt. Beides ist gewollt
     konservativ zugunsten der Reparatur abgeschnittener Import-Texte.
 
+    ``refs``: je übersprungenem Umsatz mit diesem Text seine Bankreferenz (``''`` für einen ohne). Eine Bewegung mit einer anderen
+    Referenz behält ihren Text, auch einen leeren (``_backfill_rows``) – so überschreibt ein verdächtiges Duplikat nie eine fremde. Tragen
+    schon so viele Bewegungen genau diesen Text, wie es solche Umsätze gibt, sind sie gemeint, und keine weitere bekommt ihn.
+
     ``protected``: die IDs von Buchungen, deren Text nie überschrieben wird – was dieselbe Datei gerade angelegt hat (ihr Text stammt aus dieser Datei und ist der aktuelle) und was ein ``force`` angelegt
     hat (ein eigener Umsatz, auch wenn sein kurzer Text ein Präfix des langen Textes eines Duplikats ist). Sie zählen wie jede andere Zeile mit: Mehrere passende Zeilen sind mehrdeutig. Was ein früherer
     Beleg desselben Laufs angelegt hat, lässt sich dagegen verlängern (derselbe Umsatz, einmal kurz und einmal lang gelesen).
@@ -214,16 +230,20 @@ def backfill_import_text(db, trans_date, trans_amount, account_id, new_text, pro
     new_norm = _normalize_ws(new_text)
     if not new_norm:
         return False
-    candidates = []
+    conn = tx.conn if tx else None
+    possible = _backfill_rows(db.bank_stock(trans_date, trans_amount, account_id, conn), set(refs))
+    candidates, complete = [], 0
     for booking_id, old_text in db.get_bookings_by_import_key(
-            trans_date, trans_amount, account_id, conn=tx.conn if tx else None):
+            trans_date, trans_amount, account_id, conn=conn):
         old_norm = _normalize_ws(old_text)
+        if booking_id not in possible:
+            continue                      # ein anderer Umsatz
         if old_norm == new_norm:
-            continue                      # bereits vollständig
-        if not old_norm or (new_norm.startswith(old_norm)
-                            and len(new_norm) > len(old_norm)):
+            complete += 1
+        elif not old_norm or (new_norm.startswith(old_norm)
+                              and len(new_norm) > len(old_norm)):
             candidates.append(booking_id)
-    if len(candidates) != 1 or candidates[0] in protected:
+    if complete >= len(refs) or len(candidates) != 1 or candidates[0] in protected:
         return False
     db.update_booking_text(candidates[0], new_text, tx=tx)
     return True
@@ -457,11 +477,12 @@ def _confirm_import(db, import_file, post_data):
             # Zuordnung mehrdeutig → kein Backfill (sonst könnte dieselbe
             # Buchung mehrfach bzw. mit dem falschen Text aktualisiert werden).
             backfill_texts = {}   # dup_key -> {normalisierte Texte}
+            backfill_refs = {}    # dup_key -> [Bankreferenz je Umsatz]
             backfill_raw = {}     # dup_key -> (date, amount, account_id, text)
             transactions = file_transactions(fl)
             amounts = {}
             rows = duplicate_rows(transactions, account_id, amounts)
-            dup_keys = {index: key for index, key, _ref in rows}
+            dup_keys = {index: (key, ref) for index, key, ref in rows}
             with db.transaction() as tx:
                 tx.conn.execute('BEGIN IMMEDIATE')
                 verdicts = classify_duplicates(rows, bank_stock_for(db, amounts, inserted_ids, forced_ids, conn=tx.conn))
@@ -479,8 +500,9 @@ def _confirm_import(db, import_file, post_data):
                     if dup_source is not None and not (suspect and position in wanted):
                         # Duplikat: nicht neu anlegen; Text für den späteren
                         # Backfill vormerken (todo Buchungstext)
-                        dup_key = dup_keys[position]
+                        dup_key, bank_ref = dup_keys[position]
                         backfill_texts.setdefault(dup_key, set()).add(_normalize_ws(text))
+                        backfill_refs.setdefault(dup_key, []).append(bank_ref)
                         backfill_raw[dup_key] = (trans_date, trans_amount,
                                                  account_id, text)
                         skipped += 1
@@ -518,7 +540,7 @@ def _confirm_import(db, import_file, post_data):
                     if len(texts) != 1:
                         continue
                     b_date, b_amount, b_account, b_text = backfill_raw[dup_key]
-                    if backfill_import_text(db, b_date, b_amount, b_account, b_text, protected=created_here | forced_ids, tx=tx):
+                    if backfill_import_text(db, b_date, b_amount, b_account, b_text, backfill_refs[dup_key], protected=created_here | forced_ids, tx=tx):
                         text_updated += 1
 
             fl['imported'] = True

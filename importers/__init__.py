@@ -58,7 +58,8 @@ def parse_statement(filepath: str, filename: str = '',
     """Beleg einlesen: Modul wählen, parsen, Plausibilität prüfen.
 
     Returns den geprüften :class:`~importers.base.BankStatement` oder None,
-    wenn kein Modul zuständig ist (dann ist es kein Kontoauszug).
+    wenn kein Modul zuständig ist (dann ist es kein Kontoauszug). Enthält die
+    PDF mehrere Auszüge, stehen die weiteren, ebenso geprüft, in ``following``.
     """
     if text is None:
         text = pdftext.extract_text(filepath)
@@ -66,4 +67,6 @@ def parse_statement(filepath: str, filename: str = '',
     if importer is None:
         return None
     statement = importer().parse(filepath, text)
+    for further in statement.following:             # eine PDF mit mehreren Auszügen: jeder wird für sich geprüft
+        check_statement(further)
     return check_statement(statement)

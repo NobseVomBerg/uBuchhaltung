@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unicodedata
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
@@ -30,6 +31,7 @@ from pathlib import Path
 
 import childproc
 from importers import pdftext, wire
+from importers.pdftext import WORD_START, foreign_iban as read_foreign_iban, spaced_name
 from money import parse_amount
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -428,30 +430,22 @@ def rewrite_pending_import(path, data):
 # colon or in front of a value of its form, a key with a colon (``EREF:``) and the bare ``REF`` only at the start of a word. A key
 # with its plus sign (``EREF+``, ``SVWZ+``) is a field also glued to the text before it – then with its letters unbroken, so that
 # the end of one word and the start of the next never add up to a key. In doubt the text stays.
-_DKB_WORD_START = r'(?<![A-Za-zÄÖÜäöüß0-9])'
-
-
-def _dkb_name(letters: str) -> str:
-    """The field name ``letters``, case-insensitive, its letters possibly spaced out by the PDF."""
-    return '(?i:' + r'\s*'.join(letters) + ')'
-
-
 def _dkb_key(letters: str, marks: str = '[+:]'):
     """A key of the transfer data: at the start of a word followed by one of ``marks``, or – letters unbroken – directly by ``+``."""
-    return re.compile(_DKB_WORD_START + _dkb_name(letters) + r'\s*' + marks + '|(?i:' + letters + r')\+')
+    return re.compile(WORD_START + spaced_name(letters) + r'\s*' + marks + '|(?i:' + letters + r')\+')
 
 
 _DKB_FIELDS = (
-    re.compile(_DKB_WORD_START + _dkb_name('IBAN') + r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                   # only in front of an IBAN
-    re.compile(_DKB_WORD_START + _dkb_name('BIC') + r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),       # with a colon, or in front of a BIC
+    re.compile(WORD_START + spaced_name('IBAN') + r'\s*:?\s*(?=[A-Z]\s*[A-Z]\s*\d\s*\d)'),                                     # only in front of an IBAN
+    re.compile(WORD_START + spaced_name('BIC') + r'(?:\s*:|\s+(?=[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])))'),         # with a colon, or in front of a BIC
     _dkb_key('MREF'),
     _dkb_key('EREF'),
     _dkb_key('CRED'),
     _dkb_key('KREF'),
     _dkb_key('SVWZ', r'\+'),
-    re.compile(_DKB_WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+|(?i:ABW[AE])\+'),
+    re.compile(WORD_START + r'(?i:A\s*B\s*W\s*[AE])\s*\+|(?i:ABW[AE])\+'),
 )
-_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (re.compile(_DKB_WORD_START + _dkb_name('REF') + r'\s*[+:]'),)
+_DKB_FIELDS_OF_A_BOOKING = _DKB_FIELDS + (re.compile(WORD_START + spaced_name('REF') + r'\s*[+:]'),)
 
 
 def _dkb_cut_fields(text: str, fields=_DKB_FIELDS) -> str:
@@ -468,54 +462,88 @@ _DKB_AMOUNT_LIKE_AT_END = re.compile(r'\d,\d+\s*$')
 _DKB_AMOUNT_WORD = re.compile(r'^[\d.]+,\d{2}$')
 _DKB_CREDIT_X0 = 500          # an amount word from here on stands in the credit column (Gutschrift)
 
-# The field name in front of the IBAN: at the start of a word (letters possibly spaced out), or – letters unbroken, with its colon –
-# glued to the text before it.
-_DKB_IBAN_START = re.compile('(?:' + _DKB_WORD_START + _dkb_name('IBAN') + r'\s*:?|(?i:IBAN):)\s*')
-_DKB_BIC_BEHIND = re.compile(r'(?i:BIC)\s*:')
-_DKB_IBAN_GROUP = re.compile(r'\S+')
-_DKB_IBAN_MAX = 34            # no IBAN is longer
-#: Length of an IBAN by country (ISO 13616) for the countries listed here; the check digits must fit at exactly this length.
-#: ``tests/test_dkb_pdf_bookings.py`` holds the table a second time: it does not change unnoticed.
-_DKB_IBAN_LENGTHS = {
-    'AT': 20, 'BE': 16, 'BG': 22, 'CH': 21, 'CY': 28, 'CZ': 24, 'DE': 22, 'DK': 18, 'EE': 20, 'ES': 24, 'FI': 18, 'FR': 27, 'GB': 22,
-    'GR': 27, 'HR': 21, 'HU': 28, 'IE': 22, 'IS': 26, 'IT': 27, 'LI': 21, 'LT': 20, 'LU': 20, 'LV': 21, 'MC': 27, 'MT': 31, 'NL': 18,
-    'NO': 15, 'PL': 28, 'PT': 25, 'RO': 24, 'SE': 24, 'SI': 19, 'SK': 24, 'SM': 27,
+# ── DKB statement (PDF): what belongs to a booking and what to the printed form ─────────────────────────────────────────────
+# A booking's lines reach up to the next booking header of the page. Only behind the LAST header can something of the form follow: the balances
+# and the footer of the bank. Everything above belongs to its booking, also a line "Seite 8 Verlag GmbH" or a transfer to the bank itself.
+_DKB_HEADER = re.compile(r'^\d{2}\.\d{2}\. \d{2}\.\d{2}\. ')                   # "04.01. 04.01. …": how a booking begins
+_DKB_FOOTER = re.compile(r'DEUTSCHE KREDITBANK AG\s+IBAN:')
+_DKB_BALANCES = re.compile(r'ALTER KONTOSTAND')
+# Both balances with their amounts, the old one at the start of a line: here the statement ends, whatever is printed below (the lines of an
+# interest statement look like a booking header)
+_DKB_BALANCE_BLOCK = re.compile(r'^ALTER KONTOSTAND\s+[\d.]+,\d{2}(?=(?:(?!ALTER KONTOSTAND)[\s\S]){0,120}?NEUER KONTOSTAND\s+[\d.]+,\d{2})', re.MULTILINE)
+_DKB_FORM_LINE = re.compile(r'Bu\.Tag|Guthaben sind als|Seite \d+(?:\s*(?:von|/)\s*\d+)?$|.*(?:Kontoauszug Nummer|Kontonummer|ALTER KONTOSTAND|NEUER KONTOSTAND)')
+
+
+def _dkb_page_lines(text: str) -> Tuple[List[str], int]:
+    """The lines of a page without what stands behind its last booking (balances, footer), and the index of its last booking header (-1: none).
+
+    Both balances with their amounts (``_DKB_BALANCE_BLOCK``) always end the page. The name of the bank with an IBAN is its footer – except
+    directly under the last header, where the recipient stands, if the footer or the balances still follow: then it is a transfer to the
+    bank itself."""
+    block = _DKB_BALANCE_BLOCK.search(text)
+    lines = (text[:block.start()] if block else text).split('\n')
+    last = max((number for number, line in enumerate(lines) if _DKB_HEADER.match(line.strip())), default=-1)
+    head, tail = lines[:last + 1], '\n'.join(lines[last + 1:])
+    balances = _DKB_BALANCES.search(tail)
+    footers = [found.start() for found in _DKB_FOOTER.finditer(tail)]
+    if last >= 0 and footers and not tail[:footers[0]].strip() and (len(footers) > 1 or balances or block):
+        del footers[0]                                # the recipient of the last booking, no footer
+    ends = footers[:1] + ([balances.start()] if balances else [])
+    return head + (tail[:min(ends)] if ends else tail).split('\n'), last
+
+
+_DKB_HEAD_CHARS = 600         # the head of a page (and of a statement) is read this far
+_DKB_HEAD_FIELDS = {
+    'number': re.compile(r'Kontoauszug\s+Nummer\s*(\d+\s*/\s*\d{4})'),
+    'period': re.compile(r'(vom\s+\d{2}\.\d{2}\.\d{4}\s+bis\s+\d{2}\.\d{2}\.\d{4})'),
+    'account': re.compile(r'Kontonummer\s*(\d+)'),
+    'iban': re.compile(r'IBAN\s+([A-Z]{2}(?: ?\d){20})(?!\d)'),
 }
 
 
-def _iban_checks(iban: str) -> bool:
-    """Do the check digits of ``iban`` (upper case, no spaces) fit (ISO 13616, modulo 97)?"""
-    if not (15 <= len(iban) <= _DKB_IBAN_MAX and iban[:2].isalpha() and iban[2:4].isdigit() and iban.isascii() and iban.isalnum()):
-        return False
-    return int(''.join(str(int(char, 36)) for char in iban[4:] + iban[:4])) % 97 == 1
+def _dkb_head_text(text: str) -> str:
+    """The head of a page: what stands above the column titles or the first booking – a purpose may name another statement. ``''`` for a page
+    with neither (an annex, a letter): it is no page of the table, whatever period or account it names."""
+    lines = text.split('\n')
+    end = next((number for number, line in enumerate(lines) if line.startswith('Bu.Tag') or _DKB_HEADER.match(line.strip())), 0)
+    return '\n'.join(lines[:end])[:_DKB_HEAD_CHARS]
 
 
-def _dkb_foreign_iban(text: str) -> str:
-    """The IBAN behind an ``IBAN`` field of ``text`` (the detail lines of a booking, joined by spaces): the first field that names
-    one – whole, also when it is printed in groups, and only with fitting check digits; ``''`` otherwise.
+def _dkb_page_head(text: str) -> dict:
+    """What the head of a page says about its statement (number, period, account, IBAN – only what is there), for
+    ``pdftext.statement_sections``."""
+    head = _dkb_head_text(text)
+    found = {name: pattern.search(head) for name, pattern in _DKB_HEAD_FIELDS.items()}
+    return {name: re.sub(r'\s', '', match.group(1)) for name, match in found.items() if match}
 
-    An IBAN ends where a group (a run of letters and digits) ends, never inside one – nothing is cut to length. For a country in
-    ``_DKB_IBAN_LENGTHS`` it has exactly that length. For any other country it counts only if exactly ONE end of a group gives fitting
-    check digits: a shorter beginning fits by chance about once in 97 times, and then nothing says which end is the real one. The
-    groups are read one by one and only as far as an IBAN can reach (linear in the length of ``text``)."""
-    for start in _DKB_IBAN_START.finditer(text):
-        behind = _DKB_BIC_BEHIND.search(text, start.end(), start.end() + 4 * _DKB_IBAN_MAX)
-        stop = behind.start() if behind else len(text)
-        compact, ends = '', []
-        for group in _DKB_IBAN_GROUP.finditer(text, start.end(), stop):
-            token = group.group().upper()
-            if not (token.isascii() and token.isalnum()) or token == 'BIC' or len(compact) + len(token) > _DKB_IBAN_MAX:
-                break
-            compact += token
-            ends.append(len(compact))
-        length = _DKB_IBAN_LENGTHS.get(compact[:2])
-        if length is not None:
-            fitting = [compact[:length]] if length in ends and _iban_checks(compact[:length]) else []
-        else:
-            fitting = [compact[:end] for end in ends if _iban_checks(compact[:end])]
-        if len(fitting) == 1:
-            return fitting[0]
-    return ''
+
+def _dkb_period(header: str):
+    """The statement period of the header ("vom 05.12.2015 bis 04.01.2016") as ``(first, last)``; ``None`` when there is none, a day of it does not
+    exist or it runs backwards."""
+    found = re.search(r'vom\s+(\d{2}\.\d{2}\.\d{4})\s+bis\s+(\d{2}\.\d{2}\.\d{4})', header)
+    if not found:
+        return None
+    try:
+        first, last = (datetime.strptime(day, '%d.%m.%Y').date() for day in found.groups())
+    except ValueError:
+        return None
+    return (first, last) if first <= last else None
+
+
+def _dkb_booking_date(day_month: str, year_from: int, year_to: int, period=None) -> Optional[str]:
+    """The ISO date of a booking day "TT.MM." in a statement of the years ``year_from`` to ``year_to``; ``None`` for a day that does not
+    exist (31.02., 29.02. in the wrong year) – never today – and for one that ``period`` (first and last day) contains twice.
+
+    Over a turn of the year the period decides (``pdftext.day_in_period``): the day lies in it, or – booked late – near to it. A period over
+    more than two turns of the year contains every day several times. Without a readable period the months from October on belong to the
+    earlier year."""
+    if year_from == year_to or period is None:
+        booked = pdftext.day_of(day_month, year_from if year_from != year_to and int(day_month[3:5]) >= 10 else year_to)
+    elif year_to - year_from > 2:
+        booked = None
+    else:
+        booked = pdftext.day_in_period(day_month, range(year_from, year_to + 1), *period)
+    return booked.isoformat() if booked else None
 
 
 class DocumentParser:
@@ -704,94 +732,108 @@ class DocumentParser:
         Gutschrift) without S/H suffixes, so we must use the x-position
         of each amount word to determine debit vs credit.
 
-        Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``warnings`` (keys of ``importers.plausibility``):
+        A file may hold several statements (months joined into one PDF, two accounts): each is read for itself, with the years and the
+        account of its own pages (``_dkb_page_head``); the further ones stand in ``following`` of the first, a list of the same dicts.
+
+        Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``text`` (the text of the statement's pages) and ``warnings`` (keys of ``importers.plausibility``):
         ``no_year`` – the header names no statement period, so the bookings carry the current year and must be checked;
         ``parse_error`` – reading failed part-way, bookings may be missing; ``unparsed`` – a line that looks like a booking
         header carries no readable amount. Nothing is guessed silently: a booking day that does not exist stays ``None``
         (see ``_parse_dkb_page``).
         """
-        result: Dict = {
-            'iban': None,
-            'document_date': None,
-            'transactions': [],
-            'bank_code': 'DKB',
-            'warnings': [],
-        }
-        year_known = True
-        problems: list = []
-
+        results = [self._dkb_result()]
         try:
             with pdfplumber.open(filepath) as pdf:
-                full_text = ''
+                texts = []
                 for page in pdf.pages:
-                    full_text += (page.extract_text() or '') + '\n'
+                    texts.append(page.extract_text() or '')
                     page.close()                    # frei geben: Der Speicher wächst nicht mit der Seitenzahl (der zweite Durchgang liest die Seite neu)
-
-                # ── IBAN from header ──────────────────────────────
-                # "Kontonummer 1234567890 / IBAN DE89 3704 0044 0532 0130 00"
-                m = re.search(
-                    r'IBAN\s+([A-Z]{2}[\s\d]{15,})',
-                    full_text[:600])
-                if m:
-                    result['iban'] = re.sub(r'\s', '', m.group(1))
-
-                # ── Date range from header ────────────────────────
-                # "Kontoauszug Nummer 002 / 2016 vom 05.01.2016 bis 04.02.2016"
-                m = re.search(
-                    r'vom\s+\d{2}\.\d{2}\.\d{4}\s+bis\s+(\d{2}\.\d{2}\.\d{4})',
-                    full_text[:600])
-                if m:
-                    try:
-                        result['document_date'] = datetime.strptime(
-                            m.group(1), '%d.%m.%Y')
-                    except ValueError:
-                        pass
-
-                # Derive year range for DD.MM. -> full date conversion
-                years = self._dkb_year_range(full_text[:600])
-                year_known = years is not None
-                if not year_known:
-                    years = (datetime.now().year, datetime.now().year)      # reported below as ``no_year``, never silently
-                year_from, year_to = years
-
-                # ── Parse each page ───────────────────────────────
-                for page in pdf.pages:
-                    txns, continuation = self._parse_dkb_page(
-                        page, year_from, year_to, problems)
-                    if continuation and not result['transactions'] and 'unparsed' not in problems:
-                        problems.append('unparsed')      # lines before the first booking of the statement: there is no booking they could continue
-                    # Merge continuation from page-spanning transaction
-                    if continuation and result['transactions']:
-                        last_tx = result['transactions'][-1]
-                        cont_text = '\n'.join(continuation)
-                        cont_text = _dkb_cut_fields(cont_text)          # same technical fields as in ``_parse_dkb_page``
-                        cont_clean = '\n'.join(
-                            ln.strip() for ln in cont_text.split('\n')
-                            if ln.strip())
-                        if cont_clean:
-                            if last_tx['reference']:
-                                last_tx['reference'] += '\n' + cont_clean
-                            else:
-                                last_tx['reference'] = cont_clean
-                        # Try to extract foreign IBAN from continuation
-                        if not last_tx.get('foreign_iban'):
-                            full_cont = ' '.join(continuation)
-                            last_tx['foreign_iban'] = _dkb_foreign_iban(full_cont)
-                    result['transactions'].extend(txns)
-                    page.close()
-
+                sections = pdftext.statement_sections(texts, _dkb_page_head)
+                results = [self._dkb_result() for _section in sections] or results
+                for section, result in zip(sections, results):
+                    self._read_dkb_statement([pdf.pages[number] for number in section], [texts[number] for number in section], result)
         except Exception as e:
             if pdftext.out_of_memory(e):
                 raise MemoryError from e          # kein halb gelesener Auszug (siehe ``pdftext.out_of_memory``)
-            print(f"Error parsing DKB statement {filepath}: {e}")
-            import traceback
-            traceback.print_exc()
-            result['warnings'].append('parse_error')              # what was read so far stays, but never without the finding
+            self._dkb_broken(e, results[0])
+        first, *following = results
+        if following:
+            first['following'] = following
+        return first
+
+    @staticmethod
+    def _dkb_result() -> Dict:
+        return {'iban': None, 'document_date': None, 'transactions': [], 'bank_code': 'DKB', 'warnings': []}
+
+    @staticmethod
+    def _dkb_broken(error, result):
+        """Reading broke off: what was read so far stays in ``result``, but never without the finding."""
+        print(f"Error parsing DKB statement: {error}")
+        traceback.print_exc()
+        result['warnings'].append('parse_error')
+
+    def _read_dkb_statement(self, pages, texts: List[str], result: Dict):
+        """Read ONE statement into ``result`` (see ``parse_bank_statement_dkb``): ``pages`` are its pages, ``texts`` their texts. Account and
+        period come from the head of its first page that names one – never from a letter or an annex in front of it."""
+        text = result['text'] = '\n'.join(texts)
+        header = next((_dkb_head_text(page) for page in texts if _dkb_page_head(page)), (text + '\n')[:_DKB_HEAD_CHARS])
+        problems: list = []
+
+        # ── IBAN from header ──────────────────────────────
+        # "Kontonummer 1234567890 / IBAN DE89 3704 0044 0532 0130 00"
+        m = re.search(r'IBAN\s+([A-Z]{2}[\s\d]{15,})', header)
+        if m:
+            result['iban'] = re.sub(r'\s', '', m.group(1))
+
+        # ── Date range from header ────────────────────────
+        # "Kontoauszug Nummer 002 / 2016 vom 05.01.2016 bis 04.02.2016"
+        m = re.search(r'vom\s+\d{2}\.\d{2}\.\d{4}\s+bis\s+(\d{2}\.\d{2}\.\d{4})', header)
+        if m:
+            try:
+                result['document_date'] = datetime.strptime(m.group(1), '%d.%m.%Y')
+            except ValueError:
+                pass
+
+        # Derive year range for DD.MM. -> full date conversion
+        years = self._dkb_year_range(header)
+        year_known = years is not None
+        if not year_known:
+            years = (datetime.now().year, datetime.now().year)      # reported below as ``no_year``, never silently
+        year_from, year_to = years
+        period = _dkb_period(header)
+
+        # ── Parse each page ───────────────────────────────
+        try:
+            for page in pages:
+                txns, continuation = self._parse_dkb_page(page, year_from, year_to, problems, period)
+                if continuation and not result['transactions'] and 'unparsed' not in problems:
+                    problems.append('unparsed')      # lines before the first booking of the statement: there is no booking they could continue
+                # Merge continuation from page-spanning transaction
+                if continuation and result['transactions']:
+                    last_tx = result['transactions'][-1]
+                    cont_text = '\n'.join(continuation)
+                    cont_text = _dkb_cut_fields(cont_text)          # same technical fields as in ``_parse_dkb_page``
+                    cont_clean = '\n'.join(
+                        ln.strip() for ln in cont_text.split('\n')
+                        if ln.strip())
+                    if cont_clean:
+                        if last_tx['reference']:
+                            last_tx['reference'] += '\n' + cont_clean
+                        else:
+                            last_tx['reference'] = cont_clean
+                    # Try to extract foreign IBAN from continuation
+                    if not last_tx.get('foreign_iban'):
+                        full_cont = ' '.join(continuation)
+                        last_tx['foreign_iban'] = read_foreign_iban(full_cont)
+                result['transactions'].extend(txns)
+                page.close()
+        except Exception as e:
+            if pdftext.out_of_memory(e):
+                raise MemoryError from e          # kein halb gelesener Auszug (siehe ``pdftext.out_of_memory``)
+            self._dkb_broken(e, result)
         if not year_known and result['transactions']:                 # after the ``except``: also when reading broke off
             result['warnings'].append('no_year')
         result['warnings'].extend(problems)
-
-        return result
 
     # ----------------------------------------------------------------
     @staticmethod
@@ -809,12 +851,13 @@ class DocumentParser:
         return None
 
     # ----------------------------------------------------------------
-    def _parse_dkb_page(self, page, year_from: int, year_to: int, problems: Optional[list] = None) -> tuple:
+    def _parse_dkb_page(self, page, year_from: int, year_to: int, problems: Optional[list] = None, period=None) -> tuple:
         """Parse a single DKB PDF page into transaction dicts.
 
         ``problems`` (optional list): gets ``'unparsed'`` (once) when a line that looks like a booking header carries no
         readable amount – after the first booking of the page, or anywhere when it ends like an amount without being one; it
-        would vanish silently otherwise. A booking whose column cannot be read carries ``'amount': None``.
+        would vanish silently otherwise. A booking whose column cannot be read carries ``'amount': None``. ``period`` (first and last
+        day of the statement) decides the year of a booking over a turn of the year (``_dkb_booking_date``).
 
         Returns (transactions, continuation_lines).
         continuation_lines: raw text lines overflowing from the
@@ -852,16 +895,8 @@ class DocumentParser:
             if re.match(r'^\d{2}\.\d{2}\.$', w['text']) and w['x0'] < 60:
                 bu_tag_tops.append((round(w['top']), w['text']))
 
-        # ── 3. Strip footer / boilerplate ─────────────────────────
-        text = re.sub(
-            r'DEUTSCHE KREDITBANK AG\s+IBAN:.*',
-            '', text, flags=re.DOTALL)
-        # Remove ALTER/NEUER KONTOSTAND and everything after
-        text = re.sub(
-            r'ALTER KONTOSTAND.*',
-            '', text, flags=re.DOTALL)
-
-        lines = text.split('\n')
+        # ── 3. Strip balances and footer behind the last booking ──
+        lines, last_header = _dkb_page_lines(text)
 
         # ── 4. Iterate lines ──────────────────────────────────────
         transactions: List[Dict] = []
@@ -939,11 +974,7 @@ class DocumentParser:
                                 or re.match(
                                     r'^\d{2}\.\d{2}\. \d{2}\.\d{2}\.',
                                     nxt)
-                                or 'Kontoauszug Nummer' in nxt
-                                or 'Kontonummer' in nxt
-                                or nxt.startswith('Bu.Tag')
-                                or 'ALTER KONTOSTAND' in nxt
-                                or 'DEUTSCHE KREDITBANK' in nxt):
+                                or i >= last_header and (_DKB_FORM_LINE.match(nxt) or 'DEUTSCHE KREDITBANK' in nxt)):
                             break
                         continuation_lines.append(nxt)
                         j += 1
@@ -999,16 +1030,11 @@ class DocumentParser:
                 if re.match(r'^\d{2}\.\d{2}\. \d{2}\.\d{2}\.', next_line):
                     break
 
-                # Skip empty, header, footer, KONTOSTAND
+                # Skip empty lines and – only behind the last booking of the page – lines of the printed form. The name of the
+                # bank as the first line is the recipient.
                 if (not next_line
-                        or 'Kontoauszug Nummer' in next_line
-                        or 'Kontonummer' in next_line
-                        or next_line.startswith('Bu.Tag')
-                        or 'ALTER KONTOSTAND' in next_line
-                        or 'NEUER KONTOSTAND' in next_line
-                        or 'DEUTSCHE KREDITBANK' in next_line
-                        or next_line.startswith('Guthaben sind als')
-                        or next_line.startswith('Seite ')):
+                        or i >= last_header and (_DKB_FORM_LINE.match(next_line)
+                                                 or 'DEUTSCHE KREDITBANK' in next_line and all_detail_lines)):
                     j += 1
                     continue
 
@@ -1017,7 +1043,7 @@ class DocumentParser:
 
             # ── Extract IBAN ──────────────────────────────────────
             full_text_sl = ' '.join(all_detail_lines)
-            foreign_iban = _dkb_foreign_iban(full_text_sl)
+            foreign_iban = read_foreign_iban(full_text_sl)
 
             # ── Clean detail text (remove IBAN/BIC/REF fields) ────
             cleaned = _dkb_cut_fields('\n'.join(all_detail_lines), _DKB_FIELDS_OF_A_BOOKING)
@@ -1037,19 +1063,7 @@ class DocumentParser:
                 recipient = trans_type
 
             # ── Build date ────────────────────────────────────────
-            day_month = bu_tag  # "04.01."
-            month_int = int(day_month[3:5])
-            # Use year_to for months that belong to the "bis" year,
-            # year_from otherwise (handles Dec→Jan spanning)
-            if year_from != year_to and month_int >= 10:
-                year = year_from
-            else:
-                year = year_to
-            try:
-                tx_date = datetime.strptime(
-                    f'{day_month}{year}', '%d.%m.%Y').strftime('%Y-%m-%d')
-            except ValueError:
-                tx_date = None          # a day that does not exist (31.02., 29.02. in the wrong year): empty and reported (finding ``date``), never today
+            tx_date = _dkb_booking_date(bu_tag, year_from, year_to, period)      # ``None``: empty and reported (finding ``date``)
 
             reference = ('\n'.join(reference_lines)
                          if reference_lines else trans_type)
@@ -1075,26 +1089,33 @@ class DocumentParser:
         deshalb, ein Modul zu schreiben – hier ändert sich nichts.
 
         Kontoauszüge liefern ``iban``/``document_date``/``transactions``
-        (plus ``warnings`` je Bewegung aus der Plausibilitätsprüfung), alles
-        andere das bisherige generische Dict.
+        (plus ``warnings`` je Bewegung aus der Plausibilitätsprüfung und
+        ``following`` mit den weiteren Auszügen einer Datei, die mehrere
+        enthält), alles andere das generische Dict. Gab die Datei keinen Text
+        her, nennt dort ``problem`` den Grund (``pdftext.extract_text``) –
+        auch wenn ihr Name nach einem Auszug klingt.
 
         Eine hochgeladene Datei liest der Serverprozess damit nie selbst: Er ruft ``parse_document_isolated``, und im Kindprozess
         (``importers.worker``) läuft diese Methode.
         """
         import importers
 
-        text = pdftext.extract_text(filepath)
-        statement = importers.parse_statement(
+        problems: List[str] = []
+        text = pdftext.extract_text(filepath, problems)
+        statement = None if problems else importers.parse_statement(
             filepath, os.path.basename(filepath), text)
         if statement is not None:
             return statement.as_dict()
 
-        return {
+        result = {
             'type': 'generic',
             'text': text,
             'iban': pdftext.extract_iban(text),
             'date': pdftext.extract_date(text)
         }
+        if problems:
+            result['problem'] = problems[0]
+        return result
     
     def process_and_organize(self, filepath: str) -> Tuple[str, Dict]:
         """

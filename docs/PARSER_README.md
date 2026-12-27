@@ -21,7 +21,7 @@ Die Anwendung kennt nur die Abstraktionsschicht; die Eigenheiten einer Bank stec
 | Datei | Aufgabe |
 |---|---|
 | `base.py` | Datenmodell: `BankStatement` mit `StatementTransaction`-Zeilen, Basisklasse `StatementImporter` |
-| `pdftext.py` | Helfer für alle Module: Text, IBAN, Belegdatum, `find_balances()`, `out_of_memory()` (erkennt einen auch verpackten `MemoryError`: Jeder breite `except` auf dem Leseweg ruft es und reicht ihn weiter) |
+| `pdftext.py` | Helfer für alle Module: Text (mit dem Grund, wenn es keinen gibt), IBAN des Kontos und der Gegenseite, Belegdatum, `statement_sections()` (welche Seiten zum selben Auszug gehören), `day_in_period()` (das Jahr eines Buchungstags), `find_balances()`, `out_of_memory()` (erkennt einen auch verpackten `MemoryError`: Jeder breite `except` auf dem Leseweg ruft es und reicht ihn weiter) |
 | `plausibility.py` | Zentrale Inhaltsprüfung: `check_statement()`, `check_transaction()`, `check_balance()` |
 | `vbr.py`, `dkb.py` | Volksbank Rottweil und DKB als PDF (Registry `IMPORTERS`) |
 | `worker.py`, `wire.py` | Der Kindprozess, in dem PDFs gelesen werden (`python -m importers.worker`), und die Übergabe seines Ergebnisses an den Server (Typen bleiben erhalten) |
@@ -35,7 +35,8 @@ zusätzlich die `DETAIL_FIELDS` (`value_date`, `end_to_end_id`, `mandate_ref`, `
 wo sie einen Wert haben. Der Import schreibt sie nach `BankTransactionDetails` (`DB_MODEL.md`), PDF und CSV liefern sie nicht.
 
 **Neue Bank (PDF) anbinden:** ein Modul mit einer `StatementImporter`-Klasse schreiben (`detect(filename, text)` erkennt
-den Beleg, `parse(filepath, text=None)` liefert den `BankStatement`) und die Klasse in `IMPORTERS` eintragen. Am übrigen
+den Beleg, `parse(filepath, text=None)` liefert den `BankStatement`; enthält die PDF mehrere Auszüge, stehen die weiteren in
+seinem `following`) und die Klasse in `IMPORTERS` eintragen. Am übrigen
 Code ändert sich nichts; `parse_statement()` prüft das Ergebnis danach mit `check_statement()`. Ein Dateiformat, das
 nicht über den Text läuft (CAMT, CSV), liest der Upload-Handler selbst (`server/upload_handler.py`) und prüft es mit
 `check_statement()`.
@@ -71,7 +72,7 @@ den Import nie; die Vorschau zeigt sie, der Nutzer entscheidet. Die `boiler`-Mus
 | `huge` | Betrag über 1.000.000 (meist ein verrutschtes Trennzeichen) |
 
 Am Beleg: `no_transactions`, `no_iban`, `parse_error`, `balance` (Anfangssaldo + Umsätze ≠ Schlusssaldo), `no_balance`
-(Saldo nicht gefunden, Vollständigkeit nicht geprüft), `unparsed` (Buchungskopf ohne lesbaren Betrag), `no_year` (Jahr
+(Saldo nicht gefunden, Vollständigkeit nicht geprüft), `unparsed` (Buchungskopf ohne lesbaren Betrag, Buchungen auf der Seite einer anderen Bank), `no_year` (Jahr
 des Auszugs nicht erkannt), `foreign_currency` (CAMT nicht in Euro), `skipped_status`, `split_mismatch` (CAMT) und
 `bad_entry` (CAMT). Beträge liest jeder Parser über `money.parse_amount` (deutsch `1.234,56`; die PDF-Parser verlangen das
 Komma), die DKB-CSV über `money.parse_grouped_amount`.
@@ -90,7 +91,7 @@ Unterstützt den Kontoauszug camt.053.001.02/.04/.08 und den Kontobericht camt.0
 * Sammelbuchung: mehrere `TxDtls` mit eigenem Betrag (`TxDtls/Amt`) werden Einzelumsätze, wenn die Summe stimmt (sonst ein
   Umsatz mit Hinweis `split_mismatch`).
 * Gegenpartei: `Dbtr` bei Gutschrift, `Cdtr` bei Lastschrift; Zweck = alle `Ustrd` (Fallback `AddtlTxInf`,
-  `AddtlNtryInf`).
+  `AddtlNtryInf`, dahinter die Nummern eines strukturierten Zwecks: `Strd/CdtrRefInf/Ref`, `Strd/RfrdDocInf/Nb`).
 * Zusatzfelder: Valuta (`Ntry/ValDt`), Bankreferenz (`Ntry/AcctSvcrRef`, nur die des Umsatzes – alle Teile einer Sammelbuchung
   teilen sie), End-to-End-Referenz (`TxDtls/Refs/EndToEndId`), Mandatsreferenz (`Refs/MndtId`) und Gläubiger-ID (`RltdPties/Cdtr`,
   Schema `SEPA`, in der Form von .02/.04 wie von .08). Was kein sicherer Wert ist (Platzhalter `NOTPROVIDED`/`NONREF`, mehr als
