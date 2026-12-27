@@ -188,20 +188,28 @@ class ContactsMixin:
                 return consultant, client
         return None, None
 
+    def _own_contact_and_vat_method(self):
+        """``(ID, Besteuerungsart)`` der eigenen Firma (oder Person) – bei mehreren eigenen Kontakten der erste (nach ID) mit einer gültigen Besteuerungsart, sonst der erste
+        (nach ID) und ``None``; ohne eigenen Kontakt ``(None, None)``. Die EINE Stelle dieser Wahl (``get_vat_method``, ``get_own_contact``)."""
+        conn = self._get_connection()
+        try:
+            rows = conn.execute("SELECT ID, VatMethod FROM Contacts WHERE ContactType = 'own' ORDER BY ID").fetchall()
+        finally:
+            conn.close()
+        return next(((contact_id, vat_method(stored)) for contact_id, stored in rows if vat_method(stored)), (rows[0][0] if rows else None, None))
+
     def get_vat_method(self):
         """Besteuerungsart der eigenen Firma (oder Person): ``'ist'``, ``'soll'`` oder ``None`` (nicht festgelegt). Gibt es
         mehrere eigene Kontakte, gilt der erste (nach ID) mit einem gültigen Wert; ein per SQL-Konsole gesetzter anderer
         Wert gilt als nicht festgelegt. Rein lesend – keine Buchung rechnet damit; die Seite Umsatzsteuer-Voranmeldung zeigt Zahlen nur bei ``'ist'``, der DATEV-Export nennt bei ``'soll'`` einen Hinweis."""
-        conn = self._get_connection()
-        try:
-            rows = conn.execute("SELECT VatMethod FROM Contacts WHERE ContactType = 'own' ORDER BY ID").fetchall()
-        finally:
-            conn.close()
-        for (stored,) in rows:
-            method = vat_method(stored)
-            if method:
-                return method
-        return None
+        return self._own_contact_and_vat_method()[1]
+
+    def get_own_contact(self):
+        """Die eigene Firma (oder Person), wo die App EINE braucht – im Kopf der Auswertungen und des Stundenzettels, als „eigener Ort“ und als Startpunkt einer Fahrt: der
+        eigene Kontakt, dessen Besteuerungsart gilt (``get_vat_method``), sonst der erste nach ID – nie der erste nach Namen: Neben der Firma stehen oft eigene Personen. Eine Zeile wie von
+        ``fetch_contacts`` oder ``None``."""
+        contact_id = self._own_contact_and_vat_method()[0]
+        return self.get_contact_by_id(contact_id) if contact_id is not None else None
 
     @staticmethod
     def _vat_method_for(contact_type, given, stored=None):

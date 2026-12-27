@@ -316,7 +316,7 @@ def input_tax_date(set_date, document_dates, entry_date, payment_date) -> InputT
 class UstvaEntry:
     """Ein Satz, wie ``Database.get_ustva`` ihn aus der Datenbank liest. ``amount`` und ``tax`` sind Minor Units, ``None`` heißt nicht lesbar (der
     Steuerbetrag NULL ist 0). ``parent_date``: das Datum der Bankbewegung, nur bei einem Kind. ``asset_transfer``: Umbuchung Anlage ↔ Erfolgskonto
-    (Sektion 3 der EÜR oder ``matching.is_asset_transfer``).
+    (``matching.is_asset_transfer``) oder jeder andere Satz der Sektion 3 der EÜR: ein Satz des AfA-Plans ohne Zahlung (AfA alter Form ohne Gegenkonto).
 
     Das Vorsteuer-Datum: ``set_date`` (das gesetzte Datum, ``None`` = keines), ``document_dates`` (die Daten der betrachteten Belege, ``document_dates_of``; ein ``None`` steht für Belege ohne lesbares
     Datum), daraus ``input_date`` und ``input_origin`` (``input_tax_date``) und ``document_refused`` (warum ein vorhandenes Belegdatum nicht galt). Ein Satz ohne diese Angaben (die Standardwerte,
@@ -426,10 +426,11 @@ def _purpose(entry: UstvaEntry):
 
 
 def is_input_tax_entry(entry: UstvaEntry) -> bool:
-    """Trägt der Satz Vorsteuer, die nach ihrem Vorsteuer-Datum zählt? Betrag und Steuer sind lesbar, die Steuer ist ≠ 0, die Form ist weder Spiegel noch Umbuchung, und das
-    Zweckkonto ist ein Aufwands- oder Anlagekonto (``datev_keys.is_expense_or_asset_number``) – genau die Wege Z9 bis Z12 von ``_classify``: Kennzahl 66 oder einer der Gründe
-    ``tax_without_rate``, ``input_other_rate`` und ``rate_tax_mismatch``."""
-    if entry.amount is None or entry.tax is None or entry.tax == 0 or entry.form in MIRROR_FORMS or entry.form == FORM_TRANSFER:
+    """Trägt der Satz Vorsteuer, die nach ihrem Vorsteuer-Datum zählt? Betrag und Steuer sind lesbar, die Steuer ist ≠ 0, die Form ist weder Spiegel noch Umbuchung (auch keine
+    Abschreibung alter Form, ``asset_transfer``), und das Zweckkonto ist ein Aufwands- oder Anlagekonto (``datev_keys.is_expense_or_asset_number``) – genau die Wege Z9 bis Z12 von ``_classify``:
+    Kennzahl 66 oder einer der Gründe ``tax_without_rate``, ``input_other_rate`` und ``rate_tax_mismatch``."""
+    if (entry.amount is None or entry.tax is None or entry.tax == 0 or entry.form in MIRROR_FORMS or entry.form == FORM_TRANSFER
+            or entry.asset_transfer):
         return False
     purpose = _purpose(entry)
     return purpose is not None and datev_keys.is_expense_or_asset_number(purpose)
@@ -443,6 +444,8 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
     amount, tax = entry.amount, entry.tax
     pct = datev_keys.percent(entry.rate)
 
+    if entry.asset_transfer and tax != 0:
+        return 'transfer_other', _purpose(entry)                                                        # T8 („0520 an 4845“, eine AfA mit Steuer): keine Zahlung
     if entry.form in MIRROR_FORMS:
         return (NEUTRAL, None) if tax == 0 else ('tax_other', counter)                                  # T1, T2
     if entry.form == FORM_TRANSFER:
@@ -453,7 +456,7 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
                 return 'transfer_other', coa                                                            # T4
             return (NEUTRAL, None) if tax == 0 else ('transfer_other', counter)                         # T5, T6
         if entry.asset_transfer:
-            return (NEUTRAL, None) if tax == 0 else ('tax_other', counter)                              # T7, T8
+            return NEUTRAL, None                                                                        # T7
         if _is_private_transfer(entry):
             if tax != 0 and _within(coa, PRIVATE_RANGE) and _is_income(counter):
                 return _revenue_target(counter, pct, amount, tax), counter                              # T9 mit Steuer („2100 an 4640“)

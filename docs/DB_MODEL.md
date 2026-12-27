@@ -105,7 +105,7 @@ die der Bankkonten (`_get_bank_coa_ids`) bestimmen Vorzeichen der Importe, Form 
 | Abbreviation | TEXT | UNIQUE | Kürzel (wird aus dem Namen vorgeschlagen) |
 | Email, Phone, Notes | TEXT | | |
 | Logo | TEXT | | Pfad zum Firmenlogo (Regeln: `docs/regeln/sicherheit.md`) |
-| VatMethod | TEXT | | `'ist'` oder `'soll'`; NULL und jeder andere Wert = nicht festgelegt (`db.contacts.vat_method`). Nur der eigene Kontakt trägt sie (`get_vat_method`). **Wird gespeichert und angezeigt** – keine Buchung liest sie. Die Seite *Umsatzsteuer-Voranmeldung* zeigt Zahlen nur bei `'ist'`; der DATEV-Export nennt bei `'soll'` einen Hinweis |
+| VatMethod | TEXT | | `'ist'` oder `'soll'`; NULL und jeder andere Wert = nicht festgelegt (`db.contacts.vat_method`). Nur der eigene Kontakt trägt sie (`get_vat_method`); bei mehreren eigenen bestimmt sie, welcher die eigene Firma ist (`get_own_contact`). **Wird gespeichert und angezeigt** – keine Buchung liest sie. Die Seite *Umsatzsteuer-Voranmeldung* zeigt Zahlen nur bei `'ist'`; der DATEV-Export nennt bei `'soll'` einen Hinweis |
 | Website | TEXT | | Webseite (2.15.0), freier Text ohne Leerraum am Rand, höchstens 200 Zeichen (`WEBSITE_MAX_LENGTH`; länger lehnt das Speichern mit Klartext ab); NULL = keine (`db.contacts._website_value`). Das Formular führt sie unter „Kontakt & Sonstiges“ direkt unter der E-Mail; ein Beleg übernimmt die der eigenen Firma beim Speichern als Momentaufnahme (`Invoices.SellerWebsite`). Gelesen über den Namen (`website_of`). `update_contact(website=None)` lässt sie, wie sie ist |
 
 **3b. ContactAddresses** (1:n): `ID`, `ContactID` (NOT NULL, FK → Contacts, CASCADE), `AddressType` (`main`/`billing`/`delivery`, DEFAULT 'main'),

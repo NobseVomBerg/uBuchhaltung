@@ -525,6 +525,18 @@ def test_a_belegfeld_with_quotes_and_semicolons_stays_in_its_field():
     assert len(fields) == 124 and fields[_C_BELEG] == 'A";BC'
 
 
+def test_no_control_character_of_the_books_reaches_the_stack():
+    """Beleg-Nr., Buchungstext und Währung mit jedem Steuerzeichen (U+0000 bis U+001F, U+007F bis U+009F): In der Datei stehen davon nur die Zeilenenden, und keines wird zu einem „?“."""
+    every = ''.join(map(chr, [*range(0x20), *range(0x7F, 0xA0)]))
+    rows = [list(_row(number, EXPENSE, BANK, -1.0, None, 'purpose_first')) for number in (1, 2, 3)]
+    rows[0][16], rows[1][15], rows[2][12] = f'{every}R{every}1', f'{every}Miete', f'{every}EUR'
+    csv_bytes, exported = datev.export_to_datev(rows, NUMBERS, '2026-07-01', '2026-07-31')
+    assert exported == [1, 2, 3] and csv_bytes.count(b'\r\n') == 5                                   # Vorlauf, Überschrift und die drei Zeilen
+    assert not set(csv_bytes.replace(b'\r\n', b'')) & {*range(0x20), 0x7F, ord('?')}
+    lines = csv_bytes.decode('cp1252').split('\r\n')[2:5]
+    assert [next(_csv.reader([line], delimiter=';', quotechar='"'))[_C_BELEG] for line in lines] == ['-R-1', 'B2', 'B3']     # U+0002 ist ein Trennstrich
+
+
 # ── Der Buchungstext ─────────────────────────────────────────────────────────
 
 def _text_of(text):

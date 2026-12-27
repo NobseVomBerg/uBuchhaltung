@@ -922,18 +922,18 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         tax_rows = (
             f'<tr><td>Steuersatz (%):</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_rate" id="tax_rate"'
-            f' value="{_html.escape(str(edit_trans[13] * 100), quote=True) if edit_trans and edit_trans[13] and isinstance(edit_trans[13], (int, float)) else ""}"'
+            f' value="{_html.escape(_rate_text(edit_trans[13]), quote=True) if edit_trans and isinstance(edit_trans[13], (int, float)) else ""}"'
             f' placeholder="z.B. 19 für 19%"></td></tr>'
             f'<tr><td>Steuerbetrag:</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_amount" id="tax_amount"'
-            f' value="{_html.escape(str(edit_trans[14]), quote=True) if edit_trans and edit_trans[14] else ""}"></td></tr>')
+            f' value="{_html.escape(_tax_text(edit_trans[14]), quote=True) if edit_trans and edit_trans[14] else ""}"></td></tr>')
     tax_rows += (
         f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"'
         f' value="{_html.escape(str(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
 
     s+= f'''
                     {accounting_rows}
-                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{_html.escape(str(edit_trans[11] if edit_trans else prefill.get("amount", "")), quote=True)}" required></td></tr>
+                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{_html.escape(split_amount_text(edit_trans[11]) if edit_trans else str(prefill.get("amount", "")), quote=True)}" required></td></tr>
                     <tr><td>Währung:</td><td><input type="text" name="currency" value="{_html.escape(str(edit_trans[12])) if edit_trans and edit_trans[12] else "EUR"}" size="5"></td></tr>
                     {tax_rows}
                     {invoice_row}

@@ -27,10 +27,9 @@ from .pages_worktime import _persons, note_script, saved_note, zeiten_submenu
 
 def _own_address(db: Database):
     """Eigene Adresse (Firmensitz) als einzeiliger String für den Startpunkt-Default."""
-    own = list(db.fetch_contacts(contact_type='own'))
-    if not own:
+    r = db.get_own_contact()
+    if not r:
         return ''
-    r = own[0]
     parts = [r[5], f"{r[6] or ''} {r[7] or ''}".strip()]   # Straße, PLZ Ort
     return ", ".join(p for p in parts if p and p.strip())
 

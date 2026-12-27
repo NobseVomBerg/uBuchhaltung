@@ -45,7 +45,7 @@
 - **Rechnungskette** (Forderung, „Wartekonto an Erlöskonto“, Gegenbuchung einer Stornorechnung; `booking_kind`): kein Schlüssel, in Spalte 40
   der Satz an jeder Umsatzsteuer-Zeile mit Satz über 0. Leistungsdatum (114) nur an der Forderung – das Ende des Leistungszeitraums der Rechnung, sonst ihr Leistungsdatum (`get_datev_invoice_data`, `service_period`); Land (119) an der Kette (leer/D/Deutschland
   = DE, ohne Rechnung DE); Spalte 115 leer (`DateTax` setzt der Handler).
-- Belegfeld 1 ohne Leerzeichen, bis 36 Zeichen. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
+- Belegfeld 1 (`datev_keys.beleg_field`) ohne Leerraum, Steuerzeichen und unsichtbare Formatzeichen, bis 36 Zeichen; jeder Strich, als der ein Bindestrich aus einem PDF ankommt (`_HYPHENS`: weicher Trennstrich, geschützter Bindestrich, U+0002 am Zeilenende …), wird zu „-“ und fällt nie weg. Buchungstext (Spalte 13): Steuerzeichen vor dem Kürzen auf 60 Zeichen zu Leerzeichen.
 - **Angaben der Quelle** (`BookingSources`, `get_booking_sources`, streng gelesen): `sort_for_stack` ordnet stabil nach
   (Datum, Zeitpunkt, Rang, Gruppe, Satznummer) – mit Quelle `Stamp`, `SourceGroup` als Zahl und `SourceRow`, aber nur wenn der Tag des `Stamp` das
   Buchungsdatum ist (sonst hat jemand es geändert: Rang 1, `Datum 00:00:00`). Grenze: In älteren Jahren ordnet die Quelle einzelne Zeilen
@@ -388,8 +388,9 @@
     Vorzeichen von Betrag und Steuer (`revenue_side`, EINE Stelle – auch die Summen der gelesenen Sätze zählen sie so). Sie läuft durch die Erlösregeln und die Regeln zu Herkunft
     und Datum wie jede Zahlungsumbuchung: Bei 19 oder 7 % mit passender Steuer mindert sie Kz 81 bzw. 86 in dem Zeitraum, in dem sie gebucht ist (die Kennzahl kann negativ werden),
     sonst steht sie mit Minuszeichen unter ihrem Grund (`other_rate`, `other_date`, `no_bank` …). „Erlöskonto an Debitor“ und 6884–6892 an ein Wartekonto bleiben
-    `transfer_other` (die EÜR liest sie nicht als Rücknahme), ebenso eine Umbuchung der Kette ohne Erlös (ohne Steuer neutral). Anlage ↔ Erfolgskonto neutral (mit Steuer
-    `tax_other`). Privat ↔ Erfolgskonto `private_transfer` – bis auf „Privat an Erlöskonto“ (4000–4999) mit Steuer in einem Satz, den die EÜR liest (unter einer Bankbewegung
+    `transfer_other` (die EÜR liest sie nicht als Rücknahme), ebenso eine Umbuchung der Kette ohne Erlös (ohne Steuer neutral). Anlage ↔ Erfolgskonto ohne
+    Steuer neutral (Abschreibung, Restbuchwert), mit Steuer `transfer_other` (eine Inzahlunggabe „0520 an 4845“) – ebenso jeder andere Satz der Sektion 3 (AfA alter Form ohne Gegenkonto), nie Vorsteuer. Die
+    EÜR rechnet eigenständige Sätze dieser Art ohne Steuer (Sektion 3; mit der Kasse oder 1460 als Konto oder Gegenkonto ist auch ein Satz des AfA-Plans für sie eine Zahlung); die gebuchte kommt aus `EuerEntry.booked_tax`/`booked_rate`. Privat ↔ Erfolgskonto `private_transfer` – bis auf „Privat an Erlöskonto“ (4000–4999) mit Steuer in einem Satz, den die EÜR liest (unter einer Bankbewegung
     oder auf einer Kasse), den Privatanteil einer Zahlung („2100 an 4640“): Er zählt nach den Erlösregeln und den Regeln zu Herkunft und Datum, mit dem gebuchten Betrag. Ohne Steuer,
     in der Gegenrichtung, gegen ein anderes Konto (auch 6884–6892) und eigenständig ohne Kasse bleibt es `private_transfer`. Beide Regeln zählen genau, was die EÜR als Umsatzsteuer führt (`_euer_totals`; `tests/test_euer_revenue_reversal.py`,
     `test_the_private_share_of_a_payment_counts_in_81_and_the_reconciliation_adds_up`). Jede andere Umbuchung neutral, mit Steuer oder Erlöskonto `transfer_other`.
@@ -427,7 +428,7 @@
      `PAYMENT_UNREADABLE` (das Zahlungsdatum ist nicht lesbar), `DOCUMENT_AFTER_PAYMENT` (das Datum liegt nach der Zahlung), `DOCUMENT_TOO_OLD` (mehr als 366 Tage davor); jeder steht mit seinem Vermerk in der Standardansicht der Seite für das
      Vorsteuer-Datum.
   3. Sonst das Datum des Satzes (`ORIGIN_OWN`).
-  Ein Satz „trägt Vorsteuer“ (`is_input_tax_entry`), wenn Betrag und Steuer lesbar sind, die Steuer ≠ 0 ist, die Form weder Spiegel noch Umbuchung ist und das Zweckkonto ein Aufwands-
+  Ein Satz „trägt Vorsteuer“ (`is_input_tax_entry`), wenn Betrag und Steuer lesbar sind, die Steuer ≠ 0 ist, die Form weder Spiegel noch Umbuchung ist (auch kein anderer Satz der Sektion 3, eine AfA alter Form) und das Zweckkonto ein Aufwands-
   oder Anlagekonto (`datev_keys.is_expense_or_asset_number`) – genau die Sätze, die die Regel „Aufwand oder Anlage mit Steuer“ der Zuordnung oben auf Kz 66 oder einen der drei Gründe der Vorsteuer verteilt. Nur er zählt nach seinem Vorsteuer-Datum; ein Betrag oder eine Steuer, die nicht lesbar ist, bleibt
   `unreadable`. Ein solcher Satz zählt im Zeitraum von M (Kz 66 oder einer der Gründe `tax_without_rate`, `input_other_rate`, `rate_tax_mismatch`) und liest ihn die Seite für einen
   anderen Zeitraum, steht er dort unter `input_other_period` („Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort)“) – nie in Kz 66.
@@ -458,7 +459,7 @@
   Kennzahl hat ihn – er bleibt dort eine Abweichung (`test_input_tax_that_never_counts_in_kz_66_stays_a_deviation_where_the_euer_has_it`: 120,00 € mit 20,00 € zu 20 %, bezahlt am 10.3., gesetzt auf den 20.4. – März B = 0 und Abweichung 20,00 €, April
   `input_other_rate`). `recon_difference` = `recon_page` + A − B − `recon_euer` (Beispiel von Hand: 19,00 € Vorsteuer im Dezember gezählt, im Januar
   bezahlt – Dezember: A = 19,00 €, Januar: B = 19,00 €, beide Monate Abweichung 0,00 €; `test_input_tax_counted_in_december_and_paid_in_january_stands_once_and_both_reconciliations_close`). Sie geht auf, wenn nichts unter „Nicht zugeordnet“ steht; ein Posten dort, den die
-  EÜR liest und der Steuer trägt, zeigt sich als Abweichung (so auch ein Satz mit anderem Datum als seine Bankbewegung, der keine Vorsteuer trägt – `other_date`; Vorsteuer, die mit einem anderen Vorsteuer-Datum in Kz 66 zählt, gleichen A und B aus). 6884–6892 trennt sie nicht: Die EÜR führt die Steuer als Vorsteuer (positiv), die Seite als Kz 81 – dieselbe Summe, andere Einordnung. Ein
+  EÜR mit seiner Steuer liest, zeigt sich als Abweichung (so auch ein Satz mit anderem Datum als seine Bankbewegung, der keine Vorsteuer trägt – `other_date`; Vorsteuer, die mit einem anderen Vorsteuer-Datum in Kz 66 zählt, gleichen A und B aus); eine eigenständige Umbuchung Anlage ↔ Erfolgskonto mit Steuer nicht – ihre Steuer kennt die EÜR nicht. 6884–6892 trennt sie nicht: Die EÜR führt die Steuer als Vorsteuer (positiv), die Seite als Kz 81 – dieselbe Summe, andere Einordnung. Ein
   Satz, dessen Betrag, Steuerbetrag oder Steuersatz Text ist, bräche `_euer_totals` ab (wie `get_euer_data`): `get_ustva` lässt ihn in der Gegenrechnung aus; bei Text als Betrag
   oder Steuerbetrag steht er unter `unreadable`, ein Text als Steuersatz zählt wie ein Satz ohne Steuersatz (`tax_without_rate`, ohne Steuerbetrag `zero_rate`) – nie eine Ausnahme.
   Ist die Umsatzsteuer oder Vorsteuer der EÜR keine ganze Zahl (eine Kommazahl als Steuerbetrag im Bestand), bleiben `recon_euer` und `recon_difference` `None`, Seite und PDF
@@ -472,7 +473,8 @@
   A und B sind dort 0. Eine kleine Welt mit jeder Zeile der Tabelle (`input_date_world`): Die Abstimmung geht in jedem Monat und Quartal auf, jeder Satz mit Vorsteuer steht über das Jahr genau
   einmal in Kz 66. Feste Werte der SuSa-Welt (1. Quartal 2026: 81 = 400,00 €/76,00 €, 86 = 100,00 €/7,00 €, 66 = 21,57 €, 83 = 61,43 €, Abweichung 0,00 €) sind der Maßstab. `get_euer_data` ist durch das Herausziehen von `_euer_entries`/`_euer_totals` unverändert (SHA-256-Schnappschüsse –
   Code ändern, nie den Schnappschuss).
-- **Weitere Proben** (`tests/test_ustva.py`, dieselben Bestände und Zeiträume): Die Gegenzählung in SQL zählt über die Kontonummern und baut den Filter der eigenständigen Sätze nicht nach; unter `rate_tax_mismatch`,
+- **Weitere Proben** (`tests/test_ustva.py`, dieselben Bestände und Zeiträume): Jeder gelesene Satz trägt Betrag, Steuerbetrag und Steuersatz seiner Buchung (die Invarianten zählen nur, was gelesen ist); jede Form mit
+  jedem Kontenpaar und Steuer steht in einer Kennzahl oder unter einem Grund – nur die Forderung einer Rechnung nicht (`test_no_entry_with_tax_disappears_whatever_its_accounts_and_its_form`). Die Gegenzählung in SQL zählt über die Kontonummern und baut den Filter der eigenständigen Sätze nicht nach; unter `rate_tax_mismatch`,
   `input_other_rate` und `tax_account` steht nichts (die Bestände entstehen über Wege der App); Zahl und Summe der unstimmigen Bankbewegungen sind die von `find_unbalanced_splits` über
   denselben Zeitraum; `form_tax` von 81 und 86 ist genau `base_whole` × 19 bzw. 7 % (ein ganzer Cent-Betrag), Kz 83 = `form_vat_total` − Kz 66, und `|vat_total − form_vat_total|` bleibt unter
   0,26 € plus 0,02 € je Satz in 81 und 86 (die Basis weicht je Satz um weniger als einen vollen Euro ab, dazu die Toleranz der Zuordnung).

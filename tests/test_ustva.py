@@ -244,7 +244,17 @@ ASSIGNMENTS = [
     ('T5-chain-without-tax', entry('transfer', 10000, 4405, '119.00'), expect(NEUTRAL, None, '119.00', '0')),
     ('T6-chain-with-tax', entry('transfer', 10000, 4405, '119.00', '19.00', 0.19), expect('transfer_other', 4405, '100.00', '19.00')),
     ('T7-asset-transfer', entry('transfer', 6220, 520, '400.00', asset_transfer=True), expect(NEUTRAL, None, '400.00', '0')),
-    ('T8-asset-transfer-with-tax', entry('transfer', 6220, 520, '400.00', '64.00', 0.16, asset_transfer=True), expect('tax_other', 520, '336.00', '64.00')),
+    ('T8-asset-transfer-with-tax', entry('transfer', 6220, 520, '400.00', '64.00', 0.16, asset_transfer=True), expect('transfer_other', 520, '336.00', '64.00')),
+    ('T8-trade-in-of-an-asset', entry('transfer', 520, 4845, '11900.00', '1900.00', 0.19, asset_transfer=True), expect('transfer_other', 4845, '10000.00', '1900.00')),
+    ('T8-trade-in-with-the-revenue-account-first', entry('transfer', 4845, 520, '-11900.00', '-1900.00', 0.19, asset_transfer=True),
+     expect('transfer_other', 520, '-10000.00', '-1900.00')),
+    ('T8-an-entry-of-the-depreciation-plan-is-no-payment-of-an-invoice', entry('transfer', 4405, 4400, '119.00', '19.00', 0.19, asset_transfer=True),
+     expect('transfer_other', 4400, '100.00', '19.00')),
+    ('T8-tax-without-a-rate', entry('transfer', 520, 4845, '11900.00', '1900.00', asset_transfer=True), expect('transfer_other', 4845, '10000.00', '1900.00')),
+    # Die AfA alter Form (Aufwandskonto, kein Gegenkonto) ist keine Zahlung: ohne Steuer neutral, mit Steuer nie Vorsteuer – auch nicht nach einem Vorsteuer-Datum
+    ('T7-depreciation-without-a-counter-account', entry('purpose_first', 6220, None, '-600.00', asset_transfer=True), expect(NEUTRAL, None, '-600.00', '0')),
+    ('T8-depreciation-without-a-counter-account', entry('purpose_first', 6220, None, '-119.00', '-19.00', 0.19, asset_transfer=True, input_date='2026-04-05', input_origin='set'),
+     expect('transfer_other', 6220, '-100.00', '-19.00')),
     # Privat an Erlöskonto mit Steuer (der Privatanteil einer Zahlung): nach den Erlösregeln; ohne Steuer, in der Gegenrichtung und gegen jedes andere Konto bleibt es beim Grund
     ('T9-private-to-revenue-with-tax', entry('transfer', 2100, 4645, '119.00', '19.00', 0.19), expect(KZ_81, 4645, '100.00', '19.00')),
     ('T9-private-to-revenue-at-7-percent', entry('transfer', 2100, 4630, '107.00', '7.00', 0.07), expect(KZ_86, 4630, '100.00', '7.00')),
@@ -1213,6 +1223,7 @@ INPUT_TAX_ENTRIES = [
     ('without-a-purpose-account', entry('purpose_first', None, 1800, '-119.00', '-19.00', 0.19), False),
     ('transfer', entry('transfer', 6815, 6850, '-119.00', '-19.00', 0.19), False),
     ('asset-transfer', entry('transfer', 6220, 520, '400.00', '64.00', 0.16, asset_transfer=True), False),
+    ('depreciation-without-a-counter-account', entry('purpose_first', 6220, None, '-119.00', '-19.00', 0.19, asset_transfer=True), False),
     ('mirror', entry('mirror_counter', 1800, 1810, '-500.00', '-95.00', 0.19), False),
     ('mirror-legacy', entry('mirror_legacy', 1810, 1800, '12.00', '1.00', 0.19), False),
 ]
@@ -1996,6 +2007,163 @@ def test_a_sale_of_an_asset_on_6885_counts_in_81_and_the_reconciliation_still_ad
         connection.close()
     assert (totals.vat_minor, totals.input_tax_minor) == (0, minor('19.00'))
     assert (report.recon_page, report.recon_euer, report.recon_difference) == (minor('19.00'), minor('19.00'), 0)
+
+
+# ── Umbuchungen zwischen Anlage- und Erfolgskonto mit Steuer: Die EÜR liest die eigenständigen ohne Steuer, die Voranmeldung nennt sie ──
+ASSET_TRANSFERS = [                                                                 # Konto, Gegenkonto, Betrag, Steuer, Satz; das Konto unter dem Grund und das Netto
+    pytest.param(520, 4845, '11900.00', '1900.00', 0.19, 4845, '10000.00', id='inzahlunggabe'),
+    pytest.param(4845, 520, '-11900.00', '-1900.00', 0.19, 520, '-10000.00', id='inzahlunggabe-erloeskonto-vorne'),
+    pytest.param(520, 6885, '11900.00', '1900.00', 0.19, 6885, '10000.00', id='inzahlunggabe-bei-buchverlust'),
+    pytest.param(520, 4300, '107.00', '7.00', 0.07, 4300, '100.00', id='zu-7-prozent'),
+    pytest.param(520, 4845, '11900.00', '1900.00', None, 4845, '10000.00', id='steuer-ohne-satz'),
+    pytest.param(6220, 520, '119.00', '19.00', 0.19, 520, '100.00', id='abschreibung-mit-steuer')]
+
+
+def unassigned_of(report):
+    """Die Gründe eines Berichts mit ihren Konten: ``[(Grund, Netto, Steuer, [Kontonummern])]``."""
+    return [(group.key, group.net, group.tax, [line.number for line in group.accounts]) for group in report.unassigned]
+
+
+@pytest.mark.parametrize('under_a_bank_movement', [False, True], ids=['eigenständig', 'unter-einer-bankbewegung'])
+@pytest.mark.parametrize('number, counter, amount, tax, rate, account, net', ASSET_TRANSFERS)
+def test_a_transfer_between_an_asset_and_a_result_account_with_tax_is_named_wherever_it_stands(db, number, counter, amount, tax, rate, account, net, under_a_bank_movement):
+    """Eine Umbuchung zwischen Anlage- und Erfolgskonto mit Steuer – eine Inzahlunggabe „0520 an 4845“ – steht unter „Nicht zugeordnet“, mit Konto, Netto und Steuer, wie
+    gebucht: in keiner Kennzahl und nie bei ``neutral``. Die EÜR kennt die Steuer einer eigenständigen nicht (Sektion 3): Dort geht die Abstimmung auf; unter einer Bankbewegung
+    liest sie die Steuer mit, und die Abstimmung zeigt sie."""
+    parent = raw_bank(db, '2026-03-10', account_id(db, 'Probe-Giro'), 0) if under_a_bank_movement else None
+    raw_entry(db, '2026-03-10', number, counter, minor(amount), form='transfer', parent=parent, rate=rate, tax=minor(tax))
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert unassigned_of(report) == [('transfer_other', minor(net), minor(tax), [account])]
+    assert (report.vat_total, report.input_tax.tax, report.neutral_count, report.read_count, report.read_tax) == (0, 0, 0, 1, minor(tax))
+    assert report.recon_difference == (-minor(tax) if under_a_bank_movement else 0)
+    assert {entry.booking_id: (entry.amount, entry.tax, entry.rate) for entry in read_entries(db, *PERIOD)} == stored_values(db)
+
+
+@pytest.mark.parametrize('number, counter, rate, tax', [(6220, 520, None, None), (4855, 520, None, None), (520, 4845, None, 0), (520, 4845, 0.19, 0)])
+def test_a_transfer_between_an_asset_and_a_result_account_without_tax_stays_neutral(db, number, counter, rate, tax):
+    """Die Abschreibung, der Restbuchwert beim Abgang und jede andere Umbuchung dieser Art ohne Steuerbetrag: kein Posten unter „Nicht zugeordnet“."""
+    raw_entry(db, '2026-03-10', number, counter, minor('500.00'), form='transfer', rate=rate, tax=tax)
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert report.unassigned == () and (report.neutral_count, report.neutral_net) == (1, minor('500.00'))
+
+
+def test_a_tax_that_cannot_be_read_at_a_transfer_between_an_asset_and_a_result_account_is_named(db):
+    raw_entry(db, '2026-03-10', 520, 4845, minor('11900.00'), form='transfer', rate=0.19, tax='x')
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert unassigned_of(report) == [('unreadable', 0, 0, [None])] and report.recon_difference == 0
+
+
+def planned_depreciation(db, booking_id, year=2026):
+    """Eine Planzeile der AfA, die auf den Satz ``booking_id`` verweist (eine Anlage je Planzeile)."""
+    asset = db.insert_asset(f'Gerät {booking_id}', '2026-01-10', 1800.0, 3, coa_id=coa(db, 520))
+    raw(db, "INSERT INTO AssetDepreciations (Asset_ID, Year, DepreciationAmount, BookValue, Booking_ID, Status, BookedAt) VALUES (?, ?, 1000000, 17000000, ?, 'posted', '2026-03-31')",
+        asset, year, booking_id)
+
+
+@pytest.mark.parametrize('account', ['Probe-Giro', 'Kasse'])
+@pytest.mark.parametrize('set_date', [None, '2026-04-20'])
+def test_a_depreciation_of_the_plan_without_a_counter_account_never_counts_as_input_tax(db, account, set_date):
+    """Eine AfA alter Form (Aufwandskonto auf einem Bank- oder Kassenkonto, kein Gegenkonto) ist keine Zahlung. Trägt sie eine Steuer, steht sie unter „Nicht zugeordnet“ – nicht in Kz 66,
+    nicht auf der Seite für das Vorsteuer-Datum, und ein gesetztes Datum bringt sie in keinen anderen Zeitraum."""
+    booking = raw_entry(db, '2026-03-31', 6220, None, minor('-119.00'), rate=0.19, tax=minor('-19.00'), account=account_id(db, account))
+    planned_depreciation(db, booking)
+    if set_date:
+        assert db.set_input_tax_date(booking, set_date)
+    march, april = db.get_ustva(2026, 3, 'monat'), db.get_ustva(2026, 4, 'monat')
+    for report in (march, april):
+        check_invariants(report)
+    assert unassigned_of(march) == [('transfer_other', minor('-100.00'), minor('-19.00'), [6220])] and march.recon_difference == 0
+    assert april.read_count == 0 and march.input_hint_count == 0
+    reviews = [db.get_input_tax_review(2026, month, 'monat', all_rows=True) for month in (3, 4)]
+    assert [review.rows for review in reviews] == [(), ()]
+    assert [[(row.booking_id, row.reason) for row in review.set_rows] for review in reviews] == [[(booking, 'not_input_tax')] if set_date else []] * 2   # sichtbar: Es wirkt nicht
+
+
+def test_an_entry_of_the_plan_paid_from_the_cash_account_counts_as_the_payment_the_euer_reads(db):
+    """Berührt ein Satz des AfA-Plans die Kasse („6220 an 1600“), liest die EÜR ihn als Kassensatz mit seiner Steuer – die Voranmeldung auch, nach dem Vorsteuer-Datum."""
+    booking = raw_entry(db, '2026-03-31', 6220, 1600, minor('-119.00'), rate=0.19, tax=minor('-19.00'))
+    planned_depreciation(db, booking)
+    assert db.set_input_tax_date(booking, '2026-04-20')
+    march, april = db.get_ustva(2026, 3, 'monat'), db.get_ustva(2026, 4, 'monat')
+    assert unassigned_of(march) == [('input_other_period', minor('-100.00'), minor('-19.00'), [6220])] and april.input_tax.tax == minor('19.00')
+    assert (march.recon_difference, april.recon_difference) == (0, 0) and db.get_input_tax_review(2026, 4, 'monat').set_rows == ()
+
+
+def stored_values(db):
+    """Betrag, Steuerbetrag und Steuersatz jedes Buchungssatzes, wie sie in ``Bookings`` stehen (eine leere Steuer ist 0)."""
+    with closing(sqlite3.connect(db.db_name)) as con:
+        return {row[0]: row[1:] for row in con.execute("SELECT ID, Amount, COALESCE(TaxAmount, 0), COALESCE(TaxRate, 0) FROM Bookings WHERE BookingType = 'entry'")}
+
+
+def read_entries(db, first, last):
+    """Die Sätze, die die Voranmeldung im Zeitraum liest (``Database._ustva_read``)."""
+    with closing(db._get_connection()) as connection:
+        return db._ustva_read(connection.cursor(), first, last).entries
+
+
+@pytest.mark.parametrize('name', WORLD_NAMES)
+def test_every_entry_is_read_with_the_amount_the_tax_and_the_rate_of_the_books(worlds, name):
+    """Die Invarianten zählen, was gelesen ist. Hier steht dagegen, was gebucht ist: Jeder gelesene Satz trägt Betrag, Steuerbetrag und Steuersatz seiner Buchung – kein Leser lässt etwas
+    davon weg."""
+    stored = stored_values(worlds[name])
+    entries = [entry for year in (2025, 2026) for entry in read_entries(worlds[name], f'{year}-01-01', f'{year}-12-31')]
+    assert entries and [(entry.amount, entry.tax, entry.rate) for entry in entries] == [stored[entry.booking_id] for entry in entries]
+
+
+FORMS = ('purpose_first', 'liquid_first', 'transfer', 'mirror_coa', 'mirror_counter', 'mirror_legacy', None)
+NUMBERS = (None, 520, 1406, 1460, 1600, 1800, 1810, 2100, 3150, 3806, 4184, 4185, 4300, 4340, 4345, 4400, 4405, 4645, 4736, 4845, 4855, 6220, 6815, 6885, 10000)
+
+
+def is_receivable(form, *numbers):
+    """Die Forderung einer Rechnung: eine Umbuchung zwischen einem Debitor und einem Wartekonto (ohne Form gilt ein Satz mit zwei Konten, von denen keines ein Geldkonto ist, als eine)."""
+    return form in ('transfer', None) and 10000 in numbers and any(number in WAITING for number in numbers)
+
+
+@pytest.mark.parametrize('under_a_bank_movement', [False, True], ids=['eigenständig', 'unter-einer-bankbewegung'])
+def test_no_entry_with_tax_disappears_whatever_its_accounts_and_its_form(db, under_a_bank_movement):
+    """Jede Form mit jedem Kontenpaar und 19,00 € Steuer: Der Satz steht in einer Kennzahl oder unter einem Grund, mit seiner Steuer. Nur die eigenständige Forderung einer Rechnung liest die
+    Seite nicht – die Steuer entsteht dort erst mit der Zahlung."""
+    parent = raw_bank(db, '2026-03-10', account_id(db, 'Probe-Giro'), 0) if under_a_bank_movement else None
+    ids = {number: coa(db, number) if number else None for number in NUMBERS}
+    if ids[10000] is None:
+        db.insert_chart_of_accounts(1, 10000, 'Debitoren', 'Test')
+        ids[10000] = coa(db, 10000)
+    assert all(ids[number] for number in NUMBERS if number)
+    combinations = [(form, number, counter) for form in FORMS for number in NUMBERS for counter in NUMBERS]
+    with closing(sqlite3.connect(db.db_name)) as con:
+        first = con.execute('SELECT COALESCE(MAX(ID), 0) + 1 FROM Bookings').fetchone()[0]
+        con.executemany("INSERT INTO Bookings (ID, DateBooking, COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, BookingType, ParentBooking_ID, EntryForm, Currency) "
+                        "VALUES (?, '2026-03-10', ?, ?, 1190000, 0.19, 190000, 'entry', ?, ?, 'EUR')",
+                        [(first + index, ids[number], ids[counter], parent, form) for index, (form, number, counter) in enumerate(combinations)])
+        con.commit()
+    by_id = {first + index: combination for index, combination in enumerate(combinations)}
+    entries = read_entries(db, *PERIOD)
+    missing = {by_id[booking_id] for booking_id in by_id.keys() - {entry.booking_id for entry in entries}}
+    assert missing == (set() if under_a_bank_movement else {combination for combination in combinations if is_receivable(*combination)})
+    placed = {by_id[entry.booking_id]: assign(entry, *PERIOD) for entry in entries}
+    assert not [combination for combination, place in placed.items() if place.target == NEUTRAL or abs(place.tax) != minor('19.00')]
+    check_invariants(db.get_ustva(2026, 3, 'monat'))
+
+
+@pytest.mark.parametrize('form', FORMS)
+def test_no_tax_of_an_entry_of_the_depreciation_plan_disappears_or_counts_as_input_tax(db, form):
+    """Dasselbe für die Sätze, auf die eine Planzeile der AfA verweist – die liest die EÜR in jeder Form ohne Steuer. Nur wer ein Kassenkonto oder 1460 berührt, ist auch für die EÜR eine Zahlung."""
+    combinations = [(6220, None), (None, 6220), (6220, 520), (520, 6220), (6220, 3150), (6220, 1800), (1800, 6220), (None, None), (4405, 4400), (4400, 4405), (2100, 4645)]
+    booked = {}
+    for number, counter in combinations:
+        booking = raw_entry(db, '2026-03-10', number, counter, minor('119.00'), form=form, rate=0.19, tax=minor('19.00'))
+        planned_depreciation(db, booking)
+        booked[booking] = (number, counter)
+    entries = read_entries(db, *PERIOD)
+    assert {entry.booking_id for entry in entries} == set(booked) and all(entry.tax == minor('19.00') for entry in entries)
+    places = {booked[entry.booking_id]: assign(entry, *PERIOD).target for entry in entries}
+    assert not {NEUTRAL, KZ_66, KZ_81, KZ_86, INPUT_OTHER_PERIOD, *INPUT_REASONS} & set(places.values()), places
+    report = db.get_ustva(2026, 3, 'monat')
+    check_invariants(report)
+    assert report.recon_difference == 0
 
 
 def test_the_private_share_of_a_payment_counts_in_81_and_the_reconciliation_adds_up(db):
