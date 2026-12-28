@@ -2823,12 +2823,12 @@ def test_the_submenu_lists_the_voranmeldung_as_the_fifth_page(db):
     assert [key for key, _path, _label in REPORT_PAGES] == ['bwa', 'euer', 'susa', 'liquiditaet', 'ustva']
     assert REPORT_PAGES[-1] == ('ustva', '/ustva', 'USt-Voranmeldung')
     assert reports_submenu('ustva') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
-                                        '<a href="/liquiditaet">Liquidität</a> | <span id="ActivePage">USt-Voranmeldung</span>')
+                                        '<a href="/liquiditaet">Liquidität</a> | <span class="activePage">USt-Voranmeldung</span>')
     page = page_of(db, 2026, 3, 'monat')
-    assert reports_submenu('ustva') in page and '<span id="ActivePage">Auswertungen</span>' in Header1('bwa')
-    assert page.index('Auswertungen</span>') < page.index('<span id="ActivePage">USt-Voranmeldung</span>') < page.index("<div class='header3'>")
+    assert reports_submenu('ustva') in page and '<span class="activePage">Auswertungen</span>' in Header1('bwa')
+    assert page.index('Auswertungen</span>') < page.index('<span class="activePage">USt-Voranmeldung</span>') < page.index("<div class='header3'>")
     for key, _path, _label in REPORT_PAGES[:-1]:
-        assert '<span id="ActivePage">USt-Voranmeldung</span>' not in reports_submenu(key) and '<a href="/ustva">USt-Voranmeldung</a>' in reports_submenu(key)
+        assert '<span class="activePage">USt-Voranmeldung</span>' not in reports_submenu(key) and '<a href="/ustva">USt-Voranmeldung</a>' in reports_submenu(key)
 
 
 @pytest.mark.parametrize('method, text, other', [('soll', USTVA_SOLL_TEXT, USTVA_UNSET_TEXT), (None, USTVA_UNSET_TEXT, USTVA_SOLL_TEXT)])

@@ -75,6 +75,42 @@ def test_mail_without_a_message_text_uses_the_default_text_with_the_invoice_numb
     assert f'die Rechnung {INVOICE_NUMBER}' in text and text.rstrip().endswith('Eigene Firma GmbH')
 
 
+ASKS = 'Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer innerhalb der angegebenen Zahlungsfrist.'
+ASKS_LATE = 'Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer.'              # die Frist ist vorbei
+ASKS_FOR_THE_REST = 'Bitte überweisen Sie den offenen Betrag von 38,00 EUR unter Angabe der Rechnungsnummer innerhalb der angegebenen Zahlungsfrist.'
+ASKS_FOR_THE_REST_LATE = 'Bitte überweisen Sie den offenen Betrag von 38,00 EUR unter Angabe der Rechnungsnummer.'
+PAID = 'Der Rechnungsbetrag ist bereits beglichen.'
+SETTLED = 'Der Betrag wird verrechnet bzw. erstattet.'
+
+
+@pytest.mark.parametrize('columns, note', [
+    ({'Status': 'sent'}, ASKS), ({'Status': 'overdue'}, ASKS_LATE),
+    ({'Status': 'sent', 'AmountDue': 380000}, ASKS_FOR_THE_REST), ({'Status': 'overdue', 'AmountDue': 380000}, ASKS_FOR_THE_REST_LATE),
+    ({'Status': 'paid', 'AmountDue': 0}, PAID), ({'Status': 'sent', 'AmountDue': 0}, PAID),
+    ({'Status': 'cancelled'}, None), ({'Status': 'cancelled', 'AmountDue': 0}, None),
+    ({'Status': 'sent', 'PaymentMeans': '10'}, None), ({'Status': 'sent', 'PaymentMeans': '48'}, None), ({'Status': 'sent', 'PaymentMeans': 'unlesbar'}, None),
+    ({'Status': 'paid', 'AmountDue': 0, 'PaymentMeans': '10'}, PAID),
+    ({'Status': 'sent', 'SumGross': -2380000, 'AmountDue': -2380000}, SETTLED), ({'Status': 'sent', 'SumGross': 0, 'AmountDue': 0}, None),
+], ids=['versendet', 'überfällig', 'teilbezahlt', 'teilbezahlt-überfällig', 'bezahlt', 'nichts-mehr-offen', 'storniert', 'storniert-ohne-Rest',
+        'bar', 'Karte', 'Zahlungsart-unlesbar', 'bar-bezahlt', 'Gutschrift', 'null-Euro'])
+def test_the_standard_text_asks_for_money_only_where_a_transfer_is_still_due(mail, columns, note):
+    for name, value in columns.items():
+        set_column(mail.db, mail.invoice, name, value)
+    assert send(invoice_id=mail.invoice, **MAIL) == {'success': True}
+    body = [p for p in mail.smtp.sent[0].walk() if p.get_content_type() == 'text/plain'][0].get_payload(decode=True).decode('utf-8')
+    paragraphs = body.split('\n\n')
+    assert paragraphs[1] == f'anbei erhalten Sie die Rechnung {INVOICE_NUMBER}.' and paragraphs[-2] == 'Bei Rückfragen stehen wir Ihnen gerne zur Verfügung.'
+    assert paragraphs[2:-2] == ([note] if note else [])
+
+
+def test_an_own_text_goes_out_as_it_is_whatever_is_still_open(mail):
+    for status, due in (('sent', 2380000), ('paid', 0)):
+        set_column(mail.db, mail.invoice, 'Status', status)
+        set_column(mail.db, mail.invoice, 'AmountDue', due)
+        send(invoice_id=mail.invoice, message_text='Anbei Ihre Rechnung.', **MAIL)
+        assert [p for p in mail.smtp.sent[-1].walk() if p.get_content_type() == 'text/plain'][0].get_payload(decode=True).decode('utf-8') == 'Anbei Ihre Rechnung.'
+
+
 def test_mail_attaches_the_pdf_even_if_the_stored_path_is_not_right_any_more(mail):
     set_column(mail.db, mail.invoice, 'PDFPath', '/umgezogen/rechnung.pdf')                    # der Datenordner ist umgezogen: Fallback über das Namensschema
     assert send(invoice_id=mail.invoice, **MAIL) == {'success': True}

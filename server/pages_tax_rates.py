@@ -130,7 +130,7 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
     default_revenue = ' und '.join(f'{pct_text(rate)} %' for rate in MIXED_TAX_RATES)
 
     s = Header1('masterdata')
-    s += Header2('<a href="/masterdata">Stammdaten</a> → <span id="ActivePage">🧾 Steuersätze</span>')
+    s += Header2('<a href="/masterdata">Stammdaten</a> → <span class="activePage">🧾 Steuersätze</span>')
     s += Header3()
 
     if edit:

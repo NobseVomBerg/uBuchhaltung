@@ -92,9 +92,9 @@ def _entity_type(value, default='company'):
 # ── Helper: option builders ───────────────────────────────────────────────────
 
 def _checkbox_grid(items, name, active_keys, wide=False):
-    """Render a list of (key, label) tuples as a 3-column CSS-grid div. Ein gespeicherter Schlüssel, den die Liste nicht kennt, steht angehakt dahinter –
+    """Kontrollkästchen aus ``(Schlüssel, Text)`` in einem Raster mit so vielen Spalten, wie in die Maske passen. Ein gespeicherter Schlüssel, den die Liste nicht kennt, steht angehakt dahinter –
     sonst ginge er beim nächsten Speichern still verloren.
-    wide=True uses .check-grid-wide (200px columns) for longer labels.
+    ``wide=True``: breitere Spalten (``.check-grid-wide``) für längere Texte.
     """
     css_class = 'check-grid-wide' if wide else 'check-grid'
     known = dict(items)
@@ -655,7 +655,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
     contacts = db.fetch_contacts(contact_type=contact_type_filter, entity_type=entity_type_filter)
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> -> <span id="ActivePage">👥 Kontakte</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> -> <span class="activePage">👥 Kontakte</span>'
     s += Header2(submenu)
 
     header3 = '''
@@ -697,7 +697,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
         )
     else:
         entity_type  = _entity_type(new_entity_type)
-        entity_label = "<span style=\"font-size: 0.8em;\">🏢</span> Unternehmen</span>" if entity_type == 'company' else "<span style=\"font-size: 0.8em;\">👤 Person</span>"
+        entity_label = "<span style=\"font-size: 0.8em;\">🏢</span> Unternehmen" if entity_type == 'company' else "<span style=\"font-size: 0.8em;\">👤 Person</span>"
         form_title   = f'Neuer Kontakt: {entity_label}'
         form_html    = _contact_form(db, form_action='/masterdata/contacts/add',
                                      entity_type=entity_type)
@@ -776,7 +776,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
     s += '<div class="gridLeftCol" style="order:1">'
     type_labels = dict(CONTACT_TYPES)
 
-    s += "<table>"
+    s += '<table class="compactList">'
     s += ("<tr><th>ID</th><th>Entität</th><th>Typ</th><th>Anzeigename</th>"
           "<th>Kd-Nr.</th><th>Kürzel</th><th>Position / Firma</th><th>E-Mail</th><th>Telefon</th><th>Aktionen</th></tr>")
 
@@ -827,7 +827,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
         s += f"<td>{cust_nr}</td>"
         s += f"<td><code>{abbreviation_val or ''}</code></td>"
         s += f"<td>{position_cell}</td>"
-        s += f"<td>{email}</td>"
+        s += f"<td>{email.replace('@', '@<wbr>')}</td>"                              # eine lange Adresse darf hinter dem @ umbrechen
         s += f"<td>{phone}</td>"
         s += f"<td>"
         s += f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/contacts/edit?id={cid}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"

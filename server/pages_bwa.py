@@ -115,7 +115,7 @@ def _esc(value) -> str:
 def reports_submenu(active: str) -> str:
     """Das Untermenü der Auswertungen für ``Header2``: ein Link je Seite von ``REPORT_PAGES``, mit „ | “ getrennt; die aktive Seite
     (``active`` ist ihr Schlüssel) steht als Text, wie in den Stammdaten."""
-    return ' | '.join(f'<span id="ActivePage">{_esc(label)}</span>' if key == active else f'<a href="{_esc(path)}">{_esc(label)}</a>'
+    return ' | '.join(f'<span class="activePage">{_esc(label)}</span>' if key == active else f'<a href="{_esc(path)}">{_esc(label)}</a>'
                       for key, path, label in REPORT_PAGES)
 
 

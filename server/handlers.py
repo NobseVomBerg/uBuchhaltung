@@ -48,12 +48,12 @@ from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
 from db.contacts import VAT_METHOD_ERROR, ContactRefused, document_tax_id, vat_method
 from db.core import DeleteRefused, fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
-from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
-                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end,
+from db.invoices import (InvoiceCol, InvoiceNotDeletable, PAYMENT_MEANS_DEFAULT, QUOTE_STAYS_CONVERTED_MESSAGE,
+                         QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end, payment_means_code,
                          stored_payment_means)
 from db.invoice_lock import (CHANGED_MESSAGE, DocumentNotFound, EDITABLE_STATUSES, InvoiceLocked, STATUS_LABELS,
                              bank_snapshot, buyer_snapshot, seller_snapshot, status_group)
-from db.invoice_storno import NO_COUNTER_BOOKING_HINT
+from db.invoice_storno import NO_COUNTER_BOOKING_HINT, STORNO_PAYMENT_TEXT
 from db.invoice_versions import CorrectionInvalid
 from db.invoice_payments import ENTRY_CHANGED, PAYMENT_MARK, RECEIVABLE_STATUSES, SKONTO_ACCOUNT_NUMBERS, SKONTO_REFUND, AssignmentGone, BankChangeRefused, PaymentRemovalRefused
 from db.invoice_repair import REBUILD_WARNING
@@ -5317,6 +5317,26 @@ def _save_error_text(exc):
     return f'Speichern fehlgeschlagen: {reason} – es wurde nichts gespeichert.'
 
 
+MAIL_PAID_NOTE = 'Der Rechnungsbetrag ist bereits beglichen.'
+
+
+def _mail_payment_note(invoice):
+    """Der Satz zur Zahlung im Standardtext der Mail zu einer Rechnung, '' für keinen. Um Geld bittet er nur, wo per Überweisung noch etwas zu zahlen ist – ist ein Teil schon bezahlt, um
+    den Rest. Eine Gutschrift und eine Stornorechnung fordern nichts, eine stornierte, bar oder mit Karte bezahlte Rechnung auch nicht."""
+    gross, due, status = (invoice[column] for column in (InvoiceCol.SUM_GROSS, InvoiceCol.AMOUNT_DUE, InvoiceCol.STATUS))
+    if is_storno_row(invoice) or is_credit_note_row(invoice):
+        return STORNO_PAYMENT_TEXT
+    if status == 'cancelled' or not gross:
+        return ''
+    if status == 'paid' or due <= 0:
+        return MAIL_PAID_NOTE
+    if payment_means_code(invoice[InvoiceCol.PAYMENT_MEANS]) != PAYMENT_MEANS_DEFAULT:
+        return ''
+    what = 'den Rechnungsbetrag' if due >= gross else f"den offenen Betrag von {fmt_eur(due, symbol=False)} {invoice[InvoiceCol.CURRENCY] or 'EUR'}"
+    deadline = '' if status == 'overdue' else ' innerhalb der angegebenen Zahlungsfrist'                              # bei „überfällig“ ist sie schon vorbei
+    return f'Bitte überweisen Sie {what} unter Angabe der Rechnungsnummer{deadline}.'
+
+
 def handle_send_invoice_email(post_body: bytes):
     """Send invoice via email
     
@@ -5368,7 +5388,8 @@ def handle_send_invoice_email(post_body: bytes):
             sender_name=sender_name,
             sender_email=sender_email,
             message_text=message_text,
-            storno=is_storno_row(invoice)
+            storno=is_storno_row(invoice),
+            payment_note=_mail_payment_note(invoice)
         )
         
         if success:

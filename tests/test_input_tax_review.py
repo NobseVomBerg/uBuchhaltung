@@ -802,8 +802,8 @@ def test_the_page_has_no_menu_entry_of_its_own_and_the_same_marks_as_the_voranme
     own_company(db)
     page = review_page(db, 2026, 3, 'monat')
     assert page.startswith(Header1('bwa') + Header2(reports_submenu('ustva')) + Header3())
-    assert '<span id="ActivePage">Auswertungen</span>' in page and '<span id="ActivePage">USt-Voranmeldung</span>' in page and page.count('id="ActivePage"') == 2
-    assert page.index('<span id="ActivePage">Auswertungen</span>') < page.index('<span id="ActivePage">USt-Voranmeldung</span>') < page.index("<div class='header3'>&nbsp;</div>")
+    assert '<span class="activePage">Auswertungen</span>' in page and '<span class="activePage">USt-Voranmeldung</span>' in page and page.count('class="activePage"') == 2
+    assert page.index('<span class="activePage">Auswertungen</span>') < page.index('<span class="activePage">USt-Voranmeldung</span>') < page.index("<div class='header3'>&nbsp;</div>")
     for others in (Header1('bwa'), Header1('dashboard'), reports_submenu('bwa'), reports_submenu('ustva')):
         assert INPUT_TAX_PATH not in others                                                    # kein Menüpunkt: erreichbar nur über den Link der Voranmeldung
 

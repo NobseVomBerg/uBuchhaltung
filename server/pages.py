@@ -125,62 +125,62 @@ def Header1(active_page=None):
     
     # Dashboard
     if active_page == 'dashboard':
-        nav_items.append('<span id="ActivePage">Dashboard</span>')
+        nav_items.append('<span class="activePage">Dashboard</span>')
     else:
         nav_items.append('<a href="/">Dashboard</a>')
 
     # Betriebswirtschaftliche Auswertung
     if active_page == 'bwa':
-        nav_items.append('<span id="ActivePage">Auswertungen</span>')
+        nav_items.append('<span class="activePage">Auswertungen</span>')
     else:
         nav_items.append('<a href="/bwa">Auswertungen</a>')
     
     # Rechnung
     if active_page == 'invoice':
-        nav_items.append('<span id="ActivePage">Rechnung</span>')
+        nav_items.append('<span class="activePage">Rechnung</span>')
     else:
         nav_items.append('<a href="/invoice">Rechnung</a>')
     
     # Stammdaten (Master Data)
     if active_page == 'masterdata':
-        nav_items.append('<span id="ActivePage">Stammdaten</span>')
+        nav_items.append('<span class="activePage">Stammdaten</span>')
     else:
         nav_items.append('<a href="/masterdata">Stammdaten</a>')
     
     # Belege
     if active_page == 'receipts':
-        nav_items.append('<span id="ActivePage">Belege</span>')
+        nav_items.append('<span class="activePage">Belege</span>')
     else:
         nav_items.append('<a href="/receipts">Belege</a>')
     
     # Buchungen
     if active_page == 'transactions':
-        nav_items.append('<span id="ActivePage">Buchungen</span>')
+        nav_items.append('<span class="activePage">Buchungen</span>')
     else:
         nav_items.append('<a href="/transactions">Buchungen</a>')
     
     
     # Anlagen
     if active_page == 'assets':
-        nav_items.append('<span id="ActivePage">Anlagen</span>')
+        nav_items.append('<span class="activePage">Anlagen</span>')
     else:
         nav_items.append('<a href="/assets">Anlagen</a>')
 
     # Zeiten (Arbeitszeiten, später auch Fahrten)
     if active_page == 'worktime':
-        nav_items.append('<span id="ActivePage">Zeiten</span>')
+        nav_items.append('<span class="activePage">Zeiten</span>')
     else:
         nav_items.append('<a href="/worktime">Zeiten</a>')
 
     # Daten (Sicherung, Wiederherstellung, DATEV-Export, WISO-Import; die Adresse bleibt /miscellaneous)
     if active_page == 'miscellaneous':
-        nav_items.append('<span id="ActivePage">Daten</span>')
+        nav_items.append('<span class="activePage">Daten</span>')
     else:
         nav_items.append('<a href="/miscellaneous">Daten</a>')
     
     # About
     if active_page == 'about':
-        nav_items.append('<span id="ActivePage">About</span>')
+        nav_items.append('<span class="activePage">About</span>')
     else:
         nav_items.append('<a href="/about">About</a>')
     

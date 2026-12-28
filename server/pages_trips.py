@@ -309,16 +309,16 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
 
     s = '<div class="gridRightCol gridMiddle" style="order:2" id="trRightCol">'
 
-    s += '<div class="rectRounded">'
-    s += '<h2 id="trFormTitle">Neue Fahrt</h2>'
-    if person_id is None:
-        s += f'<p class="hint">{NO_DRIVER}</p>'
-    s += f'''<form method="POST" action="/trips/add" id="trForm">
+    hint = f'<p class="hint">{NO_DRIVER}</p>' if person_id is None else ''
+    s += f'''<form method="POST" action="/trips/add" id="trForm" class="grid1Col gridMiddle">
         {masks.id_field()}
         <input type="hidden" name="id" id="trId" value="">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">
+    <div class="rectRounded">
+        <h2 id="trFormTitle">Neue Fahrt</h2>
+        {hint}
         <div class="rowWithObjects" id="trEditButtons" style="display:none;">
             <input type="submit" id="trSubmit" value="💾 Speichern" class="coloredButton btn-sm bg-green">
             <button type="button" id="trCopyBtn" class="coloredButton btn-sm bg-gray" onclick="trCopyAsNew()" style="display:none;" title="Diese Fahrt als Vorlage für eine neue nehmen – gespeichert wird erst mit „Speichern“">📋 Als neu kopieren</button>
@@ -341,8 +341,8 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
             <tr><td>gefahrene km:</td><td><input type="number" name="distance_km" id="trDistance" min="0" step="1" onchange="trOnKmEdit()"></td></tr>
             <tr><td>Beleg:</td><td><select name="document_id" id="trDocument">{doc_opts}</select></td></tr>
         </table>
-    </form>
-    </div>'''
+    </div>
+    </form>'''
     s += '</div><!-- Ende gridRightCol -->'
     return s
 
@@ -539,10 +539,10 @@ function trEditFromRow(el) {
     document.getElementById('trFormTitle').scrollIntoView({behavior:'smooth'});
 }
 document.addEventListener('DOMContentLoaded', function() {
-    const c = document.getElementById('trRightCol');
+    const c = document.getElementById('trForm');
     c.addEventListener('input', trCheckDirty);
     c.addEventListener('change', trCheckDirty);
-    document.getElementById('trForm').addEventListener('submit', function(e) {
+    c.addEventListener('submit', function(e) {
         e.preventDefault();
         const err = trValidate();
         if (err) appMsg(err, 'error');

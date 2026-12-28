@@ -1792,7 +1792,7 @@ def table_rows(page, index=0):
 
 def test_the_page_shows_the_submenu_the_menu_row_the_title_and_the_two_header_rows(susa_world):
     page = page_of(susa_world.db, 2026, 3)
-    assert reports_submenu('susa') in page and '<span id="ActivePage">Auswertungen</span>' in Header1('bwa')
+    assert reports_submenu('susa') in page and '<span class="activePage">Auswertungen</span>' in Header1('bwa')
     dom = Dom(page)
     assert not dom.all('form') and not dom.all('select') and not dom.all('option')                    # die Menüzeile ist die der anderen Seiten
     assert dom.one('input', id='dateFrom')['value'] == '2026-03-01' and dom.one('input', id='dateTo')['value'] == '2026-03-31'

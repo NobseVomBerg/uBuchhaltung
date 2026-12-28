@@ -390,10 +390,11 @@ def test_the_mail_of_a_credit_note_names_it_and_asks_for_no_payment(world, monke
     assert 'überweisen' not in body                                                      # sie fordert nichts an
     assert [name for name, _data in smtp.attachments()] == ['26R001 Malermeister Pinsel.pdf']
 
-    assert _mail(world, invoice_id) == {'success': True}                               # die Rechnung bleibt, wie sie war
+    assert _mail(world, invoice_id) == {'success': True}                               # auch die stornierte Rechnung fordert nichts mehr an
     mail = smtp.sent[-1]
     assert mail['Subject'] == 'Rechnung T-100'
-    assert 'überweisen' in mail.get_payload()[0].get_payload(decode=True).decode('utf-8')
+    text = mail.get_payload()[0].get_payload(decode=True).decode('utf-8')
+    assert 'die Rechnung T-100' in text and 'überweisen' not in text and 'beglichen' not in text
 
 
 # ── Berichtigung und Stornorechnung ──────────────────────────────────────────

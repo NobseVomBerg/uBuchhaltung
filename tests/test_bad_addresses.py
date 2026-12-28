@@ -11,7 +11,7 @@ Vorher scheiterten fast alle Seiten mit ID-Parameter an einer fehlenden oder kei
   ID antwortet wie eine unbekannte – „… nicht gefunden“ (404) bzw. die Seite mit leerer Maske.
 * Seiten mit einem Filter (``/invoice?id=``, ``/dashboard?acct=``, ``/transactions?from_invoice=`` …): Ein
   ungültiger Wert gilt als nicht angegeben.
-* ``/worktime/pdf`` ohne gültige Person: 400 wie bisher (auch ganz ohne ``?``).
+* ``/worktime/pdf`` ohne gültige Person: 400 (auch ganz ohne ``?``). Jede Antwort nennt ihre Länge, auch die eines gescheiterten Downloads.
 * Löschaktionen ohne gültige ID: 400 „Ungültige oder fehlende ID.“ (wie ``/invoice/delete``), nichts geändert.
 * Die Schrift-Dateien des PDF-Aufbaus werden nach dem Untermengen-Bilden geschlossen (sonst ResourceWarning
   bei jedem Stundenzettel und jeder Rechnung).
@@ -19,6 +19,7 @@ Vorher scheiterten fast alle Seiten mit ID-Parameter an einer fehlenden oder kei
 Namen, Adressen und Nummern sind erfundene Testwerte.
 """
 import gc
+import inspect
 import os
 import re
 import warnings
@@ -30,7 +31,7 @@ from server import app as server_app
 from server.app import _ACTION_PATHS
 from tests.document_helpers import CUSTOMER, INVOICE_NUMBER, make_books, state
 from tests.dom_helpers import without_mask_fields
-from tests.http_client import get, own_origin, post
+from tests.http_client import KeepAlive, get, own_origin, post
 
 # Seiten, die ein bestimmtes Objekt zeigen: (Pfad, Name des ID-Parameters)
 TABLES = ('Articles', 'Contacts', 'Accounts', 'Bookings', 'Invoices', 'InvoiceItems', 'Assets',
@@ -85,10 +86,34 @@ def test_the_dashboard_keeps_the_valid_accounts_and_drops_the_others(server_port
     assert get(server_port, '/dashboard?acct=abc&acct=1').body != get(server_port, '/dashboard').body
 
 
-@pytest.mark.parametrize('query', ['', '?id=abc', '?person=abc', '?person='])
+@pytest.mark.parametrize('query', ['', '?id=abc', '?person=abc', '?person=', '?person=0', '?person=-1'])
 def test_the_worktime_pdf_without_a_valid_person_is_400(server_port, books, query):
     resp = get(server_port, '/worktime/pdf' + query)
     assert resp.status == 400 and resp.text == 'Ungültige oder fehlende Person.'
+
+
+def test_a_failing_worktime_pdf_answers_at_once_and_names_nothing(server_port, books, monkeypatch, capsys):
+    """Die Verbindung bleibt nach einer Antwort offen: Ohne Längenangabe wartete der Browser auf den Rest, bis der Server sie nach zwei Minuten schließt."""
+    from export import pdf_worktime
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('kaputt bei /geheim/pfad')
+
+    monkeypatch.setattr(pdf_worktime, 'generate_worktime_pdf', broken)
+    with KeepAlive(server_port) as connection:
+        resp = connection.get(f'/worktime/pdf?person={books.customer}')
+        assert (resp.status, resp.text) == (500, 'Fehler beim Erstellen des PDF.')
+        assert resp.headers['Content-Length'] == str(len(resp.body)) and resp.headers['Content-Type'] == 'text/plain; charset=utf-8'
+        assert connection.get('/about').status == 200                                  # und dieselbe Verbindung geht weiter
+    assert 'kaputt bei /geheim/pfad' in capsys.readouterr().out
+
+
+def test_every_answer_the_server_writes_by_hand_names_its_length():
+    """Jedes ``send_response`` in ``server/app.py`` nennt vor dem Ende der Kopfzeilen ``Content-Length``; nur 304 hat keinen Inhalt."""
+    source = inspect.getsource(server_app)
+    answers = [(found.group(1), source[found.end():source.index('self.end_headers()', found.end())])
+               for found in re.finditer(r'self\.send_response\((\w+)\)', source)]
+    assert len(answers) > 6 and [status for status, head in answers if '"Content-Length"' not in head] == ['304']
 
 
 def test_valid_ids_still_open_their_pages(server_port, books):

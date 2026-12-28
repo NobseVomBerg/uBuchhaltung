@@ -179,7 +179,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
         edit_article = db.get_article_by_id(edit_article_id)
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> -> <span id="ActivePage">📦 Artikel</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> -> <span class="activePage">📦 Artikel</span>'
     s += Header2(submenu)
 
     header3_content = f'''
@@ -514,7 +514,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
             for nr, label in sorted(options.items())) + '</select>'
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> → <span id="ActivePage">📊 SKR (Kontenrahmen)</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> → <span class="activePage">📊 SKR (Kontenrahmen)</span>'
     s += Header2(submenu)
     s += Header3()
 
@@ -569,7 +569,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     </div>
     <div class="gridLeftCol" style="order:1">
         {missing_box}
-        <table>
+        <table class="compactList">
             <tr><th>ID</th><th>SKR-Nr.</th><th>Konto</th><th>Name</th><th>Gruppe</th><th>Privatanteil %</th><th>Standard</th><th>Aktionen</th></tr>
     '''
     for row in rows:
@@ -722,7 +722,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
     chart_names = _chart_names(db)
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> → <span id="ActivePage">🏦 Bankkonten</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> → <span class="activePage">🏦 Bankkonten</span>'
     s += Header2(submenu)
     s += Header3()
 
@@ -891,7 +891,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
     }
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> → <span id="ActivePage">🔢 Nummernkreise</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> → <span class="activePage">🔢 Nummernkreise</span>'
     s += Header2(submenu)
     s += Header3()
 

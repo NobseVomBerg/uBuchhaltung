@@ -42,6 +42,7 @@ class InvoiceCol:
     BUYER_NAME = 14
     BUYER_COMPANY = 15
     BUYER_ROUTE_ID = 22  # Leitweg-ID
+    CURRENCY = 24
     DELIVERY_DATE = 25   # Leistungsdatum, Beginn des Leistungszeitraums
     PAYMENT_TERMS = 26   # Zahlungshinweis; NULL = keiner festgelegt (db/payment_terms.py)
     DUE_DATE = 27        # PaymentDueDate

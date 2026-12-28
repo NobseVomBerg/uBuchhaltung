@@ -24,7 +24,8 @@ dieser Rundung ist fachlich nicht belegt (``docs/fachfragen.md``) und steht an E
 aus den vollen Euro × Satz: Die Kennzahl zeigt diese Steuer (``Figure.form_tax``, die Sätze an EINER Stelle: ``FORM_RATES``), Kennzahl 83 ergibt sich daraus. Die
 gebuchte Steuer (``Figure.tax``) steht daneben – je Konto, als gebuchte Umsatzsteuer und als Rundungsdifferenz zur Steuer des Vordrucks –, und die Abstimmung mit der
 EÜR rechnet mit ihr. Die Vorsteuer (66) steht wie gebucht, auf den Cent. Nicht abgebildet: Umsätze nach § 13b, innergemeinschaftliche Vorgänge,
-Einfuhrumsatzsteuer, Kennzahlen 39, 65 und 69 und alle steuerfreien Umsätze – sie stehen, soweit buchbar, unter „Nicht zugeordnet“.
+Einfuhrumsatzsteuer, Kennzahlen 39, 65 und 69 und alle steuerfreien Umsätze. Umsätze davon stehen, soweit buchbar, unter „Nicht zugeordnet“; eine Zahlung auf das
+Konto der Einfuhrumsatzsteuer (1433) trägt keine Steuer und ist neutral.
 """
 import calendar
 import datetime

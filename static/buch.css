@@ -1,5 +1,5 @@
 /* common for light and dark modes */
-h1 						{ font-size: 1.4em; margin-left: 0px; margin-top: 8; }
+h1 						{ font-size: 1.4em; margin-left: 0px; margin-top: 8px; }
 h2 						{ font-size: 1.2em; margin-left: 0px; margin-top: 0; }
 h3 						{ font-size: 1.1em; margin-left: 0px; margin-top: 0; }
 table					{ padding: 1px; border: 1px; border-radius: 5px; border-style: ridge; width: 100%; }
@@ -47,7 +47,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 .form-table small		{ display: block; }
 .logo-preview			{ max-width: 150px; max-height: 80px; border: 1px solid #ccc; }
 
-#ActivePage				{ color: #F48; }	/* Menu (Header) */
+.activePage				{ color: #F48; }	/* Menü und Untermenü: die Seite, auf der man ist */
 #dropZone 				{ border: 2px dashed #CCC; padding: 40px; text-align: center; background-color: #f9f9f9; min-width: 200px; }
 #dropZone:hover 		{ background-color: #EEE; }
 #fileInput 				{ display: none; }
@@ -143,6 +143,10 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 	.gridDocForm .gridLeftCol { max-height: 38vh; }
 	.gridDocForm .gridRightCol { max-width: 820px; }
 }
+/* Listen neben einer Maske: schmaler Zellenrand; Stift und Papierkorb stehen nebeneinander und bleiben am rechten Rand stehen, wenn die Liste in einem schmalen Fenster rollt */
+.compactList td, .compactList th { padding-left: 5px; padding-right: 5px; }
+.compactList td:last-child { white-space: nowrap; position: sticky; right: 0; background-color: inherit; }
+.nowrap					{ white-space: nowrap; }
 .action-icon			{ font-size: 1em; text-decoration: none; margin: 0 3px; opacity: 0.80; vertical-align: middle; }
 .action-icon:hover		{ opacity: 1; text-decoration: none; }
 .action-icon.delete-icon { color: #F44; }
@@ -185,6 +189,12 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 .bwaTable th.num, .bwaTable td.num, .reportTable th.num, .reportTable td.num	{ text-align: right; white-space: nowrap; }
 .bwaTable th.bwaBlock, .reportTable th.bwaBlock	{ text-align: center; }	 /* Überschrift eines Blocks (Monat, aufgelaufen) mittig über seinen Spalten */
 .reportTable tbody th	{ text-align: left; padding-top: 8px; }
+/* AfA-Plan, Erweiterungen und AfA-Vorschau (mit .reportTable) in der Maske einer Anlage, einem Drittel der Seite: schmaler Zellenrand, und in einem schmalen Fenster entfällt, was
+   an anderer Stelle steht (.planWide: der Buchwert am Anfang ergibt sich aus dem am Ende des Vorjahrs). Was dann noch zu breit ist, rollt im Kasten (.tableScroll) statt über ihn hinauszuragen */
+.tableScroll			{ overflow-x: auto; }
+.planTable				{ box-sizing: border-box; }
+.planTable > * > tr > td, .planTable > * > tr > th { padding-left: 5px; padding-right: 5px; }
+@media (max-width: 1700px) { .planTable .planWide { display: none; } }
 .bwaTable .child-row td:first-child	{ padding-left: 24px; overflow-wrap: anywhere; }
 .bwaTable .bwaNoIcon	{ visibility: hidden; }
 .bwaResult td			{ border-bottom: 3px double #888; }
@@ -397,7 +407,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 .totals-row td			{ text-align: right; }
 .totals-row-border td	{ border-top: 2px solid #000 !important; padding-top: 10px !important; }
 .totals-row-final td	{ border-top: 1px solid #000 !important; border-bottom: 3px double #000 !important; padding: 10px 5px !important; font-size: 1.1em; }
-.check-grid				{ display: grid; grid-template-columns: repeat(3, 150px); gap: 4px 0; }
-.check-grid-wide		{ display: grid; grid-template-columns: repeat(3, 220px); gap: 4px 0; }
+.check-grid				{ display: grid; grid-template-columns: repeat(auto-fill, minmax(7em, 1fr)); gap: 4px 0; }	/* so viele Spalten, wie in die Maske passen */
+.check-grid-wide		{ display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5em, 1fr)); gap: 4px 0; }
 .check-grid label,
 .check-grid-wide label	{ display: flex; align-items: center; gap: 5px; cursor: pointer; }

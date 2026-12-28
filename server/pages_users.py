@@ -22,7 +22,7 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
     auto_login_user: Administrator, der automatisch angemeldet wird (oder None)."""
     locked = auth.remembered_request()
     s = Header1('masterdata')
-    s += Header2('<a href="/masterdata">Stammdaten</a> -> <span id="ActivePage">🔑 Benutzer</span>')
+    s += Header2('<a href="/masterdata">Stammdaten</a> -> <span class="activePage">🔑 Benutzer</span>')
     s += Header3()
 
     s += '<div class="grid1Col700 gridMain">'

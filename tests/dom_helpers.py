@@ -123,6 +123,48 @@ def torn_forms(page):
     return [address for address, _fields, whole in _Forms(page).forms if not whole]
 
 
+class _Markup(HTMLParser):
+    """Was am Aufbau einer Seite nicht stimmt (``problems``): ein Endtag ohne Anfang, eines, das ein noch offenes Element mitschließt, ein Element, das niemand schließt, und eine
+    ``id``, die zweimal vorkommt. Wo HTML das Endtag freistellt (``OPTIONAL``) und bei Elementen ohne Inhalt (``VOID``) fehlt nichts."""
+
+    VOID = ('area', 'base', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr')
+    OPTIONAL = ('html', 'head', 'body', 'li', 'p', 'option', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'dt', 'dd', 'colgroup', 'optgroup')
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.problems, self._open, self._ids = [], [], set()
+        self.feed(page)
+        self.close()
+        self.problems += [f'<{tag}> bleibt offen' for tag in self._open if tag not in self.OPTIONAL]
+
+    def handle_startendtag(self, tag, attrs):
+        self._note_id(attrs)
+
+    def handle_starttag(self, tag, attrs):
+        self._note_id(attrs)
+        if tag not in self.VOID:
+            self._open.append(tag)
+
+    def _note_id(self, attrs):
+        name = dict(attrs).get('id')
+        if name and name in self._ids:
+            self.problems.append(f'id {name} steht zweimal da')
+        self._ids.add(name)
+
+    def handle_endtag(self, tag):
+        if tag not in self._open:
+            self.problems.append(f'</{tag}> ohne Anfang')
+            return
+        while (closed := self._open.pop()) != tag:
+            if closed not in self.OPTIONAL:
+                self.problems.append(f'</{tag}> schließt <{closed}> mit')
+
+
+def markup_problems(page):
+    """Was am Aufbau einer Seite nicht stimmt, jede Art einmal (``_Markup``)."""
+    return list(dict.fromkeys(_Markup(page).problems))
+
+
 def footer_function(name):
     """Der Quelltext einer Funktion aus dem Fuß jeder Seite (``server.pages.Footer``) – für Prüfstände, die nur das Skript eines Bereichs ausführen."""
     from server.pages import Footer
