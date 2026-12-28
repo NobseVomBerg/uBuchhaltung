@@ -51,6 +51,78 @@ class Dom(HTMLParser):
         return [a for t, a in self.tags if t == tag]
 
 
+class _Forms(HTMLParser):
+    """Die Formulare einer Seite als ``[Adresse, Felder, heil]``. ``Felder``: ``[(Name, Wert)]``, wie der Browser sie abschickt – nur, was im Element des Formulars
+    steht. Schließt ein ``</div>`` den Kasten, in dem das Formular beginnt, endet es dort (``heil`` ist dann falsch): Spätestens wenn der Stift die Seite
+    einsetzt (``innerHTML``), gehören die Felder dahinter nicht mehr dazu."""
+
+    BLOCKS = ('div', 'form', 'table', 'section', 'fieldset', 'details')
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.forms, self._open, self._form, self._select, self._option, self._area = [], [], None, None, None, None
+        self.feed(page)
+        self.close()
+
+    def _add(self, name, value):
+        if self._form is not None and name:
+            self._form[1].append((name, value))
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag in self.BLOCKS:
+            self._open.append(tag)
+        if tag == 'form':
+            self._form = [attrs.get('action'), [], True]
+            self.forms.append(self._form)
+        elif tag == 'select':
+            self._select = (attrs.get('name') if 'disabled' not in attrs else None, [])
+        elif tag == 'option' and self._select:
+            self._option = [attrs.get('value'), 'selected' in attrs, '']
+        elif tag == 'textarea':
+            self._area = [attrs.get('name') if 'disabled' not in attrs else None, '']
+        elif tag == 'input' and 'disabled' not in attrs:
+            kind = (attrs.get('type') or 'text').lower()
+            if kind not in ('submit', 'button', 'reset', 'image', 'file') and (kind not in ('checkbox', 'radio') or 'checked' in attrs):
+                self._add(attrs.get('name'), attrs.get('value') or ('on' if kind in ('checkbox', 'radio') else ''))
+
+    def handle_data(self, data):
+        if self._option:
+            self._option[2] += data
+        elif self._area:
+            self._area[1] += data
+
+    def handle_endtag(self, tag):
+        if tag == 'option' and self._option:
+            value, chosen, text = self._option
+            self._select[1].append((' '.join(text.split()) if value is None else value, chosen))
+            self._option = None
+        elif tag == 'select' and self._select:
+            (name, options), self._select = self._select, None
+            if options:
+                self._add(name, ([value for value, chosen in options if chosen] or [options[0][0]])[-1])
+        elif tag == 'textarea' and self._area:
+            (name, text), self._area = self._area, None
+            self._add(name, text)
+        elif tag in self._open:
+            while (closed := self._open.pop()) != tag:
+                if closed == 'form' and self._form:
+                    self._form[2], self._form = False, None
+            if tag == 'form':
+                self._form = None
+
+
+def form_fields(page, action):
+    """Die Felder des einen Formulars mit dieser Adresse, wie der Browser sie nach dem Einsetzen durch den Stift abschickte: ``{Name: [Werte]}``."""
+    (fields,) = [fields for address, fields, _whole in _Forms(page).forms if address == action]
+    return {name: [value for other, value in fields if other == name] for name, _value in fields}
+
+
+def torn_forms(page):
+    """Die Adressen der Formulare, die in einem anderen Element enden, als sie beginnen."""
+    return [address for address, _fields, whole in _Forms(page).forms if not whole]
+
+
 def footer_function(name):
     """Der Quelltext einer Funktion aus dem Fuß jeder Seite (``server.pages.Footer``) – für Prüfstände, die nur das Skript eines Bereichs ausführen."""
     from server.pages import Footer

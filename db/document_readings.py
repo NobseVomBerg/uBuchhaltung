@@ -174,20 +174,21 @@ class DocumentReadingsMixin:
         """Namen und USt-IdNrn. der eigenen Firma(en) als ``(Namen, USt-IdNrn.)`` – woran ein Leser auf einem Beleg die eigene
         Seite erkennt. Eigen ist, was die App sonst auch so nennt (``ContactType = 'own'``, wie bei ``get_datev_numbers``).
 
-        Namen: ``DisplayName`` und Firmenname, getrimmt, nicht leer, ohne Dubletten. USt-IdNrn.: nur Angaben, die
+        Namen: ``DisplayName``, Firmenname und bei einer Person Vor- und Nachname zusammen (einer allein passte auf Fremde), getrimmt,
+        nicht leer, ohne Dubletten. USt-IdNrn.: nur Angaben, die
         ``export.einvoice_model.tax_id_kind`` als USt-IdNr. liest – in deren bereinigter Schreibweise (``DE-123 456 789``
         wird ``DE123456789``); eine Steuernummer im selben Feld zählt nicht."""
         from export.einvoice_model import tax_id_kind        # ``export`` importiert diese Schicht: erst zur Laufzeit
         conn = self._get_connection()
         try:
             rows = conn.execute(
-                "SELECT c.DisplayName, cd.CompanyName, cd.TaxID FROM Contacts c "
-                "LEFT JOIN CompanyDetails cd ON cd.ContactID = c.ID WHERE c.ContactType = 'own' ORDER BY c.ID").fetchall()
+                "SELECT c.DisplayName, cd.CompanyName, p.FirstName, p.LastName, cd.TaxID FROM Contacts c LEFT JOIN CompanyDetails cd ON cd.ContactID = c.ID "
+                "LEFT JOIN PersonDetails p ON p.ContactID = c.ID WHERE c.ContactType = 'own' ORDER BY c.ID").fetchall()
         finally:
             conn.close()
         names, vat_ids = [], []
-        for display_name, company_name, tax_id in rows:
-            for name in (display_name, company_name):
+        for display_name, company_name, first_name, last_name, tax_id in rows:
+            for name in (display_name, company_name, f'{first_name} {last_name}' if first_name and last_name else None):
                 name = '' if name is None else str(name).strip()
                 if name and name not in names:
                     names.append(name)

@@ -178,7 +178,7 @@ def test_lines_arrive_as_an_ordinary_form_sends_them(site):
 
 # ── Alle anderen Formulare und Aktionen ──────────────────────────────────────
 
-PLAIN = '/masterdata/bankaccounts'
+PLAIN = '/masterdata/numberranges'
 
 def test_a_plain_form_leaves_the_page_once(site):
     """Jedes andere Formular geht den gewöhnlichen Weg; bis die Antwort da ist, schickt kein zweiter Klick etwas."""

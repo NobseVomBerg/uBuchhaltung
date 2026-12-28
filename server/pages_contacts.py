@@ -13,6 +13,8 @@ import html as _html
 import demo
 from db import Database
 from db.contacts import VAT_METHOD_LABELS, vat_method
+from db.countries import COUNTRIES
+from export.pdf_core import LOGO_CONTENT_TYPES
 from money import fmt_eur
 from . import masks
 from .handlers import LOGO_DEMO_REFUSED
@@ -48,6 +50,7 @@ CONTACT_TYPES = [
     ('service_provider', 'Dienstleister'),
     ('authority',        'Behörde'),
     ('bank',             'Bank'),
+    ('insurance',        'Versicherung'),
     ('other',            'Sonstiges'),
 ]
 
@@ -66,12 +69,8 @@ LEGAL_FORMS = [
     'e.K.', 'e.V.', 'Freiberufler', 'Einzelunternehmen', 'Sonstiges',
 ]
 
-COUNTRIES = [
-    ('DE', 'Deutschland'), ('AT', 'Österreich'), ('CH', 'Schweiz'),
-    ('FR', 'Frankreich'), ('NL', 'Niederlande'), ('BE', 'Belgien'),
-    ('PL', 'Polen'), ('IT', 'Italien'), ('ES', 'Spanien'),
-    ('GB', 'Großbritannien'), ('US', 'USA'),
-]
+#: Diese Länder stehen in der Auswahl oben, alle anderen darunter nach dem Namen
+FIRST_COUNTRIES = ('DE', 'AT', 'CH')
 
 
 ENTITY_TYPES = ('company', 'person')
@@ -93,41 +92,42 @@ def _entity_type(value, default='company'):
 # ── Helper: option builders ───────────────────────────────────────────────────
 
 def _checkbox_grid(items, name, active_keys, wide=False):
-    """Render a list of (key, label) tuples as a 3-column CSS-grid div.
+    """Render a list of (key, label) tuples as a 3-column CSS-grid div. Ein gespeicherter Schlüssel, den die Liste nicht kennt, steht angehakt dahinter –
+    sonst ginge er beim nächsten Speichern still verloren.
     wide=True uses .check-grid-wide (200px columns) for longer labels.
     """
     css_class = 'check-grid-wide' if wide else 'check-grid'
+    known = dict(items)
     labels = []
-    for key, label in items:
+    for key, label in [*items, *((key, key) for key in active_keys if key not in known)]:
         chk = 'checked' if key in active_keys else ''
-        labels.append(
-            f'<label><input type="checkbox" name="{name}" value="{key}" {chk}> {label}</label>'
-        )
+        labels.append(f'<label><input type="checkbox" name="{name}" value="{_html.escape(key, quote=True)}" {chk}> {_html.escape(label, quote=True)}</label>')
     return f'<div class="{css_class}">{"".join(labels)}</div>'
 
-def _sel(val, current):
-    return 'selected' if val == current else ''
-
-def _type_opts(current):
-    return ''.join(f'<option value="{v}" {_sel(v,current)}>{l}</option>' for v, l in CONTACT_TYPES)
+def _options(choices, current):
+    """Die Optionen einer Auswahl aus ``(Wert, Text)``. Ein gespeicherter Wert, den sie nicht kennt (Import, SQL-Konsole), steht als eigene gewählte da:
+    Sonst setzte „öffnen und speichern“ still den ersten der Liste."""
+    current = str(current)
+    if current not in dict(choices):
+        choices = [(current, current), *choices]
+    return ''.join(f'<option value="{_html.escape(value, quote=True)}"{" selected" if value == current else ""}>{_html.escape(text, quote=True)}</option>'
+                   for value, text in choices)
 
 def _country_opts(current):
-    return ''.join(f'<option value="{c}" {_sel(c,current)}>{n} ({c})</option>' for c, n in COUNTRIES)
+    codes = [*FIRST_COUNTRIES, *(code for code in COUNTRIES if code not in FIRST_COUNTRIES)]
+    return _options([(code, f'{COUNTRIES[code]} ({code})') for code in codes], current)
 
 def _legal_form_opts(current):
-    return ''.join(f'<option value="{lf}" {_sel(lf,current)}>{lf if lf else "– keine –"}</option>'
-                   for lf in LEGAL_FORMS)
+    return _options([(form, form or '– keine –') for form in LEGAL_FORMS], current)
 
 def _sal_opts(current):
-    return ''.join(f'<option value="{v}" {_sel(v,current)}>{v if v else "–"}</option>'
-                   for v in ['', 'Herr', 'Frau', 'Divers'])
+    return _options([(form, form or '–') for form in ('', 'Herr', 'Frau', 'Divers')], current)
 
 def _vat_method_opts(current):
     """Optionen der Besteuerungsart: nicht festgelegt, Ist-, Soll-Versteuerung. ``current`` ist der streng gelesene
     gespeicherte Wert (``'ist'``, ``'soll'`` oder ``None``)."""
     options = (('', 'nicht festgelegt'), *VAT_METHOD_LABELS.items())
-    return ''.join(f'<option value="{_html.escape(value, quote=True)}" {_sel(value, current or "")}>'
-                   f'{_html.escape(label, quote=True)}</option>' for value, label in options)
+    return _options(options, current or '')
 
 
 # ── Helper: shared logo-picker JS ─────────────────────────────────────────────
@@ -334,7 +334,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
     else:
         logo_picker = ('<button type="button"\n'
                        '                        onclick="document.getElementById(\'logo_file_input\').click()">Datei wählen</button>\n'
-                       '                <input type="file" id="logo_file_input" accept="image/*" style="display:none">')
+                       '                <input type="file" id="logo_file_input" accept="' + ','.join(LOGO_CONTENT_TYPES) + '" style="display:none">')
 
     # Fachliche Rollen (nur für Personen) – muss vor entity_section stehen (wird darin referenziert)
     if entity_type == 'person':
@@ -345,9 +345,9 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
     else:
         roles_section = ''
 
-    # Berater- und Mandantennummer für den Vorlauf des DATEV-Stapels: nur im Formular der eigenen Firma
+    # Berater- und Mandantennummer für den Vorlauf des DATEV-Stapels: nur im Formular eines eigenen Kontakts
     datev_section = ''
-    if entity_type == 'company' and contact_type == 'own':
+    if contact_type == 'own':
         datev_section = f'''
         <tr><td>DATEV-Beraternummer:</td>
             <td><input type="text" name="datev_consultant_no" value="{datev_consultant_no}" inputmode="numeric"
@@ -369,6 +369,11 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             <td><select name="vat_method"{vat_disabled}>{_vat_method_opts(vat_method(g(34, None)) if vat_own else None)}</select>
                 <small class="muted">{_esc(VAT_METHOD_HINT, quote=True)}</small></td></tr>'''
 
+    # Steuernummer oder USt-IdNr.: Auch eine Person kann Unternehmer sein, als Kunde wie als eigener Kontakt
+    linked = '' if entity_type == 'company' else '<small class="muted">Ist eine Firma verknüpft, steht auf Belegen deren Name und Nummer.</small>'
+    tax_row = f'''<tr><td>USt-IdNr / Steuer-Nr:</td>
+            <td><input type="text" name="tax_id" value="{tax_id}" placeholder="z.B. DE123456789">{linked}</td></tr>'''
+
     # Nur die zur Entität passende Sektion rendern (Handler verträgt fehlende Felder)
     if entity_type == 'company':
         entity_section = f'''
@@ -377,8 +382,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             <td><input type="text" name="company_name" id="field_company_name" value="{company_name}"></td></tr>
         <tr><td>Rechtsform:</td>
             <td><select name="legal_form">{_legal_form_opts(legal_form)}</select></td></tr>
-        <tr><td>USt-IdNr / Steuer-Nr:</td>
-            <td><input type="text" name="tax_id" value="{tax_id}" placeholder="z.B. DE123456789"></td></tr>
+        {tax_row}
         <tr><td>Leitweg-ID (B2G):</td>
             <td><input type="text" name="buyer_route_id" value="{buyer_route_id}" placeholder="z.B. 991-ABCDE-12">
                 <small class="muted">Nur für öffentliche Auftraggeber (XRechnung B2G)</small></td></tr>
@@ -392,7 +396,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             <td><select name="salutation">{_sal_opts(salutation)}</select></td></tr>
         <tr><td>Titel:</td>
             <td><input type="text" name="title" value="{title_val}" placeholder="z.B. Dr., Prof."></td></tr>
-        <tr><td>Vorname: *</td>
+        <tr><td>Vorname:</td>
             <td><input type="text" name="first_name" id="field_first_name" value="{first_name}"></td></tr>
         <tr><td>Nachname: *</td>
             <td><input type="text" name="last_name" id="field_last_name" value="{last_name}"></td></tr>
@@ -410,6 +414,8 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
             <td><select name="company_contact_id">{company_opts}</select>
                 <small class="muted">Oder Freitext, falls Firma nicht in der DB:</small>
                 <input type="text" name="company_name_free" value="{company_name_free}" placeholder="Firmenname (Freitext)"></td></tr>
+        {tax_row}
+        {datev_section}
         {vat_section}
         {roles_section}
         '''
@@ -876,5 +882,5 @@ def PageContactNew(db: Database, entity_type: str = 'company', error_msg=None):
 def PageContactEdit(db: Database, contact_id, error_msg=None):
     """Kontakt bearbeiten: kombinierte Seite mit geladenem Kontakt im rechten Formular."""
     if not db.get_contact_by_id(contact_id):
-        return "Kontakt nicht gefunden."
+        return PageContacts(db, error_msg=error_msg or 'Diesen Kontakt gibt es nicht (mehr).')
     return PageContacts(db, edit_contact_id=contact_id, error_msg=error_msg)

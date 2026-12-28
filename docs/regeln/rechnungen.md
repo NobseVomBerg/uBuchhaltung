@@ -227,7 +227,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   aktiv; ungültige Zeilen aus der SQL-Konsole stehen in keiner Auswahl). Der letzte wählbare Eintrag bleibt
   (`TAX_ENTRY_LAST_ACTIVE`); sonst frei änderbar/löschbar – **kein Beleg verweist auf einen Eintrag**. Kein Befreiungscode (BT-121).
 - **Momentaufnahme:** Die Position trägt nie die ID, sondern den Stand beim Speichern: `InvoiceItems.TaxRateBp` (Index 11),
-  `TaxExemptReason` (12), `RevenueCoaId` (13, ohne Fremdschlüssel; `coa_is_referenced` schützt das Konto), `TaxCategory` (9, `'E'` =
+  `TaxExemptReason` (12), `RevenueCoaId` (13, ohne Fremdschlüssel; `delete_chart_of_accounts` schützt das Konto), `TaxCategory` (9, `'E'` =
   steuerfrei) – `db.invoice_payments.ITEM_SNAPSHOT_KEYS`, nur vom Server gebaut (`db.tax_rates.entry_snapshot`).
   - **Merkmal ist `TaxRateBp IS NOT NULL`**, nie `'E'` allein (das § 19-Beispiel schreibt `'E'` ohne Momentaufnahme). Gültig: 0 oder
     100–10000 und gleich `rate_pct(TaxRate)` × 100 (`invoice_payments.valid_rate_bp`, `einvoice_model.item_bp`; ein Test hält beide gleich).
@@ -341,7 +341,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     Storno-/Ersatzrechnung, kein Angebot; ohne eine an); startet es abgehakt, sagt die Maske das sichtbar.
 - **Steuernummer vs. USt-IdNr.** der eigenen Firma unterscheidet EINE Stelle (`einvoice_model.tax_id_kind`): vorangestellte Bezeichnung
   fällt weg; USt-IdNr. nur mit bekanntem Länderpräfix und dessen Format (DE + 9 Ziffern), alles andere Steuernummer. Gilt für
-  Momentaufnahme und Kontakt-Rückgriff, CII (`VA`/`FC`), UBL (`VAT`/`TAX`), PDF-Fuß (liest die Momentaufnahme, den Kontakt nur wenn
+  Momentaufnahme und Kontakt-Rückgriff (`contacts.document_tax_id`: Ist eine Person mit einer Firma verknüpft, steht deren Name mit deren Nummer da; der Rückgriff auf eine Person nur, wenn der Beleg sie nennt, `tax_id_under`), CII (`VA`/`FC`), UBL (`VAT`/`TAX`), PDF-Fuß (liest die Momentaufnahme, den Kontakt nur wenn
   leer). Nur Steuernummer: zusätzlich BT-29 (`Party.identifier`, sonst lehnt der Validator ab, BR-CO-26). Eine Käuferangabe, die keine
   USt-IdNr. ist, geht nicht in die E-Rechnung.
 - **Skonto-Bedingungen** (`Invoices.SkontoDays`/`SkontoPercent`, `parse_skonto`): Tage 1–365, Prozent 0–100 mit ≤ 2 Nachkommastellen,
@@ -383,7 +383,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     derselbe Betrag. Alles andere ist keine Rundung und wird gemeldet.
 - **Lückenprüfung** (`einvoice_gaps`): Fehlen Angaben, die die XRechnung verlangt (Leitweg-ID/Käuferreferenz, IBAN – nur bei der Überweisung, PLZ/Ort,
   Kontaktname, Telefon und E-Mail der eigenen Firma, E-Mail des Kunden, Zahlungshinweis ohne „#“) oder beide E-Rechnungen (BR-CO-25: bei zu zahlendem Betrag
-  eine Fälligkeit oder ein Zahlungshinweis, `DUE_DATE_OR_TERMS_GAP`), wird die UBL-Datei **nicht
+  eine Fälligkeit oder ein Zahlungshinweis, `DUE_DATE_OR_TERMS_GAP`; BR-CL-14: das Land beider Seiten als Kürzel der Norm), wird die UBL-Datei **nicht
   geschrieben** (ein abgelegtes XML eines Entwurfs wird entfernt – nur `.xml`, nie das PDF); das PDF mit CII entsteht immer. Ergebnis
   trägt den Klartext („XRechnung (XML) nicht erstellt – es fehlt: …“); die Rechnungsseite zeigt die Lücken, vor dem Versenden fragt sie
   nach. UBL entsteht nur bei Leitweg-ID/Käuferreferenz (`wants_xrechnung`; Bestellnummer allein nicht). Kontoname (BT-85) wird nicht
@@ -406,7 +406,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   nur geänderte Felder (kein `items`); der Server schreibt nur Abweichendes (`changed_open_fields`) – unverändert ändert keine Spalte
   (auch nicht `NULL` zu leer) und legt weder Fassung noch Protokoll an.
 - Anschrift = Momentaufnahme; neu aus den Stammdaten **desselben** Kunden nur auf ausdrücklichen Wunsch (`refreshAddress`, mit alt →
-  neu). Absender, Bank, Käufer-USt-IdNr. sind abgeleitet und werden bei Sperre nie neu geholt.
+  neu). Absender, Bank, Käufer-USt-IdNr. sind abgeleitet und werden bei Sperre nie neu geholt. Nennen die Stammdaten einen anderen Namen, zu dem die Nummer der
+  Rechnung nicht gehört, lässt sich die Anschrift nicht übernehmen (`invoice_lock.other_buyer`): stornieren und neu ausstellen.
 - **Status und `AmountDue` kommen nie vom Client:** neue Rechnung `draft` (oder `finalized`), `AmountDue` im Entwurf das Brutto, danach
   die Zahlungslogik.
 

@@ -27,6 +27,7 @@
   verlässt die Seite und sperrt weitere für höchstens 15 Sekunden (`appLeaving`). Schickt ein Skript selbst ab, ruft es `appSubmit(form)`, nie `form.submit()`.
   - `appSubmit` schickt die Felder wie der Browser (`appFields`: jeder Umbruch als CR LF) und den Kopf `X-App-Submit`: `_respond_form_result` antwortet dann mit JSON (`location` oder
     `error`) statt mit einer Weiterleitung, der das Skript sonst selbst folgte. „Nicht angenommen“ sagt die Seite nur bei 4xx; nach jeder anderen Antwort (etwa 504 eines Proxys) kann der Eintrag gespeichert sein, und die Meldung rät, das zu prüfen.
+  - Ein Formular umschließt alle Kästen, deren Felder dazugehören: Beginnt es in einem und endet im nächsten, verliert es seine Felder, sobald ein Skript die Seite einsetzt (der Stift, `openEditForm`). `tests/test_output_sweep.py` prüft jede Seite (Ausnahmen mit Grund: `TORN`).
   - Rechnung und Angebot schicken JSON und sperren mit `docSending`; die Seiten am Handy haben ihr eigenes Skript (`mobil.md`).
 - **Eine Maske legt höchstens einmal an** (`server/masks.py`): Wer etwas Neues anlegt, das nicht schon Name oder Nummer eindeutig machen, trägt eine Kennung (`masks.id_field`; JSON
   `maskId`), und der Handler ist mit `@once_per_mask` umschlossen (Rechnung und Angebot: `_document_once`). Kommt dieselbe Maske noch einmal – Doppelklick, „Zurück“ und erneut „Speichern“, eine verlorene Antwort –, ist es 409, und die

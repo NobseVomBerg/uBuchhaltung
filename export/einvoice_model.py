@@ -35,6 +35,8 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import List, Optional, Tuple
 
+from db.contacts import tax_id_under
+from db.countries import COUNTRIES
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from db.payment_terms import payment_text
@@ -536,10 +538,15 @@ def replacement_note(db, invoice):
     return replacement_note_text(_text(original[_INV['number']]), _text(storno[1]) if storno else '')
 
 
+#: Die Länderkürzel der Norm (BR-CL-14): ISO 3166-1, dazu Nordirland; das Kosovo kürzt sie anders ab
+_COUNTRY_CODES = frozenset(COUNTRIES) - {'XK'} | {'XI', '1A'}
+
+
 def _party(name, street, postal, city, country, vat_id='', email='', phone='',
            contact='', tax_number='', identifier=''):
+    country = (_text(country) or 'DE').upper()
     return Party(name=_text(name), street=_text(street), postal_code=_text(postal),
-                 city=_text(city), country=(_text(country) or 'DE').upper(),
+                 city=_text(city), country='1A' if country == 'XK' else country,
                  vat_id=_text(vat_id).replace(' ', ''), tax_number=_text(tax_number),
                  identifier=_text(identifier), email=_text(email), phone=_text(phone), contact_name=_text(contact))
 
@@ -724,7 +731,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
             if own is not None:
                 own_email = own_email or own[9]
                 if not seller_number:
-                    seller_kind, seller_number = tax_id_kind(own[11])
+                    seller_kind, seller_number = tax_id_kind(tax_id_under(own, col('seller_company') or col('seller_name')))
             cust_id = col('customer_id')
             cust = db.get_contact_by_id(cust_id) if cust_id else None
             if cust is not None:
@@ -962,6 +969,8 @@ def einvoice_gaps(inv: EInvoice) -> List[Gap]:
          DUE_DATE_OR_TERMS_GAP, SCOPE_EN16931)                                      # BR-CO-25
     need(seller.vat_id or seller.tax_number,
          'Steuernummer oder USt-IdNr. der eigenen Firma', SCOPE_EN16931)            # BR-S-02, BR-Z-02, BR-E-02
+    need(seller.country in _COUNTRY_CODES, 'gültiges Land der eigenen Firma', SCOPE_EN16931)                                       # BR-CL-14
+    need(buyer.country in _COUNTRY_CODES, 'gültiges Land des Kunden', SCOPE_EN16931)
     # Eine steuerfreie Gruppe braucht einen Grund (BT-120; ein Code wird nicht geführt). Der Beleg nach § 19 UStG und jede 'E'-Gruppe ohne
     # Momentaufnahme tragen den Hinweis auf § 19 – es fehlt allein der Grund einer Momentaufnahme, die ihn nicht trägt
     need(all(t.exemption_reason for t in inv.tax_breakdown if t.category == 'E'),

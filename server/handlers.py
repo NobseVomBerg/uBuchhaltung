@@ -4,6 +4,8 @@
 """
 POST request handlers for form submissions
 """
+import contextlib
+import itertools
 import os
 import json
 import math
@@ -39,9 +41,10 @@ from db import Database
 from db import datev_keys
 from db import receipt_proposal
 from importers.base import DETAIL_FIELDS
+from importers.pdftext import IBAN_LENGTHS, iban_checks
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
-from db.contacts import VAT_METHOD_ERROR, ContactRefused, vat_method
-from db.core import fk_explained, ForeignKeyError, RecordChanged
+from db.contacts import VAT_METHOD_ERROR, ContactRefused, document_tax_id, vat_method
+from db.core import DeleteRefused, fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end,
@@ -55,7 +58,7 @@ from db.invoice_repair import REBUILD_WARNING
 from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, MAX_RUNNING, NEW_RANGE, NumberRangeChanged, NumberRangeError,
                           NumberRangeExists, new_range_year, number_format_error)
 from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, as_candidate, candidate_state, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
-from db.accounts import DEFAULT_CASH_ACCOUNT
+from db.accounts import DEFAULT_CASH_ACCOUNT, iban_key
 from db.articles import ArticleExists
 from db.input_tax_dates import INPUT_TAX_DATE_INVALID, InputTaxDateRefused
 from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
@@ -802,9 +805,13 @@ SKR_OUT_OF_RANGE = (f'Für ein Bankkonto bitte ein Konto von {BANK_SKR_RANGE[0]}
                     f'(für die Kasse {CASH_SKR_RANGE[0]} bis {CASH_SKR_RANGE[1]}).')
 SKR_IN_USE = 'Das Konto {n} ist schon einem anderen Bank- oder Kassenkonto zugeordnet.'
 #: Die Bezeichnung eines Zahlungskontos ist Pflicht und eindeutig (``Accounts.Name`` ist ``UNIQUE``): die festen Sätze von
-#: ``_account_name_refusal`` (Stammdaten → Bankkonten); den zweiten nennt auch die Ersteinrichtung
+#: ``_account_name_refusal`` (Stammdaten → Bankkonten); den zweiten nennt auch die Ersteinrichtung. ``NAME_MISSING``: Kontakt und Konto des Kontenrahmens
 ACCOUNT_NAME_MISSING = 'Bitte eine Bezeichnung angeben.'
 ACCOUNT_NAME_IN_USE = 'Ein anderes Konto heißt schon so.'
+NAME_MISSING = 'Bitte einen Namen angeben.'
+#: Die IBAN eines Zahlungskontos (``_iban_refusal``): Sie steht auf den Rechnungen, und der Import findet das Konto daran
+IBAN_INVALID = 'Diese IBAN stimmt nicht – bitte Zeichen für Zeichen prüfen.'
+IBAN_IN_USE = 'Ein anderes Konto trägt diese IBAN schon.'
 
 
 def _split_money_text(value):
@@ -850,7 +857,7 @@ def _row_number(text, row, label):
 TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
 
 
-def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=None, document=None):
+def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=None, document=None, account=None, article=None):
     """Der Satz zum ersten bearbeiteten oder gewählten Datensatz, den es nicht (mehr) gibt – gelöscht in einem anderen Fenster, während die Maske offen war –, sonst
     ``None``. Geprüft wird vor dem Schreiben: Sonst lehnte erst die Datenbank ab (Fremdschlüssel) und der Nutzer sähe einen Fehler ohne Grund, oder die Änderung
     träfe keine Zeile und die Eingabe wäre still verloren."""
@@ -866,6 +873,10 @@ def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=Non
         return 'Diese Kategorie gibt es nicht (mehr).'
     if document is not None and db.get_receipt_by_id(document) is None:
         return 'Diesen Beleg gibt es nicht (mehr).'
+    if account is not None and db.get_account_by_id(account) is None:
+        return 'Dieses Konto gibt es nicht (mehr).'
+    if article is not None and db.get_article_by_id(article) is None:
+        return 'Diesen Artikel gibt es nicht (mehr).'
     return None
 
 
@@ -1673,9 +1684,33 @@ def _account_name_refusal(db, name, account_id=None):
     return None
 
 
+def _iban_text(value):
+    """Eine IBAN, wie sie in die E-Rechnung geht: ohne Leerraum, groß – jedes andere Zeichen bleibt."""
+    return ''.join(str(value or '').split()).upper()
+
+
+def is_iban(value):
+    """Ist ``value`` eine vollständige IBAN – die Länge ihres Landes (wo die App sie kennt) und passende Prüfziffern? Leerraum darf darin stehen, sonst nichts."""
+    iban = _iban_text(value)
+    return iban_checks(iban) and len(iban) == IBAN_LENGTHS.get(iban[:2], len(iban))
+
+
+def _iban_refusal(db, iban, account_id=None):
+    """Der feste Satz, mit dem ein Zahlungskonto die IBAN ``iban`` nicht bekommt – sonst ``None``: Sie beginnt wie eine (zwei Buchstaben, eine Ziffer), ist aber keine
+    vollständige, oder ein ANDERES Konto trägt sie. Eine andere Kennung (Karten- oder Kontonummer) bleibt möglich: Mancher Kontoauszug nennt nur sie, und daran findet
+    der Import das Konto; die Liste sagt, dass es keine IBAN ist. ``account_id``: das Konto, das gespeichert wird – was es schon trägt, fragt hier niemand.
+    Unter ``_BANK_ACCOUNT_LOCK`` aufrufen: Prüfen und Schreiben gehören zusammen."""
+    key = iban_key(iban)
+    if key[:2].isalpha() and key[2:3].isdigit() and not is_iban(iban):
+        return IBAN_INVALID
+    if key and any(row[0] != account_id and iban_key(row[3]) == key for row in db.fetch_accounts()):
+        return IBAN_IN_USE
+    return None
+
+
 def handle_add_bankaccount(db: Database, post_data):
     """Handle adding new bank account. Ein neues Konto ist ein reines Geschäftskonto, solange das Formular nichts anderes sagt. Die
-    Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``)."""
+    Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``), eine IBAN muss stimmen (``_iban_refusal``)."""
     name = post_data.get("name", [""])[0]
     holder = post_data.get("holder", [""])[0]
     iban = post_data.get("iban", [""])[0]
@@ -1689,6 +1724,7 @@ def handle_add_bankaccount(db: Database, post_data):
         refusal = _account_name_refusal(db, name)
         if refusal is None and skr_account is not None:
             refusal = _skr_account_refusal(db, skr_account)
+        refusal = refusal or _iban_refusal(db, iban)
         if refusal:
             return 303, f"/masterdata/bankaccounts?error={quote(refusal, safe='')}"
         business_only = _business_only_from_form(post_data)
@@ -1717,13 +1753,15 @@ def handle_update_bankaccount(db: Database, post_data):
         return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(SKR_ACCOUNT_ERROR, safe='')}"
     with _BANK_ACCOUNT_LOCK:                        # prüfen und ändern gehören zusammen (auch der gespeicherte Stand wird darin gelesen)
         current = db.get_account_by_id(account_id)
-        is_cash = bool(current and current[6] == 1)
+        if current is None:
+            return 303, f"/masterdata/bankaccounts?error={quote(f'{_gone(db, account=account_id)} {NOTHING_SAVED}', safe='')}"
+        is_cash = current[6] == 1
         if is_cash:                                 # ein Konto ohne Bank: seine Bankdaten bleiben, wie sie sind
             holder, iban, bic, bank_name = current[2], current[3], current[4], current[5]
         refusal = _account_name_refusal(db, name, account_id)
         if refusal:
             return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(refusal, safe='')}"
-        old_skr = current[7] if current else None
+        old_skr = current[7]
         if skr_account != old_skr:
             if skr_account is not None:
                 refusal = _skr_account_refusal(db, skr_account, account_id, is_cash=is_cash)
@@ -1742,6 +1780,9 @@ def handle_update_bankaccount(db: Database, post_data):
                        f'(Einnahme statt Ausgabe). Das Konto lässt sich nur umstellen, solange '
                        f'keine Buchungen daran hängen – z. B. vor dem ersten Import.')
                 return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(msg)}"
+        refusal = _iban_refusal(db, iban, account_id) if _iban_text(iban) != _iban_text(current[3]) else None
+        if refusal:
+            return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(refusal, safe='')}"
         if skr_account == DEFAULT_CASH_ACCOUNT:
             # Ältere Datenbanken kennen das Kassenkonto 1600 noch nicht – ohne das Konto im
             # Kontenrahmen bliebe die Umstellung einer Kasse auf 1600 wirkungslos.
@@ -1752,61 +1793,63 @@ def handle_update_bankaccount(db: Database, post_data):
             return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(ACCOUNT_NAME_IN_USE, safe='')}"
     return 303, "/masterdata/bankaccounts"
 
-def _skr_redirect(msg, type_='success'):
-    return 303, f"/masterdata/skr?msg={quote(msg)}&type={type_}"
+def _skr_done(message):
+    return 303, f"/masterdata/skr?msg={quote(message)}&type=success"
+
+
+def _skr_refused(message):
+    """Zurück auf den Kontenrahmen mit dem Satz, warum nichts geschehen ist (``error=``: Das Formular behält die Eingaben, ``appSubmit``)."""
+    return 303, f"/masterdata/skr?error={quote(message, safe='')}"
 
 
 def handle_add_skr(db: Database, post_data):
     """Handle adding new SKR entry (ID wird aus Rahmen+Nummer berechnet)."""
     from db.accounts import SKR_FRAMEWORKS
-    name = post_data["name"][0]
-    group = post_data["group"][0]
+    name, group = _form_text(post_data, "name"), _form_text(post_data, "group")
     psp = _form_int(post_data.get("private_share_percent", ["0"])[0], 0, 100, default=0)
     if psp is None:
-        return _skr_redirect(PERCENT_ERROR, "error")
+        return _skr_refused(PERCENT_ERROR)
     show = 1 if "show_in_menu" in post_data else 0
     is_standard = 1 if "is_standard" in post_data else 0
+    if not name.strip():
+        return _skr_refused(NAME_MISSING)
     framework_nr = _form_int(post_data.get("framework_nr", [""])[0], -999_999_999, 999_999_999)
     account = _form_int(post_data.get("account", [""])[0], -999_999_999, 999_999_999)
     if framework_nr is None or account is None:
-        return _skr_redirect("Rahmen-Nr. und Konto müssen Zahlen sein.", "error")
+        return _skr_refused("Rahmen-Nr. und Konto müssen Zahlen sein.")
     if framework_nr not in SKR_FRAMEWORKS:
         gueltig = ', '.join(str(n) for n in SKR_FRAMEWORKS)
-        return _skr_redirect(f"Ungültiger Kontenrahmen {framework_nr} (gültig: {gueltig}).", "error")
+        return _skr_refused(f"Ungültiger Kontenrahmen {framework_nr} (gültig: {gueltig}).")
     if account <= 0:
-        return _skr_redirect("Kontonummer muss größer 0 sein.", "error")
+        return _skr_refused("Kontonummer muss größer 0 sein.")
     ok = db.insert_chart_of_accounts(framework_nr, account, name, group,
                                      is_standard=is_standard, private_share_percent=psp, show_in_menu=show)
     if not ok:
-        return _skr_redirect(f"Konto {account} existiert im Rahmen {framework_nr} bereits.", "error")
-    return _skr_redirect("Konto angelegt.")
+        return _skr_refused(f"Konto {account} existiert im Rahmen {framework_nr} bereits.")
+    return _skr_done("Konto angelegt.")
 
 def handle_update_skr(db: Database, post_data):
-    """Handle updating SKR entry. Rahmen/Nummer (und ID) sind fix."""
+    """Handle updating SKR entry. Rahmen/Nummer (und ID) sind fix. Eine Anfrage ohne Name und Gruppe kommt nicht aus dem Formular: 400, nichts geschrieben."""
     id = _form_id(post_data.get("id", [""])[0])
-    if id is None:
+    if id is None or not {"name", "group"} <= post_data.keys():
         return 400, INVALID_REQUEST
-    framework_nr = post_data.get("framework_nr", [""])[0]
-    account = post_data.get("account", [""])[0]
-    name = post_data["name"][0]
-    group = post_data["group"][0]
     psp = _form_int(post_data.get("private_share_percent", ["0"])[0], 0, 100, default=0)
     if psp is None:
-        return _skr_redirect(PERCENT_ERROR, "error")
-    show = 1 if "show_in_menu" in post_data else 0
-    is_standard = 1 if "is_standard" in post_data else 0
-    db.update_chart_of_accounts(id, framework_nr, account, name, group,
-                                private_share_percent=psp, show_in_menu=show,
-                                is_standard=is_standard)
+        return _skr_refused(PERCENT_ERROR)
+    gone = _gone(db, coa=id)
+    if gone:
+        return _skr_refused(f'{gone} {NOTHING_SAVED}')
+    db.update_chart_of_accounts(id, post_data.get("framework_nr", [""])[0], post_data.get("account", [""])[0], post_data["name"][0], post_data["group"][0],
+                                private_share_percent=psp, show_in_menu="show_in_menu" in post_data, is_standard="is_standard" in post_data)
     return 303, "/masterdata/skr"
 
 def handle_delete_skr(db: Database, coa_id_val):
-    """SKR-Konto löschen (nur Nicht-Standard, nur wenn nicht referenziert)."""
-    if db.coa_is_referenced(coa_id_val):
-        return _skr_redirect("Konto wird in Buchungen, Anlagen, Steuersätzen oder Rechnungen verwendet und kann nicht gelöscht werden.", "error")
-    if db.delete_chart_of_accounts(coa_id_val):
-        return _skr_redirect("Konto gelöscht.")
-    return _skr_redirect("Konto konnte nicht gelöscht werden (Standard-Konto?).", "error")
+    """SKR-Konto löschen (nur Nicht-Standard, nur wenn nichts darauf verweist)."""
+    try:
+        deleted = db.delete_chart_of_accounts(coa_id_val)
+    except DeleteRefused as refusal:
+        return _skr_refused(str(refusal))
+    return _skr_done("Konto gelöscht.") if deleted else _skr_refused("Konto konnte nicht gelöscht werden (Standard-Konto?).")
 
 def handle_toggle_skr_menu(db: Database, coa_id_val, visible):
     """Ein SKR-Konto in den Auswahlen zeigen (``visible``) oder ausblenden. Der Stand kommt aus der Anfrage: Ein zweiter Klick oder ein älteres
@@ -2338,6 +2381,7 @@ def handle_datev_export(db: Database, post_data: dict):
 #: Größte Anfrage des Logo-Uploads in Bytes (die Datei samt Multipart-Rahmen); die Grenze gilt vor dem Lesen
 MAX_LOGO_BYTES = 5 * 1024 * 1024
 
+_LOGO_STEM_MAX = 100             # so viele Zeichen des Namens behält ein Logo: Ein zu langer ließe sich nicht speichern
 LOGO_TYPE_ERROR = 'Nur Bilddateien (PNG, JPG, GIF, WEBP) sind als Logo erlaubt.'
 LOGO_SIZE_ERROR = f'Das Logo ist zu groß (höchstens {MAX_LOGO_BYTES // (1024 * 1024)} MB).'
 
@@ -2357,12 +2401,38 @@ def _logo_refusal(message, request_handler=None):
     return json.dumps({'success': False, 'error': message}).encode()
 
 
+def _store_logo(name, content):
+    """Ein Bild unter ``name`` im ``logos``-Ordner des Benutzers ablegen – nie über ein anderes: Mehrere Kontakte dürfen „logo.png“ hochladen. Ist der Name vergeben,
+    zählt eine Nummer weiter (``logo_2.png``); liegt dort schon dasselbe Bild, gilt es. Liefert den Namen, unter dem das Bild liegt."""
+    folder = userctx.user_subdir('logos')
+    stem, extension = os.path.splitext(name)
+    stem = stem[:_LOGO_STEM_MAX]
+    for number in itertools.count(1):
+        stored = f"{stem}{'' if number == 1 else f'_{number}'}{extension}"
+        path = os.path.join(folder, stored)
+        try:
+            file = open(path, 'xb')
+        except FileExistsError:
+            with open(path, 'rb') as file:
+                if file.read(len(content) + 1) == content:
+                    return stored
+            continue
+        try:
+            with file:
+                file.write(content)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(path)                    # nichts Halbes liegen lassen
+            raise
+        return stored
+
+
 def handle_logo_upload(request_handler):
     """Logo-/Bild-Datei eines Kontakts hochladen (Multipart, Feld 'logofile').
 
     Browser geben aus Sicherheitsgründen nie den echten Dateipfad preis. Daher wird
-    die Datei tatsächlich nach data/logos/ gespeichert und der serverseitige Pfad
-    zurückgegeben, den das Logo-Feld dann übernimmt.
+    die Datei tatsächlich nach data/logos/ gespeichert (``_store_logo``: nie über eine
+    vorhandene) und der serverseitige Pfad zurückgegeben, den das Logo-Feld dann übernimmt.
 
     Angenommen werden nur Bilddateien (Positivliste ``export.pdf_core.LOGO_CONTENT_TYPES``), deren
     Anfang zur Endung passt, bis ``MAX_LOGO_BYTES``. Die Größe prüft ``Content-Length`` vor dem Lesen: Fehlt
@@ -2370,7 +2440,6 @@ def handle_logo_upload(request_handler):
 
     Returns: JSON-bytes {'success': bool, 'path'|'error': str}
     """
-    import os
     import re as _re_logo
     from export.pdf_core import logo_content_matches, logo_extension
     from .multipart import first_file
@@ -2397,16 +2466,13 @@ def handle_logo_upload(request_handler):
     # Physisch im logos-Verzeichnis des aktuellen Nutzers ablegen; in der DB und
     # nach außen bleibt der logische Pfad 'data/logos/<datei>' (kein Username in
     # der URL – der Static-Handler löst ihn pro Nutzer auf).
-    import userctx
     try:
-        physical = os.path.join(userctx.user_subdir('logos'), safe)
-        with open(physical, 'wb') as f:
-            f.write(part.content)
+        stored = _store_logo(safe, part.content)
     except Exception:
         import traceback
         traceback.print_exc()                      # Einzelheiten (Pfade) nur ins Server-Log
         return _logo_refusal('Speichern fehlgeschlagen.')
-    logical = '/'.join(('data', 'logos', safe))
+    logical = '/'.join(('data', 'logos', stored))
     return json.dumps({'success': True, 'path': logical}).encode()
 
 
@@ -3278,9 +3344,9 @@ def handle_execute_sql(db: Database, post_data):
 
 
 def _datev_number_args(post_data):
-    """Berater- und Mandantennummer aus dem Formular einer Firma: ``(Beraternummer, Mandantennummer, Fehler)``.
+    """Berater- und Mandantennummer aus dem Formular eines Kontakts: ``(Beraternummer, Mandantennummer, Fehler)``.
 
-    Nur das Formular der eigenen Firma führt die beiden Felder (``datev_consultant_no``, ``datev_client_no``); fehlt eines,
+    Nur das Formular eines eigenen Kontakts führt die beiden Felder (``datev_consultant_no``, ``datev_client_no``); fehlt eines,
     ist der Wert ``None`` – die Datenbank lässt die gespeicherte Nummer dann, wie sie ist. Ein leeres Feld leert sie. Sonst
     zählen nur Ziffern (Berater 4–7, Mandant 1–5 Stellen); alles andere ist ein Klartext als ``Fehler`` und nichts wird
     geschrieben."""
@@ -3312,173 +3378,74 @@ def _vat_method_arg(post_data):
     return value, None
 
 
-@once_per_mask
-def handle_add_contact(db: Database, post_data):
-    """Handle adding a new contact (Option C schema)"""
-    from urllib.parse import quote
+#: Ohne Typ fände keine Auswahl den Kontakt (und die eigene Firma wäre keine mehr), ohne Namen stünde er in jeder Liste als leere Zeile
+CONTACT_TYPE_MISSING = 'Bitte mindestens einen Kontakttyp wählen.'
 
-    def _get(key, default=''):
-        return post_data.get(key, [default])[0]
 
-    raw_company = _get('company_contact_id').strip()
-    company_contact_id = _form_id(raw_company)
-    if raw_company and company_contact_id is None:
+def _save_contact(db: Database, post_data, contact_id=None):
+    """Einen Kontakt anlegen oder den mit ``contact_id`` ändern. Eine Ablehnung geht als ``error=`` zurück auf die Seite, nichts ist gespeichert: Das Formular
+    behält die Eingaben (``appSubmit``)."""
+    def field(name, default=''):
+        return post_data.get(name, [default])[0]
+
+    def refused(message):
+        page = '/masterdata/contacts?' if contact_id is None else f'/masterdata/contacts/edit?id={contact_id}&'
+        return 303, f"{page}error={quote(message, safe='')}"
+
+    employer = field('company_contact_id').strip()
+    employer_id = _form_id(employer)
+    if employer and employer_id is None:
         return 400, INVALID_REQUEST
-
-    # Validate abbreviation uniqueness before touching the DB
-    abbr = _get('abbreviation').strip().upper() or None
-    if abbr:
-        is_unique, _ = db.check_abbreviation_unique(abbr)
-        if not is_unique:
-            return 303, f'/masterdata/contacts?error={quote(f"Kürzel bereits vergeben: {abbr}")}'
+    stored = db.get_contact_by_id(contact_id) if contact_id is not None else None
+    if contact_id is not None and stored is None:
+        return 303, f"/masterdata/contacts?error={quote(f'{_gone(db, contact=contact_id)} {NOTHING_SAVED}', safe='')}"
+    abbreviation = field('abbreviation').strip().upper() or None
+    if abbreviation and not db.check_abbreviation_unique(abbreviation, exclude_id=contact_id)[0]:
+        return refused(f'Kürzel bereits vergeben: {abbreviation}')
     consultant_no, client_no, number_error = _datev_number_args(post_data)
-    if number_error:
-        return 303, f'/masterdata/contacts?error={quote(number_error)}'
     vat, vat_error = _vat_method_arg(post_data)
-    if vat_error:
-        return 303, f'/masterdata/contacts?error={quote(vat_error)}'
-
-    # Multi-value fields (checkboxes). 'own' ist Systemtyp und mit anderen Typen
-    # kombinierbar; ist es gewählt, wird es Primärtyp, die übrigen bleiben Links.
-    type_keys  = post_data.get('type_keys', [])
-    role_keys  = post_data.get('role_keys', [])
-    if 'own' in type_keys:
-        primary_type = 'own'
-    else:
-        primary_type = type_keys[0] if type_keys else _get('contact_type', 'customer')
-
+    # Der Haupttyp (Spalte ContactType): „Eigen“, wo es angehakt ist – auch neben anderen Typen (die eigene Firma als Kunde einer anderen) –, sonst der bisherige,
+    # solange er noch angehakt ist, sonst der erste
+    types = post_data.get('type_keys', [])
+    main_type = next((key for key in ('own', stored[1] if stored else None) if key in types), types[0] if types else field('contact_type'))
+    entity = 'person' if field('entity_type') == 'person' else 'company'
+    named = any(field(name).strip() for name in (('display_name', 'first_name', 'last_name') if entity == 'person' else ('display_name', 'company_name')))
+    refusal = number_error or vat_error or (None if main_type else CONTACT_TYPE_MISSING) or (None if named else NAME_MISSING)
+    if refusal:
+        return refused(refusal)
+    texts = ('email', 'phone', 'notes', 'logo', 'address_line1', 'street', 'postal_code', 'city', 'company_name', 'legal_form', 'tax_id', 'buyer_route_id',
+             'salutation', 'title', 'first_name', 'last_name', 'date_of_birth', 'company_name_free', 'job_title', 'department')
+    values = dict(
+        {name: field(name) for name in texts}, contact_type=main_type, entity_type=entity, type_keys=types, role_keys=post_data.get('role_keys', []),
+        display_name=field('display_name') or None, customer_number=field('customer_number'), abbreviation=abbreviation, country=field('country', 'DE'),
+        website=field('website', None),                             # fehlt das Feld, bleibt die gespeicherte
+        company_contact_id=employer_id, is_primary_contact=1 if field('is_primary_contact') == '1' else 0,
+        datev_consultant_no=consultant_no, datev_client_no=client_no, vat_method=vat)
     try:
-        db.insert_contact(
-            contact_type      = primary_type,
-            entity_type       = _get('entity_type',  'company'),
-            display_name      = _get('display_name') or None,
-            customer_number   = _get('customer_number') or None,
-            abbreviation      = abbr,
-            email             = _get('email'),
-            website           = _get('website'),
-            phone             = _get('phone'),
-            notes             = _get('notes'),
-            logo              = _get('logo'),
-            # address
-            address_line1     = _get('address_line1'),
-            street            = _get('street'),
-            postal_code       = _get('postal_code'),
-            city              = _get('city'),
-            country           = _get('country', 'DE'),
-            # company
-            company_name      = _get('company_name'),
-            legal_form        = _get('legal_form'),
-            tax_id            = _get('tax_id'),
-            buyer_route_id    = _get('buyer_route_id'),
-            # person
-            salutation        = _get('salutation'),
-            title             = _get('title'),
-            first_name        = _get('first_name'),
-            last_name         = _get('last_name'),
-            date_of_birth     = _get('date_of_birth'),
-            company_contact_id= company_contact_id,
-            company_name_free = _get('company_name_free'),
-            job_title         = _get('job_title'),
-            department        = _get('department'),
-            is_primary_contact= 1 if _get('is_primary_contact') == '1' else 0,
-            type_keys         = type_keys,
-            role_keys         = role_keys,
-            datev_consultant_no = consultant_no,
-            datev_client_no     = client_no,
-            vat_method          = vat,
-        )
-        return 303, '/masterdata/contacts'
+        if contact_id is None:
+            db.insert_contact(**values)
+        else:
+            db.update_contact(contact_id, **values)
     except ContactRefused as refusal:               # Kundennummer oder Kürzel schon vergeben: Klartext, nichts gespeichert
-        return 303, f'/masterdata/contacts?error={quote(str(refusal), safe="")}'
+        return refused(str(refusal))
     except Exception:
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
         return 500, 'Der Kontakt konnte nicht gespeichert werden. Einzelheiten stehen im Server-Log.'
+    return 303, '/masterdata/contacts'
+
+
+@once_per_mask
+def handle_add_contact(db: Database, post_data):
+    """Einen neuen Kontakt anlegen (``_save_contact``)."""
+    return _save_contact(db, post_data)
 
 
 def handle_update_contact(db: Database, post_data):
-    """Handle updating an existing contact (Option C schema)"""
-    from urllib.parse import quote
+    """Einen Kontakt ändern (``_save_contact``). Ohne gültige ID: 400, nichts geschrieben."""
+    contact_id = _form_id(post_data.get('contact_id', [''])[0])
+    return (400, INVALID_REQUEST) if contact_id is None else _save_contact(db, post_data, contact_id)
 
-    def _get(key, default=''):
-        return post_data.get(key, [default])[0]
-
-    contact_id = _form_id(_get('contact_id'))
-    if contact_id is None:
-        return 400, INVALID_REQUEST
-    raw_company = _get('company_contact_id').strip()
-    company_contact_id = _form_id(raw_company)
-    if raw_company and company_contact_id is None:
-        return 400, INVALID_REQUEST
-
-    # Validate abbreviation uniqueness before touching the DB
-    abbr = _get('abbreviation').strip().upper() or None
-    if abbr:
-        is_unique, _ = db.check_abbreviation_unique(abbr, exclude_id=contact_id)
-        if not is_unique:
-            return 303, f'/masterdata/contacts/edit?id={contact_id}&error={quote(f"Kürzel bereits vergeben: {abbr}")}'
-    consultant_no, client_no, number_error = _datev_number_args(post_data)
-    if number_error:
-        return 303, f'/masterdata/contacts/edit?id={contact_id}&error={quote(number_error)}'
-    vat, vat_error = _vat_method_arg(post_data)
-    if vat_error:
-        return 303, f'/masterdata/contacts/edit?id={contact_id}&error={quote(vat_error)}'
-
-    # Multi-value fields (checkboxes). 'own' ist Systemtyp (Spalte ContactType) und
-    # darf mit anderen Typen kombiniert werden (z.B. eigene Firma als Kunde einer
-    # anderen). Ist 'own' gewählt, wird es der Primärtyp; die übrigen bleiben Links.
-    type_keys    = post_data.get('type_keys', [])
-    role_keys    = post_data.get('role_keys', [])
-    if 'own' in type_keys:
-        primary_type = 'own'
-    else:
-        primary_type = type_keys[0] if type_keys else _get('contact_type', 'customer')
-
-    try:
-        db.update_contact(
-            contact_id        = contact_id,
-            contact_type      = primary_type,
-            entity_type       = _get('entity_type',  'company'),
-            display_name      = _get('display_name') or None,
-            customer_number   = _get('customer_number') or None,
-            abbreviation      = abbr,
-            email             = _get('email'),
-            website           = post_data.get('website', [None])[0],    # fehlt das Feld, bleibt die gespeicherte
-            phone             = _get('phone'),
-            notes             = _get('notes'),
-            logo              = _get('logo'),
-            address_line1     = _get('address_line1'),
-            street            = _get('street'),
-            postal_code       = _get('postal_code'),
-            city              = _get('city'),
-            country           = _get('country', 'DE'),
-            company_name      = _get('company_name'),
-            legal_form        = _get('legal_form'),
-            tax_id            = _get('tax_id'),
-            buyer_route_id    = _get('buyer_route_id'),
-            salutation        = _get('salutation'),
-            title             = _get('title'),
-            first_name        = _get('first_name'),
-            last_name         = _get('last_name'),
-            date_of_birth     = _get('date_of_birth'),
-            company_contact_id= company_contact_id,
-            company_name_free = _get('company_name_free'),
-            job_title         = _get('job_title'),
-            department        = _get('department'),
-            is_primary_contact= 1 if _get('is_primary_contact') == '1' else 0,
-            type_keys         = type_keys,
-            role_keys         = role_keys,
-            datev_consultant_no = consultant_no,
-            datev_client_no     = client_no,
-            vat_method          = vat,
-        )
-        return 303, '/masterdata/contacts'
-    except ContactRefused as refusal:               # Kundennummer oder Kürzel schon vergeben: Klartext, nichts gespeichert
-        return 303, f'/masterdata/contacts/edit?id={contact_id}&error={quote(str(refusal), safe="")}'
-    except Exception:
-        import traceback
-        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
-        return 500, 'Der Kontakt konnte nicht gespeichert werden. Einzelheiten stehen im Server-Log.'
 
 ARTICLE_NUMBER_ERROR = 'Preis und Steuersatz müssen endliche Zahlen sein.'
 
@@ -3528,6 +3495,9 @@ def handle_update_article(db: Database, post_data):
     article_id = _form_id(post_data.get('id', [''])[0])
     if article_id is None:
         return 400, INVALID_REQUEST
+    gone = _gone(db, article=article_id)
+    if gone:
+        return 303, _article_error_location(f'{gone} {NOTHING_SAVED}')
     name = post_data.get('name', [''])[0]
     unit = post_data.get('unit', ['Stk.'])[0]
     unit_price = _finite_number(post_data.get('unit_price', ['0'])[0], 0.0)
@@ -5088,7 +5058,7 @@ def _invoice_fields(db, data, stored):
         **seller_snapshot(own_company),
         'customer_id': customer_id,
         **(buyer_snapshot(customer) if not frozen else {}),
-        'buyer_vat_id': customer[11] or '',
+        'buyer_vat_id': document_tax_id(customer),
         'buyer_reference': buyer_reference,
         'buyer_route_id': buyer_reference,  # Same as buyer_reference for XRechnung
         'order_number': order_number,
@@ -5822,7 +5792,7 @@ def _save_quote(data):
         **seller_snapshot(own_company),
         'customer_id': customer_id,
         **buyer_snapshot(customer),
-        'buyer_vat_id': customer[11] or '',
+        'buyer_vat_id': document_tax_id(customer),
         'currency': 'EUR',
         'tax_category': 'S',
         'tax_rate': stored_tax_rate,         # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
@@ -6889,10 +6859,8 @@ def handle_setup_save(db: Database, post_data: dict):
 
     Erstellt einen 'own'-Kontakt sowie (optional) ein Bankkonto – beides in EINER Transaktion, ganz oder gar nicht, und nur einmal: Gibt es schon einen
     eigenen Kontakt, entsteht nichts, und die Seite sagt es (``PageSetup``); weitere legt der Nutzer in den Stammdaten an.
-    Gibt (303, '/') bei Erfolg oder (200, html) bei Validierungsfehler zurück.
+    Eine Ablehnung ist 400 mit ihrem Satz: Das Formular behält die Eingaben (``appSubmit``).
     """
-    from .pages_setup import PageSetup
-
     # post_data stammt aus parse_qs → Werte sind Listen; ersten Wert ziehen.
     def g(key, default=''):
         v = post_data.get(key, [default])
@@ -6900,19 +6868,24 @@ def handle_setup_save(db: Database, post_data: dict):
 
     company_name = g('company_name').strip()
     if not company_name:
-        return 200, PageSetup(db, message='Bitte gib mindestens den Firmennamen ein.')
+        return 400, 'Bitte gib mindestens den Firmennamen ein.'
 
     vat, vat_error = _vat_method_arg(post_data)
     if vat_error:
-        return 200, PageSetup(db, message=vat_error)
+        return 400, vat_error
 
-    iban = g('iban').replace(' ', '').strip()       # das Bankkonto ist optional: angelegt wird es nur mit einer IBAN
+    label, iban, bic, bank_name = (g(name).strip() for name in ('bank_name_label', 'iban', 'bic', 'bank_name'))
+    iban = iban.replace(' ', '')
+    wanted = any((label, iban, bic, bank_name))     # das Bankkonto ist optional: angelegt wird es, sobald eine Angabe dazu dasteht
     try:
         with _BANK_ACCOUNT_LOCK, db.transaction() as tx:            # die freie Nummer suchen und das Konto anlegen gehören zusammen
             tx.conn.execute('BEGIN IMMEDIATE')
             if db.has_own_contact(tx.conn):
-                return 200, PageSetup(db)
-            skr_number = free_bank_skr_number(db) if iban else None         # 1800 im Standard-Kontenrahmen; nie eine feste Nummer. Gelesen vor dem ersten Schreiben
+                return 303, '/setup'
+            refusal = _iban_refusal(db, iban)
+            if refusal:
+                raise _Refused(refusal)
+            skr_number = free_bank_skr_number(db) if wanted else None       # 1800 im Standard-Kontenrahmen; nie eine feste Nummer. Gelesen vor dem ersten Schreiben
             db.insert_contact(
                 contact_type='own',
                 entity_type='company',
@@ -6929,22 +6902,22 @@ def handle_setup_save(db: Database, post_data: dict):
                 vat_method=vat,
                 tx=tx,
             )
-            if iban and not db.insert_account(
-                    name=g('bank_name_label').strip() or 'Bankkonto',
+            if wanted and not db.insert_account(
+                    name=label or 'Bankkonto',
                     holder=company_name,
                     number=iban,
-                    bic=g('bic').strip(),
-                    bank_name=g('bank_name').strip(),
+                    bic=bic,
+                    bank_name=bank_name,
                     is_cash=0,
                     skr_account=skr_number,
                     tx=tx):
                 raise _Refused(ACCOUNT_NAME_IN_USE)                 # die Bezeichnung trägt schon ein anderes Konto (``Accounts.Name`` ist ``UNIQUE``)
     except _Refused as refusal:
-        return 200, PageSetup(db, message=f'{NOTHING_SAVED} {refusal}')
+        return 400, f'{NOTHING_SAVED} {refusal}'
     except Exception:
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
-        return 200, PageSetup(db, message='Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.')
+        return 500, 'Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.'
 
     return 303, '/'
 

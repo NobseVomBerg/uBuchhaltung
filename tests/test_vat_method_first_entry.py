@@ -118,17 +118,9 @@ def test_the_setup_page_asks_for_the_method_with_not_set_preselected(tmp_db):
 
 def test_the_setup_page_puts_the_row_in_the_company_data_after_the_vat_id(tmp_db):
     page = PageSetup(tmp_db)
-    form_start, form_end = page.index('<form method="POST" action="/setup/save">'), page.index('</form>')
+    form_start, form_end = page.index('<form method="POST" action="/setup/save"'), page.index('</form>')
     assert (form_start < page.index('name="tax_id"') < page.index('name="vat_method"') < page.index(HINT)
             < page.index('name="email"') < page.index('<h3>Bankkonto') < form_end)
-
-
-def test_after_an_error_the_setup_page_starts_over_for_the_choice_like_for_every_other_field(tmp_db):
-    """Die Seite gibt keine Eingabe zurück, auch nicht den Firmennamen: Die Auswahl steht wieder auf „nicht festgelegt“."""
-    status, page = handle_setup_save(tmp_db, _setup_form(company_name='', vat_method='soll'))
-    assert status == 200 and 'Bitte gib mindestens den Firmennamen ein.' in page
-    assert _vat_select(page)[2] == ['']
-    assert 'Probe Einrichtung' not in page
 
 
 # ── Ersteinrichtung: das Speichern ───────────────────────────────────────────
@@ -150,25 +142,21 @@ def test_the_first_setup_without_a_choice_leaves_the_method_not_set(tmp_db, fiel
 
 
 @pytest.mark.parametrize('bad', ['IST', 'beides', ' ist', 'soll\n', 'ist;', '1', pytest.param('"><script>alert(1)</script>', id='Skript')])
-def test_an_invalid_method_shows_the_setup_page_with_the_message_and_creates_nothing(tmp_db, bad):
+def test_an_invalid_method_is_refused_and_creates_nothing(tmp_db, bad):
     accounts = tmp_db.fetch_accounts()
-    status, page = handle_setup_save(tmp_db, _setup_form(vat_method=bad, iban=IBAN))
-    assert status == 200
-    box = re.search(r'<p class="error-box">(.*?)</p>', page, re.S)
-    assert box and html.unescape(box.group(1)) == VAT_METHOD_ERROR
-    assert 'alert(1)' not in page                                                      # der Wert wird nie zurückgegeben
+    assert handle_setup_save(tmp_db, _setup_form(vat_method=bad, iban=IBAN)) == (400, VAT_METHOD_ERROR)      # der Wert wird nie zurückgegeben
     assert _stored(tmp_db) == [] and tmp_db.fetch_accounts() == accounts               # weder Firma noch Bankkonto
 
 
 def test_the_first_setup_through_the_real_routes(server_port, auto_login):
-    """Seite öffnen, einen ungültigen Wert schicken (Seite mit Meldung, nichts angelegt), dann speichern."""
+    """Seite öffnen, einen ungültigen Wert schicken (Meldung, nichts angelegt), dann speichern."""
     db = auto_login.db
     headers = {'Origin': own_origin(server_port)}
     assert _vat_select(get(server_port, '/setup').text)[2] == ['']
 
     refused = post(server_port, '/setup/save', headers=headers, csrf=auto_login.csrf,
                    form={'company_name': 'Probe Einrichtung GmbH', 'vat_method': 'beides'})
-    assert refused.status == 200 and VAT_METHOD_ERROR in html.unescape(refused.text)
+    assert (refused.status, refused.text) == (400, VAT_METHOD_ERROR)
     assert _stored(db) == []
 
     saved = post(server_port, '/setup/save', headers=headers, csrf=auto_login.csrf,

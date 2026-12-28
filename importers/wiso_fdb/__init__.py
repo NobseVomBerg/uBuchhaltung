@@ -44,6 +44,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from db.countries import COUNTRIES
 from db.datev_keys import client_no, consultant_no, parse_key
 from db.matching import LEGACY_CASH_NUMBERS, import_entry_form
 from money import format_de, from_minor, is_amount, round_minor, round_to_cent, to_minor
@@ -157,9 +158,12 @@ LEGAL_FORMS = (' GmbH', ' AG', ' KG', ' UG', ' mbH', ' OHG', ' GbR', ' SE',
 #: ``PAYSTATE`` aus ``SYS_PAYSTATES`` auf den Status von uBuchhaltung.
 PAY_STATES = {10: 'sent', 20: 'partial_payment', 30: 'paid', 40: 'sent'}
 
-#: Zwei Buchstaben statt WISOs Kfz-Kennzeichen-Kürzeln.
-COUNTRIES = {'D': 'DE', 'A': 'AT', 'CH': 'CH', 'F': 'FR', 'I': 'IT',
-             'NL': 'NL', 'B': 'BE', 'L': 'LU', 'E': 'ES', 'PL': 'PL'}
+#: Die Datenbank kürzt Länder wie das Kfz-Kennzeichen ab. Hier stehen die Kürzel, die ISO 3166-1 nicht kennt. Was ISO kennt, gilt als ISO-Kürzel: ``CH``, ``NL``,
+#: ``DK`` … sind in beiden Listen gleich, ein paar ferne Länder nicht (``ET``: hier Äthiopien, am Auto Ägypten) (:func:`_country`).
+COUNTRY_CODES = {'D': 'DE', 'A': 'AT', 'B': 'BE', 'E': 'ES', 'F': 'FR', 'H': 'HU', 'I': 'IT', 'J': 'JP', 'L': 'LU', 'M': 'MT', 'N': 'NO', 'P': 'PT',
+                 'S': 'SE', 'V': 'VA', 'FL': 'LI', 'UK': 'GB', 'AND': 'AD', 'AUS': 'AU', 'BIH': 'BA', 'CDN': 'CA', 'EST': 'EE', 'FIN': 'FI', 'IRL': 'IE',
+                 'MNE': 'ME', 'NMK': 'MK', 'RSM': 'SM', 'RUS': 'RU', 'SLO': 'SI', 'SRB': 'RS', 'USA': 'US'}
+_COUNTRY_NAMES = {name.upper(): code for code, name in COUNTRIES.items()}
 
 #: Fällt die Einheit nicht zuzuordnen, gilt „Stück“ (UN/ECE C62).
 DEFAULT_UNIT = 'C62'
@@ -221,9 +225,13 @@ def _date(value: Optional[str]) -> Optional[str]:
 
 
 def _country(value: Optional[str]) -> str:
-    """WISOs Länderkürzel (Kfz-Kennzeichen) auf ISO 3166-1 alpha-2."""
-    code = _clean(value).upper()
-    return COUNTRIES.get(code, code if len(code) == 2 else 'DE')
+    """Das Land als Kürzel nach ISO 3166-1, ohne Angabe Deutschland. Was weder Kürzel noch Name eines Landes ist, bleibt stehen, wie es dasteht – nie still
+    Deutschland; das Ergebnis des Imports nennt es (``countries_unknown``)."""
+    text = _clean(value)
+    code = text.upper()
+    if not code:
+        return 'DE'
+    return COUNTRY_CODES.get(code) or (code if code in COUNTRIES else _COUNTRY_NAMES.get(code, text))
 
 
 #: Der BU-Schlüssel, den die Quelle in den Stapel schreibt, wenn sie am Satz keinen gespeichert hat, die ZAHLUNG des Satzes aber einen

@@ -413,11 +413,11 @@ def test_changes_that_keep_the_number_are_never_refused(tmp_db, number):
     if number is None:
         _execute(db, 'UPDATE Accounts SET SKRAccount = NULL WHERE ID = ?', (giro,))
 
-    result = _update(db, giro, 'Prot-Giro neu', number, holder='Inhaber Neu', iban='DE00PROTECT2')
+    result = _update(db, giro, 'Prot-Giro neu', number, holder='Inhaber Neu', iban='DE02120300000000202051')
 
     assert result == (303, '/masterdata/bankaccounts')
     row = db.get_account_by_id(giro)
-    assert (row[1], row[2], row[3], row[7]) == ('Prot-Giro neu', 'Inhaber Neu', 'DE00PROTECT2', number)
+    assert (row[1], row[2], row[3], row[7]) == ('Prot-Giro neu', 'Inhaber Neu', 'DE02120300000000202051', number)
 
 
 def test_entries_are_counted_once_by_account_or_counter_account(tmp_db):

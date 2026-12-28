@@ -67,7 +67,7 @@ def PageSetupStart(error_msg=None, username='admin') -> str:
     return s
 
 
-def PageSetup(db: Database, message: str = '') -> str:
+def PageSetup(db: Database) -> str:
     """Einseitige Ersteinrichtungs-Seite: Formular für die eigenen Daten und das Bankkonto → POST /setup/save. Gibt es schon einen eigenen Kontakt,
     steht statt des Formulars da, wo die Angaben jetzt zu finden sind."""
     s = Header1()
@@ -85,19 +85,14 @@ def PageSetup(db: Database, message: str = '') -> str:
 </div>
 ''' + Footer()
 
-    error_html = ''
-    if message:
-        error_html = f'<p class="error-box">{_html.escape(str(message))}</p>'
-
     s += f'''
 <div class="grid1Col700 gridMain">
   <div class="rectRounded">
     <h2>🚀 Willkommen bei uBuchhaltung – Ersteinrichtung</h2>
     <p>Bitte gib kurz deine eigenen Kontaktdaten und dein Bankkonto ein.
        Diese Angaben werden für Rechnungen und den DATEV-Export benötigt.</p>
-    {error_html}
 
-    <form method="POST" action="/setup/save">
+    <form method="POST" action="/setup/save" data-once>
       <h3>Eigene Kontaktdaten</h3>
       <table class="form-table">
         <tr>
@@ -139,7 +134,7 @@ def PageSetup(db: Database, message: str = '') -> str:
                      placeholder="Musterstadt"></td>
         </tr>
         <tr>
-          <td><label for="tax_id">USt-ID</label></td>
+          <td><label for="tax_id">USt-IdNr / Steuer-Nr</label></td>
           <td><input type="text" id="tax_id" name="tax_id" size="20"
                      placeholder="DE123456789"></td>
         </tr>
@@ -175,12 +170,12 @@ def PageSetup(db: Database, message: str = '') -> str:
         <tr>
           <td><label for="bic">BIC</label></td>
           <td><input type="text" id="bic" name="bic" size="15"
-                     placeholder="COBADEFFXXX"></td>
+                     placeholder="8 oder 11 Zeichen"></td>
         </tr>
         <tr>
           <td><label for="bank_name">Bankname</label></td>
           <td><input type="text" id="bank_name" name="bank_name" size="30"
-                     placeholder="Commerzbank AG"></td>
+                     placeholder="Musterbank"></td>
         </tr>
       </table>
 

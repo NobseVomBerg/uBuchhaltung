@@ -17,7 +17,8 @@ import pytest
 import userctx
 from db import Database
 from db import wiso_invoices as rules
-from importers.wiso_fdb import WisoCustomer, WisoInvoice, WisoInvoiceItem, read_wiso_database
+from db.countries import COUNTRIES
+from importers.wiso_fdb import COUNTRY_CODES, WisoCustomer, WisoInvoice, WisoInvoiceItem, read_wiso_database
 from importers.wiso_fdb.rtf import rtf_to_text
 from server import handlers
 from server.pages_miscellaneous import PageMiscellaneous, _fdb_list_items, _import_notice_items
@@ -43,6 +44,12 @@ def load(db, file, tmp_path, **kwargs):
 
 def numbers(db):
     return [row[0] for row in query(db, 'SELECT InvoiceNumber FROM Invoices ORDER BY InvoiceNumber')]
+
+
+def countries(db, number):
+    """Das Land im Kontakt mit dieser Kundennummer und das auf seinen Rechnungen."""
+    return query(db, 'SELECT a.Country, i.BuyerCountry FROM Contacts c JOIN ContactAddresses a ON a.ContactID = c.ID JOIN Invoices i ON i.CustomerId = c.ID '
+                     'WHERE c.CustomerNumber = ?', (str(number),))
 
 
 def sql_log():
@@ -258,6 +265,44 @@ def test_customers_without_a_number_of_their_own_are_named_and_their_invoices_ha
     assert load(db, file, tmp_path)['customers_refused'] == texts
 
 
+def test_a_number_stored_with_a_blank_is_the_same_customer(db, tmp_path):
+    contact = db.insert_contact(display_name='Beispiel GmbH', customer_number='9007', company_name='Beispiel GmbH')
+    execute(db, "UPDATE Contacts SET CustomerNumber = '9007 ' WHERE ID = ?", (contact,))
+    result = load(db, WisoFile().invoice(1, '2026001'), tmp_path)
+    assert (result['customers'], result['errors'], result['customers_differ']) == (0, [], [])
+    assert query(db, 'SELECT CustomerId FROM Invoices') == [(contact,)] and query(db, 'SELECT CustomerNumber FROM Contacts') == [('9007 ',)]
+
+
+@pytest.mark.parametrize('stored, country', [
+    (None, 'DE'), ('', 'DE'), ('D', 'DE'), ('a', 'AT'), ('CH', 'CH'), ('dk', 'DK'), ('S', 'SE'), ('N', 'NO'), ('H', 'HU'), ('SLO', 'SI'), ('FL', 'LI'), ('GB', 'GB'),
+    ('UK', 'GB'), ('Österreich', 'AT'), ('SCHWEIZ', 'CH')])
+def test_the_country_of_a_customer_is_the_one_of_the_file(db, tmp_path, stored, country):
+    result = load(db, WisoFile().customer(4, 9008, 'Zweite GmbH', COUNTRY=stored).invoice(1, '2026001', CUSTID=4, COUNTRY=stored), tmp_path)
+    assert countries(db, 9008) == [(country, country)] and result['countries_unknown'] == []
+
+
+def test_every_country_the_import_names_is_one_the_app_knows():
+    assert set(COUNTRY_CODES.values()) <= set(COUNTRIES) and not {code for code in COUNTRY_CODES if code in COUNTRIES}
+
+
+def test_a_country_the_app_does_not_know_stays_as_it_is_and_is_named(db, tmp_path):
+    """Deutschland wäre geraten: Es stünde so im Kontakt, auf der Rechnung und in der E-Rechnung."""
+    file = WisoFile().customer(4, 9008, 'Zweite GmbH', COUNTRY='Qx<b>').invoice(1, '2026001').invoice(2, '2026002', CUSTID=4, NAME1='Zweite GmbH', COUNTRY='QQ')
+    result = load(db, file, tmp_path)
+    assert countries(db, 9008) == [('Qx<b>', 'QQ')]
+    assert result['countries_unknown'] == ['Kunde 9008 (Zweite GmbH): „Qx<b>“', 'Rechnung 2026002 vom 10.01.2026 über 119,00 € (Zweite GmbH): „QQ“']
+    execute(db, "UPDATE ContactAddresses SET Country = 'LU' WHERE Country = 'Qx<b>'")
+    assert load(db, file, tmp_path)['countries_unknown'] == [] and countries(db, 9008) == [('LU', 'QQ')]          # ein weiterer Import ändert den Kontakt nicht
+
+
+def test_an_unknown_country_of_the_own_company_is_named_once(db, tmp_path):
+    """Es steht als Absender auf jeder übernommenen Rechnung."""
+    file = WisoFile(country='Nirgendwo').invoice(1, '2026001').invoice(2, '2026002')
+    named = 'Eigene Firma, Absender der Rechnungen: „Nirgendwo“'
+    assert load(db, file, tmp_path)['countries_unknown'] == [named] and query(db, 'SELECT DISTINCT SellerCountry FROM Invoices') == [('Nirgendwo',)]
+    assert load(db, file, tmp_path)['countries_unknown'] == []                                       # nichts Neues übernommen
+
+
 def test_a_contact_with_another_name_keeps_it_and_is_named(db, tmp_path):
     contact = db.insert_contact(display_name='Muster & Partner', customer_number='9007', company_name='Muster & Partner')
     result = load(db, WisoFile().customer(4, 9008, 'Zweite GmbH').invoice(1, '2026001'), tmp_path)
@@ -410,7 +455,8 @@ def test_the_answer_counts_what_was_left_out(db, tmp_path):
 
 @pytest.mark.parametrize('key, kind, title', [
     ('errors', 'warn', 'Nicht gelungen'), ('invoices_refused', 'warn', 'Nicht übernommene Rechnungen'), ('invoices_differ', 'warn', 'Rechnungen, die in der App anders stehen'),
-    ('customers_refused', 'warn', 'Nicht übernommene Kunden'), ('customers_differ', 'info', 'Kunden, die in der App anders heißen')])
+    ('customers_refused', 'warn', 'Nicht übernommene Kunden'), ('customers_differ', 'info', 'Kunden, die in der App anders heißen'),
+    ('countries_unknown', 'warn', 'Länder, die die App nicht kennt')])
 def test_each_list_is_one_item_with_its_lines_masked(key, kind, title):
     ((found, html),) = _fdb_list_items({key: ['<b>eins</b>', 'zwei', 3]})
     assert found == kind and f'{title} &ndash; 2</h3>' in html and '<li>&lt;b&gt;eins&lt;/b&gt;</li><li>zwei</li>' in html

@@ -299,7 +299,7 @@ _POST_LOCATION = {
     "/masterdata/contacts/delete": r"/masterdata/contacts",
     "/masterdata/numberranges/delete": r"/masterdata/numberranges",
     "/masterdata/skr/add_standard": r"/masterdata/skr\?added=\d+",
-    "/masterdata/skr/delete": r"/masterdata/skr\?msg=[^&]+&type=error",
+    "/masterdata/skr/delete": r"/masterdata/skr\?error=[^&]+",
     "/masterdata/skr/togglemenu": r"/masterdata/skr",
     "/masterdata/taxrates/delete": r"/masterdata/taxrates",
     "/masterdata/taxrates/toggle": r"/masterdata/taxrates\?err=[^&]+",           # die ID gibt es nicht: die Meldung steht auf der Liste

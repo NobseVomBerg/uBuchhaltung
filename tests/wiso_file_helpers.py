@@ -24,7 +24,7 @@ class WisoFile:
     """Baukasten einer Datei. ``bank`` sind die Tabellen der Kontoumsätze (``lines``: die Umsätze, ``payments``: Paare aus Zahlung und Umsatz);
     ohne ``lines`` hat die Datei diese Tabellen nicht – so sieht der Bestand aus, den ein Import ohne Kontoumsätze geschrieben hat."""
 
-    def __init__(self, accounts=(), lines=None, payments=()):
+    def __init__(self, accounts=(), lines=None, payments=(), country=None):
         builder = self._builder = FdbBuilder(page_size=16384)
         chart = builder.table('BAS_FINACC_PLAN', [
             Column('ID', LONG, 4), Column('SKR04', LONG, 4), Column('BOOKINGYEAR', SHORT, 2), Column('ACCOUNTTEXT', TEXT, 40)])
@@ -35,14 +35,15 @@ class WisoFile:
             Column('AMOUNTNET', INT64, 8, scale=-2), Column('AMOUNTGROSS', INT64, 8, scale=-2), Column('TAXRATE', INT64, 8, scale=-2),
             Column('ACCOUNTNO', LONG, 4), Column('CONTRA_ACCOUNTNO', LONG, 4), Column('ACCOUNTING_TEXT', TEXT, 60),
             Column('REFERENCENO', TEXT, 20), Column('INVID', LONG, 4), Column('PAYMENTID', LONG, 4)])
-        builder.table('BAS_COMPANY', [Column('ID', LONG, 4), Column('NAME1', TEXT, 40)]).add(ID=1, NAME1='Mustermann IT')
-        self._customers = builder.table('BAS_CUSTOMERS', [Column('ID', LONG, 4), Column('CUSTNO', LONG, 4), Column('NAME1', TEXT, 40)])
+        builder.table('BAS_COMPANY', [Column('ID', LONG, 4), Column('NAME1', TEXT, 40), Column('COUNTRY', TEXT, 20)]).add(ID=1, NAME1='Mustermann IT', COUNTRY=country)
+        self._customers = builder.table('BAS_CUSTOMERS', [Column('ID', LONG, 4), Column('CUSTNO', LONG, 4), Column('NAME1', TEXT, 40), Column('COUNTRY', TEXT, 20)])
         self._customers.add(ID=3, CUSTNO=9007, NAME1='Beispiel GmbH')
         self._invoices = builder.table('MOV_INVOICES', [
             Column('ID', LONG, 4), Column('INVNO', VARYING, 42), Column('INVDATE', TIMESTAMP, 8), Column('CUSTID', LONG, 4),
             Column('NAME1', TEXT, 40), Column('TOTALNET', DOUBLE, 8), Column('VAT1', DOUBLE, 8), Column('TOTALGROSS', DOUBLE, 8),
             Column('VAT1PERC', LONG, 4), Column('PAYSTATE', SHORT, 2), Column('SERVICEDATE', DATE, 4), Column('PAYDAYS', LONG, 4),
-            Column('VAT2', DOUBLE, 8), Column('VAT2PERC', LONG, 4), Column('TEXT1', BLOB, 8, sub_type=1), Column('TEXT2', BLOB, 8, sub_type=1)])
+            Column('VAT2', DOUBLE, 8), Column('VAT2PERC', LONG, 4), Column('TEXT1', BLOB, 8, sub_type=1), Column('TEXT2', BLOB, 8, sub_type=1),
+            Column('COUNTRY', TEXT, 20)])
         self._positions = builder.table('MOV_INVOICES_POSITIONS', [
             Column('ID', LONG, 4), Column('INVID', LONG, 4), Column('ORDPOSID', LONG, 4), Column('AMOUNT', DOUBLE, 8),
             Column('TOTAL', DOUBLE, 8), Column('POSID', SHORT, 2)])
@@ -61,9 +62,9 @@ class WisoFile:
                            INVID=invoice, PAYMENTID=payment)
         return self
 
-    def customer(self, id, number, name):
+    def customer(self, id, number, name, **columns):
         """Ein weiterer Kunde (der erste hat die Nummer 9007 und heißt „Beispiel GmbH“, in der Quelle Satz 3)."""
-        self._customers.add(ID=id, CUSTNO=number, NAME1=name)
+        self._customers.add(ID=id, CUSTNO=number, NAME1=name, **columns)
         return self
 
     def invoice(self, id, number, gross=119.0, paystate=30, day='2026-01-10', text='Leistung', positions=1, **columns):

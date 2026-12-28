@@ -4,13 +4,17 @@
 """
 Tests für die SKR-Überarbeitung:
 - berechnete IDs (Rahmen·100000 + Kontonummer)
-- Löschen (nur Nicht-Standard), Referenz-Prüfung
+- Löschen (nur Nicht-Standard, nur ohne Verweise)
 - next_free_account_number (Kopieren-Vorschlag)
 - ShowInMenu: Default, Toggle, Insert/Update, Dropdown-Filter in den Transaktionen
 """
+import contextlib
+import sqlite3
+from urllib.parse import quote
+
 import pytest
 
-from db import Database, coa_id
+from db import DeleteRefused, accounts, coa_id
 from server.pages_transactions import PageTransactions
 
 
@@ -108,12 +112,57 @@ class TestFrameworkValidation:
 
 
 class TestReferenced:
+    """Ein Konto lässt sich nur löschen, solange nichts darauf verweist; die Meldung nennt, was."""
+
     def test_referenced_by_booking(self, tmp_db):
         tmp_db.insert_chart_of_accounts(4, 9701, 'Custom', 'G')
         cid = coa_id(4, 9701)
-        assert tmp_db.coa_is_referenced(cid) is False
-        tmp_db.insert_booking(date_booking='2024-01-01', amount=10.0, coa_id=cid, booking_type='entry')
-        assert tmp_db.coa_is_referenced(cid) is True
+        for side in ('coa_id', 'counter_coa_id'):
+            tmp_db.insert_booking(date_booking='2024-01-01', amount=10.0, booking_type='entry', **{side: cid})
+        with pytest.raises(DeleteRefused, match=r'verweisen: 2 Buchungen\.$'):
+            tmp_db.delete_chart_of_accounts(cid)
+        assert _by_number(tmp_db, 9701) is not None
+
+    def test_referenced_by_asset_and_category(self, tmp_db):
+        tmp_db.insert_chart_of_accounts(4, 9701, 'Custom', 'G')
+        cid = coa_id(4, 9701)
+        tmp_db.insert_asset_category('Technik', 3, coa_id=cid)
+        tmp_db.insert_asset('Rechner', '2026-01-05', 900, 3, coa_id=cid)
+        with pytest.raises(DeleteRefused, match=r'verweisen: 1 Anlage, 1 AfA-Kategorie\.$'):
+            tmp_db.delete_chart_of_accounts(cid)
+
+    def test_carried_by_a_bank_account(self, tmp_db):
+        """Ohne das Konto bekäme jeder neue Satz dieses Bankkontos kein Gegenkonto."""
+        from server import handlers
+        tmp_db.insert_chart_of_accounts(4, 1855, 'Zweitbank', 'G')
+        tmp_db.insert_account('Zweitbank', '', '', '', '', skr_account=1855)
+        assert handlers.handle_delete_skr(tmp_db, coa_id(4, 1855)) == (303, '/masterdata/skr?error=' + quote(
+            'Das Konto lässt sich nicht löschen, solange andere Daten darauf verweisen: 1 Bank- oder Kassenkonto.', safe=''))
+        tmp_db.delete_account(next(row[0] for row in tmp_db.fetch_accounts() if row[1] == 'Zweitbank'))
+        assert handlers.handle_delete_skr(tmp_db, coa_id(4, 1855)) == (303, '/masterdata/skr?msg=' + quote('Konto gelöscht.') + '&type=success')
+
+    def test_nothing_slips_in_between_the_check_and_the_deletion(self, tmp_db, monkeypatch):
+        """Eine Buchung, die ein anderes Fenster im selben Augenblick speichert, wartet, bis entschieden ist."""
+        real, seen = accounts.reference_texts, []
+
+        def check(conn, counts):
+            with contextlib.closing(sqlite3.connect(tmp_db.db_name, timeout=0)) as other, pytest.raises(sqlite3.OperationalError, match='locked'):
+                other.execute('INSERT INTO Bookings (DateBooking, Amount, COA_ID) VALUES (?, ?, ?)', ('2026-01-05', 1, coa_id(4, 9701)))
+            seen.append(1)
+            return real(conn, counts)
+        tmp_db.insert_chart_of_accounts(4, 9701, 'Custom', 'G')
+        monkeypatch.setattr(accounts, 'reference_texts', check)
+        assert tmp_db.delete_chart_of_accounts(coa_id(4, 9701)) is True and seen == [1]
+
+    def test_the_same_number_in_another_framework_may_go(self, tmp_db):
+        """Zum Bankkonto gehört das Konto, das die Nummer zuerst führt; das andere trägt es nicht."""
+        for framework in (4, 7):
+            tmp_db.insert_chart_of_accounts(framework, 1855, 'Zweitbank', 'G')
+        tmp_db.insert_account('Zweitbank', '', '', '', '', skr_account=1855)
+        assert tmp_db.get_coa_id_by_account_number(1855) == coa_id(4, 1855)
+        with pytest.raises(DeleteRefused):
+            tmp_db.delete_chart_of_accounts(coa_id(4, 1855))
+        assert tmp_db.delete_chart_of_accounts(coa_id(7, 1855)) is True
 
 
 class TestNextFree:

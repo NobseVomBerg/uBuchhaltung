@@ -892,7 +892,7 @@ class SchemaMixin:
                 -- bleibt wie bisher ('S') und heißt mit der Momentaufnahme eines steuerfreien Eintrags 'E'
                 TaxRateBp INTEGER,                             -- Satz in Hundertstel Prozent (1900 = 19 %, 550 = 5,5 %)
                 TaxExemptReason TEXT,                          -- Grund der Steuerbefreiung (nur bei TaxCategory 'E')
-                RevenueCoaId INTEGER,                          -- Erlöskonto des Eintrags; ohne Fremdschlüssel (frisch = migriert), das Löschen eines Kontos prüft coa_is_referenced
+                RevenueCoaId INTEGER,                          -- Erlöskonto des Eintrags; ohne Fremdschlüssel (frisch = migriert), das Löschen eines Kontos prüft delete_chart_of_accounts
 
                 FOREIGN KEY (InvoiceId) REFERENCES Invoices(ID) ON DELETE CASCADE,
                 FOREIGN KEY (ArticleId) REFERENCES Articles(ID)

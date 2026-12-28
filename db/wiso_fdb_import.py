@@ -43,8 +43,8 @@ from db.matching import (
 from db.wiso_assets import (
     APP_ASSETS_SQL, ASSET_WITHOUT_DATE, DEFAULT_LIFE, DEFAULT_NAME, AppAsset, asset_replaced, depreciation_after_sale, equal_assets,
     equal_assets_left, inventory_number, match_assets, merge_asset, number_taken, replaced_assets, sold_only_in_app)
-from db.wiso_invoices import (INVOICE_FAILED, INVOICE_UNREADABLE, customer_other_in_app, customer_twice, customer_without_number, due_date,
-                              gross_minor, invoice_fields, invoice_label, invoice_other_in_app, invoice_twice, item_fields, readable_amounts)
+from db.wiso_invoices import (INVOICE_FAILED, INVOICE_UNREADABLE, country_unknown, customer_other_in_app, customer_twice, customer_without_number,
+                              due_date, gross_minor, invoice_fields, invoice_label, invoice_other_in_app, invoice_twice, item_fields, readable_amounts)
 from db.wiso_payments import (INVOICE_TWICE, Link, SourcePayment, Split, come_back, other_invoices, overbooked, payment_beside, payment_of_other,
                               payment_overbooked, payment_shared, payment_stray, per_booking, plan_payments, same_amount, split_bookings, strays)
 from db.wiso_text import as_csv_text as _as_csv_text, comparable as _comparable, same_rate as _same_rate, squash as _squash
@@ -388,9 +388,9 @@ class WisoFdbImportMixin:
             (``standard_unreadable``). ``cut_texts`` zählt Texte, die kürzer sind als ihre Länge (übernommen, soweit lesbar).
 
             Rechnungen und Kunden: ``invoices_refused`` und ``customers_refused`` nennen, was der Import nicht übernimmt, ``invoices_differ`` und
-            ``customers_differ``, was unter derselben Nummer in der App anders steht (fertige Sätze, ``db/wiso_invoices.py``). ``accounts_filled``
-            zählt schon importierte Sätze, deren leere Kontoseite dieser Lauf gefüllt hat, ``accounts_unclear`` die, bei denen das nicht sicher ging
-            (:meth:`_insert_wiso_bookings`).
+            ``customers_differ``, was unter derselben Nummer in der App anders steht (fertige Sätze, ``db/wiso_invoices.py``). ``countries_unknown``
+            nennt übernommene Kunden und Rechnungen mit einem Land, das die App nicht kennt. ``accounts_filled`` zählt schon importierte Sätze, deren
+            leere Kontoseite dieser Lauf gefüllt hat, ``accounts_unclear`` die, bei denen das nicht sicher ging (:meth:`_insert_wiso_bookings`).
 
             Fehlerliste: Lässt sich die Datei nicht lesen, steht in ``errors`` EINE Zeile ``<Dateiname>: <Grund>`` (der Name einmal, nie
             der Pfad) und das Ergebnis trägt ``unreadable``. Den Grund nennt nur ``OdsError`` mit seinem Text; jede andere Ausnahme gibt
@@ -436,8 +436,8 @@ class WisoFdbImportMixin:
             Konto der App ohne Anteil (``private_shares_set``, ``private_share_accounts``); ein abweichender Anteil bleibt und zählt in
             ``private_share_conflicts`` (``private_share_conflict_accounts``). ``datev_numbers_set`` ist 1, wenn Berater- und Mandantennummer aus
             ``SYS_FINACCSYSTEMS`` in die Stammdaten der eigenen Firma kamen (nur, wenn beide Felder dort leer waren, und erst
-            nachdem die Buchungen geschrieben sind). Hat die WISO-Datenbank gültige Nummern, es gibt aber keine eigene Firma
-            (als Unternehmen angelegt), steht in ``hints``, dass sie nicht übernommen wurden (ohne die Nummern selbst).
+            nachdem die Buchungen geschrieben sind). Hat die WISO-Datenbank gültige Nummern, es gibt aber keinen eigenen
+            Kontakt, steht in ``hints``, dass sie nicht übernommen wurden (ohne die Nummern selbst).
 
             Kontoumsätze: Führt die Datenbank die Umsätze der Bankkonten selbst (``WisoDatabase.bank_lines``), entstehen daraus die
             Bankbewegungen, und die Sätze hängen an ihnen – siehe :meth:`_insert_wiso_bank_movements` (``bank_movements`` …) und
@@ -530,7 +530,7 @@ class WisoFdbImportMixin:
                   'unresolved_accounts': 0, 'blocker': [], 'hints': [],
                   'asset_warnings': [], 'customers': 0, 'invoices': 0,
                   'invoice_items': 0, 'invoices_skipped': 0, 'invoices_refused': [], 'invoices_differ': [],
-                  'customers_refused': [], 'customers_differ': [], 'accounts_filled': 0, 'accounts_unclear': 0, 'cut_texts': 0,
+                  'customers_refused': [], 'customers_differ': [], 'countries_unknown': [], 'accounts_filled': 0, 'accounts_unclear': 0, 'cut_texts': 0,
                   'invoice_warnings': [], 'payments_linked': 0, 'payments_added': [],
                   'payment_warnings': [], 'errors': [], 'unreadable': False,
                   'uncommitted_records': 0, 'unreadable_versions': 0, 'unknown_tx_state': 0}
@@ -603,11 +603,10 @@ class WisoFdbImportMixin:
                                        'übernommen.')
             # Die Stammdaten erst, wenn die Buchungen geschrieben sind: Scheitert der Import, bleiben sie, wie sie waren
             result['datev_numbers_set'] = self._fill_datev_numbers(data.datev_numbers)
-            if data.datev_numbers and not result['datev_numbers_set'] and not self._own_company_exists():
+            if data.datev_numbers and not result['datev_numbers_set'] and not self.has_own_contact():
                 result['hints'].append(
                     'Berater- und Mandantennummer stehen in der WISO-Datenbank, wurden aber nicht übernommen: '
-                    'Es gibt noch keine eigene Firma (als Unternehmen angelegt). Bitte anlegen und den Import '
-                    'wiederholen oder die Nummern dort eintragen.')
+                    'Es gibt noch keine eigene Firma. Bitte anlegen und den Import wiederholen oder die Nummern dort eintragen.')
             if with_assets:
                 self._insert_wiso_assets(data.assets, result, booked_amounts)
             if with_invoices:
@@ -681,14 +680,14 @@ class WisoFdbImportMixin:
 
     def _fill_datev_numbers(self, numbers):
         """Berater- und Mandantennummer aus der WISO-Datenbank (``(Beraternummer, Mandantennummer)``, beide gültig)
-        in die Stammdaten der eigenen Firma – nur, wenn beide Felder dort leer sind: Eine eingetragene Nummer bleibt,
-        und ohne eigene Firma (Unternehmen) passiert nichts. Returns 1, wenn sie übernommen wurden, sonst 0."""
+        in die Stammdaten der eigenen Firma (gibt es keine, der eigenen Person) – nur, wenn beide Felder dort leer sind: Eine
+        eingetragene Nummer bleibt, und ohne eigenen Kontakt passiert nichts. Returns 1, wenn sie übernommen wurden, sonst 0."""
         if not numbers:
             return 0
-        sql = ("UPDATE CompanyDetails SET DatevConsultantNo = ?, DatevClientNo = ? WHERE ContactID = "
-               "(SELECT c.ID FROM Contacts c JOIN CompanyDetails d ON d.ContactID = c.ID "
-               "WHERE c.ContactType = 'own' ORDER BY c.ID LIMIT 1) "
-               "AND COALESCE(DatevConsultantNo, '') = '' AND COALESCE(DatevClientNo, '') = ''")
+        sql = ("INSERT INTO CompanyDetails (ContactID, DatevConsultantNo, DatevClientNo) "
+               "SELECT ID, ?, ? FROM Contacts WHERE ContactType = 'own' ORDER BY EntityType <> 'company', ID LIMIT 1 "
+               "ON CONFLICT(ContactID) DO UPDATE SET DatevConsultantNo = excluded.DatevConsultantNo, DatevClientNo = excluded.DatevClientNo "
+               "WHERE COALESCE(DatevConsultantNo, '') = '' AND COALESCE(DatevClientNo, '') = ''")
         conn = self._get_connection()
         try:
             changed = conn.execute(sql, tuple(numbers)).rowcount > 0
@@ -737,17 +736,6 @@ class WisoFdbImportMixin:
                     conflicts.add(number)
         result['private_share_conflicts'] = len(conflicts)
         result['private_share_conflict_accounts'] = sorted(conflicts)
-
-    def _own_company_exists(self):
-        """Gibt es eine eigene Firma mit ``CompanyDetails`` (Kontakt ``own``, als Unternehmen angelegt)? Nur dort stehen
-        Berater- und Mandantennummer (``_fill_datev_numbers``): Ohne sie bleiben die Nummern der WISO-Datenbank
-        ungenutzt, und der Import sagt es."""
-        conn = self._get_connection()
-        try:
-            return conn.execute("SELECT 1 FROM Contacts c JOIN CompanyDetails d ON d.ContactID = c.ID "
-                                "WHERE c.ContactType = 'own' LIMIT 1").fetchone() is not None
-        finally:
-            conn.close()
 
     def _stock_range_accounts(self, bookings):
         """Konten 1000–1099 (SKR04: Vorräte) in den Sätzen: ``[{'nummer', 'bezeichnung',
@@ -2038,6 +2026,8 @@ class WisoFdbImportMixin:
         erkennte ihn wieder. Seine Rechnungen kommen trotzdem, ohne Kontakt – die Anschrift steht in ihnen selbst.
         """
         known = {contact['CustomerNumber']: contact for contact in self.fetch_contacts() if contact['CustomerNumber'] is not None}
+        for number, contact in list(known.items()):    # „9007 “ aus einem älteren Bestand ist derselbe Kunde (``ContactsMixin._customer_number``)
+            known.setdefault(number.strip(), contact)
         contacts, first = {}, {}                       # Kunde der Quelle -> Kontakt; Nummer -> der erste Kunde der Datei mit ihr
         for customer in customers:
             if customer.number is None:
@@ -2079,6 +2069,8 @@ class WisoFdbImportMixin:
             if contact_id:
                 contacts[customer.source_id] = contact_id
                 result['customers'] += 1
+                if note := country_unknown(f'Kunde {number} ({customer.display_name})', customer.country):
+                    result['countries_unknown'].append(note)
         return contacts
 
     def _insert_wiso_invoices(self, data, contacts, result):
@@ -2138,7 +2130,11 @@ class WisoFdbImportMixin:
                     result['invoices'] += 1
                     result['invoice_items'] += len(invoice.items)
                     result['invoice_warnings'] += [f'Rechnung {invoice.number}: {text}' for text in (*invoice.warnings, warning) if text]
+                    if note := country_unknown(invoice_label(invoice), invoice.buyer_country):
+                        result['countries_unknown'].append(note)
                 conn.execute('RELEASE wiso_invoice')
+        if result['invoices'] and data.company and (note := country_unknown('Eigene Firma, Absender der Rechnungen', data.company.country)):
+            result['countries_unknown'].append(note)
         if bank is None and result['invoices']:
             result['invoice_warnings'].insert(0, 'Kein Geschäftskonto mit IBAN in der Kontenverwaltung – die '
                                                  'Rechnungen bleiben ohne Bankverbindung')

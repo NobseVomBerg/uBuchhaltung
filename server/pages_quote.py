@@ -12,6 +12,7 @@ Phase-1-Umsetzung: Fließtext vor/nach den Positionen mit einfacher Formatierung
 import datetime
 import html as _html
 from db import Database
+from db.contacts import document_tax_id
 from db.invoice_payments import has_mixed_rates
 from db.invoices import QUOTE_CONVERTIBLE_STATUSES, SERVICE_PERIOD_MESSAGE, InvoiceCol
 from money import fmt_eur
@@ -461,7 +462,7 @@ def _quote_form_html(db: Database, quote_id=None):
     own_dict = {str(o[0]): {
         'name': o[3] or '', 'company': o[4] or o[3] or '',
         'street': o[5] or '', 'postal': o[6] or '', 'city': o[7] or '',
-        'email': o[9] or '', 'phone': o[10] or '', 'tax_id': o[11] or '',
+        'email': o[9] or '', 'phone': o[10] or '', 'tax_id': document_tax_id(o),
         'logo': logo_url(o[13]) if len(o) > 13 and o[13] else ''} for o in own_contacts}
     cust_dict = {str(c[0]): {
         'customer_number': c[2] or '', 'name': c[3] or '', 'company': c[4] or '',

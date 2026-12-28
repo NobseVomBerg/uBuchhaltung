@@ -92,6 +92,17 @@ def test_a_complete_invoice_has_no_gap_and_gets_its_xrechnung(world):
     assert row(world.db, invoice_id)[XML_PATH] == result['xml_path']
 
 
+@pytest.mark.parametrize('stored, written', [('LU', 'LU'), ('at', 'AT'), ('', 'DE'), ('XK', '1A')])
+def test_the_country_of_the_buyer_is_a_code_of_the_norm(world, stored, written):
+    """Das Kosovo führt die Norm unter einem eigenen Kürzel (BR-CL-14)."""
+    result = generate_invoice_documents(world.db, _invoice(world, buyer_country=stored))
+    assert result['error'] is None
+    with open(result['xml_path'], encoding='utf-8') as file:
+        ubl = file.read().partition('<cac:AccountingCustomerParty>')[2]
+    assert ubl.partition('<cbc:IdentificationCode>')[2].partition('<')[0] == written
+    assert _embedded_cii(result['pdf_path']).find('.//ram:BuyerTradeParty/ram:PostalTradeAddress/ram:CountryID', NS).text == written
+
+
 # ── Jede Lücke einzeln: kein UBL, das PDF mit der CII bleibt, der Text nennt die Angabe ──
 
 # (Text im Fehler, Änderung an der Rechnung). ``own_id=None``: ohne Kontakt gibt es keinen Rückgriff auf dessen Angaben.
@@ -109,6 +120,8 @@ XRECHNUNG_GAPS = {
 }
 EN16931_GAPS = {
     'USt-IdNr': ('Steuernummer oder USt-IdNr. der eigenen Firma', dict(seller_vat_id='', own_id=None)),
+    'Land-eigene-Firma': ('gültiges Land der eigenen Firma', dict(seller_country='QQ')),
+    'Land-Kunde': ('gültiges Land des Kunden', dict(buyer_country='Luxemburg')),
 }
 
 

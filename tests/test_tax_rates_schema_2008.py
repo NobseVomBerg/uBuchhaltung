@@ -17,7 +17,7 @@ Reihenfolge) – beim Anlegen genau einmal mit den Sätzen aus ``tax_groups.MIXE
   zurück (Spalten, Tabelle, Vorbelegung), und ein zweiter Start klappt. Eine Datenbank aus einer neueren Version (2009) wird nicht geöffnet.
 * ``insert_invoice_item`` schreibt die Momentaufnahme, wie sie kommt (fehlt sie: NULL bzw. ``'S'``); Stornorechnung, Ersatzrechnung und Angebot →
   Rechnung nehmen sie unverändert mit (die Stornorechnung negiert nur Menge und Positionssumme).
-* ``coa_is_referenced`` kennt Steuersätze und Rechnungspositionen: Ein Konto, das dort als Erlöskonto steht, lässt sich nicht löschen.
+* Ein Konto, das bei einem Steuersatz oder einer Rechnungsposition als Erlöskonto steht, lässt sich nicht löschen.
 
 Die Tests schreiben die neuen Werte direkt in die Tabellen (die Wege der App, die sie setzen, prüfen eigene Tests). Namen und Nummern sind
 erfundene Testwerte.
@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import version
-from db import Database, MigrationBackupError, SchemaTooNewError, _CoreMixin, coa_id
+from db import Database, DeleteRefused, MigrationBackupError, SchemaTooNewError, _CoreMixin, coa_id
 import db.invoice_payments
 from db.invoices import ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS
 from db.schema import TAX_RATES_SCHEMA
@@ -225,7 +225,7 @@ def test_the_items_of_an_invoice_are_read_through_an_index(tmp_db):
 def test_the_accounts_are_foreign_keys_of_the_tax_rates_and_the_items_carry_none_fresh_like_migrated(stock, tmp_path):
     """``TaxRates`` entsteht in beiden Fällen mit demselben CREATE und trägt die Fremdschlüssel auf den Kontenrahmen (Erlös-, Umsatzsteuer- und
     Vorsteuerkonto). ``InvoiceItems.RevenueCoaId`` trägt keinen – weder frisch noch migriert: So sind beide Datenbanken gleich, und die Momentaufnahme
-    einer Position hängt nicht an einem Schlüssel. ``coa_is_referenced`` prüft alle – das Löschen eines Kontos hängt nie am Fremdschlüssel."""
+    einer Position hängt nicht an einem Schlüssel. ``delete_chart_of_accounts`` prüft alle – das Löschen eines Kontos hängt nie am Fremdschlüssel."""
     fresh = str(tmp_path / 'fresh.db')
     Database(db_name=fresh)
     _reopen(stock)
@@ -566,45 +566,51 @@ def test_converting_a_quote_without_a_snapshot_keeps_null_and_s(books):
     assert [row[5:] for row in _item_rows(books.db, invoice_id)] == [('S', None, None, None)]
 
 
-# ── coa_is_referenced ────────────────────────────────────────────────────────
+# ── Ein Konto, auf das etwas verweist ────────────────────────────────────────
 
 def _custom_account(db, number=9701):
     db.insert_chart_of_accounts(4, number, 'Erlöse Testkonto', 'G')
     return coa_id(4, number)
 
 
+def _refused(db, account):
+    """Was die Ablehnung des Löschens nennt (``None``: gelöscht)."""
+    try:
+        return None if db.delete_chart_of_accounts(account) else ''
+    except DeleteRefused as refusal:
+        return str(refusal).partition('verweisen: ')[2]
+
+
 def test_an_account_that_is_the_revenue_account_of_a_tax_rate_counts_as_referenced(tmp_db):
     cid = _custom_account(tmp_db)
-    assert tmp_db.coa_is_referenced(cid) is False
     with closing(sqlite3.connect(tmp_db.db_name)) as con:
         con.execute("INSERT INTO TaxRates (Label, RateBp, Kind, RevenueCoaId) VALUES ('Reduziert', 550, 'standard', ?)", (cid,))
         con.commit()
 
-    assert tmp_db.coa_is_referenced(cid) is True
+    assert _refused(tmp_db, cid) == '1 Steuersatz.'
 
     with closing(sqlite3.connect(tmp_db.db_name)) as con:
         con.execute('UPDATE TaxRates SET RevenueCoaId = NULL WHERE RevenueCoaId = ?', (cid,))
         con.commit()
-    assert tmp_db.coa_is_referenced(cid) is False
+    assert _refused(tmp_db, cid) is None
 
 
 def test_an_account_that_is_the_revenue_account_of_an_invoice_item_counts_as_referenced(tmp_db):
     cid = _custom_account(tmp_db)
     invoice_id = _make_document(tmp_db)
-    assert tmp_db.coa_is_referenced(cid) is False
     tmp_db.insert_invoice_item({'invoice_id': invoice_id, 'position': 2, 'description': 'Steuerfreie Leistung', 'quantity': 1,
                                 'price_per_unit': 10.0, 'total_net': 10.0, 'tax_category': 'E', 'tax_rate': 0, 'tax_rate_bp': 0,
                                 'tax_exempt_reason': EXEMPT_REASON, 'revenue_coa_id': cid})
 
-    assert tmp_db.coa_is_referenced(cid) is True
+    assert _refused(tmp_db, cid) == '1 Rechnungsposition.'
 
     with closing(sqlite3.connect(tmp_db.db_name)) as con:
         con.execute('DELETE FROM InvoiceItems WHERE RevenueCoaId = ?', (cid,))
         con.commit()
-    assert tmp_db.coa_is_referenced(cid) is False
+    assert _refused(tmp_db, cid) is None
 
 
-def test_deleting_such_an_account_is_refused_with_one_fixed_sentence_and_the_account_stays(tmp_db):
+def test_deleting_such_an_account_is_refused_with_a_sentence_and_the_account_stays(tmp_db):
     cid = _custom_account(tmp_db)
     with closing(sqlite3.connect(tmp_db.db_name)) as con:
         con.execute("INSERT INTO TaxRates (Label, RateBp, Kind, RevenueCoaId) VALUES ('Reduziert', 550, 'standard', ?)", (cid,))
@@ -612,9 +618,9 @@ def test_deleting_such_an_account_is_refused_with_one_fixed_sentence_and_the_acc
 
     status, location = handlers.handle_delete_skr(tmp_db, cid)
 
-    assert status == 303 and location.startswith('/masterdata/skr?msg=') and location.endswith('&type=error')
-    message = parse_qs(urlsplit(location).query)['msg'][0]
-    assert message == 'Konto wird in Buchungen, Anlagen, Steuersätzen oder Rechnungen verwendet und kann nicht gelöscht werden.'
+    assert status == 303 and location.startswith('/masterdata/skr?error=')
+    message = parse_qs(urlsplit(location).query)['error'][0]
+    assert message == 'Das Konto lässt sich nicht löschen, solange andere Daten darauf verweisen: 1 Steuersatz.'
     assert any(row[0] == cid for row in tmp_db.fetch_chart_of_accounts())
 
 

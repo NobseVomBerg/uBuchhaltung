@@ -280,6 +280,15 @@ def test_person_und_firma_werden_unterschieden(tmp_path):
     assert by_number[3].entity_type == 'company'
 
 
+def test_die_ust_idnr_einer_person_kommt_mit(db_with_coa, tmp_path):
+    builder, kunden, _r, _p, _a = _builder()
+    kunden.add(ID=3, CUSTNO=1, NAME1='Schmidt', NAME2='Anna', VATID='DE123456789')
+    kunden.add(ID=4, CUSTNO=2, NAME1='Meier', NAME2='Jan')
+    db_with_coa.import_wiso_fdb(builder.write(str(tmp_path / 'w.fdb')))
+    contacts = {row['CustomerNumber']: db_with_coa.get_contact_by_id(row['ID']) for row in db_with_coa.fetch_contacts(contact_type='customer')}
+    assert [(contacts[number]['EntityType'], contacts[number][11] or '') for number in ('1', '2')] == [('person', 'DE123456789'), ('person', '')]
+
+
 def test_laenderkuerzel_werden_uebersetzt(tmp_path):
     builder, kunden, _r, _p, _a = _builder()
     kunden.add(ID=3, CUSTNO=1, NAME1='Inland GmbH', COUNTRY='D')

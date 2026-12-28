@@ -200,7 +200,7 @@ def customer_query(selected):
 # Personen und tauchen nicht im Arbeitszeiten-Filter auf.
 _EXTERNAL_TYPE_KEYS = {
     'customer', 'supplier', 'prospect', 'partner',
-    'service_provider', 'bank', 'authority', 'freelancer',
+    'service_provider', 'bank', 'insurance', 'authority', 'freelancer',
 }
 
 

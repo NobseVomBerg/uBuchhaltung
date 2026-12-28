@@ -10,6 +10,7 @@ mit seinem Grund im Ergebnis, ebenso, was unter derselben Nummer in der App ande
 """
 import datetime
 
+from db.countries import COUNTRIES
 from db.euer import german_date
 from money import format_de, is_amount, to_minor
 
@@ -52,6 +53,11 @@ def invoice_other_in_app(invoice, date, gross, has_items):
     if (date, gross) != (invoice.date, gross_minor(invoice)):
         return f'Rechnung {invoice.number}: in der App {_described(date, gross)}, in der Datenbank {_described(invoice.date, gross_minor(invoice))}'
     return f'Rechnung {invoice.number}: in der App ohne Positionen' if invoice.items and not has_items else ''
+
+
+def country_unknown(label, country):
+    """Der Satz zu einem Land, das die App nicht kennt und deshalb übernimmt, wie es in der Datei steht; sonst ``''``."""
+    return f'{label}: „{country}“' if country not in COUNTRIES else ''
 
 
 def due_date(invoice):

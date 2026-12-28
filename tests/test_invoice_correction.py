@@ -40,13 +40,14 @@ from pdfminer.pdftypes import resolve1, stream_value
 
 import server.handlers as handlers
 import userctx
-from db.invoice_lock import CHANGED_MESSAGE, CLOSED_MESSAGE, LOCKED_MESSAGE, document_version as version_of
+from db.invoice_lock import CHANGED_MESSAGE, CLOSED_MESSAGE, LOCKED_MESSAGE, OTHER_BUYER_MESSAGE, document_version as version_of
 from db.invoice_versions import CORRECTION_ARCHIVE_FAILED_MESSAGE, DELIVERY_DATE_MESSAGE, CorrectionInvalid
 from export.einvoice_model import correction_note_text
 from server.pages import script_json
 from server.pages_invoice import CORRECT_QUESTION, PageInvoice
 from tests.document_helpers import read_file, stored_documents, write_file
 from tests.dom_helpers import Dom
+from tests.entry_form_helpers import execute
 from tests.invoice_world import (archived_versions, build_world, columns, document_version, finance,
                                  make_invoice, make_payload, protocol, run_sql, save, save_open,
                                  save_raw, set_invoice_status, snapshot)
@@ -201,6 +202,28 @@ def test_the_address_request_writes_one_row_per_changed_column(world):
         ('BuyerStreet', 'Kundenweg 5', 'Pinselallee 7'),
         ('BuyerPostalCode', '54321', '12345'),
         ('BuyerCity', 'Kundenhausen', 'Farbstadt')]               # das Land blieb DE: keine Zeile
+
+
+@pytest.mark.parametrize('stored, name, number, taken', [
+    ('DE111111111', 'Malermeister Pinsel GmbH', 'DE222222222', False),       # ein anderer Kunde: Seine Nummer ist gesperrt, der neue Name stünde bei der alten
+    ('DE111111111', 'Malermeister Pinsel GmbH', '', False),
+    ('DE111111111', 'Malermeister Pinsel GmbH', 'de 111 111 111', True),     # umbenannt, dieselbe Nummer
+    ('DE111111111', 'Malermeister  pinsel', 'DE222222222', True),            # derselbe Name: nur die Anschrift
+    ('', 'Malermeister Pinsel GmbH', 'DE222222222', True)])                  # die Rechnung nennt keine Nummer
+def test_the_address_is_not_taken_from_another_customer(world, stored, name, number, taken):
+    invoice_id = make_invoice(world, 'sent')
+    execute(world.db, 'UPDATE Invoices SET BuyerVATID = ? WHERE ID = ?', (stored, invoice_id))
+    world.db.update_contact(world.cust, contact_type='customer', entity_type='company', company_name=name, customer_number='K-100', street='Pinselallee 7', city='Farbstadt',
+                            tax_id=number, email='info@example.com')
+    before = snapshot(world.db)
+    offered = 'id="refresh_address"' in PageInvoice(world.db, invoice_id=invoice_id)
+
+    answer = save_open(world, invoice_id, refreshAddress=True)
+
+    assert (answer.get('success'), offered) == (taken, taken) and columns(world.db, invoice_id)['BuyerVATID'] == stored
+    if not taken:
+        assert OTHER_BUYER_MESSAGE in answer['error'] and OTHER_BUYER_MESSAGE in PageInvoice(world.db, invoice_id=invoice_id) and snapshot(world.db) == before
+        assert save_open(world, invoice_id, orderNumber='B-77')['success'] is True         # alles andere lässt sich berichtigen
 
 
 def test_an_address_request_without_a_difference_changes_nothing(world):

@@ -43,6 +43,25 @@ def _website_value(value):
     return text or None
 
 
+def document_tax_id(contact):
+    """Steuernummer oder USt-IdNr. für einen Beleg, aus einer Zeile der Kontakt-Abfrage; ohne ``''``. Sie gehört zum Namen, der dort steht: Ist eine Person mit einer
+    Firma verknüpft, nennt der Beleg die Firma – dann gilt deren Nummer, nie die der Person."""
+    return str(contact['document_tax_id'] or '')
+
+
+def plain(text):
+    """Ein Name oder eine Nummer zum Vergleichen: ohne Leerraum, Groß- und Kleinschreibung egal."""
+    return ''.join(str(text or '').split()).casefold()
+
+
+def tax_id_under(contact, name):
+    """``document_tax_id`` des eigenen Kontakts für einen Beleg, der den Absender ``name`` schon trägt, aber keine Nummer (Import, älterer Stand). Die Nummer einer
+    Person gilt nur, wenn der Beleg sie oder ihre verknüpfte Firma nennt; die einer Firma, wie sie dasteht."""
+    if contact['EntityType'] == 'person' and plain(contact['company_name'] or contact['display_name']) != plain(name):
+        return ''
+    return document_tax_id(contact)
+
+
 def website_of(contact):
     """Die Webseite aus einer Zeile der Kontakt-Abfrage (Spalte ``website``, 2.15.0), ohne Leerraum am Rand; ohne Kontakt oder Webseite
     ``''``. Gelesen über den Namen, nicht über die Stelle: Index 35 ist in einer Zeile von ``Invoices`` der Steuersatz."""
@@ -50,6 +69,9 @@ def website_of(contact):
         return str(contact['website'] or '').strip()
     except (IndexError, KeyError, TypeError):
         return ''
+
+
+CUSTOMER_NUMBER_TAKEN = 'Die Kunden-/Kontaktnummer ist schon vergeben.'
 
 
 class ContactRefused(ValueError):
@@ -62,7 +84,7 @@ def _contact_refusal(error):
     betroffen ist, steht im Text der SQLite-Meldung (``Contacts.CustomerNumber``, ``Contacts.Abbreviation``)."""
     detail = str(error)
     if 'UNIQUE' in detail and 'Contacts.CustomerNumber' in detail:
-        return ContactRefused('Die Kunden-/Kontaktnummer ist schon vergeben.')
+        return ContactRefused(CUSTOMER_NUMBER_TAKEN)
     if 'UNIQUE' in detail and 'Contacts.Abbreviation' in detail:
         return ContactRefused('Das Kürzel ist schon vergeben.')
     return ContactRefused('Der Kontakt konnte nicht gespeichert werden.')
@@ -174,12 +196,12 @@ class ContactsMixin:
         """Berater- und Mandantennummer für den Vorlauf des DATEV-Stapels, aus den Stammdaten der eigenen Firma:
         ``(Beraternummer, Mandantennummer)`` als Ziffernfolgen (4–7 bzw. 1–5 Stellen) – oder ``(None, None)``,
         wenn sie nicht beide eingetragen und gültig sind (ein per SQL-Konsole gesetzter anderer Wert gilt als nicht
-        eingetragen). Der Stapel trägt dann Platzhalter. Gibt es mehrere eigene Firmen, gilt die erste mit beiden."""
+        eingetragen). Der Stapel trägt dann Platzhalter. Gibt es mehrere eigene Kontakte, gilt die erste Firma mit beiden, sonst die erste Person."""
         conn = self._get_connection()
         try:
             rows = conn.execute(
                 "SELECT cd.DatevConsultantNo, cd.DatevClientNo FROM Contacts c "
-                "JOIN CompanyDetails cd ON cd.ContactID = c.ID WHERE c.ContactType = 'own' ORDER BY c.ID").fetchall()
+                "JOIN CompanyDetails cd ON cd.ContactID = c.ID WHERE c.ContactType = 'own' ORDER BY c.EntityType <> 'company', c.ID").fetchall()
         finally:
             conn.close()
         for consultant, client in rows:
@@ -228,12 +250,12 @@ class ContactsMixin:
         return value if contact_type == 'own' else None
 
     @staticmethod
-    def _datev_numbers_for(contact_type, entity_type, consultant_no, client_no, stored=(None, None)):
-        """``(Beraternummer, Mandantennummer)``, wie ``CompanyDetails`` sie bekommt. Nur die eigene Firma
-        (``contact_type`` ``own``, ``entity_type`` ``company``) trägt sie, bei jedem anderen Kontakt bleiben beide
-        leer (NULL). ``None`` heißt „unverändert“ (``stored``), ein leerer Text „leeren“; alles andere muss eine
+    def _datev_numbers_for(contact_type, consultant_no, client_no, stored=(None, None)):
+        """``(Beraternummer, Mandantennummer)``, wie ``CompanyDetails`` sie bekommt. Nur ein eigener Kontakt
+        (``contact_type`` ``own``, Firma oder Person) trägt sie, bei jedem anderen bleiben beide leer (NULL).
+        ``None`` heißt „unverändert“ (``stored``), ein leerer Text „leeren“; alles andere muss eine
         Ziffernfolge von 4–7 bzw. 1–5 Stellen sein, sonst ``ValueError`` mit Klartext."""
-        if contact_type != 'own' or entity_type != 'company':
+        if contact_type != 'own':
             return None, None
         numbers = []
         for given, kept, valid, error in ((consultant_no, stored[0], datev_keys.consultant_no,
@@ -250,6 +272,44 @@ class ContactsMixin:
                 numbers.append(number)
         return tuple(numbers)
 
+    @staticmethod
+    def _customer_number(conn, given, contact_id=None):
+        """Die Kunden-/Kontaktnummer, wie sie gespeichert wird: ohne Leerraum am Rand, leer = keine. Trägt sie schon ein ANDERER Kontakt, gleich in welcher
+        Groß-/Kleinschreibung, lehnt ``ContactRefused`` ab. Nur ein neuer oder geänderter Wert wird geprüft: Im Bestand kann „K-1000“ neben „k-1000“ stehen."""
+        number = '' if given is None else ' '.join(str(given).split())
+        if not number:
+            return None
+        taken = False
+        for other, stored in conn.execute('SELECT ID, CustomerNumber FROM Contacts WHERE CustomerNumber IS NOT NULL').fetchall():
+            spelled = ' '.join(str(stored).split())
+            if other != contact_id:
+                taken = taken or spelled.casefold() == number.casefold()
+            elif spelled == number:
+                return stored
+        if taken:
+            raise ContactRefused(CUSTOMER_NUMBER_TAKEN)
+        return number
+
+    @staticmethod
+    def _insert_details(cursor, contact_id, contact_type, entity_type, company, datev_numbers, person, type_keys, role_keys):
+        """Die Angaben einer Firma (``company``: Name, Rechtsform, Steuernummer, Leitweg-ID) bzw. einer Person (``person``: die Spalten von ``PersonDetails`` ab
+        ``Salutation``), Typen und Rollen eines Kontakts anlegen. Eine Person trägt in ``CompanyDetails`` nur, was sie als Unternehmer braucht – Steuernummer oder
+        USt-IdNr. und die DATEV-Nummern; ohne eine davon hat sie dort keine Zeile."""
+        if entity_type == 'person':
+            company = (None, None, company[2], None)
+            columns = 'Salutation, Title, FirstName, LastName, DateOfBirth, CompanyContactID, CompanyName_Free, JobTitle, Department, IsPrimaryContact'
+            cursor.execute(f'INSERT INTO PersonDetails (ContactID, {columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (contact_id, *person))
+        if entity_type == 'company' or any((*company, *datev_numbers)):
+            cursor.execute('INSERT INTO CompanyDetails (ContactID, CompanyName, LegalForm, TaxID, BuyerRouteID, DatevConsultantNo, DatevClientNo) '
+                           'VALUES (?, ?, ?, ?, ?, ?, ?)', (contact_id, *(value or None for value in company), *datev_numbers))
+        # 'own' ist Systemtyp (Spalte ContactType) und kein Link – ein Kontakt darf aber gleichzeitig 'own' und etwa 'customer' sein
+        for key in dict.fromkeys([contact_type, *(type_keys or [])]):
+            if key and key != 'own':
+                cursor.execute('INSERT INTO ContactTypeLinks (ContactID, TypeKey) VALUES (?, ?)', (contact_id, key))
+        for key in dict.fromkeys(role_keys or []) if entity_type == 'person' else ():
+            if key:
+                cursor.execute('INSERT INTO PersonRoles (ContactID, RoleKey) VALUES (?, ?)', (contact_id, key))
+
     def insert_contact(self, contact_type='customer', entity_type='company',
                        display_name=None, customer_number=None, abbreviation='',
                        email='', phone='', notes='', logo='',
@@ -263,7 +323,7 @@ class ContactsMixin:
                        job_title='', department='', is_primary_contact=0,
                        # multi-value
                        type_keys=None, role_keys=None,
-                       # DATEV-Vorlauf (nur die eigene Firma, sonst ignoriert)
+                       # DATEV-Vorlauf (nur ein eigener Kontakt, sonst ignoriert)
                        datev_consultant_no=None, datev_client_no=None,
                        # Besteuerungsart (nur ein eigener Kontakt, Firma oder Person; sonst NULL)
                        vat_method=None,
@@ -278,11 +338,11 @@ class ContactsMixin:
         ``tx``: optionale :class:`db.core.Transaction`, in der geschrieben wird (Commit und Zurückrollen sind dann Sache des Aufrufers)."""
         conn = tx.conn if tx else self._get_connection()
         cursor = conn.cursor()
-        if not customer_number or not str(customer_number).strip():
-            customer_number = None
         try:
-            datev_numbers = self._datev_numbers_for(contact_type, entity_type,
-                                                    datev_consultant_no, datev_client_no)
+            if not tx:
+                conn.execute('BEGIN IMMEDIATE')
+            customer_number = self._customer_number(conn, customer_number)
+            datev_numbers = self._datev_numbers_for(contact_type, datev_consultant_no, datev_client_no)
             vat = self._vat_method_for(contact_type, vat_method)
             cursor.execute(
                 'INSERT INTO Contacts (ContactType, EntityType, DisplayName, CustomerNumber, Abbreviation, Email, Phone, Notes, Logo, '
@@ -299,47 +359,11 @@ class ContactsMixin:
                 (contact_id, address_line1 or None, street, postal_code, city, country or 'DE')
             )
 
-            if entity_type == 'company':
-                cursor.execute(
-                    'INSERT INTO CompanyDetails (ContactID, CompanyName, LegalForm, TaxID, BuyerRouteID, '
-                    'DatevConsultantNo, DatevClientNo) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                    (contact_id, company_name or None, legal_form or None,
-                     tax_id or None, buyer_route_id or None, *datev_numbers)
-                )
-            elif entity_type == 'person':
-                cursor.execute(
-                    'INSERT INTO PersonDetails '
-                    '(ContactID, Salutation, Title, FirstName, LastName, DateOfBirth, '
-                    'CompanyContactID, CompanyName_Free, JobTitle, Department, IsPrimaryContact) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    (contact_id, salutation or None, title or None,
-                     first_name, last_name, date_of_birth or None,
-                     int(company_contact_id) if company_contact_id else None,
-                     company_name_free or None,
-                     job_title or None, department or None, 1 if is_primary_contact else 0)
-                )
-
-            # ContactTypeLinks: alle gewählten Nicht-'own'-Typen. 'own' ist Systemtyp
-            # (Spalte ContactType) und kein Link – ein Kontakt darf aber gleichzeitig
-            # 'own' UND z.B. 'customer' sein (z.B. eigene Firma als Kunde einer anderen).
-            all_types = list(dict.fromkeys([contact_type] + list(type_keys or [])))
-            for tk in all_types:
-                if tk and tk != 'own':
-                    cursor.execute(
-                        'INSERT OR IGNORE INTO ContactTypeLinks (ContactID, TypeKey) VALUES (?, ?)',
-                        (contact_id, tk)
-                    )
-
-            # PersonRoles
-            if entity_type == 'person' and role_keys:
-                for rk in role_keys:
-                    if rk:
-                        cursor.execute(
-                            'INSERT OR IGNORE INTO PersonRoles (ContactID, RoleKey) VALUES (?, ?)',
-                            (contact_id, rk)
-                        )
-
+            self._insert_details(
+                cursor, contact_id, contact_type, entity_type, (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
+                (salutation or None, title or None, first_name, last_name, date_of_birth or None, int(company_contact_id) if company_contact_id else None,
+                 company_name_free or None, job_title or None, department or None, 1 if is_primary_contact else 0),
+                type_keys, role_keys)
             if not tx:
                 conn.commit()
             return contact_id          # Aufrufer braucht ihn für Verknüpfungen
@@ -366,7 +390,7 @@ class ContactsMixin:
                        vat_method=None, website=None):
         """Update an existing contact and all sub-table records.
 
-        ``datev_consultant_no``/``datev_client_no`` (nur die eigene Firma trägt sie): ``None`` lässt die
+        ``datev_consultant_no``/``datev_client_no`` (nur ein eigener Kontakt trägt sie): ``None`` lässt die
         gespeicherte Nummer, wie sie ist (die Firmendaten werden gelöscht und neu geschrieben – sie dürfen dabei
         nicht verloren gehen), ein leerer Text leert sie.
 
@@ -378,13 +402,12 @@ class ContactsMixin:
         nicht); sonst gespeichert wie bei ``insert_contact`` – leer oder nur Leerraum leert sie."""
         conn = self._get_connection()
         cursor = conn.cursor()
-        if not customer_number or not str(customer_number).strip():
-            customer_number = None
         try:
+            conn.execute('BEGIN IMMEDIATE')
+            customer_number = self._customer_number(conn, customer_number, contact_id)
             stored = cursor.execute('SELECT DatevConsultantNo, DatevClientNo FROM CompanyDetails WHERE ContactID=?',
                                     (contact_id,)).fetchone() or (None, None)
-            datev_numbers = self._datev_numbers_for(contact_type, entity_type,
-                                                    datev_consultant_no, datev_client_no, stored)
+            datev_numbers = self._datev_numbers_for(contact_type, datev_consultant_no, datev_client_no, stored)
             stored_row = cursor.execute('SELECT VatMethod, Website FROM Contacts WHERE ID=?', (contact_id,)).fetchone()
             vat = self._vat_method_for(contact_type, vat_method, stored_row[0] if stored_row else None)
             site = (stored_row[1] if stored_row else None) if website is None else _website_value(website)
@@ -402,49 +425,14 @@ class ContactsMixin:
                 'VALUES (?, \'main\', ?, ?, ?, ?, ?)',
                 (contact_id, address_line1 or None, street, postal_code, city, country or 'DE')
             )
-            # Entity details: delete + re-insert
-            cursor.execute('DELETE FROM CompanyDetails WHERE ContactID=?', (contact_id,))
-            cursor.execute('DELETE FROM PersonDetails  WHERE ContactID=?', (contact_id,))
-            if entity_type == 'company':
-                cursor.execute(
-                    'INSERT INTO CompanyDetails (ContactID, CompanyName, LegalForm, TaxID, BuyerRouteID, '
-                    'DatevConsultantNo, DatevClientNo) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                    (contact_id, company_name or None, legal_form or None,
-                     tax_id or None, buyer_route_id or None, *datev_numbers)
-                )
-            elif entity_type == 'person':
-                cursor.execute(
-                    'INSERT INTO PersonDetails '
-                    '(ContactID, Salutation, Title, FirstName, LastName, DateOfBirth, '
-                    'CompanyContactID, CompanyName_Free, JobTitle, Department, IsPrimaryContact) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    (contact_id, salutation or None, title or None,
-                     first_name, last_name, date_of_birth or None,
-                     int(company_contact_id) if company_contact_id else None,
-                     company_name_free or None,
-                     job_title or None, department or None, 1 if is_primary_contact else 0)
-                )
-            # ContactTypeLinks: immer neu setzen. 'own' selbst ist kein Link (Systemtyp
-            # in Spalte ContactType), ein Kontakt darf aber gleichzeitig 'own' UND
-            # weitere Typen (Kunde, Lieferant …) haben.
-            cursor.execute('DELETE FROM ContactTypeLinks WHERE ContactID=?', (contact_id,))
-            all_types = list(dict.fromkeys([contact_type] + list(type_keys or [])))
-            for tk in all_types:
-                if tk and tk != 'own':
-                    cursor.execute(
-                        'INSERT OR IGNORE INTO ContactTypeLinks (ContactID, TypeKey) VALUES (?, ?)',
-                        (contact_id, tk)
-                    )
-            # PersonRoles: delete + re-insert
-            cursor.execute('DELETE FROM PersonRoles WHERE ContactID=?', (contact_id,))
-            if entity_type == 'person' and role_keys:
-                for rk in role_keys:
-                    if rk:
-                        cursor.execute(
-                            'INSERT OR IGNORE INTO PersonRoles (ContactID, RoleKey) VALUES (?, ?)',
-                            (contact_id, rk)
-                        )
+            # Einzelangaben, Typen und Rollen: löschen und neu schreiben
+            for table in ('CompanyDetails', 'PersonDetails', 'ContactTypeLinks', 'PersonRoles'):
+                cursor.execute(f'DELETE FROM {table} WHERE ContactID=?', (contact_id,))
+            self._insert_details(
+                cursor, contact_id, contact_type, entity_type, (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
+                (salutation or None, title or None, first_name, last_name, date_of_birth or None, int(company_contact_id) if company_contact_id else None,
+                 company_name_free or None, job_title or None, department or None, 1 if is_primary_contact else 0),
+                type_keys, role_keys)
             conn.commit()
         except sqlite3.IntegrityError as e:
             conn.rollback()

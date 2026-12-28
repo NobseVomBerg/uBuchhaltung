@@ -47,7 +47,7 @@ from tests.dom_helpers import Dom
 from tests.http_client import get, own_origin, post
 
 DAY = '2026-03-04'
-IBAN = 'DE89370400440532013000'
+IBAN, OTHER_IBAN = 'DE89370400440532013000', 'DE02120300000000202051'
 INVALID = 'Ungültige Anfrage.'
 SECRET = 'geheimer Fehlertext /home/niemand/buch.db sqlite3'
 LEAKS = ('Traceback', 'sqlite3', 'Error:', 'Errno', 'geheimer', '/home', '/tmp', '.py', '.db', '\\')
@@ -151,7 +151,7 @@ def receipt_form(w):
 
 def account_add_form(w):
     # 1810 trägt schon das Probekonto der Welt: Ein neues Konto nimmt seit 2.8.1 nur eine freie Nummer des Kontenrahmens (1820 ist frei)
-    return form(name='Zweites Konto', holder='Inhaber', iban=IBAN, bic='TESTDEFFXXX', bank_name='Probebank',
+    return form(name='Zweites Konto', holder='Inhaber', iban=OTHER_IBAN, bic='TESTDEFFXXX', bank_name='Probebank',
                 skr_account='1820')
 
 
@@ -377,16 +377,16 @@ NUMBER_FIELDS = [
                  lambda w: (303, where(f'/masterdata/bankaccounts/edit?id={w.account}', handlers.SKR_ACCOUNT_ERROR,
                                        'error')), id='Bankkonto ändern: SKR-Konto'),
     pytest.param(handlers.handle_add_skr, skr_add_form, 'private_share_percent', PERCENT_BAD,
-                 lambda w: (303, f'/masterdata/skr?msg={q(handlers.PERCENT_ERROR)}&type=error'),
+                 lambda w: (303, f'/masterdata/skr?error={q(handlers.PERCENT_ERROR)}'),
                  id='Konto des Kontenrahmens anlegen: Privatanteil'),
     pytest.param(handlers.handle_update_skr, skr_update_form, 'private_share_percent', PERCENT_BAD,
-                 lambda w: (303, f'/masterdata/skr?msg={q(handlers.PERCENT_ERROR)}&type=error'),
+                 lambda w: (303, f'/masterdata/skr?error={q(handlers.PERCENT_ERROR)}'),
                  id='Konto des Kontenrahmens ändern: Privatanteil'),
     pytest.param(handlers.handle_add_skr, skr_add_form, 'framework_nr', ['abc', '', 'nan', '1e9', '1.5', '٣', '9' * 30],
-                 lambda w: (303, f'/masterdata/skr?msg={q("Rahmen-Nr. und Konto müssen Zahlen sein.")}&type=error'),
+                 lambda w: (303, f'/masterdata/skr?error={q("Rahmen-Nr. und Konto müssen Zahlen sein.")}'),
                  id='Konto des Kontenrahmens anlegen: Rahmen'),
     pytest.param(handlers.handle_add_skr, skr_add_form, 'account', ['abc', '', 'nan', '1e9', '1.5', '٣', '9' * 30],
-                 lambda w: (303, f'/masterdata/skr?msg={q("Rahmen-Nr. und Konto müssen Zahlen sein.")}&type=error'),
+                 lambda w: (303, f'/masterdata/skr?error={q("Rahmen-Nr. und Konto müssen Zahlen sein.")}'),
                  id='Konto des Kontenrahmens anlegen: Konto'),
     pytest.param(handlers.handle_add_transaction, transaction_form, 'tax_rate', BAD_AMOUNTS,
                  lambda w: (400, 'Steuersatz und Steuerbetrag müssen Zahlen sein.'), id='Buchung speichern: Steuersatz'),
@@ -462,7 +462,7 @@ def test_valid_numbers_are_stored_as_before(world):
     assert columns(db, ASSET_COLUMNS, world.asset) == columns(db, ASSET_COLUMNS, direct)
     assert handlers.handle_add_bankaccount(db, account_add_form(world)) == (303, '/masterdata/bankaccounts')
     assert scalar(db, 'SELECT SKRAccount FROM Accounts WHERE Name = ?', 'Zweites Konto') == 1820
-    assert handlers.handle_add_bankaccount(db, {**account_add_form(world), 'name': ['Ohne SKR'], 'skr_account': ['']}) \
+    assert handlers.handle_add_bankaccount(db, {**account_add_form(world), 'name': ['Ohne SKR'], 'skr_account': [''], 'iban': ['']}) \
         == (303, '/masterdata/bankaccounts')
     assert scalar(db, 'SELECT SKRAccount FROM Accounts WHERE Name = ?', 'Ohne SKR') is None
     assert handlers.handle_update_receipt(db, receipt_form(world)) == (303, '/receipts')
@@ -562,10 +562,8 @@ def test_a_failing_import_is_a_fixed_sentence_in_the_json_answer(tmp_db, capsys)
 @pytest.mark.parametrize('failing', ['insert_contact', 'insert_account'])
 def test_the_first_setup_shows_a_fixed_sentence_when_saving_fails(tmp_db, monkeypatch, capsys, failing):
     monkeypatch.setattr(Database, failing, boom)
-    status, page = handlers.handle_setup_save(tmp_db, form(company_name='Muster GmbH', iban=IBAN))
-    assert status == 200
-    assert 'Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.' in html_lib.unescape(page)
-    assert SECRET not in page and 'geheimer' not in page
+    answer = handlers.handle_setup_save(tmp_db, form(company_name='Muster GmbH', iban=IBAN))
+    assert answer == (500, 'Die Angaben konnten nicht gespeichert werden. Einzelheiten stehen im Server-Log.')
     assert SECRET in capsys.readouterr().err
 
 
@@ -587,8 +585,10 @@ def test_the_database_layer_names_what_is_taken_and_leaves_nothing_behind(world)
     with pytest.raises(ContactRefused) as other:                          # ein Verweis ins Leere (die Firma gibt es nicht)
         db.insert_contact(contact_type='employee', entity_type='person', last_name='Probe', company_contact_id=99999)
     assert [str(e.value) for e in (number, abbreviation, other)] == [DUPLICATE_NUMBER, DUPLICATE_ABBREVIATION, NOT_SAVED]
+    for refused in (abbreviation, other):                                 # die Nummer prüft die Methode selbst (Groß- und Kleinschreibung)
+        assert isinstance(refused.value.__cause__, sqlite3.IntegrityError)
     for refused in (number, abbreviation, other):
-        assert isinstance(refused.value, ValueError) and isinstance(refused.value.__cause__, sqlite3.IntegrityError)
+        assert isinstance(refused.value, ValueError)
         assert_no_leak(str(refused.value))
     assert snapshot(db, *CONTACT_TABLES) == before
     assert_not_locked(db)
@@ -634,7 +634,7 @@ def test_a_taken_abbreviation_that_slips_past_the_precheck_is_a_message_too(worl
                               customer_number='K-2', abbreviation='ZWE')
     monkeypatch.setattr(Database, 'check_abbreviation_unique', lambda self, abbreviation, exclude_id=None: (True, abbreviation))
     before = snapshot(db, *CONTACT_TABLES)
-    assert handlers.handle_add_contact(db, {**contact_add_form(world), 'abbreviation': ['MUS']}) \
+    assert handlers.handle_add_contact(db, {**contact_add_form(world), 'customer_number': ['K-3'], 'abbreviation': ['MUS']}) \
         == (303, f'/masterdata/contacts?error={q(DUPLICATE_ABBREVIATION)}')
     assert handlers.handle_update_contact(db, {**contact_update_form(world), 'contact_id': [str(other)],
                                                'customer_number': ['K-2'], 'abbreviation': ['MUS']}) \
@@ -842,7 +842,7 @@ MESSAGE_ROUTES = [
                  '/asset_categories', 'err', handlers.USEFUL_LIFE_ERROR, id='AfA-Kategorie'),
     pytest.param('/masterdata/skr/add', dict(name='X', group='G', framework_nr='4', account='9901',
                                              private_share_percent='abc'),
-                 '/masterdata/skr', 'msg', handlers.PERCENT_ERROR, id='Konto des Kontenrahmens'),
+                 '/masterdata/skr', 'error', handlers.PERCENT_ERROR, id='Konto des Kontenrahmens'),
 ]
 
 
@@ -856,8 +856,7 @@ def test_a_message_of_the_page_arrives_as_a_redirect_and_is_shown(server_port, b
     assert snapshot(books.db) == before
     page = get(server_port, resp.headers['Location'])
     assert page.status == 200
-    if param != 'msg':                                                    # die Seite der Konten zeigt ``msg`` auf eigene Art
-        assert shown_message(page.text) == [message, 'error']
+    assert shown_message(page.text) == [message, 'error']
 
 
 def test_a_taken_customer_number_is_a_message_on_the_contact_page_over_http(server_port, books):
@@ -880,7 +879,7 @@ def test_a_taken_customer_number_is_a_message_on_the_contact_page_over_http(serv
 UNEXPECTED_OVER_HTTP = [
     pytest.param('/transactions/add', dict(transaction_id='0', date=DAY, amount='1'), 'insert_booking',
                  'Die Buchung konnte nicht gespeichert werden. Einzelheiten stehen im Server-Log.', id='Buchung'),
-    pytest.param('/masterdata/contacts/add', dict(company_name='X GmbH'), 'insert_contact',
+    pytest.param('/masterdata/contacts/add', dict(company_name='X GmbH', type_keys='customer'), 'insert_contact',
                  'Der Kontakt konnte nicht gespeichert werden. Einzelheiten stehen im Server-Log.', id='Kontakt anlegen'),
 ]
 

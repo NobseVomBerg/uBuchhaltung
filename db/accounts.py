@@ -139,41 +139,30 @@ class AccountsMixin:
         finally:
             conn.close()
     def delete_chart_of_accounts(self, id):
-        """Nicht-Standard-Konto löschen. Standard-Konten bleiben unberührt.
+        """Ein eigenes Konto (ohne Standard-Haken) löschen – nur, wenn nichts darauf verweist: Buchungen, Anlagen und AfA-Kategorien, Steuersätze, Positionen von
+        Rechnungen und Angeboten und ein Zahlungskonto, das seine Nummer trägt (führen mehrere Rahmen sie, gilt das Konto, das ``get_coa_id_by_account_number`` findet).
+        Sonst ``DeleteRefused`` mit Klartext, nichts gelöscht. Prüfung und Löschen laufen in EINER Transaktion.
 
-        Returns True, wenn eine Zeile gelöscht wurde.
+        Returns True, wenn eine Zeile gelöscht wurde; ein Standardkonto und eine unbekannte ID bleiben ohne Meldung.
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute('DELETE FROM ChartOfAccounts WHERE ID = ? AND IsStandard = 0', (id,))
-            conn.commit()
-            return cursor.rowcount > 0
-        finally:
-            conn.close()
-    def coa_is_referenced(self, id):
-        """True, wenn das Konto in Buchungen, Anlagen, Steuersätzen (``TaxRates``: Erlös-, Umsatzsteuer- oder Vorsteuerkonto) oder
-        Rechnungspositionen (``InvoiceItems.RevenueCoaId``) referenziert wird."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                'SELECT 1 FROM Bookings WHERE COA_ID = ? OR CounterCOA_ID = ? LIMIT 1', (id, id))
-            if cursor.fetchone():
-                return True
-            cursor.execute('SELECT 1 FROM AssetCategories WHERE COA_ID = ? LIMIT 1', (id,))
-            if cursor.fetchone():
-                return True
-            cursor.execute('SELECT 1 FROM Assets WHERE COA_ID = ? LIMIT 1', (id,))
-            if cursor.fetchone():
-                return True
-            cursor.execute('SELECT 1 FROM TaxRates WHERE RevenueCoaId = ? OR VatCoaId = ? OR InputTaxCoaId = ? LIMIT 1', (id, id, id))
-            if cursor.fetchone():
-                return True
-            cursor.execute('SELECT 1 FROM InvoiceItems WHERE RevenueCoaId = ? LIMIT 1', (id,))
-            return cursor.fetchone() is not None
-        finally:
-            conn.close()
+        with self.transaction() as tx:
+            conn = tx.conn
+            conn.execute('BEGIN IMMEDIATE')
+            if not conn.execute('SELECT 1 FROM ChartOfAccounts WHERE ID = ? AND IsStandard = 0', (id,)).fetchone():
+                return False
+            used = reference_texts(conn, [
+                ('SELECT COUNT(*) FROM Bookings WHERE COA_ID = ? OR CounterCOA_ID = ?', (id, id), 'Buchung', 'Buchungen'),
+                ('SELECT COUNT(*) FROM Accounts WHERE SKRAccount = (SELECT AccountNumber FROM ChartOfAccounts c WHERE ID = ? AND NOT EXISTS '
+                 '(SELECT 1 FROM ChartOfAccounts o WHERE o.AccountNumber = c.AccountNumber AND o.ID < c.ID))', (id,), 'Bank- oder Kassenkonto', 'Bank- oder Kassenkonten'),
+                ('SELECT COUNT(*) FROM Assets WHERE COA_ID = ?', (id,), 'Anlage', 'Anlagen'),
+                ('SELECT COUNT(*) FROM AssetCategories WHERE COA_ID = ?', (id,), 'AfA-Kategorie', 'AfA-Kategorien'),
+                ('SELECT COUNT(*) FROM TaxRates WHERE RevenueCoaId = ? OR VatCoaId = ? OR InputTaxCoaId = ?', (id, id, id), 'Steuersatz', 'Steuersätze'),
+                ('SELECT COUNT(*) FROM InvoiceItems WHERE RevenueCoaId = ?', (id,), 'Rechnungsposition', 'Rechnungspositionen'),
+            ])
+            if used:
+                raise DeleteRefused('Das Konto lässt sich nicht löschen, solange andere Daten darauf verweisen: ' + ', '.join(used) + '.')
+            conn.execute('DELETE FROM ChartOfAccounts WHERE ID = ?', (id,))
+            return True
     def next_free_account_number(self, framework, start):
         """Kleinste freie Kontonummer >= start im angegebenen Rahmen."""
         conn = self._get_connection()

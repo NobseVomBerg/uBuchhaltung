@@ -34,6 +34,7 @@ from server import handlers
 from server.handlers import LOGO_SIZE_ERROR, LOGO_TYPE_ERROR, MAX_LOGO_BYTES
 from server.pages import logo_on_server
 from tests import installation
+from tests.dom_helpers import Dom
 from tests.http_client import TIMEOUT, get, send
 
 UPLOAD = '/masterdata/contacts/upload-logo'
@@ -249,6 +250,49 @@ def test_upload_refuses_what_is_not_an_image_and_writes_nothing(filename, conten
     assert not os.path.exists(logos_dir()) or os.listdir(logos_dir()) == []
     assert request.rfile.read() == b''                        # der Body wurde gelesen (Keep-Alive bleibt ganz)
     assert request.close_connection is False
+
+
+def test_an_upload_never_replaces_another_picture():
+    """Zwei Kontakte laden „logo.png“ hoch: Jeder behält seines. Dasselbe Bild noch einmal ist dieselbe Datei."""
+    own, other, third = (image_bytes('.png', color) for color in ('red', 'blue', 'green'))
+    assert [upload('logo.png', picture)[0]['path'] for picture in (own, other, own, other, third)] == [
+        'data/logos/logo.png', 'data/logos/logo_2.png', 'data/logos/logo.png', 'data/logos/logo_2.png', 'data/logos/logo_3.png']
+    stored = {}
+    for name in os.listdir(logos_dir()):
+        with open(os.path.join(logos_dir(), name), 'rb') as file:
+            stored[name] = file.read()
+    assert stored == {'logo.png': own, 'logo_2.png': other, 'logo_3.png': third}
+
+
+def test_a_picture_that_only_begins_like_the_stored_one_is_another():
+    short, long = image_bytes('.png'), image_bytes('.png') + b'mehr'
+    assert [upload('logo.png', picture)[0]['path'] for picture in (long, short, short + b'mehr noch')] == [
+        'data/logos/logo.png', 'data/logos/logo_2.png', 'data/logos/logo_3.png']
+
+
+def test_a_very_long_name_is_cut_and_still_an_image():
+    paths = [upload('a' * 300 + '.png', image_bytes('.png', color))[0]['path'] for color in ('red', 'blue')]
+    assert paths == [f'data/logos/{"a" * 100}.png', f'data/logos/{"a" * 100}_2.png'] and all(logo_on_server(path) for path in paths)
+
+
+def test_an_upload_that_breaks_off_leaves_no_half_picture(monkeypatch):
+    class Full(io.BytesIO):
+        def write(self, data):
+            raise OSError(28, 'No space left on device')
+
+    def full(path, mode='r', *args, **kwargs):
+        if mode != 'xb':
+            return open(path, mode, *args, **kwargs)
+        open(path, mode).close()
+        return Full()
+    monkeypatch.setattr(handlers, 'open', full, raising=False)
+    assert upload('logo.png', image_bytes('.png'))[0] == {'success': False, 'error': 'Speichern fehlgeschlagen.'}
+    assert os.listdir(logos_dir()) == []
+
+
+def test_the_file_dialog_offers_what_the_server_takes(tmp_db):
+    from server.pages_contacts import PageContacts
+    assert Dom(PageContacts(tmp_db)).one('input', id='logo_file_input')['accept'] == ','.join(LOGO_CONTENT_TYPES)
 
 
 def test_the_refusals_are_plain_german_text():

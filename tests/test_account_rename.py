@@ -94,7 +94,7 @@ def _shown_error(page_html):
 
 def _edit_form(page_html):
     """Das Formular „Bearbeiten“ der Seite, ohne die Liste daneben."""
-    return page_html.split('<form method="POST" action="/masterdata/bankaccounts/update">', 1)[1].split('</form>', 1)[0]
+    return page_html.split('<form method="POST" action="/masterdata/bankaccounts/update" data-once>', 1)[1].split('</form>', 1)[0]
 
 
 # ── a) Ein Konto ohne Bank lässt sich umbenennen ─────────────────────────────
@@ -232,8 +232,7 @@ def test_b_the_database_layer_says_whether_it_wrote(tmp_db):
 
 def test_c_the_first_setup_reports_a_bank_account_name_that_is_taken(tmp_db):
     form = {'company_name': ['Muster GmbH'], 'iban': [IBAN_A], 'bank_name_label': ['Kasse']}
-    status, page = handlers.handle_setup_save(tmp_db, form)
-    assert status == 200 and SETUP_IN_USE in html.unescape(page)
+    assert handlers.handle_setup_save(tmp_db, form) == (400, SETUP_IN_USE)
     assert [row[1] for row in _rows(tmp_db)] == ['Kasse']                    # kein Bankkonto angelegt
 
 

@@ -166,7 +166,8 @@ def _add(db, name='Giro Neu', skr='', **extra):
 
 
 def _update(db, account_id, name, skr, **extra):
-    form = {'id': str(account_id), 'name': name, 'holder': 'Erika Probe', 'iban': IBAN_C, 'bic': 'TESTDEFF', 'bank_name': 'Testbank',
+    stored = db.get_account_by_id(account_id)
+    form = {'id': str(account_id), 'name': name, 'holder': 'Erika Probe', 'iban': (stored and stored[3]) or IBAN_C, 'bic': 'TESTDEFF', 'bank_name': 'Testbank',
             'skr_account': '' if skr is None else str(skr)}
     form.update(extra)
     return handlers.handle_update_bankaccount(db, {key: [value] for key, value in form.items()})
@@ -490,11 +491,11 @@ def test_a_number_that_a_move_just_freed_can_be_taken_by_another_account(two):
 
 
 def test_an_account_may_be_saved_with_the_number_it_has_even_when_everything_else_changes(two):
-    result = _update(two, _account(two, 'Giro Beta')[0], 'Giro Beta umbenannt', 1810, holder='Max Inhaber', iban=IBAN_A)
+    result = _update(two, _account(two, 'Giro Beta')[0], 'Giro Beta umbenannt', 1810, holder='Max Inhaber', iban=IBAN_C)
 
     assert result == (303, '/masterdata/bankaccounts')
     row = _account(two, 'Giro Beta umbenannt')
-    assert (row[2], row[3], row[7]) == ('Max Inhaber', IBAN_A, 1810)
+    assert (row[2], row[3], row[7]) == ('Max Inhaber', IBAN_C, 1810)
 
 
 def test_the_cash_account_on_1600_creates_the_chart_account_an_older_database_lacks(tmp_db):
