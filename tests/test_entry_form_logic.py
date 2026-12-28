@@ -135,6 +135,21 @@ def test_reform_keeps_the_amount_when_the_second_account_is_taken_away():
         (FORM_PURPOSE_FIRST, -5000)
 
 
+@pytest.mark.parametrize('old, new', [((ZWECK, None), (ZWECK2, None)), ((None, ZWECK), (None, ZWECK2)), ((None, None), (ZWECK, None)), ((None, None), (None, ZWECK)),
+                                      ((ZWECK, None), (None, None)), ((ZWECK, None), (None, ZWECK2))])
+def test_reform_keeps_half_a_transfer_while_an_account_is_missing(old, new):
+    """Dort fehlt ein Konto (ein Import kannte es nicht), kein Geldkonto: Aus der Umbuchung wird keine Zahlung, nur weil die andere Seite sich ändert."""
+    assert reform(FORM_TRANSFER, *old, *new, MONEY, 5000) == (FORM_TRANSFER, 5000)
+
+
+@pytest.mark.parametrize('old, new, expected', [
+    ((ZWECK, None), (ZWECK, ZWECK2), (FORM_TRANSFER, 5000)), ((ZWECK, None), (ZWECK, GELD), (FORM_PURPOSE_FIRST, -5000)), ((None, ZWECK), (GELD, ZWECK), (FORM_LIQUID_FIRST, 5000)),
+    ((None, None), (GELD, GELD2), (FORM_MIRROR_COA, 5000)), ((ZWECK, None), (GELD, None), (FORM_LIQUID_FIRST, 5000)), ((None, None), (None, GELD), (FORM_PURPOSE_FIRST, -5000))])
+def test_reform_reads_the_named_side_of_such_a_transfer(old, new, expected):
+    """Ist es ein Geldkonto, wird die Umbuchung zur Zahlung – Soll und Haben bleiben."""
+    assert reform(FORM_TRANSFER, *old, *new, MONEY, 5000) == expected
+
+
 @pytest.mark.parametrize('old', MIRROR_FORMS)
 def test_reform_leaves_a_mirror_as_it_was_while_both_sides_are_money_accounts(old):
     """Dass sich ein Konto ändert, sagt nichts über die Lesart des Betrags – auch ein

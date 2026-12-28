@@ -284,7 +284,7 @@ Indizes: `idx_bookings_type` (BookingType), `idx_bookings_parent` (ParentBooking
 |------|-----------|-------------------------|------------------------|
 | `purpose_first` | Gegenkonto oder leer | dem Gegenkonto | Gegenkonto |
 | `liquid_first` | Konto oder leer | dem Konto | Konto |
-| `transfer` | keine (beide Seiten kontiert) | – | Konto |
+| `transfer` | keine (beide Seiten kontiert – oder eine leer, deren Konto ein Import nicht kannte) | – | Konto |
 | `mirror_coa` | beide (Spiegel) | dem Konto | Konto |
 | `mirror_counter` | beide | dem Gegenkonto | Gegenkonto |
 | `mirror_legacy` | beide | unbekannt (Altbestand) | Gegenkonto |

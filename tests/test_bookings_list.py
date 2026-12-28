@@ -22,6 +22,7 @@ from server.pages_transactions import PageTransactions
 from tests.dom_helpers import Dom
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.page_js import NO_NODE, use_page
+from tests.test_document_page_layout import rule
 
 DAY = '2026-03-04'
 LIST = '/transactions?from=2026-01-01&to=2026-12-31'
@@ -112,6 +113,11 @@ def test_the_filter_stays_after_the_list_was_loaded_again(filtered):
 def test_only_a_complete_movement_is_green(tmp_db, giro, rows, complete):
     row = row_of(tmp_db, movement(tmp_db, giro, -119, rows=rows))
     assert (f"class='transaction-row {'row-ok' if complete else 'row-open'}'" in row) and ('>✓<' in row) is complete and ('>offen<' in row) is not complete
+
+
+def test_two_badges_do_not_hide_the_actions():
+    """Die Zellen der Liste sind einzeilig und schneiden ab. In der letzten verschwänden so Stift und Papierkorb: Sie bricht um."""
+    assert 'white-space: normal' in rule('#transactionsTable td:last-child') and 'white-space: nowrap' in rule('#transactionsTable .badge')
 
 
 # ── Löschen ──────────────────────────────────────────────────────────────────

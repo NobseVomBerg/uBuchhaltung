@@ -1126,14 +1126,31 @@ def _text_of(size, pattern, width):
     return '\n'.join(stream[i:i + width] for i in range(0, size, width))
 
 
-@pytest.mark.parametrize('pattern, width', [(FILLER, 300), (FILLER, 40), (WORDS, 300), (WORDS, 60), ('1.234' * 7, 300),
+def _seconds(size, pattern, width):
+    """Die Rechenzeit der Regeln für so viel Text, der schnellste von drei Läufen. Nicht die Uhr: Sie mäße auch, wie ausgelastet der Rechner ist."""
+    text, runs = _text_of(size, pattern, width), []
+    for _ in range(3):
+        started = time.process_time()
+        reading = text_rules.read_text([text], OWN)
+        runs.append(time.process_time() - started)
+        assert reading.status in ('ok', 'empty')
+    return min(runs)
+
+
+@pytest.mark.parametrize('pattern, width', [(FILLER, 300), (FILLER, 40), (WORDS, 300), (WORDS, 60), (FILLER + WORDS, 300), ('1.234' * 7, 300),
                                             ('x ', 100_000_000)])
-def test_the_rules_take_a_second_at_most_for_200000_characters(pattern, width):
-    """Der Text kommt aus einer hochgeladenen Datei: Alle Muster laufen linear – kein Aufbau, der die Zeit hochtreibt."""
-    text = _text_of(200_000, pattern, width)
-    started = time.perf_counter()
-    reading = text_rules.read_text([text], OWN)
-    assert time.perf_counter() - started < 1.0 and reading.status in ('ok', 'empty')
+def test_the_time_grows_with_the_text_not_with_its_square(pattern, width):
+    """Der Text kommt aus einer hochgeladenen Datei: Alle Muster laufen linear – kein Aufbau, der die Zeit hochtreibt. Verglichen werden zwei Längen: Eine feste
+    Grenze mäße, wie schnell der Rechner ist."""
+    _seconds(20_000, pattern, width)                                                                # die Muster sind übersetzt
+    assert _seconds(200_000, pattern, width) < 16 * _seconds(25_000, pattern, width) + 0.1          # 8-fache Größe: nicht 64-fach
+
+
+@pytest.mark.parametrize('pattern', [FILLER, WORDS, FILLER + WORDS, '1.234' * 7])
+def test_the_time_does_not_grow_with_the_width_of_the_lines(pattern):
+    """Gleich viel Text in fünfmal so breiten Zeilen kostet nicht mehr: Kein Muster läuft eine Zeile immer wieder ab."""
+    _seconds(20_000, pattern, 300)
+    assert _seconds(200_000, pattern, 300) < 2 * _seconds(200_000, pattern, 60) + 0.1               # im Quadrat das Fünffache
 
 
 @pytest.mark.parametrize('pattern', ['Gesamtbetrag 1,00 ', 'MwSt 19% 12,34 ', 'Rechnungsnummer AB12 ', 'USt-IdNr. DE 123 456 78 ',
@@ -1184,20 +1201,9 @@ def test_thousands_of_tax_lines_with_as_many_amounts_as_the_rate_proof_still_com
     """Die Satzprobe vergleicht die Beträge einer Zeile paarweise – darum gilt eine Grenze je Zeile (``MAX_LINE_AMOUNTS``)."""
     amounts = ' '.join(f'{number},00' for number in range(1, text_rules.MAX_LINE_AMOUNTS + 1))
     text = '\n'.join([f'MwSt 19% {amounts}'] * 4000)
-    started = time.perf_counter()
+    started = time.process_time()
     reading = text_rules.read_text([text], OWN)
-    assert time.perf_counter() - started < RATE_PROOF_SECONDS and reading.status in ('ok', 'empty')
-
-
-def test_the_time_grows_with_the_text_not_with_its_square():
-    def seconds(size):
-        text = _text_of(size, FILLER + WORDS, 300)
-        started = time.perf_counter()
-        text_rules.read_text([text], OWN)
-        return time.perf_counter() - started
-    seconds(20_000)                                                                                 # die Muster sind übersetzt
-    small, large = min(seconds(25_000) for _ in range(3)), min(seconds(200_000) for _ in range(3))
-    assert large < 25 * small + 0.2                                                                 # 8-fache Größe: nicht 64-fach
+    assert time.process_time() - started < RATE_PROOF_SECONDS and reading.status in ('ok', 'empty')
 
 
 # ── PDF: Seitenwahl und Grenzen ──────────────────────────────────────────────

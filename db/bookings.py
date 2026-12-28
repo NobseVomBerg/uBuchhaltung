@@ -1168,6 +1168,11 @@ class BookingsMixin:
         finally:
             conn.close()
 
+    def is_depreciation_entry(self, booking_id) -> bool:
+        """Verweist ein Jahr des AfA-Plans auf diesen Satz? Rein lesend."""
+        with contextlib.closing(self._get_connection()) as conn:
+            return conn.execute('SELECT 1 FROM AssetDepreciations WHERE Booking_ID = ?', (booking_id,)).fetchone() is not None
+
     def payment_row_ids(self, booking_ids):
         """Welche dieser Sätze tragen die Marke einer Rechnungszahlung oder Erstattung (``Status = PAYMENT_MARK``)? Returns die IDs als ``set``. Rein lesend. Der Buchungssatz-Editor zeigt
         ihre Zeilen schreibgeschützt (``server.pages_transactions``); geschrieben wird so ein Satz im Editor nie (``server.handlers._plan_split_rows``, das die Marke aus dem
