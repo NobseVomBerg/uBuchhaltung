@@ -205,7 +205,7 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
                     const curForm = document.querySelector('.gridRightCol');
                     if (newForm && curForm) {{
                         curForm.innerHTML = newForm.innerHTML;
-                        history.pushState({{}}, '', url);
+                        appOpened(url);
                     }} else {{
                         window.location.href = url;
                     }}

@@ -14,11 +14,21 @@
   (Von/Bis, fünf Jahresknöpfe in eigenem Block, Monatsknöpfe) und **nie als eigenes Formular einer Seite** (sonst springt die Querlinie unter den drei Menüzeilen von Seite zu Seite).
   Je Seite hält ein Test fest, dass der Inhalt von `.header3` genau das Ergebnis der Hilfsfunktion ist (`tests/test_period_menu_row.py`, für die Voranmeldung `tests/test_ustva.py`).
   - Die Knöpfe der Zeile sind schmaler als der Browser-Standard (`.header3 button` in `buch.css`): fünf Jahres- und zwölf Monatsknöpfe bleiben bis ca. 1040px Fensterbreite in einer Zeile. Aktiver Jahres-/Monatsknopf in beiden Farbschemata hervorgehoben (`button.active`).
+  - **Eintippen lädt nicht:** Beim Tippen meldet der Browser nach jeder Ziffer ein gültiges Datum. Geladen wird mit Enter oder wenn beide Felder verlassen sind, ein Tag aus dem Kalender gleich (`period._FIELDS_JS`).
+    Führt ein Klick auf einen Knopf oder Link aus den Feldern, gilt der Klick: Die Felder zeigen wieder den Zeitraum der Seite, eine Meldung sagt es. `tests/test_period_typing.py`
   - Monatsknöpfe (`months=`): `toggle` (Standard: Klick auf den aktiven Monat schaltet aufs ganze Jahr), `always` (Monatsauswertungen: immer genau ein Monat aktiv), `none` (Dashboard: kein Monatsblock, Jahresknöpfe wählen das ganze Jahr).
     Zusatzparameter in `extra_params` (Liste wiederholt den Schlüssel: `acct=1&acct=2`).
   - **Auswertungen nehmen den gemeinsamen Zeitraum** (Adresse > Cookie > laufendes Jahr, `resolve_period`); die Monatsauswertungen (BWA, Summen- und Saldenliste, Liquidität, Umsatzsteuer-Voranmeldung) leiten den Monat daraus ab (`period.period_month`):
     genau ein Kalendermonat → dieser; sonst der Monat des Bis-Datums (ganzes Jahr = Dezember), im laufenden Jahr höchstens der laufende Monat.
   - Eine Zusatzauswahl einer Seite (z. B. „Darstellung“ von BWA und Liquidität oder „Anmeldezeitraum“ (`art`) der Umsatzsteuer-Voranmeldung: kleines GET-Formular mit versteckten Feldern `from`/`to`) steht im Inhalt in der Zeile mit dem PDF-Knopf – nie in der Menüzeile. Die Voranmeldung ist eine Monatsauswertung mit Monatsknöpfen `always`; `art` steht in den Adressen der Knöpfe, solange es nicht `monat` ist.
+
+## „Zurück“: Auswahl und Zahlen gehören zusammen
+
+- Der Browser setzt nach „Zurück“ die zuletzt gewählten Felder wieder ein, die Zahlen der Seite aber sind die alten. **Ein Feld, dessen Wahl die Seite neu lädt** (Zeitraum, Konten, Darstellung, Person, Status …),
+  trägt darum `data-shown` und zeigt wieder den Wert, mit dem sie geladen ist (`Footer`: `appShown`). Ein Filter, der nur im Browser wirkt, läuft bei `pageshow` noch einmal – dort gilt das Feld.
+- **Zeilen, die ein Skript anlegt oder entfernt, bekommen keine alten Eingaben zurück:** Lädt der Browser die Seite bei „Zurück“ neu, setzt er die Eingaben nach Name und Reihenfolge wieder ein – sie
+  gerieten in eine andere Zeile oder in die unsichtbare Vorlage. Die Felder der Zeilen im Buchungssatz-Editor tragen darum `autocomplete="off"` (`tests/test_split_editor_new_rows.py`), die der Positionen je einen eigenen Namen.
+- Der Stift tauscht nur die Maske: Ihre Adresse schreibt allein `appOpened` in den Verlauf (nie `history.pushState` in einer Seite), und „Zurück“ lädt, was in der Adresse steht. `tests/test_going_back.py`
 
 ## Abschicken: einmal anlegen, nichts überschreiben
 

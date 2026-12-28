@@ -96,7 +96,7 @@ def _kind_form(date_from: str, date_to: str, kind: str) -> str:
     options = ''.join(f'<option value="{_esc(key)}"{" selected" if key == kind else ""}>{_esc(KIND_LABELS[key])}</option>' for key in USTVA_KINDS)
     return (f'<form method="get" action="/ustva" class="rowWithObjects">'
             f'<input type="hidden" name="from" value="{_esc(date_from)}"><input type="hidden" name="to" value="{_esc(date_to)}">'
-            f'<label>{_esc(USTVA_KIND_LABEL)} <select name="art" onchange="this.form.submit()">{options}</select></label></form>')
+            f'<label>{_esc(USTVA_KIND_LABEL)} <select name="art" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
 
 
 # Aufklappen der Konten unter einer Zeile: Die Konten sind Zeilen mit data-ustva-parent, das Symbol hat die ID ustva-icon-<Schlüssel>.

@@ -64,7 +64,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
 
     # Submenü + Such-/Statusfilter gemeinsam einzeilig in Header2
     status_options = {'all': 'Alle', **QUOTE_STATUS_LABELS}
-    status_dropdown = '<select id="statusFilter" onchange="applyQuoteFilters()">'
+    status_dropdown = '<select id="statusFilter" onchange="applyQuoteFilters()" data-shown>'
     for value, label in status_options.items():
         sel = 'selected' if status_filter == value or (not status_filter and value == 'all') else ''
         status_dropdown += f'<option value="{value}" {sel}>{label}</option>'
@@ -74,7 +74,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
         f'<div>{document_submenu("quote")}</div>'
         f'<div><label>🔍 Suche:</label> <input type="text" id="searchQuery" '
         f'value="{_html.escape(search_query)}" placeholder="A-Nr. oder Kunde" '
-        'onchange="applyQuoteFilters()" style="width: 200px;"></div>'
+        'onchange="applyQuoteFilters()" data-shown style="width: 200px;"></div>'
         f'<div><label>Status:</label> {status_dropdown}</div>'
         '</div>'
     )

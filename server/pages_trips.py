@@ -88,7 +88,7 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
         person_opts += f'<option value="{p[0]}" {sel}>{_html.escape(p[3] or f"ID {p[0]}")}</option>'
     person_select = (
         '<label>🚗 Fahrer:</label> '
-        f"<select onchange=\"window.location.href='/trips?person=' + this.value "
+        f"<select data-shown onchange=\"window.location.href='/trips?person=' + this.value "
         f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{person_opts}</select>"
     )
     s += Header2(zeiten_submenu('trips') + ' &nbsp; ' + person_select)

@@ -859,7 +859,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }

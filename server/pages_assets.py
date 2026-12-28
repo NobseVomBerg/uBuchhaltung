@@ -221,7 +221,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }
@@ -777,7 +777,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }

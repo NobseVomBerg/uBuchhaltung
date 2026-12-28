@@ -170,7 +170,9 @@
     Die Veränderung ist leer bei Vorjahreswert 0 und bei Vorzeichenwechsel (`pct_change`).
   - **Diagramme:** servererzeugtes SVG ohne Bibliothek, je Spalte ein Hinweistext (`<title>`). Farben der drei Töpfe nur als Variablen
     in `buch.css` (`--dashIn`/`--dashOut`/`--dashPriv`, je Farbschema; für Rot-Grün-Schwäche geprüft – nicht nach Gefühl ändern); die
-    neuen Kästen tragen kein `style`-Attribut.
+    neuen Kästen tragen kein `style`-Attribut. Eine Säule stapelt, was über null liegt, nach oben und den Rest nach unten (`Plot.stack`,
+    die Achse aus `Plot.ends`): Auch wenn mehr erstattet als ausgegeben wurde, verdeckt kein Teil einen anderen. `tests/test_dashboard_charts.py`
+  - **Ohne ein gewähltes Konto lädt die Kontenauswahl nicht** (die Adresse hieße „alle“), eine Meldung bittet um eines.
   - **EÜR-Kasten der Standardansicht:** Zeichen für Zeichen der bisherige und der letzte Kasten vor dem Skript (`_euer_box_classic`,
     Schnappschuss in `tests/test_euer_view.py`); die anderen Ansichten zeigen dieselbe Aufbereitung (`euer_statement`) in eigener Form.
   - Tests: `tests/test_dashboard_views.py`, `tests/test_dashboard_setting.py`.

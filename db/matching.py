@@ -9,6 +9,7 @@ import bisect
 import datetime
 import re
 import unicodedata
+from contextlib import closing
 from decimal import Decimal
 from typing import NamedTuple, Optional
 from money import to_minor, from_minor, is_covered
@@ -1460,6 +1461,13 @@ class MatchingMixin:
             return found
         finally:
             conn.close()
+
+    def attached_receivable_ids(self):
+        """Die Forderungsbuchungen, die unter einer Bankbewegung hängen (nur in einem alten Bestand), als ``set``: ``delete_transaction`` löscht sie nicht mit der Bewegung,
+        sondern löst sie (``_delete_scope``) – die Rückfrage der Liste zählt sie darum nicht. Rein lesend, EINE Abfrage je Seite."""
+        with closing(self._get_connection()) as conn:
+            receivable_sql, params = self._receivable_sql(conn.cursor())
+            return {row[0] for row in conn.execute(f"SELECT ID FROM Bookings WHERE ParentBooking_ID IS NOT NULL AND BookingType = 'entry' AND {receivable_sql}", params)}
 
     def receivable_reversal_ids(self, ids):
         """Welche dieser Buchungen nehmen die Forderung einer Rechnung zurück, ohne selbst eine Forderung zu sein? Returns die IDs als ``set``.

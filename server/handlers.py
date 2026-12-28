@@ -7,6 +7,7 @@ POST request handlers for form submissions
 import contextlib
 import itertools
 import os
+import re
 import json
 import math
 import hashlib
@@ -687,7 +688,7 @@ def handle_transaction_suggest(db: Database, qs: dict):
                              if r['tax_rate'] else ''),
                 'tax_amount': (f"{r['tax_amount']:.2f}"
                                if r['tax_amount'] is not None else ''),
-                'text': r['text'],
+                'text': split_line_text(r['text']),
             } for r in hit['rows']],
         })
     else:
@@ -828,6 +829,13 @@ def split_amount_text(amount):
     return _split_money_text(amount)
 
 
+def split_line_text(text):
+    """Ein Text in EINER Zeile, wie ihn die einzeiligen Felder der Maske zeigen (Text und Beleg-Nr. einer Zeile des Editors, Empfänger): Sie nehmen keinen Umbruch an, der
+    Browser klebte die Wörter sonst aneinander (siehe ``split_amount_text``)."""
+    lines = re.split(r'[\r\n]+', str(text or ''))
+    return lines[0] if len(lines) == 1 else ' '.join(line.strip() for line in lines if line.strip())
+
+
 def split_rate_text(rate):
     """Steuersatz, wie der Editor ihn zeigt (Spalte „St.%“) und die Einzelmaske: ``0.19`` → ``'19'``, keiner → ``''`` (siehe ``split_amount_text``)."""
     return f"{round(float(rate) * 100, 2):g}" if rate else ''
@@ -852,6 +860,9 @@ def _row_number(text, row, label):
         raise _Refused(f'Zeile {row}: {label} ist keine gültige Zahl.')
     return number
 
+
+#: Eine Zeile des Buchungssatz-Editors ohne Betrag: nie mit 0,00 gespeichert und nie weggelassen
+SPLIT_AMOUNT_MISSING = 'Zeile {row}: Der Betrag fehlt – bitte eintragen oder die Zeile mit ✕ entfernen.'
 
 #: Ablehnung eines Steuerbetrags, der nicht im Betrag enthalten sein kann (``_tax_fits``) – sonst zöge die EÜR eine Steuer ab, die es nicht gibt
 TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
@@ -878,6 +889,16 @@ def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=Non
     if article is not None and db.get_article_by_id(article) is None:
         return 'Diesen Artikel gibt es nicht (mehr).'
     return None
+
+
+def _without_margin(sent, stored=None):
+    """Ein Feld der Maske ohne Leerraum am Rand – außer es kommt genau so zurück, wie die Maske es zeigt (``split_line_text``): Unverändert gespeichert ändert sich nichts."""
+    return (stored or '') if sent in (stored or '', split_line_text(stored)) else sent.strip()
+
+
+def _line_ends(text):
+    """Umbrüche als ``\\n``, wie die Importe sie speichern: Ein mehrzeiliges Feld schickt der Browser mit CR LF."""
+    return (text or '').replace('\r\n', '\n').replace('\r', '\n')
 
 
 def _tax_fits(amount, tax_amount):
@@ -976,7 +997,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     ``None``, wenn die Bankbewegung selbst erst noch angelegt wird.
 
     Die Zeilen kommen als gleichnamige Felder (split_id, split_amount, …); ein
-    leeres split_id legt eine neue Teilbuchung an, weggelassene IDs werden
+    leeres split_id legt eine neue Teilbuchung an, eine ganz leere Zeile zählt nicht, eine ohne Betrag
+    wird abgelehnt (``SPLIT_AMOUNT_MISSING``), weggelassene IDs werden
     entfernt (``Database._write_split_rows_in``: gelöscht, ein importierter Satz oder eine
     AfA-Buchung nur abgehängt). Die Summe wird NICHT erzwungen – Teilerfassung
     ist erlaubt und an der dreistufigen Statusanzeige der Übersicht erkennbar.
@@ -1074,8 +1096,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
 
     # Schritt 1: alle Zeilen lesen und prüfen (IDs, Zahlen, Bestandsbuchungen) – noch
     # ohne zu schreiben.
-    lines = [i for i in range(len(amounts))
-             if _at(amounts, i).strip() or _at(coas, i).strip()]      # komplett leere Zeilen entfallen
+    lines = [i for i in range(len(amounts))                            # nur eine ganz leere Zeile entfällt (die Vorlage)
+             if any(_at(values, i).strip() for values in (ids, amounts, coas, texts, docnrs, counters, rates, tax_amounts, shown, states))]
     if len(lines) > MAX_SPLIT_ROWS:
         raise _Refused(f'Zu viele Buchungssätze in einer Bankbewegung (höchstens {MAX_SPLIT_ROWS}).')
     booking_rows = _split_row_bookings(db, bank_id, set(existing_by_id),
@@ -1092,6 +1114,8 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
             planned.append((rid, fields, False))
             continue
         raw_amount = _at(amounts, i).strip()
+        if not raw_amount:
+            raise _Refused(SPLIT_AMOUNT_MISSING.format(row=i + 1))
         raw_coa = _at(coas, i).strip()
         sent_rate = _at(rates, i, None)   # None: das Formular bringt das Feld gar nicht mit
         sent_tax = _at(tax_amounts, i, None)
@@ -1152,13 +1176,13 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
         fields = dict(
             date_booking=date,
             date_tax=date_tax,
-            amount=_row_number(raw_amount, i + 1, 'Der Betrag') or 0.0,
+            amount=_row_number(raw_amount, i + 1, 'Der Betrag'),
             recipient_client=recipient,
             coa_id=new_coa,
             counter_coa_id=new_counter,
             currency=currency,
             text=_at(texts, i),
-            document_number=_at(docnrs, i).strip() or None,
+            document_number=_without_margin(_at(docnrs, i), old_row[16] if old_row else None) or None,          # 16 = DocumentNumber
         )
         # Steuer: Ein bestehender Satz behält sie, wenn das Formular sie nicht mitbringt – das Feld fehlt,
         # oder beim Zuordnen sind beide leer, OHNE dass die Maske die Steuer der Buchung in der Zeile gezeigt hat
@@ -1201,7 +1225,7 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
         if old_row:
             # Text und Beleg-Nr. schreibt der Editor nur, wenn die Zeile sie geändert hat (leer und NULL sind
             # dasselbe): Ein Satz, den man zuordnet und wieder löst, soll in jeder Spalte so dastehen wie vorher.
-            if (old_row[15] or '') == fields['text']:
+            if fields['text'] in (old_row[15] or '', split_line_text(old_row[15])):
                 del fields['text']
             if (old_row[16] or None) == fields['document_number']:
                 del fields['document_number']
@@ -1319,7 +1343,7 @@ def handle_add_transaction(db: Database, post_data):
     date = post_data.get("date", [""])[0]
     date_tax = post_data.get("date_tax", [""])[0] or None
     recipient = post_data.get("recipient", [""])[0]
-    text = post_data.get("text", [""])[0]
+    text = _line_ends(post_data.get("text", [""])[0])
     amount = post_data.get("amount", ["0"])[0]
     currency = post_data.get("currency", ["EUR"])[0]
     sent_account = post_data.get("account", [None])[0]       # None: Die Maske zeigt das Feld bei dieser Buchung nicht
@@ -1399,6 +1423,9 @@ def handle_add_transaction(db: Database, post_data):
                 # In einem anderen Fenster gelöscht: Sonst ginge die Eingabe kommentarlos verloren (303, nichts gespeichert)
                 return 400, 'Diese Buchung gibt es nicht (mehr). Bitte die Seite neu laden.'
             is_bank = existing[17] == 'bank'
+            recipient, document_nr = _without_margin(recipient, existing[6]), _without_margin(document_nr, existing[16])         # 6 = RecipientClient, 16 = DocumentNumber
+            if text == _line_ends(existing[15]):             # 15 = Text
+                text = existing[15] or ''
             if existing[19] == PAYMENT_MARK:                 # 19 = Status: ein Satz einer Rechnungszahlung – vor jedem Schreiben und vor der Rechnung des Formulars
                 return 400, PAYMENT_ROW_READONLY
             if has_split_rows and not is_bank:               # den Editor gibt es nur zu einer Bankbewegung: Die Zeilen fielen sonst still weg
@@ -1417,6 +1444,8 @@ def handle_add_transaction(db: Database, post_data):
                 tax_amount = float(existing[14]) if existing[14] is not None else None
             elif isinstance(existing[13], (int, float)) and sent_rate == split_rate_text(existing[13]):
                 tax_rate = existing[13]                      # der Satz kam zurück, wie die Maske ihn zeigt: nicht geändert, wie im Editor
+            if tax_amount is None and existing[14] == 0:     # 0,00 zeigt die Maske als leeres Feld
+                tax_amount = 0.0
 
             # Update the bank booking itself (COA stays on bank row for
             # display; the real accounting entry is the child)
@@ -1512,6 +1541,7 @@ def handle_add_transaction(db: Database, post_data):
             # otherwise it is a plain accounting entry.
             if not has_split_rows and not _tax_fits(float(amount), tax_amount):
                 return 400, TAX_AMOUNT_REFUSED
+            recipient, document_nr = _without_margin(recipient), _without_margin(document_nr)
             new_booking_type = 'bank' if account_id else 'entry'
             if has_split_rows and new_booking_type != 'bank':
                 return 400, INVALID_REQUEST

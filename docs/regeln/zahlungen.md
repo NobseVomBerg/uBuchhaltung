@@ -331,6 +331,6 @@
 - Bekannte Grenzen: nur voller Skonto-Rest, andere Teilbeträge nicht; Umbruch der Bank mitten in der Nummer ist kein Treffer; Rechnung mit
   nötiger Erlöskonto-Wahl lässt sich im Kasten nicht zuordnen; vorgeschlagen wird auch eine Bewegung, deren Bankkonto kein Konto im
   Kontenrahmen hat (der Klick meldet es).
-- Werte im Skript des Buchungssatz-Editors (`SPLIT_BANK_TEXT`, `SPLIT_BANK_DOCNR`) nur als JSON (`script_json`; Zeilenumbrüche im
+- Verwendungszweck und Beleg-Nr. stehen nie im Skript des Buchungssatz-Editors, nur in den Feldern der Maske (Zeilenumbrüche im
   Verwendungszweck). `tests/test_split_editor_script_values.py`
 - Tests: `tests/test_payment_matching.py`, `tests/test_payment_suggestions.py`

@@ -375,9 +375,9 @@ WIDGET = period.period_filter_widget
 
 def test_widget_for_valid_dates_keeps_its_exact_markup():
     html = WIDGET('2026-06-01', '2026-06-30', '/transactions')
-    assert '<input type="date" id="dateFrom" value="2026-06-01" onchange="gotoPeriod()">' in html
-    assert '<input type="date" id="dateTo" value="2026-06-30" onchange="gotoPeriod()">' in html
-    assert "if (f && t) window.location.href = '/transactions?from=' + f + '&to=' + t + '';" in html
+    assert '<input type="date" id="dateFrom" value="2026-06-01" min="1900-01-01" max="2200-12-31" required data-shown>' in html
+    assert '<input type="date" id="dateTo" value="2026-06-30" min="1900-01-01" max="2200-12-31" required data-shown>' in html
+    assert "window.location.href = '/transactions?from=' + f + '&to=' + t + '';" in html
     assert "onclick=\"window.location.href='/transactions?from=2026-01-01&to=2026-12-31'\">Jun</button>" in html
 
 

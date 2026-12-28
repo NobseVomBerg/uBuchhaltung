@@ -439,7 +439,7 @@ const requests = [], delays = [], cleared = [], timers = [];
 let aborts = 0, pending = null;
 const sandbox = {
   document: {querySelector: () => null, getElementById: () => null, addEventListener() {}, createElement: () => ({}), body: {}},
-  window: Object.assign({addEventListener() {}},
+  window: Object.assign({addEventListener() {}, location: {href: ''}},
                         scenario.crypto ? {crypto: {getRandomValues(array) { for (let i = 0; i < array.length; i++) array[i] = (i * 17 + 5) % 256; return array; }}} : {}),
   Headers: class {}, URL: {},
   setTimeout: (fn, delay) => { timers.push(fn); delays.push(delay); return delays.length; },
@@ -599,7 +599,7 @@ const saveButton = make();
 const sandbox = {
   document: {getElementById: id => elements[id] || null, addEventListener() {},
              querySelector: selector => (selector === 'button[type="submit"][form="contact_form"]' ? saveButton : null)},
-  window: {addEventListener() {}}, FileReader: class { readAsDataURL() {} },
+  window: {addEventListener() {}, location: {href: ''}}, FileReader: class { readAsDataURL() {} },
   FormData: class { append() {} },
   fetch: (url, init) => {
     sent.push({url, method: init.method, headers: init.headers});

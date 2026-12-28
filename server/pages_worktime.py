@@ -269,7 +269,7 @@ def _customer_filter_select(db: Database, customers, entries, selected, person_i
         f'{_html.escape(name)}</option>' for value, name in options)
     # Zeitraum prozentkodiert wie bei der Personenauswahl; der gewählte Wert kommt aus dem Feld selbst
     return ('<label>Kunde:</label> '
-            f"<select id=\"wtCustomerFilter\" onchange=\"window.location.href='/worktime?person={person_id}"
+            f"<select id=\"wtCustomerFilter\" data-shown onchange=\"window.location.href='/worktime?person={person_id}"
             f"&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}"
             f"&customer=' + encodeURIComponent(this.value)\">{html_options}</select>")
 
@@ -333,7 +333,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         person_opts += f'<option value="{p[0]}" {sel}>{_html.escape(p[3] or f"ID {p[0]}")}</option>'
     person_select = (
         '<label>👤 Person:</label> '
-        f"<select onchange=\"window.location.href='/worktime?person=' + this.value "
+        f"<select data-shown onchange=\"window.location.href='/worktime?person=' + this.value "
         f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{person_opts}</select>"
     )
     customer_select = _customer_filter_select(db, customers, all_entries, customer, person_id, date_from, date_to)

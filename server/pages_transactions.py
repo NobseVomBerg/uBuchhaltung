@@ -18,7 +18,7 @@ from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
 from db.payment_matching import is_certain, reason_text
 from db.receipt_proposal import HINT_ACCOUNT_HIDDEN, REFUSE_HAS_ROWS
 from . import masks
-from .handlers import NO_ACCOUNT, PAYMENT_ROW_READONLY, split_amount_text, split_rate_text, split_step, split_tax_text
+from .handlers import NO_ACCOUNT, PAYMENT_ROW_READONLY, split_amount_text, split_line_text, split_rate_text, split_step, split_tax_text
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .pages_invoice import SKONTO_JS, revenue_coa_choice, skonto_check_html
 from .period import period_filter_widget
@@ -158,6 +158,31 @@ def _skr_cell(number, title) -> str:
     return f"<td title='{_attr(title)}'>{number}</td>" if title else f"<td>{number}</td>"
 
 
+def _search_text(own, bookings, column):
+    """Was die Suche der Liste zu einer Zeile liest: den Wert der Bewegung (``own``) und die ihrer Sätze (``bookings``, Spalte ``column``; hier maskiert). Der eine Satz
+    einer Bewegung trägt meist denselben – dann steht er nur einmal da."""
+    values = [value for value in (own, *(booking[column] for booking in bookings)) if value]
+    return _attr(' '.join(dict.fromkeys(values) if len(bookings) == 1 else values))
+
+
+def _delete_icon(booking, invoice_numbers, rows=(), before=''):
+    """Der Papierkorb einer Buchung der Liste. Die Rückfrage nennt, was mit ihr geht (``Database.delete_transaction``): mehrere Sätze einer Bankbewegung (``rows``) und die
+    Zuordnung zu Rechnungen (``Database.invoice_numbers_by_booking``) – die der Bewegung und ihrer Sätze; an einem Satz der Zahlung (Marke) die ganze zu seiner Rechnung.
+    ``before``: was der Klick zuerst tut."""
+    payment_row = booking[19] == PAYMENT_MARK and booking[18] is not None               # 19 = Status, 18 = ParentBooking_ID
+    if payment_row:
+        numbers = [number for number in invoice_numbers.get(booking[18], ()) if number == booking[16]]                  # 16 = DocumentNumber
+    else:
+        numbers = list(dict.fromkeys(number for row in (booking, *rows) for number in invoice_numbers.get(row[0], ())))
+    question = f'Buchung #{booking[0]}' + (f' mit {len(rows)} Buchungssätzen' if len(rows) > 1 else '') + ' wirklich löschen?'
+    text = script_json(question)
+    if numbers:                                                                         # freier Text: als JSON und noch einmal für das Attribut maskiert
+        question += (f" Die {'ganze ' if payment_row else ''}Zuordnung {'zur Rechnung' if len(numbers) == 1 else 'zu den Rechnungen'} {', '.join(numbers)} entfällt.")
+        text = _attr(script_json(question))
+    return (f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen'"
+            f" onclick='{before}appConfirmPost(\"/transactions/delete?id={booking[0]}\", {text})'>&#128465;</a>")
+
+
 def attach_reversals(bookings, reversal_ids):
     """Die Rücknahmen einer Forderung (``reversal_ids``) in der Liste unter die Bankbewegung stellen, zu der sie gehören – NUR Anzeige.
 
@@ -231,7 +256,7 @@ def _receivable_badge():
 # ``TX_PROPOSE`` (Daten vor dem Skript: ``null`` oder die festen Texte des Knopfs, ``PROPOSE_TEXTS``) gibt es nur in der Maske einer Bankbewegung: Dort steht an
 # jedem Beleg der Art ``receipt`` der Knopf „Als Buchungssatz“. ``txPropose`` fragt ``/transactions/receipt-proposal`` und trägt die Antwort in eine NEUE Zeile
 # des leeren Editors ein (``suggestAppendRow``, aus dem Skript des Vorschlags) – nie in einen Editor mit Zeilen (vor der Anfrage und nach der Antwort geprüft), nie
-# als Speichern; der Text der Zeile ist der Verwendungszweck der Bankbewegung (``SPLIT_BANK_TEXT``), die Beleg-Nr. das Feld der Maske.
+# als Speichern; Text und Beleg-Nr. der Zeile sind, was gerade oben in der Maske steht (``splitTop``, ``splitNumbers``).
 TX_LINK_JS = r'''function txReceiptIds() { return TX_RECEIPTS.map(function (d) { return d.id; }); }
 function txStill(bookingId) {
     var box = document.getElementById('txReceipts');
@@ -267,7 +292,7 @@ function txTakeNumber(number) {
     var form = document.querySelector('form[action="/transactions/add"]');
     var field = form ? form.elements['document_nr'] : null;
     if (field && !field.value.trim()) field.value = number;
-    if (typeof SPLIT_BANK_DOCNR !== 'undefined' && !SPLIT_BANK_DOCNR) SPLIT_BANK_DOCNR = number;
+    if (typeof splitNumbers === 'function') splitNumbers();                /* neue Zeilen des Editors tragen sie mit */
 }
 function txKeepState(data) {
     /* Das Zuordnen kann die Buchung ändern (Beleg-Nr.): Der Änderungsstand der Maske zieht mit – sonst hielte das nächste Speichern sie für veraltet. Nur, wenn sie
@@ -311,11 +336,9 @@ function txPropose(documentId) {
             if (!txStill(bookingId)) return;
             if (!data.ok || !data.row) { suggestNote(data.message, 'warnColor'); return; }
             if (splitRows().length) { suggestNote(TX_PROPOSE.hasRows, 'warnColor'); return; }
-            var form = document.querySelector('form[action="/transactions/add"]');
-            var field = form ? form.elements['document_nr'] : null;
             var row = data.row;
-            row.text = SPLIT_BANK_TEXT;
-            var tr = suggestAppendRow(row, field ? field.value.trim() : '');
+            row.text = splitTop('text');
+            var tr = suggestAppendRow(row);
             var hints = (data.hints || []).slice();
             var sel = tr.querySelector('[name=split_coa]');
             if (row.coa_id && sel.value !== String(row.coa_id)) { sel.value = ''; hints.push(TX_PROPOSE.hidden); }
@@ -604,8 +627,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         <div>
             <label>Währung:</label>
             <select id="currencyFilter" onchange="filterTransactions()">
-                <option value="">Alle</option>
-                <option value="EUR" selected>EUR</option>
+                <option value="" selected>Alle</option>
+                <option value="EUR">EUR</option>
                 <option value="USD">USD</option>
                 <option value="GBP">GBP</option>
                 <option value="CHF">CHF</option>
@@ -634,7 +657,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         edit_trans = db.get_booking_by_id(edit_transaction_id)
         if edit_trans:
             mask_field = masks.state_field(booking_state)
-            edit_recipient = _html.escape(edit_trans[6] or "")  # RecipientClient
+            edit_recipient = _html.escape(split_line_text(edit_trans[6]))  # RecipientClient
             edit_text = _html.escape(edit_trans[15] or "")      # Text
 
             # Für Bank-Buchungen: verknüpfte Entry-Daten laden.
@@ -918,22 +941,25 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # bleibt oben – sie beschreibt die Bankbewegung und liefert die Basis für
     # die Suffixe der Teilbuchungen (26F123 → _A, _B).
     tax_rows = ''
+    tax_text = _tax_text(edit_trans[14]) if edit_trans and edit_trans[14] else ''
+    amount_text = split_amount_text(edit_trans[11]) if edit_trans else str(prefill.get('amount', ''))
     if not is_bank_form and not prefill:
         tax_rows = (
             f'<tr><td>Steuersatz (%):</td><td><input type="number" step="0.01"'
             f' class="noButtons" name="tax_rate" id="tax_rate"'
             f' value="{_html.escape(_rate_text(edit_trans[13]), quote=True) if edit_trans and isinstance(edit_trans[13], (int, float)) else ""}"'
             f' placeholder="z.B. 19 für 19%"></td></tr>'
-            f'<tr><td>Steuerbetrag:</td><td><input type="number" step="0.01"'
+            f'<tr><td>Steuerbetrag:</td><td><input type="number" step="{split_step(tax_text)}"'
             f' class="noButtons" name="tax_amount" id="tax_amount"'
-            f' value="{_html.escape(_tax_text(edit_trans[14]), quote=True) if edit_trans and edit_trans[14] else ""}"></td></tr>')
+            f' value="{_html.escape(tax_text, quote=True)}"></td></tr>')
+    follow = ' oninput="splitNumbers()"' if is_bank_form else ''              # neue Zeilen des Editors tragen sie mit
     tax_rows += (
-        f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"'
-        f' value="{_html.escape(str(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
+        f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"{follow}'
+        f' value="{_html.escape(split_line_text(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
 
     s+= f'''
                     {accounting_rows}
-                    <tr><td>Betrag:</td><td><input type="number" step="0.01" class="noButtons" name="amount" id="amount" value="{_html.escape(split_amount_text(edit_trans[11]) if edit_trans else str(prefill.get("amount", "")), quote=True)}" required></td></tr>
+                    <tr><td>Betrag:</td><td><input type="number" step="{split_step(amount_text)}" class="noButtons" name="amount" id="amount" value="{_html.escape(amount_text, quote=True)}" required></td></tr>
                     <tr><td>Währung:</td><td><input type="text" name="currency" value="{_html.escape(str(edit_trans[12])) if edit_trans and edit_trans[12] else "EUR"}" size="5"></td></tr>
                     {tax_rows}
                     {invoice_row}
@@ -972,8 +998,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             amount = '' if template or not row else split_amount_text(row['amount'])
             rate = '' if template or not row else _rate_text(row['tax_rate'])
             tax = '' if template or not row else _tax_text(row['tax_amount'])
-            docnr = '' if template or not row else _attr(row['docnr'])
-            text = '' if template or not row else _attr(row['text'])
+            docnr = '' if template or not row else _attr(split_line_text(row['docnr']))
+            text = '' if template or not row else _attr(split_line_text(row['text']))
             sel_coa = row['coa_id'] if row and not template else None
             # Der Satz einer Rechnungszahlung (Marke): Die Zeile ist schreibgeschützt, siehe handlers._plan_split_rows
             locked = bool(row and not template and row.get('locked'))
@@ -1012,7 +1038,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Gegenkonto als Feld: nur Umbuchungen haben eines, das nicht das
             # Bankkonto ist. Ohne dieses Feld könnte eine per Vorschlag
             # kopierte Umbuchung ihr Ziel nicht mitbringen.
-            hint = (f'<input type="hidden" name="split_counter_coa"'
+            hint = (f'<input type="hidden" autocomplete="off" name="split_counter_coa"'
                     f' value="{_attr(counter)}">') + hint
             # Was das ✕ beim Speichern tut (Database.remove_split_row): Eine importierte Buchung und
             # eine AfA-Buchung bleiben bestehen und werden nur gelöst, jede andere wird gelöscht.
@@ -1034,11 +1060,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             on_rate = '' if locked else ' oninput="splitTax(this)"'
             if locked:
                 coa_cell = (f'<select title="{_attr(sel_label)}" disabled>{opts}</select>'
-                            f'<input type="hidden" name="split_coa" value="{_attr(sel_coa)}">')
+                            f'<input type="hidden" autocomplete="off" name="split_coa" value="{_attr(sel_coa)}">')
             else:
                 # title zeigt den vollen Kontonamen – in der schmalen Spalte
                 # schneidet das Auswahlfeld lange SKR-Bezeichnungen ab.
-                coa_cell = (f'<select name="split_coa" title="{_attr(sel_label)}"'
+                coa_cell = (f'<select name="split_coa" autocomplete="off" title="{_attr(sel_label)}"'
                             f' onchange="this.title = this.selectedOptions[0].text">'
                             f'{opts}</select>')
             # Die Zeile eines vorhandenen Satzes zeigt seine Steuer; die Vorlage zeigt keine – erst ``splitAdopt`` setzt die Marke,
@@ -1046,19 +1072,19 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             tax_shown = '' if template else '1'
             return (
                 f'<tr class="{cls}"{style}{nobank_attr}>'
-                f'<td><input type="hidden" name="split_id" value="{rid}">'
-                f'<input type="hidden" name="split_tax_shown" value="{tax_shown}">'
-                f'<input type="hidden" name="split_state" value="">'                   # erst ``splitAdopt`` füllt ihn (``candidate_state``)
-                f'<input type="text" name="split_text" value="{text}"'
+                f'<td><input type="hidden" autocomplete="off" name="split_id" value="{rid}">'
+                f'<input type="hidden" autocomplete="off" name="split_tax_shown" value="{tax_shown}">'
+                f'<input type="hidden" autocomplete="off" name="split_state" value="">'                   # erst ``splitAdopt`` füllt ihn (``candidate_state``)
+                f'<input type="text" autocomplete="off" name="split_text" value="{text}"'
                 f' title="{text}"{readonly}>{hint}</td>'
-                f'<td><input type="number" step="{split_step(amount)}" class="noButtons splitAmount"'
+                f'<td><input type="number" autocomplete="off" step="{split_step(amount)}" class="noButtons splitAmount"'
                 f' name="split_amount" value="{amount}"{readonly}{on_amount}></td>'
                 f'<td>{coa_cell}</td>'
-                f'<td><input type="number" step="0.01" class="noButtons splitRate"'
+                f'<td><input type="number" autocomplete="off" step="0.01" class="noButtons splitRate"'
                 f' name="split_tax_rate" value="{rate}"{readonly}{on_rate}></td>'
-                f'<td><input type="number" step="{split_step(tax)}" class="noButtons splitTax"'
+                f'<td><input type="number" autocomplete="off" step="{split_step(tax)}" class="noButtons splitTax"'
                 f' name="split_tax_amount" value="{tax}"{readonly}></td>'
-                f'<td><input type="text" name="split_docnr" value="{docnr}"{readonly}></td>'
+                f'<td><input type="text" autocomplete="off" name="split_docnr" value="{docnr}"{readonly}></td>'
                 f'<td><a href="javascript:void(0)" class="action-icon delete-icon"'
                 f' title="{remove_title}" onclick="splitRemove(this)">&#10005;</a></td>'
                 f'</tr>')
@@ -1069,11 +1095,6 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         loaded_ids = ','.join(str(int(r['id'])) for r in split_rows)
         bank_amount = round(float(edit_trans[11] or 0) - hidden_effect, 4)     # ohne das, was ausgeblendete Spiegel schon bewegen
         hidden_amount = round(hidden_effect, 4)
-        # Als JSON in den Skriptblock (nie nur maskiert in Anführungszeichen): Ein Zeilenumbruch im Verwendungszweck – der Import eines
-        # PDF-Auszugs verbindet dessen Zeilen damit – oder ein Backslash am Ende beendete sonst die Zeichenkette, und der ganze Block des
-        # Editors fiel mit einem Syntaxfehler aus; ein ``&`` stand als ``&amp;`` in der neuen Zeile
-        bank_docnr_js = script_json('' if edit_trans[16] is None else str(edit_trans[16]))
-        bank_text_js = script_json('' if edit_trans[15] is None else str(edit_trans[15]))
 
         # Auswahl bestehender Buchungen (Zuordnung läuft über die ID)
         adopt_widget = ''
@@ -1093,7 +1114,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             purpose = c[7] if purpose_in_counter(c[8], c[6], c[7], bank_coa_ids) else c[6]
             # Steuersatz und -betrag kommen mit in die Zeile (splitAdopt): Die Buchung behält ihre Steuer
             adopt_opts += (f'<option value="{c[0]}" data-amount="{split_amount_text(c[2])}"'
-                           f' data-docnr="{_attr(c[3])}" data-text="{_attr(c[4])}"'
+                           f' data-docnr="{_attr(split_line_text(c[3]))}" data-text="{_attr(split_line_text(c[4]))}"'
                            f' data-coa="{_attr(purpose)}" data-rate="{_attr(_rate_text(c[9]))}"'
                            f' data-tax="{_attr(_tax_text(c[10]))}" data-state="{candidate_state(c)}">{_html.escape(label)}</option>')
         if adopt_opts:
@@ -1132,11 +1153,13 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 // globalen Scope wirft und riss den ganzen Block mit sich.
                 var SPLIT_BANK_AMOUNT = {bank_amount};
                 var SPLIT_HIDDEN_EFFECT = {hidden_amount};
-                var SPLIT_BANK_DOCNR = {bank_docnr_js};
-                var SPLIT_BANK_TEXT = {bank_text_js};
                 var SPLIT_LOCKED_CONFIRM = {script_json(SPLIT_LOCKED_REMOVE_CONFIRM)};
-                var SPLIT_SUFFIX = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+                function splitTop(name) {{
+                    // Was oben in der Maske steht – jetzt, nicht beim Öffnen –, in EINER Zeile: Das Feld einer Zeile nimmt keinen Umbruch an
+                    const lines = document.querySelector('form[action="/transactions/add"]').elements[name].value.split(/[\\r\\n]+/);
+                    return lines.length < 2 ? lines[0] : lines.map(line => line.trim()).filter(Boolean).join(' ');
+                }}
                 function splitRows() {{
                     return [...document.querySelectorAll('#splitTable tr.splitRow')];
                 }}
@@ -1185,19 +1208,37 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     if (parseFloat(rate.value)) splitTax(rate);
                     splitRecalc();
                 }}
+                function splitLetters(index) {{
+                    // A … Z, AA, AB …
+                    const last = String.fromCharCode(65 + index % 26);
+                    return index < 26 ? last : splitLetters(Math.floor(index / 26) - 1) + last;
+                }}
+                function splitNumbers(only) {{
+                    // Eine neue Zeile (data-docnr: was das Skript zuletzt eintrug) trägt die Beleg-Nr. von oben, bis jemand ihre ändert – mit data-letter
+                    // samt dem Buchstaben ihres Platzes oder, ist er vergeben, dem nächsten freien. ``only``: nur diese Zeile
+                    const base = splitTop('document_nr').trim(), rows = splitRows(), fields = rows.map(r => r.querySelector('[name=split_docnr]'));
+                    rows.forEach((row, index) => {{
+                        if ((only && row !== only) || row.dataset.docnr !== fields[index].value) return;
+                        const taken = fields.filter((_, i) => i !== index).map(field => field.value.trim());
+                        let place = index;
+                        while (taken.includes(base + '_' + splitLetters(place))) place++;
+                        fields[index].value = base && row.dataset.letter ? base + '_' + splitLetters(place) : base;
+                        row.dataset.docnr = fields[index].value;
+                    }});
+                }}
                 function splitAdd() {{
                     const tpl = document.querySelector('#splitTable tr.splitTemplate');
                     const row = tpl.cloneNode(true);
                     row.className = 'splitRow';
                     row.style.display = '';
-                    // Vorbefüllen mit Restbetrag und Werten der Bankbewegung –
-                    // danach ist die Teilbuchung eigenständig.
+                    // Vorbefüllen mit Restbetrag und dem, was oben steht –
+                    // danach ist die Teilbuchung eigenständig, nur ihre Beleg-Nr. folgt noch (splitNumbers).
                     row.querySelector('.splitAmount').value = splitRestText();
-                    const idx = splitRows().length;
-                    row.querySelector('[name=split_docnr]').value =
-                        SPLIT_BANK_DOCNR ? SPLIT_BANK_DOCNR + '_' + SPLIT_SUFFIX[idx % 26] : '';
-                    row.querySelector('[name=split_text]').value = SPLIT_BANK_TEXT;
+                    row.querySelector('[name=split_text]').value = splitTop('text');
+                    row.dataset.docnr = '';
+                    row.dataset.letter = '1';
                     tpl.parentNode.insertBefore(row, tpl);
+                    splitNumbers(row);
                     splitRecalc();
                 }}
                 function splitRemove(link) {{
@@ -1286,6 +1327,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                             const numbered = !!d.document_nr && !form.elements['document_nr'].value.trim();
                             if (numbered) {{
                                 form.elements['document_nr'].value = d.document_nr;
+                                if (SUGGEST_IS_BANK) splitNumbers();
                                 document.getElementById('suggestRangeId').value = d.range_id || '';
                             }}
                             const onlyNumber = numbered ? ' Nur die Beleg-Nr. ist eingetragen.' : '';
@@ -1339,22 +1381,21 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     const open = splitRestText(free);
                     if (!open) return;
                     free.forEach(r => r.remove());
-                    const base = document.querySelector('form [name=document_nr]').value || '';
                     if (rows.length === 1) {{
                         // Konto und Steuersatz kommen aus der Vorlage, Betrag, Steuer und Verwendungszweck aus DIESER Bewegung
-                        const row = suggestAppendRow(Object.assign({{}}, rows[0], {{amount: open, text: SPLIT_BANK_TEXT}}), base);
+                        const row = suggestAppendRow(Object.assign({{}}, rows[0], {{amount: open, text: splitTop('text')}}));
                         splitTax(row.querySelector('.splitRate'));
                     }} else {{
                         // Eine Aufteilung behält ihre Beträge samt Steuer: Die Rückfrage sagt, dass sie anzupassen sind
-                        rows.forEach((row, i) => suggestAppendRow(row, base ? base + '_' + SPLIT_SUFFIX[i % 26] : ''));
+                        rows.forEach(row => suggestAppendRow(row, true));
                     }}
                     splitRecalc();
                 }}
 
                 // Eine neue Zeile des Editors aus der Vorlage: für den Vorschlag aus der Historie (suggestFillSplit) und für den Buchungsvorschlag aus
-                // einem Beleg (txPropose). Sie steht als letzte Funktion dieses Blocks – der Lauf in tests/test_split_editor_payment_rows_locked.py
-                // nimmt den Block ab suggestFillSplit bis zum Ende.
-                function suggestAppendRow(row, docnr) {{
+                // einem Beleg (txPropose). Sie trägt die Beleg-Nr. der Maske, mit ``letter`` samt Buchstabe (splitNumbers). Sie steht als letzte Funktion dieses
+                // Blocks – der Lauf in tests/test_split_editor_payment_rows_locked.py nimmt den Block ab suggestFillSplit bis zum Ende.
+                function suggestAppendRow(row, letter) {{
                     var tpl = document.querySelector('#splitTable tr.splitTemplate');
                     var tr = tpl.cloneNode(true);
                     tr.className = 'splitRow';
@@ -1368,8 +1409,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     tr.querySelector('[name=split_tax_rate]').value = row.tax_rate || '';
                     tr.querySelector('[name=split_tax_amount]').value = row.tax_amount || '';
                     tr.querySelector('[name=split_text]').value = row.text || '';
-                    tr.querySelector('[name=split_docnr]').value = docnr || '';
+                    tr.dataset.docnr = '';
+                    if (letter) tr.dataset.letter = '1';
                     tpl.parentNode.insertBefore(tr, tpl);
+                    splitNumbers(tr);
                     return tr;
                 }}
             </script>
@@ -1912,6 +1955,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 const fresh = doc.getElementById('transactionsTable');
                 const cur = document.getElementById('transactionsTable');
                 if (fresh && cur) cur.innerHTML = fresh.innerHTML;
+                filterTransactions();
                 // Nach einem Import stehen auch die Vorschläge „Zahlungseingänge zu offenen Rechnungen“ neu da (der Kasten steht außerhalb der Tabelle)
                 const freshSuggest = doc.getElementById('paySuggest');
                 const curSuggest = document.getElementById('paySuggest');
@@ -1936,7 +1980,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', '/transactions/edit?id=' + id);
+                        appOpened('/transactions/edit?id=' + id);
                     } else {
                         window.location.href = '/transactions/edit?id=' + id;
                     }
@@ -1983,6 +2027,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # Eine Rücknahme gehört zum Vorgang ihrer Stornorechnung: Sie steht unter der Bankbewegung mit derselben Beleg-Nr., wenn es genau eine gibt
     bookings = attach_reversals(bookings, reversal_ids)
 
+    # Für die Rückfrage am Papierkorb: die Zuordnungen, und was unter einer Bewegung ihr Löschen übersteht
+    invoice_numbers, staying = db.invoice_numbers_by_booking(), db.attached_receivable_ids()
     # ROHE Namen: escaped wird erst bei der Ausgabe (die Zellen escapen selbst;
     # doppeltes Escaping machte aus '&' sichtbares '&amp;')
     account_map = {a[0]: str(a[1] or '') for a in accounts}
@@ -2112,6 +2158,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             children     = item.get('children', [])
             attached     = item.get('attached', [])       # Rücknahmen einer Forderung, nur in der Anzeige hier (``attach_reversals``)
             count        = len(children) + len(attached)
+            below        = [child['booking'] for child in children] + attached
+            going        = [child['booking'] for child in children if child['booking'][0] not in staying]
+            search_recip, search_text = _search_text(booking[6], below, 6), _search_text(booking[15], below, 15)
             bid          = f'b{bank_id}'
             account_name = account_map.get(account_id, '') if account_id else ''
             amount_color = 'green' if (amount or 0) > 0 else 'red'
@@ -2171,7 +2220,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                                 for ch in children)
                 rest = (amount or 0) - child_sum
                 all_coded = all(ch['booking'][8] is not None for ch in children)
-                if abs(rest) < Decimal('0.005') and all_coded:
+                complete = abs(rest) < Decimal('0.005') and all_coded
+                if complete:
                     status_badge = ("<span class='badge bg-green' "
                                     "title='Bank + Buchungssätze vollständig'>✓</span>")
                 else:
@@ -2180,15 +2230,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     status_badge = (f"<span class='badge bg-orange' "
                                     f"title='Buchungssätze unvollständig: {_hint}'>"
                                     "offen</span>")
-                row_class = 'transaction-row row-ok'
+                row_class = 'transaction-row row-ok' if complete else 'transaction-row row-open'
                 if account_id not in account_map:             # ohne Bankkonto zählt auch eine vollständig kontierte Bewegung nicht
                     status_badge, row_class = _missing_account_badge(), 'transaction-row row-open'
                 if count > 1:
-                    # Split: aufklappbar. Suche über Bank-Text + alle Kinder.
-                    search_recip = _attr(' '.join(filter(None,
-                        [booking[6]] + [ch['booking'][6] or '' for ch in children] + [extra[6] or '' for extra in attached])))
-                    search_text = _attr(' '.join(filter(None,
-                        [booking[15]] + [ch['booking'][15] or '' for ch in children] + [extra[15] or '' for extra in attached])))
+                    # Split: aufklappbar
                     s+= (f"<tr class='{row_class}' "
                          f"data-group-id='{bid}' "
                          f"data-account-id='{_attr(account_id)}' "
@@ -2212,6 +2258,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     s+= (f"<td>{status_badge}"
                          f" <a href='javascript:void(0)' class='action-icon' title='Bankbewegung und Buchungssätze bearbeiten'"
                          f" onclick='event.stopPropagation(); openEditForm({bank_id})'>&#9998;</a>"
+                         f"{_delete_icon(booking, invoice_numbers, going, before='event.stopPropagation(); ')}"
                          f" <span class='split-toggle-icon' id='toggle-icon-{bid}'>▶</span></td>")
                     s+= f"</tr>"
                 else:
@@ -2226,8 +2273,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                          f"data-contact-id='{_attr(entry_contact)}' "
                          f"data-currency='{currency}' "
                          f"data-amount='{amount}' "
-                         f"data-recipient='{recipient}' "
-                         f"data-text='{entry_text}'>")
+                         f"data-recipient='{search_recip}' "
+                         f"data-text='{search_text}'>")
                     s+= f"<td>{date_booking}</td>"
                     s+= f"<td title='{recipient}'>{recipient}</td>"
                     s+= f"<td title='{entry_text}'>{entry_text}</td>"
@@ -2242,8 +2289,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                     s+= f"<td>{entry_docnr}</td>"
                     s+= (f"<td>{status_badge}"
                          f" <a href='javascript:void(0)' onclick='openEditForm({bank_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                         f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
-                         f" onclick='appConfirmPost(\"/transactions/delete?id={bank_id}\", \"Buchung #{bank_id} wirklich l\u00f6schen?\")'>&#128465;</a>"
+                         f"{_delete_icon(booking, invoice_numbers, going)}"
                          f" <span class='split-toggle-icon' id='toggle-icon-{bid}'"
                          f" onclick='toggleGroup(\"{bid}\")'"
                          f" title='Buchungssatz ein-/ausblenden'>&#9654;</span></td>")
@@ -2276,8 +2322,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 s+= f"<td></td>"
                 s+= (f"<td>{status_badge}"
                      f" <a href='javascript:void(0)' onclick='openEditForm({bank_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                     f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
-                     f" onclick='appConfirmPost(\"/transactions/delete?id={bank_id}\", \"Buchung #{bank_id} wirklich l\u00f6schen?\")'>&#128465;</a></td>")
+                     f"{_delete_icon(booking, invoice_numbers)}</td>")
                 s+= f"</tr>"
 
         elif row_type == 'child':
@@ -2331,8 +2376,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             s+= f"<td>{doc_number}</td>"
             s+= (f"<td>{status_badge}"
                  f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                 f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
-                 f" onclick='appConfirmPost(\"/transactions/delete?id={booking_id}\", \"Buchung #{booking_id} wirklich l\u00f6schen?\")'>&#128465;</a></td>")
+                 f"{_delete_icon(booking, invoice_numbers)}</td>")
             s+= f"</tr>"
 
         else:
@@ -2391,8 +2435,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             s+= f"<td>{doc_number}</td>"
             s+= (f"<td>{status_badge}"
                  f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                 f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
-                 f" onclick='appConfirmPost(\"/transactions/delete?id={booking_id}\", \"Buchung #{booking_id} wirklich l\u00f6schen?\")'>&#128465;</a></td>")
+                 f"{_delete_icon(booking, invoice_numbers)}</td>")
             s+= f"</tr>"
 
     s+= "</table>"
@@ -2429,8 +2472,9 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         function filterTransactions() {
             const txSearch       = (document.getElementById('txSearch').value || '').toLowerCase();
             const currencyFilter = document.getElementById('currencyFilter').value;
-            const minAmount      = parseFloat(document.getElementById('minAmount').value) || null;
-            const maxAmount      = parseFloat(document.getElementById('maxAmount').value) || null;
+            const amountOf       = id => { const value = parseFloat(document.getElementById(id).value); return isNaN(value) ? null : value; };
+            const minAmount      = amountOf('minAmount');
+            const maxAmount      = amountOf('maxAmount');
 
             const allCb = document.getElementById('account_all');
             const showAllAccounts = allCb && allCb.checked;
@@ -2490,8 +2534,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             filterTransactions();
         }
 
-        function filterTransactionsByAccount() { filterTransactions(); }
-        function filterTransactionsByDate()    { filterTransactions(); }
+        window.addEventListener('pageshow', () => { updateAcctMenuLabel(); filterTransactions(); });         // nach „Zurück“ stehen Suchtext und Auswahl noch da
 
         // ── Konten-Dropdown (kompaktes Overlay statt langer Checkbox-Leiste) ──
         function toggleAcctMenu(ev) {

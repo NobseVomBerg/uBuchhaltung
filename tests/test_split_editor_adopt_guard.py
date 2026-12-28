@@ -333,17 +333,17 @@ def test_the_first_refused_row_names_its_number(db):
     assert _everything(db) == before                      # auch die beiden gültigen Zeilen davor sind nicht zugeordnet
 
 
-def test_a_row_without_amount_and_account_is_ignored_with_its_id(db):
-    """Eine ganz leere Zeile ignoriert der Server – auch eine ID darin ordnet nichts zu."""
+def test_a_row_that_only_carries_an_id_is_refused(db):
+    """Eine Zeile mit einer ID steht für eine gespeicherte Buchung und ist nie leer: Sie wird geprüft wie jede andere, nicht übergangen – und ordnet nichts zu."""
     bank = _movement(db)
-    foreign, _message = _child_of_another_movement(db, bank)
+    foreign, message = _child_of_another_movement(db, bank)
     post_data, _options = open_form(db, bank)
     post_data = add_row(post_data, split_id=foreign)               # weder Betrag noch Konto
     before = snapshot(db)
 
-    submit(db, post_data)
+    status, answer = handle_add_transaction(db, post_data)
 
-    assert differences(before, snapshot(db)) == []
+    assert status == 400 and message in answer and differences(before, snapshot(db)) == []
     assert query(db, 'SELECT ParentBooking_ID FROM Bookings WHERE ID = ?', (int(foreign),)) != [(bank,)]
 
 

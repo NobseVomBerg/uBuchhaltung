@@ -7,6 +7,7 @@ import sqlite3
 import os
 import json
 from collections import namedtuple
+from contextlib import closing
 from decimal import Decimal
 from money import fmt_eur, to_minor, from_minor
 from tax_groups import RateGroupsMismatch, booking_rate
@@ -1644,6 +1645,15 @@ class InvoicesMixin:
         rows = cursor.fetchall()
         conn.close()
         return [self._euro_row(r, 3) for r in rows]
+
+    def invoice_numbers_by_booking(self):
+        """``{ID der Buchung: [Rechnungsnummern]}`` aller Zuordnungen, je Rechnung einmal, in der Reihenfolge der Zuordnung – EINE Abfrage für die Liste der Buchungen."""
+        numbers = {}
+        with closing(self._get_connection()) as conn:
+            for booking_id, number in conn.execute('''SELECT ip.BookingID, i.InvoiceNumber FROM InvoicePayments ip JOIN Invoices i ON i.ID = ip.InvoiceID
+                                                        WHERE ip.BookingID IS NOT NULL GROUP BY ip.BookingID, ip.InvoiceID ORDER BY MIN(ip.ID)'''):
+                numbers.setdefault(booking_id, []).append(str(number))
+        return numbers
 
     def get_booking_unallocated_amount(self, booking_id):
         """Freier Rest einer Bankbewegung in Euro (Decimal, min. 0).

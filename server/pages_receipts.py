@@ -592,6 +592,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
                 row.style.display = show ? '' : 'none';
             });
         }
+        window.addEventListener('pageshow', () => filterReceipts());             // nach „Zurück“ steht der Suchtext noch da
     </script>
     '''
     if err:
