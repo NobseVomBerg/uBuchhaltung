@@ -33,7 +33,7 @@ from decimal import Decimal, InvalidOperation
 
 from money import to_minor
 from tax_groups import booking_rate, group_label
-from .contacts import website_of
+from .contacts import document_tax_id, plain, website_of
 from .core import fk_explained, row_state, state_rows
 from .invoice_payments import (ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS, MixedNotBookable, PAYMENT_MARK, STORNO_KIND,
                                PaymentMoveFailed, has_mixed_rates, rate_sentence, small_business_revenue_number,
@@ -400,7 +400,7 @@ def seller_snapshot(own_company):
         'seller_postal_code': own_company[6] or '',
         'seller_city': own_company[7] or '',
         'seller_country': own_company[8] or 'DE',
-        'seller_vat_id': own_company[11] or '',
+        'seller_vat_id': document_tax_id(own_company),
         'seller_email': own_company[9] or '',
         'seller_phone': own_company[10] or '',
         'seller_website': website_of(own_company) or None,
@@ -430,6 +430,17 @@ def buyer_snapshot(customer):
     }
 
 
+#: Beim Berichtigen: Die Anschrift aus den Stammdaten brächte einen Namen mit, zu dem die gesperrte Nummer nicht gehört
+OTHER_BUYER_MESSAGE = 'Die Stammdaten nennen heute einen anderen Namen mit anderer USt-IdNr. Bitte die Rechnung stornieren und neu ausstellen.'
+
+
+def other_buyer(name, number, customer):
+    """Nennen die heutigen Stammdaten (``customer``: Zeile aus ``get_contact_by_id``) einen anderen Kunden als die versendete Rechnung – anderer Name, und die Nummer der
+    Rechnung (``number``, gesperrt) gehört nicht zu ihm? Dann lässt sich die Anschrift nicht übernehmen: Der neue Name stünde bei der alten Nummer."""
+    fresh = buyer_snapshot(customer)
+    return bool(number) and plain(number) != plain(document_tax_id(customer)) and plain(name) != plain(fresh['buyer_company'] or fresh['buyer_name'])
+
+
 def _snapshot_differs(stored, snapshot):
     """``snapshot`` ``None``: Die Maske zeigt keinen Kontakt – leere Felder; das Land steht in beiden Momentaufnahmen an sechster Stelle und ist dann ``DE``."""
     shown = snapshot.values() if snapshot else [''] * 5 + ['DE'] + [''] * (len(stored) - 6)
@@ -445,7 +456,7 @@ def outdated_seller(row, own_company):
 def outdated_buyer(row, customer):
     """Dasselbe für die Anschrift und die USt-IdNr. des Kunden (``buyer_snapshot``)."""
     return _snapshot_differs([*row[14:19], row[19] or 'DE', row[20]],
-                             {**buyer_snapshot(customer), 'buyer_vat_id': customer[11]} if customer else None)
+                             {**buyer_snapshot(customer), 'buyer_vat_id': document_tax_id(customer)} if customer else None)
 
 
 def outdated_bank(row, account):

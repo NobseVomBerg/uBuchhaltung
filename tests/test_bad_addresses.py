@@ -103,7 +103,7 @@ def test_the_not_found_messages_are_the_known_ones(server_port, books):
     assert get(server_port, '/invoice/pdf_download').text == 'Rechnung nicht gefunden.'
     assert get(server_port, '/invoice/xml_download?id=abc').text == 'Rechnung nicht gefunden.'
     assert get(server_port, '/quote/pdf_download?id=').text == 'Angebot nicht gefunden.'
-    assert get(server_port, '/masterdata/contacts/edit').text == 'Kontakt nicht gefunden.'
+    assert 'Diesen Kontakt gibt es nicht (mehr).' in get(server_port, '/masterdata/contacts/edit').text
     assert get(server_port, '/receipts/edit').text == 'Beleg nicht gefunden.'
 
 

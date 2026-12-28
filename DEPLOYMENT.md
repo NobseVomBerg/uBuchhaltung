@@ -39,6 +39,7 @@ beim Betrieb zu beachten ist.
 | `UBUCHHALTUNG_KEY` | *(keine)* | Pfad zum privaten TLS-Schlüssel (PEM). |
 | `UBUCHHALTUNG_ALLOWED_HOSTS` | *(leer)* | Zusätzliche Hostnamen (Kommaliste), unter denen die App ohne Anmeldung erreichbar sein darf – siehe [Hostnamen](#hostnamen-und-reverse-proxy). |
 | `UBUCHHALTUNG_DEMO` | *(aus)* | `1`, `true`, `yes` oder `on`: [Demo-Modus](#demo-modus-ausprobieren). |
+| `TZ` | Zeitzone des Systems (Image: `Europe/Berlin`) | Zeitzone für „heute“: Datumsvorschläge und Zeitstempel. Unraid setzt sie selbst. |
 | `SMTP_HOST` / `SMTP_PORT` | `smtp.gmail.com` / `587` | Ausgangsserver für den E-Mail-Versand von Rechnungen (Port 465: TLS von Anfang an, jeder andere: STARTTLS). |
 | `SMTP_USER` / `SMTP_PASSWORD` | *(leer)* | Zugangsdaten für den Versand; ohne sie lehnt die App den Versand mit einem Hinweis ab. |
 | `SSL_CERT_FILE` | *(keine)* | CA-Datei (PEM) für einen Mailserver mit eigener Zertifizierungsstelle, siehe unten. |

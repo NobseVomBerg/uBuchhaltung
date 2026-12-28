@@ -646,5 +646,5 @@ def test_an_account_an_entry_names_cannot_be_deleted_from_the_chart_of_accounts(
     for account in (world.test_revenue, world.test_vat, world.test_input):
         response = submit(server_port, world, f'/masterdata/skr/delete?id={account}')
         assert response.status == 303
-        assert 'Steuers%C3%A4tzen' in response.headers['Location'] and 'type=error' in response.headers['Location']
-        assert world.db.coa_is_referenced(account) is True
+        assert response.headers['Location'].startswith('/masterdata/skr?error=') and '1%20Steuersatz.' in response.headers['Location']
+        assert account in world.db.get_coa_id_to_number_map()

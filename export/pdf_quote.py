@@ -12,6 +12,7 @@ Fließtext) statt Bank-/Zahlungsteil.
 import datetime
 import os
 from db import Database
+from db.contacts import tax_id_under
 from db.invoices import InvoiceCol, service_period
 from db.invoice_versions import is_iso_date
 from .pdf_core import load_image_xobject, build_multi_page_pdf, resolve_logo_path
@@ -84,8 +85,8 @@ def generate_quote_pdf(db: Database, quote_id: int, missing=None):
         own_contact = db.get_contact_by_id(own_company_id)
         if own_contact and len(own_contact) > 13 and own_contact[13]:
             image = load_image_xobject(resolve_logo_path(own_contact[13]))
-        if own_contact and len(own_contact) > 11 and not tax_number:
-            tax_kind, tax_number = tax_id_kind(own_contact[11])
+        if own_contact and not tax_number:
+            tax_kind, tax_number = tax_id_kind(tax_id_under(own_contact, seller_company or seller_name))
         if own_contact and len(own_contact) > 25:
             seller_addr_extra = own_contact[25] or ''
 

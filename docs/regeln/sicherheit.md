@@ -22,7 +22,7 @@
   - Ohne Administrator ist nur `/setup`, `/setup/start` erreichbar (alles andere leitet dorthin); ohne Sitzung kein CSRF-Token – es schützen Herkunfts- und Hostnamen-Prüfung.
   - Maßgeblich ist `auth.admin_exists()`, nicht `config.json`: Fehlt die Datei oder ist sie unlesbar, obwohl es einen Administrator gibt, antwortet der Türsteher mit 503 + Hinweis statt mit der Ersteinrichtung – nie aufweichen.
   - `config.json` atomar schreiben (`userctx._write_config`).
-- **Eigene Firma und erstes Bankkonto** (`POST /setup/save`, `handle_setup_save`): in EINER Transaktion, beides oder nichts, und nur, solange es keinen eigenen Kontakt gibt – danach zeigt `/setup` statt des Formulars, wo die Angaben stehen (`tests/test_setup_save.py`).
+- **Eigene Firma und erstes Bankkonto** (`POST /setup/save`, `handle_setup_save`): in EINER Transaktion, beides oder nichts, und nur, solange es keinen eigenen Kontakt gibt – danach zeigt `/setup` statt des Formulars, wo die Angaben stehen. Eine Ablehnung ist 400 mit ihrem Satz, die Eingaben bleiben. Das Bankkonto entsteht, sobald eine Angabe dazu dasteht (`tests/test_setup_save.py`).
 - Nur die Ablage `data/users/<Name>/`; `userctx.get_mode()` kennt nur `'multi'` und `None`, anderes gilt als nicht eingerichtet.
 - **Umzug von Altbeständen** (`layout.migrate()`, beim Start vor allem anderen, `run_server()` prüft noch einmal): verschiebt 1.x-Ablage (Daten direkt in `data/`) nach `data/users/admin/`, passt Dateipfade an, schaltet automatische Anmeldung ein; nichts wird gelöscht/überschrieben. Altbestand wird an Rohwerten aus `userctx._read_config()` erkannt, nicht über `get_mode()`.
 - **Anmeldung** nur über `auth.attempt_login` (`handlers.handle_login` → `LoginOutcome`), nie direkt `authenticate`.
@@ -112,6 +112,7 @@
 ## Logos – nicht aufweichen
 
 - Nur Bilddateien der Positivliste `export/pdf_core.LOGO_CONTENT_TYPES` (PNG, JPG, GIF, WEBP – kein SVG), an vier Stellen: Upload (`handle_logo_upload`: Endung UND Kennbytes, höchstens 5 MB, an `Content-Length` vor dem Lesen), Auslieferung (`/data/logos/`, `/seed_data/private/`: sonst 404), PDF-Einbettung (`resolve_logo_path`), Hinweis im Kontaktformular (`logo_on_server`).
+- **Ein Upload überschreibt nie ein anderes Bild** (`handlers._store_logo`): Ein vergebener Name bekommt eine Nummer (`logo_2.png`), dasselbe Bild noch einmal ist dieselbe Datei; bricht das Schreiben ab, bleibt nichts Halbes liegen.
 - `resolve_logo_path` nimmt vom gespeicherten Wert nur den Dateinamen und sucht ihn im `logos`-Verzeichnis des Benutzers (`realpath`; daneben nur `seed_data/private`): ein frei eingetragener Serverpfad ergibt kein Logo.
 
 ## Kindprozesse (`childproc.py`)

@@ -28,8 +28,8 @@ from server.pages_contacts import PageContacts
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.entry_form_helpers import execute, query
 
-HINT = ('Berater- und Mandantennummer fehlen – in den Stammdaten der eigenen Firma eintragen '
-        '(Kontakt als Unternehmen angelegt). Der Stapel trägt bis dahin Platzhalter.')
+HINT = ('Berater- und Mandantennummer fehlen – in den Stammdaten der eigenen Firma eintragen. '
+        'Der Stapel trägt bis dahin Platzhalter.')
 
 
 def _post(**fields):
@@ -85,11 +85,12 @@ def test_another_contact_does_not_show_the_fields(tmp_db, kind):
     assert _field(page, 'datev_consultant_no') is None and 'DATEV-Beraternummer' not in page
 
 
-def test_the_form_for_a_new_contact_and_the_own_person_do_not_show_them(tmp_db):
+def test_the_form_for_a_new_contact_does_not_show_them_the_own_person_does(tmp_db):
     assert _field(PageContacts(tmp_db), 'datev_consultant_no') is None
     person = tmp_db.insert_contact(contact_type='own', entity_type='person', display_name='Erika Probe',
-                                   first_name='Erika', last_name='Probe')
-    assert _field(PageContacts(tmp_db, edit_contact_id=person), 'datev_consultant_no') is None
+                                   first_name='Erika', last_name='Probe', datev_consultant_no='4711', datev_client_no='12')
+    page = PageContacts(tmp_db, edit_contact_id=person)
+    assert (_field(page, 'datev_consultant_no'), _field(page, 'datev_client_no')) == ('4711', '12')
 
 
 def test_a_stored_value_is_masked_in_the_form(tmp_db):
@@ -103,7 +104,7 @@ def test_a_stored_value_is_masked_in_the_form(tmp_db):
 def test_the_contact_query_carries_the_numbers_at_the_end_without_moving_the_other_columns(tmp_db):
     own = _own(tmp_db, datev_consultant_no='4711', datev_client_no='12')
     row = tmp_db.get_contact_by_id(own)
-    assert len(row) == 36 and (row[32], row[33]) == ('4711', '12')                     # Index 34: Besteuerungsart (2.4.0), 35: Webseite (2.15.0)
+    assert len(row) == 37 and (row[32], row[33]) == ('4711', '12')                     # Index 34: Besteuerungsart, 35: Webseite, 36: Nummer für Belege
     assert (row['datev_consultant_no'], row['datev_client_no']) == ('4711', '12')
     assert row[3] == 'Eigene Probe GmbH' and row[26] is None and row[31] is None      # die alten Spalten an ihrem Platz
     customer = tmp_db.insert_contact(contact_type='customer', entity_type='company', display_name='K', company_name='K')
@@ -252,11 +253,13 @@ def test_the_numbers_may_be_given_as_whole_numbers(tmp_db):
     assert _numbers(tmp_db, own) == ('4711', '12')
 
 
-def test_turning_the_company_into_a_person_drops_the_company_details_with_the_numbers(tmp_db):
+def test_turning_the_company_into_a_person_keeps_the_numbers(tmp_db):
     own = _own(tmp_db, datev_consultant_no='4711', datev_client_no='12')
-    tmp_db.update_contact(own, contact_type='own', entity_type='person', display_name='Erika Probe',
-                          first_name='Erika', last_name='Probe', datev_consultant_no='4711', datev_client_no='12')
-    assert _numbers(tmp_db) == [] and tmp_db.get_datev_numbers() == (None, None)
+    tmp_db.update_contact(own, contact_type='own', entity_type='person', display_name='Erika Probe', first_name='Erika', last_name='Probe', company_name='Alte Firma GmbH')
+    assert _numbers(tmp_db) == [('4711', '12')] and tmp_db.get_datev_numbers() == ('4711', '12')
+    assert query(tmp_db, 'SELECT CompanyName, LegalForm, BuyerRouteID FROM CompanyDetails') == [(None, None, None)]     # die gehören zur Firma
+    tmp_db.update_contact(own, contact_type='own', entity_type='person', display_name='Erika Probe', datev_consultant_no='', datev_client_no='')
+    assert _numbers(tmp_db) == []                                                      # ohne Angabe hat eine Person dort keine Zeile
 
 
 # ── get_datev_numbers ────────────────────────────────────────────────────────
@@ -280,6 +283,15 @@ def test_get_datev_numbers_reads_only_the_own_company(tmp_db):
     execute(tmp_db, 'UPDATE CompanyDetails SET DatevConsultantNo = ?, DatevClientNo = ? WHERE ContactID = ?',
             ('4711', '12', customer))
     assert tmp_db.get_datev_numbers() == (None, None)
+
+
+def test_the_numbers_of_an_own_company_go_before_those_of_an_own_person(tmp_db):
+    tmp_db.insert_contact(contact_type='own', entity_type='person', last_name='Probe', datev_consultant_no='4711', datev_client_no='12')
+    assert tmp_db.get_datev_numbers() == ('4711', '12')
+    company = _own(tmp_db)
+    assert tmp_db.get_datev_numbers() == ('4711', '12')                                # die Firma hat noch keine
+    tmp_db.update_contact(company, contact_type='own', entity_type='company', company_name='Eigene Probe GmbH', datev_consultant_no='4711', datev_client_no='99')
+    assert tmp_db.get_datev_numbers() == ('4711', '99')
 
 
 def test_get_datev_numbers_takes_the_first_own_company_with_both_numbers(tmp_db):

@@ -2049,8 +2049,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # SKR (Chart of Accounts)
             elif self.path == "/masterdata/skr" or self.path.startswith("/masterdata/skr?"):
                 qs = parse_qs(self.path.split('?', 1)[1]) if '?' in self.path else {}
-                msg = qs.get('msg', [None])[0]
-                msg_type = qs.get('type', ['info'])[0]
+                error = qs.get('error', [None])[0]
+                msg, msg_type = (error, 'error') if error else (qs.get('msg', [None])[0], qs.get('type', ['info'])[0])
                 self.respond(200, PageSkr(db, msg=msg, msg_type=msg_type, added=_int_param(qs, 'added')))
             elif self.path.startswith("/masterdata/skr/edit"):
                 self.respond(200, PageSkrEdit(db, _id_param(self._query())))
@@ -2687,11 +2687,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                         headers["Set-Cookie"] = self._session_cookie_header(auth.create_session(username))
                     self.respond(303, "", headers=headers)
             elif self.path == "/setup/save":
-                status_code, response = handlers.handle_setup_save(db, post_data)
-                if status_code == 303:
-                    self.respond(status_code, "", headers={"Location": response})
-                else:
-                    self.respond(status_code, response)
+                self._respond_form_result(handlers.handle_setup_save(db, post_data))
             # ─────────────────────────────────────────────────────────────
             else:
                 self.respond(404, "Seite nicht gefunden.")

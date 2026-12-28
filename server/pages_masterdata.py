@@ -14,7 +14,7 @@ from db.reporting import CLEARING_ACCOUNT_NUMBER
 from money import fmt_eur
 from tax_groups import pct_text
 from . import masks
-from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number
+from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number, is_iban
 
 BUSINESS_ONLY_HINT = ('Auf einem reinen Geschäftskonto werden Kontoauszüge vollständig importiert; einzelne private Umsätze '
                       'bucht man als Privatentnahme oder -einlage. Ohne den Haken (gemischt genutztes Konto) lassen sich '
@@ -25,6 +25,7 @@ SKR_OPTION_NONE = '-- keines --'
 SKR_OPTION_UNKNOWN = 'nicht im Kontenrahmen'     # hinter der Nummer, die das Konto trägt, der Kontenrahmen aber nicht kennt
 SKR_LIST_MISSING = 'kein Konto im Kontenrahmen'  # Liste: ein Konto ohne Nummer
 SKR_LIST_UNKNOWN = '{n} nicht im Kontenrahmen'   # Liste: eine Nummer, die der Kontenrahmen nicht kennt
+IBAN_LIST_HINT = 'keine gültige IBAN'            # Liste: Sie stünde so auf den Rechnungen (``handlers.is_iban``)
 
 def Header1(active_page=None):
     from server.pages import Header1 as BaseHeader1
@@ -261,7 +262,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
     s += f'''
     <div class="grid2Cols gridMain">
     <div class="gridRightCol gridMiddle" style="order:2">
-        <form method="POST" action="/masterdata/articles/update" data-once>
+        <form method="POST" action="/masterdata/articles/update" class="grid1Col gridMiddle" data-once>
         {masks.id_field()}
         <div class="rectRounded">
             <h2>{form_title}</h2>
@@ -528,6 +529,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
 
     id_row = (f'<input type="hidden" name="id" value="{edit_skr[0]}">' if is_existing else '')
 
+    # Das Formular umschließt beide Kästen: Was in einem Kasten beginnt und im nächsten endet, verliert seine Felder, wenn der Stift es einsetzt
     if is_existing:
         action_buttons = (
             '<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
@@ -544,25 +546,25 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     s += f'''
     <div class="grid2Cols gridMain">
     <div class="gridRightCol gridMiddle" style="order:2">
+        <form method="POST" action="/masterdata/skr/update" class="grid1Col gridMiddle" data-once>
+        {id_row}
         <div class="rectRounded">
-        <h2>{form_title}</h2>
-        {readonly_note}
-        <form method="POST" action="/masterdata/skr/update">
-            {id_row}
+            <h2>{form_title}</h2>
+            {readonly_note}
             <div class="rowWithObjects">{action_buttons}</div>
         </div>
         <div class="rectRounded">
             <table class="form-table">
                 <tr><td>Kontenrahmen:</td><td>{framework_field}</td></tr>
                 <tr><td>Konto:</td><td><input type="number" name="account" value="{_html.escape(str(es_account), quote=True)}" min="1"{fixed_attr}></td></tr>
-                <tr><td>Name:</td><td><input type="text" name="name" value="{es_name}"{name_attr}></td></tr>
+                <tr><td>Name:</td><td><input type="text" name="name" value="{es_name}" required{name_attr}></td></tr>
                 <tr><td>Gruppe:</td><td><input type="text" name="group" value="{es_group}"{name_attr}></td></tr>
                 <tr><td>Privatanteil %:</td><td><input type="number" name="private_share_percent" value="{_html.escape(str(es_psp), quote=True)}" min="0" max="100"></td></tr>
                 <tr><td>Im Auswahlmenü:</td><td><input type="checkbox" name="show_in_menu" value="1" {show_checked}></td></tr>
                 <tr><td>Standard-Konto:</td><td><input type="checkbox" name="is_standard" value="1" {std_checked}></td></tr>
             </table>
-        </form>
         </div>
+        </form>
     </div>
     <div class="gridLeftCol" style="order:1">
         {missing_box}
@@ -780,7 +782,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
         <div class="rectRounded">
         <h2>{form_title}</h2>
         {note}
-        <form method="POST" action="/masterdata/bankaccounts/update">
+        <form method="POST" action="/masterdata/bankaccounts/update" data-once>
             {id_row}
             <table class="form-table">
                 {fields}
@@ -802,7 +804,10 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             skr_display = _html.escape(str(skr))
         else:
             skr_display = f'<span class="warnColor">⚠ {_html.escape(SKR_LIST_UNKNOWN.format(n=skr))}</span>'
-        s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1] or ''))}</td><td>{_html.escape(str(row[2] or ''))}</td><td>{_html.escape(str(row[3] or ''))}</td>"
+        iban_display = _html.escape(str(row[3] or ''))
+        if row[3] and row[6] != 1 and not is_iban(str(row[3])):
+            iban_display += f'<br><span class="warnColor">⚠ {_html.escape(IBAN_LIST_HINT)}</span>'
+        s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1] or ''))}</td><td>{_html.escape(str(row[2] or ''))}</td><td>{iban_display}</td>"
               f"<td>{_html.escape(str(row[4] or ''))}</td><td>{_html.escape(str(row[5] or ''))}</td><td>{account_type}</td><td>{skr_display}</td>")
         actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
         # Die Rückfrage ist ein fester Text; ob sich das Konto löschen lässt, entscheidet ``delete_account`` (Verweise, Sätze auf seiner Nummer)
@@ -949,7 +954,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
             <table class="form-table">
                 {type_field}
                 <tr><td>Jahr:</td><td><input type="number" name="year" value="{nr_year}" min="2000" max="2099" required></td></tr>
-                <tr><td>Buchstabe:</td><td><input type="text" name="letter" value="{nr_letter}" maxlength="1" pattern="[A-Z]" required placeholder="z.B. F" style="text-transform:uppercase;"></td></tr>
+                <tr><td>Buchstabe:</td><td><input type="text" name="letter" value="{nr_letter}" maxlength="1" pattern="[A-Za-z]" required placeholder="z.B. F" style="text-transform:uppercase;"></td></tr>
                 <tr><td>Suffix (optional):</td><td><input type="text" name="prefix" value="{nr_prefix}" maxlength="10" placeholder="z.B. _A"></td></tr>
                 <tr><td>Format:</td><td><input type="text" name="number_format" value="{nr_format}"></td></tr>
                 <tr><td>Aktuelle Nummer:</td><td><input type="number" name="current_number" value="{nr_curnum}" min="0" required></td></tr>

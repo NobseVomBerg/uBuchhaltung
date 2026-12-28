@@ -101,6 +101,7 @@ _FDB_LISTS = (
     ('invoices_differ', 'warn', 'Rechnungen, die in der App anders stehen', 'Unter diesen Nummern führt die App schon eine Rechnung. Sie bleibt, wie sie ist:'),
     ('customers_refused', 'warn', 'Nicht übernommene Kunden', 'Ihre Rechnungen sind übernommen, hängen aber an keinem Kontakt:'),
     ('customers_differ', 'info', 'Kunden, die in der App anders heißen', 'Die Kontakte der App bleiben, wie sie sind; die Rechnungen hängen an ihnen:'),
+    ('countries_unknown', 'warn', 'Länder, die die App nicht kennt', 'So übernommen, wie sie in der Datenbank stehen. Bitte im Kontakt das richtige Land wählen:'),
 )
 
 
@@ -854,8 +855,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     if db.get_datev_numbers() == (None, None):
         datev_hint = ('<p class="hint warnColor">'
                       + _html.escape('Berater- und Mandantennummer fehlen – in den Stammdaten der eigenen Firma '
-                                     'eintragen (Kontakt als Unternehmen angelegt). Der Stapel trägt bis dahin '
-                                     'Platzhalter.', quote=True)
+                                     'eintragen. Der Stapel trägt bis dahin Platzhalter.', quote=True)
                       + '</p>')
     vat_hint = ''
     if db.get_vat_method() == 'soll':

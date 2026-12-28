@@ -26,9 +26,9 @@ import sqlite3
 from collections import namedtuple
 
 from .invoice_lock import (
-    CHANGED_MESSAGE, CLOSED, COLUMN_OF, EDITABLE, FIELDS, FROZEN_STATUSES, LABEL_OF,
+    CHANGED_MESSAGE, CLOSED, COLUMN_OF, EDITABLE, FIELDS, FROZEN_STATUSES, LABEL_OF, OTHER_BUYER_MESSAGE,
     DocumentNotFound, InvoiceLocked, _Refusal, as_document_version, buyer_snapshot, changed_open_fields,
-    check_changes, closed_message, document_version, invoice_row, is_storno, lock_message, row_group, stored_items)
+    check_changes, closed_message, document_version, invoice_row, is_storno, lock_message, other_buyer, row_group, stored_items)
 
 CORRECTION_ARCHIVE_FAILED_MESSAGE = ('Die bisherigen Dokumente (PDF/XML) ließen sich nicht in den Ordner '
                                      '„Fassungen“ verschieben – die Rechnung wurde nicht berichtigt.')
@@ -198,7 +198,8 @@ class InvoiceVersionsMixin:
         wo sie waren, und nichts ist geändert. Raises :class:`InvoiceLocked` (mit Klartext) bei einer gesperrten
         Angabe, einer stornierten Rechnung oder Stornorechnung (beide ganz gesperrt), einer veralteten Fassung
         oder einem Fehler beim Speichern,
-        :class:`CorrectionInvalid` bei einem ungültigen Leistungsdatum, :class:`DocumentNotFound`, wenn es die
+        :class:`CorrectionInvalid` bei einem ungültigen Leistungsdatum oder wenn die Stammdaten einen anderen Kunden nennen
+        (``invoice_lock.other_buyer``), :class:`DocumentNotFound`, wenn es die
         Rechnung nicht gibt. Returns :class:`Correction`."""
         unknown = sorted(key for key in changes if key not in COLUMN_OF)
         if unknown:
@@ -216,10 +217,9 @@ class InvoiceVersionsMixin:
                     raise InvoiceLocked(CHANGED_MESSAGE)        # inzwischen zurückgeholt: die Maske ist veraltet
                 version = document_version(row)
                 changes = dict(changes)
-                if refresh_address and row['CustomerId']:
-                    customer = self.get_contact_by_id(row['CustomerId'])
-                    if customer:
-                        changes.update(buyer_snapshot(customer))
+                customer = self.get_contact_by_id(row['CustomerId']) if refresh_address and row['CustomerId'] else None
+                if customer:
+                    changes.update(buyer_snapshot(customer))
                 stored_rows = stored_items(conn, invoice_id) if items is not None else None
                 problems = check_changes(row, changes, stored_rows, items)
                 if problems:
@@ -233,6 +233,8 @@ class InvoiceVersionsMixin:
                     return Correction(False, version, 0)
                 if not open_data:
                     return Correction(False, version, 0)
+                if customer and other_buyer(row['BuyerCompany'] or row['BuyerName'], row['BuyerVATID'], customer):
+                    raise CorrectionInvalid(OTHER_BUYER_MESSAGE)
                 if 'delivery_date' in open_data and not is_iso_date(open_data['delivery_date']):
                     raise CorrectionInvalid(DELIVERY_DATE_MESSAGE)
                 if 'delivery_date' in open_data or 'service_date_end' in open_data:

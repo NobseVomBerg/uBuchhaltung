@@ -12,11 +12,11 @@ from collections import namedtuple
 from typing import NamedTuple, Optional
 from urllib.parse import quote
 from db import Database
-from db.contacts import website_of
+from db.contacts import document_tax_id, website_of
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_credit_note_row, is_storno_row, payment_means_code
-from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, STATUS_LABELS,
+from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, OTHER_BUYER_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
-                             buyer_snapshot, canonical_status, outdated_bank, outdated_buyer, outdated_seller, status_group)
+                             buyer_snapshot, canonical_status, other_buyer, outdated_bank, outdated_buyer, outdated_seller, status_group)
 from db.invoice_payments import MIXED_REVENUE_MESSAGE, PAYABLE_STATUSES, SKONTO_NO_TERMS, has_mixed_rates, uses_small_business_rule
 from db.invoice_versions import DELIVERY_DATE_MESSAGE, PROTOCOL_LABELS, is_iso_date, local_date, local_datetime
 from db.payment_matching import reason_text
@@ -2583,8 +2583,9 @@ function copyInvoiceAsNew(invId) {{
             fresh = buyer_snapshot(master)
             if any((stored_snapshot[k] or ('DE' if k == 'buyer_country' else ''))
                    != (fresh[k] or '') for k in keys):
-                refresh_html = ('<div class="no-pdf hint"><label><input type="checkbox" id="refresh_address"> '
-                                'Anschrift aus den Stammdaten &uuml;bernehmen</label><br>'
+                offer = ('<label><input type="checkbox" id="refresh_address"> Anschrift aus den Stammdaten &uuml;bernehmen</label>'
+                         if not other_buyer(existing_invoice[15] or existing_invoice[14], existing_invoice[20], master) else _html.escape(OTHER_BUYER_MESSAGE))
+                refresh_html = ('<div class="no-pdf hint">' + offer + '<br>'
                                 + _html.escape(_address_text(stored_snapshot, ', ')) + ' &rarr; '
                                 + _html.escape(_address_text(fresh, ', ')) + '</div>')
     s += '''                </select>
@@ -2721,7 +2722,7 @@ function copyInvoiceAsNew(invId) {{
     if own_contact:
         s += f'''                        <span class="footer-label">Tel</span> {_html.escape(str(own_contact[10])) if own_contact[10] else '-'}<br>
                         <span class="footer-label">E-Mail</span> {_html.escape(str(own_contact[9])) if own_contact[9] else '-'}<br>
-                        {_preview_website(own_contact)}                        <span class="footer-label">UStIdNr</span> {_html.escape(str(own_contact[11])) if own_contact[11] else '-'}'''
+                        {_preview_website(own_contact)}                        <span class="footer-label">UStIdNr</span> {_html.escape(document_tax_id(own_contact)) or '-'}'''
     else:
         s += '                        <em>Kontaktdaten fehlen</em>'
     
@@ -2843,7 +2844,7 @@ function copyInvoiceAsNew(invId) {{
             'email':   own[9] or '',
             'phone':   own[10] or '',
             'website': website_of(own),
-            'tax_id':  own[11] or '',
+            'tax_id':  document_tax_id(own),
             'logo':    logo_url(own[13]) if len(own) > 13 and own[13] else ''
         }
     

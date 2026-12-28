@@ -351,8 +351,8 @@ Lesen, Wiedererkennen und Zuordnen stehen rein in `db/wiso_text.py`, geschrieben
 - **Privatanteil** (`BAS_FINACC_PLAN.PRIVATEPERCENT`, ganz 1–100) geht ans Konto der App (SKR04) – **nur wo es keinen hat, nie überschrieben**; ein
   abweichender Anteil bleibt und wird gezählt (`private_share_conflicts`), ebenso verschiedene Anteile der Quelle für dieselbe Nummer.
 - Berater-/Mandantennummer aus `SYS_FINACCSYSTEMS` (`NAME` = „Datev-Format“; **nur** `NAME`, `CONSULTANT_NO`, `CLIENT_NO` lesen –
-  die Tabelle trägt Zugangsdaten anderer Schnittstellen; nie loggen). Sie gehen nur in die eigene Firma, wenn deren beide Felder
-  leer sind (`datev_numbers_set`), **erst nachdem die Buchungen geschrieben sind**. Keine Firma, fehlende Tabelle/Spalte,
+  die Tabelle trägt Zugangsdaten anderer Schnittstellen; nie loggen). Sie gehen nur in die eigene Firma (gibt es keine, in die eigene Person), wenn deren
+  beide Felder leer sind (`datev_numbers_set`), **erst nachdem die Buchungen geschrieben sind**. Kein eigener Kontakt, fehlende Tabelle/Spalte,
   Lesefehler (`datev_numbers_unreadable`): Hinweis ohne Nummern/Fehlertext, nie ein Abbruch – außer einer Grenze des Lesers (`OdsLimit`,
   *Satzversionen*): Sie lehnt den ganzen Import ab.
 
@@ -627,6 +627,8 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - Kunden behalten ihre WISO-Nummer; Sammelposten („(alle)“, nicht-positive Id) sind keine Kunden. Ohne Nummer oder mit der eines anderen Kunden der Datei: nicht
   angelegt und genannt (`customers_refused`) – seine Rechnungen hängen an keinem Kontakt, nie an dem des anderen. Heißt der Kontakt der App anders, bleibt er
   (`customers_differ`). `tests/test_wiso_invoices.py`
+- Land (Kunde und Rechnung): Die Quelle kürzt wie das Kfz-Kennzeichen ab (`COUNTRY_CODES`), die App nach ISO 3166-1; ohne Angabe Deutschland. Zwei Buchstaben, die ISO kennt, gelten als ISO-Kürzel. Was weder Kürzel noch
+  Name eines Landes ist, bleibt stehen, wie es dasteht, und wird genannt (`countries_unknown`) – nie still Deutschland.
 - **Zahlungen** (`link_wiso_invoice_payments`, nach dem Abgleich; was zuzuordnen ist, entscheidet `db/wiso_payments.py` rein): Eine Zuordnung nennt den Satz
   oder seine Bankbewegung, je nachdem, was es beim Zuordnen gab. Gesucht wird darum an **allen** Buchungen einer Zahlung (Satz über den Vermerk der Quelle,
   seine Bewegung, die Bewegung ihres Umsatzes), bevor eine neue entsteht – sonst stünde sie doppelt an der Rechnung. Nicht lockern.

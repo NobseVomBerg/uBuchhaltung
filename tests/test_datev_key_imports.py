@@ -635,32 +635,34 @@ def test_a_customer_does_not_get_the_numbers(db, tmp_path):
     assert query(db, 'SELECT DatevConsultantNo, DatevClientNo FROM CompanyDetails') == [(None, None)]
 
 
-def test_an_own_person_has_no_company_details_and_gets_nothing(db, tmp_path):
-    db.insert_contact(contact_type='own', entity_type='person', display_name='Erika Probe', first_name='Erika',
-                      last_name='Probe')
-    assert _import(db, _wiso(tmp_path))['datev_numbers_set'] == 0 and db.get_datev_numbers() == (None, None)
+def test_an_own_person_gets_them_only_where_there_is_no_own_company(db, tmp_path):
+    person = db.insert_contact(contact_type='own', entity_type='person', display_name='Erika Probe', first_name='Erika',
+                               last_name='Probe')
+    numbers = 'SELECT ContactID, DatevConsultantNo, DatevClientNo FROM CompanyDetails'
+    assert _import(db, _wiso(tmp_path))['datev_numbers_set'] == 1 and db.get_datev_numbers() == ('4711', '12')
+    assert query(db, numbers) == [(person, '4711', '12')]
+    again = _import(db, _wiso(tmp_path))
+    assert again['datev_numbers_set'] == 0 and not _not_taken(again)
+    db.update_contact(person, contact_type='own', entity_type='person', display_name='Erika Probe', datev_consultant_no='', datev_client_no='')
+    company = _own(db)
+    assert _import(db, _wiso(tmp_path))['datev_numbers_set'] == 1 and query(db, numbers) == [(company, '4711', '12')]
 
 
 # ── Der Hinweis, wenn die Nummern nicht übernommen werden konnten ──
 
 NOT_TAKEN = ('Berater- und Mandantennummer stehen in der WISO-Datenbank, wurden aber nicht übernommen: Es gibt noch keine '
-             'eigene Firma (als Unternehmen angelegt). Bitte anlegen und den Import wiederholen oder die Nummern dort '
-             'eintragen.')
+             'eigene Firma. Bitte anlegen und den Import wiederholen oder die Nummern dort eintragen.')
 
 
 def _not_taken(result):
     return [hint for hint in result['hints'] if 'nicht übernommen' in hint]
 
 
-@pytest.mark.parametrize('contact', [None, 'customer', 'own person'])
+@pytest.mark.parametrize('contact', [None, 'customer'])
 def test_without_an_own_company_the_import_says_the_numbers_were_not_taken(db, tmp_path, contact):
-    """Weder ein Kunde noch eine eigene Person (ohne ``CompanyDetails``) trägt die Nummern: Der Hinweis nennt es, ohne
-    die Nummern selbst."""
+    """Ein Kunde trägt die Nummern nicht: Der Hinweis nennt es, ohne die Nummern selbst."""
     if contact == 'customer':
         db.insert_contact(contact_type='customer', entity_type='company', display_name='Kunde Probe', company_name='Kunde')
-    elif contact == 'own person':
-        db.insert_contact(contact_type='own', entity_type='person', display_name='Erika Probe', first_name='Erika',
-                          last_name='Probe')
 
     result = _import(db, _wiso(tmp_path))
 

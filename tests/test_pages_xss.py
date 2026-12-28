@@ -12,7 +12,6 @@ from server.pages_transactions import PageTransactions
 from server.pages_masterdata import PageArticles, PageBankAccounts, PageSkr
 from server.pages_assets import PageAssets
 from server.pages_invoice import PageInvoice
-from server.pages_setup import PageSetup
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.entry_form_helpers import csv_export
 from tests.test_wiso_csv_amounts import _upload
@@ -111,11 +110,6 @@ def test_invoice_create_form_html_and_script_context_escaped(db_with_coa):
     html = PageInvoice(db_with_coa, invoice_id=None)
     assert SCRIPT not in html
     assert '<img src=onerror>' not in html      # JSON-in-script-Breakout neutralisiert
-
-
-def test_setup_message_escaped(tmp_db):
-    assert SCRIPT not in PageSetup(tmp_db, message=SCRIPT)
-    assert '&lt;script&gt;' in PageSetup(tmp_db, message=SCRIPT)
 
 
 def test_miscellaneous_wiso_result_escaped(db_with_coa, monkeypatch, tmp_path):

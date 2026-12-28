@@ -35,7 +35,7 @@ import urllib.parse
 import pytest
 
 import userctx
-from db import DeleteRefused
+from db import DeleteRefused, coa_id
 from db.core import reference_texts
 from server import receipt_files
 from server.pages_masterdata import CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION, PageArticles, PageBankAccounts
@@ -835,7 +835,13 @@ def _receipt_id(db):
     return receipt(db)                                                 # seit 2.4.2 wird über die ID gelöscht
 
 
+def _chart_account(db):
+    db.insert_chart_of_accounts(4, 9701, 'Eigenes Konto', 'Gruppe')
+    return coa_id(4, 9701)
+
+
 CLOSING_CASES = [
+    pytest.param('delete_chart_of_accounts', _chart_account, id='Konto des Kontenrahmens'),
     pytest.param('delete_contact', company, id='Kontakt'),
     pytest.param('delete_article', article, id='Artikel'),
     pytest.param('delete_account', bank, id='Bankkonto'),

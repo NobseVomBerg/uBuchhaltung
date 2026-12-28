@@ -672,3 +672,12 @@ def test_an_own_person_counts_with_the_display_name(tmp_db):
     tmp_db.insert_contact(contact_type='own', entity_type='person', display_name='Erika Probe', first_name='Erika',
                           last_name='Probe')
     assert tmp_db.own_identity() == (['Erika Probe'], [])
+
+
+def test_an_own_person_counts_with_first_and_last_name_together(tmp_db):
+    """Ohne Anzeigename zeigt die App beide. Einer allein passte auf jeden Absender, der so heißt."""
+    own = dict(contact_type='own', entity_type='person')
+    tmp_db.insert_contact(first_name='Erika', last_name='Probe', tax_id='DE123456789', **own)
+    tmp_db.insert_contact(last_name='Muster', **own)
+    tmp_db.insert_contact(display_name='E. Beispiel', first_name='Eva', last_name='Beispiel', **own)
+    assert tmp_db.own_identity() == (['Erika Probe', 'E. Beispiel', 'Eva Beispiel'], ['DE123456789'])

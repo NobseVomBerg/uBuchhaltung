@@ -726,10 +726,12 @@ def test_an_account_an_entry_names_cannot_be_deleted_from_the_chart_of_accounts_
     entry = tmp_db.insert_tax_rate(**five_and_a_half(ids, revenue_coa_id=new_account(tmp_db, 4711, 'Erlöse Testsatz')))
     revenue, vat, input_tax = coa_id(4, 4711), ids.test_vat, ids.test_input
 
-    assert [tmp_db.coa_is_referenced(account) for account in (revenue, vat, input_tax)] == [True, True, True]
-    assert tmp_db.coa_is_referenced(ids.outside_vat) is False
+    for account in (revenue, vat, input_tax):
+        with pytest.raises(DeleteRefused, match=r'verweisen: 1 Steuersatz\.$'):
+            tmp_db.delete_chart_of_accounts(account)
+    assert tmp_db.delete_chart_of_accounts(ids.outside_vat) is True
     tmp_db.delete_tax_rate(entry)
-    assert [tmp_db.coa_is_referenced(account) for account in (revenue, vat, input_tax)] == [False, False, False]
+    assert [tmp_db.delete_chart_of_accounts(account) for account in (revenue, vat, input_tax)] == [True, True, True]
 
 
 def test_the_handler_of_the_chart_of_accounts_refuses_to_delete_an_account_an_entry_names(tmp_db, ids):
@@ -739,6 +741,5 @@ def test_the_handler_of_the_chart_of_accounts_refuses_to_delete_an_account_an_en
     status, location = handlers.handle_delete_skr(tmp_db, ids.test_vat)
 
     assert status == 303
-    assert parse_qs(urlsplit(location).query) == {'msg': ['Konto wird in Buchungen, Anlagen, Steuersätzen oder Rechnungen verwendet und kann nicht gelöscht '
-                                                          'werden.'], 'type': ['error']}
+    assert parse_qs(urlsplit(location).query) == {'error': ['Das Konto lässt sich nicht löschen, solange andere Daten darauf verweisen: 1 Steuersatz.']}
     assert tmp_db.get_coa_id_to_number_map().get(ids.test_vat) == 3845          # das Konto steht noch im Kontenrahmen

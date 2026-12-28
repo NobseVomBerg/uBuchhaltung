@@ -17,6 +17,8 @@ echten Server (Port 0) ab:
   ausbrach), und kein Ereignis-Attribut (``onclick`` …) trägt das Element der Nutzlast als Text. Die Meldung nennt Seite und Spalte. Dazu die Gegenprobe:
   Was eine Seite zeigen soll (``Page.shows``, je Bestand auch ``Page.shows_all`` und ``Page.shows_branches``), steht maskiert auf ihr – sonst prüfte der
   Durchlauf nichts; eine Seite, die keinen gespeicherten Wert zeigt, sagt warum (``Page.static``) und zeigt wirklich keinen.
+  Auf derselben Antwort: Jedes Formular beginnt und endet im selben Element (``torn_forms``) – sonst verliert es seine Felder, sobald ein Skript die Seite
+  einsetzt (der Stift in den Stammdaten, ``openEditForm``); ``TORN`` nennt die Ausnahmen.
   ``test_the_check_recognises_raw_values_and_accepts_encoded_ones`` prüft die Prüfung selbst.
 * ``test_numbers_a_page_prints_stay_escaped``: Zahlen, die eine Seite ohne Umrechnung ausgibt (Kilometerstände, Kunde und Pause einer Arbeitszeit, Konten
   und Kontakte einer Buchung, Steuersatz, Kontenrahmen, Privatanteil, Artikel). Die Spalte nimmt in SQLite jeden Wert, etwa nach einer Sicherung oder über
@@ -55,7 +57,7 @@ from server import app as server_app
 from server import pages_trips, pages_worktime
 from server.pages import script_json
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, torn_forms
 from tests.http_client import get, own_origin
 
 TODAY = datetime.date(2026, 6, 15)
@@ -364,6 +366,9 @@ PAGES = [
     Page('/trips?person={person}&check_vehicle={vehicle}&check_year={year}', 'trip_check', shows=('Trips.Vehicle',)),
 ]
 
+#: Seiten, deren Formular über zwei Kästen reicht: Ihr Skript füllt die Felder an Ort und Stelle, statt die Seite einzusetzen
+TORN = ('/worktime', '/worktime/edit', '/trips', '/trips/edit')
+
 #: Jede GET-Route, die keine HTML-Seite mit gespeicherten Werten ist, mit dem Grund
 NOT_HTML = {
     '/backup/download': 'Download einer Sicherung (Datei)',
@@ -435,6 +440,8 @@ def _check(port, world, path):
         return {f'{shown_path}: Status {response.status}, Typ {response.headers["Content-Type"]}'}, set()
     found = {f'{shown_path}: roh – Spalte {column}: {", ".join(sorted(kinds))}'
              for column, kinds in _raw_findings(response.text, world.tags).items()}
+    if MESSAGES not in path and shown_path.split('?')[0] not in TORN:                  # der Zeitraum ändert am Aufbau nichts
+        found |= {f'{shown_path}: Das Formular {action} endet in einem anderen Element, als es beginnt' for action in torn_forms(response.text)}
     return found, _shown_columns(response.text, world.tags)
 
 
@@ -469,7 +476,7 @@ def test_every_page_shows_stored_values_only_escaped(world, server_port, page):
             found, columns = _check(server_port, world, path + variant)
             problems |= found
             shown |= columns
-    assert not problems, 'Die Seite gibt gespeicherte Werte roh aus:\n' + '\n'.join(sorted(problems))
+    assert not problems, 'Die Seite gibt gespeicherte Werte roh aus oder zerreißt ein Formular:\n' + '\n'.join(sorted(problems))
     if page.static:
         assert not shown, f'{page.label()} zeigt gespeicherte Werte ({sorted(shown)}) – statt „static“ gehören sie in „shows“'
     expected = set(page.shows) | set(page.shows_branches if world.dataset == 'branches' else page.shows_all)

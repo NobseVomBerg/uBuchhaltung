@@ -71,7 +71,8 @@ nimmt in SQLite auch Text, auch leeren; ob so ein Wert im Bestand steht, meldet 
 | PrivateSharePercent | INTEGER | DEFAULT 0 | Privatanteil in % (0–100); wird gepflegt und angezeigt und vom Import aus der Datenbank gesetzt, wo keiner steht; wirkt in keiner Auswertung und nicht im DATEV-Export (EÜR, Dashboard, Abgleich, Stapel) |
 | ShowInMenu | INTEGER | DEFAULT 1 | 0 = im Auswahlmenü ausgeblendet |
 
-Ein Konto, das in Buchungen, Anlagen, Steuersätzen oder Rechnungspositionen steht, lässt sich nicht löschen (`Database.coa_is_referenced`).
+Ein Konto, auf das Buchungen, Anlagen, AfA-Kategorien, Steuersätze, Rechnungspositionen oder ein Zahlungskonto (`Accounts.SKRAccount`) verweisen, lässt sich nicht
+löschen (`Database.delete_chart_of_accounts`).
 
 ### 2. Accounts (Bank-/Kassenkonten)
 
@@ -101,7 +102,7 @@ die der Bankkonten (`_get_bank_coa_ids`) bestimmen Vorzeichen der Importe, Form 
 | ContactType | TEXT | NOT NULL, DEFAULT 'customer' | Haupttyp: `own` (Systemtyp, eigene Firma/Person) oder ein Typschlüssel der Kontaktliste (`customer`, `supplier`, `employee`, `bank` …, `server/pages_contacts.CONTACT_TYPES`) |
 | EntityType | TEXT | NOT NULL, DEFAULT 'company' | `company` oder `person` |
 | DisplayName | TEXT | | Anzeigename |
-| CustomerNumber | TEXT | UNIQUE | Kundennummer |
+| CustomerNumber | TEXT | UNIQUE | Kundennummer; die App lässt sie auch in anderer Groß- und Kleinschreibung nur einmal zu (`ContactsMixin._customer_number`) |
 | Abbreviation | TEXT | UNIQUE | Kürzel (wird aus dem Namen vorgeschlagen) |
 | Email, Phone, Notes | TEXT | | |
 | Logo | TEXT | | Pfad zum Firmenlogo (Regeln: `docs/regeln/sicherheit.md`) |
@@ -109,11 +110,11 @@ die der Bankkonten (`_get_bank_coa_ids`) bestimmen Vorzeichen der Importe, Form 
 | Website | TEXT | | Webseite (2.15.0), freier Text ohne Leerraum am Rand, höchstens 200 Zeichen (`WEBSITE_MAX_LENGTH`; länger lehnt das Speichern mit Klartext ab); NULL = keine (`db.contacts._website_value`). Das Formular führt sie unter „Kontakt & Sonstiges“ direkt unter der E-Mail; ein Beleg übernimmt die der eigenen Firma beim Speichern als Momentaufnahme (`Invoices.SellerWebsite`). Gelesen über den Namen (`website_of`). `update_contact(website=None)` lässt sie, wie sie ist |
 
 **3b. ContactAddresses** (1:n): `ID`, `ContactID` (NOT NULL, FK → Contacts, CASCADE), `AddressType` (`main`/`billing`/`delivery`, DEFAULT 'main'),
-`AddressLine1` (Zusatz/c/o), `Street`, `PostalCode`, `City`, `Country` (DEFAULT 'DE'). UNIQUE(ContactID, AddressType).
+`AddressLine1` (Zusatz/c/o), `Street`, `PostalCode`, `City`, `Country` (DEFAULT 'DE'; Kürzel nach ISO 3166-1, `db/countries.py`). UNIQUE(ContactID, AddressType).
 
 **3c. CompanyDetails** (1:1, `ContactID` PRIMARY KEY, FK CASCADE): `CompanyName`, `LegalForm`, `TaxID` (USt-IdNr. oder Steuernummer, eine Spalte für beides),
 `BuyerRouteID` (Leitweg-ID), `DatevConsultantNo` (Beraternummer, 1001–9999999 ohne führende Null), `DatevClientNo` (Mandantennummer, 1–99999); NULL = nicht eingetragen.
-Nur die eigene Firma trägt die DATEV-Nummern (`get_datev_numbers`).
+Nur ein eigener Kontakt trägt die DATEV-Nummern (`get_datev_numbers`). Eine Person hat hier eine Zeile, wenn sie Steuernummer, USt-IdNr. oder DATEV-Nummern trägt.
 
 **3d. PersonDetails** (1:1, `ContactID` PRIMARY KEY, FK CASCADE): `Salutation`, `Title`, `FirstName`, `LastName`, `DateOfBirth`,
 `CompanyContactID` (FK → Contacts: zugehörige Firma), `CompanyName_Free`, `JobTitle`, `Department`, `IsPrimaryContact` (DEFAULT 0).
@@ -515,7 +516,7 @@ Der Bestand behält in den später angehängten Spalten NULL – nichts wird umg
 | **Momentaufnahme eines Steuersatzes aus `TaxRates` (Schema 2008)** | | | | |
 | TaxRateBp | 11 | INTEGER | | Hundertstel Prozent; NULL = keine Momentaufnahme, der Satz steht allein in `TaxRate` (der ganze Bestand) |
 | TaxExemptReason | 12 | TEXT | | Grund der Steuerbefreiung (nur bei `E`) |
-| RevenueCoaId | 13 | INTEGER | | Erlöskonto des Eintrags; ohne Fremdschlüssel (frisch wie migriert), das Löschen eines Kontos prüft `coa_is_referenced`; NULL = Konto nach der bisherigen Regel |
+| RevenueCoaId | 13 | INTEGER | | Erlöskonto des Eintrags; ohne Fremdschlüssel (frisch wie migriert), das Löschen eines Kontos prüft `delete_chart_of_accounts`; NULL = Konto nach der bisherigen Regel |
 
 Index `idx_invoiceitems_invoice` auf `InvoiceId`. Die Momentaufnahme steht an der Position, nicht am Kopf; Wege, die Positionen kopieren (Storno,
 Ersatzrechnung, Angebot → Rechnung), nehmen sie unverändert mit (`db.invoice_payments.ITEM_SNAPSHOT_COLUMNS`).

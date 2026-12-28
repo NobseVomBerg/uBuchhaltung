@@ -24,6 +24,9 @@ ENV UBUCHHALTUNG_HOST=0.0.0.0 \
     UBUCHHALTUNG_PORT=2824 \
     PYTHONUNBUFFERED=1
 
+# Zeitzone für „heute“ (Datumsvorschläge, Zeitstempel): Ohne Angabe liefe der Container nach UTC
+ENV TZ=Europe/Berlin
+
 # Unprivilegierter App-Benutzer. Der Entrypoint startet als root, übereignet
 # das Daten-Volume und wechselt dann zu diesem Benutzer – so funktionieren
 # auch root-eigene Bind-Mounts (Unraid/Proxmox) ohne Handarbeit.
