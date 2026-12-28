@@ -223,7 +223,7 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
 
     assert _tables(stock) == tables | {NEW_TABLE}
     after = {table: _info(stock, table) for table in tables}
-    for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite')):      # 2.15.0 hängt beim selben Start je eine Spalte an: test_website_schema_2015.py
+    for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite'), ('Assets', 'DegressiveRateBp')):      # 2.15.0 und 2.16.0 hängen beim selben Start je eine Spalte an: test_website_schema_2015.py, test_degressive_rate_schema_2016.py
         assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
     assert after == columns
     assert len(_info(stock, 'Bookings')) == 24

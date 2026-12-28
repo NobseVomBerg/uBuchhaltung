@@ -437,11 +437,13 @@ _POST_ONLY_JSON_PATHS = frozenset({
 })
 
 # Die Suchen der Belege und Buchungen (2.5.12), die Vorschläge zu einem Beleg (2.6.0, `handlers.handle_receipt_suggestions`), der Buchungsvorschlag
-# aus einem Beleg (2.10.1, `handlers.handle_receipt_proposal`) und der Vorschlag aus der Historie (🪄, `handlers.handle_transaction_suggest`): GET,
+# aus einem Beleg (2.10.1, `handlers.handle_receipt_proposal`), der Vorschlag aus der Historie (🪄, `handlers.handle_transaction_suggest`) und die
+# AfA-Vorschau im Formular einer Anlage (`handlers.handle_asset_plan`): GET,
 # rein lesend, JSON-Antwort – kein Seiteneffekt, aber die Seiten lesen JSON, also kommt auch die 503 während einer Wiederherstellung
 # als JSON (`_JSON_ANSWER_ROUTES`). Alle antworten nur auf Anfragen der eigenen Seiten (Herkunftsprüfung in `do_GET`) und nie aus
 # einem Cache (`end_headers`).
 _SEARCH_PATHS = frozenset({
+    "/assets/plan",
     "/receipts/search",
     "/receipts/suggestions",
     "/transactions/receipt-proposal",
@@ -1415,12 +1417,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             status_code, location = handlers.handle_toggle_tax_rate(db, item_id, wanted)
             self.respond(status_code, "", headers={"Location": location})
         elif path == "/assets/delete":
-            try:
-                db.delete_asset(item_id)
-                location = "/assets"
-            except ValueError as exc:      # gebuchte AfA oder Unteranlagen: nicht löschen
-                location = f"/assets/view?id={item_id}&err={quote(str(exc), safe='')}"
-            self.respond(303, "", headers={"Location": location})
+            status_code, location = handlers.handle_delete_asset(db, item_id)
+            self.respond(status_code, "", headers={"Location": location})
         elif path == "/asset_categories/delete":
             self._respond_after_delete(db.delete_asset_category, item_id, "/asset_categories", "err")
         elif path == "/worktime/delete":
@@ -2083,11 +2081,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 suggestions = route == "/receipts/suggestions"
                 proposal = route == "/transactions/receipt-proposal"
                 history = route == "/transactions/suggest"
+                asset_plan = route == "/assets/plan"
                 if not request_is_same_origin(self.headers):
                     self._respond_json(403, {'success': False, 'error': receipt_links.SUGGEST_FOREIGN if suggestions or proposal or history
-                                             else receipt_links.SEARCH_FOREIGN})
+                                             else handlers.ASSET_PLAN_FOREIGN if asset_plan else receipt_links.SEARCH_FOREIGN})
                     return
-                if suggestions:
+                if asset_plan:
+                    status_code, body = handlers.handle_asset_plan(db, self._query())
+                elif suggestions:
                     status_code, body = handlers.handle_receipt_suggestions(db, _id_param(self._query()))
                 elif proposal:
                     qs = self._query()

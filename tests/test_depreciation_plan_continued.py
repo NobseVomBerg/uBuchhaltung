@@ -7,11 +7,12 @@ Gebuchte Jahre sind Geschichte, der Restbuchwert verteilt sich neu. Eine Anlage,
 wurde (jedes gebuchte Jahr gleicht auf den Cent dem Jahr von ``calculate_depreciation_plan``), behält genau
 den alten Plan – in jedem Zustand, auch beim Buchen außer der Reihe. Weicht die Geschichte ab (WISO-Import,
 nachträglich geänderter Anschaffungswert oder Betrag einer Buchung), gelten die gebuchten Beträge, und der Rest
-verteilt sich linear auf die Monate bis zum Planende; Jahre zwischen gebuchten haben keine eigene Zeile, und ein
-Jahr, das auf 0 Cent rundet, entfällt. Der gebuchte Betrag ist, was in den Büchern steht (bei einem von der App
+verteilt sich linear auf die Monate bis zum Planende; ein Jahr, das auf 0 Cent rundet, entfällt. Ein offenes Jahr
+vor einem gebuchten bleibt buchbar, wenn die App jedes gebuchte wie geplant gebucht und dabei mit ihm gerechnet hat –
+sonst (Import, von Hand geänderter Betrag, anderer Preis …) hat es keine eigene Zeile. Der gebuchte Betrag ist, was in den Büchern steht (bei einem von der App
 gebuchten Jahr die Wirkung der Buchung auf das Anlagekonto: Aufwand an Anlagekonto +|Betrag|, eine umgedrehte
 Buchung negativ, das Jahr zählt dann mit 0), die Buchwerte der gebuchten Jahre rechnen vom heutigen Anschaffungswert,
-und gebucht werden kann in der Fortschreibung nur das erste offene Jahr. ``book_depreciation`` bucht den Betrag aus diesem Plan und liest ihn erst nach der
+und gebucht werden kann nach ihnen nur das erste offene Jahr. ``book_depreciation`` bucht den Betrag aus diesem Plan und liest ihn erst nach der
 Schreibsperre. Gerechnet wird in ganzen Cent.
 
 Geprüft werden außerdem ``get_book_value_at_date`` und die beiden Seiten der Anlagen. Alle Namen und
@@ -425,6 +426,169 @@ def test_deleting_the_booking_of_an_earlier_year_in_the_continuation_leaves_a_ga
     _book(world, own, 2027)
     db.delete_transaction(again)
     assert _book(world, own, 2026)
+
+
+# ── Ein offenes Jahr vor einem gebuchten ─────────────────────────────────────
+
+def _booked_then(world, asset, years):
+    """Jahre, die die App früher gebucht hat (``years``: Jahr → Betrag und Buchwert danach), beide so, wie sie sie mit der Buchung festhielt."""
+    with world.db.transaction() as tx:
+        for year, (amount, left) in years.items():
+            booking = tx.conn.execute(
+                "INSERT INTO Bookings (DateBooking, DateTax, COA_ID, CounterCOA_ID, Amount, Currency, Text, BookingType, Status, EntryForm) "
+                "VALUES (?, ?, ?, ?, ?, 'EUR', 'AfA', 'entry', 'posted', 'transfer')", (f'{year}-12-31', f'{year}-12-31', world.expense, world.anlage, to_minor(amount))).lastrowid
+            tx.conn.execute("INSERT INTO AssetDepreciations (Asset_ID, Year, DepreciationAmount, BookValue, Booking_ID, Status) VALUES (?, ?, ?, ?, ?, 'posted')",
+                            (asset, year, to_minor(amount), to_minor(left), booking))
+
+
+def _bookable(plan):
+    return [e['year'] for e in plan if e['bookable']]
+
+
+def test_an_open_year_before_the_booked_ones_stays_bookable_when_an_amount_is_no_longer_the_one_of_the_formula(world):
+    """Das letzte Jahr hieß einmal 333,33 statt 333,34 €: Der Cent steht nach dem Ende der Nutzungsdauer, und 2021 lässt sich weiter buchen – auch nach einem Abgang."""
+    db = world.db
+    asset = _asset(world, '2021-01-15', 1000.0, 3)
+    _booked_then(world, asset, {2022: (333.33, 333.34), 2023: (333.33, 0.01)})
+
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2021, 333.33, False), (2022, 333.33, True), (2023, 333.33, True), (2024, 0.01, False)] and _bookable(plan) == [2021, 2024]
+    assert [(e['book_value_start'], e['book_value_end'], e['method']) for e in plan] == [
+        (1000.0, 666.67, 'linear'), (666.67, 333.34, METHOD_BOOKED), (333.34, 0.01, METHOD_BOOKED), (0.01, 0.0, 'linear')]
+
+    db.sell_asset(asset, '2023-06-30', 100)
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2021, 333.33, False), (2022, 333.33, True), (2023, 333.33, True)] and _bookable(plan) == [2021]
+    _book(world, asset, 2021)
+    assert _view(db.depreciation_plan(asset)) == [(2021, 333.33, True), (2022, 333.33, True), (2023, 333.33, True)]
+
+
+def test_an_open_year_before_takes_no_more_than_is_left(world):
+    """Der Cent nach dem Ende ist gebucht, das letzte Jahr wieder offen: Nach der Formel nähme es 333,34 €, übrig sind 333,33 €."""
+    asset = _asset(world, '2021-01-15', 1000.0, 3)
+    _booked_then(world, asset, {2021: (333.33, 666.67), 2022: (333.33, 333.34), 2024: (0.01, 0.0)})
+    plan = world.db.depreciation_plan(asset)
+    assert _view(plan) == [(2021, 333.33, True), (2022, 333.33, True), (2023, 333.33, False), (2024, 0.01, True)] and _bookable(plan) == [2023] and _cents_sum(plan) == to_minor(1000)
+
+
+def test_the_rest_of_a_degressive_asset_leaves_out_what_the_open_year_before_takes(world):
+    db = world.db
+    asset = _asset(world, '2020-04-10', 60000.0, 6, 'degressive')
+    _booked_then(world, asset, {2021: (12187.5, 36562.5), 2022: (9140.63, 27421.87), 2023: (9140.62, 18281.25), 2024: (9140.63, 9140.62)})
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2020, 11250.0, False), (2021, 12187.5, True), (2022, 9140.63, True), (2023, 9140.62, True), (2024, 9140.63, True), (2025, 7312.5, False), (2026, 1828.12, False)]
+    assert plan[0]['method'] == 'degressiv' and _bookable(plan) == [2020, 2025] and _cents_sum(plan) == to_minor(60000)
+    with pytest.raises(ValueError, match='^AfA 2026 lässt sich erst buchen, wenn 2025 gebucht ist\\.$'):
+        _book(world, asset, 2026)
+    _book(world, asset, 2025)
+    _book(world, asset, 2020)                                              # die Reihenfolge ändert keinen Betrag
+    assert [(year, amount) for year, amount, _booked in _view(db.depreciation_plan(asset))] == [(year, amount) for year, amount, _booked in _view(plan)]
+
+
+def test_an_open_year_of_a_degressive_asset_takes_the_amount_of_the_formula(world):
+    """Für 2023 waren einmal 9.140,62 € geplant, mit diesem Betrag rechnete die Buchung von 2024. Nach der Formel sind es 8.437,50 €."""
+    asset = _asset(world, '2020-04-10', 60000.0, 6, 'degressive')
+    _booked_then(world, asset, {2020: (11250.0, 48750.0), 2021: (12187.5, 36562.5), 2022: (9140.63, 27421.87), 2024: (9140.63, 9140.62)})
+    plan = world.db.depreciation_plan(asset)
+    assert _view(plan)[3:] == [(2023, 8437.5, False), (2024, 9140.63, True), (2025, 7874.99, False), (2026, 1968.75, False)] and _bookable(plan) == [2023, 2025]
+    assert _cents_sum(plan) == to_minor(60000)
+
+
+def test_a_corrected_disposal_keeps_the_open_years_before_it(world):
+    db = world.db
+    asset = _asset(world, '2023-01-10', 4800.0, 4)
+    db.sell_asset(asset, '2025-06-30', 100)
+    _book(world, asset, 2025)
+    db.sell_asset(asset, '2025-08-31', 100)
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2023, 1200.0, False), (2024, 1200.0, False), (2025, 600.0, True)] and _bookable(plan) == [2023, 2024]
+    _execute(db, "UPDATE Assets SET SaleDate = NULL, SalePrice = NULL, Status = 'active'")
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2023, 1200.0, False), (2024, 1200.0, False), (2025, 600.0, True), (2026, 1800.0, False)] and _bookable(plan) == [2023, 2024, 2026]
+
+
+def test_a_year_booked_after_the_disposal_leaves_the_open_ones_before_it(world):
+    """2028 ist anteilig gebucht, dann rückt der Abgang nach 2026 vor: 2026 steht mit seinem Teil zur Wahl, 2027 gibt es nicht mehr."""
+    db = world.db
+    asset = _asset(world, '2025-01-10', 6000.0, 5)
+    db.sell_asset(asset, '2028-06-30', 100)
+    _book(world, asset, 2028)
+    _execute(db, "UPDATE Assets SET SaleDate = '2026-08-31'")
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2025, 1200.0, False), (2026, 800.0, False), (2028, 600.0, True)] and _bookable(plan) == [2025, 2026]
+    assert [(e['book_value_start'], e['book_value_end']) for e in plan] == [(6000.0, 4800.0), (4800.0, 4000.0), (4000.0, 3400.0)]
+
+
+@pytest.mark.parametrize('change, params, rest', [
+    ('UPDATE Assets SET PurchasePrice = ? WHERE ID = ?', (65000000,), [2250.0, 2250.0]), ('UPDATE Assets SET PurchasePrice = ? WHERE ID = ?', (40000000,), [1000.0, 1000.0]),
+    ('UPDATE Assets SET UsefulLifeYears = ? WHERE ID = ?', (6,), [1000.0] * 3), ('UPDATE Assets SET UsefulLifeYears = ? WHERE ID = ?', (4,), [3000.0]),
+    ("INSERT INTO Assets (Name, PurchaseDate, PurchasePrice, UsefulLifeYears, Parent_ID) VALUES ('Anbau', '2024-05-01', ?, 5, ?)", (9000000,), [1950.0, 1950.0])],
+    ids=['teurer', 'billiger', 'länger', 'kürzer', 'Erweiterung'])
+def test_a_change_of_the_asset_spreads_the_open_year_before_over_the_following_ones(world, change, params, rest):
+    """2023 und 2024 sind gebucht, 2022 nicht. Danach ändert sich, was die Anlage gekostet hat oder wie lange sie hält: Der ganze Rest verteilt sich neu, mit dem Betrag für 2022."""
+    asset = _asset(world, '2022-01-10', 5000.0, 5)
+    _book(world, asset, 2023)
+    _book(world, asset, 2024)
+    assert _bookable(world.db.depreciation_plan(asset)) == [2022, 2025, 2026]
+    _execute(world.db, change, (*params, asset))
+    plan = world.db.depreciation_plan(asset)
+    assert _view(plan) == [(2023, 1000.0, True), (2024, 1000.0, True), *((2025 + i, amount, False) for i, amount in enumerate(rest))] and _bookable(plan) == [2025]
+
+
+@pytest.mark.parametrize('method, years', [
+    ('linear', {2022: (1200.0, 3600.0), 2023: (1800.0, 3600.0), 2024: (1800.0, 1800.0)}), ('degressive', {2022: (1125.0, 3375.0), 2023: (1825.0, 3650.0), 2024: (1825.0, 1825.0)})])
+def test_an_open_year_already_spread_over_booked_ones_does_not_come_back(world, method, years):
+    """Eine Erweiterung in einem schon gebuchten Jahr hat den Rest neu verteilt: 2023 und 2024 tragen ihren Teil des offenen Jahres 2021."""
+    asset = _asset(world, '2021-01-10', 6000.0, 5, method)
+    world.db.insert_asset('Anbau', '2022-06-01', 600.0, 5, parent_id=asset)
+    _booked_then(world, asset, years)
+    plan = world.db.depreciation_plan(asset)
+    assert _view(plan) == [*((year, amount, True) for year, (amount, _left) in years.items()), (2025, 6600.0 - sum(amount for amount, _left in years.values()), False)]
+
+
+def test_every_booking_must_have_counted_on_the_open_year(world):
+    """Der Preis ist seither niedriger, dafür kam 2024 eine Erweiterung dazu: Zum letzten gebuchten Jahr passte das offene, zum ersten nicht."""
+    asset = _asset(world, '2022-01-10', 9600.0, 5, 'degressive')
+    world.db.insert_asset('Anbau', '2024-05-01', 1000.0, 5, parent_id=asset)
+    _booked_then(world, asset, {2022: (2500.0, 7500.0), 2024: (1875.0, 3750.0)})
+    assert _view(world.db.depreciation_plan(asset)) == [(2022, 2500.0, True), (2024, 1875.0, True), (2025, 3112.5, False), (2026, 3112.5, False)]
+
+
+@pytest.mark.parametrize('method, amount, rest', [('linear', 2400.0, 1200.0), ('degressive', 1000.0, 1750.0)])
+def test_an_amount_changed_by_hand_takes_over_for_the_open_year(world, method, amount, rest):
+    """Der Nutzer hat 2023 nicht gebucht und dafür 2024 im Editor geändert (vielleicht verdoppelt): 2023 steht dann nicht noch einmal zur Buchung an."""
+    db = world.db
+    asset = _asset(world, '2022-01-10', 6000.0, 5, method)
+    _book(world, asset, 2022)
+    booking = _book(world, asset, 2024)
+    _execute(db, 'UPDATE Bookings SET Amount = ? WHERE ID = ?', (to_minor(amount), booking))
+    plan = db.depreciation_plan(asset)
+    assert _view(plan) == [(2022, 1200.0 if method == 'linear' else 1500.0, True), (2024, amount, True), (2025, rest, False), (2026, rest, False)] and _bookable(plan) == [2025]
+
+
+def test_an_imported_year_never_leaves_an_open_one_before_it(world):
+    """Auch wenn der Buchwert des Imports das offene Jahr schon abzieht: Was die Quelle nicht gebucht hat, bietet die App nicht zum Nachholen an."""
+    asset = _asset(world, '2026-01-10', 5000.0, 5)
+    _imported(world.db, asset, 2026, 1010.0, 3990.0)
+    _imported(world.db, asset, 2028, 1000.0, 1990.0)
+    assert _view(world.db.depreciation_plan(asset)) == [(2026, 1010.0, True), (2028, 1000.0, True), (2029, 1495.0, False), (2030, 1495.0, False)]
+
+    mixed = _asset(world, '2026-01-10', 5000.0, 5)                                   # 2026 aus dem Import, 2028 von der App
+    _imported(world.db, mixed, 2026, 1000.5, 3999.5)
+    _booked_then(world, mixed, {2028: (999.87, 1999.75)})
+    assert _view(world.db.depreciation_plan(mixed)) == [(2026, 1000.5, True), (2028, 999.87, True), (2029, 1499.82, False), (2030, 1499.81, False)]
+
+
+@pytest.mark.parametrize('price, years, extension', [(6223.985, 4, 0), (500.005, 4, 0), (1234.565, 3, 0), (6223.985, 4, 500)])
+def test_a_price_with_half_a_cent_leaves_nothing(world, price, years, extension):
+    """Die Formel rundet ihn, wie sie ihn verteilt: Am Ende steht 0, nicht für immer ein Cent."""
+    asset = _asset(world, '2020-05-05', price, years)
+    if extension:
+        world.db.insert_asset('Anbau', '2022-06-01', extension, 5, parent_id=asset)
+    while _bookable(world.db.depreciation_plan(asset)):
+        _book(world, asset, _bookable(world.db.depreciation_plan(asset))[0])
+    assert world.db.depreciation_plan(asset)[-1]['book_value_end'] == 0.0 == world.db.get_book_value_at_date(asset, datetime.date(2040, 1, 1))
+    assert _rows(world.db, 'SELECT BookValue FROM AssetDepreciations ORDER BY Year DESC LIMIT 1') == [{'BookValue': 0}]
 
 
 def test_a_booked_year_after_the_plan_end_starts_the_rest_in_the_following_year(world):
@@ -1024,6 +1188,6 @@ def test_the_list_counts_a_booked_current_year_with_its_booked_amount(world):
 
 def test_the_method_label_of_a_booked_year_is_a_label_and_other_values_stay_as_they_were():
     assert _method_label(METHOD_BOOKED) == 'Wie gebucht'
-    assert (_method_label('linear'), _method_label('degressive'), _method_label('GWG')) == (
-        'Linear', 'Degressiv', 'GWG (Sofort)')
-    assert _method_label('degressiv') == 'degressiv'                    # unbekannte Werte erscheinen unverändert
+    assert (_method_label('linear'), _method_label('degressive'), _method_label('degressiv'), _method_label('GWG')) == (
+        'Linear', 'Degressiv', 'Degressiv', 'GWG (Sofort)')             # 'degressiv' heißt sie im Plan
+    assert _method_label('progressiv') == 'progressiv'                  # unbekannte Werte erscheinen unverändert

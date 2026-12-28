@@ -44,7 +44,7 @@ SUBJECT_PAGES = [
     ('/masterdata/bankaccounts/edit', 'id'), ('/receipts/edit', 'id'), ('/receipts/file', 'id'), ('/receipts/suggestions', 'id'),
     ('/transactions/edit', 'id'), ('/transactions/receipt-proposal', 'id'), ('/transactions/suggest', 'id'),
     ('/masterdata/numberranges/edit', 'id'), ('/assets/edit', 'id'),
-    ('/assets/view', 'id'), ('/asset_categories/edit', 'id'), ('/worktime/edit', 'id'), ('/trips/edit', 'id'),
+    ('/assets/view', 'id'), ('/assets/plan', 'asset'), ('/asset_categories/edit', 'id'), ('/worktime/edit', 'id'), ('/trips/edit', 'id'),
 ]
 # Seiten mit einem Filter: Ein ungültiger Wert gilt als nicht angegeben
 FILTER_PAGES = [
