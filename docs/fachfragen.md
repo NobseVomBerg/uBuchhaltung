@@ -65,11 +65,13 @@ Kanzlei ihn so annimmt, ist nicht bestätigt.
 
 ## Anlagen
 
-16. **Abgang einer Anlage:** Die AfA im Abgangsjahr wird voll statt zeitanteilig geplant, und der
-    Restbuchwert wird nicht von selbst als Aufwand gebucht. Welche Buchungen erwartet die Praxis?
-17. **Degressive AfA und geringwertige Wirtschaftsgüter:** Die App rechnet fest mit 25 % bzw. einer
-    Grenze von 800 €. Beide Werte hängen vom Anschaffungsjahr ab – welche Tabelle der Jahre wäre zu
-    hinterlegen?
+16. **Abgang einer Anlage:** Im Abgangsjahr plant die App die AfA bis einschließlich des Monats, in dem
+    die Anlage abgeht; der Restbuchwert wird nicht von selbst als Aufwand gebucht. Zählt der Monat
+    immer voll, und welche Buchungen erwartet die Praxis?
+17. **Degressive AfA und geringwertige Wirtschaftsgüter:** Den Höchstsatz der degressiven AfA schlägt
+    die App nach Anschaffungsdatum und Nutzungsdauer vor. Welcher gilt für eine Erweiterung, die in
+    einen anderen Zeitraum fällt als der Kauf? Die Grenze für geringwertige Wirtschaftsgüter liegt
+    fest bei 800 € – welche Tabelle der Jahre wäre zu hinterlegen?
 
 ## Umsatzsteuer-Voranmeldung
 

@@ -296,10 +296,21 @@ def add_roundtrip_rows(db):
                 conn.commit()
 
 
+def to_state_2015(db_path):
+    """Die Datenbank in den Stand zurückversetzen, den 2.15.x geschrieben hat: die Spalte ``Assets.DegressiveRateBp`` entfernt, ``PRAGMA user_version`` = 2015.
+    Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2015``: Er trägt die Spalte nie – sonst wäre er kein Stand von damals.)"""
+    with closing(sqlite3.connect(db_path)) as conn:
+        if 'DegressiveRateBp' in {row[1] for row in conn.execute('PRAGMA table_info(Assets)')}:
+            conn.execute('ALTER TABLE Assets DROP COLUMN DegressiveRateBp')
+        conn.execute('PRAGMA user_version = 2015')
+        conn.commit()
+
+
 def to_state_2014(db_path):
-    """Die Datenbank in den Stand zurückversetzen, den 2.14.x geschrieben hat: die Spalten ``Contacts.Website`` und ``Invoices.SellerWebsite`` entfernt,
-    ``PRAGMA user_version`` = 2014. Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2014``: Er trägt die Spalten nie –
-    sonst wäre er kein Stand von damals, und sie stünden vor den Spalten, die ein älterer Schritt entfernt und die Migration wieder anhängt.)"""
+    """Die Datenbank in den Stand zurückversetzen, den 2.14.x geschrieben hat: zusätzlich zu 2.15.x (``to_state_2015``) die Spalten ``Contacts.Website`` und
+    ``Invoices.SellerWebsite`` entfernt, ``PRAGMA user_version`` = 2014. Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2014``: Er
+    trägt die Spalten nie – sonst wäre er kein Stand von damals, und sie stünden vor den Spalten, die ein älterer Schritt entfernt und die Migration wieder anhängt.)"""
+    to_state_2015(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         if 'Website' in {row[1] for row in conn.execute('PRAGMA table_info(Contacts)')}:
             conn.execute('ALTER TABLE Contacts DROP COLUMN Website')

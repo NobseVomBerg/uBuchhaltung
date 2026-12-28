@@ -740,15 +740,15 @@ def test_open_years_after_the_year_of_disposal_drop_out_of_the_plan_and_booked_o
 
     plan = db.depreciation_plan(asset)
 
-    assert _view(plan) == [(2026, 600.0, False), (2027, 600.0, False), (2028, 600.0, True)]     # gebucht bleibt
+    assert _view(plan) == [(2026, 600.0, False), (2027, 300.0, False), (2028, 600.0, True)]     # das Abgangsjahr bis Juni, gebucht bleibt
     assert [e['bookable'] for e in plan] == [True, True, False]
     with pytest.raises(ValueError, match=r'^AfA 2028 liegt nach dem Abgang der Anlage \(2027-06-30\)$'):
         _book(world, asset, 2028)
 
     other = _asset(world, '2026-01-10', 1800.0, 3, name='Anlage Ohne Buchung')
     db.sell_asset(other, '2027-06-30', 500.0)
-    assert _view(db.depreciation_plan(other)) == [(2026, 600.0, False), (2027, 600.0, False)]   # das Abgangsjahr bleibt
-    assert _booking_amount(db, _book(world, other, 2027)) == to_minor(600.0)
+    assert _view(db.depreciation_plan(other)) == [(2026, 600.0, False), (2027, 300.0, False)]
+    assert _booking_amount(db, _book(world, other, 2027)) == to_minor(300.0)
 
 
 def test_open_years_after_the_year_of_disposal_drop_out_of_the_continuation_too(world):
@@ -762,7 +762,7 @@ def test_open_years_after_the_year_of_disposal_drop_out_of_the_continuation_too(
     plan = db.depreciation_plan(asset)
 
     assert _view(plan) == [(year, 1000.0, True) for year in range(2020, 2025)] + [(2025, 2000.0, False),
-                                                                                   (2026, 2000.0, False)]
+                                                                                   (2026, 1000.0, False)]      # bis Juni
     assert [e['bookable'] for e in plan] == [False] * 5 + [True, False]      # nur das erste offene Jahr
 
     _imported(db, asset, 2028, 2000.0)                                # ein gebuchtes Jahr nach dem Abgang bleibt
@@ -771,7 +771,7 @@ def test_open_years_after_the_year_of_disposal_drop_out_of_the_continuation_too(
     assert not any(e['bookable'] for e in plan)                       # das erste offene Jahr (2029) liegt nach dem Abgang
 
 
-@pytest.mark.parametrize('sale, day_before', [('2027-06-30', 600.0), ('2027-01-01', 1200.0), ('2027-12-31', 600.0)])
+@pytest.mark.parametrize('sale, day_before', [('2027-06-30', 900.0), ('2027-01-01', 1200.0), ('2027-12-31', 600.0)])
 def test_the_book_value_is_zero_on_and_after_the_date_of_disposal(world, sale, day_before):
     db = world.db
     asset = _asset(world, '2026-01-10', 1800.0, 3)
@@ -780,7 +780,7 @@ def test_the_book_value_is_zero_on_and_after_the_date_of_disposal(world, sale, d
     one_day = datetime.timedelta(days=1)
 
     assert db.get_book_value_at_date(asset, datetime.date(2026, 12, 31)) == 1200.0
-    assert db.get_book_value_at_date(asset, sale_day - one_day) == day_before     # davor wie bisher
+    assert db.get_book_value_at_date(asset, sale_day - one_day) == day_before     # davor der Plan: im Abgangsjahr bis zum Abgangsmonat
     assert db.get_book_value_at_date(asset, sale_day) == 0.0
     assert db.get_book_value_at_date(asset, sale_day + one_day) == 0.0
     assert db.get_book_value_at_date(asset, datetime.date(2040, 1, 1)) == 0.0
@@ -1141,7 +1141,7 @@ def test_the_route_shows_the_refusal_to_delete_an_extension_on_its_page(web):
 def test_the_route_deletes_an_extension_while_the_main_asset_has_booked_nothing(web):
     response = _post(web, f'/assets/delete?id={web.extension}')
 
-    assert response.status == 303 and response.headers['Location'] == '/assets'
+    assert response.status == 303 and response.headers['Location'] == f'/assets/edit?id={web.main}'      # zurück zur Hauptanlage
     assert web.db.get_asset_by_id(web.extension) is None
 
 

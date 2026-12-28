@@ -81,7 +81,7 @@ NUMBER_COLUMNS = (
     'AssetDepreciations.Asset_ID', 'AssetDepreciations.Year', 'AssetDepreciations.DepreciationAmount', 'AssetDepreciations.BookValue',
     'AssetDepreciations.Booking_ID',
     'Assets.AssetCategory_ID', 'Assets.COA_ID', 'Assets.PurchasePrice', 'Assets.UsefulLifeYears', 'Assets.Supplier_ID', 'Assets.Document_ID',
-    'Assets.Booking_ID', 'Assets.SalePrice', 'Assets.Parent_ID',
+    'Assets.Booking_ID', 'Assets.SalePrice', 'Assets.Parent_ID', 'Assets.DegressiveRateBp',
     'BookingSources.SourceRow',
     'BookingDocuments.Booking_ID', 'BookingDocuments.Document_ID',
     'Bookings.BookingGroup_ID', 'Bookings.Account_ID', 'Bookings.Contact_ID', 'Bookings.COA_ID', 'Bookings.CounterCOA_ID', 'Bookings.Category_ID',

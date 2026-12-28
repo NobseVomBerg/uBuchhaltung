@@ -55,3 +55,6 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
   `insert_contact`/`update_contact` geschrieben (ohne Leerraum am Rand, leer = NULL; `website=None` beim Ändern = unverändert).
   Die älteren Schema-Tests, die ganze Tabellen vergleichen, rechnen mit je einer Spalte am Ende von `Contacts` und `Invoices`.
   `tests/test_website_schema_2015.py`, `tests/entry_form_world.to_state_2014` – jeder ältere Stand beginnt damit.
+- 2016 (`DEGRESSIVE_RATE_SCHEMA`): `Assets.DegressiveRateBp` (Satz der degressiven AfA in Basispunkten) als letzte Spalte, Index 21; die Namen von Kategorie und Lieferant aus der Abfrage stehen dahinter (`db.assets.ASSET_RATE`,
+  `ASSET_CATEGORY_NAME`). **Der Bestand behält NULL = 25 %**, den Satz, mit dem jede degressive Anlage davor rechnete – nie nachträglich den Höchstsatz eintragen.
+  `tests/test_degressive_rate_schema_2016.py`, `tests/entry_form_world.to_state_2015` – jeder ältere Stand beginnt damit.

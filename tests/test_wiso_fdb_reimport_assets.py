@@ -27,6 +27,8 @@ JUNE, JANUARY_2027, JANUARY_2028 = '2026-06-30', '2027-01-15', '2028-01-15'     
 SOLD = '2026-05-15'
 CAR = _asset()                                                         # Dienstwagen, Nummer 1, Kauf 15.03.2024, 6.000 €, vier Jahre
 STILL_SOLD = 'Dienstwagen: In der App am 15.05.2026 verkauft, in der Datenbank nicht – der Verkauf bleibt.'
+WHOLE_YEAR = ('Dienstwagen: Die App plant die künftige AfA anders als WISO (2026: App 625,00 €, WISO 1.500,00 €). Beim Buchen in der App gilt der Plan der App – bitte '
+              'prüfen.')                                               # im Jahr des Verkaufs: die App bis Mai, die Datenbank kennt ihn nicht
 GONE = ('Dienstwagen: Steht so nicht (mehr) in der Datenbank, ihre Inventarnummer 1 trägt dort eine andere Anlage – bitte prüfen, ob es sie noch '
         'gibt.')
 GROUPS = pytest.mark.parametrize('one_group', [False, True], ids=['eigene-Gruppen', 'eine-Gruppe'])
@@ -89,10 +91,10 @@ def test_an_asset_sold_in_the_app_stays_sold(db, tmp_path):
     result = run(db, path, today=JUNE)
 
     assert sale_of(db) == (SOLD, 45000000, 'sold')
-    assert result['asset_warnings'] == [STILL_SOLD]
+    assert result['asset_warnings'] == [STILL_SOLD, WHOLE_YEAR]
     open_years = [entry['year'] for entry in db.depreciation_plan(asset_id(db)) if entry['bookable']]
     assert open_years == [2026]                                         # nach dem Verkauf ist nichts mehr buchbar
-    assert (result['depreciation_plan_mismatches'], result['depreciation_rest_warnings']) == (0, 0)
+    assert (result['depreciation_plan_mismatches'], result['depreciation_rest_warnings']) == (1, 0)
 
 
 def test_an_asset_marked_as_gone_in_the_app_stays_gone(db, tmp_path):
@@ -108,7 +110,7 @@ def test_an_asset_marked_as_gone_in_the_app_stays_gone(db, tmp_path):
 
 def test_a_sale_in_the_database_sells_the_asset_in_the_app(db, tmp_path):
     run(db, file_with(tmp_path, CAR), today=JUNE)
-    sold = dict(CAR, sale=SOLD, plan=CAR['plan'][:3])
+    sold = dict(CAR, sale=SOLD, plan=[*CAR['plan'][:2], ('2026-12-31', 625.0, 3375.0)])      # im Jahr des Verkaufs fünf Monate
 
     result = run(db, file_with(tmp_path, sold, name='sold.fdb'), today=JUNE)
 
@@ -121,7 +123,7 @@ def test_the_sale_of_the_database_replaces_the_one_of_the_app_and_says_so(db, tm
     run(db, file_with(tmp_path, CAR), today=JUNE)
     db.sell_asset(asset_id(db), SOLD, 4500)
     execute(db, 'UPDATE Assets SET Status = ?', (status,))
-    sold = dict(CAR, sale='2026-06-01', plan=CAR['plan'][:3])
+    sold = dict(CAR, sale='2026-06-01', plan=[*CAR['plan'][:2], ('2026-12-31', 750.0, 3500.0)])      # im Jahr des Verkaufs sechs Monate
     path = file_with(tmp_path, sold, name='sold.fdb')
 
     result = run(db, path, today=JUNE)

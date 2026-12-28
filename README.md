@@ -351,7 +351,9 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - Regeln: [`docs/regeln/auswertungen.md`](docs/regeln/auswertungen.md)
 
 ### Anlagenverzeichnis (`/assets`)
-- AfA-Methoden: linear (anteilig), degressiv (25 %), GWG (bis 800 €); 30 BMF-Kategorien aus `seed_data/`; Inventarnummern `INV-YY-###`; Live-Vorschau des Plans.
+- AfA-Methoden: linear, degressiv (Satz je Anlage, vorgeschlagen wird der Höchstsatz nach Kaufdatum und Nutzungsdauer; am Ende linear über die restlichen Monate), GWG (bis 800 €);
+  30 BMF-Kategorien aus `seed_data/`; Inventarnummern `INV-YY-###`; Vorschau des Plans beim Eingeben.
+- Im Jahr eines Verkaufs oder Abgangs zählt die AfA bis zu dessen Monat. Den Restbuchwert zeigt das Programm, bucht ihn aber nicht.
 - Die AfA wird je Anlage und Jahr als Umbuchung „Aufwand an Anlagekonto“ gebucht; gebuchte Jahre bleiben, wie sie gebucht sind, offene Jahre verteilen
   den Restbuchwert neu. Erweiterungen (nachträgliche Anschaffungskosten) werden mit der Hauptanlage abgeschrieben. Ob das steuerlich passt, klärt das Steuerbüro.
   Ein GWG, das schon beim Kauf auf das Aufwandskonto gebucht wurde, darf nicht zusätzlich abgeschrieben werden – das Programm prüft das nicht.

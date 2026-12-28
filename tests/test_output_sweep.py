@@ -386,14 +386,15 @@ NOT_HTML = {
     '/contacts/': 'Weiterleitung', '/skr': 'Weiterleitung', '/edit_skr': 'Weiterleitung',
 }
 
-#: Die GET-Routen, die JSON antworten (Suchen, Vorschläge, Prüfung eines Kürzels): Adresse mit den Angaben, die eine Antwort mit Treffern
-#: ergeben; ``{receipt}`` und ``{bank}`` sind Zeilen der Vorlage
+#: Die GET-Routen, die JSON antworten (Suchen, Vorschläge, AfA-Vorschau, Prüfung eines Kürzels): Adresse mit den Angaben, die eine Antwort mit Treffern
+#: ergeben; ``{receipt}``, ``{bank}`` und ``{asset}`` sind Zeilen der Vorlage
 JSON_GET = {
     '/receipts/search': '?q=xq',
     '/transactions/search': '?q=xq',
     '/receipts/suggestions': '?id={receipt}',
     '/transactions/receipt-proposal': '?id={bank}&document={receipt}',
     '/transactions/suggest': '?id=0&recipient=xq',
+    '/assets/plan': '?asset={asset}&price=20000&date=2026-02-10&years=5&method=degressive&rate=xq',
     '/masterdata/contacts/check-abbreviation': '?value=xq',
 }
 
@@ -625,7 +626,7 @@ def test_the_names_of_foreign_triggers_and_views_are_escaped(world, server_port)
 # ── JSON ─────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize('route', sorted(JSON_GET))
 def test_json_answers_carry_the_json_type(world, server_port, route):
-    query = JSON_GET[route].format(receipt=world.rows['receipt'][0]['id'], bank=world.rows['bank_alone'][0]['id'])
+    query = JSON_GET[route].format(receipt=world.rows['receipt'][0]['id'], bank=world.rows['bank_alone'][0]['id'], asset=world.rows['asset'][0]['id'])
     response = get(server_port, route + query, {'Origin': own_origin(server_port)})
     assert response.headers['Content-Type'].startswith('application/json'), (route, response.status, response.headers['Content-Type'])
     assert response.headers['X-Content-Type-Options'] == 'nosniff'

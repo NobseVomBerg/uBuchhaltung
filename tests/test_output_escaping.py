@@ -675,10 +675,10 @@ def test_asset_form_hands_the_category_data_to_the_script_as_json_and_a_hostile_
     sql(tmp_db, 'UPDATE AssetCategories SET UsefulLifeYears = ? WHERE ID = ?', SCRIPT_BREAK, hostile_id)
     hostile = PageAssets(tmp_db)
     assert SCRIPT_BREAK not in hostile and '<script>alert(1)' not in hostile
-    data = data_block(Dom(hostile), 'catData')                     # gültiges JSON, nicht mehr von Hand zusammengesetzt
+    data = data_block(Dom(hostile), 'assetCategories')             # gültiges JSON, nicht mehr von Hand zusammengesetzt
     assert data[str(hostile_id)]['years'] == SCRIPT_BREAK          # als Text in den Daten, nicht als Markup
     assert data[str(normal_id)]['years'] == normal_years and isinstance(data[str(normal_id)]['years'], int)
-    assert data[str(normal_id)]['method'] in ('linear', 'degressive')
+    assert data[str(normal_id)]['method'] in ('linear', 'degressive', 'both')
     assert len(data) == len(categories) and all(set(v) == {'years', 'method'} for v in data.values())
     assert f'({escaped(SCRIPT_BREAK)} J.,' in hostile              # die Beschriftung der Option ist maskiert
     sql(tmp_db, 'UPDATE AssetCategories SET UsefulLifeYears = 5 WHERE ID = ?', hostile_id)
@@ -686,12 +686,15 @@ def test_asset_form_hands_the_category_data_to_the_script_as_json_and_a_hostile_
 
 
 def test_asset_form_keeps_numbers_as_numbers_in_the_category_data(tmp_db):
-    data = data_block(Dom(PageAssets(tmp_db)), 'catData')
+    sql(tmp_db, "UPDATE AssetCategories SET DepreciationMethod = 'degressive' WHERE ID = (SELECT MIN(ID) FROM AssetCategories)")
+    sql(tmp_db, "UPDATE AssetCategories SET DepreciationMethod = '<b>' WHERE ID = (SELECT MAX(ID) FROM AssetCategories)")
+    data = data_block(Dom(PageAssets(tmp_db)), 'assetCategories')
     categories = {str(c[0]): c for c in tmp_db.fetch_asset_categories()}
     assert set(data) == set(categories)
     for key, entry in data.items():
         assert entry['years'] == categories[key][2] and isinstance(entry['years'], int), key
-        assert entry['method'] == ('degressive' if categories[key][3] in ('degressive', 'both') else 'linear'), key
+        assert entry['method'] == (categories[key][3] if categories[key][3] in ('degressive', 'both') else 'linear'), key
+    assert {entry['method'] for entry in data.values()} == {'linear', 'degressive', 'both'}
 
 
 @pytest.mark.parametrize('value', [2.5, '7', 'sieben', SCRIPT_BREAK])
@@ -699,7 +702,7 @@ def test_asset_form_category_data_stays_valid_json_for_any_stored_useful_life(tm
     category = tmp_db.fetch_asset_categories()[0][0]
     sql(tmp_db, 'UPDATE AssetCategories SET UsefulLifeYears = ? WHERE ID = ?', value, category)
     html = PageAssets(tmp_db)
-    years = data_block(Dom(html), 'catData')[str(category)]['years']
+    years = data_block(Dom(html), 'assetCategories')[str(category)]['years']
     assert years == (7 if value == '7' else value)                  # '7' liest SQLite (Spalte INTEGER) als Zahl 7
     assert SCRIPT_BREAK not in html
 

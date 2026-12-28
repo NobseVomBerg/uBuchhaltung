@@ -164,6 +164,11 @@ YEAR_END_SCHEMA = 2014
 #: Bestand behält NULL – nichts wird umgedeutet, kein Beleg bekommt nachträglich eine Webseite.
 WEBSITE_SCHEMA = 2015
 
+#: Ab dieser Schema-Zahl (Version 2.16.0) trägt eine Anlage den Satz ihrer degressiven AfA (``Assets.DegressiveRateBp``: Basispunkte, 2500 = 25 %; NULL = 25 %, der
+#: Satz, mit dem jede degressive Anlage davor rechnete; ``db/assets.py``). Die Spalte fügt ``_run_migrations`` am Ende von ``Assets`` an, wie das CREATE TABLE der frischen
+#: Datenbank sie führt; der Bestand behält NULL – sein Plan rechnet mit demselben Satz weiter.
+DEGRESSIVE_RATE_SCHEMA = 2016
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -301,6 +306,10 @@ class SchemaMixin:
             # (= keine Webseite: der Fuß der Dokumente bleibt, wie er war) – nichts wird umgedeutet.
             self._add_column_if_missing(cursor, 'Contacts', 'Website', 'TEXT')
             self._add_column_if_missing(cursor, 'Invoices', 'SellerWebsite', 'TEXT')
+        if from_version < DEGRESSIVE_RATE_SCHEMA:
+            # 2.16.0: Satz der degressiven AfA an der Anlage. Die Spalte kommt ans Ende (Index 21), wie im CREATE TABLE der frischen Datenbank; der Bestand
+            # behält NULL (= 25 %, wie bisher) – nichts wird umgedeutet.
+            self._add_column_if_missing(cursor, 'Assets', 'DegressiveRateBp', 'INTEGER')
 
     def _correct_tax_keys(self, cursor):
         """Die Zeilen von ``TAX_KEY_CORRECTIONS`` in ``TaxKeys`` berichtigen (eine abweichende Zeile wird überschrieben,
@@ -946,6 +955,8 @@ class SchemaMixin:
                 Notes TEXT,
                 Parent_ID INTEGER,
                 CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                -- Satz der degressiven AfA (2.16.0, Schema 2016, Index 21; Reihenfolge wie das ALTER TABLE der Migration): Basispunkte; NULL = 25 %
+                DegressiveRateBp INTEGER,
                 FOREIGN KEY (AssetCategory_ID) REFERENCES AssetCategories(ID),
                 FOREIGN KEY (COA_ID) REFERENCES ChartOfAccounts(ID),
                 FOREIGN KEY (Supplier_ID) REFERENCES Contacts(ID),

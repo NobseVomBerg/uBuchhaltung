@@ -132,9 +132,9 @@ def footer_function(name):
 
 
 def data_block(dom, name):
-    """Der JSON-Block ``const <name> = {…};`` einer Seite als Python-Objekt."""
+    """Der JSON-Block ``const <name> = {…};`` (oder ``var``) einer Seite als Python-Objekt."""
     for script in dom.scripts:
-        found = re.search(rf'const {name} = (.*?);\n', script, re.S)
+        found = re.search(rf'(?:const|var) {name} = (.*?);\n', script, re.S)
         if found:
             return json.loads(found.group(1))
     raise AssertionError(f'kein Datenblock {name}')

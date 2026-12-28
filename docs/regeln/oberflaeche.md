@@ -29,6 +29,7 @@
 - **Zeilen, die ein Skript anlegt oder entfernt, bekommen keine alten Eingaben zurück:** Lädt der Browser die Seite bei „Zurück“ neu, setzt er die Eingaben nach Name und Reihenfolge wieder ein – sie
   gerieten in eine andere Zeile oder in die unsichtbare Vorlage. Die Felder der Zeilen im Buchungssatz-Editor tragen darum `autocomplete="off"` (`tests/test_split_editor_new_rows.py`), die der Positionen je einen eigenen Namen.
 - Der Stift tauscht nur die Maske: Ihre Adresse schreibt allein `appOpened` in den Verlauf (nie `history.pushState` in einer Seite), und „Zurück“ lädt, was in der Adresse steht. `tests/test_going_back.py`
+- Das Skript einer Maske läuft dabei noch einmal: Auf oberster Ebene stehen darin nur `var` und `function`, nie `const` oder `let` – sonst bricht es ab, und die Maske bleibt ohne Skript. `tests/test_asset_form.py`
 
 ## Abschicken: einmal anlegen, nichts überschreiben
 
@@ -44,7 +45,7 @@
   Seite fragt, ob aus ihr noch ein Eintrag entstehen soll (dann mit neuer Kennung). Die zweite Anfrage wartet auf die erste; eine Ablehnung verbraucht die Maske nicht.
   - **Die Kennung schreibt der Server in die Seite, nie das Skript beim Laden:** Nach „Zurück“ zeigt der Browser die Seite aus seinem Speicher – nur so ist es dieselbe Maske.
   - Gemerkt sind je Benutzer die letzten 1000 gespeicherten Masken, nur im Speicher und nur mit einer ID oder einem Ja – nie mit Text aus der Anfrage. Ohne das Feld (ein Skript) wird nichts geprüft.
-- **Ein älteres Fenster überschreibt nichts:** Die Maske einer Buchung, eines Belegs, einer Rechnung und eines Angebots trägt den Änderungsstand, den sie zeigt (`masks.state_field`;
+- **Ein älteres Fenster überschreibt nichts:** Die Maske einer Buchung, eines Belegs, einer Anlage, einer Rechnung und eines Angebots trägt den Änderungsstand, den sie zeigt (`masks.state_field`;
   JSON `loadedState`; `db.core.row_state`). Weicht er beim Speichern vom gespeicherten ab, ist nichts geschrieben und ein Satz sagt es – geprüft unter der Schreibsperre, vor dem
   ersten Schreiben.
   - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die ausgeblendeten Spiegel), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**

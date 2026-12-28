@@ -31,6 +31,7 @@ from . import receipt_reader
 from . import wiso_upload
 from .masks import MASK_USED, is_mask_id, loaded_state, once_per_mask, save_once
 from .pages import FUNCTION_REMEMBERED_TEXT, Header1, Header2, Header3, Footer
+from .pages_assets import plan_rows, rate_note, rate_text
 from .pages_invoice import article_json
 from .pages_receipts import suggestions_empty_text
 from .import_preview import (UploadClassifier, bank_stock_for, classify_duplicates, duplicate_rows, file_transactions,
@@ -61,6 +62,7 @@ from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, K
 from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, as_candidate, candidate_state, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
 from db.accounts import DEFAULT_CASH_ACCOUNT, iban_key
 from db.articles import ArticleExists
+from db.assets import ASSET_RATE, DEGRESSIVE_DEFAULT_BP, DISPOSAL_BEFORE_PURCHASE, degressive_limit
 from db.input_tax_dates import INPUT_TAX_DATE_INVALID, InputTaxDateRefused
 from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
 from money import to_minor, from_minor, multiply, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
@@ -868,12 +870,15 @@ SPLIT_AMOUNT_MISSING = 'Zeile {row}: Der Betrag fehlt – bitte eintragen oder d
 TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
 
 
+ASSET_GONE = 'Diese Anlage gibt es nicht (mehr).'
+
+
 def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=None, document=None, account=None, article=None):
     """Der Satz zum ersten bearbeiteten oder gewählten Datensatz, den es nicht (mehr) gibt – gelöscht in einem anderen Fenster, während die Maske offen war –, sonst
     ``None``. Geprüft wird vor dem Schreiben: Sonst lehnte erst die Datenbank ab (Fremdschlüssel) und der Nutzer sähe einen Fehler ohne Grund, oder die Änderung
     träfe keine Zeile und die Eingabe wäre still verloren."""
     if asset is not None and db.get_asset_by_id(asset) is None:
-        return 'Diese Anlage gibt es nicht (mehr).'
+        return ASSET_GONE
     if contact is not None and db.get_contact_by_id(contact) is None:
         return 'Diesen Kontakt gibt es nicht (mehr).'
     if supplier is not None and db.get_contact_by_id(supplier) is None:
@@ -5379,6 +5384,30 @@ def handle_send_invoice_email(post_body: bytes):
 
 # ─── Asset-Handler ───────────────────────────────────────────────────────────
 
+_ASSET_METHODS = ('linear', 'degressive')
+_CATEGORY_METHODS = (*_ASSET_METHODS, 'both')
+DEGRESSIVE_RATE_ERROR = 'Bitte den Satz der degressiven AfA angeben (über 0 bis 100 %, höchstens zwei Nachkommastellen).'
+EXTENSION_AFTER_DISPOSAL = 'Die Hauptanlage ist an diesem Tag schon abgegangen.'
+ASSET_PLAN_FOREIGN = 'Die Vorschau ist nur über die Seiten der App erreichbar.'
+ASSET_CHANGED = 'Diese Anlage wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
+
+
+def _asset_rate(post_data, method, purchase_date, useful_life, asset=None):
+    """Der Satz der degressiven AfA aus dem Formular: ``(Basispunkte, Satz der Ablehnung)``, je ``None`` ohne. Ein leeres Feld gilt als der Höchstsatz für diesen Kauf
+    (``db.assets.degressive_limit``) – gibt es keinen, muss ein Satz dastehen. Hat die Maske kein Feld dafür (eine Seite von vor der Umstellung), behält eine schon degressive
+    Anlage (``asset``) ihren gespeicherten, jede andere bekommt keinen, den niemand gesehen hat. Unverändert gespeichert bleibt auch „keiner“ (25 %) keiner."""
+    if method == 'linear':
+        return None, None
+    kept = asset is not None and asset[9] != 'linear'                              # 9 = DepreciationMethod
+    if 'degressive_rate' not in post_data:
+        return (asset[ASSET_RATE], None) if kept else (None, f'{DEGRESSIVE_RATE_ERROR} {RELOAD_PAGE}')
+    text = post_data.get('degressive_rate', [''])[0].strip()
+    rate_bp = parse_rate_bp(text) if text else degressive_limit(purchase_date, useful_life)
+    if not rate_bp:
+        return None, DEGRESSIVE_RATE_ERROR
+    return (None if kept and asset[ASSET_RATE] is None and rate_bp == DEGRESSIVE_DEFAULT_BP else rate_bp), None
+
+
 @once_per_mask
 def handle_add_asset(db: Database, post_data: dict):
     """Neue Anlage anlegen. Eine fehlende Bezeichnung, ein ungültiges Datum, eine ungültige Zahl oder ID und ein gewählter Datensatz, den es nicht (mehr) gibt,
@@ -5396,8 +5425,11 @@ def handle_add_asset(db: Database, post_data: dict):
                                ('asset_category_id', 'coa_id', 'supplier_id', 'document_id', 'parent_id')))
     if ids is None:
         return 400, INVALID_REQUEST
+    if method not in _ASSET_METHODS:
+        return 400, INVALID_REQUEST
     cat_id, coa_id, supplier_id, document_id, parent_id = ids
-    problem = _asset_problem(name, purchase_date, purchase_price, useful_life)
+    rate_bp, rate_problem = _asset_rate(post_data, method, purchase_date, useful_life)
+    problem = _asset_problem(name, purchase_date, purchase_price, useful_life) or rate_problem
     if problem:
         return 400, problem
     gone = _gone(db, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
@@ -5411,7 +5443,7 @@ def handle_add_asset(db: Database, post_data: dict):
         parent = db.get_asset_by_id(parent_id)
         refusal = ('Die Hauptanlage gibt es nicht.' if parent is None
                    else 'Eine Erweiterung kann keine eigene Erweiterung bekommen.' if parent[19]  # Parent_ID
-                   else None)
+                   else EXTENSION_AFTER_DISPOSAL if _is_gone_on(parent, purchase_date) else None)
         if refusal:
             return 303, f'/assets/view?id={parent_id}&err={quote(refusal, safe="")}'
 
@@ -5424,6 +5456,7 @@ def handle_add_asset(db: Database, post_data: dict):
         purchase_price=purchase_price,
         useful_life_years=useful_life,
         depreciation_method=method,
+        degressive_rate_bp=rate_bp,
         serial_number=serial,
         location=location,
         supplier_id=supplier_id,
@@ -5434,13 +5467,19 @@ def handle_add_asset(db: Database, post_data: dict):
     return 303, '/assets'
 
 
+def _is_gone_on(asset, day):
+    """Ist die Anlage vor diesem Tag (ISO-Datum) abgegangen? Ihr AfA-Plan ist dann zu Ende: Der Betrag einer späteren Erweiterung stünde in keinem Jahr."""
+    sold = parse_iso_date(asset[15])                                               # 15 = SaleDate
+    return sold is not None and day > sold
+
+
 def _asset_problem(name, purchase_date, purchase_price, useful_life):
     """Der Satz zur ersten fehlenden oder ungültigen Angabe einer Anlage, sonst ``None``. Der Browser verlangt sie ebenso; ohne Datum gäbe es keinen AfA-Plan."""
     if not name:
         return ASSET_NAME_ERROR
     if parse_iso_date(purchase_date) is None:
         return PURCHASE_DATE_ERROR
-    if purchase_price is None:
+    if purchase_price is None or purchase_price < 0:
         return AMOUNT_ERROR
     if useful_life is None:
         return USEFUL_LIFE_ERROR
@@ -5453,8 +5492,9 @@ def _asset_error_location(asset_id, message):
 
 
 def handle_update_asset(db: Database, post_data: dict):
-    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400; eine fehlende oder ungültige Angabe (``_asset_problem``) und einen gewählten Datensatz, den es nicht
-    (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
+    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400, ebenso eine Maske, die einen älteren Stand zeigt als den gespeicherten (``ASSET_CHANGED``); eine fehlende oder
+    ungültige Angabe (``_asset_problem``) und einen gewählten Datensatz, den es nicht (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen
+    wird nichts geschrieben."""
     asset_id          = _form_id(post_data.get('asset_id', [''])[0])
     if asset_id is None:
         return 400, INVALID_REQUEST
@@ -5467,43 +5507,98 @@ def handle_update_asset(db: Database, post_data: dict):
     serial            = post_data.get('serial_number', [''])[0].strip()
     location          = post_data.get('location', [''])[0].strip()
     notes             = post_data.get('notes', [''])[0].strip()
-    status            = post_data.get('status', ['active'])[0]
     ids = _optional_form_ids(*(post_data.get(key, [''])[0] for key in
                                ('asset_category_id', 'coa_id', 'supplier_id', 'document_id')))
     if ids is None:
         return 400, INVALID_REQUEST
+    if method not in _ASSET_METHODS:
+        return 400, INVALID_REQUEST
     cat_id, coa_id, supplier_id, document_id = ids
-    problem = _asset_problem(name, purchase_date, purchase_price, useful_life)
+    asset = db.get_asset_by_id(asset_id)
+    rate_bp, rate_problem = _asset_rate(post_data, method, purchase_date, useful_life, asset)
+    problem = _asset_problem(name, purchase_date, purchase_price, useful_life) or rate_problem
     if problem:
         return 303, _asset_error_location(asset_id, problem)
-    gone = _gone(db, asset=asset_id, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
+    gone = ASSET_GONE if asset is None else _gone(db, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
     if gone:
         return 303, _asset_error_location(asset_id, f'{gone} {NOTHING_SAVED}')
 
-    if status != 'active' and db.counts_toward_parent(asset_id):
+    extension = db.counts_toward_parent(asset_id)
+    status = post_data.get('status', [asset[17]])[0]                               # 17 = Status: Als „aktiv“ gespeichert, verlöre sie ihren Abgang
+    if status != 'active' and extension:
         # Eine Erweiterung hat keinen eigenen Abgang (``Database.sell_asset``) und damit auch keinen eigenen
         # Status: nichts wird geschrieben, die Meldung geht wie bei jeder abgelehnten Aktion als ``err`` an die Seite
         return 303, (f'/assets/view?id={asset_id}&err='
                      + quote('Eine Erweiterung behält den Status der Hauptanlage.', safe=''))
+    if status not in ('active', 'sold', 'scrapped'):
+        return 400, INVALID_REQUEST
+    if status == 'active' and asset[15] and loaded_state(post_data) is None:       # 15 = SaleDate: Eine Maske ohne Stand (von vor der Umstellung) hat den Abgang nicht gezeigt
+        return 400, ASSET_CHANGED
+    if purchase_date != asset[6]:                          # nur ein geändertes Datum: Ein Bestand, in dem es schon so steht, bleibt bearbeitbar
+        parent = db.get_asset_by_id(asset[19]) if extension else None
+        if parent and _is_gone_on(parent, purchase_date):
+            return 303, _asset_error_location(asset_id, EXTENSION_AFTER_DISPOSAL)
+        if status != 'active' and _is_gone_on(asset, purchase_date):
+            return 303, _asset_error_location(asset_id, DISPOSAL_BEFORE_PURCHASE)
 
-    db.update_asset(
-        asset_id=asset_id,
-        name=name,
-        description=description,
-        asset_category_id=cat_id,
-        coa_id=coa_id,
-        purchase_date=purchase_date,
-        purchase_price=purchase_price,
-        useful_life_years=useful_life,
-        depreciation_method=method,
-        serial_number=serial,
-        location=location,
-        supplier_id=supplier_id,
-        document_id=document_id,
-        notes=notes,
-        status=status,
-    )
+    try:
+        db.update_asset(
+            asset_id=asset_id,
+            name=name,
+            description=description,
+            asset_category_id=cat_id,
+            coa_id=coa_id,
+            purchase_date=purchase_date,
+            purchase_price=purchase_price,
+            useful_life_years=useful_life,
+            depreciation_method=method,
+            degressive_rate_bp=rate_bp,
+            serial_number=serial,
+            location=location,
+            supplier_id=supplier_id,
+            document_id=document_id,
+            notes=notes,
+            status=status,
+            loaded_state=loaded_state(post_data),
+        )
+    except RecordChanged:
+        return 400, ASSET_CHANGED
     return 303, f'/assets/edit?id={asset_id}'
+
+
+def handle_delete_asset(db: Database, asset_id: int):
+    """Eine Anlage löschen (``Database.delete_asset``) und zurück auf die Liste, bei einer Erweiterung auf die Seite ihrer Hauptanlage. Lehnt die Datenbank ab (gebuchte AfA,
+    Erweiterungen), steht der Grund auf der Seite der Anlage."""
+    asset = db.get_asset_by_id(asset_id)
+    try:
+        db.delete_asset(asset_id)
+    except ValueError as exc:
+        return 303, _asset_error_location(asset_id, str(exc))
+    parent_id = asset[19] if asset else None                                       # 19 = Parent_ID
+    return 303, f'/assets/edit?id={parent_id}' if isinstance(parent_id, int) else '/assets'
+
+
+def handle_asset_plan(db: Database, qs: dict):
+    """Die AfA-Vorschau des Formulars (``GET /assets/plan``, rein lesend): JSON mit den Zeilen des Plans als Text (``pages_assets.plan_rows``), dem vorgeschlagenen Satz der
+    degressiven AfA (dem Höchstsatz für diesen Kauf, leer ohne einen), dem Satz daneben und ob degressive AfA für diesen Kauf möglich ist (``None``: Datum oder Nutzungsdauer
+    fehlt noch). Mit ``asset`` ist es der Plan, wie er nach dem Speichern wäre: mit gebuchten Jahren, Erweiterungen und Abgang (``Database.depreciation_plan``, ``draft``) – der
+    entfällt mit dem Status „aktiv“.
+    Was sich so nicht speichern ließe, hat keine Zeilen."""
+    value = lambda name: qs.get(name, [''])[0].strip()
+    date, years = parse_iso_date(value('date')), _form_int(value('years'), *_USEFUL_LIFE_RANGE)
+    price, method, typed = _finite_number(value('price'), 0.0), value('method'), value('rate')
+    limit, own = degressive_limit(date, years), parse_rate_bp(typed)
+    rate_bp = own if typed else limit
+    note, warn = rate_note(date, years, own)
+    plan = []
+    if date and years and price and price > 0 and method in _ASSET_METHODS and (method == 'linear' or rate_bp):
+        if value('asset'):
+            asset_id = _form_id(value('asset'))
+            plan = db.depreciation_plan(asset_id, (price, date, years, method, rate_bp, value('status') == 'active')) if asset_id else []
+        else:
+            plan = db.calculate_depreciation_plan(price, date, years, method, rate_bp)
+    return 200, json.dumps({'success': True, 'rate': rate_text(limit) if limit else '', 'note': note, 'warn': warn,
+                            'possible': bool(limit) if date and years else None, 'rows': plan_rows(plan)})
 
 
 def handle_book_depreciation(db: Database, post_data: dict):
@@ -5574,26 +5669,30 @@ def sync_year_end_bookings(db: Database):
 
 
 def handle_asset_sale(db: Database, post_data: dict):
-    """Anlage verkaufen oder abgehen. Ohne gültige ID: 400; ein ungültiges Datum oder ein ungültiger Erlös lehnt die Anlagenseite mit
-    ihrer Meldung ab (``?err=``). In beiden Fällen wird nichts geschrieben."""
+    """Anlage verkaufen oder abgehen. Ohne gültige ID: 400, ebenso eine Maske, die einen älteren Stand zeigt als den gespeicherten (``ASSET_CHANGED``); ein ungültiges Datum oder
+    ein ungültiger Erlös lehnt die Anlagenseite mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben. Ein leerer Erlös ist keiner – außer bei einem Verkauf,
+    dessen Erlös niemand kennt (``sell_asset``)."""
     asset_id   = _form_id(post_data.get('asset_id', [''])[0])
     if asset_id is None:
         return 400, INVALID_REQUEST
     sale_date  = post_data.get('sale_date', [''])[0].strip()
-    sale_price = _finite_number(post_data.get('sale_price', ['0'])[0], 0.0)
+    proceeds   = post_data.get('sale_price', [''])[0].strip()
+    sale_price = _finite_number(proceeds, 0.0)
     if parse_iso_date(sale_date) is None:
         # Das Datum steuert, bis wann AfA gebucht werden darf – nur ein ISO-Datum taugt dafür
         return 303, f'/assets/view?id={asset_id}&err=' + quote('Abgangsdatum fehlt oder ist ungültig (JJJJ-MM-TT).')
-    if sale_price is None:
+    if sale_price is None or sale_price < 0:
         return 303, _asset_error_location(asset_id, AMOUNT_ERROR)
     gone = _gone(db, asset=asset_id)
     if gone:
         return 303, _asset_error_location(asset_id, f'{gone} {NOTHING_SAVED}')
 
     try:
-        db.sell_asset(asset_id, sale_date, sale_price)
-    except ValueError as exc:                     # eine Erweiterung bucht keinen eigenen Abgang
-        return 303, f'/assets/view?id={asset_id}&err={quote(str(exc), safe="")}'
+        db.sell_asset(asset_id, sale_date, sale_price if proceeds else None, loaded_state(post_data))
+    except RecordChanged:
+        return 400, ASSET_CHANGED
+    except ValueError as exc:                     # eine Erweiterung bucht keinen eigenen Abgang, und vor dem Kauf (auch einer Erweiterung) gibt es keinen
+        return 303, _asset_error_location(asset_id, str(exc))
     return 303, f'/assets/view?id={asset_id}'
 
 
@@ -5606,7 +5705,7 @@ def handle_add_asset_category(db: Database, post_data: dict):
     method      = post_data.get('depreciation_method', ['linear'])[0]
     ids         = _optional_form_ids(post_data.get('coa_id', [''])[0])
     notes       = post_data.get('notes', [''])[0].strip()
-    if ids is None:
+    if ids is None or method not in _CATEGORY_METHODS:
         return 400, INVALID_REQUEST
     (coa_id,) = ids
     gone = _gone(db, coa=coa_id)
@@ -5637,7 +5736,7 @@ def handle_update_asset_category(db: Database, post_data: dict):
     method  = post_data.get('depreciation_method', ['linear'])[0]
     ids     = _optional_form_ids(post_data.get('coa_id', [''])[0])
     notes   = post_data.get('notes', [''])[0].strip()
-    if cat_id is None or ids is None:
+    if cat_id is None or ids is None or method not in _CATEGORY_METHODS:
         return 400, INVALID_REQUEST
     (coa_id,) = ids
     gone = _gone(db, category=cat_id, coa=coa_id)

@@ -1,6 +1,6 @@
 # Datenbankmodell uBuchhaltung
 
-**Stand:** Schema 2013 (`version.SCHEMA_VERSION`)
+**Stand:** Schema 2016 (`version.SCHEMA_VERSION`)
 **DBMS:** SQLite 3
 **Datei:** `data/users/<Name>/buch.db`
 
@@ -575,10 +575,11 @@ Standard-Anlagekonto), `Notes`. Seed: 30 BMF-Kategorien.
 | Booking_ID | INTEGER | FK → Bookings | |
 | SaleDate | DATE | | Abgang |
 | SalePrice | INTEGER | | Minor Units |
-| Status | TEXT | DEFAULT 'active' | `active`, `sold`, `scrapped` |
+| Status | TEXT | DEFAULT 'active' | `active`, `sold` (verkauft), `scrapped` (Abgang ohne Erlös) |
 | Notes | TEXT | | |
 | Parent_ID | INTEGER | FK → Assets | Erweiterung (Unter-Anlage): nachträgliche Anschaffungskosten der Hauptanlage; sie zählt zu ihr, wenn die Bedingungen von `Database.counts_toward_parent` erfüllt sind |
 | CreatedAt | DATETIME | DEFAULT CURRENT_TIMESTAMP | |
+| DegressiveRateBp | INTEGER | | Satz der degressiven AfA in Basispunkten (3000 = 30 %); NULL = 25 % |
 
 ### 17. AssetDepreciations (AfA-Pläne)
 
@@ -709,8 +710,8 @@ bleibt bei der Zahlung; die Abstimmung gleicht den Unterschied aus. Was sich nic
 5. EÜR: Sektion 3; DATEV-Export: „Aufwand an Anlagekonto“, BU 0
 ```
 
-Das Anlagekonto kommt aus dem Formular, sonst aus der Anlage oder ihrer Kategorie; abgeschrieben wird direkt (Gegenkonto = Anlagekonto). Die zeitanteilige AfA
-im Abgangsjahr plant die App noch nicht (`docs/aufgaben.md`). Ein Aufwand, der schon auf 6260 (Sofortabschreibung) gebucht ist, wird bei zusätzlicher AfA
+Das Anlagekonto kommt aus dem Formular, sonst aus der Anlage oder ihrer Kategorie; abgeschrieben wird direkt (Gegenkonto = Anlagekonto). Im Abgangsjahr
+zählt die AfA bis einschließlich des Abgangsmonats; den Restbuchwert bucht die App nicht. Ein Aufwand, der schon auf 6260 (Sofortabschreibung) gebucht ist, wird bei zusätzlicher AfA
 doppelt gezählt – das prüft das Programm nicht. Regeln: `docs/regeln/buchungen.md`.
 
 ### Bestand leeren (`db/reset.py`, `server/stock_reset.py`, Seite *Daten*)
