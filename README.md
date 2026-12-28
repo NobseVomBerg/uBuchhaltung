@@ -239,6 +239,7 @@ direkt aus der Datenbankdatei oder aus den Textexporten (*Daten* → *Import aus
   nach dem Import löscht der Server sie wieder. Übernommen werden Buchungen aller Jahre mit ihren Teilbuchungen,
   Anlagen samt AfA-Plan, Kunden sowie Rechnungen mit Positionen. Am sichersten ist eine Kopie der Datei bei
   geschlossenem WISO; ein nicht sauber beendeter Stand wird nicht halbfertig übernommen, der Import nennt, wie viele Sätze das betraf.
+  Eine unvollständige Datei (abgebrochene Kopie) lehnt er ab, bevor er etwas schreibt.
 - **Textexport:** der Original- und der Tabellen-Export, auch wiederholt im Parallelbetrieb – Details in
   [docs/PARSER_README.md](docs/PARSER_README.md). CSV- und Datenbank-Import lassen sich nacheinander nutzen; bereits
   übernommene Buchungen werden erkannt und nicht verdoppelt.

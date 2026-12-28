@@ -89,11 +89,11 @@ def segment(data):
     return struct.pack('<H', len(data)) + data
 
 
-def blob_page(payload, page_size=1024):
-    """Eine Blobseite: Typ bei 0, Länge der Nutzdaten bei 24, Nutzdaten ab 28."""
+def blob_page(payload, page_size=1024, place=0, lead=0):
+    """Eine Blobseite: Typ bei 0, die erste Seite ihres Blobs bei 16, ihr Platz darin bei 20, Länge der Nutzdaten bei 24, Nutzdaten ab 28."""
     page = bytearray(page_size)
     page[0] = P_BLOB
-    struct.pack_into('<H', page, 24, len(payload))
+    struct.pack_into('<IIH', page, 16, lead, place, len(payload))
     page[28:28 + len(payload)] = payload
     return bytes(page)
 
@@ -206,10 +206,14 @@ def test_a_chain_of_distinct_fragments_is_assembled():
     assert assembler({})._assemble(1, 0, 0, literal(b'ganz')) == b'ganz'                          # kein Fragment: nichts zu verfolgen
 
 
-def test_a_missing_continuation_still_ends_the_chain_where_it_is():
+def test_a_record_whose_continuation_is_missing_is_no_record():
+    """Der Anfang allein sähe aus wie ein Satz mit leeren Feldern: ein Betrag, der fehlt, ein Konto, das fehlt."""
     chain = assembler({(1, 0): fragment(R_INCOMPLETE, 9, 9)})                                      # das nächste Fragment fehlt
-    assert chain._assemble(1, 0, R_INCOMPLETE, literal(b'xy')) == b'xy'
-    assert assembler({(1, 0): fragment(R_INCOMPLETE, 0, 0)})._assemble(1, 0, R_INCOMPLETE, literal(b'xy')) == b'xy'
+    assert chain._assemble(1, 0, R_INCOMPLETE, literal(b'xy')) is None
+    assert assembler({(1, 0): fragment(R_INCOMPLETE, 0, 0)})._assemble(1, 0, R_INCOMPLETE, literal(b'xy')) is None
+    for second in (b'kurz', bytes(10) + bytes([R_INCOMPLETE, 0]) + bytes(3)):                       # kein Satzkopf; einer, der weitergeht, aber nicht sagt, wo
+        short = {(1, 0): fragment(R_INCOMPLETE, 2, 0), (2, 0): second}
+        assert assembler(short)._assemble(1, 0, R_INCOMPLETE, literal(b'xy')) is None
 
 
 def test_a_chain_longer_than_the_limit_is_refused_and_one_of_exactly_that_length_is_not(monkeypatch):
@@ -263,8 +267,8 @@ def test_the_diff_answers_as_usual_below_the_limit():
 
 # ── Blobs ────────────────────────────────────────────────────────────────────
 def test_a_blob_that_names_a_page_twice_is_refused():
-    pages = {20: blob_page(segment(b'abc')), 21: blob_page(segment(b'def')), 30: blob_page(struct.pack('<2I', 40, 40)),
-             31: blob_page(struct.pack('<2I', 40, 41)), 40: blob_page(segment(b'abc')), 41: blob_page(segment(b'def'))}
+    pages = {20: blob_page(segment(b'abc')), 21: blob_page(segment(b'def'), place=1), 30: blob_page(struct.pack('<2I', 40, 40)),
+             31: blob_page(struct.pack('<2I', 40, 41)), 40: blob_page(segment(b'abc')), 41: blob_page(segment(b'def'), place=1)}
     assert blob_file(blob_record(1, 6, [20, 21]), pages).blob(1, 0) == b'abcdef'                    # jede Seite einmal: gelesen
     assert blob_file(blob_record(2, 6, [31]), pages).blob(1, 0) == b'abcdef'
     for record in (blob_record(1, 6, [20, 20]),                                                     # Stufe 1: dieselbe Datenseite zweimal
@@ -299,7 +303,7 @@ def test_a_blob_longer_than_the_limit_is_refused(monkeypatch):
 
 def test_a_stream_much_longer_than_the_blob_says_is_refused(monkeypatch):
     """Die Länge im Kopf ist 10, das Verzeichnis nennt aber genug verschiedene Seiten für Kilobytes: Mehr als Länge plus eine Seite wird nie gelesen."""
-    pages = {number: blob_page(segment(b'z' * 900)) for number in (20, 21, 22)}
+    pages = {20 + place: blob_page(segment(b'z' * 900), place=place) for place in range(3)}
     with pytest.raises(OdsLimit):
         blob_file(blob_record(1, 10, [20, 21, 22]), pages).blob(1, 0)
     assert blob_file(blob_record(1, 900, [20]), pages).blob(1, 0) == b'z' * 900                      # eine Seite Spielraum: die Längenpräfixe passen
@@ -440,8 +444,8 @@ def test_a_file_that_is_no_firebird_file_is_still_just_unreadable(db, tmp_path):
 
 
 def test_a_standard_file_beyond_the_limits_is_never_skipped(db, tmp_path, monkeypatch):
-    """Ein Standard-Kontenrahmen, der nicht zu lesen ist, wird übergangen (``OdsError``) – einer außerhalb der Grenzen nie: Der Import
-    bräche sonst mit anderen Konten ab, als die Datei meint."""
+    """Auch ein Standard-Kontenrahmen außerhalb der Grenzen hält den Import an, mit demselben Satz wie die Mandantendatei: Er liefe sonst mit anderen
+    Konten, als die Datei meint."""
     fields = uploaded(good_file(tmp_path), standard=good_file(tmp_path, 'b.fdb'))
     refusing_rows(monkeypatch, lambda ods, relation: os.path.basename(ods.path) == wiso_upload.WISO_STANDARD_DB)
     status, location = handlers.handle_wiso_fdb_import(db, fields)
@@ -486,14 +490,6 @@ def test_the_reader_of_the_datev_numbers_passes_a_limit_on(tmp_path, monkeypatch
         with pytest.raises(OdsLimit):
             wiso.read()
         assert wiso._datev_numbers_unreadable is False                                             # eine Grenze ist kein „nicht lesbar“
-
-
-def test_a_standard_file_that_is_no_firebird_file_is_still_skipped(db, tmp_path):
-    garbage = tmp_path / 'kaputt.fdb'
-    garbage.write_bytes(b'kein Firebird, nur Text' * 200)
-    fields = uploaded(good_file(tmp_path), standard=garbage)
-    status, location = handlers.handle_wiso_fdb_import(db, fields)
-    assert query_of(location)['wiso_fdb'] == 'ok' and query(db, 'SELECT COUNT(*) FROM Bookings') == [(2,)]
 
 
 def test_the_database_class_gives_the_refusal_on_and_closes_the_first_file(tmp_path, monkeypatch):

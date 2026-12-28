@@ -17,6 +17,7 @@ Konvention:
 - Rechnen (tax_*, multiply, add/sub) findet in Minor Units statt.
 - format_*: Ausgabe (Anzeige, Export). Standard-Anzeige mit 2 Nachkommastellen.
 """
+import math
 import re
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
@@ -151,6 +152,11 @@ def to_minor(value) -> int:
 def from_minor(minor: int) -> Decimal:
     """Minor Units (int) -> Euro-Decimal mit SCALE Nachkommastellen (exakt)."""
     return (Decimal(int(minor)) / FACTOR).quantize(_Q)
+
+
+def is_amount(value) -> bool:
+    """Laesst sich mit der Zahl aus einer Datei rechnen: endlich und unter ``MAX_PARSED_AMOUNT``? bool ist keine Zahl."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and abs(value) < MAX_PARSED_AMOUNT
 
 
 def round_to_cent(value) -> Decimal:

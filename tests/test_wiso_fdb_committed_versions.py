@@ -91,8 +91,8 @@ def table_pages(path):
 def tip_page_of(path, sequence=0):
     """Nummer der TIP-Seite ``sequence`` – gelesen aus ``RDB$PAGES`` (Relation 0, Seitentyp 3), nicht fest verdrahtet."""
     with OdsFile(str(path)) as ods:
-        for page_no in ods.data_pages(0):
-            for _line, flags, _fmt, data in ods.raw_records(page_no, 0):
+        for place, page_no in enumerate(ods.data_pages(0)):
+            for _line, flags, _fmt, data in ods.raw_records(page_no, 0, place):
                 row = OdsFile.decompress(data)
                 if flags & ods_module.SKIP_FLAGS or len(row) < 18:
                     continue
@@ -244,21 +244,19 @@ def test_an_unreadable_tip_page_reads_the_records_as_stored_and_counts_them(tmp_
     assert stats['unknown'] >= len(rows)
 
 
-def test_a_tip_page_that_is_missing_or_too_short_gives_no_state(tmp_path):
+def test_a_tip_page_that_is_missing_or_cut_gives_no_state_and_is_missing(tmp_path):
     path = unpack(tmp_path, '8k')
     tip_start = tip_page_of(path) * 8192
 
     with open(path, 'rb') as handle:
         whole = handle.read()
-    for name, size, known, unknown in (('kurz.fdb', tip_start + 21, (1, 3), (OPEN_TRANSACTION,)),      # 1 Byte Zustände
-                                       ('winzig.fdb', tip_start + 10, (), (1, OPEN_TRANSACTION)),      # nicht einmal der Kopf
-                                       ('weg.fdb', tip_start, (), (1, OPEN_TRANSACTION))):             # Seite fehlt ganz
+    for name, size in (('kurz.fdb', tip_start + 21), ('winzig.fdb', tip_start + 10), ('weg.fdb', tip_start)):
         cut = tmp_path / name
         cut.write_bytes(whole[:size])
         with OdsFile(str(cut)) as ods:
-            assert [ods.tra_state(number) for number in known] == [TRA_COMMITTED] * len(known), name
-            assert [ods.tra_state(number) for number in unknown] == [None] * len(unknown), name
-            assert ods.tra_state(0) == TRA_COMMITTED
+            before = ods.missing_pages()                                                                # was die Datei sonst noch verlor
+            assert [ods.tra_state(number) for number in (0, 1, OPEN_TRANSACTION)] == [TRA_COMMITTED, None, None], name
+            assert ods.missing_pages() == before + 1, name
 
 
 def test_a_transaction_beyond_the_tip_pages_of_the_file_is_unknown(tmp_path):
@@ -283,6 +281,26 @@ def test_a_transaction_of_a_later_tip_page_is_looked_up_there(tmp_path):
         assert [ods.tra_state(per_tip + number) for number in range(4)] == [
             TRA_LIMBO, TRA_DEAD, TRA_ACTIVE, TRA_COMMITTED]
         assert ods.tra_state(per_tip - 1) == TRA_ACTIVE      # die letzte der ersten Seite: ungenutzt, also 0 (aktiv)
+
+
+@pytest.mark.parametrize('order, following, missing', [
+    ((1, 2, 3), (2, 3, 0), 0), ((1, 2, 3), (2, 0, 0), 0),       # wie Firebird sie schreibt; eine 0 prüft auch Firebird nicht
+    ((1, 3, 2), (2, 3, 0), 1), ((1, 2, 3), (2, 1, 0), 1), ((1, 2, 3), (2, 3, 9), 1)])
+def test_a_tip_page_that_names_another_one_as_the_next_is_missing(tmp_path, monkeypatch, order, following, missing):
+    """Jede nennt die folgende. Vertauscht gälten die Zustände der einen für die Transaktionen der anderen: Sätze verschwänden still oder tauchten auf."""
+    path = pathlib.Path(FdbBuilder(page_size=1024).write(str(tmp_path / 'a.fdb')))
+    data, pages = path.read_bytes(), {}
+    before = len(data) // 1024 - 1                               # die drei hängen hinten an der Datei: Seiten before + 1, + 2, + 3
+    for place, after in enumerate(following, start=1):
+        pages[place] = bytearray(1024)
+        pages[place][0] = P_TIP
+        struct.pack_into('<I', pages[place], 16, after and before + after)
+    path.write_bytes(data + b''.join(pages[place] for place in order))
+    original = OdsFile._read_pages_relation
+    monkeypatch.setattr(OdsFile, '_read_pages_relation', lambda self: (original(self)[0], {place: before + 1 + place for place in range(3)}))
+    with OdsFile(str(path)) as ods:
+        ods.tra_state(1)
+        assert ods.missing_pages() == missing and len(ods._tips) == 3 - missing
 
 
 def test_a_file_without_a_tip_page_is_read_as_stored(tmp_path):
@@ -678,7 +696,8 @@ def test_the_import_of_a_file_without_findings_reports_zeros(db, tmp_path):
     assert (result['uncommitted_records'], result['unreadable_versions'], result['unknown_tx_state']) == (0, 0, 0)
 
 
-def test_an_import_with_an_unreadable_tip_page_goes_on_and_counts(db, tmp_path):
+def test_an_import_with_an_unreadable_tip_page_is_refused(db, tmp_path):
+    """Ohne sie sieht ein Satz, den es nie abgeschlossen gab, aus wie jeder andere: Die Datei ist unvollständig."""
     path = wiso_database(tmp_path / 'DB1.FDB', [wiso_row(4980, 1200, 11.90, 'R-1')],
                          open_rows=[wiso_row(4980, 1200, 35.70, 'R-OFFEN')])
     patch = Patch(path)
@@ -687,8 +706,18 @@ def test_an_import_with_an_unreadable_tip_page_goes_on_and_counts(db, tmp_path):
 
     result = db.import_wiso_fdb(path, with_assets=False, with_invoices=False)
 
-    assert not result['errors'] and not result['blocker']
-    assert result['imported'] == 2                                      # ohne Zustand: gelesen, wie es in der Datei steht
+    assert result['incomplete'] is True and result['imported'] == 0 and db.wiso_import_counts()['Bookings'] == 0
+
+
+def test_an_import_of_a_file_that_names_no_tip_page_goes_on_and_counts(db, tmp_path):
+    path = wiso_database(tmp_path / 'DB1.FDB', [wiso_row(4980, 1200, 11.90, 'R-1')])
+    with OdsFile(path) as ods:
+        assert ods._tip_pages.pop(0)
+    original = OdsFile._read_pages_relation
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(OdsFile, '_read_pages_relation', lambda self: (original(self)[0], {}))
+        result = db.import_wiso_fdb(path, with_assets=False, with_invoices=False)
+    assert not result['errors'] and result['imported'] == 1              # ohne Zustand: gelesen, wie es in der Datei steht
     assert result['unknown_tx_state'] > 0 and result['uncommitted_records'] == 0
 
 

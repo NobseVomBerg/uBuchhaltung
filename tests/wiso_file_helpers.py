@@ -41,7 +41,8 @@ class WisoFile:
         self._invoices = builder.table('MOV_INVOICES', [
             Column('ID', LONG, 4), Column('INVNO', VARYING, 42), Column('INVDATE', TIMESTAMP, 8), Column('CUSTID', LONG, 4),
             Column('NAME1', TEXT, 40), Column('TOTALNET', DOUBLE, 8), Column('VAT1', DOUBLE, 8), Column('TOTALGROSS', DOUBLE, 8),
-            Column('VAT1PERC', LONG, 4), Column('PAYSTATE', SHORT, 2), Column('SERVICEDATE', DATE, 4)])
+            Column('VAT1PERC', LONG, 4), Column('PAYSTATE', SHORT, 2), Column('SERVICEDATE', DATE, 4), Column('PAYDAYS', LONG, 4),
+            Column('VAT2', DOUBLE, 8), Column('VAT2PERC', LONG, 4), Column('TEXT1', BLOB, 8, sub_type=1), Column('TEXT2', BLOB, 8, sub_type=1)])
         self._positions = builder.table('MOV_INVOICES_POSITIONS', [
             Column('ID', LONG, 4), Column('INVID', LONG, 4), Column('ORDPOSID', LONG, 4), Column('AMOUNT', DOUBLE, 8),
             Column('TOTAL', DOUBLE, 8), Column('POSID', SHORT, 2)])
@@ -60,13 +61,22 @@ class WisoFile:
                            INVID=invoice, PAYMENTID=payment)
         return self
 
-    def invoice(self, id, number, gross=119.0, paystate=30, day='2026-01-10'):
-        """Eine Rechnung mit einer Position zu 19 %; ``paystate``: 10 offen, 20 teilweise bezahlt, 30 bezahlt."""
+    def customer(self, id, number, name):
+        """Ein weiterer Kunde (der erste hat die Nummer 9007 und heißt „Beispiel GmbH“, in der Quelle Satz 3)."""
+        self._customers.add(ID=id, CUSTNO=number, NAME1=name)
+        return self
+
+    def invoice(self, id, number, gross=119.0, paystate=30, day='2026-01-10', text='Leistung', positions=1, **columns):
+        """Eine Rechnung mit Positionen zu 19 %; ``paystate``: 10 offen, 20 teilweise bezahlt, 30 bezahlt, ``day=None``: ohne Datum. ``columns`` setzt
+        Spalten der Rechnung selbst (``VAT2=7.0``)."""
         net = round(gross / 1.19, 2)
-        self._invoices.add(ID=id, INVNO=number, INVDATE=f'{day} 00:00:00', CUSTID=3, NAME1='Beispiel GmbH', TOTALNET=net,
-                           VAT1=round(gross - net, 2), TOTALGROSS=gross, VAT1PERC=19, PAYSTATE=paystate)
-        self._orders.add(ID=id * 100, PRICENET=net, UNITCODE=0, ARTDESCR='Leistung')
-        self._positions.add(ID=id * 100, INVID=id, ORDPOSID=id * 100, AMOUNT=1.0, TOTAL=net, POSID=1)
+        values = dict(ID=id, INVNO=number, INVDATE=day and f'{day} 00:00:00', CUSTID=3, NAME1='Beispiel GmbH', TOTALNET=net,
+                      VAT1=round(gross - net, 2), TOTALGROSS=gross, VAT1PERC=19, PAYSTATE=paystate)
+        self._invoices.add(**{**values, **columns})
+        for place in range(1, positions + 1):
+            row = id * 100 + place - 1
+            self._orders.add(ID=row, PRICENET=net / positions, UNITCODE=0, ARTDESCR=text)
+            self._positions.add(ID=row, INVID=id, ORDPOSID=row, AMOUNT=1.0, TOTAL=net / positions, POSID=place)
         return self
 
     def write(self, path):

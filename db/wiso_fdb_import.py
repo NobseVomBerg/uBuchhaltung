@@ -26,10 +26,10 @@ hängt die vorhandene Zeile auf die neue Quellgruppe um und meldet, was von frü
 bleibt (verwaiste Zeilen). Er ist für einen leeren Bestand und für EINE WISO-Datenbank je Bestand
 gedacht (:meth:`WisoFdbImportMixin.wiso_import_stock`).
 """
-import datetime
+import itertools
 import os
 import traceback
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict, deque, namedtuple
 
 from db.accounts import iban_key as _iban_key, valid_iban as _valid_iban
 from db.contacts import ContactRefused
@@ -43,6 +43,8 @@ from db.matching import (
 from db.wiso_assets import (
     APP_ASSETS_SQL, ASSET_WITHOUT_DATE, DEFAULT_LIFE, DEFAULT_NAME, AppAsset, asset_replaced, depreciation_after_sale, equal_assets,
     equal_assets_left, inventory_number, match_assets, merge_asset, number_taken, replaced_assets, sold_only_in_app)
+from db.wiso_invoices import (INVOICE_FAILED, INVOICE_UNREADABLE, customer_other_in_app, customer_twice, customer_without_number, due_date,
+                              gross_minor, invoice_fields, invoice_label, invoice_other_in_app, invoice_twice, item_fields, readable_amounts)
 from db.wiso_payments import (INVOICE_TWICE, Link, SourcePayment, Split, come_back, other_invoices, overbooked, payment_beside, payment_of_other,
                               payment_overbooked, payment_shared, payment_stray, per_booking, plan_payments, same_amount, split_bookings, strays)
 from money import FACTOR, PAID_RESIDUE, format_de, from_minor, to_minor
@@ -187,8 +189,9 @@ _CsvRow = namedtuple('_CsvRow', 'id doc counter text shown form rate tax_amount 
 _CSV_ROWS_SQL = ("BookingType = 'entry' AND COALESCE(SourceGroup, '') = '' AND COALESCE(AutoMirror, 0) = 0 "
                  "AND Account_ID IS NULL")
 
-#: Buchungssätze mit der Nummer aus dem Vermerk der Quelle (letzte Spalte), in der Reihenfolge, die ``claim`` in ``_insert_wiso_bookings`` erwartet
-_NOTED_ROWS_SQL = ("SELECT b.ID, b.DateBooking, b.COA_ID, b.CounterCOA_ID, b.Amount, b.EntryForm, b.Text, b.TaxRate, b.DatevKey, s.SourceRow "
+#: Buchungssätze mit der Nummer aus dem Vermerk der Quelle (Spalte 9) und der Beleg-Nr. (10), davor die Reihenfolge, die ``claim`` in
+#: ``_insert_wiso_bookings`` erwartet
+_NOTED_ROWS_SQL = ("SELECT b.ID, b.DateBooking, b.COA_ID, b.CounterCOA_ID, b.Amount, b.EntryForm, b.Text, b.TaxRate, b.DatevKey, s.SourceRow, b.DocumentNumber "
                    "FROM Bookings b LEFT JOIN BookingSources s ON s.Booking_ID = b.ID")
 
 #: Ein Buchungssatz aus der Quelle, wie ihn die Zuordnung der Zahlungen braucht: ``source_row`` ist die Nummer aus dem Vermerk (``BookingSources``), ``by_app``:
@@ -351,7 +354,7 @@ class WisoFdbImportMixin:
         return {'bookings': bookings, 'wiso_rows': wiso_rows}
 
     def import_wiso_fdb(self, path, standard_chart_path=None,
-                        with_assets=True, with_invoices=True, today=None) -> dict:
+                        with_assets=True, with_invoices=True, today=None, on_booked=None) -> dict:
         """WISO-Mandantendatenbank importieren.
 
         Args:
@@ -364,6 +367,8 @@ class WisoFdbImportMixin:
             today: Stichtag für vorausgeplante AfA – ein ISO-Datum oder ein ``date``,
                 ohne Angabe der Tag des Imports (Ortsdatum). Ein AfA-Satz mit einem Datum
                 **nach** dem Stichtag wird nie neu angelegt (siehe unten).
+            on_booked: Wird gerufen, sobald die Buchungen geschrieben sind – scheitert danach etwas, sind
+                vorhandene vielleicht schon ergänzt.
 
         Reihenfolge, damit jede Prüfung den Bestand vor diesem Lauf sieht: erst die
         Datenbank prüfen und lesen (``check``, ``read``), dann fehlende SKR04-Konten
@@ -415,7 +420,14 @@ class WisoFdbImportMixin:
             die Zahlen stehen erst nach dem Lesen aller Tabellen fest.
 
             Grenzen des Lesers: Hält die Datei Daten außerhalb der Grenzen einer WISO-Datenbank (``importers.wiso_fdb.ods.OdsLimit``: Satz,
-            Blob, Seitengröße), ist nichts gelesen und nichts geschrieben; das Ergebnis trägt ``unreadable`` und ``too_large``.
+            Blob, Seitengröße), ist nichts gelesen und nichts geschrieben; das Ergebnis trägt ``unreadable`` und ``too_large``. Ebenso, wenn einer der
+            Dateien Seiten fehlen, auf die sie verweist (``incomplete``), und wenn die zweite kein Standard-Kontenrahmen ist
+            (``standard_unreadable``). ``cut_texts`` zählt Texte, die kürzer sind als ihre Länge (übernommen, soweit lesbar).
+
+            Rechnungen und Kunden: ``invoices_refused`` und ``customers_refused`` nennen, was der Import nicht übernimmt, ``invoices_differ`` und
+            ``customers_differ``, was unter derselben Nummer in der App anders steht (fertige Sätze, ``db/wiso_invoices.py``). ``accounts_filled``
+            zählt schon importierte Sätze, deren leere Kontoseite dieser Lauf gefüllt hat, ``accounts_unclear`` die, bei denen das nicht sicher ging
+            (:meth:`_insert_wiso_bookings`).
 
             Fehlerliste: Lässt sich die Datei nicht lesen, steht in ``errors`` EINE Zeile ``<Dateiname>: <Grund>`` (der Name einmal, nie
             der Pfad) und das Ergebnis trägt ``unreadable``. Den Grund nennt nur ``OdsError`` mit seinem Text; jede andere Ausnahme gibt
@@ -525,7 +537,7 @@ class WisoFdbImportMixin:
             einem Import bis 2.2.4 (künftige AfA-Buchungen mit Quellgruppe, Jahre ``booked``) bleibt
             unberührt.
         """
-        from importers.wiso_fdb import OdsLimit, WisoDatabase
+        from importers.wiso_fdb import OdsLimit, StandardChartError, WisoDatabase
 
         result = {'imported': 0, 'skipped': 0, 'adopted': 0, 'adopted_rows': [],
                   'possible_duplicates_count': 0, 'possible_duplicates': [],
@@ -554,7 +566,8 @@ class WisoFdbImportMixin:
                   'memo_rows_skipped': 0, 'missing_coa': {}, 'created_coa': {},
                   'unresolved_accounts': 0, 'blocker': [], 'hints': [],
                   'asset_warnings': [], 'customers': 0, 'invoices': 0,
-                  'invoice_items': 0, 'invoices_skipped': 0,
+                  'invoice_items': 0, 'invoices_skipped': 0, 'invoices_refused': [], 'invoices_differ': [],
+                  'customers_refused': [], 'customers_differ': [], 'accounts_filled': 0, 'accounts_unclear': 0, 'cut_texts': 0,
                   'invoice_warnings': [], 'payments_linked': 0, 'payments_added': [],
                   'payment_warnings': [], 'errors': [], 'unreadable': False,
                   'uncommitted_records': 0, 'unreadable_versions': 0, 'unknown_tx_state': 0}
@@ -562,6 +575,10 @@ class WisoFdbImportMixin:
             wiso = WisoDatabase(path, standard_chart_path)
         except OdsLimit:
             return self._wiso_beyond_limits(result)
+        except StandardChartError as exc:              # der angegebene Standard-Kontenrahmen ist keiner
+            result['errors'].append(_unreadable_line(standard_chart_path, exc))
+            result['unreadable'] = result['standard_unreadable'] = True
+            return result
         except Exception as exc:                       # defekte/fremde Datei
             result['errors'].append(_unreadable_line(path, exc))
             result['unreadable'] = True                # nichts gelesen, nichts geschrieben
@@ -569,6 +586,8 @@ class WisoFdbImportMixin:
 
         with wiso:
             try:
+                if wiso.missing_pages():               # schon die Systemtabellen: ``check`` nennte sonst Tabellen, die nur die Kopie nicht hat
+                    return self._wiso_incomplete(result)
                 blocker, hints = wiso.check()
                 result['hints'] = hints
                 if blocker:
@@ -581,6 +600,14 @@ class WisoFdbImportMixin:
                 data = wiso.read(self._liquid_skr_accounts() | set(planned_accounts), today=today)
             except OdsLimit:
                 return self._wiso_beyond_limits(result)
+            except Exception:
+                if not wiso.missing_pages():
+                    raise
+                traceback.print_exc()                  # was da steht, ließ sich nicht deuten – kein Wunder, wenn Seiten fehlen
+            # Fehlt etwas, ist noch nichts geschrieben: Ein halber Bestand ließe sich später nicht überall ergänzen (Preis einer Anlage, Texte)
+            if wiso.missing_pages():
+                return self._wiso_incomplete(result)
+            result['cut_texts'] = wiso.cut_texts()
             # Die Zahlen entstehen beim Lesen: erst jetzt, nachdem alle Tabellen gelesen sind
             versions = wiso.version_stats()
             result['uncommitted_records'] = versions['uncommitted']
@@ -605,6 +632,8 @@ class WisoFdbImportMixin:
             placed = {}
             booked_amounts = self._insert_wiso_bookings(
                 data.bookings, result, self._recipients_by_invoice(data), data.assets, placed)
+            if on_booked:
+                on_booked()
             self._insert_wiso_bank_movements(data, result, placed)
             if data.bank_unreadable:
                 result['hints'].append('Die Kontoumsätze ließen sich nicht aus der Datenbank lesen – es wurden keine Bankbewegungen '
@@ -623,12 +652,30 @@ class WisoFdbImportMixin:
                 self._insert_wiso_invoices(data, contacts, result)
         return result
 
+    def wiso_import_counts(self) -> dict:
+        """Wie viele Buchungen, Anlagen, Kontakte, Rechnungen und Konten der Bestand führt. Vor und nach einem Import verglichen sagt es, was ein
+        abgebrochener schon geschrieben hat – seine eigenen Zähler gelten dann nicht (der letzte Schritt ist zurückgerollt)."""
+        conn = self._get_connection()
+        try:
+            return {table: conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+                    for table in ('Bookings', 'Assets', 'Contacts', 'Invoices', 'Accounts', 'ChartOfAccounts')}
+        finally:
+            conn.close()
+
     @staticmethod
     def _wiso_beyond_limits(result):
         """Die Datei hält Daten außerhalb der Grenzen einer WISO-Datenbank (``importers.wiso_fdb.ods.OdsLimit``): nichts ist gelesen, nichts
         geschrieben – ``unreadable`` und ``too_large``, ohne Pfad oder Wert aus der Datei."""
         result['unreadable'] = True
         result['too_large'] = True
+        return result
+
+    @staticmethod
+    def _wiso_incomplete(result):
+        """Einer der Dateien fehlen Seiten, auf die sie selbst verweist (``WisoDatabase.missing_pages``: eine abgebrochene Kopie, eine Kopie während
+        WISO schrieb, eine beschädigte Datei): nichts geschrieben – ``unreadable`` und ``incomplete``."""
+        result['unreadable'] = True
+        result['incomplete'] = True
         return result
 
     def link_wiso_invoice_payments(self, path, standard_chart_path=None) -> dict:
@@ -1062,7 +1109,7 @@ class WisoFdbImportMixin:
         ableiten: die Buchung nennt ihre Rechnung, die Rechnung den Kunden.
         """
         return {invoice.source_id: invoice.buyer_name
-                for invoice in data.invoices if invoice.buyer_name}
+                for invoice in data.invoices + data.unusable_invoices if invoice.buyer_name}
 
     def _link_assets(self, assets, result, cursor):
         """Die WISO-Anlagen den Anlagen der App zuordnen – samt der Planjahre der App.
@@ -1204,6 +1251,11 @@ class WisoFdbImportMixin:
           blieb draußen, siehe unten): Die Zeile ist die ihres Satzes, wenn höchstens eines von Datum, Konten,
           |Betrag| und Text abweicht. Sie bleibt, wie sie ist, und bekommt die Quellgruppe nach, sobald kein Satz
           des Vorgangs mehr draußen bleibt. Weicht mehr ab, wird der Satz neu angelegt.
+        * Leere Kontoseite: Kannte ein früherer Lauf das Konto eines Satzes nicht (kein Standard-Kontenrahmen) und nennt die Datei es jetzt, bekommt die
+          Zeile es (``accounts_filled``) – nur, wenn sonst alles gleich ist (Datum, |Betrag|, Text, die andere Seite) und der Satz sich mit ihm nicht
+          anders liest. Wäre es ein Zahlungskonto, bleibt die Zeile, wie sie ist, und steht in ``form_conflicts``. Trägt sie keinen Vermerk ihres Satzes,
+          müssen auch Beleg-Nr., Vorzeichen und Steuersatz gleichen, und kein Satz mit einem anderen Konto darf in Frage kommen. ``accounts_unclear``
+          zählt die Zeilen, die danach noch eine leere Seite haben und keinem Satz sicher gehören.
         * Unterkonten: Ein Import bis 2.2.4 hat einen Satz auf einem Unterkonto auf das Basiskonto
           geschrieben (6530); der Leser nennt heute die gespeicherte SKR04-Nummer des Unterkontos
           (6532) und liefert die alte Nummer als ``legacy_account``/``legacy_counter_account``. Passt
@@ -1336,6 +1388,8 @@ class WisoFdbImportMixin:
                       'SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM Bookings WHERE ID = ?) '
                       'ON CONFLICT(Booking_ID) DO UPDATE SET Stamp = excluded.Stamp, SourceRow = excluded.SourceRow, StackText = excluded.StackText '
                       'WHERE Stamp IS NOT excluded.Stamp OR SourceRow IS NOT excluded.SourceRow OR StackText IS NOT excluded.StackText')
+        # Ein Satz, dessen Konto ein früherer Lauf nicht kannte, bekommt es – nur die leere Seite
+        account_sql = 'UPDATE Bookings SET COA_ID = COALESCE(COA_ID, ?), CounterCOA_ID = COALESCE(CounterCOA_ID, ?) WHERE ID = ?'
         # Eine verwaiste Zeile, die WISO unter neuer Quellgruppe neu angelegt hat, bekommt die neue Gruppe – nur diese Spalte
         regroup_sql = 'UPDATE Bookings SET SourceGroup = ? WHERE ID = ?'
         with self.transaction() as tx:
@@ -1486,12 +1540,13 @@ class WisoFdbImportMixin:
                         result['datev_keys_filled'] += 1
                         tx.log.append((datev_key_sql, params, 'WISO-Datenbank-Import: BU-Schlüssel nachgetragen'))
 
-            def note_source(booking, row_id, logged):
+            def note_source(booking, row_id, logged, sure=True):
                 """Die Angaben der Quelle (Zeitpunkt, Satznummer, Stapeltext) zum Satz ``row_id`` in ``BookingSources`` – nur dort, ``Bookings`` bleibt, wie es ist.
-                Ohne eine der drei Angaben geschieht nichts; ein zweiter Lauf mit derselben Datei schreibt nichts (Bedingung des Upsert)."""
+                Ohne eine der drei Angaben geschieht nichts, ebenso, wenn nicht sicher ist, dass die Zeile die des Satzes ist (``sure``); ein zweiter Lauf mit
+                derselben Datei schreibt nichts (Bedingung des Upsert)."""
                 if placed is not None and booking.source_id is not None:
                     placed[booking.source_id] = (row_id, not logged)       # ``logged`` ist genau dann falsch, wenn der Lauf die Zeile angelegt hat
-                if booking.stamp is None and booking.source_id is None and booking.stack_text is None:
+                if not sure or (booking.stamp is None and booking.source_id is None and booking.stack_text is None):
                     return
                 params = (row_id, booking.stamp, booking.source_id, booking.stack_text, row_id)
                 cursor.execute(source_sql, params)
@@ -1500,25 +1555,42 @@ class WisoFdbImportMixin:
                     if logged:
                         tx.log.append((source_sql, params, 'WISO-Datenbank-Import: Angaben der Quelle zum Satz'))
 
-            def claim(booking, row):
+            def claim(booking, row, sure=True):
                 """Die Zeile in den Büchern ist die des Satzes: Ein Spiegel des Bestands wird gezählt, eine abweichende
                 Form nur gemeldet, der BU-Schlüssel nachgetragen (``fill_datev_key``). Die Zeile selbst bleibt, wie sie ist.
                 Liefert sie als ``(Betrag, COA_ID, CounterCOA_ID, EntryForm)`` – so steht jede wiedererkannte Zeile in
                 ``exact``. ``row`` beginnt mit ``ID, DateBooking, COA_ID, CounterCOA_ID,
-                Amount, EntryForm, Text, TaxRate, DatevKey``; weitere Spalten werden nicht gelesen."""
+                Amount, EntryForm, Text, TaxRate, DatevKey``; weitere Spalten werden nicht gelesen. ``sure`` wie in ``note_source``."""
                 row_id, _date, row_coa, row_counter, row_amount, stored, row_text, row_rate, row_key = row[:9]
                 if stored == FORM_MIRROR_LEGACY and booking.form == FORM_MIRROR_COA:
                     result['legacy_mirrors'] += 1
                 elif stored and deviates(stored, booking.form):
                     note_conflict(row_id, booking.date, row_amount, row_text, stored, booking.form)
                 fill_datev_key(booking, row_id, row_rate, row_key)
-                note_source(booking, row_id, True)
+                note_source(booking, row_id, True, sure)
                 return row_amount or 0, row_coa, row_counter, stored
 
-            def own_row(booking, coa, counter_coa, amount, text, step):
-                """Die Zeile der bekannten Gruppe, die dem Satz genau gleicht (Datum, Konto, Gegenkonto, |Betrag|), oder ``None``. Drei Schritte, jeder über
-                alle Sätze, bevor der nächste beginnt: die Zeile mit seinem Vermerk (``noted``), die mit seinem Text (``text``), jede andere (``any``) – nie
-                die eines anderen Satzes der Datei: Fehlt der eigene, weil der Nutzer ihn gelöscht hat, trüge sonst ein gleicher Satz dessen Zahlung."""
+            def content(date, amount, number, rate):
+                """Was an Satz und Zeile außer dem Text gleichen muss, wenn sie einander ohne ihre Konten erkennen sollen."""
+                return date, abs(amount or 0), number, percent(rate)
+
+            contents = {}
+
+            def row_content(row):
+                """:func:`content` einer Zeile, je Zeile einmal gerechnet."""
+                if row[0] not in contents:
+                    contents[row[0]] = content(row[1], row[4], _squash(row[10]), row[7])
+                return contents[row[0]]
+
+            def own_row(booking, coa, counter_coa, amount, number, text, step):
+                """Die Zeile der bekannten Gruppe, die dem Satz genau gleicht (Datum, Konto, Gegenkonto, |Betrag|), oder ``None``. Vier Schritte, jeder über
+                alle Sätze, bevor der nächste beginnt: die Zeile mit seinem Vermerk (``noted``), die ihm ganz gleicht (``whole``: auch Text, Beleg-Nr.,
+                Vorzeichen und Steuersatz), die mit seinem Text (``text``), jede andere (``any``) – nie die eines anderen Satzes der Datei: Fehlt der eigene,
+                weil der Nutzer ihn gelöscht hat, trüge sonst ein gleicher Satz dessen Zahlung."""
+                if step == 'whole':
+                    wanted = content(booking.date, amount, number, booking.tax_rate)
+                    return next((row for row in group_rows(booking.group) if (row[2], row[3], row[4]) == (coa, counter_coa, amount)
+                                 and row[9] not in file_rows and row_content(row) == wanted and row_has_text(row, text)), None)
                 same = [row for row in group_rows(booking.group)
                         if row[1] == booking.date and row[2] == coa and row[3] == counter_coa and abs(row[4]) == abs(amount)
                         and ((row[9] is not None and row[9] == booking.source_id) if step == 'noted'
@@ -1527,6 +1599,26 @@ class WisoFdbImportMixin:
                 # der Schlüssel eines Satzes soll nicht an der Zeile eines anderen hängen
                 signed = [r for r in same if r[4] == amount] or same
                 return next((r for r in signed if _same_rate(r[7], booking.tax_rate)), signed[0] if signed else None)
+
+            def opened(row, text, coa, counter_coa, amount, form):
+                """Hat die Zeile den Text des Satzes und seine Konten bis auf eine leere Seite, zu der die Datei inzwischen ein Konto nennt? So steht sie da,
+                wenn ein früherer Lauf es nicht kannte (etwa ohne den Standard-Kontenrahmen). In derselben Form gleicht auch das Vorzeichen; in einer anderen
+                (das Konto ist ein Zahlungskonto) sagt es nichts, und die Zeile bleibt ohnehin, wie sie ist (``fill_accounts``)."""
+                return (None in row[2:4] and row[2] in (None, coa) and row[3] in (None, counter_coa) and (row[2], row[3]) != (coa, counter_coa)
+                        and (row[5] != form or row[4] == amount) and row_has_text(row, text))
+
+            def fill_accounts(booking, row, coa, counter_coa):
+                """Der Zeile die leere Kontoseite nachtragen (``accounts_filled``) und sie so zurückgeben. Liest der Import den Satz mit dem Konto anders
+                (es ist ein Zahlungskonto), bleibt sie, wie sie ist: Kein Import ändert die Form einer Zeile – ``claim`` meldet sie dann. Eine ohne Form
+                bleibt ebenso, sie zählt in ``accounts_unclear``."""
+                if row[5] != booking.form:
+                    result['accounts_unclear'] += row[5] is None
+                    return row
+                params = (coa, counter_coa, row[0])
+                cursor.execute(account_sql, params)
+                tx.log.append((account_sql, params, 'WISO-Datenbank-Import: fehlendes Konto nachgetragen'))
+                result['accounts_filled'] += 1
+                return (*row[:2], coa, counter_coa, *row[4:])
 
             def year_row(booking, year):
                 """Nachweis für einen AfA-Satz, dem keine Zeile seiner bekannten Gruppe genau gleicht: Hat die
@@ -1581,15 +1673,65 @@ class WisoFdbImportMixin:
             file_rows = {booking.source_id for booking in bookings if booking.source_id is not None}
             in_known = [(index, entry) for index, entry in enumerate(prepared) if entry[0].group and entry[0].group in known_groups]
             found = {}                                         # Index des Satzes -> seine Zeile; jede gehört höchstens einem
-            for step in ('noted', 'text', 'any'):
-                for index, (booking, coa, counter_coa, amount, _number, text, _key) in in_known:
-                    row = own_row(booking, coa, counter_coa, amount, text, step) if index not in found else None
+            places = {index: ((booking.group, *content(booking.date, amount, number, booking.tax_rate)), (text, coa, counter_coa, amount, booking.form))
+                      for index, (booking, coa, counter_coa, amount, number, text, _key) in in_known}
+            alike_in_file = Counter((place, kind[0]) for place, kind in places.values())
+            guessed = set()                                    # Sätze, deren Zeile keinen Vermerk bekommt
+
+            def take_own_rows(step):
+                """Ein Schritt von ``own_row`` über alle Sätze. Fehlt der Zeile ein Konto, sind verschiedene unbekannte Konten nicht zu unterscheiden: Den
+                Vermerk bekommt sie nur, wenn sie dem Satz sonst ganz gleicht und die Datei keinen zweiten solchen hat – ein späterer Lauf vertraut ihm."""
+                for index, (booking, coa, counter_coa, amount, number, text, _key) in in_known:
+                    row = own_row(booking, coa, counter_coa, amount, number, text, step) if index not in found else None
                     if row is not None:
                         group_rows(booking.group).remove(row)
                         found[index] = row
+                        if None in row[2:4] and step != 'noted' and (step != 'whole' or alike_in_file[places[index][0], text] > 1):
+                            guessed.add(index)
+
+            def take_open_rows():
+                """Zeilen mit einer leeren Kontoseite (``opened``): Erst bekommt jeder Satz die mit seinem Vermerk, dann jede ohne einen, der ihr bis auf das
+                Konto ganz gleicht – kommen dafür Sätze mit verschiedenen Konten in Frage, bleibt sie leer."""
+                waiting, by_source = defaultdict(lambda: defaultdict(deque)), {}       # Inhalt -> (Text, Konten …) -> Sätze ohne Zeile; Satznummer -> Satz
+                for index, (place, kind) in places.items():
+                    if index not in found:
+                        waiting[place][kind].append(index)
+                        by_source[prepared[index][0].source_id] = index
+
+                def meant(row, place):
+                    """Der Satz, dem die Zeile gehört, oder ``None``."""
+                    kinds = [kind for kind in waiting.get(place, ()) if opened(row, *kind)]
+                    if row[9] is not None:
+                        index = by_source.pop(row[9], None)
+                        return index if index is not None and places[index][0] == place and places[index][1] in kinds else None
+                    if len({kind[1:3] for kind in kinds}) != 1:
+                        return None
+                    return next((index for kind in kinds for index in iter_free(waiting[place][kind])), None)
+
+                def iter_free(queue):
+                    while queue:
+                        index = queue.popleft()
+                        if index not in found:
+                            yield index
+
+                for noted, (group, rows) in itertools.product((True, False), group_pools.items()):
+                    given = set()
+                    for row in rows:
+                        index = meant(row, (group, *row_content(row))) if None in row[2:4] and (row[9] is not None) is noted else None
+                        if index is not None:
+                            given.add(row[0])
+                            found[index] = fill_accounts(prepared[index][0], row, *prepared[index][1:3])
+                    rows[:] = [row for row in rows if row[0] not in given]
+
+            take_own_rows('noted')
+            take_own_rows('whole')
+            take_open_rows()
+            take_own_rows('text')
+            take_own_rows('any')
+            result['accounts_unclear'] += sum(None in row[2:4] for rows in group_pools.values() for row in rows)
             exact = {}
             for index, (booking, coa, counter_coa, amount, _number, text, _key) in in_known:
-                exact[index] = claim(booking, found[index]) if index in found else None
+                exact[index] = claim(booking, found[index], index not in guessed) if index in found else None
                 if index in found or (booking.legacy_account is None and booking.legacy_counter_account is None):
                     continue
                 # Ein Import bis 2.2.4 hat den Satz auf das Basiskonto geschrieben statt auf das Unterkonto: Die Zeile
@@ -1610,10 +1752,11 @@ class WisoFdbImportMixin:
                                       "AND s.SourceRow IS NOT NULL ORDER BY b.ID").fetchall():
                 noted_rows.setdefault(row[9], []).append(row)
             new_groups = []                                    # (Quellgruppe, Zeile): was die Zeile trägt, wenn kein Satz des Vorgangs draußen bleibt
-            for index, (booking, coa, counter_coa, amount, _number, text, _key) in enumerate(prepared):
+            for index, (booking, coa, counter_coa, amount, number, text, _key) in enumerate(prepared):
                 if exact.get(index) is not None or booking.source_id not in noted_rows:
                     continue
-                alike = [((row[1] == booking.date) + ((row[2], row[3]) == (coa, counter_coa)) + (abs(row[4] or 0) == abs(amount))
+                # Eine leere Kontoseite weicht nicht ab: Ein früherer Lauf kannte das Konto nicht
+                alike = [((row[1] == booking.date) + (row[2] in (None, coa) and row[3] in (None, counter_coa)) + (abs(row[4] or 0) == abs(amount))
                           + row_has_text(row, text), row) for row in noted_rows[booking.source_id]]
                 points, row = max(alike, key=lambda pair: pair[0])
                 if points < 3:
@@ -1621,6 +1764,11 @@ class WisoFdbImportMixin:
                 handled.add(row[0])
                 if booking.group:
                     new_groups.append((booking.group, row[0]))
+                if (row_content(row) == content(booking.date, amount, number, booking.tax_rate)
+                        and opened(row, text, coa, counter_coa, amount, booking.form)):
+                    exact[index] = claim(booking, fill_accounts(booking, row, coa, counter_coa))
+                    continue
+                result['accounts_unclear'] += any(stored is None and fresh is not None for stored, fresh in ((row[2], coa), (row[3], counter_coa)))
                 if row[1] == booking.date and (row[2], row[3]) == (coa, counter_coa) and abs(row[4] or 0) == abs(amount):
                     exact[index] = claim(booking, row)
                 else:
@@ -1914,21 +2062,26 @@ class WisoFdbImportMixin:
     def _insert_wiso_customers(self, customers, result):
         """Kunden übernehmen; die Kundennummer bleibt die aus WISO.
 
-        Returns die Zuordnung Kundennummer → Contacts.ID, die die Rechnungen
+        Returns die Zuordnung Kunde der Quelle (``WisoCustomer.source_id``) → Contacts.ID, die die Rechnungen
         brauchen. Vorhandene Kundennummern werden nicht angetastet – wer den
-        Kontakt in uBuchhaltung schon gepflegt hat, soll ihn behalten.
+        Kontakt in uBuchhaltung schon gepflegt hat, soll ihn behalten; heißt er in der App anders, nennt ihn ``customers_differ``.
+        Ein Kunde ohne Nummer oder mit der eines anderen Kunden der Datei wird nicht angelegt (``customers_refused``): Kein weiterer Lauf
+        erkennte ihn wieder. Seine Rechnungen kommen trotzdem, ohne Kontakt – die Anschrift steht in ihnen selbst.
         """
-        conn = self._get_connection()
-        try:
-            known = {row[0]: row[1] for row in conn.execute(
-                'SELECT CustomerNumber, ID FROM Contacts '
-                'WHERE CustomerNumber IS NOT NULL')}
-        finally:
-            conn.close()
-
+        known = {contact['CustomerNumber']: contact for contact in self.fetch_contacts() if contact['CustomerNumber'] is not None}
+        contacts, first = {}, {}                       # Kunde der Quelle -> Kontakt; Nummer -> der erste Kunde der Datei mit ihr
         for customer in customers:
-            number = str(customer.number) if customer.number is not None else None
-            if number is None or number in known:
+            if customer.number is None:
+                result['customers_refused'].append(customer_without_number(customer))
+                continue
+            number = str(customer.number)
+            if first.setdefault(number, customer) is not customer:
+                result['customers_refused'].append(customer_twice(customer, number, first[number]))
+                continue
+            if number in known:
+                contacts[customer.source_id] = known[number]['ID']
+                if note := customer_other_in_app(customer, number, known[number]['display_name']):
+                    result['customers_differ'].append(note)
                 continue
             try:
                 contact_id = self.insert_contact(
@@ -1942,6 +2095,10 @@ class WisoFdbImportMixin:
                     company_name=customer.company_name, tax_id=customer.vat_id,
                     first_name=customer.first_name, last_name=customer.last_name)
             except ContactRefused as refusal:       # doppelte Nummer oder Kürzel: der Klartext der eigenen Klasse
+                there = next((contact['ID'] for contact in self.fetch_contacts() if contact['CustomerNumber'] == number), None)
+                if there is not None:               # zugleich angelegt (ein zweiter Import): Es ist dieser Kunde
+                    contacts[customer.source_id] = there
+                    continue
                 result['errors'].append(
                     f'Kunde {number} ({customer.display_name}): {refusal}')
                 continue
@@ -1951,24 +2108,24 @@ class WisoFdbImportMixin:
                     f'Kunde {number} ({customer.display_name}): {CUSTOMER_FAILED}')
                 continue
             if contact_id:
-                known[number] = contact_id
+                contacts[customer.source_id] = contact_id
                 result['customers'] += 1
-        return known
+        return contacts
 
     def _insert_wiso_invoices(self, data, contacts, result):
-        """Rechnungen samt Positionen übernehmen.
+        """Rechnungen samt Positionen übernehmen, in EINER Transaktion (``BEGIN IMMEDIATE``): Bricht der Lauf ab, steht keine Rechnung ohne ihre
+        Positionen da – der nächste erkennte sie an der Nummer wieder und ließe sie so.
 
-        Der Absender steht in WISO nur einmal (Firmenstammdaten) und wird als
-        Momentaufnahme in jede Rechnung geschrieben – so hält es auch die
-        Rechnungsmaske von uBuchhaltung.
-
-        Die Rechnungsnummer ist der Wiedererkennungsschlüssel: was es schon
-        gibt, bleibt unverändert.
-        """
-        conn = self._get_connection()
-        try:
-            known = {row[0] for row in conn.execute(
-                'SELECT InvoiceNumber FROM Invoices')}
+        Die Rechnungsnummer ist der Wiedererkennungsschlüssel: Was es schon gibt, bleibt unverändert (``invoices_skipped``; steht es in der App mit
+        anderem Datum oder Betrag oder ohne Positionen, nennt es ``invoices_differ``). Nicht übernommen und immer genannt (``invoices_refused``): eine Rechnung ohne Nummer
+        oder Datum, die zweite der Datei mit derselben Nummer und jede, die sich nicht speichern lässt – sie hält die übrigen nicht auf
+        (Sicherungspunkt je Rechnung). Regeln und Texte: ``db/wiso_invoices.py``."""
+        result['invoices_refused'] += [invoice_label(invoice) for invoice in data.unusable_invoices]
+        with self.transaction() as tx:
+            conn = tx.conn
+            conn.execute('BEGIN IMMEDIATE')
+            known = {row[0]: row[1:] for row in conn.execute(
+                'SELECT InvoiceNumber, InvoiceDate, SumGross, EXISTS (SELECT 1 FROM InvoiceItems WHERE InvoiceId = Invoices.ID) FROM Invoices')}
             # Die eigene Firma steht als Kontakt vom Typ 'own' im Stamm; die
             # Rechnung verweist darauf und führt den Absender zusätzlich als
             # Momentaufnahme, damit spätere Änderungen alte Belege nicht ändern.
@@ -1982,74 +2139,40 @@ class WisoFdbImportMixin:
                 'SELECT ID, BankName, Number, BIC FROM Accounts '
                 "WHERE COALESCE(IsCash, 0) = 0 AND COALESCE(Number, '') != '' "
                 'ORDER BY ID LIMIT 1').fetchone()
-        finally:
-            conn.close()
-        own_company_id = own[0] if own else None
-        if bank is None:
-            result['invoice_warnings'].append(
-                'Kein Geschäftskonto mit IBAN in der Kontenverwaltung – die '
-                'Rechnungen bleiben ohne Bankverbindung')
-
-        company = data.company
-        for invoice in data.invoices:
-            if invoice.number in known:
-                result['invoices_skipped'] += 1
-                continue
-            due = None
-            if invoice.date and invoice.payment_days:
-                due = (datetime.date.fromisoformat(invoice.date)
-                       + datetime.timedelta(days=invoice.payment_days)).isoformat()
-            invoice_id = self.insert_invoice({
-                'invoice_number': invoice.number,
-                'invoice_date': invoice.date,
-                'own_company_id': own_company_id,
-                'seller_name': (company.name if company else '') or 'unbekannt',
-                'seller_company': (company.company if company else '') or 'unbekannt',
-                'seller_street': company.street if company else '',
-                'seller_postal_code': company.postal_code if company else '',
-                'seller_city': company.city if company else '',
-                'seller_country': company.country if company else 'DE',
-                'seller_vat_id': company.vat_id if company else '',
-                'seller_email': company.email if company else '',
-                'seller_phone': company.phone if company else '',
-                'customer_id': contacts.get(str(invoice.customer_number)),
-                'buyer_name': invoice.buyer_name or 'unbekannt',
-                'buyer_company': invoice.buyer_company or '',
-                'buyer_street': invoice.buyer_street,
-                'buyer_postal_code': invoice.buyer_postal_code,
-                'buyer_city': invoice.buyer_city,
-                'buyer_country': invoice.buyer_country,
-                'delivery_date': invoice.delivery_date,
-                'payment_due_date': due,
-                'bank_account_id': bank[0] if bank else None,
-                'bank_name': bank[1] if bank else None,
-                'bank_iban': bank[2] if bank else None,
-                'bank_bic': bank[3] if bank else None,
-                'tax_rate': invoice.tax_rate,
-                'sum_net': invoice.sum_net, 'tax_amount': invoice.tax_amount,
-                'sum_gross': invoice.sum_gross,
-                # Bezahlt heißt: nichts mehr offen.
-                'amount_due': 0 if invoice.status == 'paid' else invoice.sum_gross,
-                'status': invoice.status,
-                'intro_text': invoice.intro_text or None,
-                'closing_text': invoice.closing_text or None,
-            })
-            known.add(invoice.number)
-            result['invoices'] += 1
-            for item in invoice.items:
-                self.insert_invoice_item({
-                    'invoice_id': invoice_id, 'position': item.position,
-                    'description': item.description or '(ohne Bezeichnung)',
-                    'quantity': item.quantity, 'unit': item.unit,
-                    'price_per_unit': item.price_per_unit,
-                    'total_net': item.total_net,
-                    'tax_rate': item.tax_rate if item.tax_rate is not None
-                    else invoice.tax_rate,
-                })
-                result['invoice_items'] += 1
-            for warning in invoice.warnings:
-                result['invoice_warnings'].append(
-                    f'Rechnung {invoice.number}: {warning}')
+            first = {}                                 # Nummer -> die erste Rechnung der Datei mit ihr
+            for invoice in data.invoices:
+                if first.setdefault(invoice.number, invoice) is not invoice:
+                    result['invoices_refused'].append(invoice_twice(invoice, first[invoice.number]))
+                    continue
+                if invoice.number in known:
+                    result['invoices_skipped'] += 1
+                    if note := invoice_other_in_app(invoice, *known[invoice.number]):
+                        result['invoices_differ'].append(note)
+                    continue
+                if not readable_amounts(invoice):
+                    result['invoices_refused'].append(f'{invoice_label(invoice)}: {INVOICE_UNREADABLE}')
+                    continue
+                due, warning = due_date(invoice)
+                logged = len(tx.log)
+                conn.execute('SAVEPOINT wiso_invoice')
+                try:
+                    invoice_id = self.insert_invoice(invoice_fields(
+                        invoice, data.company, own[0] if own else None, bank, contacts.get(invoice.customer_source_id), due), tx=tx)
+                    for item in invoice.items:
+                        self.insert_invoice_item(item_fields(invoice, item, invoice_id), tx=tx)
+                except Exception:
+                    traceback.print_exc()
+                    conn.execute('ROLLBACK TO wiso_invoice')
+                    del tx.log[logged:]
+                    result['invoices_refused'].append(f'{invoice_label(invoice)}: {INVOICE_FAILED}')
+                else:
+                    result['invoices'] += 1
+                    result['invoice_items'] += len(invoice.items)
+                    result['invoice_warnings'] += [f'Rechnung {invoice.number}: {text}' for text in (*invoice.warnings, warning) if text]
+                conn.execute('RELEASE wiso_invoice')
+        if bank is None and result['invoices']:
+            result['invoice_warnings'].insert(0, 'Kein Geschäftskonto mit IBAN in der Kontenverwaltung – die '
+                                                 'Rechnungen bleiben ohne Bankverbindung')
 
     def _link_wiso_invoice_payments(self, data, result):
         """Zahlungen ihren Rechnungen zuordnen – über WISOs ``INVID``, in EINER Transaktion (``BEGIN IMMEDIATE``).
@@ -2088,7 +2211,7 @@ class WisoFdbImportMixin:
         from importers.wiso_fdb import DEFAULT_LIQUID_ACCOUNTS
 
         liquid = set(DEFAULT_LIQUID_ACCOUNTS) | self._liquid_skr_accounts()
-        invoices = {invoice.source_id: invoice for invoice in data.invoices if invoice.source_id is not None}
+        invoices = {invoice.source_id: invoice for invoice in data.invoices if invoice.source_id is not None and gross_minor(invoice) is not None}
         in_app = {}                                   # Nummer -> die Rechnung der Datei, die :meth:`_insert_wiso_invoices` anlegt: die erste
         for source_id, invoice in invoices.items():
             in_app.setdefault(invoice.number, source_id)
@@ -2114,7 +2237,7 @@ class WisoFdbImportMixin:
 
             in_file = {}                              # Rechnung -> (Rechnung der Datei, ihre Zahlungen und Umbuchungen)
             app_ids = {source_id: stock[number][0] for number, source_id in in_app.items() if number in stock}                    # INVID -> Rechnung
-            source_gross = {invoice_id: to_minor(invoices[source_id].sum_gross or 0) for source_id, invoice_id in app_ids.items()}
+            source_gross = {invoice_id: gross_minor(invoices[source_id]) for source_id, invoice_id in app_ids.items()}
             given = {booking_id: {app_ids[source_id] for source_id in ids if source_id in app_ids} for booking_id, ids in named.items()}
             for source_id, bookings in wanted.items():
                 invoice = invoices[source_id]

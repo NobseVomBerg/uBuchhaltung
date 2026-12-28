@@ -232,10 +232,20 @@
 - `OdsFile.rows` liefert je Satz den letzten **abgeschlossenen** Stand, nicht die oberste Version. Zustand aus den TIP-Seiten
   (2 Bit je Transaktion, 3 = abgeschlossen; Transaktion 0 gilt als abgeschlossen); zurück über die Rückzeiger; `R_DELTA` →
   Vorversion ist Differenzstrom (`apply_diff`). Kein Rückzeiger oder abgeschlossen gelöscht: Satz gibt es nicht.
-- Gezählt, nichts verschwiegen: `version_stats` → `uncommitted_records`, `unreadable_versions` (kein Blocker),
-  `unknown_tx_state`. Tests: `tests/fixtures/firebird/`, `tests/fdb_builder.py`. Nicht aufweichen.
+- Gezählt, nichts verschwiegen: `version_stats` → `uncommitted_records`, `unreadable_versions` (kein Blocker; auch ein Satz, dessen Fortsetzung oder
+  Format fehlt – nie als halber Satz geliefert), `unknown_tx_state`. Tests: `tests/fixtures/firebird/`, `tests/fdb_builder.py`. Nicht aufweichen.
+- **Eine unvollständige Datei wird nie halb importiert – nicht aufweichen.** Jede Seite, auf die das Gelesene verweist, muss da sein (`OdsFile._named_page`,
+  so prüft es auch Firebird): Zeiger- und Datenseite mit der Nummer ihrer Tabelle und ihrem Platz darin, Blobseite mit der ersten Seite ihres Blobs und
+  ihrem Platz, die TIP-Seiten, die `RDB$PAGES` nennt, jede mit der richtigen folgenden. Fehlt eine (`missing_pages`: abgebrochene Kopie, Kopie während WISO schrieb), lehnt der Import die
+  Datei ab, bevor er schreibt (`WISO_FDB_INCOMPLETE`, `incomplete`), auch die zweite. Ein Text, der kürzer ist als seine Länge, ohne dass eine Seite fehlt:
+  übernommen und gezählt (`cut_texts`).
+- Nach Löschungen nennt eine Zeigerseite weniger Seiten, als sie Plätze hat: Die Satznummern der nächsten zählen ab dem vollen Blatt (`pages_per_pointer`) –
+  sonst hängen die Texte an den falschen Sätzen. Ein Blob ist ein Strom (`R_STREAM`) oder besteht aus Segmenten mit je zwei Bytes Länge, die zur Grenze zählen.
+  `tests/test_wiso_fdb_completeness.py`
+- **Die zweite Datei (`DB0.FDB`) wird nie übergangen:** Ist sie kein Standard-Kontenrahmen (keine Firebird-Datei, weder `BAS_FINACC_PLAN` noch
+  `FINT_EXTERNDEFS`), importiert der Lauf nichts (`StandardChartError`, `WISO_FDB_STANDARD_UNREADABLE`).
 - **Grenzen des Lesers** (`MAX_RECORD_BYTES`, `MAX_FRAGMENTS`, `MAX_BLOB_BYTES`, `PAGE_SIZES`; die Datei kommt aus einem Upload): ein Satz höchstens 1 MiB entpackt, ein Blob höchstens 256 MiB,
-  keine Seite und kein Fragment doppelt (eine Kette höchstens 4096 Glieder), Seitengröße 1–32 KB. Sonst `OdsLimit`: feste Ablehnung (`WISO_FDB_LIMIT`, „Es wurde nichts importiert“), nie gekürzt – auch ein Standard-Kontenrahmen
+  die Blobs einer Tabelle zusammen höchstens so groß wie die Datei, keine Seite und kein Fragment doppelt (eine Kette höchstens 4096 Glieder), Seitengröße 1–32 KB. Sonst `OdsLimit`: feste Ablehnung (`WISO_FDB_LIMIT`, „Es wurde nichts importiert“), nie gekürzt – auch ein Standard-Kontenrahmen
   (`DB0.FDB`) und die Nebentabelle der DATEV-Nummern (`SYS_FINACCSYSTEMS`) außerhalb der Grenzen werden nie übergangen. `tests/test_wiso_fdb_limits.py`
 
 ### Konten
@@ -440,7 +450,13 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   andere gleiche – nie eine mit dem Vermerk eines anderen Satzes der Datei: Fehlt die eigene, trüge er sonst dessen Zahlung.
 - **Zeile ohne Quellgruppe, aber mit Vermerk:** Sie gehört ihrem Satz, wenn höchstens eines von Datum, Konten, |Betrag| und Text abweicht; sonst wird er
   neu angelegt.
-- **Eine Änderung innerhalb einer weiter bestehenden Buchungsgruppe bemerkt der Import nicht.**
+- **Leere Kontoseite nachtragen** (`accounts_filled`): Kannte ein früherer Lauf das Konto nicht (kein `DB0.FDB`) und nennt die Datei es jetzt, bekommt die
+  Zeile es – nur die leere Seite, nur wenn sonst alles gleicht (Datum, Betrag, Text, Beleg-Nr., Steuersatz, die andere Seite) und der Satz mit dem Konto
+  dieselbe Form hat. Ist es ein Zahlungskonto, bleibt die Zeile und steht in `form_conflicts`. **Nichts raten – nicht lockern:** Trägt die Zeile keinen
+  Vermerk und kommen Sätze mit verschiedenen Konten in Frage, bleibt sie leer; und einer Zeile ohne Konto schreibt der Import einen Vermerk nur, wenn sie
+  dem Satz sonst ganz gleicht und die Datei keinen zweiten solchen hat – der nächste Lauf vertraut ihm. Sonst bekäme eine Buchung still das Konto einer
+  anderen. Was leer bleibt, obwohl die Datei ein Konto nennt, zählt `accounts_unclear`. `tests/test_wiso_fdb_late_accounts.py`
+- **Eine Änderung innerhalb einer weiter bestehenden Buchungsgruppe bemerkt der Import nicht** – außer der leeren Kontoseite.
 - **In der App gelöscht:** Ein Satz, dessen Gruppe noch andere Zeilen in der App hat, bleibt weg; war es die letzte Zeile der Gruppe, kennt die App die
   Gruppe nicht mehr, und der nächste Lauf legt den Satz wieder an (der Hinweis über dem Formular sagt es, `STOCK_NOTICE_WISO_ROWS`).
 - Grenzen: Die Suche braucht dieselben Konten (Basiskonto-Altbestand, Altzeilen auf 1000–1099: neu angelegt, Altzeile gemeldet,
@@ -454,6 +470,10 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
   eingeklappten Gruppen mit der Zahl ihrer Punkte (`_notice_groups`): „Bitte prüfen“ (in Warnfarbe, zuerst) und „Hinweise“. Jeder Punkt trägt seine
   Art (`_import_notice_items`: `warn` oder `info`); ein neuer Punkt, der nachzusehen ist, gehört zu `warn` – kein Punkt entfällt, nur weil er
   eingeklappt ist. Der Kasten des Textimports zeigt dieselben Texte offen. `tests/test_wiso_fdb_result_box.py`.
+- **Was fehlt, steht im Ergebnis:** `errors`, nicht übernommene und abweichende Rechnungen und Kunden (`_FDB_LISTS`), leere Kontoseiten (`accounts_unclear`,
+  `unresolved_accounts`), gekürzte Texte; die Meldung nach dem Lauf zählt Ausgelassenes (`refused`) und ist dann gelb.
+- **Ein Lauf, der scheitert, ersetzt das gespeicherte Ergebnis** (`failed`: der feste Satz der Meldung) – der Kasten zeigte sonst das des vorigen Laufs. Hatte
+  er schon geschrieben, nennt `WISO_FDB_ABORTED`, was dazugekommen ist: gezählt am Bestand (`wiso_import_counts`), nicht aus den Zählern des Laufs.
 - **Dateien kommen als Upload (`server/wiso_upload.py`), einen Serverpfad nimmt der Import nicht entgegen:** `DB1.FDB` (Pflicht),
   optional `DB0.FDB`, roher Body über `POST /wiso/fdb-upload?slot=client|standard[&upload=<Kennung>]`; das Formular nennt danach
   nur die Kennung (`upload`).
@@ -565,9 +585,20 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 
 ### Rechnungen
 
-- Positionstext: RTF-Blob (`ARTDESCR`) an der Auftragsposition, auf die `ORDPOSID` zeigt. Einheiten: UN/ECE-Code aus
-  `SUP_ARTICLES_UNITS.OPENTRANSCODE`. Kunden behalten ihre WISO-Nummer; Sammelposten („(alle)“, nicht-positive Id) sind keine
-  Kunden.
+- Positionstext: Blob (`ARTDESCR`, Text oder RTF) an der Auftragsposition, auf die `ORDPOSID` zeigt. Einheiten: UN/ECE-Code aus
+  `SUP_ARTICLES_UNITS.OPENTRANSCODE`. RTF (`rtf.py`): Zeichen jenseits der Codepage samt Ersatzzeichen (`\uN`, `\ucN`); eine einzelne Hälfte eines Zeichens
+  wird U+FFFD – die Datenbank nähme sie nicht.
+- **Alle Rechnungen entstehen in EINER Transaktion, jede mit ihren Positionen** (Sicherungspunkt je Rechnung): Eine Rechnung ohne Positionen erkennte der
+  nächste Lauf an der Nummer wieder und ließe sie so. Eine, die sich nicht speichern lässt, hält die übrigen nicht auf. Regeln und Sätze: `db/wiso_invoices.py`
+  (rein).
+- **Nichts wird still ausgelassen:** ohne Nummer, ohne Datum, zweite Rechnung mit derselben Nummer (die erste zählt, auch für die Zahlungen), ein Betrag, eine
+  Menge oder ein Steuersatz, mit dem sich nicht rechnen lässt (`money.is_amount`), nicht speicherbar → `invoices_refused`. Unter der Nummer steht in der App ein anderes Datum, ein anderer Betrag oder keine Position → `invoices_differ`; die
+  Rechnung der App bleibt. Ein Zahlungsziel, das keinen Tag ergibt: ohne Fälligkeit, mit Hinweis.
+- Steuer: `VAT1` + `VAT2`, der Satz ist der erste mit Steuer (`VAT2PERC` ist vorbelegt und zählt nur mit Betrag). Zwei Sätze oder Summen, die nicht aufgehen:
+  übernommen, wie sie sind, mit Hinweis (`_tax_warnings`).
+- Kunden behalten ihre WISO-Nummer; Sammelposten („(alle)“, nicht-positive Id) sind keine Kunden. Ohne Nummer oder mit der eines anderen Kunden der Datei: nicht
+  angelegt und genannt (`customers_refused`) – seine Rechnungen hängen an keinem Kontakt, nie an dem des anderen. Heißt der Kontakt der App anders, bleibt er
+  (`customers_differ`). `tests/test_wiso_invoices.py`
 - **Zahlungen** (`link_wiso_invoice_payments`, nach dem Abgleich; was zuzuordnen ist, entscheidet `db/wiso_payments.py` rein): Eine Zuordnung nennt den Satz
   oder seine Bankbewegung, je nachdem, was es beim Zuordnen gab. Gesucht wird darum an **allen** Buchungen einer Zahlung (Satz über den Vermerk der Quelle,
   seine Bewegung, die Bewegung ihres Umsatzes), bevor eine neue entsteht – sonst stünde sie doppelt an der Rechnung. Nicht lockern.

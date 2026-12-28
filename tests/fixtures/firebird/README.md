@@ -20,3 +20,15 @@ liefern muss –, `as_stored_today` das, was ein Leser liefert, der einfach die 
 enthält 8 Sätze aus nicht abgeschlossenen Vorgängen, die 8k-Datei 3.
 
 Die Tests (`tests/test_wiso_fdb_committed_versions.py`) entpacken die Dateien nach `tmp_path`.
+
+## Texte und Zeigerseiten
+
+`firebird3_blobs_4k.fdb.gz` (Firebird 3.0, Seitengröße 4096, Inhalt erfunden) zeigt, was ein selbst gebauter Bestand nicht zeigt; angelegt mit
+`firebird3_blobs_4k.create.sql`:
+
+- Tabelle `A` braucht so viele Seiten, dass sie zwei Zeigerseiten hat. Danach sind die Sätze 740 bis 800 gelöscht: Die erste Zeigerseite nennt nur noch 752
+  statt 808 Seiten. `MEMO` ist ab Satz 700 gefüllt (`Memo <ID>` und 300-mal `xyz`).
+- Tabelle `B`, `MEMO`: Satz 1001 aus 8000 Segmenten zu je einem Zeichen (dazu je zwei Bytes für die Länge), 1002 aus einem Segment, 2001 und 2002 als
+  Strom ohne Segmente (über den Python-Treiber geschrieben, SQL kann das nicht).
+
+`tests/test_wiso_fdb_completeness.py` prüft daran außerdem, dass in einer ganzen Datei keine Seite als fehlend gilt.

@@ -27,6 +27,7 @@ NIE alle Module gleichzeitig laden.
 | `wiso_fdb_import.py` | WISO-Datenbank-Import (Mixin `WisoFdbImportMixin`; Abbildung auf `Bookings`, `Assets`, `AssetDepreciations`; die Datei liest `importers/wiso_fdb`) |
 | `wiso_payments.py` | WISO-Datenbank-Import, Zahlungen an den Rechnungen, rein (kein DB-Zugriff): was steht schon, was fehlt, was passt nicht (`plan_payments`, Hinweistexte) |
 | `wiso_assets.py` | WISO-Datenbank-Import, Anlagen in einem vorhandenen Bestand, rein (kein DB-Zugriff): wiedererkennen (`match_assets`), abgleichen (`merge_asset`), Hinweistexte |
+| `wiso_invoices.py` | WISO-Datenbank-Import, Rechnungen und Kunden, rein (kein DB-Zugriff): Felder für `insert_invoice`, Fälligkeit, Sätze zu Ausgelassenem und Abweichendem |
 | `accounts.py` | Bankkonten + Kontenrahmen/SKR (`*_chart_of_accounts`, `get_coa_id_by_account_number`, `get_coa_id_to_number_map`) + DATEV-Helfer (`fetch_bookings_range`, `LEDGER_ROWS_WHERE`: das `WHERE` der Zeilen von Export und Summen- und Saldenliste; Steuerdatum und Merkmal „exportiert“ in EINER Transaktion: `mark_datev_export`, `exported_booking_ids`, Tabelle `BookingExports`; Angaben der Quelle zum Export: `get_booking_sources`, Tabelle `BookingSources`) |
 | `assets.py` | Anlagen, Kategorien, AfA-Plan/-Buchung |
 | `contacts.py` | Kontakte (normalisiert), Adressen, Personen/Firmen, Besteuerungsart der eigenen Firma (`vat_method`, `get_vat_method`, `VAT_METHODS`) |
