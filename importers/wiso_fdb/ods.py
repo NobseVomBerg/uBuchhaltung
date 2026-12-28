@@ -36,6 +36,11 @@ abgeschlossen angelegten dazu. Der Leser geht deshalb von der obersten Version
 der neueren, siehe :func:`apply_diff`). Was dabei auffällt, zählt
 :meth:`OdsFile.version_stats` – nichts davon wird still hingenommen.
 
+**Vollständigkeit.** Eine Zeigerseite nennt die Datenseiten ihrer Tabelle, ein Blob seine Seiten. In einer ganzen Datei ist jede davon da, auch
+eine leere: vom richtigen Typ, mit der Nummer ihrer Tabelle und ihrem Platz darin (so prüft es auch Firebird selbst). Fehlt eine – die Kopie brach
+ab, oder WISO schrieb währenddessen –, fehlen die Sätze darauf. Der Leser liest weiter und merkt sich die Seite (:meth:`OdsFile.missing_pages`); wer
+schreibt, fragt danach und lehnt die Datei ab.
+
 Ungeprüft (die vorhandenen Dateien haben keine so hohen Transaktionsnummern; nach ``ods.h``
 umgesetzt): das Flag ``rhd_long_tranum``. Die oberen 16 Bit der Transaktionsnummer stehen dann
 bei Offset 14 des Satzkopfs, und die Nutzdaten beginnen bei 16 (bei einem fragmentierten Satz
@@ -46,6 +51,7 @@ wie sonst bei 22).
 ``MAX_BLOB_BYTES`` (keine Seite doppelt), die Seitengröße ist eine aus ``PAGE_SIZES``. Wer darüber liegt, bekommt
 :class:`OdsLimit` – die Datei wird nicht gelesen, nie gekürzt. Die Grenzen werden bei jedem Aufruf gelesen.
 """
+import functools
 import os
 import struct
 
@@ -56,6 +62,8 @@ P_HEADER, P_PIP, P_TIP, P_POINTER, P_DATA, P_ROOT, P_INDEX, P_BLOB = 1, 2, 3, 4,
 R_DELETED, R_CHAIN, R_FRAGMENT, R_INCOMPLETE = 1, 2, 4, 8
 R_BLOB, R_DELTA, R_LARGE, R_DAMAGED = 16, 32, 64, 128
 R_LONG_TRANUM = 1024
+#: Nur an einem Blob (``R_BLOB``): Er liegt als Strom da, ohne die Längenpräfixe der Segmente. An einem Satz heißt dasselbe Bit ``R_DELTA``.
+R_STREAM = 32
 
 #: Zustand einer Transaktion in der TIP-Seite (``tra_*`` in ``ods.h``).
 TRA_ACTIVE, TRA_LIMBO, TRA_DEAD, TRA_COMMITTED = 0, 1, 2, 3
@@ -66,6 +74,9 @@ TRA_ACTIVE, TRA_LIMBO, TRA_DEAD, TRA_COMMITTED = 0, 1, 2, 3
 HEAD, HEAD_F, HEAD_LONG = 13, 22, 16
 F_PAGE_OFF, F_LINE_OFF = 16, 20
 TRA_HIGH_OFF = 14
+
+#: Kopf einer Zeigerseite; danach je Datenseite 4 Byte für ihre Nummer und 1 Byte für ihre Flags.
+POINTER_HEAD = 32
 
 #: Die ersten 20 Byte einer TIP-Seite sind Seitenkopf (16) und ``tip_next`` (4); danach 2 Bit je Transaktion.
 TIP_HEAD = 20
@@ -173,6 +184,8 @@ class OdsFile:
         # Satznummern zählen seitenweise: so viele Sätze passen maximal auf
         # eine Datenseite (Slot 4 Byte + kleinster Satzkopf 13 Byte).
         self.max_records = (self.page_size - 24) // 17
+        # Ebenso die Datenseiten: so viele nennt eine Zeigerseite (in ganzen Blöcken zu acht).
+        self.pages_per_pointer = (self.page_size - POINTER_HEAD) // 5 & ~7
         self._cache_limit = cache_pages
         self._cache = {}
         self._pages_of = {}
@@ -181,8 +194,6 @@ class OdsFile:
         self._uncommitted = set()
         self._unreadable = set()
         self._unknown = set()
-        # Je TIP-Seite (Sequenznummer) ihre Zustandsbytes, einmal gelesen – nicht über den Seitenpuffer, der sich leert
-        self._tips = {}
         self._per_tip = (self.page_size - TIP_HEAD) * 4
         self._heads, self._tip_pages = self._read_pages_relation()
 
@@ -212,21 +223,56 @@ class OdsFile:
         self._cache[number] = data
         return data
 
-    def _pointer_chain(self, first):
+    @functools.cached_property
+    def _missing(self):
+        """Nummern der Seiten, auf die die Datei verweist und die nicht da sind (:meth:`missing_pages`)."""
+        return set()
+
+    @functools.cached_property
+    def _cut_blobs(self):
+        """``(Relation, Satznummer)`` der Blobs, die sich nicht ganz lesen ließen (:meth:`cut_blobs`)."""
+        return set()
+
+    def _named_page(self, number, page_type):
+        """Die Seite ``number``, auf die die Datei als Seite vom Typ ``page_type`` verweist. ``None``, wenn sie es nicht ist – hinter dem Ende der
+        Datei, abgeschnitten, eine andere Seite: Sie fehlt dann (:meth:`missing_pages`)."""
+        page = self.page(number)
+        if len(page) == self.page_size and page[0] == page_type:
+            return page
+        self._missing.add(number)
+        return None
+
+    def missing_pages(self):
+        """Wie viele Seiten fehlen, auf die die bisher gelesenen Tabellen und Blobs verweisen: Die Datei ist unvollständig oder beschädigt, und was
+        darauf stand, hat der Leser nicht geliefert. Entsteht beim Lesen – nach dem Lesen aller Tabellen fragen."""
+        return len(self._missing)
+
+    def cut_blobs(self):
+        """Wie viele der gelesenen Blobs kürzer sind als ihre Länge oder ganz fehlen."""
+        return len(self._cut_blobs)
+
+    def _pointer_chain(self, first, relation_id):
         """``ppg_next``-Kette abgehen; Ergebnis ist die Datenseitenfolge.
 
         Nullen bleiben als Lücken erhalten – der Index in der Liste ist die
-        Sequenznummer, aus der sich Satznummern errechnen.
+        Sequenznummer, aus der sich Satznummern errechnen. Jede Zeigerseite steht dabei
+        für gleich viele Plätze (``pages_per_pointer``), auch wenn sie weniger nennt: Nach
+        Löschungen am Ende einer Zeigerseite zählt sie die leeren Plätze nicht mehr mit.
         """
         pages, seen, number = [], set(), first
-        while number and number not in seen:
-            seen.add(number)
-            page = self.page(number)
-            if len(page) < 32 or page[0] != P_POINTER:
+        while number:
+            page = self._named_page(number, P_POINTER) if number not in seen else None
+            if page is None:
+                self._missing.add(number)              # auch eine Kette, die auf sich zurückführt: Ihr Rest ist nicht zu finden
                 break
-            _seq, nxt, count, _rel = struct.unpack_from('<IIHH', page, 16)
-            count = min(count, (len(page) - 32) // 4)
-            pages += list(struct.unpack_from(f'<{count}I', page, 32))
+            sequence, nxt, count, relation = struct.unpack_from('<IIHH', page, 16)
+            if relation != relation_id or sequence != len(seen):
+                self._missing.add(number)
+                break
+            seen.add(number)
+            pages += [0] * (sequence * self.pages_per_pointer - len(pages))
+            count = min(count, (len(page) - POINTER_HEAD) // 4)
+            pages += struct.unpack_from(f'<{count}I', page, POINTER_HEAD)
             number = nxt
         return pages
 
@@ -239,10 +285,10 @@ class OdsFile:
         und die nennt diese Tabelle (Seitentyp 3, je Sequenznummer eine Seite).
         """
         heads, tips = {}, {}
-        for page_no in self._pointer_chain(self.pages_pointer):
+        for place, page_no in enumerate(self._pointer_chain(self.pages_pointer, 0)):
             if not page_no:
                 continue
-            for _line, flags, _fmt, data in self.raw_records(page_no, 0):
+            for _line, flags, _fmt, data in self.raw_records(page_no, 0, place):
                 if flags & SKIP_FLAGS:
                     continue
                 row = self.decompress(data)
@@ -267,20 +313,25 @@ class OdsFile:
         """Datenseiten einer Relation; Listenindex = Sequenznummer."""
         if relation_id not in self._pages_of:
             head = self._heads.get(relation_id)
-            self._pages_of[relation_id] = self._pointer_chain(head) if head else []
+            self._pages_of[relation_id] = self._pointer_chain(head, relation_id) if head else []
         return self._pages_of[relation_id]
 
     # ------------------------------------------------------------------
     # Transaktionen
     # ------------------------------------------------------------------
-    def _tip(self, sequence):
-        """Zustandsbytes (ab Byte 20) der TIP-Seite Nr. ``sequence``; ``None``, wenn sie sich nicht lesen lässt:
-        keine Seite in ``RDB$PAGES``, außerhalb der Datei, nicht vom Typ TIP oder zu kurz."""
-        if sequence not in self._tips:
-            page_no = self._tip_pages.get(sequence)
-            page = self.page(page_no) if page_no else b''
-            self._tips[sequence] = page[TIP_HEAD:] if len(page) > TIP_HEAD and page[0] == P_TIP else None
-        return self._tips[sequence]
+    @functools.cached_property
+    def _tips(self):
+        """Je TIP-Seite, die ``RDB$PAGES`` nennt (Sequenznummer), ihre Zustandsbytes ab Byte 20 – einmal gelesen, nicht über den Seitenpuffer, der sich
+        leert. Eine, die es nicht ist oder auf eine andere folgende verweist als ``RDB$PAGES`` (``tip_next``, Byte 16; so prüft es auch Firebird), steht nicht
+        darin und fehlt (:meth:`missing_pages`): Welche Sätze abgeschlossen sind, sagt die Datei nicht mehr."""
+        tips = {}
+        for sequence, number in self._tip_pages.items():
+            page = self._named_page(number, P_TIP)
+            if page is not None and struct.unpack_from('<I', page, 16)[0] not in (0, self._tip_pages.get(sequence + 1)):
+                self._missing.add(number)
+            elif page is not None:
+                tips[sequence] = page[TIP_HEAD:]
+        return tips
 
     def tra_state(self, tra):
         """Zustand der Transaktion ``tra`` aus den TIP-Seiten (``TRA_ACTIVE`` … ``TRA_COMMITTED``).
@@ -291,8 +342,8 @@ class OdsFile:
         if not tra:
             return TRA_COMMITTED
         sequence, index = divmod(tra, self._per_tip)
-        tip = self._tip(sequence)
-        if tip is None or index >> 2 >= len(tip):
+        tip = self._tips.get(sequence, b'')
+        if index >> 2 >= len(tip):
             return None
         return tip[index >> 2] >> ((index & 3) << 1) & 3
 
@@ -303,7 +354,8 @@ class OdsFile:
         * ``uncommitted`` – die oberste Version war nicht abgeschlossen (WISO war geöffnet oder wurde nicht sauber beendet):
           geliefert wurde der letzte abgeschlossene Stand oder, wenn es keinen gibt, nichts.
         * ``unreadable`` – die Kette der Vorversionen ließ sich nicht bis zu einem abgeschlossenen Stand zurückverfolgen
-          (Rückzeiger ins Leere, Differenz nicht anwendbar, Schleife): der Satz fehlt.
+          (Rückzeiger ins Leere, Differenz nicht anwendbar, Schleife), eine Fortsetzung des Satzes fehlt oder sein Format, oder sein Platz
+          weist über die Seite hinaus: der Satz fehlt.
         * ``unknown`` – der Zustand einer Transaktion ließ sich nicht lesen: der Satz wurde gelesen, wie er in der Datei steht.
 
         Die Zahlen entstehen beim Lesen – wer sie braucht, fragt nach dem Lesen aller Tabellen.
@@ -311,29 +363,37 @@ class OdsFile:
         return {'uncommitted': len(self._uncommitted), 'unreadable': len(self._unreadable),
                 'unknown': len(self._unknown)}
 
+    def note_unreadable(self, relation_id, place):
+        """Der Satz Nr. ``place``, den :meth:`rows` zu dieser Relation liefert, lässt sich nicht deuten (kein Format) – zählt wie einer ohne lesbare
+        Version (``unreadable``)."""
+        self._unreadable.add((relation_id, place))
+
     # ------------------------------------------------------------------
     # Sätze
     # ------------------------------------------------------------------
-    def _slots(self, page_no, relation_id=None):
-        """Belegte Slots einer Datenseite als ``(line, rohbytes)`` – samt Satzkopf."""
-        page = self.page(page_no)
-        if len(page) < 24 or page[0] != P_DATA:
+    def _slots(self, page_no, relation_id, place):
+        """Belegte Slots einer Datenseite als ``(line, rohbytes)`` – samt Satzkopf. Eine Zeigerseite nennt sie als Seite Nr. ``place`` der Relation:
+        Ist sie es nicht, fehlt sie (:meth:`missing_pages`)."""
+        page = self._named_page(page_no, P_DATA)
+        if page is None:
             return
-        _seq, relation, count = struct.unpack_from('<IHH', page, 16)
-        if relation_id is not None and relation != relation_id:
+        sequence, relation, count = struct.unpack_from('<IHH', page, 16)
+        if relation != relation_id or sequence != place:
+            self._missing.add(page_no)
             return
         count = min(count, (len(page) - 24) // 4)
         for line in range(count):
             offset, length = struct.unpack_from('<HH', page, 24 + line * 4)
-            if not length or offset + length > len(page):
+            if not length:
                 continue
-            record = page[offset:offset + length]
-            if len(record) >= HEAD:
-                yield line, record
+            if length < HEAD or offset + length > len(page):           # kein ganzer Satz auf dieser Seite
+                self._unreadable.add(page_no << 16 | line)
+                continue
+            yield line, page[offset:offset + length]
 
-    def raw_records(self, page_no, relation_id=None):
+    def raw_records(self, page_no, relation_id, place):
         """Slots einer Datenseite als ``(line, flags, format, daten)``."""
-        for line, record in self._slots(page_no, relation_id):
+        for line, record in self._slots(page_no, relation_id, place):
             flags = struct.unpack_from('<H', record, 10)[0]
             head = HEAD_F if flags & R_INCOMPLETE else HEAD
             yield line, flags, record[12], record[head:]
@@ -387,8 +447,8 @@ class OdsFile:
         """Fragmentkette eines übergroßen Satzes zusammensetzen.
 
         Der ganze Satz hat höchstens ``MAX_RECORD_BYTES`` entpackt, die Kette höchstens ``MAX_FRAGMENTS`` Glieder, und jedes Fragment steht
-        nur einmal darin (``OdsLimit``): Eine Kette, die auf sich zurückführt, ergäbe sonst den Satz viele tausend Mal. Fehlt eine
-        Fortsetzung oder ist sie zu kurz, endet die Kette dort."""
+        nur einmal darin (``OdsLimit``): Eine Kette, die auf sich zurückführt, ergäbe sonst den Satz viele tausend Mal. ``None``, wenn eine
+        Fortsetzung fehlt oder zu kurz ist: Der Rest des Satzes ist verloren, und ein halber Satz sähe aus wie einer mit leeren Feldern."""
         out = bytearray(self.decompress(data))
         seen = {page_no << 16 | line}
         guard = 0
@@ -398,17 +458,17 @@ class OdsFile:
             guard += 1
             record = self.slot(page_no, line)
             if record is None or len(record) < HEAD_F:
-                break
+                return None
             page_no = struct.unpack_from('<I', record, F_PAGE_OFF)[0]
             line = struct.unpack_from('<H', record, F_LINE_OFF)[0]
             if not page_no:
-                break
+                return None
             if page_no << 16 | line in seen:
                 raise OdsLimit()
             seen.add(page_no << 16 | line)
             fragment = self.slot(page_no, line)
             if fragment is None or len(fragment) < HEAD:
-                break
+                return None
             flags = struct.unpack_from('<H', fragment, 10)[0]
             head = HEAD_F if flags & R_INCOMPLETE else HEAD
             out += self.decompress(fragment[head:], MAX_RECORD_BYTES - len(out))
@@ -432,14 +492,14 @@ class OdsFile:
         """Sätze einer Relation als ``(format, rohbytes)`` – je Satz sein letzter abgeschlossener Stand.
 
         Ist die oberste Version eines Satzes nicht abgeschlossen (aktiv, limbo, tot), gilt die Vorversion, die es ist; einen Satz,
-        den es nie abgeschlossen gab, liefert der Leser nicht, einen abgeschlossen gelöschten auch nicht. Was dabei auffällt, zählt
-        :meth:`version_stats`.
+        den es nie abgeschlossen gab, liefert der Leser nicht, einen abgeschlossen gelöschten auch nicht, ebenso wenig einen, dessen
+        Fortsetzung fehlt (``unreadable``). Was dabei auffällt, zählt :meth:`version_stats`.
         """
         last_tra = last_state = None
-        for page_no in self.data_pages(relation_id):
+        for place, page_no in enumerate(self.data_pages(relation_id)):
             if not page_no:
                 continue
-            for line, record in self._slots(page_no, relation_id):
+            for line, record in self._slots(page_no, relation_id, place):
                 tra, _b_page, _b_line, flags, fmt, head = self._head(record)
                 if flags & NOT_A_RECORD:
                     continue
@@ -453,7 +513,11 @@ class OdsFile:
                         yield found
                     continue
                 if not flags & R_DELETED:
-                    yield fmt, self._assemble(page_no, line, flags, record[head:])
+                    data = self._assemble(page_no, line, flags, record[head:])
+                    if data is None:
+                        self._unreadable.add(page_no << 16 | line)
+                    else:
+                        yield fmt, data
 
     def _older_version(self, page_no, line, record):
         """Der letzte abgeschlossene Stand eines Satzes, dessen oberste Version es nicht ist, als ``(format, rohbytes)``.
@@ -469,7 +533,7 @@ class OdsFile:
         self._uncommitted.add(key)
         seen = {key}
         _tra, b_page, b_line, flags, _fmt, head = self._head(record)
-        # die Daten der Version, bei der die Suche steht (None: ein Löschvermerk hat keine)
+        # die Daten der Version, bei der die Suche steht (None: ein Löschvermerk hat keine, oder eine Fortsetzung fehlt)
         data = None if flags & R_DELETED else self._assemble(page_no, line, flags, record[head:])
         for _ in range(MAX_VERSIONS):
             if not b_page:
@@ -481,20 +545,22 @@ class OdsFile:
             p_tra, p_b_page, p_b_line, p_flags, p_fmt, p_head = self._head(prior)
             if p_flags & (R_FRAGMENT | R_BLOB | R_DAMAGED):
                 break
+            stored = None if p_flags & R_DELETED else self._assemble(b_page, b_line, p_flags, prior[p_head:])
             if flags & R_DELTA:
-                if data is None or p_flags & R_DELETED:
+                stored = None if data is None or stored is None else apply_diff(stored, data)
+                if stored is None:
                     break
-                data = apply_diff(self._assemble(b_page, b_line, p_flags, prior[p_head:]), data)
-                if data is None:
-                    break
-            else:
-                data = None if p_flags & R_DELETED else self._assemble(b_page, b_line, p_flags, prior[p_head:])
+            data = stored
             state = self.tra_state(p_tra)
             if state is None:
                 self._unknown.add(key)
                 state = TRA_COMMITTED
             if state == TRA_COMMITTED:
-                return None if p_flags & R_DELETED else (p_fmt, data)
+                if p_flags & R_DELETED:
+                    return None
+                if data is None:
+                    break
+                return p_fmt, data
             b_page, b_line, flags = p_b_page, p_b_line, p_flags
         self._unreadable.add(key)
         return None
@@ -507,64 +573,75 @@ class OdsFile:
 
         ``blh`` ist natürlich ausgerichtet: ``level`` bei 12, ``count`` bei 16,
         ``length`` bei 20, ``sub_type`` bei 24 – Nutzdaten bzw. Seitenvektor
-        ab 28.
+        ab 28. Ein Blob, der fehlt oder kürzer ist als seine Länge, zählt in :meth:`cut_blobs`.
         """
+        if not relation_id and not record_number:
+            return b''                                       # der leere Verweis
         pages = self.data_pages(relation_id)
         sequence, line = divmod(record_number, self.max_records)
-        if sequence >= len(pages) or not pages[sequence]:
-            return b''
-        record = self.slot(pages[sequence], line)
-        if record is None or len(record) < 28:
-            return b''
-        if not struct.unpack_from('<H', record, 10)[0] & R_BLOB:
+        record = self.slot(pages[sequence], line) if sequence < len(pages) and pages[sequence] else None
+        if record is None or len(record) < 28 or not struct.unpack_from('<H', record, 10)[0] & R_BLOB:
+            self._cut_blobs.add((relation_id, record_number))
             return b''
         level = record[12]
-        length = struct.unpack_from('<I', record, 20)[0]
-        if length > MAX_BLOB_BYTES:
+        segments, length = struct.unpack_from('<II', record, 16)
+        streamed = struct.unpack_from('<H', record, 10)[0] & R_STREAM
+        # Echte Blobs belegen jede Seite einmal und füllen genau ihre Länge, dazu zwei Bytes je Segment; ein Strom hat keine Segmente. Eine Seite
+        # Spielraum genügt damit. Gegen ``MAX_BLOB_BYTES`` zählt beides zusammen, also ist auch der Strom begrenzt.
+        size = length if streamed else length + 2 * segments
+        if size > MAX_BLOB_BYTES:
             raise OdsLimit()
-        # Echte Blobs belegen jede Seite einmal und füllen nur ``length`` Bytes (dazu die Längenpräfixe der Segmente): Der Strom ist höchstens
-        # um eine Seite länger. Mit ``length <= MAX_BLOB_BYTES`` ist damit auch der Strom begrenzt.
-        stream = record[28:] if level == 0 else self._blob_pages(record, level, length + self.page_size)
-        return self._unsegment(stream, length)
+        stream = record[28:] if level == 0 else self._blob_pages(record, level, size + self.page_size)
+        content = bytes(stream[:length]) if streamed else self._unsegment(stream, length)
+        if len(content) < length:
+            self._cut_blobs.add((relation_id, record_number))
+        return content
 
     def _blob_pages(self, record, level, limit):
-        """Blobseiten einsammeln (Level 1 direkt, Level 2 über Zeigerseiten).
+        """Blobseiten einsammeln (Level 1 direkt, Level 2 über Zeigerseiten). Jede nennt die erste Seite ihres Blobs (Byte 16, im Satz Byte 0) und
+        ihren Platz darin (Byte 20); eine, die eine andere ist, fehlt (:meth:`missing_pages`) – sonst stünde der Text eines anderen Satzes da.
 
         Jede Seite wird nur einmal gelesen und der Strom ist höchstens ``limit`` Bytes lang (``OdsLimit``): Ein Verzeichnis, das dieselbe
         Seite beliebig oft nennt, ergäbe sonst – über zwei Ebenen – ein Vielfaches der Datei."""
         out = bytearray()
         seen = set()
+        lead, place = struct.unpack_from('<I', record, 0)[0], 0        # die erste Seite des Blobs und der Platz der nächsten mit Inhalt
 
-        def blob_page(number):
-            """Die Blobseite ``number`` – ``None``, wenn es keine ist –, jede Seite höchstens einmal."""
+        def blob_page(number, sequence=None):
+            """Die Blobseite ``number`` – ``None``, wenn es keine dieses Blobs ist (mit Inhalt: an diesem Platz) –, jede Seite höchstens einmal."""
             if number in seen:
                 raise OdsLimit()
             seen.add(number)
-            page = self.page(number)
-            return page if len(page) >= 28 and page[0] == P_BLOB else None
+            page = self._named_page(number, P_BLOB)
+            if page is not None and (struct.unpack_from('<I', page, 16)[0] != lead
+                                     or sequence not in (None, struct.unpack_from('<I', page, 20)[0])):
+                self._missing.add(number)
+                return None
+            return page
 
-        def add(page):
-            out.extend(page[28:28 + struct.unpack_from('<H', page, 24)[0]])
-            if len(out) > limit:
-                raise OdsLimit()
+        def add(number):
+            page = blob_page(number, place)
+            if page is not None:
+                out.extend(page[28:28 + struct.unpack_from('<H', page, 24)[0]])
+                if len(out) > limit:
+                    raise OdsLimit()
 
         count = (len(record) - 28) // 4
         for page_no in struct.unpack_from(f'<{count}I', record, 28):
             if not page_no:
                 continue
+            if level == 1:
+                add(page_no)
+                place += 1
+                continue
             page = blob_page(page_no)
             if page is None:
                 continue
-            if level == 1:
-                add(page)
-                continue
-            used = struct.unpack_from('<H', page, 24)[0]
+            used = min(struct.unpack_from('<H', page, 24)[0], len(page) - 28)
             for inner in struct.unpack_from(f'<{used // 4}I', page, 28):
-                if not inner:
-                    continue
-                sub = blob_page(inner)
-                if sub is not None:
-                    add(sub)
+                if inner:
+                    add(inner)
+                    place += 1
         return bytes(out)
 
     @staticmethod

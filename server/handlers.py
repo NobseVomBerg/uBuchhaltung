@@ -2523,6 +2523,22 @@ WISO_FDB_LIMIT = ('Die hochgeladene Datei enthält Daten außerhalb der Grenzen 
 WISO_FDB_UNREADABLE = ('Die hochgeladene Datei ließ sich nicht als WISO-Datenbank lesen – bitte DB1.FDB (und DB0.FDB) '
                        'aus dem DB-Verzeichnis von WISO wählen. Es wurde nichts importiert.')
 
+#: Ebenso, wenn nur die zweite Datei keine ist (``importers.wiso_fdb.StandardChartError``).
+WISO_FDB_STANDARD_UNREADABLE = ('Die zweite Datei ist kein Standard-Kontenrahmen von WISO – bitte DB0.FDB aus dem DB-Verzeichnis wählen oder das Feld '
+                                'leer lassen. Es wurde nichts importiert.')
+
+#: Einer Datei fehlen Teile, auf die sie selbst verweist (``WisoDatabase.missing_pages``): eine abgebrochene Kopie oder eine, während WISO schrieb.
+WISO_FDB_INCOMPLETE = ('Die Datenbankdatei ist unvollständig oder beschädigt: Es fehlen Teile, auf die sie verweist. Es wurde nichts importiert. '
+                       'Bitte WISO schließen, die Datei neu kopieren und noch einmal hochladen.')
+
+#: Der Import brach ab, nachdem er schon geschrieben hatte. ``{written}``: was dazugekommen ist (:func:`_written_by_import`).
+WISO_FDB_ABORTED = ('Der Import ist mittendrin abgebrochen – Einzelheiten stehen im Server-Log. Schon übernommen: {written}. '
+                    'Ein weiterer Import ergänzt den Rest.')
+
+#: Ebenso, wenn dabei nichts dazugekommen ist, es aber Buchungen gab: Ob er an ihnen schon etwas nachgetragen hat, sagt kein Zähler.
+WISO_FDB_ABORTED_EMPTY = ('Der Import ist abgebrochen – Einzelheiten stehen im Server-Log. Neu angelegt ist nichts, vorhandene Buchungen können aber schon '
+                          'ergänzt sein. Ein weiterer Import holt den Rest nach.')
+
 
 def _without_upload_path(value, token):
     """``value`` – ein Text oder beliebig verschachtelte Listen, Tupel und Wörterbücher aus Texten – ohne den Pfad des
@@ -2550,6 +2566,23 @@ def _without_upload_path(value, token):
     return clean(value)
 
 
+def _written_by_import(db, before):
+    """Was seit der Zählung ``before`` (``Database.wiso_import_counts``) dazugekommen ist: „1.234 Buchungen, 1 Anlage“. Leer ohne Zuwachs und wenn sich der
+    Bestand nicht zählen lässt (``before`` ist dann ``None``) – gerufen wird es nach einem Fehler, und der kann die Datenbank selbst betreffen."""
+    if before is None:
+        return ''
+    names = (('Bookings', 'Buchung', 'Buchungen'), ('Assets', 'Anlage', 'Anlagen'), ('Contacts', 'Kontakt', 'Kontakte'), ('Invoices', 'Rechnung', 'Rechnungen'),
+             ('Accounts', 'Zahlungskonto', 'Zahlungskonten'), ('ChartOfAccounts', 'Konto im Kontenrahmen', 'Konten im Kontenrahmen'))
+    try:
+        after = db.wiso_import_counts()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return ''
+    added = [(after[table] - before[table], one, many) for table, one, many in names]
+    return ', '.join(f'{f"{count:,}".replace(",", ".")} {one if count == 1 else many}' for count, one, many in added if count > 0)
+
+
 def handle_wiso_fdb_import(db: Database, post_data):
     """Import direkt aus der WISO-Datenbank (Firebird-Datei).
 
@@ -2565,7 +2598,10 @@ def handle_wiso_fdb_import(db: Database, post_data):
 
     Meldungen, Ergebnisdatei und Weiterleitung nennen nie den Pfad des Zwischenordners (``_without_upload_path``);
     ``result['file']`` ist ``DB1.FDB``. Ein unerwarteter Fehler wird zu ``WISO_IMPORT_FAILED`` (der volle Fehler steht im
-    Server-Log, nicht in der Weiterleitung).
+    Server-Log, nicht in der Weiterleitung) – hatte der Import schon geschrieben, zu ``WISO_FDB_ABORTED`` mit dem, was dazugekommen ist, ohne
+    Zuwachs bei vorhandenen Buchungen zu ``WISO_FDB_ABORTED_EMPTY``.
+    Jeder Lauf, der scheitert, ersetzt auch das gespeicherte Ergebnis (``failed``: der Satz der Meldung): Der Kasten der Seite zeigte sonst das des
+    vorigen Laufs.
 
     Returns:
         (303, location_str) – immer ein Redirect zu /miscellaneous
@@ -2574,6 +2610,10 @@ def handle_wiso_fdb_import(db: Database, post_data):
 
     def flag(name):
         return post_data.get(name, ['0'])[0] in ('1', 'on', 'true')
+
+    def failed(text, result=None):
+        _store_fdb_result({**(result or {}), 'file': WISO_CLIENT_DB, 'failed': text})
+        return 303, f"/miscellaneous?wiso_fdb=error&msg={quote(text, safe='')}"
 
     token = post_data.get('upload', [''])[0]
     try:
@@ -2591,18 +2631,18 @@ def handle_wiso_fdb_import(db: Database, post_data):
         if client is None:
             return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_UPLOAD_MISSING)}'
 
+        result = before = None
+        booked = []                     # nicht mehr leer, sobald der Import die Buchungen geschrieben hat
         try:
-            result = _without_upload_path(
-                db.import_wiso_fdb(client, standard, with_assets=with_assets, with_invoices=with_invoices), token)
+            before = db.wiso_import_counts()
+            result = _without_upload_path(db.import_wiso_fdb(client, standard, with_assets=with_assets, with_invoices=with_invoices,
+                                                             on_booked=lambda: booked.append(True)), token)
             result['file'] = WISO_CLIENT_DB
             result['standard_chart'] = WISO_STANDARD_DB if standard else ''
-            if result.get('too_large'):
-                _store_fdb_result(result)
-                return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_LIMIT)}'
             if result.get('unreadable'):
-                # Keine WISO-Datenbank (falsche Datei gewählt, Upload beschädigt): ein Fehler, kein „Import abgeschlossen“
-                _store_fdb_result(result)
-                return 303, f'/miscellaneous?wiso_fdb=error&msg={quote(WISO_FDB_UNREADABLE)}'
+                # Nichts gelesen, nichts geschrieben: ein Fehler, kein „Import abgeschlossen“
+                return failed(WISO_FDB_LIMIT if result.get('too_large') else WISO_FDB_INCOMPLETE if result.get('incomplete')
+                              else WISO_FDB_STANDARD_UNREADABLE if result.get('standard_unreadable') else WISO_FDB_UNREADABLE, result)
             if result['blocker']:
                 _store_fdb_result(result)
                 return 303, ('/miscellaneous?wiso_fdb=incompatible'
@@ -2634,15 +2674,18 @@ def handle_wiso_fdb_import(db: Database, post_data):
                 f'&created_coa={len(result["created_coa"])}'
                 f'&missing_coa={len(result["missing_coa"])}'
                 f'&hints={len(result["hints"])}'
+                f'&refused={len(result["invoices_refused"]) + len(result["customers_refused"]) + len(result["errors"])}'
                 f'&linked={result["linked"]}&resolved={result["resolved"]}'
             )
         except StockChanged:
             # Vor dem Schreiben der Buchungen abgebrochen: ein fester Satz, nichts aus dem Bestand
-            return 303, f"/miscellaneous?wiso_fdb=error&msg={quote(STOCK_CHANGED, safe='')}"
+            return failed(STOCK_CHANGED)
         except Exception:
             import traceback
             traceback.print_exc()
-            return 303, f"/miscellaneous?wiso_fdb=error&msg={quote(WISO_IMPORT_FAILED, safe='')}"
+            written = _written_by_import(db, before)
+            return failed(WISO_FDB_ABORTED.format(written=written) if written else WISO_FDB_ABORTED_EMPTY if booked and before['Bookings']
+                          else WISO_IMPORT_FAILED, result)
     finally:
         wiso_upload.discard(token)
 

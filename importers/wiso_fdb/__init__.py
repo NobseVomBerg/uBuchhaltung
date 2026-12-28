@@ -40,14 +40,13 @@ Drei Eigenheiten der Datenbank, die dieses Modul kapselt:
    entscheidet der Import: nie.
 """
 import datetime
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from db.datev_keys import client_no, consultant_no, parse_key
 from db.matching import LEGACY_CASH_NUMBERS, import_entry_form
-from money import MAX_PARSED_AMOUNT, format_de, from_minor, round_minor, round_to_cent, to_minor
+from money import format_de, from_minor, is_amount, round_minor, round_to_cent, to_minor
 
 from .catalog import Catalog
 from .ods import OdsError, OdsFile, OdsLimit
@@ -56,7 +55,7 @@ from .rtf import rtf_to_text
 __all__ = [
     'Catalog', 'OdsError', 'OdsFile', 'OdsLimit', 'WisoAccount', 'WisoAsset',
     'WisoBankAccount', 'WisoBankLine', 'WisoBooking', 'WisoData', 'WisoDatabase', 'WisoDepreciation',
-    'WisoPayment', 'DEFAULT_LIQUID_ACCOUNTS', 'read_wiso_database',
+    'WisoPayment', 'DEFAULT_LIQUID_ACCOUNTS', 'StandardChartError', 'read_wiso_database',
 ]
 
 #: Buchungen, Kontenrahmen und Anlagen – die Tabellen, die dieses Modul liest.
@@ -81,6 +80,9 @@ T_ORDER_POSITIONS = 'MOV_ORDERS_POSITIONS'
 T_CUSTOMERS = 'BAS_CUSTOMERS'
 T_COMPANY = 'BAS_COMPANY'
 T_UNITS = 'SUP_ARTICLES_UNITS'
+#: Ab dieser Abweichung passt die Umsatzsteuer einer Rechnung nicht mehr zu ihrem Satz; darunter liegen die Cents, die eine je Position
+#: gerundete Steuer ergibt (je Position einer mehr).
+TAX_TOLERANCE = 0.05
 #: Die Fibu-Schnittstellen. Der Satz „Datev-Format“ trägt Berater- und Mandantennummer des DATEV-Stapels. Die Tabelle trägt
 #: auch Zugangsdaten anderer Schnittstellen: Der Leser benutzt allein ``NAME``, ``CONSULTANT_NO`` und ``CLIENT_NO``.
 T_FIN_SYSTEMS = 'SYS_FINACCSYSTEMS'
@@ -161,6 +163,14 @@ COUNTRIES = {'D': 'DE', 'A': 'AT', 'CH': 'CH', 'F': 'FR', 'I': 'IT',
 
 #: Fällt die Einheit nicht zuzuordnen, gilt „Stück“ (UN/ECE C62).
 DEFAULT_UNIT = 'C62'
+
+
+class StandardChartError(OdsError):
+    """Die Datei, die als Standard-Kontenrahmen (``DB0.FDB``) angegeben ist, ist keiner: keine lesbare Firebird-Datei oder eine ohne Kontenplan.
+    Übergangen wird sie nicht – die Konten, die nur sie nennt, blieben sonst still leer. Der Text ist fest."""
+
+    def __init__(self):
+        super().__init__('kein Standard-Kontenrahmen einer WISO-Datenbank')
 
 
 def _flat(text) -> str:
@@ -305,6 +315,27 @@ def _is_depreciation(row: dict, inventory_id, date: Optional[str], gross, amort_
     if 'INVENTORYAMORTID' in row:
         return False
     return _cents(gross) in amort_amounts.get((inventory_id, date), ())
+
+
+def _euro(amount) -> str:
+    """Ein Betrag für einen Hinweis: „1.234,50 €“."""
+    return f'{format_de(to_minor(amount))} €'
+
+
+def _tax_warnings(invoice, charged) -> List[str]:
+    """Was an Netto, Umsatzsteuer und Brutto einer Rechnung nicht zusammenpasst. ``charged``: die Steuersätze mit Steuer als ``(Prozent, Betrag)``."""
+    net, tax, gross = invoice.sum_net, invoice.tax_amount, invoice.sum_gross
+    if not all(map(is_amount, (net, tax, gross))):
+        return []                                            # so übernimmt der Import sie nicht, und das nennt er
+    warnings = []
+    if abs(net + tax - gross) > 0.02:
+        warnings.append(f'Netto {_euro(net)} und Umsatzsteuer {_euro(tax)} ergeben nicht das Brutto {_euro(gross)}')
+    if len(charged) > 1:
+        rates = ' und '.join(f'{percent or 0:g} %' for percent, _tax in charged)
+        warnings.append(f'zwei Steuersätze ({rates}) – welche Position welchen trägt, liest der Import nicht, alle stehen mit {charged[0][0] or 0:g} % da')
+    elif abs(net * invoice.tax_rate - tax) > TAX_TOLERANCE + 0.01 * len(invoice.items):
+        warnings.append(f'Umsatzsteuer {_euro(tax)} passt nicht zu {_euro(net)} netto mit {invoice.tax_rate * 100:g} %')
+    return warnings
 
 
 def _after_disposal_year(date: Optional[str], sale_date: Optional[str]) -> bool:
@@ -538,6 +569,11 @@ class WisoInvoice:
     source_id: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
 
+    @property
+    def usable(self) -> bool:
+        """Lässt sich die Rechnung in der App führen? Sie braucht eine Nummer und ein Datum."""
+        return bool(self.number and self.date)
+
 
 @dataclass
 class WisoBankAccount:
@@ -583,6 +619,8 @@ class WisoData:
     assets: List[WisoAsset] = field(default_factory=list)
     customers: List[WisoCustomer] = field(default_factory=list)
     invoices: List[WisoInvoice] = field(default_factory=list)
+    #: Rechnungen ohne Nummer oder ohne Datum (:attr:`WisoInvoice.usable`): Die App kann sie nicht führen, der Import nennt sie.
+    unusable_invoices: List[WisoInvoice] = field(default_factory=list)
     company: Optional[WisoCompany] = None
     chart: Dict[int, WisoAccount] = field(default_factory=dict)
     #: SKR03-Nummer → Anzahl Verwendungen, für die es keine SKR04-Zuordnung gibt.
@@ -634,8 +672,13 @@ class WisoDatabase:
             except OdsLimit:
                 self.catalog.close()
                 raise                       # eine Datei außerhalb der Grenzen wird nie übergangen: der Import liest nichts
-            except (OdsError, OSError):
-                self._standard = None       # ohne Standardrahmen geht es auch
+            except (OdsError, OSError) as exc:
+                self.catalog.close()
+                raise StandardChartError() from exc
+            # Fehlen der Datei Seiten, kann auch der Kontenplan darunter sein: Das sagt ``missing_pages``, nicht dieser Fehler
+            if not {T_CHART, T_EXTERN} & self._standard.relation_id.keys() and not self._standard.missing_pages():
+                self.close()
+                raise StandardChartError()
         self._chart = None
         self._legacy_chart = None
         self._datev_numbers_unreadable = False
@@ -664,6 +707,16 @@ class WisoDatabase:
             for name, count in self._standard.version_stats().items():
                 total[name] += count
         return total
+
+    def missing_pages(self) -> int:
+        """Wie viele Seiten den Dateien (Mandant und Standard) fehlen, auf die das bisher Gelesene verweist: Über 0 ist eine von ihnen
+        unvollständig oder beschädigt, und es fehlen Sätze oder Texte (:meth:`.ods.OdsFile.missing_pages`). Nach :meth:`read` fragen – das Öffnen
+        liest nur die Systemtabellen."""
+        return self.catalog.missing_pages() + (self._standard.missing_pages() if self._standard else 0)
+
+    def cut_texts(self) -> int:
+        """Wie viele Texte (Blobs) des Mandanten fehlen oder zu kurz sind, obwohl ihre Seiten da sind."""
+        return self.catalog.cut_blobs()
 
     @property
     def tables(self):
@@ -1437,7 +1490,7 @@ class WisoDatabase:
                 price = total / quantity if quantity else 0.0
             items.setdefault(row.get('INVID'), []).append(WisoInvoiceItem(
                 position=row.get('POSID') or 1,
-                description=_clean(order.get('ARTDESCR')) or _clean(
+                description=_clean(rtf_to_text(order.get('ARTDESCR'))) or _clean(
                     order.get('SHORTDESCRIPTION')),
                 quantity=quantity, total_net=round(total, 2),
                 price_per_unit=round(float(price), 4),
@@ -1448,11 +1501,16 @@ class WisoDatabase:
         return items
 
     def invoices(self, customers=None) -> List[WisoInvoice]:
-        """Ausgangsrechnungen samt Positionen.
+        """Ausgangsrechnungen samt Positionen, nach Datum und Nummer – auch solche, die sich in der App nicht führen lassen
+        (:attr:`WisoInvoice.usable`: ohne Nummer oder ohne Datum).
 
         Die Rechnung nennt den Kunden über seine interne Id; ``customers``
         liefert die Kundennummer dazu. Ohne sie bleibt das Feld leer – die
         Anschrift steht ohnehin als Momentaufnahme in der Rechnung selbst.
+
+        Die Quelle führt je Rechnung zwei Steuersätze mit ihrem Betrag; der zweite Satz ist
+        vorbelegt, es zählt nur einer mit Steuer. Welche Position welchen trägt, liest der Import nicht: Trägt die Rechnung beide,
+        bekommen alle den ersten, und ein Hinweis nennt es. Ebenso, wenn die Summen nicht zusammenpassen.
         """
         if T_INVOICES not in self.catalog.relation_id:
             return []
@@ -1463,9 +1521,9 @@ class WisoDatabase:
         out = []
         for row in self.catalog.rows(T_INVOICES, blobs=True):
             number = _clean(str(row.get('INVNO') or ''))
-            if not number:
-                continue
-            rate = row.get('VAT1PERC')
+            taxes = [(row.get(f'{name}PERC'), round(float(row.get(name) or 0), 2)) for name in ('VAT1', 'VAT2')]
+            charged = [(percent, tax) for percent, tax in taxes if tax]
+            rate = (charged or taxes)[0][0]
             positions = items.get(row.get('ID'), [])
             for position in positions:
                 position.tax_rate = rate / 100.0 if rate else 0.0
@@ -1484,7 +1542,7 @@ class WisoDatabase:
                 payment_days=row.get('PAYDAYS') or None,
                 tax_rate=(rate / 100.0) if rate else 0.0,
                 sum_net=round(float(row.get('TOTALNET') or 0), 2),
-                tax_amount=round(float(row.get('VAT1') or 0), 2),
+                tax_amount=round(sum(tax for _percent, tax in charged), 2),
                 sum_gross=round(float(row.get('TOTALGROSS') or 0), 2),
                 status=PAY_STATES.get(row.get('PAYSTATE'), 'sent'),
                 intro_text=rtf_to_text(row.get('TEXT1')),
@@ -1496,6 +1554,7 @@ class WisoDatabase:
                 invoice.warnings.append(
                     'Kunde nicht mehr im Kundenstamm – die Anschrift steht '
                     'aber in der Rechnung selbst')
+            invoice.warnings += _tax_warnings(invoice, charged)
             summe = round(sum(p.total_net for p in positions), 2)
             if positions and abs(summe - invoice.sum_net) > 0.02:
                 invoice.warnings.append(
@@ -1570,7 +1629,7 @@ class WisoDatabase:
             day = row.get('BOOKINGDATE')
             day = day[:10] if isinstance(day, str) and _ISO_DAY.fullmatch(day[:10]) else None
             amount = row.get('AMOUNT')
-            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or abs(amount) >= MAX_PARSED_AMOUNT:
+            if not is_amount(amount):
                 amount = None
             else:
                 amount = to_minor(round_to_cent(amount))
@@ -1615,13 +1674,15 @@ class WisoDatabase:
         disposed = {a.source_id: a.sale_date for a in assets if a.sale_date}
         bookings = self.bookings(liquid_accounts, missing, disposed, cutoff)
         customers = self.customers()
+        invoices = self.invoices(customers)
         memo = getattr(self, '_memo_skipped', 0)
         total = self.catalog.count(T_BOOKINGS)
         labels = getattr(self, 'account_labels', {})
         numbers = self.datev_numbers()
         return WisoData(
             bookings=bookings, assets=assets, chart=self.chart(),
-            customers=customers, invoices=self.invoices(customers),
+            customers=customers, invoices=[invoice for invoice in invoices if invoice.usable],
+            unusable_invoices=[invoice for invoice in invoices if not invoice.usable],
             company=self.company(), datev_numbers=numbers,
             datev_numbers_unreadable=self._datev_numbers_unreadable,
             bank_accounts=self.bank_accounts(), bank_lines=self.bank_lines(), bank_unreadable=self._bank_unreadable,

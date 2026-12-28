@@ -93,6 +93,28 @@ def _text_list(texts, limit=40):
     return s + '</ul>'
 
 
+#: Listen aus dem Ergebnis des Datenbank-Imports, die nur aus fertigen Sätzen bestehen: Schlüssel, Art, Überschrift, Erklärung (leer: keine)
+_FDB_LISTS = (
+    ('errors', 'warn', 'Nicht gelungen', ''),
+    ('invoices_refused', 'warn', 'Nicht übernommene Rechnungen', 'Die App führt eine Rechnung nur mit einer eigenen Nummer und einem Datum. Bitte bei Bedarf von '
+                                                                 'Hand anlegen:'),
+    ('invoices_differ', 'warn', 'Rechnungen, die in der App anders stehen', 'Unter diesen Nummern führt die App schon eine Rechnung. Sie bleibt, wie sie ist:'),
+    ('customers_refused', 'warn', 'Nicht übernommene Kunden', 'Ihre Rechnungen sind übernommen, hängen aber an keinem Kontakt:'),
+    ('customers_differ', 'info', 'Kunden, die in der App anders heißen', 'Die Kontakte der App bleiben, wie sie sind; die Rechnungen hängen an ihnen:'),
+)
+
+
+def _fdb_list_items(result):
+    """Die Punkte aus :data:`_FDB_LISTS` als Liste aus ``(Art, HTML)``, jeder nur, wenn seine Liste nicht leer ist."""
+    items = []
+    for key, kind, title, text in _FDB_LISTS:
+        lines = _fdb_texts(result.get(key))
+        if lines:
+            sign, text = '\u26a0\ufe0f' if kind == 'warn' else '\u2139\ufe0f', f'<p>{text}</p>' if text else ''
+            items.append((kind, f'<h3>{sign} {title} &ndash; {len(lines)}</h3>{text}{_text_list(lines)}'))
+    return items
+
+
 def _fdb_rows_table(rows):
     """Datum, Betrag, Text und Buchungs-ID der Zeilen aus :func:`_fdb_result_rows` als Tabelle."""
     s = '<table><tr><th>Datum</th><th>Betrag</th><th>Text</th><th>Buchungs-ID</th></tr>'
@@ -270,6 +292,21 @@ def _import_notice_items(result):
                 'übernommen, wie sie in der Datei stehen.')
         s += f'<p class="warnColor">\u26a0\ufe0f {text}</p>'
         items.append(('warn', s))
+    cut = _result_count(result.get('cut_texts'))
+    if cut:
+        texts = '1 Text ließ sich' if cut == 1 else f'{cut} Texte ließen sich'
+        items.append(('warn', f'<p class="warnColor">\u26a0\ufe0f {texts} nicht vollständig aus der WISO-Datenbank lesen (Rechnungstexte, Positionen oder '
+                              'Notizen) &ndash; bitte dort nachsehen.</p>'))
+    unresolved = _result_count(result.get('unresolved_accounts'))
+    if unresolved:
+        sides = '1 Kontoseite neuer Buchungssätze blieb' if unresolved == 1 else f'{unresolved} Kontoseiten neuer Buchungssätze blieben'
+        items.append(('warn', f'<p class="warnColor">\u26a0\ufe0f {sides} leer: Das Konto ließ sich im Kontenrahmen nicht anlegen &ndash; bitte in der Buchungsliste '
+                              'zuweisen.</p>'))
+    unclear = _result_count(result.get('accounts_unclear'))
+    if unclear:
+        rows = '1 schon importierte Buchung hat' if unclear == 1 else f'{unclear} schon importierte Buchungen haben'
+        items.append(('warn', f'<p class="warnColor">\u26a0\ufe0f {rows} auf einer Seite kein Konto, und es ist nicht sicher, welches dort fehlt &ndash; bitte in '
+                              'der Buchungsliste zuweisen.</p>'))
     negative = _result_count(result.get('negative_gross'))
     if negative:
         s = ''
@@ -395,6 +432,10 @@ def _import_notice_items(result):
                   'jeweiligen Jahr in der App zu buchen.')
         s += '</p>'
         items.append(('info', s))
+    filled = _result_count(result.get('accounts_filled'))
+    if filled:
+        rows = '1 schon importierte Buchung hatte' if filled == 1 else f'{filled} schon importierte Buchungen hatten'
+        items.append(('info', f'<p>\u2139\ufe0f {rows} auf einer Seite kein Konto; der Import hat es aus der WISO-Datenbank nachgetragen.</p>'))
     kept = _result_count(result.get('future_depreciations_kept'))
     if kept:
         s = ''
@@ -1219,6 +1260,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 const pd = parseInt(p.get('possible') || '0');
                 const rg = parseInt(p.get('regrouped') || '0');
                 const op = parseInt(p.get('orphans') || '0');
+                const nr = parseInt(p.get('refused') || '0');
                 if (ad > 0) msg += ', ' + ad + ' aus dem CSV-Import wiedererkannt';
                 if (pd > 0) msg += ', ' + pd + ' vorhandene Buchungen m\\u00f6glicherweise doppelt \\u2013 siehe Liste unten';
                 if (rg > 0) msg += ', ' + rg + ' neu angelegte Buchungen wiedererkannt';
@@ -1230,8 +1272,9 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 if (lk > 0) msg += ', ' + lk + ' Bankbewegungen verkn\\u00fcpft';
                 if (cc > 0) msg += ', ' + cc + ' SKR-Konten angelegt';
                 if (missing > 0) msg += ', ' + missing + ' Konten ohne Zuordnung';
-                div.style.background = (missing || hints || op) ? '#fff3cd' : '#d4edda';
-                div.style.color      = (missing || hints || op) ? '#856404' : '#155724';
+                if (nr > 0) msg += ', ' + nr + (nr === 1 ? ' Punkt' : ' Punkte') + ' nicht \\u00fcbernommen \\u2013 siehe unten';
+                div.style.background = (missing || hints || op || nr) ? '#fff3cd' : '#d4edda';
+                div.style.color      = (missing || hints || op || nr) ? '#856404' : '#155724';
             } else if (status === 'incompatible') {
                 div.style.background = '#fff3cd';
                 div.style.color = '#856404';
@@ -1260,6 +1303,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         if _fdb.get('file'):
             s += (f'<p>\U0001F4C4 Zuletzt gelesen: '
                   f'<code>{_html.escape(str(_fdb["file"]))}</code></p>')
+        if isinstance(_fdb.get('failed'), str) and _fdb['failed']:
+            s += f'<p class="errorColor">\u274c {_html.escape(_fdb["failed"])}</p>'
         s += _fdb_bank_summary(_fdb)
         if _fdb.get('adopted'):
             h = ''
@@ -1287,7 +1332,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
             h += '</details>'
             _items.append(('warn', h))
-        _items += _import_notice_items(_fdb)
+        _items += _fdb_list_items(_fdb) + _import_notice_items(_fdb)
         _conflict_rows = _fdb_result_rows(_fdb.get('form_conflicts'))
         if _conflict_rows:
             h = ''
@@ -1361,8 +1406,12 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             h += (f'<h3>\u26a0\ufe0f Konten ohne SKR04-Zuordnung &ndash; {len(_missing)}</h3>'
                   '<p>WISO führt diese Konten intern in SKR03, nennt dafür aber keine '
                   'SKR04-Entsprechung. Die Buchungen sind importiert, aber auf dieser '
-                  'Seite unkontiert. Bitte <a href="/masterdata/skr">im Kontenrahmen</a> '
-                  'anlegen und den Buchungen zuweisen:</p>')
+                  'Seite unkontiert. ')
+            if not _fdb.get('standard_chart'):
+                h += ('Nennt der Standard-Kontenrahmen (<code>DB0.FDB</code>) sie, trägt ein weiterer Import mit beiden Dateien sie nach. Sonst bitte ')
+            else:
+                h += 'Bitte '
+            h += '<a href="/masterdata/skr">im Kontenrahmen</a> anlegen und den Buchungen zuweisen:</p>'
             h += '<table><tr><th>SKR03</th><th>Bezeichnung in WISO</th><th>Buchungen</th></tr>'
             for _nr, _info in _missing.items():
                 if isinstance(_info, dict):

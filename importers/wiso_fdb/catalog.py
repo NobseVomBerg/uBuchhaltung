@@ -24,7 +24,7 @@ hier fest hinterlegt und in den Konstanten dokumentiert.
 import datetime
 import struct
 
-from .ods import OdsFile
+from .ods import OdsFile, OdsLimit
 
 #: Firebird zählt Tage ab dem 17.11.1858 (Modified Julian Date).
 EPOCH = datetime.date(1858, 11, 17)
@@ -100,6 +100,14 @@ class Catalog:
         Zahl der Sätze (:meth:`.ods.OdsFile.version_stats`). Sie entsteht erst beim Lesen – nach dem Lesen aller
         benötigten Tabellen abfragen."""
         return self.ods.version_stats()
+
+    def missing_pages(self):
+        """Wie viele Seiten der Datei fehlen, auf die das bisher Gelesene verweist (:meth:`.ods.OdsFile.missing_pages`)."""
+        return self.ods.missing_pages()
+
+    def cut_blobs(self):
+        """Wie viele der aufgelösten Blobs fehlen oder zu kurz sind (:meth:`.ods.OdsFile.cut_blobs`)."""
+        return self.ods.cut_blobs()
 
     # ------------------------------------------------------------------
     def _load_formats(self):
@@ -217,12 +225,17 @@ class Catalog:
         """Sätze einer Tabelle als ``dict`` (Spaltenname → Wert).
 
         Mit ``blobs=True`` werden Blob-Verweise gleich aufgelöst – Textblobs
-        (``sub_type == 1``) zu ``str``, alles andere zu ``bytes``.
+        (``sub_type == 1``) zu ``str``, alles andere zu ``bytes``. Ein Satz, dessen Format die
+        Datei nicht nennt, lässt sich nicht lesen und zählt als ``unreadable``.
+
+        Jeder Blob gehört zu EINEM Satz und steht unverkürzt in der Datei: Zusammen sind die einer Tabelle nie größer als sie (sonst ``OdsLimit``) –
+        beliebig viele Sätze, die denselben Blob nennen, ergäben ein Vielfaches davon.
         """
-        relation_id = self.relation_id[table]
-        for format_number, raw in self.ods.rows(relation_id):
+        relation_id, spent = self.relation_id[table], 0
+        for place, (format_number, raw) in enumerate(self.ods.rows(relation_id)):
             columns = self.columns(relation_id, format_number)
             if not columns or not raw:
+                self.ods.note_unreadable(relation_id, place)
                 continue
             null_bytes = raw[:(len(columns) + 7) // 8]
             row = {}
@@ -235,6 +248,9 @@ class Catalog:
                 value = self.value(raw, column)
                 if blobs and column.dtype == D_BLOB and isinstance(value, tuple):
                     content = self.ods.blob(*value)
+                    spent += len(content)
+                    if spent > self.ods.size:
+                        raise OdsLimit()
                     value = None if not content else (
                         content.decode('latin-1') if column.sub_type == 1
                         else content)

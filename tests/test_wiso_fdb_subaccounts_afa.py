@@ -1106,7 +1106,7 @@ def test_the_conflict_list_is_sorted_and_limited_to_100_the_counter_counts_all(d
                 for number in reversed(range(1, 121))]
     result = {key: 0 for key in ('imported', 'skipped', 'adopted', 'possible_duplicates_count',
                                  'unresolved_accounts', 'legacy_mirrors', 'legacy_stock_rows',
-                                 'form_conflicts_count', 'subaccount_rows', 'depreciation_conflicts')}
+                                 'form_conflicts_count', 'subaccount_rows', 'depreciation_conflicts', 'accounts_unclear')}
     result.update(adopted_rows=[], possible_duplicates=[], form_conflicts=[], depreciation_conflict_rows=[])
 
     booked = db_with_coa._insert_wiso_bookings(bookings, result, None)

@@ -1044,7 +1044,7 @@ def test_the_message_script_reads_the_new_counters_as_numbers_and_names_them_onl
     assert "parseInt(p.get('regrouped') || '0')" in script and "parseInt(p.get('orphans') || '0')" in script
     assert "if (rg > 0) msg += ', ' + rg + ' neu angelegte Buchungen wiedererkannt'" in script
     assert "if (op > 0) msg += ', ' + op + ' Buchungen nicht mehr in WISO vorhanden" in script
-    assert "(missing || hints || op) ? '#fff3cd' : '#d4edda'" in script          # Verwaiste Zeilen: Warnfarbe
+    assert "(missing || hints || op || nr) ? '#fff3cd' : '#d4edda'" in script    # Verwaiste Zeilen und Ausgelassenes: Warnfarbe
 
 
 @pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – der statische Test deckt es ab')
@@ -1121,7 +1121,7 @@ def test_the_import_has_no_way_to_read_a_part_of_the_database(tmp_path):
     """Die Waisenlogik nimmt an, dass die Datei die ganze WISO-Datenbank ist: Ein Lauf über einen Teil (Jahresfilter o. Ä.) würde
     jede Zeile außerhalb als verwaist melden. Gibt es einmal ein solches Argument, gehört die Logik dort abgeschaltet."""
     assert list(inspect.signature(Database.import_wiso_fdb).parameters) == [
-        'self', 'path', 'standard_chart_path', 'with_assets', 'with_invoices', 'today']
+        'self', 'path', 'standard_chart_path', 'with_assets', 'with_invoices', 'today', 'on_booked']
     rows = [_record(801 + number, 4980, 1200, 10.0 + number, f'W-{number}', date=f'{2020 + number}-06-01') for number in range(6)]
     assert len(read_wiso_database(wiso_database(tmp_path / 'a.fdb', rows)).bookings) == 6      # jedes Jahr, kein Filter
 

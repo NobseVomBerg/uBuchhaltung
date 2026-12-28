@@ -30,9 +30,10 @@ SYMBOLS = {'ldblquote': '„', 'rdblquote': '“', 'lquote': '‚', 'rquote': '�
 
 #: Hinter einem Steuerwort steht ein Leerzeichen als Trenner – es gehört nicht
 #: zum Text und wird mitverbraucht. Bei ``\'fc`` und ``\{`` gibt es keinen.
-_CONTROL = re.compile(r"\\(?:([a-zA-Z]+)(-?\d+)? ?|'([0-9a-fA-F]{2})|(.))")
+_CONTROL = re.compile(r"\\(?:([a-zA-Z]+)(-?\d{1,10})? ?|'([0-9a-fA-F]{2})|(.))")
+#: Hinter ``\uN`` steht für alte Leser ein Ersatz – je nach Schreiber ``?`` oder das nächstbeste Zeichen als ``\'xx``.
+_SUBSTITUTE = re.compile(r"\?|\\'[0-9a-fA-F]{2}")
 _BLANK_LINES = re.compile(r'\n{3,}')
-_TRAILING_SPACE = re.compile(r'[ \t]+\n')
 
 
 def rtf_to_text(source):
@@ -43,6 +44,7 @@ def rtf_to_text(source):
         return source.strip()
 
     out = []
+    substitutes = [1]          # je Klammerebene: wie viele Ersatzzeichen hinter ``\uN`` stehen (``\ucN``, ohne Angabe eines)
     depth = 0
     skip_until = None          # Klammerebene, bis zu der verworfen wird
     index, length = 0, len(source)
@@ -50,12 +52,15 @@ def rtf_to_text(source):
         char = source[index]
         if char == '{':
             depth += 1
+            substitutes.append(substitutes[-1])
             index += 1
             continue
         if char == '}':
             if skip_until is not None and depth <= skip_until:
                 skip_until = None
             depth -= 1
+            if len(substitutes) > 1:
+                substitutes.pop()
             index += 1
             continue
         if char == '\\':
@@ -83,15 +88,23 @@ def rtf_to_text(source):
                 out.append(BREAKS[word])
             elif word in SYMBOLS:
                 out.append(SYMBOLS[word])
+            elif word == 'uc' and param is not None:
+                substitutes[-1] = max(0, int(param))
             elif word == 'u' and param is not None:
                 out.append(chr(int(param) % 65536))
-                if index < length and source[index] == '?':
-                    index += 1          # Ersatzzeichen für alte Leser
+                for _ in range(substitutes[-1]):
+                    substitute = _SUBSTITUTE.match(source, index)
+                    if substitute is None:
+                        break
+                    index = substitute.end()
             continue
         if skip_until is None:
             out.append(char)
         index += 1
 
-    text = ''.join(out).replace('\r\n', '\n').replace('\r', '\n')
-    text = _TRAILING_SPACE.sub('\n', text)
+    # Ein Zeichen jenseits von U+FFFF (ein Emoji) schreibt RTF als zwei Hälften: zusammensetzen. Eine einzelne Hälfte ist kein Zeichen, und die
+    # Datenbank nimmt sie nicht – dafür steht das Ersatzzeichen U+FFFD
+    text = ''.join(out).encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+    text = text.replace('\x00', '').replace('\r\n', '\n').replace('\r', '\n')
+    text = '\n'.join(line.rstrip(' \t') for line in text.split('\n'))       # kein Muster: Es liefe an einer langen Lücke quadratisch
     return _BLANK_LINES.sub('\n\n', text).strip()

@@ -16,7 +16,7 @@ Fragen zu Steuern, Kontierung und DATEV, die ein Steuerbüro beantworten kann, s
 - Kontoauszug als CSV anderer Banken (heute liest `importers/dkb_csv.py` nur die Umsatzliste der DKB)
 - Rechnungen mit mehreren Steuersätzen oder mit einem Erlöskonto aus den Stammdaten „Steuersätze“: Zahlungsumzug auf eine Ersatzrechnung und „Zuordnung neu aufbauen“ (Gründe `mixed`, `tax_entry`) lassen sie aus – je Satz bzw. mit dem Konto des Eintrags neu buchen, mit denselben Bedingungen wie bei einem Satz
 - Steuersätze aus den Stammdaten, offen: Wartekonto für weitere Sätze (feste Kontonummer je Satz); BU-Schlüssel für weitere Sätze und steuerfreie Umsätze im DATEV-Export; Befreiungscode der E-Rechnung (BT-121); eigene Steuerkonten für 5 % und 16 % (zweites Halbjahr 2020)
-- WISO-Datenbank-Import: Rechnungen mit mehreren Steuersätzen je Position übernehmen (heute gilt der erste Satz für alle Positionen)
+- WISO-Datenbank-Import: Rechnungen mit mehreren Steuersätzen je Position übernehmen (heute tragen alle Positionen den ersten Satz; der Import nennt solche Rechnungen)
 - Privatanteil als Teilbuchung: Zu einer Ausgabe auf einem Konto mit Privatanteil entsteht ein eigener Satz „2100 an 4640“ mit Umsatzsteuer unter derselben Bankbewegung (importierte WISO-Bestände enthalten solche Sätze); der Import prüft, ob das Konto der App denselben Anteil trägt. Heute wirkt `PrivateSharePercent` nirgends, der nicht abziehbare Anteil hat kein Feld; braucht einen Entwurf (Buchungsmaske, Split-Editor, Steuer der Wertabgabe)
 - Gesamtsicherung auf Administrator-Ebene: `auth.db` und `config.json` stecken in keiner Benutzer-Sicherung
 - Demodaten: eingefrorener Testbestand mit festen Sollwerten (Golden-Datei für einen festen Stichtag); im Profil `test` überlappt das Kleinunternehmerjahr das handgepflegte Szenario
@@ -98,7 +98,7 @@ Heute ist nur SKR04 ausgebaut, und auch dort nur eine Grundauswahl; die Auswahl 
 - Bankmaske übernimmt den Kontakt des ersten Satzes auf eine Bankbewegung ohne Kontakt
 - Kontoauszug-Import: Ein eigenständiger Buchungssatz mit einem Bankkonto am Satz selbst (`Account_ID`, nur aus älteren Ständen) gilt als vorhandene Bankbewegung
 - Kontoauszug-Import: Eine CAMT-Sammelbuchung wird gegen eine PDF-Summenzeile doppelt angelegt (die PDF-Seite trägt keine Bankreferenz). Zwei Auszüge desselben Tags mit je einem echten, gleichen Umsatz verlieren einen: Tragen beide eine verschiedene Bankreferenz, markiert die Vorschau die Zeile und sie lässt sich erzwingen, sonst nicht
-- WISO-Datenbank: Lesen der Satzversionen an einer großen echten Datei bestätigen (mehrere TIP-Seiten, Transaktionsnummern über 2³²) – geprüft an zwei kleinen echten Firebird-3.0-Dateien
+- WISO-Datenbank: Lesen der Satzversionen mit Transaktionsnummern über 2³² bestätigen – geprüft an echten Firebird-3.0-Dateien mit weniger Transaktionen (auch mit mehreren TIP-Seiten)
 - Saldoprüfung der PDF-Auszüge: noch an keinem echten Auszug gesehen sind ein Soll-Saldo, ein einseitiger Auszug und ein Januar-Auszug mit Dezember-Buchungen des Vorjahres
 - CAMT-Sammelbuchungen, deren Einzelbeträge nur unter `AmtDtls/TxAmt` stehen, bleiben ein Umsatz mit dem Gesamtbetrag: aufteilen erst zusammen mit einer Duplikaterkennung Summe ↔ Einzelbeträge
 - Vorschau des Kontoauszug-Imports nach einem Einzelimport neu berechnen – die übrigen Karten zeigen sonst veraltete „neu“-Zahlen (das Ergebnis des Imports stimmt)
