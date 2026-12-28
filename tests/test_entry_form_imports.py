@@ -451,18 +451,19 @@ TABLE_HEADER = 'Buchungsdatum;Empf./Auft.;Verwendungszweck;Kategorie;Beleg Nr.;B
 
 
 def test_the_table_export_derives_the_form_again_when_it_fills_the_account(db):
-    """Ein Satz ohne Konto vorne (nur das Gegenkonto 4400) bekommt sein Konto aus der Kategorie: aus
-    „Konto vorne leer“ wird eine Umbuchung zwischen zwei Zweckkonten – die Form folgt."""
-    entry = db.insert_booking('2026-01-02', -10, counter_coa_id=coa(db, 4400), document_number='TB-1',
+    """Ein Satz ohne Zweckkonto („— an 1800“) bekommt sein Konto aus der Kategorie. Ist es ein Zahlungskonto, wird aus der
+    Zahlung ein Übertrag – die Form folgt. Fehlt vorn die Geldseite („— an 4400“), nennt die Kategorie nicht das fehlende Konto."""
+    entry = db.insert_booking('2026-01-02', -10, counter_coa_id=coa(db, 1800), document_number='TB-1',
                               booking_type='entry')
-    assert query(db, 'SELECT EntryForm FROM Bookings WHERE ID = ?', (entry,)) == [(FORM_LIQUID_FIRST,)]
+    other = db.insert_booking('2026-01-02', 20, counter_coa_id=coa(db, 4400), document_number='TB-2', booking_type='entry')
+    assert query(db, 'SELECT EntryForm FROM Bookings ORDER BY ID') == [(FORM_PURPOSE_FIRST,), (FORM_LIQUID_FIRST,)]
 
-    result = db.import_wiso_csv((TABLE_HEADER + '02.01.2026;Empfänger;Zweck;Bürobedarf;TB-1;-10,00\n')
-                                .encode('cp1252'))
+    result = db.import_wiso_csv((TABLE_HEADER + '02.01.2026;Empfänger;Zweck;Verrechnungskonto;TB-1;-10,00\n'
+                                 '02.01.2026;Empfänger;Zweck;Bürobedarf;TB-2;20,00\n').encode('cp1252'))
 
-    assert result['updated'] == 1 and not result['errors'], result
-    assert query(db, 'SELECT COA_ID, Amount, EntryForm FROM Bookings WHERE ID = ?', (entry,)) == [
-        (coa(db, 6815), minor('-10.00'), FORM_TRANSFER)]
+    assert result['updated'] == 2 and not result['errors'], result
+    assert query(db, 'SELECT ID, COA_ID, Amount, EntryForm FROM Bookings ORDER BY ID') == [
+        (entry, coa(db, 1460), minor('-10.00'), FORM_MIRROR_COUNTER), (other, None, minor('20.00'), FORM_LIQUID_FIRST)]
 
 
 # ── WISO-Datenbank: die Form ─────────────────────────────────────────────────

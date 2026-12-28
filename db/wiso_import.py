@@ -469,10 +469,10 @@ class WisoImportMixin:
         updated = skipped = recipients_kept = 0
         not_found = []
         for booking_date, rows in by_date.items():
-            bookings = [Booking(row_id, date == booking_date, doc, minor, stored_text, recipient, iban, coa, kind == 'entry', form, parent)
-                        for row_id, date, doc, minor, stored_text, recipient, iban, coa, kind, form, parent in cursor.execute(
+            bookings = [Booking(row_id, date == booking_date, doc, minor, stored_text, recipient, iban, coa, kind == 'entry', form, parent, counter)
+                        for row_id, date, doc, minor, stored_text, recipient, iban, coa, kind, form, parent, counter in cursor.execute(
                             'SELECT ID, DateBooking, DocumentNumber, Amount, Text, RecipientClient, ForeignBankAccount, COA_ID, BookingType, EntryForm, '
-                            'ParentBooking_ID FROM Bookings WHERE DateBooking = ? OR ParentBooking_ID IN (SELECT ID FROM Bookings WHERE DateBooking = ?) '
+                            'ParentBooking_ID, CounterCOA_ID FROM Bookings WHERE DateBooking = ? OR ParentBooking_ID IN (SELECT ID FROM Bookings WHERE DateBooking = ?) '
                             'ORDER BY ID', (booking_date, booking_date)) if type(minor) is int]
             for (number, amount, row), target in zip(rows, assign([row for _number, _amount_, row in rows], bookings)):
                 if target is None or target is AMBIGUOUS:

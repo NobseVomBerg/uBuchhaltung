@@ -314,7 +314,8 @@ Lesen, Wiedererkennen und Zuordnen stehen rein in `db/wiso_text.py`, geschrieben
   Kontoumsatz: Tag, Betrag mit Richtung und Beleg-Nr. (ohne sie der Verwendungszweck) müssen passen; eine Bewegung und ihre Sätze gehören zusammen, ebenso
   die Sätze eines Belegs, die den Betrag ergeben. Kommen mehrere Buchungen in Frage oder braucht eine andere Zeile dieselbe, ändert der Import nichts und
   nennt die Zeile mit dem Grund (`not_found`). Das Konto zur Kategorie nur, wenn genau eines so heißt; eine leere Kategorie nennt keines. Eingetragen wird es nur an
-  einer Zahlung, der vorn das Zweckkonto fehlt, nie an einer Umbuchung: Auf welche ihrer Seiten es gehört, sagt die Zeile nicht.
+  einer Zahlung, der vorn das Zweckkonto fehlt, nie an einer Umbuchung (auf welche ihrer Seiten es gehört, sagt die Zeile nicht) und nie, wenn es schon
+  auf der anderen Seite steht.
 - Alles, was der Import meldet, zeigt die Seite (`_text_import_items`; ein Test vergleicht die Schlüssel), und die Meldung nach dem Lauf wird gelb. Scheitert
   ein Lauf, ersetzt er das gespeicherte Ergebnis (`failed`).
 

@@ -388,9 +388,10 @@ def test_completed_by_hand_it_is_the_entry_the_import_would_have_made(tmp_path, 
 @pytest.mark.parametrize('line, category, amount, expected', [
     ((f'{UNKNOWN}', '4400', '119,00', 'AR-1', '101'), 'Erlöse 19% USt', '119,00', (None, 4400, 119, 19, TRANSFER)),
     ((f'{UNKNOWN}', '3301', '119,00', 'ER-3', '401'), 'Bürobedarf', '-119,00', (None, None, 119, 19, TRANSFER)),
+    ((f'{UNKNOWN}', '1460', '119,00', 'ER-2', '401'), 'Verrechnungskonto', '-119,00', (None, 1460, -119, -19, PURPOSE)),
     ((f'{UNKNOWN}', '1800', '119,00', 'ER-1', '401'), 'Bürobedarf', '-119,00', (6815, 1800, -119, -19, PURPOSE))])
 def test_the_table_export_names_the_purpose_of_a_payment_only(w, line, category, amount, expected):
-    """Die Kategorie eines Kontoumsatzes ist sein Zweckkonto. Auf welche Seite einer Umbuchung es gehört, sagt sie nicht: „4400 an 4400“ buchte nichts."""
+    """Die Kategorie eines Kontoumsatzes ist sein Zweckkonto. Auf welche Seite einer Umbuchung es gehört, sagt sie nicht, und „4400 an 4400“ buchte nichts."""
     w.db.import_wiso_csv(csv_export(line))
     result = w.db.import_wiso_csv((TABLE_HEAD + f'02.01.2026;Muster;;Posten {line[3]};{category};{line[3]};{amount}\n').encode('utf-8'))
 
