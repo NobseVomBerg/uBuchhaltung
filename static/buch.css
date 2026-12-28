@@ -203,6 +203,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
    Breite) neben der Zeichenfläche (.dashPlot, in der Breite gestreckt – vector-effect hält die Linienstärke), Spaltentitel darunter */
 :root					{ --dashIn: #2f8a5a; --dashOut: #a31028; --dashPriv: #b06200; --dashInPrev: #226341; --dashOutPrev: #720b1c; --dashPrivPrev: #7d4600;
 						  --dashNeutral: #6b6b6b; --dashAccent: #1565c0; }
+.dashView4 .box2 td:last-child	{ white-space: nowrap; }	/* der EÜR-Kasten der Ansicht „Linien“: Betrag und Euro-Zeichen bleiben in einer Zeile, der Kontoname bricht um */
 .dashIn					{ --c: var(--dashIn); }
 .dashOut				{ --c: var(--dashOut); }
 .dashPriv				{ --c: var(--dashPriv); }

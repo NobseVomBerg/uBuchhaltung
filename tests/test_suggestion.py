@@ -141,6 +141,15 @@ def test_suggestion_reuses_last_account_and_tax(tmp_db):
     assert d['source_date'] == '2026-01-15'
 
 
+def test_the_text_of_a_row_comes_in_one_line(tmp_db):
+    """Das Feld einer Zeile nimmt keinen Umbruch an."""
+    bank = tmp_db.insert_booking('2026-01-10', -20.00, account_id=_bank_account(tmp_db), booking_type='bank', recipient_client='Laden Nord', text='Zahlung')
+    for text in ('Papier\nA4', 'Tinte'):
+        tmp_db.insert_booking('2026-01-10', -10.00, booking_type='entry', parent_booking_id=bank, recipient_client='Laden Nord', text=text,
+                              coa_id=tmp_db.get_coa_id_by_account_number(6815), counter_coa_id=tmp_db.get_coa_id_by_account_number(1800))
+    assert [row['text'] for row in _suggest(tmp_db, recipient='Laden Nord')['rows']] == ['Papier A4', 'Tinte']
+
+
 def test_suggestion_matches_similar_recipient(tmp_db):
     """Kontoauszüge schreiben denselben Partner selten zweimal gleich."""
     coa = tmp_db.get_coa_id_by_account_number(6805)

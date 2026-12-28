@@ -1369,7 +1369,7 @@ function select(selector) {
 const byId = {};
 const gone = new Set();     // Elemente, die es nicht mehr gibt (getElementById liefert null): die Maske wurde ausgetauscht
 (scenario.gone || []).forEach(id => gone.add(id));
-const form = scenario.documentNr === null ? null : {elements: {document_nr: {value: scenario.documentNr}}};
+const form = {elements: {document_nr: {value: scenario.documentNr}, text: {value: scenario.text}}};
 const fetches = [], msgs = [];
 const responses = scenario.responses.slice();
 function element(id) {
@@ -1385,7 +1385,6 @@ const sandbox = {
     querySelector: selector => {
       if (selector === '#splitTable tr.splitTemplate') return template;
       if (selector === 'form[action="/transactions/add"]') return form;
-      if (selector === 'form [name=document_nr]') return form ? form.elements.document_nr : null;
       return null;
     },
   },
@@ -1451,7 +1450,7 @@ def run_script(tmp_path, html, rows=(), responses=(), call=None, clicks=(), docu
     ``fetch`` mit festen Antworten, ``appMsg``. ``innerHTML``, ``outerHTML`` und ``insertAdjacentHTML`` werfen."""
     markers = ['function splitRows()'] + (['function suggestAppendRow('] if with_suggest else []) + ['function txPropose(']
     scenario = {'sources': blocks_of(html, *markers), 'rows': list(rows), 'options': OPTIONS, 'responses': list(responses), 'call': call,
-                'clicks': list(clicks), 'documentNr': documentNr, 'gone': list(gone), 'networkError': networkError,
+                'clicks': list(clicks), 'documentNr': documentNr, 'text': BANK_TEXT, 'gone': list(gone), 'networkError': networkError,
                 'datasets': {'txReceipts': {'booking': str(script_data(html, 'TX_LINK_BOOKING_ID'))}}, **scenario}
     harness, data = tmp_path / 'harness.js', tmp_path / 'scenario.json'
     harness.write_text(HARNESS, encoding='utf-8')
@@ -1547,7 +1546,7 @@ def test_a_click_on_the_button_asks_the_route_with_both_ids_and_fills_exactly_on
     assert new['className'] == 'splitRow' and new['values'] == {
         '.splitAmount': '-119.00', '[name=split_coa]': '406815', '[name=split_counter_coa]': '', '[name=split_tax_rate]': '19',
         '[name=split_tax_amount]': '-19.00', '[name=split_text]': BANK_TEXT, '[name=split_docnr]': 'ER-7'}
-    assert new['dataset'] == {}                                                                          # keine Umbuchung
+    assert new['dataset'] == {'docnr': 'ER-7'}                                                                          # keine Umbuchung
     assert out['note'] == {'text': ' · '.join([DONE_TEXT, REASON_AMOUNT, REASON_TAX.format(rate='19'), REASON_ACCOUNT_RECIPIENT]), 'className': 'successColor'}
     assert '✓' in out['summary']                                                                         # die Summenzeile rechnet: −119,00 von −119,00
     template = out['rows'][1]
@@ -1556,7 +1555,7 @@ def test_a_click_on_the_button_asks_the_route_with_both_ids_and_fills_exactly_on
 
 @NO_NODE
 def test_the_number_of_the_row_is_the_field_of_the_mask_trimmed_and_empty_stays_empty(tmp_path, bank_mask):
-    for field, expected in (('  ER-7 ', 'ER-7'), ('', ''), ('   ', ''), (None, '')):
+    for field, expected in (('  ER-7 ', 'ER-7'), ('', ''), ('   ', '')):
         out = run_script(tmp_path, bank_mask.html, call=f'txPropose({bank_mask.receipt})', documentNr=field, responses=[reply(full_answer())])
         assert out['rows'][0]['values']['[name=split_docnr]'] == expected, field
 

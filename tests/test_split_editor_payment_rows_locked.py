@@ -393,7 +393,7 @@ function select(selector) {
 }
 const sandbox = {
   document: {querySelectorAll: selector => select(selector), querySelector: selector => (selector.includes('splitTemplate') ? template : {value: 'B-1'})},
-  SPLIT_SUFFIX: 'ABC', SPLIT_BANK_TEXT: 'Bewegung', splitRecalc: () => {}, splitRestText: () => input.open, splitTax: () => {},
+  splitTop: () => 'Bewegung', splitNumbers: () => {}, splitRecalc: () => {}, splitRestText: () => input.open, splitTax: () => {},
 };
 vm.createContext(sandbox);
 vm.runInContext(input.source, sandbox);
@@ -582,7 +582,7 @@ console.log(JSON.stringify(calls));
 
 
 def run_remove(db, bank, row, confirm):
-    blocks = [block for block in Dom(PageTransactions(db, edit_transaction_id=bank)).scripts if 'var SPLIT_BANK_TEXT = ' in block]       # der Block, der ihn setzt: ``txPropose`` liest ihn aus einem anderen
+    blocks = [block for block in Dom(PageTransactions(db, edit_transaction_id=bank)).scripts if 'var SPLIT_LOCKED_CONFIRM = ' in block]
     assert len(blocks) == 1
     done = subprocess.run([NODE, '-e', REMOVE_HARNESS], input=json.dumps({'source': blocks[0], 'row': row, 'confirm': confirm}), capture_output=True, text=True,
                           encoding='utf-8', timeout=60)

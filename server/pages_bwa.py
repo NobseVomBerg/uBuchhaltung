@@ -143,7 +143,7 @@ def variant_form(path: str, date_from: str, date_to: str, variant: str, labels: 
     options = ''.join(f'<option value="{_esc(key)}"{" selected" if key == variant else ""}>{_esc(labels[key])}</option>' for key in VARIANTS)
     return (f'<form method="get" action="{_esc(path)}" class="rowWithObjects">'
             f'<input type="hidden" name="from" value="{_esc(date_from)}"><input type="hidden" name="to" value="{_esc(date_to)}">'
-            f'<label>Darstellung <select name="variant" onchange="this.form.submit()">{options}</select></label></form>')
+            f'<label>Darstellung <select name="variant" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
 
 
 # Aufklappen der Konten unter einer Zeile: Die Konten sind Zeilen mit data-bwa-parent, das Symbol hat die ID bwa-icon-<Schlüssel>.

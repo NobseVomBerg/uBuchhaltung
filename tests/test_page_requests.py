@@ -42,7 +42,8 @@ const realFetch = globalThis.fetch;
 const listen = target => (type, fn) => { (listeners[target + type] = listeners[target + type] || []).push(fn); };
 const sandbox = {
   document: {querySelector: selector => metas[(/^meta\[name="([a-z-]+)"\]$/.exec(selector) || [])[1]] || null, getElementById: id => (id === 'app_msg' ? bar : null),
-             addEventListener: listen('document '), createElement: () => ({}), body: {}},
+             addEventListener: listen('document '), createElement: () => ({}), body: {}, querySelectorAll: () => []},
+  location: {href: scenario.base + '/about'},
   addEventListener: listen('window '), console, Headers, URL, URLSearchParams, FormData, AbortController, Promise,
   setTimeout: (fn, delay) => timers.push([fn, delay]), clearTimeout: id => { if (id) timers[id - 1] = null; },
   fetch: (url, init) => {

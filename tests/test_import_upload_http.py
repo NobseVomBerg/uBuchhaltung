@@ -290,6 +290,7 @@ const sandbox = {
     return Promise.resolve({json: () => Promise.resolve(scenario.response || {}), text: () => Promise.resolve('')});
   },
   DOMParser: class { parseFromString() { return {getElementById: () => null}; } },
+  filterTransactions: () => {},                              // steht in einem anderen Skript der Seite
   FormData: class { append() {} },
   URLSearchParams, console,
 };

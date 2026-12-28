@@ -131,7 +131,7 @@ def test_a_report_shows_no_form_or_select_above_its_content(db_with_coa, name):
 def test_the_dashboard_has_neither_of_its_old_year_scripts_nor_an_inline_style_in_its_row(db_with_coa):
     page = PageDashboard(db_with_coa, '2026-03-01', '2026-03-31')
     assert 'setDashYear' not in page and 'applyDashFilter' not in page
-    assert 'style=' not in header3(page) and 'onchange="gotoPeriod()"' in header3(page)
+    assert 'style=' not in header3(page) and 'function gotoPeriod()' in header3(page)
     for kept in ('_buildDashURL', 'toggleAllDashAccounts', 'syncDashAccounts'):                 # die Kontenauswahl liest weiter #dateFrom/#dateTo
         assert kept in page
     assert "document.getElementById('dateFrom')" in page and 'id="dateFrom"' in header3(page)

@@ -488,6 +488,21 @@ class Plot:
         left = self.x(index) + offset * self.slot_width - width / 2
         return f'<rect class="dashFill {css}" x="{_n(left)}" y="{_n(top)}" width="{_n(width)}" height="{_n(height)}"/>'
 
+    @staticmethod
+    def ends(parts) -> tuple[float, float]:
+        """Oberes und unteres Ende einer Säule aus den Teilen ``(Wert, Farbklasse)`` (``stack``): die Summe der Werte über und die unter null."""
+        return sum(max(value, 0.0) for value, _ in parts), sum(min(value, 0.0) for value, _ in parts)
+
+    def stack(self, index: int, parts, share: float = 0.62, offset: float = 0.0) -> str:
+        """Eine Säule aus mehreren Teilen ``(Wert, Farbklasse)``: Was über null liegt, steht aufeinander nach oben, was darunter liegt, nach unten – kein Teil verdeckt
+        einen anderen, auch wenn mehr erstattet als ausgegeben wurde."""
+        out, high, low = '', 0.0, 0.0
+        for value, css in parts:
+            start = high if value >= 0 else low
+            out += self.bar(index, start, start + value, css, share, offset, gap=2 if start else 0)
+            high, low = max(high, start + value), min(low, start + value)
+        return out
+
     def mark(self, index: int, value: float, css: str, share: float = 0.8) -> str:
         """Waagerechter Strich in Spalte ``index`` (Vergleichswert)."""
         half = self.slot_width * share / 2
@@ -828,23 +843,18 @@ def _strip(data: DashboardData) -> str:
     return f'<div class="rectRounded box4 dashStrip">{cells}</div>'
 
 
-def _stack(pots: Pots) -> tuple[float, float, float, float]:
-    """Stapel einer Säule: Eingänge bis zum ersten Wert, darüber eine Einlage bis zum zweiten; Ausgaben bis zum dritten,
-    darunter Entnahmen bis zum vierten."""
-    income, expense, private = _euros(pots.income), _euros(pots.expense), _euros(pots.private)
-    return income, income + max(private, 0.0), expense, expense + min(private, 0.0)
+def _parts(pots: Pots) -> tuple:
+    """Die Teile der Säule eines Monats (``Plot.stack``): gewöhnlich Eingänge nach oben, Ausgaben und darunter Entnahmen nach unten."""
+    return (_euros(pots.income), 'dashIn'), (_euros(pots.expense), 'dashOut'), (_euros(pots.private), 'dashPriv')
 
 
 def _mirror_chart(data: DashboardData) -> str:
     """Je Monat eine Säule: Eingänge nach oben, Ausgaben und Privat nach unten; Vorjahr als Strich, Überschuss als Linie."""
-    stacks = [_stack(pots) for _, pots in data.months]
-    earlier = [_stack(pots) for _, pots in data.prev_months] if data.prev_months else []
-    plot = Plot([value for row in stacks + earlier for value in row], len(data.months), height=240)
-    body = ''
-    for index, (up_mid, up, down_mid, down) in enumerate(stacks):
-        body += plot.bar(index, 0, up_mid, 'dashIn') + plot.bar(index, up_mid, up, 'dashPriv', gap=2)
-        body += plot.bar(index, 0, down_mid, 'dashOut') + plot.bar(index, down_mid, down, 'dashPriv', gap=2)
-    for index, (_, up, _, down) in enumerate(earlier):
+    stacks = [_parts(pots) for _, pots in data.months]
+    earlier = [Plot.ends(_parts(pots)) for _, pots in data.prev_months] if data.prev_months else []
+    plot = Plot([value for row in [*map(Plot.ends, stacks), *earlier] for value in row], len(data.months), height=240)
+    body = ''.join(plot.stack(index, parts) for index, parts in enumerate(stacks))
+    for index, (up, down) in enumerate(earlier):
         body += plot.mark(index, up, 'dashInk') + plot.mark(index, down, 'dashInk')
     body += plot.line([_euros(pots.operating) for _, pots in data.months[:data.past]], 'dashInk')
     basis = data.basis
@@ -1100,15 +1110,10 @@ def _years_bars(data: DashboardData) -> str:
     if not data.years:
         return _no_years('box2')
     # Eingänge (eine Einlage – privat über null – liegt darauf) neben Ausgaben (Entnahmen liegen darauf)
-    values = [(_euros(pots.income), _euros(pots.income + max(pots.private, 0)),
-               _euros(-pots.expense), _euros(-pots.expense - min(pots.private, 0))) for _, pots in data.years]
-    plot = Plot([value for row in values for value in row], len(data.years))
-    body = ''
-    for index, (income, income_top, expense, outgo) in enumerate(values):
-        body += plot.bar(index, 0, income, 'dashIn', share=0.3, offset=-0.16)
-        body += plot.bar(index, income, income_top, 'dashPriv', share=0.3, offset=-0.16, gap=2)
-        body += plot.bar(index, 0, expense, 'dashOut', share=0.3, offset=0.16)
-        body += plot.bar(index, expense, outgo, 'dashPriv', share=0.3, offset=0.16, gap=2)
+    pairs = [(((_euros(pots.income), 'dashIn'), (_euros(max(pots.private, 0)), 'dashPriv')),
+              ((_euros(-pots.expense), 'dashOut'), (_euros(-min(pots.private, 0)), 'dashPriv'))) for _, pots in data.years]
+    plot = Plot([value for pair in pairs for parts in pair for value in Plot.ends(parts)], len(data.years))
+    body = ''.join(plot.stack(index, parts, share=0.3, offset=offset) for index, pair in enumerate(pairs) for parts, offset in zip(pair, (-0.16, 0.16)))
     tips = [_tip(data.basis, str(year), pots) for year, pots in data.years]
     labels, hint = _year_labels(data, 12)
     return (f'<div class="rectRounded box2">{_h3(data, "Alle Jahre")}{_legend([(css, name, "box") for _, name, css in data.basis.series])}'
@@ -1128,11 +1133,11 @@ def _accounts_header(accounts, account_ids) -> str:
     all_selected = account_ids is None
     selected = set(account_ids or ())
     out = ('<input type="checkbox" id="account_all"' + (' checked' if all_selected else '')
-           + ' onchange="toggleAllDashAccounts()"> <label for="account_all"><strong>Alle</strong></label> &nbsp;|&nbsp; ')
+           + ' onchange="toggleAllDashAccounts()" data-shown> <label for="account_all"><strong>Alle</strong></label> &nbsp;|&nbsp; ')
     for account in accounts:
         account_id = int(account[0])
         checked = ' checked' if all_selected or account_id in selected else ''
-        out += (f'<input type="checkbox" id="dacct_{account_id}" value="{account_id}"{checked} onchange="syncDashAccounts()"> '
+        out += (f'<input type="checkbox" id="dacct_{account_id}" value="{account_id}"{checked} onchange="syncDashAccounts()" data-shown> '
                 f'<label for="dacct_{account_id}">{_esc(account[1])}</label> &nbsp; ')
     return out
 
@@ -1220,7 +1225,7 @@ def _euer_box_classic(data: DashboardData) -> str:
 
 
 def _accounts_script() -> str:
-    """Das Skript der Kontenauswahl in der zweiten Menüzeile (unverändert)."""
+    """Das Skript der Kontenauswahl in der zweiten Menüzeile. Ohne ein Konto lädt es nicht: Die Adresse hieße „alle“."""
     s = ''
     s += '''
     <script>
@@ -1236,18 +1241,22 @@ def _accounts_script() -> str:
             }
             return url;
         }
+        function loadDashAccounts() {
+            if (document.querySelector('input[type="checkbox"][id^="dacct_"]:checked')) window.location.href = _buildDashURL();
+            else appMsg('Bitte mindestens ein Konto wählen.', 'info');
+        }
         function toggleAllDashAccounts() {
             const allCb = document.getElementById('account_all');
             document.querySelectorAll('input[type="checkbox"][id^="dacct_"]')
                 .forEach(cb => { cb.checked = allCb.checked; });
-            window.location.href = _buildDashURL();
+            loadDashAccounts();
         }
         function syncDashAccounts() {
             const cbs = document.querySelectorAll(
                 'input[type="checkbox"][id^="dacct_"]');
             const allCb = document.getElementById('account_all');
             allCb.checked = Array.from(cbs).every(cb => cb.checked);
-            window.location.href = _buildDashURL();
+            loadDashAccounts();
         }
     </script>
     '''

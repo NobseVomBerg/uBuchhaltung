@@ -1939,7 +1939,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         'cancelled': 'Storniert'
     }
 
-    status_dropdown = '<select id="statusFilter" onchange="applyInvoiceFilters()">'
+    status_dropdown = '<select id="statusFilter" onchange="applyInvoiceFilters()" data-shown>'
     for value, label in status_options.items():
         selected = 'selected' if status_filter == value or (not status_filter and value == 'all') else ''
         status_dropdown += f'<option value="{value}" {selected}>{label}</option>'
@@ -1950,7 +1950,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         f'<div>{document_submenu("invoice")}</div>'
         f'<div><label>🔍 Suche:</label> <input type="text" id="searchQuery" '
         f'value="{_html.escape(search_query)}" placeholder="RNr. oder Kunde" '
-        'onchange="applyInvoiceFilters()" style="width: 200px;"></div>'
+        'onchange="applyInvoiceFilters()" data-shown style="width: 200px;"></div>'
         f'<div><label>Status:</label> {status_dropdown}</div>'
         '</div>'
     )

@@ -340,6 +340,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
                 row.style.display = show ? '' : 'none';
             });
         }
+        window.addEventListener('pageshow', () => filterArticles());             // nach „Zurück“ stehen Suchtext und Auswahl noch da
 
         function openEditForm(url) {
             fetch(url)
@@ -358,7 +359,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }
@@ -611,7 +612,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }
@@ -836,7 +837,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }
@@ -1026,7 +1027,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
                             ns.textContent = s.textContent;
                             s.replaceWith(ns);
                         });
-                        history.pushState({}, '', url);
+                        appOpened(url);
                     } else {
                         window.location.href = url;
                     }

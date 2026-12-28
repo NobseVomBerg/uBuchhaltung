@@ -179,3 +179,16 @@ def assert_same_structure(hostile, benign):
             assert not (name.startswith('on') and 'alert(' in (value or '')), (tag, name, value)
     dangerous = ('img', 'iframe', 'svg', 'object', 'embed', 'link', 'meta', 'base')
     assert [t for t in a.names if t in dangerous] == [t for t in b.names if t in dangerous]
+
+
+def unmarked_choices(page):
+    """Die Felder einer Seite, deren Wechsel sie neu lädt, ohne die Marke ``data-shown`` – Name oder ID, in der Reihenfolge der Seite. „Lädt neu“ heißt: ``onchange`` setzt
+    die Adresse, schickt sein Formular ab oder ruft eine Funktion der Seite, die die Adresse setzt."""
+    dom = Dom(page)
+    bodies = [body for script in dom.scripts for body in re.split(r'(?=\bfunction \w+\()', script)]
+    functions = {body.split('(')[0].split()[1]: body for body in bodies if body.startswith('function ')}
+    loaders = {name for name, body in functions.items() if 'location.href = ' in body}
+    loaders |= {name for name, body in functions.items() if set(re.findall(r'(\w+)\(', body)) & loaders}
+    return [attrs.get('id') or attrs.get('name') for tag, attrs in dom.tags if tag in ('select', 'input') and 'data-shown' not in attrs
+            and ('location.href' in (attrs.get('onchange') or '') or '.submit(' in (attrs.get('onchange') or '')
+                 or set(re.findall(r'(\w+)\(', attrs.get('onchange') or '')) & loaders)]

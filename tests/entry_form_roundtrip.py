@@ -10,6 +10,7 @@ Auswahlfelds), und an ``handle_add_transaction`` übergeben – derselbe Weg wie
 
 Alle Namen und Werte sind erfunden.
 """
+import re
 from contextlib import closing
 from html.parser import HTMLParser
 
@@ -50,8 +51,8 @@ class _Form(HTMLParser):
                 return
             if kind in ('checkbox', 'radio') and 'checked' not in a:
                 return
-            self.fields.append((name, a.get('value') if a.get('value') is not None
-                                else ('on' if kind in ('checkbox', 'radio') else '')))
+            value = a.get('value') if a.get('value') is not None else ('on' if kind in ('checkbox', 'radio') else '')
+            self.fields.append((name, value if kind == 'hidden' else re.sub(r'[\r\n]', '', value)))        # ein einzeiliges Feld verliert jeden Umbruch
 
     def handle_data(self, data):
         if self._option is not None:
@@ -83,7 +84,7 @@ class _Form(HTMLParser):
             name, parts, disabled = self._textarea
             self._textarea = None
             if name and not disabled:
-                self.fields.append((name, ''.join(parts)))
+                self.fields.append((name, re.sub(r'\r\n?|\n', '\r\n', ''.join(parts))))                         # ein mehrzeiliges geht mit CR LF hinaus
 
 
 def open_form(db, booking_id):
@@ -114,7 +115,7 @@ def add_row(post, **values):
     ``split_docnr``, ``split_tax_rate``, ``split_tax_amount``, ``split_counter_coa``; was fehlt, bleibt leer."""
     result = {name: list(items) for name, items in post.items()}
     template = {name: result[name].pop() for name in row_fields(result)}
-    row = dict(template, **{name: str(value) for name, value in values.items()})
+    row = dict(template, **{name: re.sub(r'[\r\n]', '', str(value)) for name, value in values.items()})               # lauter einzeilige Felder
     for name, value in row.items():
         result[name] += [value, template[name]]
     return result

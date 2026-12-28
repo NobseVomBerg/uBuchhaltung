@@ -23,6 +23,7 @@ Knöpfe sind höher, die Querlinie unter den Menüzeilen spränge. Es gibt drei 
 """
 import calendar
 import html
+import json
 import re
 from datetime import datetime, date
 from urllib.parse import quote
@@ -38,6 +39,12 @@ COOKIE_NAME = 'period'
 MONTHS_TOGGLE, MONTHS_ALWAYS, MONTHS_NONE = 'toggle', 'always', 'none'
 YEAR_BUTTONS = 5                                # so viele Jahre (vom laufenden zurück) stehen als Knöpfe in der Zeile
 
+# Ein Datum außerhalb gilt nirgends (``parse_iso_date``) – die Felder Von und Bis tragen dieselben Grenzen
+FIRST_DAY, LAST_DAY = '1900-01-01', '2200-12-31'
+
+WRONG_DATE = 'Kein gültiges Datum – der Zeitraum bleibt, wie er ist.'
+NOT_TAKEN = 'Der eingetippte Zeitraum gilt noch nicht – bitte nach dem Datum Enter drücken.'
+
 # Nur ASCII-Ziffern: ``\d`` träfe in Python auch andere Ziffernschriften
 _ISO_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 
@@ -52,10 +59,10 @@ def parse_iso_date(value) -> str | None:
     if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
         return None
     try:
-        parsed = date.fromisoformat(value)
+        date.fromisoformat(value)
     except ValueError:
         return None
-    return value if 1900 <= parsed.year <= 2200 else None
+    return value if FIRST_DAY <= value <= LAST_DAY else None
 
 
 def valid_period(date_from, date_to) -> tuple[str, str] | None:
@@ -184,6 +191,38 @@ def period_month(date_from, date_to, today: date) -> tuple[int, int]:
     return year, month
 
 
+# Das Skript der Felder Von und Bis (``gotoPeriod`` mit der Adresse der Seite steht im Widget). Ein Tag aus dem Kalender lädt gleich; beim Tippen meldet der Browser
+# nach jeder Ziffer ein anderes gültiges Datum, geladen wird dann erst mit Enter oder wenn beide Felder verlassen sind. Verlassen durch einen Druck auf einen Knopf oder
+# Link: Der gilt, die Seite lädt nicht – sonst ginge der Klick ins Leere, oder eine Maske, die er abschickt, verlöre ihre Antwort. Die Felder zeigen immer
+# den Zeitraum der Seite, solange niemand in ihnen steht.
+_FIELDS_JS = f'''
+        var periodTyped = false, periodPressed = null;
+        function periodFields() {{ return [document.getElementById('dateFrom'), document.getElementById('dateTo')]; }}
+        function periodWrong() {{ return periodFields().find(function (field) {{ return !field.checkValidity(); }}); }}
+        function periodLeft(event) {{
+            var fields = periodFields(), wrong = periodWrong();
+            if (fields.includes(event.relatedTarget) || document.activeElement === event.target) return;      /* noch in der Zeile, oder nur das Fenster gewechselt */
+            if (!wrong && !periodPressed) {{ gotoPeriod(); return; }}
+            if (fields.some(function (field) {{ return field.value !== field.defaultValue; }})) appMsg(wrong ? {json.dumps(WRONG_DATE, ensure_ascii=False)} : {json.dumps(NOT_TAKEN, ensure_ascii=False)}, 'warn');
+            fields.forEach(function (field) {{ field.value = field.defaultValue; }});
+        }}
+        document.addEventListener('pointerdown', function (event) {{
+            periodTyped = false;
+            periodPressed = event.target.closest('a, button, input[type="submit"], input[type="button"], [onclick]');
+        }}, true);
+        periodFields().forEach(function (field) {{
+            field.addEventListener('keydown', function (event) {{
+                if (event.key !== 'Enter') {{ periodTyped = true; periodPressed = null; }}
+                else if (periodWrong()) periodWrong().reportValidity();
+                else gotoPeriod();
+            }});
+            field.addEventListener('change', function () {{                 /* liegt Von nach Bis, fehlt noch das andere Feld */
+                if (!periodTyped && !periodWrong() && periodFields()[0].value <= periodFields()[1].value) gotoPeriod();
+            }});
+            field.addEventListener('blur', periodLeft);
+        }});'''
+
+
 def period_filter_widget(date_from: str, date_to: str, base_path: str,
                          num_years: int = YEAR_BUTTONS, extra_params: dict | None = None,
                          months: str = MONTHS_TOGGLE, today: date | None = None) -> str:
@@ -192,7 +231,8 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
     Zentrale Stelle für ALLE Seiten mit Zeitraum-Filter (Dashboard, Transactions, Receipts,
     Invoice, WorkTimes, Trips und die Auswertungen BWA, EÜR, Summen- und Saldenliste,
     Liquidität, Umsatzsteuer-Voranmeldung). Datums-/Jahres-/Monatswechsel lösen einen Server-Reload aus
-    (``base_path?from=..&to=..``), sodass nur der gewählte Zeitraum geladen/gerendert wird.
+    (``base_path?from=..&to=..``), sodass nur der gewählte Zeitraum geladen/gerendert wird; ein getipptes Datum
+    erst mit Enter oder beim Verlassen der beiden Felder (``_FIELDS_JS``).
     Die Zeile steht so auf jeder Seite in derselben Höhe – deshalb nie ein eigenes Formular
     mit Auswahlfeldern oder farbigen Knöpfen an ihrer Stelle.
 
@@ -286,19 +326,20 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
                               f"onclick=\"window.location.href='{href(mf, mt)}'\">{_MONTHS[m-1]}</button> ")
         month_div = f'\n        <div>{month_buttons}</div>'
 
+    limits = f'min="{FIRST_DAY}" max="{LAST_DAY}" required data-shown'
+
     return f'''<div class="rowWithObjects">
         <div>
             <label>Von:</label>
-            <input type="date" id="dateFrom" value="{h_from}" onchange="gotoPeriod()">
+            <input type="date" id="dateFrom" value="{h_from}" {limits}>
             <label>Bis:</label>
-            <input type="date" id="dateTo" value="{h_to}" onchange="gotoPeriod()">
+            <input type="date" id="dateTo" value="{h_to}" {limits}>
         </div>
         <div>{year_buttons}</div>{month_div}
     </div>
     <script>
         function gotoPeriod() {{
-            const f = document.getElementById('dateFrom').value;
-            const t = document.getElementById('dateTo').value;
-            if (f && t) window.location.href = '{url_base}?from=' + f + '&to=' + t + '{extra_qs}';
-        }}
+            const [from, to] = periodFields(), f = from.value, t = to.value;
+            if (f !== from.defaultValue || t !== to.defaultValue) window.location.href = '{url_base}?from=' + f + '&to=' + t + '{extra_qs}';
+        }}{_FIELDS_JS}
     </script>'''

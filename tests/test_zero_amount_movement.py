@@ -39,7 +39,7 @@ def acct(db):
 
 def row_of(page, text):
     """Die Tabellenzeile der Buchungsliste, die ``text`` als Verwendungszweck trägt."""
-    start = page.index(f"data-text='{text}'")
+    start = page.index(f"<td title='{text}'>")
     return page[page.rindex('<tr', 0, start):page.index('</tr>', start)]
 
 

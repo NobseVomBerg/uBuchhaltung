@@ -353,7 +353,7 @@ const document = {
 const out = {messages: []}, sent = [], heard = {};
 const clone = value => JSON.parse(JSON.stringify(value === undefined ? null : value));
 const sandbox = {
-  document, console, history: {state: null}, window: {location: {href: ''}, addEventListener: (type, run) => (heard[type] = heard[type] || []).push(run)}, sent,
+  document, console, history: {state: null}, performance: {getEntriesByType: () => [{type: 'back_forward'}]}, window: {location: {href: ''}, addEventListener: (type, run) => (heard[type] = heard[type] || []).push(run)}, sent,
   emit: (name, value) => { out[name] = clone(value); },
   record: (text, type) => out.messages.push([text, type]), pageshow: () => heard.pageshow.forEach(run => run({persisted: false})),
   showConfirm: (text, ok) => ok(), appConfirm: (text, ok) => ok(),

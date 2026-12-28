@@ -12,7 +12,7 @@
   ``getAttribute``, ``hasAttribute``, ``removeAttribute``.
 * Suche: ``getElementById`` und ``querySelectorAll``/``querySelector`` über den Baum unter ``body`` (ein abgehängter
   Knoten wird nicht gefunden, wie im Browser), ``closest`` und ``matches``. Selektoren: Tag, ``#id``, ``.klasse``,
-  ``[attribut]``, ``[attribut="wert"]``, ``[attribut^="anfang"]`` (Wert ohne Leerzeichen und Komma), ``:not(…)``, ``:disabled``, ``:checked``,
+  ``[attribut]``, ``[attribut="wert"]``, ``[attribut=wert]``, ``[attribut^="anfang"]`` (Wert ohne Leerzeichen und Komma), ``:not(…)``, ``:disabled``, ``:checked``, ``:first-child``,
   Nachfahren (Leerzeichen) und Listen (Komma).
 * Ausgabe: ``toHTML(knoten)`` und ``innerHTML`` zum Lesen. Text steht mit ``&``, ``<``, ``>`` maskiert, Attribute
   zusätzlich mit ``"``; Attribute stehen in der Reihenfolge, in der sie gesetzt wurden, ``style`` als
@@ -57,9 +57,9 @@ function parseCompound(text) {
   while (rest) {
     if ((found = /^#([\w-]+)/.exec(rest))) compound.id = found[1];
     else if ((found = /^\.([\w-]+)/.exec(rest))) compound.classes.push(found[1]);
-    else if ((found = /^\[([\w-]+)(?:(\^?)=(?:"([^"\]]*)"|'([^'\]]*)'))?\]/.exec(rest))) compound.attributes.push([found[1], found[3] ?? found[4], found[2] === '^']);
+    else if ((found = /^\[([\w-]+)(?:(\^?)=(?:"([^"\]]*)"|'([^'\]]*)'|([\w-]+)))?\]/.exec(rest))) compound.attributes.push([found[1], found[3] ?? found[4] ?? found[5], found[2] === '^']);
     else if ((found = /^:not\(([^()]*)\)/.exec(rest))) compound.pseudos.push({not: parseCompound(found[1])});
-    else if ((found = /^:(disabled|checked)/.exec(rest))) compound.pseudos.push(found[1]);
+    else if ((found = /^:(disabled|checked|first-child)/.exec(rest))) compound.pseudos.push(found[1]);
     else throw new Error('Selektor nicht unterstützt: ' + text);
     rest = rest.slice(found[0].length);
   }
@@ -74,8 +74,8 @@ function matchesCompound(element, compound) {
   if (!compound.classes.every(name => element.classList.contains(name))) return false;
   if (!compound.attributes.every(([name, value, start]) => element.hasAttribute(name)
     && (value === undefined || (start ? element.getAttribute(name).startsWith(value) : element.getAttribute(name) === value)))) return false;
-  return compound.pseudos.every(pseudo => typeof pseudo === 'string'
-    ? (pseudo === 'disabled' ? element.disabled : element.checked) : !matchesCompound(element, pseudo.not));
+  const states = {disabled: () => element.disabled, checked: () => element.checked, 'first-child': () => element.parentElement !== null && element.parentElement.children[0] === element};
+  return compound.pseudos.every(pseudo => typeof pseudo === 'string' ? states[pseudo]() : !matchesCompound(element, pseudo.not));
 }
 function matchesChain(element, chain) {
   if (!matchesCompound(element, chain[chain.length - 1])) return false;

@@ -45,6 +45,10 @@
 - **Ein Spiegel des Bestands wird nie still umgedeutet: Kein Import und keine Maske stellt `mirror_legacy` um.** Die Importe erkennen ihn wieder und zählen ihn (`legacy_mirrors`).
 - Vorzeichen: Bei Zahlungen trägt der Betrag die Richtung der Geldbewegung (Einnahme +), egal auf welcher Seite das Zweckkonto steht. Bei Umbuchungen heißt positiv: `COA` im Soll. Fehlt die liquide Seite, bleibt es eine Zahlung (wie `is_bank_effective`).
 - Die Liste der Buchungen zeigt in der Spalte „SKR“ nur das Feld „Konto“; der Hinweistext der Zelle nennt beide Konten als „Soll an Haben“ mit Nummer und Name (`pages_transactions.sides_title`: gelesen wie der Export, `ledger_form` und `coa_in_soll` – keine eigene Lesart; maskiert). Fehlt eine Seite oder ist der Betrag keine Zahl, steht kein Hinweis da. `tests/test_list_sides_title.py`
+- **Liste der Buchungen** (`tests/test_bookings_list.py`): Als erledigt (`row-ok`) steht nur eine Bewegung da, deren Sätze ihren Betrag ergeben und alle ein Konto tragen; teilweise Kontiertes ist offen.
+  - Der Papierkorb steht an jeder Bankbewegung und jedem Satz. Seine Rückfrage nennt, was `delete_transaction` mitnimmt (`pages_transactions._delete_icon`): mehrere Buchungssätze und die Zuordnungen der Bewegung
+    und ihrer Sätze zu Rechnungen, an einem Zahlungssatz die ganze zu seiner Rechnung. Wer das Löschen ändert, ändert die Rückfrage mit.
+  - Vorgewählt ist keine Einschränkung (Währung „Alle“), 0 ist ein Betrag. Die Suche liest die Bewegung und alle ihre Sätze. Wer die Tabelle neu einsetzt, filtert sie danach.
 
 ## Zahlungskonten
 
@@ -122,6 +126,9 @@
   - Die Soll-Versteuerung ist offen (`docs/aufgaben.md`) – die Einstellung nicht für Rechenlogik verwenden, bevor das entschieden ist.
 - **Masken schreiben nur, was sie führen** (`update_booking_fields`): Gegenkonto, Kategorie und fremde Kontakte dürfen nicht verloren gehen. Der Block „Belege“ steht außerhalb des Formulars; das Skript füllt Beleg-Nr. nur, wenn leer (*Belege verknüpfen*, `belege.md`).
 - **Öffnen und unverändert speichern ändert nichts** (`tests/test_entry_form_roundtrip.py`: jede Bankbewegung, jeder Satz, das Zuordnen; migrierter und frischer Bestand).
+  - Beleg-Nr. und Empfänger verlieren Leerraum am Rand nur, wenn sie neu oder geändert sind (`_without_margin`). Betrag und Steuerbetrag nehmen die Stellen an, die gespeichert sind (`split_step`). `tests/test_booking_mask_fields.py`
+  - **Umbrüche im Text** (Kontoauszug): Ein einzeiliges Feld nimmt keinen an, der Browser klebte die Wörter aneinander. Zeile des Editors, Auswahl zum Zuordnen, Empfänger und Beleg-Nr. zeigen darum ein Leerzeichen (`split_line_text`);
+    kommt das so zurück – oder der Text der Maske mit CR LF –, ist nichts geändert.
   - Das Zweckkonto im Editor bestimmt `matching.purpose_in_counter`: `liquid_first` Gegenkonto, `purpose_first`/`transfer` Konto, Spiegel und Zeilen ohne Form wie vor der Formspalte. Editor, Maske und „vorhandene Buchung zuordnen“ nutzen dieselbe Regel.
   - Ein unverändert zurückgeschicktes Konto ändert nichts (Vergleich mit dem gespeicherten Stand); ein unverändert zurückgeschickter Betrag gilt beim Wechsel des Zweckkontos als „nicht geändert“ (Form kippt, Betrag wird negiert). Betrag, Steuersatz und Steuerbetrag zeigen Editor und Einzelmaske gleich (`split_amount_text`, `split_rate_text`, `split_tax_text`); kommt genau der gezeigte Steuersatz zurück, bleibt der gespeicherte.
   - Ausgeblendet wird ein Spiegel nur, wenn beide Seiten eigene Bank-/Kassenkonten sind (`is_mirror_row`); einer mit 1460 bleibt sichtbar, solange 1460 kein eigenes Zahlungskonto ist. Die Summenzeile des Editors rechnet ihn wie die Prüfung (`data-sign`, `bank_effect`); was ein ausgeblendeter Spiegel auf dem Konto der Bewegung bewegt, zieht sie vom Betrag der Bewegung ab und nennt ihn („ohne den Übertrag von …“) – sein Betrag steht nicht als Rest da.
@@ -173,6 +180,9 @@
   - Die Seite zeigt die Zeile gesperrt (`splitRow splitLocked`, Eingaben `readonly`, Konto `disabled` plus verstecktes `split_coa`: jede Zeile führt alle Felder, gelesen wird über den Index; Hinweis „Rechnungszahlung – hier nicht änderbar“). Die Marke kennt sie über `Database.payment_row_ids`, nicht über die Tupel von `get_child_bookings_for_bank`.
   - Skripte der Maske beschreiben eine gesperrte Zeile nie (🪄 ersetzt nur die änderbaren Zeilen), die Summenzeile rechnet sie mit. `tests/test_split_editor_payment_rows_locked.py`
   - Der Vorschlag aus einem Beleg (`belege.md`) fügt nur in einen leeren Editor eine Zeile an (`suggestAppendRow`, dieselbe Stelle wie 🪄); er legt nichts auf dem Server an und löst nichts, daher kein Neuladen. `tests/test_receipt_proposal_route.py`
+- **Eine neue Zeile nimmt, was gerade oben in der Maske steht** (`splitTop`: Verwendungszweck, Beleg-Nr.), dazu den offenen Betrag. Ihre Beleg-Nr. folgt der Maske, bis jemand sie in der Zeile ändert (`splitNumbers`);
+  der Buchstabe ist der ihres Platzes oder der nächste freie. Ein gespeicherter Satz behält seine Nummer. `tests/test_split_editor_new_rows.py`
+- **Eine Zeile ohne Betrag lehnt das Speichern ab** (`SPLIT_AMOUNT_MISSING`), auch wenn nur ihre ID übrig ist: Weggelassen gälte der Satz als entfernt, mit 0,00 wäre er still falsch. Nur eine ganz leere Zeile entfällt; entfernt wird mit ✕.
 - **Der Steuerbetrag einer Zeile folgt im Editor dem Betrag und dem Steuersatz** (`splitAmount`, `splitTax`); ohne Satz bleibt ein eingetragener Steuerbetrag stehen (gemischter Beleg).
   Gespeichert wird im Editor und in der Einzelmaske nur einer mit dem Vorzeichen des Betrags, der nicht größer ist als er (`_tax_fits`, 400 `TAX_AMOUNT_REFUSED`) – geprüft nur, wenn Betrag oder Steuer sich ändern.
   Ob er zum Satz passt, prüft das Speichern nicht; der DATEV-Export meldet es (`auswertungen.md`). `tests/test_split_editor_tax.py`

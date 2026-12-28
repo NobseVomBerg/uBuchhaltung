@@ -632,7 +632,7 @@ const rows = scenario.rows.map(data => {
 });
 const sandbox = {
   document: {getElementById: id => byId[id] || (byId[id] = element()), querySelectorAll: () => rows},
-  location: {reload() {}},
+  location: {reload() {}}, window: {addEventListener() {}},
 };
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);

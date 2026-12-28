@@ -47,11 +47,11 @@ function makeRow(values, classes) {
 const template = makeRow({}, 'splitTemplate');
 const elements = {splitSummary: {textContent: ''}, suggestNote: {textContent: ''}, suggestRangeId: {value: ''}, tax_rate: {value: ''}};
 const field = value => ({value});
-let form = {elements: {recipient: field('Laden & Co'), date: field('2026-02-02'), document_nr: field(input.docnr || ''), coa_id: field('')}};
+let form = {elements: {recipient: field('Laden & Co'), date: field('2026-02-02'), document_nr: field(input.docnr || ''), text: field(input.text), coa_id: field('')}};
 const asked = [], questions = [];
 const sandbox = {
   document: {
-    querySelector: s => (s === '#splitTable tr.splitTemplate' ? template : s === 'form [name=document_nr]' ? form.elements.document_nr : form),
+    querySelector: s => (s === '#splitTable tr.splitTemplate' ? template : form),
     querySelectorAll: s => rows.filter(row => !(s.includes(':not(.splitLocked)') && row.className.includes('splitLocked'))),
     getElementById: id => elements[id],
   },
@@ -97,7 +97,7 @@ def run(db, booking, single=False, **scenario):
     assert [len(found) for found in sources] == [1] * len(markers)
     listeners = {} if single else {
         name: page.split(f'name="split_{key}"', 1)[1].split('oninput="', 1)[1].split('"', 1)[0] for name, key in (('amount', 'amount'), ('rate', 'tax_rate'))}
-    done = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'sources': [found[0] for found in sources], 'listeners': listeners, **scenario}),
+    done = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'sources': [found[0] for found in sources], 'listeners': listeners, 'text': TEXT, **scenario}),
                           capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -222,6 +222,12 @@ def test_a_document_number_that_is_there_stays(db, movement):
     assert (nothing['docnr'], nothing['note']) == ('26B007', 'Keine ähnliche Buchung gefunden.')
     empty = run(db, movement, call='applySuggestion()', answer=answer(message='Keine ähnliche Buchung gefunden.'))
     assert (empty['docnr'], empty['note']) == ('26B012', 'Keine ähnliche Buchung gefunden. Nur die Beleg-Nr. ist eingetragen.')
+
+
+@NO_NODE
+def test_a_row_added_before_takes_the_number_too(db, movement):
+    result = run(db, movement, call='splitAdd(); applySuggestion()', answer=answer(message='Keine ähnliche Buchung gefunden.'))
+    assert (result['docnr'], [row['docnr'] for row in result['rows']]) == ('26B012', ['26B012_A'])
 
 
 @NO_NODE

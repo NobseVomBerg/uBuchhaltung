@@ -11,6 +11,9 @@ Skripte der Seite global anlegen:
 * ``$(id)`` – ein Element; ``named(name)`` – das erste Feld mit diesem Namen;
 * ``set(feld, …werte)`` – der Nutzer trägt nacheinander diese Werte ein (``feld``: Element oder ID); nach jedem kommen ``input`` und ``change``, wie sie ein
   Datumsfeld schon während des Tippens meldet;
+* ``type(feld, …werte)`` – wie ``set``, aber getippt: vor jedem Wert kommt ein Tastendruck; ``enter(feld)`` – die Eingabetaste darin; ``press(ziel)`` – der Zeiger
+  drückt auf dieses Element; ``leave(feld, nächstes)`` – das Feld verliert den Fokus (an ``nächstes``, sonst an nichts);
+* ``traverse(adresse)`` – „Zurück“ oder „Vor“ zu einem Eintrag, den die Seite selbst in den Verlauf geschrieben hat;
 * ``pick(name, wert)`` – der Nutzer wählt einen Knopf einer Gruppe;
 * ``fields(formular)`` – was das Formular schickte: ``{Name: Wert}`` aller Felder, die ihm gehören und nicht gesperrt sind;
 * ``await submit(formular, knopf)`` – abschicken (mit diesem Knopf) und warten, bis alle Anfragen beantwortet sind. Schickt die Seite nicht selbst, wird sie
@@ -65,11 +68,33 @@ function asControl(element) {
     Object.defineProperty(element, 'value', {configurable: true, get: () => (chosen < 0 ? '' : valueOf(options()[chosen])),
                                              set: value => { chosen = options().findIndex(option => valueOf(option) === String(value)); }});
     element.shown = () => (chosen < 0 ? null : options()[chosen].textContent);
+    options().forEach(option => {
+      Object.defineProperty(option, 'defaultSelected', {get: () => option.hasAttribute('selected')});
+      Object.defineProperty(option, 'selected', {get: () => options()[chosen] === option, set: on => { if (on) chosen = options().indexOf(option); else if (options()[chosen] === option) chosen = 0; }});
+      Object.defineProperty(option, 'value', {get: () => valueOf(option)});
+      Object.defineProperty(option, 'text', {get: () => option.textContent.trim()});
+    });
+    Object.defineProperty(element, 'options', {get: options});
+    Object.defineProperty(element, 'selectedIndex', {get: () => chosen});
+    Object.defineProperty(element, 'selectedOptions', {get: () => options().slice(chosen, chosen + 1)});
     return;
   }
   const readable = READABLE[element.type];
-  let value = element.localName === 'textarea' ? element.textContent : element.getAttribute('value') || '';
-  Object.defineProperty(element, 'value', {configurable: true, get: () => value, set: next => { value = next === null ? '' : String(next); if (readable && !readable.test(value)) value = ''; }});
+  const lines = text => (element.localName === 'textarea' ? text.replace(/\r\n?/g, '\n') : text.replace(/[\r\n]/g, ''));        // ein einzeiliges Feld verliert jeden Umbruch
+  let value = lines(element.localName === 'textarea' ? element.textContent : element.getAttribute('value') || '');
+  Object.defineProperty(element, 'value', {configurable: true, get: () => value, set: next => { value = next === null ? '' : lines(String(next)); if (readable && !readable.test(value)) value = ''; }});
+  Object.defineProperty(element, 'defaultValue', {get: () => (element.localName === 'textarea' ? element.textContent : element.getAttribute('value') || '')});
+  Object.defineProperty(element, 'defaultChecked', {get: () => element.hasAttribute('checked')});
+  // Pflicht, Grenzen und Schrittweite (vom Vorgabewert aus gezählt) wie im Browser; seine Sprechblase steht in out.reported
+  element.checkValidity = () => {
+    const limit = name => element.getAttribute(name), decimals = text => (text.split('.')[1] || '').length;
+    if (value === '') return !element.hasAttribute('required');
+    if ((limit('min') && value < limit('min') && element.type === 'date') || (limit('max') && value > limit('max') && element.type === 'date')) return false;
+    if (element.type !== 'number' || limit('step') === 'any') return true;
+    const digits = Math.max(decimals(value), decimals(element.defaultValue), decimals(limit('step') || '1')), whole = text => Math.round(Number(text) * 10 ** digits);
+    return (whole(value) - whole(element.defaultValue || '0')) % whole(limit('step') || '1') === 0;
+  };
+  element.reportValidity = () => { const fine = element.checkValidity(); if (!fine) out.reported = [...(out.reported || []), element.id || element.name]; return fine; };
   let checked = element.hasAttribute('checked');
   Object.defineProperty(element, 'checked', {configurable: true, get: () => checked, set: on => {
     checked = !!on;
@@ -82,6 +107,7 @@ function grow(parent, node) {
   const element = document.createElement(node.tag);
   for (const [name, value] of node.attrs) element.setAttribute(name, value === null ? '' : value);
   element.focus = element.blur = element.scrollIntoView = () => {};
+  element.cloneNode = () => { const holder = document.createElement('div'); grow(holder, node); const copy = holder.children[0]; copy.remove(); return copy; };
   Object.defineProperty(element, 'hidden', {get: () => element.hasAttribute('hidden'), set: on => (on ? element.setAttribute('hidden', '') : element.removeAttribute('hidden'))});
   parent.append(element);
   if (node.tag === 'script') { scripts.push(node.children.join('')); return; }
@@ -141,18 +167,26 @@ function fire(type, target, extra = {}) {
   return event;
 }
 
-const location = {search: new URL(scenario.path, scenario.base).search, pathname: new URL(scenario.path, scenario.base).pathname};
-Object.defineProperty(location, 'href', {get: () => scenario.base + scenario.path, set: url => out.went.push(pathOf(url))});
+let here = scenario.path;                                         // die Adresse der Seite; pushState schreibt sie um
+const location = {};
+['search', 'pathname', 'hash'].forEach(part => Object.defineProperty(location, part, {get: () => new URL(here, scenario.base)[part]}));
+Object.defineProperty(location, 'href', {get: () => scenario.base + here, set: url => out.went.push(pathOf(url))});
 location.replace = url => { out.reloaded = (out.reloaded || 0) + 1; out.replaced = pathOf(url); };
-const history = {state: null, pushState(state) { this.state = state; }, replaceState(state) { this.state = state; }};
+const history = {state: null, pushState(state, _, url) { this.state = state; here = pathOf(url); }, replaceState(state) { this.state = state; }};
 const element = field => (typeof field === 'string' ? document.getElementById(field) : field);
 const sandbox = {
   document, location, history, console, Headers, Response, URL, URLSearchParams, FormData, AbortController, Promise, out, scenario, fire, settled,
   setTimeout: () => 0, clearTimeout: () => {},
+  performance: {getEntriesByType: () => [{type: scenario.restored ? 'back_forward' : 'navigate'}]},
   confirm: text => { out.confirmed = [...(out.confirmed || []), text]; return scenario.confirm; },
   fetch: (url, init) => { const answer = request(url, init); open.add(answer); answer.finally(() => open.delete(answer)).catch(() => {}); return answer; },
   addEventListener: (type, listener) => (windowListeners[type] = windowListeners[type] || []).push(listener),
   fireWindow: (type, persisted = true) => (windowListeners[type] || []).forEach(listener => listener({type, persisted})),
+  traverse: path => { here = path; sandbox.fireWindow('popstate'); },
+  press: target => fire('pointerdown', element(target)),
+  leave: (field, next = null) => { document.activeElement = element(next); fire('blur', element(field), {relatedTarget: element(next)}); },
+  type: (field, ...values) => values.forEach(value => { fire('keydown', element(field), {key: '1'}); sandbox.set(field, value); }),
+  enter: field => fire('keydown', element(field), {key: 'Enter'}),
   $: id => document.getElementById(id),
   named: name => allControls().find(control => control.name === name),
   set: (field, ...values) => values.forEach(value => { const target = element(field); target.value = value; fire('input', target); fire('change', target); }),
@@ -176,6 +210,10 @@ scenario.tree.forEach(node => grow(document.body, node));
 (async () => {
   scripts.forEach(script => vm.runInContext(script, context));
   (document.listeners.DOMContentLoaded || []).forEach(listener => listener({type: 'DOMContentLoaded'}));
+  if (scenario.restored) {
+    Object.entries(scenario.restored).forEach(([id, value]) => { document.getElementById(id)[typeof value === 'boolean' ? 'checked' : 'value'] = value; });
+    sandbox.fireWindow('pageshow', false);
+  }
   await vm.runInContext('(async () => {' + scenario.program + '\n})()', context);
   await settled();
   process.stdout.write(JSON.stringify(out));
@@ -216,12 +254,13 @@ class _Tree(HTMLParser):
         self._add(data)
 
 
-def use_page(tmp_path, port, path, program, headers=None, confirm=True):
+def use_page(tmp_path, port, path, program, headers=None, confirm=True, restored=None):
     """Die Seite ``path`` holen und mit ``program`` bedienen (siehe oben); ``headers`` begleitet jede Anfrage (die Anmeldung: ``{'Cookie': …}``), ``confirm``: die
-    Antwort auf jede Rückfrage des Browsers (``window.confirm``; ihre Texte stehen in ``out.confirmed``)."""
+    Antwort auf jede Rückfrage des Browsers (``window.confirm``; ihre Texte stehen in ``out.confirmed``); ``restored``: „Zurück“ hat die Seite neu geladen, und der Browser
+    setzt nach dem Laden, vor ``pageshow``, diese Werte wieder ein (``{ID: Wert oder Haken}``)."""
     answer = get(port, path, headers=headers)
     assert answer.status == 200, (answer.status, answer.text[:200])
-    scenario = {'tree': _Tree(answer.text).roots, 'path': path, 'base': own_origin(port), 'headers': headers or {}, 'program': program, 'confirm': confirm}
+    scenario = {'tree': _Tree(answer.text).roots, 'path': path, 'base': own_origin(port), 'headers': headers or {}, 'program': program, 'confirm': confirm, 'restored': restored}
     harness, data = tmp_path / 'page_js.js', tmp_path / 'page_js.json'
     harness.write_text(MINI_DOM_JS + _HARNESS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')

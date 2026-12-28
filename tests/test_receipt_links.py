@@ -1165,7 +1165,8 @@ const sandbox = {
   appConfirm: (text, onOk) => { confirms.push(text); if (scenario.confirm) onOk(); },
   appDownload: url => { downloads.push(url); return Promise.resolve('x'); },
 };
-if (scenario.splitDocnr !== null) sandbox.SPLIT_BANK_DOCNR = scenario.splitDocnr;
+let numbered = null;                                          // die Nummer der Maske, wenn der Editor seine neuen Zeilen nummeriert
+if (scenario.editor) sandbox.splitNumbers = () => { numbered = form.elements.document_nr.value; };
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
 
@@ -1188,7 +1189,7 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 25));
   console.log(JSON.stringify({
     fetches, msgs, confirms, downloads,
     documentNr: form ? form.elements.document_nr.value : null,
-    splitDocnr: sandbox.SPLIT_BANK_DOCNR === undefined ? null : sandbox.SPLIT_BANK_DOCNR,
+    numbered,
     tree: Object.fromEntries(Object.entries(byId).map(([id, element]) => [id, dump(element)])),
   }));
 })();
@@ -1204,7 +1205,7 @@ def run_page_script(tmp_path, script, **scenario):
     Seite ändern, bevor sie eintrifft (``answer(…, dom={'txReceipts': {'booking': '99'}})``; ``None`` statt der Werte: das Element
     fehlt)."""
     scenario = {'call': None, 'clicks': [], 'responses': [], 'queryField': None, 'queryValue': '', 'documentNr': None,
-                'splitDocnr': None, 'confirm': True, 'networkError': False, 'datasets': {}, **scenario}
+                'editor': False, 'confirm': True, 'networkError': False, 'datasets': {}, **scenario}
     harness, source, data = (tmp_path / name for name in ('harness.js', 'page.js', 'scenario.json'))
     harness.write_text(HARNESS, encoding='utf-8')
     source.write_text(script, encoding='utf-8')
@@ -1284,14 +1285,14 @@ def test_hostile_values_become_text_never_markup_in_the_receipts_of_the_mask(tmp
 
 
 @NO_NODE
-@pytest.mark.parametrize('field, split, expected_field, expected_split', [
-    pytest.param('', '', '26B002', '26B002', id='leeres-Feld-und-leere-Basis-ziehen-mit'),
-    pytest.param('   ', '', '26B002', '26B002', id='nur-Leerraum-gilt-als-leer'),
-    pytest.param('ER-7', 'ER-7', 'ER-7', 'ER-7', id='eingetipptes-Feld-bleibt'),
-    pytest.param('', 'ER-7', '26B002', 'ER-7', id='Basis-der-Teilbuchungen-bleibt'),
-    pytest.param(None, None, None, None, id='ohne-Feld-und-ohne-Basis-kein-Fehler'),
+@pytest.mark.parametrize('field, editor, expected', [
+    pytest.param('', True, '26B002', id='leeres-Feld-zieht-mit'),
+    pytest.param('   ', True, '26B002', id='nur-Leerraum-gilt-als-leer'),
+    pytest.param('ER-7', True, 'ER-7', id='eingetipptes-Feld-bleibt'),
+    pytest.param('', False, '26B002', id='ohne-Editor'),
+    pytest.param(None, False, None, id='ohne-Feld-kein-Fehler'),
 ])
-def test_the_number_of_the_receipt_fills_only_an_empty_field_of_the_mask(tmp_path, mask, field, split, expected_field, expected_split):
+def test_the_number_of_the_receipt_fills_only_an_empty_field_of_the_mask(tmp_path, mask, field, editor, expected):
     hits = search_answer(mask.db, '26B002')
     status, body = handlers.handle_booking_link_document(
         mask.db, json.dumps({'bookingId': mask.booking, 'documentId': mask.free}).encode())       # so antwortet der Server
@@ -1299,8 +1300,8 @@ def test_the_number_of_the_receipt_fills_only_an_empty_field_of_the_mask(tmp_pat
     # Die Seite im Browser: Suche, Klick auf „Zuordnen“, diese Antwort, dann dieselbe Suche noch einmal
     out = run_mask(
         tmp_path, mask, call='txReceiptSearch()', clicks=['Zuordnen'], queryField='txReceiptQuery', queryValue='26B002',
-        documentNr=field, splitDocnr=split, responses=[hits, answer(status, body), hits])
-    assert out['documentNr'] == expected_field and out['splitDocnr'] == expected_split
+        documentNr=field, editor=editor, responses=[hits, answer(status, body), hits])
+    assert out['documentNr'] == expected and out['numbered'] == (expected if editor else None)
     assert [fetch['url'] for fetch in out['fetches']] == ['/receipts/search?q=26B002', '/bookings/link-document', '/receipts/search?q=26B002']
     post = out['fetches'][1]
     assert post['method'] == 'POST' and json.loads(post['body']) == {'bookingId': mask.booking, 'documentId': mask.free}
@@ -1312,11 +1313,11 @@ def test_the_number_of_the_receipt_fills_only_an_empty_field_of_the_mask(tmp_pat
 @NO_NODE
 def test_a_number_that_was_not_taken_leaves_the_field_alone_and_a_hostile_number_is_only_a_value(tmp_path, mask):
     taken = {'success': True, 'created': True, 'numberTaken': False, 'documentNumber': 'ER-7', 'documents': [], 'bookings': []}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='',
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True,
                    responses=[answer(200, taken), answer(200, {'success': True, 'results': []})])
-    assert out['documentNr'] == '' and out['splitDocnr'] == '' and out['msgs'] == [['Zugeordnet.', 'success']]
+    assert out['documentNr'] == '' and out['numbered'] is None and out['msgs'] == [['Zugeordnet.', 'success']]
     hostile = {**taken, 'numberTaken': True, 'documentNumber': IMG}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr=None,
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=False,
                    responses=[answer(200, hostile), answer(200, {'success': True, 'results': []})])
     assert out['documentNr'] == IMG                                                      # ein Wert im Feld (``.value``), nie Markup
     assert out['msgs'] == [[f'Zugeordnet – die Buchung trägt jetzt die Beleg-Nr. {IMG}.', 'success']]   # und Text für ``appMsg``
@@ -1355,8 +1356,8 @@ def test_unlinking_in_the_mask_asks_first_and_keeps_the_number_in_the_message(tm
                  id='503-waehrend-der-Wiederherstellung'),
 ])
 def test_a_refusal_of_the_server_is_shown_as_an_error_and_changes_nothing_on_the_page(tmp_path, mask, response, message):
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='', responses=[response])
-    assert out['msgs'] == [[message, 'error']] and out['documentNr'] == '' and out['splitDocnr'] == ''
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True, responses=[response])
+    assert out['msgs'] == [[message, 'error']] and out['documentNr'] == '' and out['numbered'] is None
     (cells,) = rows_of(out['tree']['txReceipts'])                                         # die Liste ist, wie sie war
     assert cells[0]['text'] == HOSTILE and len(out['fetches']) == 1
 
@@ -1412,7 +1413,7 @@ KINDS = [
 @pytest.mark.parametrize('fields, kind', KINDS)
 def test_a_number_that_was_not_taken_is_shown_as_a_hint_not_as_a_success_in_the_mask(tmp_path, mask, fields, kind):
     data = {'success': True, 'documents': [], 'bookings': [], **fields}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='',
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True,
                    responses=[answer(200, data), answer(200, {'success': True, 'results': []})])
     assert len(out['msgs']) == 1 and out['msgs'][0][1] == kind, out['msgs']
 
@@ -1429,10 +1430,10 @@ def test_an_answer_for_a_mask_that_was_replaced_touches_nothing_of_the_new_one(t
     """Die Maske wird beim Öffnen einer anderen (oder neuen) Buchung ausgetauscht (``openEditForm``). Trifft die Antwort erst danach ein, darf
     sie weder die Liste noch das Feld Beleg-Nr. (noch die Basis der Teilbuchungen) noch die Meldung der neuen Maske anfassen."""
     taken = {'success': True, 'created': True, 'numberTaken': True, 'documentNumber': '26B002', 'documents': [], 'bookings': []}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='',
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True,
                    responses=[answer(200, taken, dom=dom), answer(200, {'success': True, 'results': []})])
     assert len(out['fetches']) == 1 and json.loads(out['fetches'][0]['body']) == {'bookingId': mask.booking, 'documentId': mask.free}
-    assert out['msgs'] == [] and out['documentNr'] == '' and out['splitDocnr'] == ''
+    assert out['msgs'] == [] and out['documentNr'] == '' and out['numbered'] is None
     (cells,) = rows_of(out['tree']['txReceipts'])                                         # die Liste ist, wie sie war
     assert cells[0]['text'] == HOSTILE                                                    # (und die eine Anfrage ist die Zuordnung: keine Suche danach)
 
@@ -1461,7 +1462,7 @@ def test_an_answer_that_names_the_same_booking_is_still_applied(tmp_path, mask):
     """Gegenprobe: Auch wenn die Maske zwischendurch neu eingespielt wurde, gilt die Antwort, solange sie dieselbe Buchung zeigt."""
     taken = {'success': True, 'created': True, 'numberTaken': True, 'documentNumber': '26B002', 'documents': [], 'bookings': []}
     again = {'txReceipts': {'booking': str(mask.booking)}}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='',
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True,
                    responses=[answer(200, taken, dom=again), answer(200, {'success': True, 'results': []})])
     assert out['documentNr'] == '26B002' and out['msgs'] == [['Zugeordnet – die Buchung trägt jetzt die Beleg-Nr. 26B002.', 'success']]
 
@@ -1472,7 +1473,7 @@ def test_a_saved_link_with_unreadable_lists_shows_a_hint_and_redraws_nothing_in_
     zeichnen nichts neu, ein Hinweis bittet um das Neuladen."""
     stale = {'success': True, 'created': True, 'numberTaken': True, 'documentNumber': '26B002', 'numberInUse': False,
              'hasEntries': False, 'documents': [], 'bookings': [], 'stale': True}
-    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', splitDocnr='',
+    out = run_mask(tmp_path, mask, call=f'txAttach({mask.free})', documentNr='', editor=True,
                    responses=[answer(200, stale), answer(200, {'success': True, 'results': []})])
     assert out['msgs'] == [['Gespeichert – bitte die Seite neu laden.', 'info']] and len(out['fetches']) == 1    # keine Suche danach
     (cells,) = rows_of(out['tree']['txReceipts'])                                         # die Liste ist unverändert

@@ -545,13 +545,21 @@ def _without_sides_title(row):
     return re.sub(r"<td title='[^']* an [^']*'>(\d+)</td>", r'<td>\1</td>', row)
 
 
+def _without_what_the_bin_says(row):
+    """Die Zeile ohne den Papierkorb einer Bewegung mit mehreren Sätzen und ohne den Satz über die Zahlung in seiner Rückfrage: Auch sie kamen nach den Schnappschüssen dazu,
+    ``tests/test_bookings_list.py`` prüft sie."""
+    row = re.sub(r" <a href='javascript:void\(0\);' class='action-icon delete-icon' title='Löschen' onclick='event\.stopPropagation\(\); [^']*'>&#128465;</a>", '', row)
+    return re.sub(r'&quot;(Buchung #\d+ wirklich löschen\?) Die ganze Zuordnung zur Rechnung [^&]* entfällt\.&quot;', r'"\1"', row)
+
+
 def test_rows_of_a_world_with_one_rate_are_character_for_character_what_they_were(tmp_db):
     """Forderungen mit EINEM Satz, die Bankbewegung der bezahlten Rechnung mit ihren Sätzen, gewöhnliche Einzelzeilen und eine Gruppe aus Aufwand: Jede Zeile
     der Liste ist dieselbe wie vor dem Abzeichen für Gruppen – die Einzelzeile der Forderung im Wortlaut, die übrigen als SHA-256. Verglichen wird ohne den
-    Hinweistext der Zelle „SKR“ (``_without_sides_title``); weicht sonst ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss."""
+    Hinweistext der Zelle „SKR“ (``_without_sides_title``) und ohne die Zusätze am Papierkorb (``_without_what_the_bin_says``); weicht sonst ein Zeichen ab, ist der Code zu
+    ändern, nie der Schnappschuss."""
     _world(tmp_db)
 
-    rows = [_without_sides_title(row) for row in _row_html(_page(tmp_db))]
+    rows = [_without_what_the_bin_says(_without_sides_title(row)) for row in _row_html(_page(tmp_db))]
     assert any(" an " in row for row in _row_html(_page(tmp_db)))           # der Hinweis steht wirklich da und wurde hier nur ausgeblendet
 
     assert len(rows) == len(WORLD_ROW_DIGESTS)

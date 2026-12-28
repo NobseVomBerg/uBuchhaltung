@@ -336,11 +336,31 @@ function appSubmit(form, submitter) {
     appMsg(appErrorText(error, 'Das Speichern ließ sich nicht abschließen' + check), 'error');
   });
 }
+/* „Zurück“ setzt die zuletzt gewählten Felder wieder ein – mit der aufgehobenen Seite oder nach dem Laden, kurz vor pageshow. Ein Feld mit data-shown (Zeitraum, Konten,
+   Darstellung, Person …) gehört aber zu den Zahlen der Seite: Es zeigt wieder den Wert, mit dem sie geladen ist. */
+function appShown() {
+  document.querySelectorAll('[data-shown]').forEach(function(field) {
+    if (field.options) Array.from(field.options).forEach(function(option) { option.selected = option.defaultSelected; });
+    else if (field.type === 'checkbox') field.checked = field.defaultChecked;
+    else field.value = field.defaultValue;
+  });
+}
+/* Der Stift tauscht nur die Maske und schreibt ihre Adresse in den Verlauf (appOpened). „Zurück“ zwischen solchen Einträgen ändert bloß die Adresse: Die Seite lädt dann, was dort steht. */
+var appAddress = window.location.href.split('#')[0];
+function appOpened(url) {
+  history.pushState({}, '', url);
+  appAddress = window.location.href.split('#')[0];
+}
+window.addEventListener('popstate', function() {
+  var address = window.location.href.split('#')[0];
+  if (address !== appAddress) window.location.replace(address);
+});
 /* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted). Am Ende des Ladens kommt pageshow auch – da kann schon etwas unterwegs sein.
    Hat die Maske ihren Datensatz geändert (loaded_state, server/masks.py), lädt sie dabei neu: Sie zeigt noch den Stand davor, und ihr nächstes Speichern gälte als veraltet.
    Nicht mit reload(): Dabei setzt mancher Browser die alten Eingaben wieder ein. */
 window.addEventListener('pageshow', function(event) {
   if (event.persisted) { appLeftAt = null; appSubmitting = false; }
+  if (event.persisted || (performance.getEntriesByType('navigation')[0] || {}).type !== 'navigate') appShown();      /* sonst hat niemand etwas eingesetzt, und jemand kann schon tippen */
   if (history.state && history.state.appSaved) {
     history.replaceState(Object.assign({}, history.state, {appSaved: false}), '');
     window.location.replace(window.location.href.split('#')[0]);

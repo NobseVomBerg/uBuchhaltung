@@ -492,7 +492,7 @@ const vm = require('vm');
 const {script, rows, queries} = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
 const field = {value: ''};
 const nodes = rows.map(data => ({style: {}, getAttribute: name => data[name] || null}));
-const sandbox = {document: {getElementById: () => field, querySelectorAll: () => nodes}};
+const sandbox = {document: {getElementById: () => field, querySelectorAll: () => nodes}, window: {addEventListener() {}}};
 vm.createContext(sandbox);
 vm.runInContext(script, sandbox);
 console.log(JSON.stringify(queries.map(query => { field.value = query; sandbox.filterReceipts(); return nodes.map(node => node.style.display !== 'none'); })));
@@ -520,7 +520,7 @@ const bar = {style: {}, attributes: {}, textContent: '', setAttribute(name, valu
 const delays = [];
 const sandbox = {document: {getElementById: id => (id === 'app_msg' ? bar : null), createElement: () => ({}), body: {},
                             querySelector: () => null, addEventListener() {}},
-                 window: {fetch() {}, addEventListener() {}}, Headers: class {}, URL: {}, setTimeout: (fn, delay) => { delays.push(delay); }, clearTimeout() {}};
+                 window: {fetch() {}, addEventListener() {}, location: {href: ''}}, Headers: class {}, URL: {}, setTimeout: (fn, delay) => { delays.push(delay); }, clearTimeout() {}};
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const out = {};
