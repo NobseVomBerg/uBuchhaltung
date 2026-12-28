@@ -212,7 +212,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
     if not asset_rows:
         s += '<p><em>Keine Anlagen gefunden.</em></p>'
     else:
-        s += "<table class='docList'>"                                       # Nummer, Datum und Beträge brechen nicht um, nur Bezeichnung und Kategorie
+        s += "<table class='docList compactList'>"                                       # Nummer, Datum und Beträge brechen nicht um, nur Bezeichnung und Kategorie
         s += ("<tr><th>Inv.-Nr.</th><th>Bezeichnung</th><th>Kategorie</th><th>Kauf</th>"
               "<th style='text-align:right;'>AK</th><th style='text-align:right;'>Buchwert</th>"
               f"<th style='text-align:right;'>AfA {current_year}</th><th>Status</th><th></th></tr>")
@@ -230,7 +230,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
                   f"<td style='white-space:normal;'>{row['cat']}</td><td>{row['purchase_date']}</td>"
                   f"<td style='text-align:right;'>{_fmt(row['purchase_price'])}</td>"
                   f"<td style='text-align:right;'>{_fmt(row['book_value'])}</td>"
-                  f"<td style='text-align:right;'>{_fmt(row['depr_this_year'])}{depr_badge}</td>"
+                  f"<td class='num docStatus'><span class='nowrap'>{_fmt(row['depr_this_year'])}</span>{depr_badge}</td>"
                   f"<td class='docStatus' style='color:{status_color};'>{_status_label(row['status'])}{' ' * bool(row['sold'])}{row['sold']}</td>"
                   f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/assets/edit?id={aid}\")' class='action-icon' title='Öffnen / Bearbeiten'>&#9998;</a>"
                   f" {_delete_icon(aid)}</td></tr>")
@@ -284,6 +284,11 @@ def PageAssetView(db: Database, asset_id, err=None):
 
 # ─── PageAssetView ────────────────────────────────────────────────────────────
 
+#: Beginn einer Tabelle in der Maske einer Anlage (AfA-Plan, Erweiterungen, Vorschau) – Ende: ``</table></div>`` – und die Zahl der Spalten des Plans
+PLAN_TABLE = '<div class="tableScroll"><table class="reportTable planTable">'
+PLAN_COLUMNS = 6
+
+
 def _asset_details(db: Database, asset, state):
     """Render-Block: Detail-Inhalte einer Anlage (AfA-Plan inkl. Buchen,
     Erweiterungen/Nachkäufe, Verkauf/Abgang) für die rechte Spalte.
@@ -314,8 +319,8 @@ def _asset_details(db: Database, asset, state):
         note, warns = rate_note(asset[6], asset[8], degressive_rate(asset[ASSET_RATE])) if any(entry['method'] == 'degressiv' for entry in plan) else ('', False)
         if warns:
             s += f'<p class="warnColor">Degressive AfA mit {rate_text(degressive_rate(asset[ASSET_RATE]))} %: {note}</p>'
-        s += f'<table border="1" style="width:100%; border-collapse:collapse;">'
-        s += '<tr><th>Jahr</th><th style="text-align:right;">Buchwert Anfang</th><th style="text-align:right;">AfA</th><th style="text-align:right;">Buchwert Ende</th><th>Methode</th><th>Status</th><th>Aktion</th></tr>'
+        s += PLAN_TABLE
+        s += '<tr><th>Jahr</th><th class="num planWide">Buchwert Anfang</th><th class="num">AfA</th><th class="num">Buchwert Ende</th><th>Methode</th><th>Status</th></tr>'
 
     for entry in plan:
         yr = entry['year']
@@ -325,6 +330,7 @@ def _asset_details(db: Database, asset, state):
         meth = _method_label(entry['method'])
         booked_entry = booked.get(yr)
         is_booked = yr in booked_years
+        form_row = ''
         if is_booked:
             depr_status_label = '<span style="color:green;">✓ Gebucht</span>'
             booking_id = booked_entry[5] if booked_entry else None    # fehlt bei importierter AfA
@@ -332,25 +338,26 @@ def _asset_details(db: Database, asset, state):
                       if booking_id else '')
         elif yr < current_year:
             depr_status_label = '<span style="color:orange;">⚠ Nicht gebucht</span>'
-            action = (_book_depr_button(asset_id, yr, coa_rows, asset_coa, entry['method'])
-                      if entry['bookable'] else '')
+            action, form_row = (_book_depr_form(asset_id, yr, coa_rows, asset_coa, entry['method'])
+                                if entry['bookable'] else ('', ''))
         elif yr == current_year:
             depr_status_label = '<span style="color:#0066cc;">● Laufendes Jahr</span>'
-            action = (_book_depr_button(asset_id, yr, coa_rows, asset_coa, entry['method'])
-                      if entry['bookable'] else '')
+            action, form_row = (_book_depr_form(asset_id, yr, coa_rows, asset_coa, entry['method'])
+                                if entry['bookable'] else ('', ''))
         else:
             depr_status_label = '<span style="color:#aaa;">○ Geplant</span>'
             action = ''
         row_style = ' class="row-ok"' if is_booked else ''
-        s += f'<tr{row_style}><td>{yr}</td><td style="text-align:right;">{_fmt(bv_start)}</td><td style="text-align:right;">{_fmt(depr)}</td><td style="text-align:right;">{_fmt(bv_end)}</td><td>{meth}</td><td>{depr_status_label}</td><td>{action}</td></tr>'
+        s += (f'<tr{row_style}><td>{yr}</td><td class="num planWide">{_fmt(bv_start)}</td><td class="num">{_fmt(depr)}</td><td class="num">{_fmt(bv_end)}</td><td>{meth}</td>'
+              f'<td>{depr_status_label} {action}</td></tr>{form_row}')
 
-    s += '</div>' if counts_toward_parent else '</table></div>'
+    s += '</div>' if counts_toward_parent else '</table></div></div>'
 
     # ── Erweiterungen / Sub-Anlagen ──
     s += '<div class="rectRounded"><h3>Erweiterungen / Nachkäufe</h3>'
     if children:
-        s += '<table border="1" style="width:100%; border-collapse:collapse;">'
-        s += '<tr><th>Inv.-Nr.</th><th>Bezeichnung</th><th>Datum</th><th style="text-align:right;">AK</th><th style="text-align:right;">Restbuchwert</th><th>Aktionen</th></tr>'
+        s += PLAN_TABLE
+        s += '<tr><th class="planWide">Inv.-Nr.</th><th>Bezeichnung</th><th>Datum</th><th class="num">AK</th><th class="num">Buchwert</th><th></th></tr>'
         for ch in children:
             ch_id = ch[0]
             ch_inv = _html.escape(str(ch[1] or ''))
@@ -358,10 +365,10 @@ def _asset_details(db: Database, asset, state):
             ch_date = _html.escape(str(ch[6] or ''), quote=True)
             ch_price = ch[7]
             # Eine zählende Erweiterung hat keinen eigenen Restbuchwert: Er steckt in der Hauptanlage
-            ch_bv = ('in der Hauptanlage' if db.counts_toward_parent(ch_id)
-                     else _fmt(db.get_book_value_at_date(ch_id)))
-            s += f'<tr><td>{ch_inv}</td><td>{ch_name}</td><td>{ch_date}</td><td style="text-align:right;">{_fmt(ch_price)}</td><td style="text-align:right;">{ch_bv}</td><td><a href="/assets/edit?id={ch_id}">Öffnen</a> {_delete_icon(ch_id)}</td></tr>'
-        s += '</table>'
+            ch_bv = ('<td>in der Hauptanlage</td>' if db.counts_toward_parent(ch_id)
+                     else f'<td class="num">{_fmt(db.get_book_value_at_date(ch_id))}</td>')
+            s += f'<tr><td class="planWide">{ch_inv}</td><td>{ch_name}</td><td>{ch_date}</td><td class="num">{_fmt(ch_price)}</td>{ch_bv}<td class="nowrap"><a href="/assets/edit?id={ch_id}">Öffnen</a> {_delete_icon(ch_id)}</td></tr>'
+        s += '</table></div>'
         s += f'<p class="hint">{EXTENSION_HINT}</p>'
     else:
         s += '<p><em>Keine Erweiterungen vorhanden.</em></p>'
@@ -424,8 +431,9 @@ def _depr_expense_number(method, asset_number):
     return 6220
 
 
-def _book_depr_button(asset_id, year, coa_rows, asset_coa=None, method=''):
-    """Render inline form to book depreciation for a specific year.
+def _book_depr_form(asset_id, year, coa_rows, asset_coa=None, method=''):
+    """„AfA buchen“ für ein Jahr des Plans: ``(Knopf, Zeile)``. Der Knopf steht in der Zeile des Jahres und klappt die eigene Zeile darunter auf und zu; dort hat das Formular
+    die ganze Breite der Tabelle – in einer ihrer Zellen schöbe es sie aus dem Kasten.
 
     Die AfA ist eine Umbuchung „Aufwand an Anlagekonto“ und hängt an keinem Bankkonto:
     Das Anlagekonto (Konten unter 1000) ist mit dem der Anlage vorbelegt – steht dieses
@@ -453,22 +461,21 @@ def _book_depr_button(asset_id, year, coa_rows, asset_coa=None, method=''):
     asset_selected = asset_coa if any(c[0] == asset_coa for c in asset_rows) else None
     asset_options = options(asset_rows, asset_selected)
     coa_options = options(shown, expense_coa)
-    return f'''
-        <button type="button" onclick="document.getElementById('{form_id}').style.display='block'; this.style.display='none';"
-            style="font-size:0.85em; padding:2px 8px;">AfA buchen</button>
-        <div id="{form_id}" class="rectRounded" style="display:none; margin-top:4px;">
+    toggle = f"var f = document.getElementById('{form_id}'); f.style.display = f.style.display === 'none' ? 'block' : 'none';"
+    button = f'<button type="button" onclick="{toggle}" style="font-size:0.85em; padding:2px 8px;">AfA buchen</button>'
+    return button, f'''<tr class="planForm"><td colspan="{PLAN_COLUMNS}"><div id="{form_id}" style="display:none">
             <form method="POST" action="/assets/depreciate">
                 <input type="hidden" name="asset_id" value="{asset_id}">
                 <input type="hidden" name="year" value="{year}">
                 <table class="form-table" style="font-size:0.85em;">
                     <tr><td>Anlagekonto:</td><td>
-                        <select name="asset_coa_id" style="width:180px;" required>{asset_options}</select>
+                        <select name="asset_coa_id" required>{asset_options}</select>
                     </td></tr>
                     <tr><td>Aufwandskonto (SKR):</td><td>
-                        <select name="coa_id" style="width:180px;" required>{coa_options}</select>
+                        <select name="coa_id" required>{coa_options}</select>
                     </td></tr>
                     <tr><td>Beschreibung:</td><td>
-                        <input type="text" name="description" placeholder="optional" style="width:180px;">
+                        <input type="text" name="description" placeholder="optional">
                     </td></tr>
                     <tr><td></td><td>
                         <input type="submit" value="✓ Jetzt buchen">
@@ -476,7 +483,7 @@ def _book_depr_button(asset_id, year, coa_rows, asset_coa=None, method=''):
                     </td></tr>
                 </table>
             </form>
-        </div>'''
+        </div></td></tr>'''
 
 
 # ─── PageAssetEdit ────────────────────────────────────────────────────────────
@@ -635,10 +642,10 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
     <div id="afa_preview" class="rectRounded" style="display:none;">
         <h3>AfA-Vorschau</h3>
         {'<p class="hint">So wäre der AfA-Plan nach dem Speichern.</p>' if is_edit else ''}
-        <table border="1" style="border-collapse:collapse;">
-            <thead><tr><th>Jahr</th><th style="text-align:right;">AK/Buchwert</th><th style="text-align:right;">AfA</th><th style="text-align:right;">Restbuchwert</th><th>Methode</th></tr></thead>
+        {PLAN_TABLE}
+            <thead><tr><th>Jahr</th><th class="num planWide">AK/Buchwert</th><th class="num">AfA</th><th class="num">Restbuchwert</th><th>Methode</th></tr></thead>
             <tbody id="afa_table"></tbody>
-        </table>
+        </table></div>
     </div>'''
 
     # Den Plan rechnet der Server (``GET /assets/plan``). Das Skript läuft beim Öffnen über den Stift noch einmal: oben nur ``var`` und ``function``, nie ``const`` oder ``let``
@@ -683,7 +690,7 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
                     line.append(...row.map((text, column) => {{
                         const cell = document.createElement('td');
                         cell.textContent = text;
-                        if (column > 0 && column < 4) cell.style.textAlign = 'right';
+                        if (column > 0 && column < 4) cell.className = column === 1 ? 'num planWide' : 'num';
                         return cell;
                     }}));
                     return line;
@@ -716,7 +723,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
     edit_cat = db.get_asset_category_by_id(edit_category_id) if edit_category_id else None
 
     s = Header1('masterdata')
-    submenu = '<a href="/masterdata">Stammdaten</a> → <span id="ActivePage">📂 AfA-Kategorien</span>'
+    submenu = '<a href="/masterdata">Stammdaten</a> → <span class="activePage">📂 AfA-Kategorien</span>'
     s += Header2(submenu)
     s += Header3()
 

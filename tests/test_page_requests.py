@@ -19,6 +19,7 @@ import auth
 import userctx
 import version
 from server.pages import Footer, Header1, page_owner
+from server.pages_login import PageLogin
 from tests import installation
 from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
@@ -314,4 +315,5 @@ def test_the_script_is_plain_and_every_page_links_its_icon_from_the_root():
     (script,) = [text for text in Dom(Footer()).scripts if 'window.fetch = ' in text]
     code = re.sub(r'/\*.*?\*/', '', script, flags=re.S)
     assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', code) and '=>' not in code and '`' not in code and 'innerHTML' not in code
-    assert Dom(Header1()).one('link', rel='icon')['href'] == '/favicon.ico'              # relativ gäbe es auf /masterdata/… eine Anfrage ins Leere
+    for page in (Header1(), PageLogin()):                                                # die Anmeldung steht an jeder Adresse, die ohne Sitzung aufgerufen wird
+        assert Dom(page).one('link', rel='icon')['href'] == '/favicon.ico'               # relativ gäbe es auf /masterdata/… eine Anfrage ins Leere

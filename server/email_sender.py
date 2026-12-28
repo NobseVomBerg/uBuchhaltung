@@ -17,13 +17,20 @@ import traceback
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.application import MIMEApplication
-from email.utils import formataddr, getaddresses
+from email.utils import formataddr, formatdate, getaddresses, make_msgid
 import os
 
 # Verbindungsaufbau und jede Antwort des Servers dürfen höchstens so lange dauern (Sekunden); ohne Grenze
 # hinge der Versand an einem Mailserver, der nicht antwortet, bis der Browser aufgibt
 SMTP_TIMEOUT = 30
 SMTP_SSL_PORT = 465        # SMTPS: TLS von der ersten Zeile an (alle anderen Ports: STARTTLS)
+
+
+def _standard_text(invoice_number, sender_name, storno, payment_note):
+    """Der Text einer Nachricht, zu der niemand einen eigenen geschrieben hat; ``payment_note`` ist der Absatz zur Zahlung ('' = keiner)."""
+    paragraphs = ['Sehr geehrte Damen und Herren,', f"anbei erhalten Sie die {'Stornorechnung' if storno else 'Rechnung'} {invoice_number}.", payment_note,
+                  'Bei Rückfragen stehen wir Ihnen gerne zur Verfügung.', f'Mit freundlichen Grüßen\n{sender_name}']
+    return '\n\n'.join(text for text in paragraphs if text) + '\n'
 
 
 def _is_name(value):
@@ -87,7 +94,7 @@ class EmailSender:
         self.smtp_password = smtp_password or os.getenv('SMTP_PASSWORD', '')
         
     def send_invoice_email(self, recipient_email, recipient_name, invoice_number, 
-                          pdf_path, sender_name, sender_email, message_text=None, storno=False):
+                          pdf_path, sender_name, sender_email, message_text=None, storno=False, payment_note=''):
         """Send invoice via email
         
         Args:
@@ -98,8 +105,9 @@ class EmailSender:
             sender_name: Name of sender
             sender_email: Email address of sender
             message_text: Optional custom message text
-            storno: Der Beleg ist eine Stornorechnung (eigener Betreff und Standardtext – sie fordert nichts an)
-            
+            storno: Der Beleg ist eine Stornorechnung (eigener Betreff und Standardtext)
+            payment_note: Der Satz zur Zahlung im Standardtext (``handlers._mail_payment_note``), '' für keinen
+
         Returns:
             tuple: (success: bool, error_message: str or None)
         """
@@ -124,35 +132,11 @@ class EmailSender:
             msg['From'] = formataddr((sender_name, from_email))
             msg['To'] = formataddr((recipient_name, recipient_email))
             msg['Subject'] = f"{'Stornorechnung' if storno else 'Rechnung'} {invoice_number}"
-            
-            # Email body
-            if not message_text and storno:
-                message_text = f"""Sehr geehrte Damen und Herren,
+            msg['Date'] = formatdate(localtime=True)
+            # Die Nummer trägt die Domain des Absenders: Ohne Angabe nähme ``make_msgid`` den Namen des Rechners
+            msg['Message-ID'] = make_msgid(domain=from_email.partition('@')[2])
 
-anbei erhalten Sie die Stornorechnung {invoice_number}.
-
-Der Betrag wird verrechnet bzw. erstattet.
-
-Bei Rückfragen stehen wir Ihnen gerne zur Verfügung.
-
-Mit freundlichen Grüßen
-{sender_name}
-"""
-            elif not message_text:
-                message_text = f"""Sehr geehrte Damen und Herren,
-
-anbei erhalten Sie die Rechnung {invoice_number}.
-
-Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer 
-innerhalb der angegebenen Zahlungsfrist.
-
-Bei Rückfragen stehen wir Ihnen gerne zur Verfügung.
-
-Mit freundlichen Grüßen
-{sender_name}
-"""
-            
-            msg.attach(MIMEText(message_text, 'plain', 'utf-8'))
+            msg.attach(MIMEText(message_text or _standard_text(invoice_number, sender_name, storno, payment_note), 'plain', 'utf-8'))
             
             # Attach PDF
             with open(pdf_path, 'rb') as f:

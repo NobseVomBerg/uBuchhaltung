@@ -101,7 +101,7 @@ def assert_no_console_or_export(page):
 # ── Die Seite „Daten“ ────────────────────────────────────────────────────────
 def test_the_menu_calls_the_page_Daten_and_the_address_stays(tmp_db):
     page, other = PageMiscellaneous(tmp_db), PageAbout(tmp_db)
-    assert '<span id="ActivePage">Daten</span>' in page                       # die Seite selbst: der Menüpunkt ohne Link
+    assert '<span class="activePage">Daten</span>' in page                       # die Seite selbst: der Menüpunkt ohne Link
     assert '<a href="/miscellaneous">Daten</a>' in other                      # auf jeder anderen Seite: der Link auf die alte Adresse
     for html in (page, other):
         assert 'Sonstiges' not in html

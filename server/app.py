@@ -2175,7 +2175,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.startswith("/worktime/pdf"):
                 qs = self._query()
                 person_id = _int_param(qs, "person")
-                if person_id is None:
+                if person_id is None or person_id < 1:
                     self.respond(400, "Ungültige oder fehlende Person.",
                                  content_type="text/plain; charset=utf-8")
                     return
@@ -2195,17 +2195,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                                                                    customer=customer,
                                                                    with_empty_days=with_empty_days)
                 if pdf_bytes:
-                    self.send_response(200)
-                    self.send_header("Content-type", "application/pdf")
-                    self.send_header("Content-Disposition", content_disposition(disposition, filename))
-                    self.send_header("Content-Length", str(len(pdf_bytes)))
-                    self.end_headers()
-                    self.wfile.write(pdf_bytes)
+                    self._send_document(pdf_bytes, filename, None, "application/pdf", disposition)
                 else:
-                    self.send_response(500)
-                    self.send_header("Content-type", "text/plain")
-                    self.end_headers()
-                    self.wfile.write("Fehler beim Erstellen des PDF".encode("utf-8"))
+                    self.respond(500, "Fehler beim Erstellen des PDF.", content_type="text/plain; charset=utf-8")
                 return
             elif route == "/worktime/zip":
                 # Je Kunde ein Stundenzettel, zusammen als ZIP: dieselben Leser wie beim PDF, aber nie ein Kundenwert (das ZIP ist immer

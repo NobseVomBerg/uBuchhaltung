@@ -53,7 +53,7 @@ def zeiten_submenu(active):
     """
     def part(href, label, key):
         if key == active:
-            return f'<span id="ActivePage">{label}</span>'
+            return f'<span class="activePage">{label}</span>'
         return f'<a href="{href}">{label}</a>'
     return ' | '.join([
         part('/worktime', 'Arbeitszeiten', 'worktime'),
@@ -522,18 +522,18 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
     # darunter das Formular (eigene Box); das <form> umspannt beide Boxen.
     s = '<div class="gridRightCol gridMiddle" style="order:2" id="wtRightCol">'
 
-    # Box 1: Titel + Aktions-Buttons (separat über dem Formular)
-    s += '<div class="rectRounded">'
-    s += '<h2 id="wtFormTitle">Neuer Eintrag</h2>'
-    if person_id is None:
-        s += f'<p class="hint">{NO_PERSON}</p>'
-    s += f'''<form method="POST" action="/worktime/add" id="wtForm">
+    hint = f'<p class="hint">{NO_PERSON}</p>' if person_id is None else ''
+    s += f'''<form method="POST" action="/worktime/add" id="wtForm" class="grid1Col gridMiddle">
         {masks.id_field()}
         <input type="hidden" name="id" id="wtId" value="">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">
         <input type="hidden" name="customer" value="{_html.escape(filter_text, quote=True)}">
+    <!-- Box 1: Titel und Knöpfe -->
+    <div class="rectRounded">
+        <h2 id="wtFormTitle">Neuer Eintrag</h2>
+        {hint}
         <div class="rowWithObjects">
             <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenPdf()" title="Angezeigten Zeitraum als PDF">📄 PDF</button>
             <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenZip()" title="Je Kunde ein Stundenzettel für den angezeigten Zeitraum, zusammen als ZIP">ZIP je Kunde</button>
@@ -567,8 +567,8 @@ def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, 
             </td></tr>
             <tr><td>Notiz:</td><td><input type="text" name="note" id="wtNote" maxlength="{NOTE_MAX_LENGTH}" placeholder="Was wurde gemacht?"></td></tr>
         </table>
-    </form>
-    </div>'''
+    </div>
+    </form>'''
     s += '</div><!-- Ende gridRightCol -->'
     return s
 
@@ -840,10 +840,9 @@ function wtEditFromRow(el) {
     });
     document.getElementById('wtFormTitle').scrollIntoView({behavior:'smooth'});
 }
-// Initialzustand + Dirty-Listener. Wichtig: am Spalten-Container lauschen, nicht am
-// <form> – die Felder liegen (Zwei-Box-Layout) außerhalb des form-DOM-Teilbaums.
+// Ausgangszustand, und jede Eingabe merken
 document.addEventListener('DOMContentLoaded', function() {
-    const c = document.getElementById('wtRightCol');
+    const c = document.getElementById('wtForm');
     const changed = event => {
         wtTouched.add(event.target.name);
         if (event.target.id === 'wtLocCity') wtFreePlace = event.target.value;
@@ -851,7 +850,7 @@ document.addEventListener('DOMContentLoaded', function() {
     };
     c.addEventListener('input', changed);
     c.addEventListener('change', changed);
-    document.getElementById('wtForm').addEventListener('submit', function(event) { event.preventDefault(); appSubmit(this); });
+    c.addEventListener('submit', function(event) { event.preventDefault(); appSubmit(this); });
     if (!document.getElementById('wtId').value) wtClear();
 });
 '''

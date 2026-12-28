@@ -9,6 +9,7 @@
   Verbindungen haben ein Zeitlimit. Einen Schalter, der die Prüfung abschaltet, gibt es nicht.
 * Die Meldungen an den Nutzer nennen nie den Text der Ausnahme (Pfade, Antworten des Servers); der volle Fehler
   steht im Server-Log, die Zugangsdaten nie.
+* Jede Nachricht nennt ihr Datum und eine eigene Nummer (``Message-ID``) mit der Domain des Absenders – nie den Namen des Rechners.
 * Ein Anzeigename mit Komma ist EIN Empfänger (``formataddr``); CR/LF in Adressen und Namen wird abgelehnt, bevor
   eine Verbindung entsteht.
 
@@ -16,13 +17,15 @@
 Zertifikat – die Python-Standardbibliothek kann keines erzeugen) zeigen mit echten Sockets, dass ohne STARTTLS
 kein Befehl der Anmeldung oder Übertragung beim Server ankommt. Alle Namen, Adressen und Zugangsdaten sind erfunden.
 """
+import datetime
 import email.header
 import os
+import re
 import socket
 import smtplib
 import ssl
 import threading
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
 
 import pytest
 
@@ -188,6 +191,46 @@ def test_there_is_no_switch_that_turns_the_check_off():
         assert forbidden not in source, forbidden
     assert source.count('ssl.create_default_context()') == 1                       # der Standardkontext, sonst nichts
     assert 'smtplib.SMTP(self.smtp_host, self.smtp_port)' not in source          # nie ohne Zeitlimit
+
+
+# ── Datum und Nummer der Nachricht ────────────────────────────────────────────
+def test_every_mail_names_its_date_and_a_number_of_its_own(smtp, pdf, monkeypatch):
+    """Ohne ``Date`` ist eine Nachricht unvollständig, ohne ``Message-ID`` nehmen manche Empfänger sie nicht an."""
+    def no_host_name(*_args):
+        raise AssertionError('der Name des Rechners gehört nicht in die Nachricht')
+
+    monkeypatch.setattr(socket, 'getfqdn', no_host_name)
+    before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    assert send(pdf) == (True, None) and send(pdf) == (True, None)
+    after = datetime.datetime.now(datetime.timezone.utc)
+    for message in smtp.sent:
+        assert len(message.get_all('Date')) == len(message.get_all('Message-ID')) == 1
+        sent_at = parsedate_to_datetime(message['Date'])
+        assert sent_at.tzinfo is not None and before <= sent_at <= after
+    numbers = [message['Message-ID'] for message in smtp.sent]
+    assert all(re.fullmatch(r'<[^<>@\s]+@example\.com>', number) for number in numbers) and len(set(numbers)) == 2
+
+
+def test_without_an_address_of_the_company_the_account_names_the_domain(smtp, pdf):
+    assert send(pdf, sender_email='') == (True, None)
+    assert smtp.sent[0]['From'] == f'Eigene Firma GmbH <{USER}>' and smtp.sent[0]['Message-ID'].endswith('@' + USER.partition('@')[2] + '>')
+
+
+# ── Standardtext ──────────────────────────────────────────────────────────────
+def body_of(message):
+    return message.get_payload()[0].get_payload(decode=True).decode('utf-8')
+
+
+@pytest.mark.parametrize('fields, name, note', [
+    ({}, 'die Rechnung R26001', None),
+    ({'payment_note': 'Bitte überweisen Sie den Rechnungsbetrag.'}, 'die Rechnung R26001', 'Bitte überweisen Sie den Rechnungsbetrag.'),
+    ({'storno': True, 'payment_note': 'Der Betrag wird verrechnet bzw. erstattet.'}, 'die Stornorechnung R26001', 'Der Betrag wird verrechnet bzw. erstattet.'),
+], ids=['ohne Satz', 'mit Satz', 'Stornorechnung'])
+def test_the_standard_text_has_one_paragraph_about_the_payment_or_none(smtp, pdf, fields, name, note):
+    assert send(pdf, **fields) == (True, None)
+    paragraphs = ['Sehr geehrte Damen und Herren,', f'anbei erhalten Sie {name}.', note, 'Bei Rückfragen stehen wir Ihnen gerne zur Verfügung.',
+                  'Mit freundlichen Grüßen\nEigene Firma GmbH']
+    assert body_of(smtp.sent[0]) == '\n\n'.join(text for text in paragraphs if text) + '\n'
 
 
 # ── Meldungen: nie der Text der Ausnahme ──────────────────────────────────────

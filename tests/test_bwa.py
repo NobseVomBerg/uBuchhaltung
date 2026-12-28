@@ -858,16 +858,16 @@ def test_the_pdf_route_refuses_what_it_cannot_read(server_port, auto_login):
 
 # ═══ Menü ═════════════════════════════════════════════════════════════════════
 def test_the_navigation_names_the_page():
-    assert '<span id="ActivePage">Auswertungen</span>' in Header1('bwa') and '<a href="/bwa">Auswertungen</a>' not in Header1('bwa')
-    assert '<a href="/bwa">Auswertungen</a>' in Header1('dashboard') and '<span id="ActivePage">Dashboard</span>' in Header1('dashboard')
+    assert '<span class="activePage">Auswertungen</span>' in Header1('bwa') and '<a href="/bwa">Auswertungen</a>' not in Header1('bwa')
+    assert '<a href="/bwa">Auswertungen</a>' in Header1('dashboard') and '<span class="activePage">Dashboard</span>' in Header1('dashboard')
     assert Header1('bwa').index('Dashboard</a>') < Header1('bwa').index('Auswertungen</span>') < Header1('bwa').index('>Rechnung<')
-    assert '<a href="/bwa">Auswertungen</a>' in Header1('invoice') and 'ActivePage">Auswertungen' not in Header1('invoice')
+    assert '<a href="/bwa">Auswertungen</a>' in Header1('invoice') and 'activePage">Auswertungen' not in Header1('invoice')
 
 
 def test_the_page_shows_the_submenu_of_the_reports_with_the_bwa_active(tmp_db):
     """Seit 2.5.16 steht unter dem Menüpunkt „Auswertungen“ ein Untermenü (BWA, EÜR, seit 2.5.17 die Summen- und Saldenliste, seit 2.6.2 die
     Liquidität, seit 2.10.5 die USt-Voranmeldung); die Seite der BWA ist darin die aktive."""
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'))
-    assert ("<div class='header2'><span id=\"ActivePage\">BWA</span> | <a href=\"/euer\">EÜR</a> | "
+    assert ("<div class='header2'><span class=\"activePage\">BWA</span> | <a href=\"/euer\">EÜR</a> | "
             "<a href=\"/susa\">Summen- und Saldenliste</a> | <a href=\"/liquiditaet\">Liquidität</a> | <a href=\"/ustva\">USt-Voranmeldung</a></div>") in page
-    assert page.index('Auswertungen</span>') < page.index('<span id="ActivePage">BWA</span>') < page.index("<div class='header3'>")
+    assert page.index('Auswertungen</span>') < page.index('<span class="activePage">BWA</span>') < page.index("<div class='header3'>")

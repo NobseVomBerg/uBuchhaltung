@@ -6,6 +6,9 @@
 - **Rechnungen und Angebote:** Das Belegformular rechts ist fest 820px breit (bildet das Blatt nach); das Raster trägt die Breite (`.gridDocForm` neben `.grid2Cols`: `minmax(0, 1fr) 820px`), **nie ein Inline-`min-width`**.
   Liste links (`.docList`): jede Spalte so schmal wie der Inhalt, Kunde bekommt den Rest (gekürzt, ganzer Name im Tooltip); 1441–1700px: Netto und „gültig bis“ entfallen (`.docWide`); bis 1440px steht das Formular unter der niedrigen Liste.
   Gerechnet wird in CSS-Pixeln – die Seite nie selbst gegen die Skalierung verkleinern (`zoom`, `devicePixelRatio`). `tests/test_document_page_layout.py`
+- **Maske rechts, ein Drittel der Seite (`.grid2Cols`):** Ab 1280px Fensterbreite ragt nichts aus seinem Kasten. Kontrollkästchen stehen in so vielen Spalten, wie passen (`.check-grid`); eine Tabelle in der Maske ist
+  `.reportTable.planTable` in `.tableScroll` (Beträge `.num`; was auch anderswo steht, trägt `.planWide` und entfällt bis 1700px), und ein Formular zu einer Zeile klappt in einer eigenen Zeile über die ganze Breite auf,
+  nie in einer Zelle. In der Liste links bleiben Stift und Papierkorb am rechten Rand stehen, auch wenn sie rollt (`.compactList`). `tests/test_form_column_layout.py`
 - **Meldungen:** `fetch` sagt auf jeder Seite für den PC, was los ist (`Footer`): Anmeldung abgelaufen, Server nicht erreichbar, unerwartete Antwort. Bleibt bei einer Anfrage, die etwas
   ändert, die Antwort aus, kann sie angekommen sein – der Satz bittet nachzusehen, statt zum zweiten Versuch einzuladen. Wer einen Fehler abfängt, zeigt
   `appErrorText(error, 'fester Satz')` – diesen Text, wenn es einer davon ist, sonst den festen Satz, nie den Text der Ausnahme. Eine Meldung verschwindet nach ihrer eigenen Uhr, ein Fehler
@@ -38,7 +41,7 @@
   verlässt die Seite und sperrt weitere für höchstens 15 Sekunden (`appLeaving`). Schickt ein Skript selbst ab, ruft es `appSubmit(form)`, nie `form.submit()`.
   - `appSubmit` schickt die Felder wie der Browser (`appFields`: jeder Umbruch als CR LF) und den Kopf `X-App-Submit`: `_respond_form_result` antwortet dann mit JSON (`location` oder
     `error`) statt mit einer Weiterleitung, der das Skript sonst selbst folgte. „Nicht angenommen“ sagt die Seite nur bei 4xx; nach jeder anderen Antwort (etwa 504 eines Proxys) kann der Eintrag gespeichert sein, und die Meldung rät, das zu prüfen.
-  - Ein Formular umschließt alle Kästen, deren Felder dazugehören: Beginnt es in einem und endet im nächsten, verliert es seine Felder, sobald ein Skript die Seite einsetzt (der Stift, `openEditForm`). `tests/test_output_sweep.py` prüft jede Seite (Ausnahmen mit Grund: `TORN`).
+  - Ein Formular umschließt alle Kästen, deren Felder dazugehören: Beginnt es in einem und endet im nächsten, verliert es seine Felder, sobald ein Skript die Seite einsetzt (der Stift, `openEditForm`). Kein Endtag steht ohne Anfang da, und jede `id` gibt es auf einer Seite einmal. `tests/test_output_sweep.py` prüft jede Seite, ohne Ausnahme.
   - Rechnung und Angebot schicken JSON und sperren mit `docSending`; die Seiten am Handy haben ihr eigenes Skript (`mobil.md`).
 - **Eine Maske legt höchstens einmal an** (`server/masks.py`): Wer etwas Neues anlegt, das nicht schon Name oder Nummer eindeutig machen, trägt eine Kennung (`masks.id_field`; JSON
   `maskId`), und der Handler ist mit `@once_per_mask` umschlossen (Rechnung und Angebot: `_document_once`). Kommt dieselbe Maske noch einmal – Doppelklick, „Zurück“ und erneut „Speichern“, eine verlorene Antwort –, ist es 409, und die

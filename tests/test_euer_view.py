@@ -415,16 +415,16 @@ def test_the_pdf_address_reads_a_valid_period():
 # ═══ Menü ═════════════════════════════════════════════════════════════════════
 def test_the_submenu_lists_the_pages_and_marks_the_active_one():
     assert [key for key, _path, _label in REPORT_PAGES] == ['bwa', 'euer', 'susa', 'liquiditaet', 'ustva']
-    assert reports_submenu('euer') == ('<a href="/bwa">BWA</a> | <span id="ActivePage">EÜR</span> | <a href="/susa">Summen- und Saldenliste</a> | '
+    assert reports_submenu('euer') == ('<a href="/bwa">BWA</a> | <span class="activePage">EÜR</span> | <a href="/susa">Summen- und Saldenliste</a> | '
                                        '<a href="/liquiditaet">Liquidität</a> | <a href="/ustva">USt-Voranmeldung</a>')
-    assert reports_submenu('bwa') == ('<span id="ActivePage">BWA</span> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
+    assert reports_submenu('bwa') == ('<span class="activePage">BWA</span> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
                                       '<a href="/liquiditaet">Liquidität</a> | <a href="/ustva">USt-Voranmeldung</a>')
-    assert reports_submenu('susa') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <span id="ActivePage">Summen- und Saldenliste</span> | '
+    assert reports_submenu('susa') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <span class="activePage">Summen- und Saldenliste</span> | '
                                        '<a href="/liquiditaet">Liquidität</a> | <a href="/ustva">USt-Voranmeldung</a>')
     assert reports_submenu('liquiditaet') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
-                                              '<span id="ActivePage">Liquidität</span> | <a href="/ustva">USt-Voranmeldung</a>')
+                                              '<span class="activePage">Liquidität</span> | <a href="/ustva">USt-Voranmeldung</a>')
     assert reports_submenu('ustva') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
-                                        '<a href="/liquiditaet">Liquidität</a> | <span id="ActivePage">USt-Voranmeldung</span>')
+                                        '<a href="/liquiditaet">Liquidität</a> | <span class="activePage">USt-Voranmeldung</span>')
     assert reports_submenu('unbekannt') == ('<a href="/bwa">BWA</a> | <a href="/euer">EÜR</a> | <a href="/susa">Summen- und Saldenliste</a> | '
                                             '<a href="/liquiditaet">Liquidität</a> | <a href="/ustva">USt-Voranmeldung</a>')          # eine unbekannte Seite markiert keine
 
@@ -448,7 +448,7 @@ def test_the_page_shows_the_submenu_the_menu_row_and_the_table(tmp_db):
     some_books(tmp_db)
     book(tmp_db, 3806, '40.00', '2026-03-12')
     page = _page(tmp_db)
-    assert reports_submenu('euer') in page and '<span id="ActivePage">Auswertungen</span>' in Header1('bwa')
+    assert reports_submenu('euer') in page and '<span class="activePage">Auswertungen</span>' in Header1('bwa')
     dom = Dom(page)
     assert not dom.all('form') and not dom.all('select')                      # kein eigenes Formular: die Menüzeile ist die der anderen Seiten
     assert dom.one('input', id='dateFrom')['value'] == '2026-01-01' and dom.one('input', id='dateFrom')['type'] == 'date'

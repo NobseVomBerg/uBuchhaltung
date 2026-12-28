@@ -293,6 +293,7 @@ COLUMN_OF = {
     'BUYER_NAME': 'BuyerName',
     'BUYER_COMPANY': 'BuyerCompany',
     'BUYER_ROUTE_ID': 'BuyerRouteID',
+    'CURRENCY': 'Currency',
     'DELIVERY_DATE': 'DeliveryDate',
     'PAYMENT_TERMS': 'PaymentTerms',
     'DUE_DATE': 'PaymentDueDate',

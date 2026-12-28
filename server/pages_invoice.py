@@ -1876,7 +1876,7 @@ def document_submenu(active):
     """
     def part(href, label, key):
         if key == active:
-            return f'<span id="ActivePage">{label}</span>'
+            return f'<span class="activePage">{label}</span>'
         return f'<a href="{href}">{label}</a>'
     return ' | '.join([
         part('/invoice', 'Rechnungen', 'invoice'),
