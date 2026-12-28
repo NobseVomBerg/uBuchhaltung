@@ -82,6 +82,8 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 #transactionsTable th	{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #transactionsTable td	{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #transactionsTable.rows-full td { white-space: normal; overflow-wrap: anywhere; }
+#transactionsTable td:last-child { white-space: normal; }	/* Aktionen: Neben zwei Abzeichen rücken Stift und Papierkorb in eine zweite Zeile, statt hinter „…“ zu verschwinden */
+#transactionsTable .badge		{ white-space: nowrap; }
 #transactionsTable th:nth-child(4), #transactionsTable td:nth-child(4) { text-align: right; }	/* Betrag: jede Zeile der Liste hat ihn als vierte Zelle */
 #transactionsTable .colDate      { width: 96px; }
 #transactionsTable .colRecipient { width: 20%; }
@@ -91,7 +93,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 #transactionsTable .colAcct      { width: 86px; }
 #transactionsTable .colSkr       { width: 64px; }
 #transactionsTable .colDocnr     { width: 78px; }
-#transactionsTable .colActions   { width: 136px; }	/* Platz für das Abzeichen „Forderung“ neben Bearbeiten und Löschen */
+#transactionsTable .colActions   { width: 146px; }	/* Platz für das Abzeichen „Konto fehlt“ neben Bearbeiten und Löschen */
 
 /* Buchungssatz-Editor der Bankmaske: eigene Datentabelle, nicht form-table –
    deren 700px-Deckel und breite Zellen ließen für sieben Spalten zu wenig

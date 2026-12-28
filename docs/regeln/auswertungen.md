@@ -25,7 +25,7 @@
   leitet nicht ab (für `rates_without_key` zählt der Satz wie einer ohne Schlüssel; `datev_keys.is_no_key`); alles andere (über 9999, Text) gilt als
   nicht gespeichert. Er fällt (NULL), wenn sich Konto,
   Gegenkonto oder Steuersatz ändern: `update_booking_fields`/`update_booking` über EINE Stelle (`_datev_key_stale`, im selben UPDATE),
-  sofern der Aufrufer `datev_key` nicht selbst nennt oder nur ein Zahlungskonto gegen ein anderes wechselt (`keep_datev_key`: Zweckkonto und Satz sind dieselben); ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
+  sofern der Aufrufer `datev_key` nicht selbst nennt oder nur ein Zahlungskonto gegen ein anderes wechselt (`keep_datev_key`: Zweckkonto und Satz sind dieselben) und sofern die Maske nicht nur das fehlende Konto einer Umbuchung ergänzt (wie beim Nachtragen durch den Import bleibt er dann); ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
   zurückgeschickter Wert lässt ihn stehen.
 - **Wo keiner gespeichert ist, leitet der Export ihn ab** (`db/datev_keys.py`, rein) nach der **Art des Zweckkontos** statt der Geldrichtung
   und dem exakten Satz:

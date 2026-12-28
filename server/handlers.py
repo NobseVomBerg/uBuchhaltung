@@ -59,7 +59,8 @@ from db.invoice_payments import ENTRY_CHANGED, PAYMENT_MARK, RECEIVABLE_STATUSES
 from db.invoice_repair import REBUILD_WARNING
 from db.numbering import (DEFAULT_NUMBER_FORMAT, KEPT_IN_USE, KEPT_NO_COUNTER, KEPT_NOT_LAST, MAX_RUNNING, NEW_RANGE, NumberRangeChanged, NumberRangeError,
                           NumberRangeExists, new_range_year, number_format_error)
-from db.matching import FORM_LIQUID_FIRST, FORM_TRANSFER, as_candidate, candidate_state, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form
+from db.matching import (FORM_LIQUID_FIRST, FORM_TRANSFER, as_candidate, candidate_state, is_bank_effective, is_mirror_row, purpose_in_counter, read_entry_form,
+                         reform)
 from db.accounts import DEFAULT_CASH_ACCOUNT, iban_key
 from db.articles import ArticleExists
 from db.assets import ASSET_RATE, DEGRESSIVE_DEFAULT_BP, DISPOSAL_BEFORE_PURCHASE, degressive_limit
@@ -870,10 +871,11 @@ SPLIT_AMOUNT_MISSING = 'Zeile {row}: Der Betrag fehlt – bitte eintragen oder d
 TAX_AMOUNT_REFUSED = 'Der Steuerbetrag braucht dasselbe Vorzeichen wie der Betrag und darf nicht größer sein.'
 
 
+DEPRECIATION_COUNTER_KEPT = 'Diese Buchung gehört zum AfA-Plan einer Anlage: Ihr Gegenkonto lässt sich hier nicht ändern.'
 ASSET_GONE = 'Diese Anlage gibt es nicht (mehr).'
 
 
-def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=None, document=None, account=None, article=None):
+def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, counter_coa=None, category=None, document=None, account=None, article=None):
     """Der Satz zum ersten bearbeiteten oder gewählten Datensatz, den es nicht (mehr) gibt – gelöscht in einem anderen Fenster, während die Maske offen war –, sonst
     ``None``. Geprüft wird vor dem Schreiben: Sonst lehnte erst die Datenbank ab (Fremdschlüssel) und der Nutzer sähe einen Fehler ohne Grund, oder die Änderung
     träfe keine Zeile und die Eingabe wäre still verloren."""
@@ -885,6 +887,8 @@ def _gone(db, *, asset=None, contact=None, supplier=None, coa=None, category=Non
         return 'Diesen Lieferanten gibt es nicht (mehr).'
     if coa is not None and coa not in db.get_coa_id_to_number_map():
         return 'Dieses Konto gibt es nicht (mehr).'
+    if counter_coa is not None and counter_coa not in db.get_coa_id_to_number_map():
+        return 'Dieses Gegenkonto gibt es nicht (mehr).'
     if category is not None and db.get_asset_category_by_id(category) is None:
         return 'Diese Kategorie gibt es nicht (mehr).'
     if document is not None and db.get_receipt_by_id(document) is None:
@@ -1331,6 +1335,9 @@ def handle_add_transaction(db: Database, post_data):
     hat ihr Konto, das Feld zählt dort nicht. Eine neue Buchung mit Bankkonto ist eine Bankbewegung; ohne (leer oder ``NO_ACCOUNT``) ist sie ein Buchungssatz, der auf
     seine Bankbewegung wartet.
 
+    **Das Gegenkonto** (Feld ``counter_coa_id``) führt die Maske nur bei einer Umbuchung, auch einer, der es fehlt; fehlt das Feld, bleibt es, wie es ist. Betrag und Steuer gelten,
+    wie die Maske sie zeigt – positiv heißt „SKR-Konto im Soll“ –, auch neu eingetragene: Wird die Umbuchung mit einem Zahlungskonto zur Zahlung, drehen sie, und Soll und Haben bleiben.
+
     **Ein Satz einer Rechnungszahlung** (``Status`` = ``PAYMENT_MARK``) wird hier nie geschrieben: 400 ``PAYMENT_ROW_READONLY``, noch vor jedem Schreiben (der Editor der Bankbewegung sperrt ihn ebenso).
     **Die Forderung einer Rechnung** behält, was die Rechnung vorgibt (``Database.check_receivable_change``: 400, geprüft in der Transaktion des Speicherns).
 
@@ -1356,6 +1363,7 @@ def handle_add_transaction(db: Database, post_data):
     foreign_account = post_data.get("foreign_account", [""])[0]
     contact_id = post_data.get("contact_id", [""])[0]
     coa_id = post_data.get("coa_id", [""])[0]
+    sent_counter = post_data.get("counter_coa_id", [None])[0]                       # None: keine Umbuchung, die Maske führt das Feld nicht
     tax_rate = post_data.get("tax_rate", [""])[0]
     tax_amount = post_data.get("tax_amount", [""])[0]
     document_nr = post_data.get("document_nr", [""])[0]
@@ -1391,10 +1399,10 @@ def handle_add_transaction(db: Database, post_data):
             return 400, 'Der Betrag ist keine gültige Zahl.'
 
         # Convert IDs to int or None
-        ids = _optional_form_ids(account_id, contact_id, coa_id, invoice_id)
-        if ids is None:
+        ids = _optional_form_ids(account_id, contact_id, coa_id, sent_counter, invoice_id)
+        if ids is None or (sent_counter is not None and transaction_id <= 0):
             return 400, INVALID_REQUEST
-        account_id, contact_id, coa_id, invoice_id = ids
+        account_id, contact_id, coa_id, counter_coa_id, invoice_id = ids
         if account_id and db.get_account_by_id(account_id) is None:
             return 400, ACCOUNT_UNKNOWN
 
@@ -1415,10 +1423,11 @@ def handle_add_transaction(db: Database, post_data):
                 return 400, problem
             coa_id = None
         # Mit dem Editor behält eine vorhandene Bankzeile ihr Konto, das Feld der Maske zählt nicht
-        gone = _gone(db, contact=contact_id, coa=None if has_split_rows and transaction_id > 0 else coa_id)
+        gone = _gone(db, contact=contact_id, coa=None if has_split_rows and transaction_id > 0 else coa_id, counter_coa=counter_coa_id)
         if gone:
             return 400, f'{gone} {RELOAD_PAGE}'
 
+        keep_key = False                                     # der mitgebrachte BU-Schlüssel bleibt, obwohl sich ein Konto ändert
         movement_id = None                                   # die vorhandene Bankbewegung, zu der ein gespeicherter Satz gehört
         # Update or insert booking
         if transaction_id > 0:
@@ -1433,7 +1442,8 @@ def handle_add_transaction(db: Database, post_data):
                 text = existing[15] or ''
             if existing[19] == PAYMENT_MARK:                 # 19 = Status: ein Satz einer Rechnungszahlung – vor jedem Schreiben und vor der Rechnung des Formulars
                 return 400, PAYMENT_ROW_READONLY
-            if has_split_rows and not is_bank:               # den Editor gibt es nur zu einer Bankbewegung: Die Zeilen fielen sonst still weg
+            # Den Editor gibt es nur zu einer Bankbewegung, das Gegenkonto nur an einem Buchungssatz: Die Angaben fielen sonst still weg
+            if (has_split_rows and not is_bank) or (sent_counter is not None and is_bank):
                 return 400, INVALID_REQUEST
             # 11 = Amount, 14 = TaxAmount: Geprüft wird nur eine Änderung, wie im Editor
             if (not has_split_rows and not _tax_fits(float(amount), tax_amount)
@@ -1486,9 +1496,25 @@ def handle_add_transaction(db: Database, post_data):
                 old_coa, old_counter = existing[8], existing[9]
                 old_form = read_entry_form(existing[22], old_coa, old_counter, liquid_ids)
                 if (old_form == FORM_LIQUID_FIRST and old_coa is not None
-                        and coa_id != old_coa and coa_id not in liquid_ids):
+                        and (old_counter is None or (coa_id != old_coa and coa_id not in liquid_ids))):
+                    # Fehlt das Zweckkonto, steht das Feld leer da: Dann ist jede Wahl dieses Konto, auch ein Zahlungskonto (ein Übertrag)
                     fields['coa_id'] = old_coa
                     fields['counter_coa_id'] = coa_id
+                if sent_counter is not None:
+                    if old_form != FORM_TRANSFER:            # keine Umbuchung mehr: in einem anderen Fenster geändert
+                        return 400, ENTRY_CHANGED
+                    fields['counter_coa_id'] = counter_coa_id
+                    if None not in (old_coa, old_counter) and counter_coa_id != old_counter and db.is_depreciation_entry(transaction_id):
+                        return 400, DEPRECIATION_COUNTER_KEPT
+                    # Nur das fehlende Konto kommt dazu: Der Schlüssel der Quelle gehört weiter zu Konto und Satz, wie wenn der Import es nachträgt
+                    named = [(new, old) for new, old in ((coa_id, old_coa), (counter_coa_id, old_counter)) if new != old]
+                    keep_key = len(named) == 1 and named[0][1] is None and datev_keys.percent(tax_rate) == datev_keys.percent(existing[13])
+                    if (coa_id, counter_coa_id) != (old_coa, old_counter):
+                        # Betrag und Steuer gelten in der Lesart der Maske (Umbuchung). Eine Zahlung trägt die Richtung des Geldes: Dann drehen beide, auch neu eingetragen
+                        fields['entry_form'], sign = reform(old_form, old_coa, old_counter, coa_id, counter_coa_id, liquid_ids, 1)
+                        fields['amount'] *= sign
+                        if tax_amount is not None:
+                            fields['tax_amount'] = sign * tax_amount
                 if (fields['coa_id'], fields.get('counter_coa_id', old_counter)) != (old_coa, old_counter):
                     _refuse_same_account(db, fields['coa_id'],
                                          fields.get('counter_coa_id', old_counter))
@@ -1525,7 +1551,7 @@ def handle_add_transaction(db: Database, post_data):
                         tx.conn.execute('BEGIN IMMEDIATE')
                         unchanged()
                         db.check_receivable_change(tx.conn, transaction_id, fields)
-                        db.update_booking_fields(transaction_id, log_description="Manual booking update", tx=tx, **fields)
+                        db.update_booking_fields(transaction_id, log_description="Manual booking update", tx=tx, keep_datev_key=keep_key, **fields)
             else:
                 # Ohne Editor: die Bankzeile und ihr automatischer Satz (Spiegel oder Kind) in EINER Transaktion – ganz
                 # oder gar nicht, auch wenn die Prüfung der Zuordnung ablehnt (``BankChangeRefused``). Was mit dem Satz

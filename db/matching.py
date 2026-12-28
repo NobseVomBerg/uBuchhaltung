@@ -204,6 +204,13 @@ _MONEY_SIDES = {
 }
 
 
+def lacks_purpose(stored, coa_id, counter_coa_id, money_ids) -> bool:
+    """Fehlt dem Satz ein Konto, das nur der Nutzer nennen kann: das Zweckkonto einer Zahlung oder eine Seite einer Umbuchung (ein Import kannte es nicht)?
+    Dann steht er nicht oder nur halb in EÜR und Export. Die leere Geldseite einer Zahlung zählt hier nicht – sie nennt die Bankbewegung."""
+    coa_is_money, counter_is_money = _MONEY_SIDES[read_entry_form(stored, coa_id, counter_coa_id, money_ids)]
+    return (coa_id is None and not coa_is_money) or (counter_coa_id is None and not counter_is_money)
+
+
 def money_side(form, coa_id, counter_coa_id, coa_ids):
     """Steht eines der Konten ``coa_ids`` auf einer Geldseite des Satzes dieser Form? ``'coa_id'`` oder ``'counter_coa_id'`` – so heißen die Felder in
     ``update_booking_fields`` –, sonst ``None``; ebenso ``None``, wenn beide Seiten dazugehören (ein Satz mit demselben Konto auf beiden Seiten)."""
@@ -226,7 +233,8 @@ def reform(old_form, old_coa_id, old_counter_coa_id, coa_id, counter_coa_id, mon
     Bank“ eine Umbuchung wird –, kippt die Form und der Betrag wird negiert: im Soll/Haben
     ist das dieselbe Buchung. Ein Spiegel bleibt, was er war (auch ``mirror_legacy``), solange
     beide Seiten Geldkonten sind – die Änderung der Konten sagt nichts über die Lesart seines
-    Betrags. Returns ``(form, amount)``; ``amount`` darf ``None`` sein."""
+    Betrags. Eine halbe Umbuchung, der weiter ein Konto fehlt, bleibt eine: Die leere Seite ist
+    kein Geldkonto. Returns ``(form, amount)``; ``amount`` darf ``None`` sein."""
     side = soll_side(old_form)
     old_coa_money, old_counter_money = _MONEY_SIDES[old_form]
     coa_money = old_coa_money if coa_id == old_coa_id else coa_id in money_ids
@@ -235,6 +243,9 @@ def reform(old_form, old_coa_id, old_counter_coa_id, coa_id, counter_coa_id, mon
     form = _form_from_roles(coa_id, coa_money, counter_coa_id, counter_money, side)
     if old_form in MIRROR_FORMS and form in MIRROR_FORMS:
         form = old_form
+    still_half = None in (old_coa_id, old_counter_coa_id) and None in (coa_id, counter_coa_id)
+    if old_form == FORM_TRANSFER and still_half and not (coa_money or counter_money):
+        form = FORM_TRANSFER
     if soll_side(form) != side and amount is not None:
         amount = -amount
     return form, amount
@@ -1190,7 +1201,8 @@ class MatchingMixin:
         (``Account_ID``; ``account_id``, das Bankkonto der Bewegung, ist erlaubt – die Zuordnung nimmt es dem Satz –, eine Kasse nie: dort zählt er
         schon selbst), nicht vom Abgleich gelöst (``resolved``), kein markierter Satz einer Rechnungszahlung (``invoice_payment``
         – frei gibt es ihn nur nach einem Eingriff an der App vorbei, und er gehörte zu einer Zuordnung, nicht in den Editor) und
-        keine Forderungsbuchung (``receivable_condition``). Drei Arten von Sätzen bewegen nie Geld und werden deshalb keiner
+        keine Forderungsbuchung (``receivable_condition``). Eine Umbuchung, der ein Konto fehlt, ist keiner: Erst mit ihm steht fest, ob und in welche Richtung
+        sie Geld bewegt. Drei Arten von Sätzen bewegen nie Geld und werden deshalb keiner
         Bankbewegung neu zugeordnet – sie sind keine Kandidaten (was schon unter einer Bewegung hängt, bleibt dort und speicherbar): die
         Umbuchung zwischen Anlage- und Erfolgskonto (AfA, Restbuchwert beim Abgang;
         ``_asset_transfer_sql``), jeder andere Satz, auf den ein Jahr des AfA-Plans verweist (eine AfA älterer Form nennt nur eine Seite), und die
@@ -1204,6 +1216,7 @@ class MatchingMixin:
                 "AND (Account_ID IS NULL OR Account_ID IN (SELECT ID FROM Accounts WHERE ID = ? AND COALESCE(IsCash, 0) = 0)) "
                 "AND (Status IS NULL OR Status NOT IN ('resolved', 'invoice_payment')) "
                 "AND NOT EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = Bookings.ID) "
+                f"AND NOT (COALESCE(EntryForm, '') = '{FORM_TRANSFER}' AND (COA_ID IS NULL OR CounterCOA_ID IS NULL)) "
                 f"AND NOT {receivable_sql} AND NOT {asset_sql} AND NOT {reversal_sql}"), [account_id] + receivable_params + asset_params + reversal_params
 
     def _asset_transfer_sql(self, cursor):

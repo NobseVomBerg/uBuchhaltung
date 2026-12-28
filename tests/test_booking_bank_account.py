@@ -31,7 +31,7 @@ from db.euer import german_date
 from db.matching import CLEARING_DAYS, ENTRY_FORMS, SAME_MOVEMENT_DAYS, ClearingTransfer, StandalonePayment
 from server.handlers import ACCOUNT_UNKNOWN, ENTRY_BELONGS_HERE, NO_ACCOUNT, handle_add_transaction
 from server.pages_miscellaneous import PageMiscellaneous
-from server.pages_transactions import MISSING_ACCOUNT_HINT, WAITING_FOR_MOVEMENT_HINT, WAITING_HINT, PageTransactions
+from server.pages_transactions import INCOMPLETE_ENTRY_HINT, MISSING_ACCOUNT_HINT, WAITING_FOR_MOVEMENT_HINT, WAITING_HINT, PageTransactions
 from tests.entry_form_helpers import cash_account_id, coa, csv_export, datev_rows, euer, execute, query
 from tests.entry_form_roundtrip import add_row, adopt_row, differences, editor_rest, open_form, snapshot, submit
 from tests.test_wiso_csv_amounts import _upload as upload_wiso_text
@@ -987,7 +987,7 @@ def _badges(w, row_class=r'[^\']*'):
     return [[(text, hint) for hint, text in re.findall(r"<span class='badge bg-(?:green|orange|gray)' title='([^']*)'>([^<]*)</span>", body)] for _class, body in rows]
 
 
-BOOKED = ('✓', 'Buchung vollständig gebucht')
+BOOKED, MISSING = ('✓', 'Buchung vollständig gebucht'), ('Konto fehlt', INCOMPLETE_ENTRY_HINT)
 
 
 @pytest.mark.parametrize('front, counter, own, expected', [
@@ -995,17 +995,17 @@ BOOKED = ('✓', 'Buchung vollständig gebucht')
     (6815, None, 'alpha', ('wartet', WAITING_HINT)),
     (6815, 1800, None, ('wartet', WAITING_FOR_MOVEMENT_HINT)),
     (1800, 4400, None, ('wartet', WAITING_FOR_MOVEMENT_HINT)),
-    (None, 1800, None, None),
+    (None, 1800, None, MISSING),
     (6815, 1600, None, BOOKED),
     (6815, None, 'cash', BOOKED),
     (6815, 1460, None, BOOKED),
     (6815, 520, None, BOOKED),
 ], ids=lambda value: str(value)[:12])
 def test_only_what_counts_has_the_tick(w, front, counter, own, expected):
-    """„wartet“ steht dort, wo sonst der Haken stünde: Ein Satz ohne Konto hat keins von beiden."""
+    """Wo der Haken stünde, steht sonst, was dem Satz fehlt: seine Bankbewegung oder ein Konto (``tests/test_entry_missing_account.py``)."""
     _entry(w, front, counter, account_id=getattr(w, own) if own else None)
 
-    assert _badges(w) == [[expected] if expected else []]
+    assert _badges(w) == [[expected]]
 
 
 def test_a_group_with_a_waiting_entry_has_no_tick(w):

@@ -485,12 +485,13 @@ class Day:
 
 def additions(row, target):
     """Was die Zeile an ihren Buchungen einträgt: ``[(Buchung, {Feld: Wert})]`` – nur in leere Felder, nie statt eines vorhandenen Werts. Das Konto der
-    Kategorie nur an einer Buchung für sich: Bei einer Aufteilung nennt die Zeile keines der einzelnen Konten."""
+    Kategorie nur an einer Buchung für sich – bei einer Aufteilung nennt die Zeile keines der einzelnen Konten – und nur, wo vorn das Zweckkonto fehlt:
+    An einer Umbuchung oder mit leerer Geldseite vorn („— an 4400“) stünde es auf der falschen Seite, vielleicht auf beiden."""
     out = []
     for booking in target.bookings:
         values = {name: value for name, value, known in (('recipient', row.recipient, booking.recipient), ('iban', row.iban, booking.iban),
                                                          ('text', row.text, booking.text)) if value and not known}
-        if row.coa and booking.entry and not booking.coa and not target.split:
+        if row.coa and booking.entry and not booking.coa and booking.form == FORM_PURPOSE_FIRST and not target.split:
             values['coa'] = row.coa
         if values:
             out.append((booking, values))

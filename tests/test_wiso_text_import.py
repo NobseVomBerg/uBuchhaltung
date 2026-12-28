@@ -344,7 +344,7 @@ def test_the_open_lines_stand_in_the_order_of_the_file(db):
 def test_the_category_names_an_account_only_if_there_is_just_one(db, names, filled):
     for number, name in enumerate(names, start=6901):
         add_account(db, number, name)
-    execute(db, "INSERT INTO Bookings (DateBooking, DocumentNumber, Amount, Text, BookingType, EntryForm) VALUES ('2026-01-02', 'R-1', -100000, 'a', 'entry', 'transfer')")
+    execute(db, "INSERT INTO Bookings (DateBooking, DocumentNumber, Amount, Text, BookingType, EntryForm) VALUES ('2026-01-02', 'R-1', -100000, 'a', 'entry', 'purpose_first')")
     db.import_wiso_csv(table_export(('02.01.2026', 'Laden', '', 'a', 'Bürokosten', 'R-1', '-10,00')))
     assert query(db, 'SELECT COA_ID FROM Bookings') == [(coa(db, 6901) if filled else None,)]
 

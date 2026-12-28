@@ -508,4 +508,6 @@ def test_only_empty_fields_are_filled():
     assert additions(line, target) == [(target.bookings[0], {'recipient': 'Laden', 'iban': 'DE1', 'text': 'Zweck A', 'coa': 9})]
     assert additions(line, target._replace(split=True))[0][1] == {'recipient': 'Laden', 'iban': 'DE1', 'text': 'Zweck A'}        # welches Konto welcher Teil trägt, sagt sie nicht
     assert additions(line, wiso_text.Target((booking(1, coa=None, entry=False),), False))[0][1] == {'recipient': 'Laden', 'iban': 'DE1'}
+    for form in (LIQUID, TRANSFER):                                                         # dort fehlt vorn nicht das Zweckkonto
+        assert additions(line, wiso_text.Target((booking(1, coa=None, form=form),), False))[0][1] == {'recipient': 'Laden', 'iban': 'DE1'}
     assert additions(row(recipient=''), wiso_text.Target((booking(1),), False)) == []

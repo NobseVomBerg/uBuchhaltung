@@ -10,8 +10,8 @@ from decimal import Decimal
 import demo
 from db import Database
 from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
-from db.matching import (bank_effect, candidate_state, coa_in_soll, is_bank_effective, is_mirror_row, ledger_form, purpose_in_counter,
-                         settled_transit_coa_ids)
+from db.matching import (FORM_LIQUID_FIRST, FORM_TRANSFER, bank_effect, candidate_state, coa_in_soll, is_bank_effective, is_mirror_row, lacks_purpose, ledger_form,
+                         purpose_in_counter, read_entry_form, settled_transit_coa_ids)
 from db.euer import german_date
 from db.invoices import RECEIVABLE_LOCKED, RECEIVABLE_WRONG, InvoiceCol
 from db.invoice_payments import PAYABLE_STATUSES, PAYMENT_MARK, has_mixed_rates
@@ -80,6 +80,13 @@ def _zero_movement_badge():
 WAITING_HINT = 'Zählt erst mit Bankkonto in EÜR und Dashboard.'
 WAITING_FOR_MOVEMENT_HINT = 'Zählt erst unter ihrer Bankbewegung in EÜR und Dashboard: dort „vorhandene Buchung zuordnen“ wählen.'
 MISSING_ACCOUNT_HINT = 'Zählt nicht in EÜR und Dashboard: Dieser Bankbewegung fehlt das Bankkonto.'
+# „Konto fehlt“ an einem Buchungssatz (``matching.lacks_purpose``), und der Hinweis unter dem Gegenkonto einer Umbuchung in der Maske.
+INCOMPLETE_ENTRY_HINT = 'Dieser Buchung fehlt ein Konto: bitte öffnen und wählen.'
+TRANSFER_SIDES_HINT = 'Umbuchung: Bei positivem Betrag steht das SKR-Konto im Soll, das Gegenkonto im Haben.'
+
+
+#: Der grüne Haken eines vollständigen Buchungssatzes
+BOOKED_BADGE = "<span class='badge bg-green' title='Buchung vollständig gebucht'>✓</span>"
 
 
 def _waiting_hint(payment):
@@ -92,9 +99,9 @@ def _waiting_badge(payment):
     return f"<span class='badge bg-orange' title='{_attr(_waiting_hint(payment))}'>wartet</span>"
 
 
-def _missing_account_badge():
-    """Das orange Abzeichen einer Bankbewegung ohne Bankkonto (fester Text, maskiert)."""
-    return f"<span class='badge bg-orange' title='{_attr(MISSING_ACCOUNT_HINT)}'>Konto fehlt</span>"
+def _missing_account_badge(hint=MISSING_ACCOUNT_HINT):
+    """Das orange Abzeichen „Konto fehlt“ einer Bankbewegung ohne Bankkonto, mit ``INCOMPLETE_ENTRY_HINT`` das eines Buchungssatzes (fester Text, maskiert)."""
+    return f"<span class='badge bg-orange' title='{_attr(hint)}'>Konto fehlt</span>"
 
 
 def _account_cell(db, booking, accounts, coa_labels, prefill):
@@ -916,21 +923,31 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # ── Kontierungsfelder ────────────────────────────────────────────────────
     # Bei Bankbewegungen werden Konto, Steuer und Beleg-Nr. je Buchungssatz im
     # Editor unterhalb gepflegt – hier oben würden sie doppelt geführt.
-    selected_coa_id = edit_trans[8] if edit_trans else None
-    coa_options = '<option value="">-- Kein SKR-Konto --</option>'
-    for coa in coa_accounts:
-        is_selected = bool(selected_coa_id and coa[0] == selected_coa_id)
-        # Ausgeblendete Konten (ShowInMenu=0) nicht anzeigen – außer es ist das aktuell gesetzte
-        if not (coa[7] if len(coa) > 7 else 1) and not is_selected:
-            continue
-        selected = 'selected' if is_selected else ''
-        coa_display = f"{coa[2]} - {coa[3]}" if coa[3] else f"{coa[2]}"
-        coa_options += f'<option value="{coa[0]}" {selected}>{_html.escape(str(coa_display))}</option>'
+    def coa_options(selected_coa_id):
+        options = ''
+        for coa in coa_accounts:
+            is_selected = bool(selected_coa_id and coa[0] == selected_coa_id)
+            # Ausgeblendete Konten (ShowInMenu=0) nicht anzeigen – außer es ist das aktuell gesetzte
+            if not (coa[7] if len(coa) > 7 else 1) and not is_selected:
+                continue
+            selected = 'selected' if is_selected else ''
+            coa_display = f"{coa[2]} - {coa[3]}" if coa[3] else f"{coa[2]}"
+            options += f'<option value="{coa[0]}" {selected}>{_html.escape(str(coa_display))}</option>'
+        return options
 
     accounting_rows = ''
     if not is_bank_form and not prefill:
-        accounting_rows = (f'<tr><td>SKR-Konto:</td><td>'
-                           f'<select name="coa_id">{coa_options}</select></td></tr>')
+        entry_form = read_entry_form(edit_trans[22], edit_trans[8], edit_trans[9], liquid_coa_ids) if edit_trans else None
+        # Geldkonto vorn, das Zweckkonto fehlt: Hier wählt es der Nutzer (``handle_add_transaction``) – das Geldkonto sähe aus, als wäre schon gewählt
+        purpose_missing = entry_form == FORM_LIQUID_FIRST and edit_trans[9] is None
+        accounting_rows = ('<tr><td>SKR-Konto:</td><td><select name="coa_id"><option value="">-- Kein SKR-Konto --</option>'
+                           f'{coa_options(edit_trans[8] if edit_trans and not purpose_missing else None)}</select></td></tr>')
+        if entry_form == FORM_TRANSFER:
+            please = '' if edit_trans[9] else '<option value="">-- bitte wählen --</option>'
+            # Das Anlagekonto einer AfA-Buchung hängt am Plan: nur zu sehen, nicht zu ändern
+            fixed = ' disabled' if None not in edit_trans[8:10] and db.is_depreciation_entry(transaction_id) else ''
+            accounting_rows += (f'<tr><td>Gegenkonto:</td><td><select name="counter_coa_id"{fixed}>{please}{coa_options(edit_trans[9])}</select>'
+                                f'<div class="hint">{_html.escape(TRANSFER_SIDES_HINT)}</div></td></tr>')
     elif prefill.get('revenue_choice'):
         # Für den Steuersatz der Rechnung ist kein Erlöskonto hinterlegt: der Nutzer wählt es
         select_html, hint_html = prefill['revenue_choice']
@@ -2021,9 +2038,32 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     receivable_ids = db.receivable_entry_ids(booking[0] for booking in standalone)
     # Und welche nehmen eine Forderung zurück, ohne selbst eine zu sein (die Buchung einer Stornorechnung als „Wartekonto an Debitoren“)? Nur Anzeige.
     reversal_ids = db.receivable_reversal_ids(booking[0] for booking in standalone) - receivable_ids
+
+    def account_missing(booking):
+        return lacks_purpose(booking[22], booking[8], booking[9], liquid_coa_ids)           # 22 = EntryForm, 8 = COA_ID, 9 = CounterCOA_ID
+
+    def missing_badge(incomplete):
+        """„Konto fehlt“, wenn einer dieser Sätze nur eines seiner Konten trägt. Ein Satz ganz ohne Konto hat kein Abzeichen: Er ist noch nicht kontiert."""
+        return _missing_account_badge(INCOMPLETE_ENTRY_HINT) if any((booking[8], booking[9]) != (None, None) for booking in incomplete) else ''
+
     # Und welche kontierten Sätze zählen EÜR und Dashboard noch nicht, weil ihnen die Bankbewegung fehlt? Statt des Hakens steht bei ihnen „wartet“.
     waiting = {booking_id: payment for booking_id, payment in db.standalone_payments(
-        (booking[0] for booking in standalone if booking[8] is not None), receivables=receivable_ids | reversal_ids).items() if payment.waits}
+        (booking[0] for booking in standalone if not account_missing(booking)), receivables=receivable_ids | reversal_ids).items() if payment.waits}
+
+    def entry_badge(booking):
+        """Das Abzeichen eines Buchungssatzes – als Einzelzeile wie als Teilbuchung – und ob sein Betrag Grün oder Rot trägt. Die Forderung entsteht mit dem Versenden der
+        Rechnung, ihre Rücknahme mit der Stornorechnung: beides weder gebucht noch Geld, also kein Haken und keine Farbe. Die Sätze unter einer Bankbewegung stehen nie in
+        ``receivable_ids`` (nach ihnen fragt die Liste nicht): Sie bleiben, wie sie sind."""
+        if booking[0] in receivable_ids:
+            return _receivable_badge(), False
+        if booking[0] in reversal_ids:
+            return _reversal_badge(), False
+        if account_missing(booking):
+            return missing_badge([booking]), True
+        if booking[0] in waiting:
+            return _waiting_badge(waiting[booking[0]]), True
+        return BOOKED_BADGE, True
+
     # Eine Rücknahme gehört zum Vorgang ihrer Stornorechnung: Sie steht unter der Bankbewegung mit derselben Beleg-Nr., wenn es genau eine gibt
     bookings = attach_reversals(bookings, reversal_ids)
 
@@ -2087,10 +2127,10 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             first_recip  = _attr(item.get('first_recipient'))
             first_text   = _attr(item.get('first_text'))
             amount_color = 'green' if amount > 0 else 'red'
-            # ✓-Badge: alle Kinder vollständig gebucht (COA_ID gesetzt)?
-            # Entspricht dem gleichen Check wie bei Einzelbuchungen (booking[8] = COA_ID).
+            # ✓-Badge: alle Kinder vollständig gebucht? Dieselbe Frage wie bei Einzelbuchungen (``entry_badge``)
             children     = item.get('children', [])
-            all_booked   = bool(children) and all(ch['booking'][8] is not None for ch in children)
+            incomplete   = [ch['booking'] for ch in children if account_missing(ch['booking'])]
+            all_booked   = bool(children) and not incomplete
             all_receivables = bool(children) and all(ch['booking'][0] in receivable_ids for ch in children)
             # Suche über ALLE Kinder (nicht nur das erste): aggregierte
             # data-Attribute, damit Begriffe aus Kind 2+ die Gruppe finden
@@ -2098,8 +2138,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                                           for ch in children)) or first_recip
             search_text  = _attr(' '.join(ch['booking'][15] or ''
                                           for ch in children)) or first_text
-            status_badge = ("<span class='badge bg-green' title='Buchung vollständig gebucht'>✓</span>"
-                            if all_booked else "")
+            status_badge = BOOKED_BADGE if all_booked else missing_badge(incomplete)
             row_class    = 'transaction-row group-row row-ok' if all_booked else 'transaction-row group-row'
             amount_style = f" style='color:{amount_color}'"
             shown_amount = amount
@@ -2219,13 +2258,13 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                                             parent_coas, bank_coa_ids, transit)
                                 for ch in children)
                 rest = (amount or 0) - child_sum
-                all_coded = all(ch['booking'][8] is not None for ch in children)
+                all_coded = not any(account_missing(ch['booking']) for ch in children)
                 complete = abs(rest) < Decimal('0.005') and all_coded
                 if complete:
                     status_badge = ("<span class='badge bg-green' "
                                     "title='Bank + Buchungssätze vollständig'>✓</span>")
                 else:
-                    _hint = ('noch nicht kontiert' if not all_coded
+                    _hint = ('es fehlt ein Konto' if not all_coded
                              else f'offener Rest {fmt_eur(rest, symbol=False)}')
                     status_badge = (f"<span class='badge bg-orange' "
                                     f"title='Buchungssätze unvollständig: {_hint}'>"
@@ -2346,23 +2385,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Privatbuchungen markieren
             if (coa_id and coa_id in private_coa_ids) or (counter_coa_id and counter_coa_id in private_coa_ids):
                 doc_number = 'privat'
-            amount_color = 'green' if (amount or 0) > 0 else 'red'
-            amount_style = f" style='color:{amount_color}'"
-            if booking_id in receivable_ids:
-                # Die Forderung einer Rechnung als Mitglied einer Gruppe (je Steuersatz eine): wie die Einzelzeile – kein Haken, kein Grün/Rot am
-                # Betrag. Die Sätze unter einer Bankbewegung stehen nie in ``receivable_ids`` (nach ihnen fragt die Liste nicht): Sie bleiben, wie sie sind.
-                status_badge = _receivable_badge()
-                amount_style = ''
-            elif booking_id in reversal_ids:
-                # Die Rücknahme einer Forderung als Mitglied einer Gruppe: wie die Einzelzeile – kein Haken, keine Farbe, der Betrag mit Minuszeichen
-                status_badge = _reversal_badge()
-                amount_style = ''
-            elif booking_id in waiting:
-                status_badge = _waiting_badge(waiting[booking_id])
-            elif coa_id:
-                status_badge = "<span class='badge bg-green' title='Buchung vollst\u00e4ndig gebucht'>\u2713</span>"
-            else:
-                status_badge = ""
+            status_badge, coloured = entry_badge(booking)
+            amount_style = f" style='color:{'green' if (amount or 0) > 0 else 'red'}'" if coloured else ''
             shown_amount = -(amount or 0) if booking_id in reversal_ids else (amount or 0)
             s+= (f"<tr class='child-row' data-parent-group='{gid}' style='display:none'>")
             s+= f"<td class='child-indent'>{date_booking}</td>"
@@ -2399,22 +2423,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Privatbuchungen markieren
             if (coa_id and coa_id in private_coa_ids) or (counter_coa_id and counter_coa_id in private_coa_ids):
                 doc_number = 'privat'
-            amount_color = 'green' if (amount or 0) > 0 else 'red'
-            amount_style = f" style='color:{amount_color}'"
-            if booking_id in receivable_ids:
-                # Die Forderung entsteht mit dem Versenden der Rechnung: weder gebucht noch Geld – kein Haken, kein Grün/Rot am Betrag
-                status_badge = _receivable_badge()
-                amount_style = ''
-            elif booking_id in reversal_ids:
-                # Die Stornorechnung nimmt die Forderung zurück: weder Geld noch Ausgabe – kein Haken, keine Farbe, der Betrag mit Minuszeichen
-                status_badge = _reversal_badge()
-                amount_style = ''
-            elif booking_id in waiting:
-                status_badge = _waiting_badge(waiting[booking_id])
-            elif coa_id:
-                status_badge = "<span class='badge bg-green' title='Buchung vollst\u00e4ndig gebucht'>\u2713</span>"
-            else:
-                status_badge = ""
+            status_badge, coloured = entry_badge(booking)
+            amount_style = f" style='color:{'green' if (amount or 0) > 0 else 'red'}'" if coloured else ''
             s+= (f"<tr class='transaction-row' "
                  f"data-account-id='{_attr(account_id)}' "
                  f"data-date='{date_booking}' "
