@@ -232,13 +232,19 @@ def test_large_inputs_stay_fast(text):
     check_well_formed(out) if out else None
 
 
-@pytest.mark.parametrize('text', ['Preis <' + ' ' * 300_000 + '5', '<' * 100_000, '< p' * 100_000, '<td>' * 100_000 + 'x', '<tr><td>x' * 50_000, 'a\n' * 200_000, '<b>' + ' \n' * 200_000])
-def test_no_text_keeps_the_filter_busy(text):
-    """Der Filter läuft beim Speichern vor jeder anderen Prüfung und hält dabei den ganzen Server auf: Die Laufzeit wächst mit der Länge, nie mit ihrem Quadrat."""
-    started = time.perf_counter()
-    sanitize_richtext(text)
-    small_business_note(-1, f'§ 19 UStG {text}')
-    assert time.perf_counter() - started < 4
+@pytest.mark.parametrize('make', [
+    lambda n: 'Preis <' + ' ' * 3 * n + '5', lambda n: '<' * n, lambda n: '< p' * n, lambda n: '<td>' * n + 'x', lambda n: '<tr><td>x' * (n // 2), lambda n: 'a\n' * 2 * n,
+    lambda n: '<b>' + ' \n' * 2 * n], ids=['Leerraum', 'spitze Klammern', 'offene Klammern', 'Zellen', 'Zeilen und Zellen', 'Zeilen', 'fett mit Leerzeilen'])
+def test_no_text_keeps_the_filter_busy(make):
+    """Der Filter läuft beim Speichern vor jeder anderen Prüfung und hält dabei den ganzen Server auf: Die Laufzeit wächst mit der Länge, nie mit ihrem Quadrat.
+    Verglichen wird die Rechenzeit zweier Längen – eine feste Grenze mäße, wie schnell und wie ausgelastet der Rechner ist."""
+    def cost(length):
+        text, started = make(length), time.process_time()
+        sanitize_richtext(text)
+        small_business_note(-1, f'§ 19 UStG {text}')
+        return time.process_time() - started
+    short, long = cost(25_000), cost(100_000)
+    assert long < 8 * short + 0.5                                           # viermal so lang: linear das Vierfache, im Quadrat das Sechzehnfache
 
 
 def test_a_text_with_tags_stays_as_it_is_stored():
