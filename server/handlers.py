@@ -2413,6 +2413,9 @@ def handle_logo_upload(request_handler):
 #: Jeder unerwartete Fehler der WISO-Importe (Textexport und Datenbank): ein fester Satz, der volle Fehler steht im Server-Log
 #: (nie der Text der Ausnahme – Fehlertexte der Importer können Pfade der Datei nennen).
 WISO_IMPORT_FAILED = 'Der Import ist fehlgeschlagen – Einzelheiten stehen im Server-Log.'
+#: Der Textexport ist übernommen (eine Transaktion), erst der Schritt danach scheiterte
+WISO_TEXT_LINK_FAILED = ('Die Datei ist übernommen, aber das Verknüpfen mit den Bankbewegungen ist gescheitert – Einzelheiten stehen im Server-Log. '
+                         'Ein weiterer Import derselben Datei holt es nach.')
 
 #: Größte Anfrage der Uploads von Belegen, Kontoauszügen und Textexporten in Bytes (``POST /receipts/upload``, ``/upload_receipts``,
 #: ``/wiso/import``): ``server/app.py`` prüft sie vor dem Lesen und kennt sie unter demselben Namen. Hier steht sie, weil die Seite *Daten*
@@ -2431,6 +2434,8 @@ def handle_wiso_import(request_handler, db: Database):
 
     Im Demo-Modus wird vor allem anderen nichts gelesen und nichts importiert (``WISO_TEXT_DEMO_REFUSED``); die Route lehnt dort
     schon vor diesem Aufruf mit 403 ab – das hier ist die zweite Schicht.
+
+    Ein Lauf, der scheitert, ersetzt das gespeicherte Ergebnis (``failed``: der Satz der Meldung): Der Kasten der Seite zeigte sonst das des vorigen.
 
     Returns:
         (303, location_str) – immer ein Redirect zu /miscellaneous
@@ -2466,41 +2471,35 @@ def handle_wiso_import(request_handler, db: Database):
         return 303, '/miscellaneous?wiso_import=error&msg=Keine+Datei+im+Upload'
     filename = os.path.basename(part.filename or '')
 
+    def failed(text, result=None):
+        _store_import_result('wiso_import_result.json', {**(result or {}), 'filename': filename, 'failed': text})
+        return 303, f"/miscellaneous?wiso_import=error&msg={quote(text, safe='')}"
+
+    result = None
     try:
         result = db.import_wiso_csv(csv_bytes)
-        result['filename'] = filename
-        imported  = result['imported']
-        skipped   = result['skipped']
-        errs      = result['errors']
+        if result['format'] not in ('original', 'table'):
+            return failed(result['errors'][0])              # nichts gelesen: ein Fehler, kein „Import abgeschlossen“
 
         # Nach WISO-Import: Bank↔Entry-Verknüpfung durchführen
         link_result = db.link_bank_to_entries()
-        linked_count = link_result.get('linked', 0)
-        resolved_count = link_result.get('resolved', 0)
-
-        # Detailergebnis für Anzeige auf der Seite persistieren
-        result_path = os.path.join(userctx.user_data_dir(), 'wiso_import_result.json')
-        try:
-            with open(result_path, 'w', encoding='utf-8') as f:
-                json.dump(result, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass  # Nicht kritisch
-
+        _store_import_result('wiso_import_result.json', {**result, 'filename': filename})
+        missing = {*result.get('missing_coa', ()), *result.get('missing_counter_coa', ())}
         return 303, (
             f'/miscellaneous?wiso_import=ok'
             f'&file={quote(filename)}'
-            f'&imported={imported}&updated={result.get("updated",0)}&skipped={skipped}'
-            f'&err_count={len(errs)}'
+            f'&imported={result["imported"]}&updated={result["updated"]}&skipped={result["skipped"]}'
+            f'&err_count={len(result["errors"])}'
             f'&not_found={len(result.get("not_found", []))}'
-            f'&missing_coa={len(result.get("missing_coa", []))}'
-            f'&missing_skr={len(result.get("missing_skr", []))}'
-            f'&linked={linked_count}'
-            f'&resolved={resolved_count}'
+            f'&missing={len(missing)}&unclear={result.get("unclear_count", 0)}&held={result.get("held", 0)}'
+            f'&possible={result.get("possible_duplicates_count", 0)}&conflicts={result.get("form_conflicts_count", 0)}'
+            f'&linked={link_result.get("linked", 0)}'
+            f'&resolved={link_result.get("resolved", 0)}'
         )
     except Exception:
         import traceback
         traceback.print_exc()
-        return 303, f"/miscellaneous?wiso_import=error&msg={quote(WISO_IMPORT_FAILED, safe='')}"
+        return failed(WISO_TEXT_LINK_FAILED if result else WISO_IMPORT_FAILED, result)
 
 
 #: Dateinamen, die WISO Mein Büro im DB-Verzeichnis anlegt (unter diesen Namen liegt der Upload, siehe ``wiso_upload``).
@@ -2691,8 +2690,12 @@ def handle_wiso_fdb_import(db: Database, post_data):
 
 
 def _store_fdb_result(result):
-    """Detailergebnis für die Anzeige auf /miscellaneous ablegen."""
-    path = os.path.join(userctx.user_data_dir(), 'wiso_fdb_result.json')
+    _store_import_result('wiso_fdb_result.json', result)
+
+
+def _store_import_result(name, result):
+    """Detailergebnis eines Imports für die Anzeige auf /miscellaneous ablegen."""
+    path = os.path.join(userctx.user_data_dir(), name)
     try:
         with open(path, 'w', encoding='utf-8') as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2)

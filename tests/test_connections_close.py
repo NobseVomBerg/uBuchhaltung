@@ -199,7 +199,7 @@ def _emptied(stock, table, method):
 
 
 _ROW = CSV_HEADER + '1;01.03.2026;6815;1800;Papier;26F001;10,00;;\n'
-_TABLE = 'Buchungsdatum;Empf./Auft.;Verwendungszweck;Kategorie;opt. Beleg Nr.;Betrag\n01.03.2026;Laden;Papier;;;-10,00\n'
+_TABLE = 'Buchungsdatum;Empf./Auft.;Verwendungszweck;Kategorie;opt. Beleg Nr.;Betrag\n01.03.2026;Laden;alt;;;-10,00\n'
 _NEW_ACCOUNT = SimpleNamespace(chart={}, assets=[], bookings=[SimpleNamespace(future_depreciation=False, account=6999, counter_account=None)])
 
 WRITERS = {

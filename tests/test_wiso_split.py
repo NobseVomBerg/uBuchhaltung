@@ -454,9 +454,9 @@ def test_similar_individual_bookings_disambiguated_by_text(db_with_coa):
     ref_b = "REF-BBBB-2222"
 
     # Zwei Einzelbuchungen, gleiches Datum + Betrag, keine Belegnummer
-    b_a = db.insert_booking(date_booking='2024-03-15', amount=123.45,
+    b_a = db.insert_booking(date_booking='2024-03-15', amount=-123.45,
                             coa_id=coa.get(2100), text=_oneline(ref_a))
-    b_b = db.insert_booking(date_booking='2024-03-15', amount=123.45,
+    b_b = db.insert_booking(date_booking='2024-03-15', amount=-123.45,
                             coa_id=coa.get(2100), text=_oneline(ref_b))
 
     # Tabellen-Export: zwei Zeilen mit Zeilenumbrüchen im Verwendungszweck

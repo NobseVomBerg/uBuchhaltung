@@ -141,6 +141,32 @@ def test_an_account_that_would_be_a_guess_stays_empty_and_is_counted(db, tmp_pat
     assert (result['imported'], result['accounts_filled'], result['accounts_unclear']) == (0, 0, 1)
 
 
+def test_an_account_that_is_still_unknown_makes_the_other_a_guess_too(db, tmp_path):
+    """Von zwei gleichen Sätzen kennt der Kontenrahmen erst ein Konto: Welche Zeile es bekommt, steht darum noch nicht fest. Auch später nicht. Der dritte hat
+    einen eigenen Text, ihn betrifft das nicht."""
+    rows = [wiso_row(**FIRST), wiso_row(**{**FIRST, 'account': 4712, 'ID': 2}), wiso_row(**{**FIRST, 'text': 'anders', 'ID': 3})]
+    file = wiso_database(tmp_path / 'a.fdb', rows)
+    load(db, file)
+    execute(db, 'DELETE FROM BookingSources')
+    one, both = standard_chart(tmp_path / 'd.fdb', STANDARD[0]), standard_chart(tmp_path / 'b.fdb', *STANDARD)
+    for chart, filled, unclear in ((one, 1, 1), (both, 0, 2), (both, 0, 2)):
+        result = load(db, file, standard_chart_path=chart)
+        assert (result['imported'], result['accounts_filled'], result['accounts_unclear']) == (0, filled, unclear)
+        assert query(db, NOTES) == [('U-1', None, None), ('U-1', None, None), ('U-1', 6815, 3)]
+
+
+@pytest.mark.parametrize('unknown, known', [('account', 'counter'), ('counter', 'account')])
+def test_an_entry_that_differs_on_the_known_side_is_no_guess(db, tmp_path, unknown, known):
+    """Der andere Satz bucht auf der bekannten Seite ein anderes Konto: Seine Zeile kann es nicht sein, auch solange der Kontenrahmen seine zweite nicht kennt."""
+    entries = [{**FIRST, 'ID': number, unknown: late, known: account} for number, late, account in ((1, 4711, 1200), (2, 4712, 8400), (3, 4713, 8400))]
+    file = wiso_database(tmp_path / 'a.fdb', [wiso_row(**entry) for entry in entries])
+    load(db, file)
+    execute(db, 'DELETE FROM BookingSources')
+    result = load(db, file, standard_chart_path=standard_chart(tmp_path / 'd.fdb', STANDARD[0]))
+    assert result['accounts_filled'] == 1 and [row[2] for row in query(db, NOTES)] == [1, None, None]
+    assert query(db, ACCOUNTS)[0][1:3] == ((6815, 1800) if unknown == 'account' else (1800, 6815))
+
+
 def test_equal_entries_with_the_same_account_are_no_guess(db, tmp_path):
     result, accounts = without_notes(db, tmp_path, {'account': 4711})
     assert (result['accounts_filled'], result['accounts_unclear'], accounts) == (2, 0, [6815, 6815])

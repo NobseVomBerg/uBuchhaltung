@@ -899,13 +899,25 @@ def test_the_text_import_knows_transfers_of_a_movement_whose_account_has_changed
 
 @pytest.mark.parametrize('stored, amount, more', [
     ((1810, 4400), '119.01', {}), ((1810, 4401), '119.00', {}), ((1810, 4400), '119.00', {'date': '2026-01-03'}),
-    ((1810, 4400), '119.00', {'document_number': 'RE-8'}), ((4405, 4400), '119.00', {}), ((None, 4400), '119.00', {}),
-], ids=['anderer-betrag', 'anderes-zweckkonto', 'anderes-datum', 'andere-beleg-nr', 'umbuchung', 'kein-geldkonto'])
+    ((1810, 4400), '119.00', {'document_number': 'RE-8'}), ((4405, 4400), '119.00', {}),
+], ids=['anderer-betrag', 'anderes-zweckkonto', 'anderes-datum', 'andere-beleg-nr', 'umbuchung'])
 def test_the_text_import_creates_what_only_resembles_a_booking(w, stored, amount, more):
     if coa(w.db, 4401) is None:
         w.db.insert_chart_of_accounts(4, 4401, 'Erlöse Test', 'Test')
     _entry(w, *stored, amount, **{'date': '2026-01-02', 'document_number': 'RE-7', **more})
     assert _import(w, ('1800', '4400', '119,00', 'RE-7', '401')) == (1, 0)
+
+
+def test_the_text_import_knows_a_booking_without_a_money_account_again(w):
+    """Alles andere gleicht: nichts doppelt. Das fehlende Konto trägt der Import nur nach, wenn auch der Text gleicht – sonst sagt er, dass es fehlt."""
+    line = ('1800', '4400', '119,00', 'RE-7', '401')
+    booking = _entry(w, None, 4400, '119.00', date='2026-01-02', document_number='RE-7')
+    result = w.db.import_wiso_csv(csv_export(line))
+    assert (result['imported'], result['skipped'], result['accounts_filled'], result['unclear_count']) == (0, 1, 0, 1)
+    assert _numbers(w, booking) == (None, 4400)
+    execute(w.db, "UPDATE Bookings SET Text = 'Posten RE-7'")
+    result = w.db.import_wiso_csv(csv_export(line))
+    assert (result['imported'], result['accounts_filled'], result['unclear_count']) == (0, 1, 0) and _numbers(w, booking) == (1800, 4400)
 
 
 def test_the_text_import_does_not_ask_for_the_text(w):
@@ -951,17 +963,18 @@ def test_the_text_import_names_the_other_account_of_a_skipped_row(w, first, seco
 
 def test_the_page_shows_the_other_account_of_a_skipped_row(w):
     def skipped(*lines):
+        """Ob der Hinweis dasteht, und die Zeilen der beiden Listen: auf demselben und auf einem anderen Bankkonto."""
         assert upload_wiso_text(w.db, csv_export(*lines))[0] == 303
-        table = PageMiscellaneous(w.db).split('Übersprungene Zeilen (Duplikate)')[-1].split('</table>')[0]
-        return table.count('<th>'), 'gelten als dieselbe Buchung' in table, [re.findall('<td>([^<]*)</td>', row) for row in table.split('<tr>')[2:]]
+        page = PageMiscellaneous(w.db)
+        tables = dict(re.findall(r'<summary>(Übersprungene Zeilen|Anderes Bankkonto)[^<]*</summary>(<table>.*?</table>)', page))
+        return 'gelten als dieselbe Buchung' in page, *([re.findall('<td>([^<]*)</td>', row)[3:] for row in tables.get(title, '').split('<tr>')[2:]]
+                                                        for title in ('Übersprungene Zeilen', 'Anderes Bankkonto'))
     cash, bank = ('1600', '4400', '50,00', 'RE-7', ''), ('1800', '4400', '50,00', 'RE-7', '')
     assert upload_wiso_text(w.db, csv_export(cash, cash))[0] == 303
 
-    headings, note, rows = skipped(cash)
-    assert (headings, note, [row[3] for row in rows], [len(row) for row in rows]) == (6, False, ['1600'], [6])
-
-    headings, note, rows = skipped(bank, cash)
-    assert (headings, note, [(row[3], row[6]) for row in rows]) == (7, True, [('1800', '1600'), ('1600', '')])
+    same = ['1600', '50.0', 'Posten RE-7']
+    assert skipped(cash) == (False, [same], [])
+    assert skipped(bank, cash) == (True, [same], [['1800', '50.0', 'Posten RE-7', '1600']])
 
 
 # ── die Liste ───────────────────────────────────────────────────────────────────

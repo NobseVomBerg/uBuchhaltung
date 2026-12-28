@@ -629,8 +629,8 @@ Regeln und Grenzen: `docs/regeln/import.md`.
 ### Bank ↔ Satz
 
 ```
-1. Tabellen-Export (WISO)  → Bookings mit BookingType='bank'
-2. Original-Export (WISO)  → Bookings mit BookingType='entry' (TaxRate aus den Schlüsselregeln bzw. TaxKeys, DatevKey = SCHLUESSEL)
+1. Original-Export (WISO)  → Bookings mit BookingType='entry' (TaxRate aus den Schlüsselregeln bzw. TaxKeys, DatevKey = SCHLUESSEL)
+2. Tabellen-Export (WISO)  → ergänzt leere Felder vorhandener Bookings (Empfänger, IBAN, Text, Konto), legt keine an
 3. link_bank_to_entries()  → Entry.ParentBooking_ID = Bank.ID (Stufen 0–7, mit Richtungsregel)
 4. Doppik-Spiegel (COA und Gegenkonto sind eigene Konten) werden in Anzeige und Editor ausgeblendet
 5. Die Sätze einer Rechnungszahlung (`Status='invoice_payment'`) zeigt der Editor schreibgeschützt (`Database.payment_row_ids`); geschrieben wird so ein Satz dort nie

@@ -121,17 +121,17 @@ def test_setup_message_escaped(tmp_db):
 def test_miscellaneous_wiso_result_escaped(db_with_coa, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     os.makedirs('data', exist_ok=True)
-    row = dict.fromkeys(('zeile', 'datum', 'ref', 'beleg', 'konto', 'betrag', 'text'), SCRIPT)
+    row = dict.fromkeys(('zeile', 'datum', 'ref', 'beleg', 'konto', 'betrag', 'text', 'grund'), SCRIPT)
     result = {
         'imported': 0, 'skipped': 0, 'updated': 0,
-        'missing_coa': [SCRIPT], 'missing_skr': [SCRIPT],
-        'not_found': [row], 'errors': [SCRIPT], 'skipped_rows': [row],
+        'missing_coa': [SCRIPT], 'missing_counter_coa': [SCRIPT], 'failed': SCRIPT,
+        'not_found': [row], 'errors': [SCRIPT], 'skipped_rows': [row, {**row, 'konto_app': SCRIPT}],
     }
     with open(os.path.join('data', 'wiso_import_result.json'), 'w', encoding='utf-8') as f:
         json.dump(result, f)
     html = PageMiscellaneous(db_with_coa)
     assert SCRIPT not in html
-    assert html.count('<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>') == 11      # sechs Spalten übersprungen, fünf nicht zugeordnet
+    assert html.count('<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>') == 6 + 7 + 6      # übersprungen, auf einem anderen Bankkonto, nicht zugeordnet
 
 
 def test_a_file_imported_twice_shows_its_skipped_rows_as_text(db_with_coa):

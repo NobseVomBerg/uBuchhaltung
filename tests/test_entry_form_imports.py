@@ -377,15 +377,16 @@ def test_csv_reimport_creates_only_the_row_the_older_version_never_had(db):
         (minor('10.00'), FORM_TRANSFER)]
 
 
-def test_csv_reimport_leaves_a_row_alone_that_another_row_of_the_file_claims_with_its_own_amount(db):
-    """Die Datei hat auch „6815;1800;10“ (Abgang −10): Mit dem Betrag der Altzeile gehört sie dieser Zeile.
-    Eine zweite Zeile mit demselben Betrag bekommt sie nicht noch einmal."""
+@pytest.mark.parametrize('order', [1, -1])
+def test_csv_reimport_gives_an_old_row_to_the_line_with_both_of_its_accounts(db, order):
+    """Die Datei hat auch „6815;1800;10“ (Abgang −10, der Betrag der Altzeile). Die Altzeile steht aber auf 1050: Sie gehört der Zeile mit ihren beiden
+    Konten, und neu ist die andere."""
     _stored_by_2_0_x(db, 'counter')
 
-    result = db.import_wiso_csv(csv_export(('6815', '1050', '10,00', 'LS-1', ''),
-                                           ('6815', '1800', '10,00', 'LS-1', '')))
+    result = db.import_wiso_csv(csv_export(*[('6815', '1050', '10,00', 'LS-1', ''), ('6815', '1800', '10,00', 'LS-1', '')][::order]))
 
-    assert (result['imported'], result['skipped'], result['legacy_stock_rows']) == (1, 1, 0)
+    assert (result['imported'], result['skipped'], result['legacy_stock_rows']) == (1, 1, 1)
+    assert query(db, 'SELECT CounterCOA_ID, Amount FROM Bookings ORDER BY ID') == [(coa(db, 1050), -100_000), (coa(db, 1800), -100_000)]
 
 
 @pytest.mark.parametrize('why, existing, line', [

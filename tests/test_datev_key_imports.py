@@ -427,7 +427,7 @@ def test_the_table_export_that_fills_an_empty_account_drops_the_key(db):
     assert _keys(db) == {'T-1': 401} and query(db, "SELECT COA_ID FROM Bookings")[0][0] is None
     name = query(db, "SELECT Name FROM ChartOfAccounts WHERE AccountNumber = 4400")[0][0]
     table = ('Buchungsdatum;Empf./Auft.;Konto-Nr. / IBAN;Verwendungszweck;Kategorie;opt. Beleg Nr.;Betrag\n'
-             f'02.01.2026;Beispiel-Kunde;;Posten T-1;{name};T-1;119,00\n')
+             f'02.01.2026;Beispiel-Kunde;;Posten T-1;{name};T-1;-119,00\n')
 
     result = db.import_wiso_csv(table.encode('utf-8'))
 
@@ -440,7 +440,7 @@ def test_the_table_export_that_fills_an_empty_account_of_a_row_without_a_key_cha
     db.import_wiso_csv(csv_export(('9999', '1800', '119,00', 'T-2', '')))
     name = query(db, "SELECT Name FROM ChartOfAccounts WHERE AccountNumber = 4400")[0][0]
     table = ('Buchungsdatum;Empf./Auft.;Konto-Nr. / IBAN;Verwendungszweck;Kategorie;opt. Beleg Nr.;Betrag\n'
-             f'02.01.2026;Beispiel-Kunde;;Posten T-2;{name};T-2;119,00\n')
+             f'02.01.2026;Beispiel-Kunde;;Posten T-2;{name};T-2;-119,00\n')
     assert db.import_wiso_csv(table.encode('utf-8'))['updated'] == 1 and _keys(db) == {'T-2': None}
 
 

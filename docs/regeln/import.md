@@ -273,6 +273,9 @@
 
 ### Textimport (`import_wiso_csv`)
 
+Lesen, Wiedererkennen und Zuordnen stehen rein in `db/wiso_text.py`, geschrieben wird in `db/wiso_import.py`. `tests/test_wiso_text.py`,
+`tests/test_wiso_text_import.py`.
+
 - Kodierung: BOM → strenges UTF-8 → cp1252 (cp1252 nie zuerst).
 - **Beträge aus Dateien nur über `money.parse_amount`** (nie `float()`; Ausnahme DKB): nur ASCII, `1.234,56` (Tausenderpunkte nur
   in Dreiergruppen) oder ohne Komma mit Punkt als Dezimalpunkt, höchstens 30 Zeichen, unter einer Billion (`MAX_PARSED_AMOUNT`),
@@ -281,15 +284,38 @@
 - Steuerbetrag aus `_included_tax`: auf dem Brutto der Datei, Brutto × Satz / (1 + Satz), EINE Rundung auf den Cent – nichts
   vorher runden.
 - Meldungen der Formaterkennung nennen **keine Feldwerte der Datei** (DATEV-Stapel am ersten Feld `EXTF`/`DTVF` erkannt, mit
-  Klartext abgelehnt).
+  Klartext abgelehnt). Eine abgelehnte Datei ist ein Fehler, kein abgeschlossener Import.
+- **Ein Satz mit anderer Felderzahl als die Kopfzeile wird genannt, nie gelesen – nicht lockern** (`read_records`): Seine Werte stünden in den falschen
+  Spalten, auch der Betrag. Ebenso einer, dessen Konto keine Zahl ist. Ein Anführungszeichen ohne Ende kostet nur seinen Satz: Wo der nächste beginnt,
+  sagt das Datum in seiner Spalte (vielleicht mit Uhrzeit). Was hinter einem nicht gelesenen Satz steht und selbst keiner ist, zählt der Grund mit – keine
+  Zeile fällt ungenannt weg. Was die Datei nicht nennt (leeres Konto, fehlende Spalte), steht im Ergebnis (`accounts_empty`, `columns_missing`).
 - `SCHLUESSEL` (1–9999) steht am Satz (`DatevKey`). Steuersatz zuerst aus `datev_keys.key_rate`, sonst aus `TaxKeys`. Unbekannter
   Schlüssel wird nicht geraten: Zeile ohne Satz, `unknown_tax_keys`. Die stille 19 % bei „4405 an 4400“ gilt **nur ohne Schlüssel**
   (leer oder 0). Der Import schreibt nur neue Zeilen – ein Duplikat bleibt.
-- **Eine Buchung, deren Bankkonto in der App gewechselt hat, ist ein Duplikat** (`_moved_duplicate`): Beleg-Nr., Datum, Betrag und die eine
+- **Wiedererkennen** (`recognise`): unter derselben Beleg-Nr. und demselben Tag (eine Bankbewegung nur mit Beleg-Nr. und Konto, und nicht neben ihrem Satz,
+  der dasselbe sagt); jede Buchung dient einer Zeile, und was am meisten gleicht, findet zuerst zusammen (Konten, Vorzeichen, Text, Steuersatz) – über alle
+  Zeilen hinweg, nicht Zeile für Zeile.
+- **Ein Konto, das der Kontenrahmen nicht kennt**, steht im Ergebnis (`missing_coa`, `missing_counter_coa`), solange es einer Buchung fehlt; der Satz steht
+  ohne dieses Konto in den Büchern. Kennt es der Kontenrahmen beim nächsten Import, bekommt die Buchung es: nur die leere Seite, nur in derselben Form (sonst
+  `form_conflicts`) und **nur, wenn es feststeht – nicht lockern** (`_hold`). Es steht nicht fest, wenn Text oder Steuersatz abweichen oder eine andere Zeile
+  der Datei, die ebenso passt, dort ein anderes Konto nennt – **auch eine, die selbst schon gebucht ist** (ihre Buchung kann in der App ein anderes Konto
+  bekommen haben), und eine ohne Buchung schon dann, wenn sie es nach einer einzigen Änderung in der App sein könnte.
+- **Steht es nicht fest, bleibt die Buchung, wie sie ist, und keine Zeile, die sie sein könnte, wird angelegt** (`held`): Das Ergebnis nennt die Buchung, die
+  Konten der Datei (zuerst das der Zeile mit demselben Text und Steuersatz) und jede wartende Zeile (`unclear_rows`). Legte der Import sie an, hielte der
+  nächste Lauf die Frage für beantwortet und trüge das falsche Konto ein. Ein weiterer Lauf derselben Datei ändert darum nie etwas.
+- Ein neuer Satz, dem eine übrige Buchung gleicht, steht in `possible_duplicates` (`alike`; vielleicht dieselbe, in der App geändert – auch in der Beleg-Nr.),
+  ebenso eine Buchung ohne Konto, die es mit Konto schon gibt (`surplus`).
+- **Eine Buchung, deren Bankkonto in der App gewechselt hat, ist ein Duplikat** (`_moved`): Beleg-Nr., Datum, Betrag und die eine
   Seite gleich, auf der anderen zwei verschiedene Zahlungskonten; jede vorhandene Zeile zählt einmal und nicht, wenn die Datei sie selbst
   nennt. Sie behält das Konto aus der App. Ohne diese Suche stünde „Bank an Erlös“ nach dem nächsten Import doppelt da. Nennt eine Datei nur
   einen Teil der Buchungen, kann so eine Zeile auch eine zweite Zahlung sein: Die Seite zeigt darum an der übersprungenen Zeile das Konto, mit
   dem die Buchung in der App steht (`konto_app`; `tests/test_booking_bank_account.py`).
+- **Tabellen-Export: nur leere Felder, nur die eine Buchung** (`assign`, `additions`). Ein vorhandener Empfänger bleibt (`recipients_kept`). Eine Zeile ist ein
+  Kontoumsatz: Tag, Betrag mit Richtung und Beleg-Nr. (ohne sie der Verwendungszweck) müssen passen; eine Bewegung und ihre Sätze gehören zusammen, ebenso
+  die Sätze eines Belegs, die den Betrag ergeben. Kommen mehrere Buchungen in Frage oder braucht eine andere Zeile dieselbe, ändert der Import nichts und
+  nennt die Zeile mit dem Grund (`not_found`). Das Konto zur Kategorie nur, wenn genau eines so heißt; eine leere Kategorie nennt keines.
+- Alles, was der Import meldet, zeigt die Seite (`_text_import_items`; ein Test vergleicht die Schlüssel), und die Meldung nach dem Lauf wird gelb. Scheitert
+  ein Lauf, ersetzt er das gespeicherte Ergebnis (`failed`).
 
 ### BU-Schlüssel und Nummern aus der WISO-Datenbank
 
@@ -453,9 +479,11 @@ entsteht die Bewegung genauso (auf der Kasse schreibt sie auch die Buchungsmaske
 - **Leere Kontoseite nachtragen** (`accounts_filled`): Kannte ein früherer Lauf das Konto nicht (kein `DB0.FDB`) und nennt die Datei es jetzt, bekommt die
   Zeile es – nur die leere Seite, nur wenn sonst alles gleicht (Datum, Betrag, Text, Beleg-Nr., Steuersatz, die andere Seite) und der Satz mit dem Konto
   dieselbe Form hat. Ist es ein Zahlungskonto, bleibt die Zeile und steht in `form_conflicts`. **Nichts raten – nicht lockern:** Trägt die Zeile keinen
-  Vermerk und kommen Sätze mit verschiedenen Konten in Frage, bleibt sie leer; und einer Zeile ohne Konto schreibt der Import einen Vermerk nur, wenn sie
-  dem Satz sonst ganz gleicht und die Datei keinen zweiten solchen hat – der nächste Lauf vertraut ihm. Sonst bekäme eine Buchung still das Konto einer
-  anderen. Was leer bleibt, obwohl die Datei ein Konto nennt, zählt `accounts_unclear`. `tests/test_wiso_fdb_late_accounts.py`
+  Vermerk und kommen Sätze mit verschiedenen Konten in Frage (auch einem, das der Kontenrahmen noch nicht kennt, wenn die andere Seite gleicht), bleibt sie
+  leer; und einer Zeile ohne Konto schreibt der Import einen Vermerk nur, wenn sie dem Satz sonst ganz gleicht und die Datei keinen zweiten solchen hat –
+  der nächste Lauf vertraut ihm. Sonst bekäme eine Buchung still das Konto einer anderen. Was leer bleibt, obwohl die Datei ein Konto nennt, zählt
+  `accounts_unclear`.
+  `tests/test_wiso_fdb_late_accounts.py`
 - **Eine Änderung innerhalb einer weiter bestehenden Buchungsgruppe bemerkt der Import nicht** – außer der leeren Kontoseite.
 - **In der App gelöscht:** Ein Satz, dessen Gruppe noch andere Zeilen in der App hat, bleibt weg; war es die letzte Zeile der Gruppe, kennt die App die
   Gruppe nicht mehr, und der nächste Lauf legt den Satz wieder an (der Hinweis über dem Formular sagt es, `STOCK_NOTICE_WISO_ROWS`).
