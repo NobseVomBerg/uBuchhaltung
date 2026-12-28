@@ -47,6 +47,7 @@ from db.wiso_invoices import (INVOICE_FAILED, INVOICE_UNREADABLE, customer_other
                               gross_minor, invoice_fields, invoice_label, invoice_other_in_app, invoice_twice, item_fields, readable_amounts)
 from db.wiso_payments import (INVOICE_TWICE, Link, SourcePayment, Split, come_back, other_invoices, overbooked, payment_beside, payment_of_other,
                               payment_overbooked, payment_shared, payment_stray, per_booking, plan_payments, same_amount, split_bookings, strays)
+from db.wiso_text import as_csv_text as _as_csv_text, comparable as _comparable, same_rate as _same_rate, squash as _squash
 from money import FACTOR, PAID_RESIDUE, format_de, from_minor, to_minor
 
 #: uBuchhaltung rechnet in SKR04.
@@ -220,44 +221,6 @@ def _asset_name(asset):
     if asset.label:
         return asset.label
     return str(asset.number) if asset.number is not None else f'WISO-Anlage {asset.source_id}'
-
-
-def _squash(value):
-    """Leerraum zusammenfassen: „RE  12“ und „RE 12“ gelten als dieselbe Beleg-Nr."""
-    return ' '.join((value or '').split())
-
-
-def _comparable(value):
-    """Text für den Vergleich: Leerraum zusammengefasst, Groß-/Kleinschreibung egal.
-
-    Das Auslassungszeichen „…“ zählt als Leerraum: In der WISO-Datenbank ist es das Byte
-    0x85, das als latin-1 gelesen ein Zeilentrenner (U+0085) ist und schon beim Lesen der
-    Datenbank wie Leerraum behandelt wird – der Text kommt von dort ohne „…“ an."""
-    value = (value or '').replace('\u2026', ' ').replace('\x85', ' ')
-    return _squash(value).casefold()
-
-
-def _as_csv_text(value):
-    """Text eines Datenbank-Satzes in der Lesart der CSV – nur für den Vergleich.
-
-    Die CSV wird als cp1252 gelesen, die WISO-Datenbank als latin-1: „€“, „–“, „…“ und
-    andere Zeichen aus 0x80–0x9F kämen von dort als Steuerzeichen an und glichen nie dem
-    Text der CSV-Zeile. Vor dem Zusammenfassen des Leerraums anwenden (U+0085 gälte
-    sonst als Leerraum). Am gespeicherten Text ändert sich nichts; was sich nicht nach
-    latin-1 kodieren lässt, bleibt, wie es ist.
-    """
-    value = value or ''
-    try:
-        return value.encode('latin-1').decode('cp1252', 'replace')
-    except UnicodeEncodeError:
-        return value
-
-
-def _same_rate(stored, fresh) -> bool:
-    """Trägt die Zeile der App denselben Steuersatz wie der Satz der WISO-Datenbank? Verglichen wird die Prozentzahl auf
-    zwei Stellen (``datev_keys.percent``: 0.19 und 19 sind gleich); kein Satz und 0 % gelten als gleich. Nur dann darf der
-    BU-Schlüssel des WISO-Satzes an die vorhandene Zeile: Er gehört zu dem Satz, für den WISO ihn geschrieben hat."""
-    return percent(stored) == percent(fresh)
 
 
 def _source_key(booking):
@@ -1691,9 +1654,13 @@ class WisoFdbImportMixin:
 
             def take_open_rows():
                 """Zeilen mit einer leeren Kontoseite (``opened``): Erst bekommt jeder Satz die mit seinem Vermerk, dann jede ohne einen, der ihr bis auf das
-                Konto ganz gleicht – kommen dafür Sätze mit verschiedenen Konten in Frage, bleibt sie leer."""
+                Konto ganz gleicht – kommen dafür Sätze mit verschiedenen Konten in Frage, bleibt sie leer. Dazu zählt auch einer, dessen Konto der Kontenrahmen
+                noch nicht kennt: Welche der gleichen Zeilen seine ist, steht nicht fest (``guessed``)."""
                 waiting, by_source = defaultdict(lambda: defaultdict(deque)), {}       # Inhalt -> (Text, Konten …) -> Sätze ohne Zeile; Satznummer -> Satz
+                unknown = defaultdict(set)                                             # Inhalt -> (Text, Konten) der Sätze ohne Konto, deren Zeile geraten ist
                 for index, (place, kind) in places.items():
+                    if index in guessed:
+                        unknown[place].add(kind[:3])
                     if index not in found:
                         waiting[place][kind].append(index)
                         by_source[prepared[index][0].source_id] = index
@@ -1704,7 +1671,9 @@ class WisoFdbImportMixin:
                     if row[9] is not None:
                         index = by_source.pop(row[9], None)
                         return index if index is not None and places[index][0] == place and places[index][1] in kinds else None
-                    if len({kind[1:3] for kind in kinds}) != 1:
+                    if len({kind[1:3] for kind in kinds}) != 1 or any(
+                            row_has_text(row, text) and row[2] in (None, coa or row[2]) and row[3] in (None, counter_coa or row[3])
+                            for text, coa, counter_coa in unknown.get(place, ())):
                         return None
                     return next((index for kind in kinds for index in iter_free(waiting[place][kind])), None)
 

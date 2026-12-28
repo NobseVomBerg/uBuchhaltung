@@ -115,9 +115,18 @@ def _fdb_list_items(result):
     return items
 
 
-def _fdb_rows_table(rows):
-    """Datum, Betrag, Text und Buchungs-ID der Zeilen aus :func:`_fdb_result_rows` als Tabelle."""
-    s = '<table><tr><th>Datum</th><th>Betrag</th><th>Text</th><th>Buchungs-ID</th></tr>'
+def _booking_link(row_id):
+    """Die ID einer Buchung als Link zu ihr – nur, wenn sie eine ganze Zahl ist (die Ergebnisdatei kann von Hand verändert sein), sonst maskiert als Text."""
+    if isinstance(row_id, int) and not isinstance(row_id, bool):
+        return f'<a href="/transactions/edit?id={row_id}">{row_id}</a>'
+    return _html.escape(str(row_id or ''))
+
+
+def _fdb_rows_table(rows, more=None, link=False):
+    """Datum, Betrag, Text und Buchungs-ID (``link``: als Link zu ihr) der Zeilen aus :func:`_fdb_result_rows` als Tabelle, dazu die Spalten ``more``:
+    Überschrift -> Funktion, die zur Zeile den Inhalt der Zelle liefert (fertiges HTML)."""
+    more = more or {}
+    s = '<table><tr><th>Datum</th><th>Betrag</th><th>Text</th><th>Buchungs-ID</th>' + ''.join(f'<th>{title}</th>' for title in more) + '</tr>'
     for row in rows:
         try:
             amount = fmt_eur(row.get('amount'))
@@ -126,14 +135,122 @@ def _fdb_rows_table(rows):
         s += (f'<tr><td>{_html.escape(str(row.get("date") or ""))}</td>'
               f'<td>{_html.escape(amount)}</td>'
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
-              f'<td>{_html.escape(str(row.get("id") or ""))}</td></tr>')
+              f'<td>{_booking_link(row.get("id")) if link else _html.escape(str(row.get("id") or ""))}</td>'
+              + ''.join(f'<td>{cell(row)}</td>' for cell in more.values()) + '</tr>')
     return s + '</table>'
 
 
-def _text_import_row(row, keys):
-    """Eine Zeile aus dem Ergebnis des Textimports (``skipped_rows``, ``not_found``) als Tabellenzeile. Die Werte stammen aus der
-    importierten Datei und werden darum alle maskiert – auch die, die sonst nur Zahlen sind."""
-    return '<tr>' + ''.join(f'<td>{_html.escape(str(row.get(key, "")))}</td>' for key in keys) + '</tr>'
+def _first_ones(rows):
+    """Der Satz unter einer Liste, die ihre Grenze (``MAX_ADOPTED_ROWS``) erreicht, sonst leer."""
+    return f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>' if len(rows) >= MAX_ADOPTED_ROWS else ''
+
+
+def _possible_items(result):
+    """Die Buchungen, die einer anderen gleichen (``possible_duplicates``), als Punkt für :func:`_notice_groups`; ohne Einträge leer."""
+    rows = _fdb_result_rows(result.get('possible_duplicates'))
+    if not rows:
+        return []
+    count = result.get('possible_duplicates_count', len(rows))
+    return [('warn', '<p>Diese Buchungen gleichen einer anderen in Datum und Betrag, aber nicht in Beleg-Nr., Konto, Gegenkonto oder Text. '
+                     'Bitte prüfen und eine von beiden löschen, falls es derselbe Vorgang ist.</p>'
+                     f'<details><summary>Möglicherweise doppelt ({_html.escape(str(count))})</summary>{_fdb_rows_table(rows)}{_first_ones(rows)}</details>')]
+
+
+def _conflict_items(result):
+    """Die schon importierten Sätze, die der Import heute anders schriebe (``form_conflicts``), als Punkt für :func:`_notice_groups`; ohne Einträge leer."""
+    rows = _fdb_result_rows(result.get('form_conflicts'))
+    if not rows:
+        return []
+    count = _result_count(result.get('form_conflicts_count')) or len(rows)
+    return [('warn', '<p>Diese schon importierten Sätze sind anders gespeichert, als dieser Import sie '
+                     'schreiben würde (z.&nbsp;B. weil ein Konto inzwischen ein Geldkonto ist oder nicht '
+                     'mehr). Sie wurden <strong>nicht</strong> geändert &ndash; bitte prüfen.</p>'
+                     f'<details><summary>Abweichende Form ({count})</summary>'
+                     + _fdb_rows_table(rows, {'Gespeichert': lambda row: _html.escape(str(row.get('stored') or '')),
+                                              'Neu': lambda row: _html.escape(str(row.get('fresh') or ''))}) + f'{_first_ones(rows)}</details>')]
+
+
+def _unclear_items(result):
+    """Die schon importierten Buchungen, denen ein Konto fehlt, ohne dass feststeht, welches (``unclear_rows`` des Textimports), und die Zeilen, die darum noch
+    nicht gebucht sind (``held``), als Punkt für :func:`_notice_groups`; ohne Einträge leer."""
+    rows, held = _fdb_result_rows(result.get('unclear_rows')), _result_count(result.get('held'))
+    if not rows:
+        return []
+
+    def cell(key, between, limit=None):
+        def values(row):
+            entries = [str(entry) for entry in row.get(key)] if isinstance(row.get(key), list) else []
+            return _html.escape(between.join(entries[:limit]) + (' …' if limit and len(entries) > limit else ''))
+        return values
+    waiting = '' if not held else (' Eine Zeile der Datei könnte auch dazugehören und ist' if held == 1 else f' {held} Zeilen der Datei könnten auch dazugehören und '
+                                   'sind') + ' darum <strong>noch nicht gebucht</strong>: Danach dieselbe Datei noch einmal importieren.'
+    return [('warn', '<h3>\u26a0\ufe0f Buchungen, deren Konto nicht feststeht</h3><p>Diesen schon importierten Buchungen fehlt ein Konto, und die Datei sagt nicht '
+                     f'eindeutig, welches. Bitte dort zuweisen.{waiting}</p>'
+                     f'<details><summary>Ohne Konto ({_result_count(result.get("unclear_count")) or len(rows)})</summary>'
+                     + _fdb_rows_table(rows, {'Konto laut Datei': cell('konten', ' oder ', 10), 'CSV-Zeile': cell('zeilen', ', ')}, link=True)
+                     + f'{_first_ones(rows)}</details>')]
+
+
+def _text_import_table(rows, columns):
+    """Zeilen eines Textexports (``skipped_rows``, ``not_found``) als Tabelle, höchstens ``MAX_ADOPTED_ROWS``; ``columns``: Überschrift -> Schlüssel. Die
+    Werte stammen aus der importierten Datei und werden darum alle maskiert – auch die, die sonst nur Zahlen sind."""
+    rows = rows[:MAX_ADOPTED_ROWS]
+    return ('<table><tr>' + ''.join(f'<th>{title}</th>' for title in columns) + '</tr>'
+            + ''.join('<tr>' + ''.join(f'<td>{_html.escape(str(row.get(key, "")))}</td>' for key in columns.values()) + '</tr>' for row in rows)
+            + f'</table>{_first_ones(rows)}')
+
+
+def _text_import_items(result):
+    """Was der Import eines Textexports zu melden hat, als Liste aus ``(Art, HTML)`` wie :func:`_import_notice_items`. Die Ergebnisdatei kann von Hand
+    verändert sein: Was nicht passt, gilt als leer."""
+    items = []
+    errors = _fdb_texts(result.get('errors'))
+    if errors:
+        items.append(('warn', f'<h3>\u26a0\ufe0f Nicht gelesene Zeilen &ndash; {len(errors)}</h3>{_text_list(errors)}'))
+    missing = [(title, _account_numbers(result.get(key), MAX_ADOPTED_ROWS)) for title, key in (('KONTO', 'missing_coa'), ('GEGENKONTO', 'missing_counter_coa'))]
+    if any(numbers for _title, numbers in missing):
+        items.append(('warn', '<h3>\u26a0\ufe0f Konten, die der Kontenrahmen nicht kennt</h3>'
+                              '<p>Ihre Buchungen sind importiert, auf dieser Seite aber ohne Konto. Bitte die Konten <a href="/masterdata/skr">im Kontenrahmen</a> '
+                              'ergänzen und dieselbe Datei noch einmal importieren: Der Import trägt sie an den vorhandenen Buchungen nach. Ein eigenes Bank- '
+                              'oder Kassenkonto zuerst in der <a href="/masterdata/bankaccounts">Kontenverwaltung</a> anlegen und die schon importierten '
+                              'Buchungen darauf löschen.</p>'
+                      + ''.join(f'<p>{title}: {numbers}</p>' for title, numbers in missing if numbers)))
+    items += _unclear_items(result)
+    columns, empty = _fdb_texts(result.get('columns_missing')), _result_count(result.get('accounts_empty'))
+    if columns:
+        names = f'fehlt die Spalte {_html.escape(columns[0])}' if len(columns) == 1 else f'fehlen die Spalten {_html.escape(", ".join(columns))}'
+        items.append(('warn', f'<p class="warnColor">\u26a0\ufe0f Der Datei {names}. Ihre Buchungen sind ohne diese Angabe importiert.</p>'))
+    if empty:
+        lines = 'Eine neue Buchung steht ohne Konto da: Ihre Zeile nennt' if empty == 1 else f'{empty} neue Buchungen stehen ohne Konto da: Ihre Zeilen nennen'
+        items.append(('warn', f'<p class="warnColor">\u26a0\ufe0f {lines} kein KONTO oder kein GEGENKONTO &ndash; bitte zuweisen.</p>'))
+    skipped = _fdb_result_rows(result.get('skipped_rows'))
+    columns = {'CSV-Zeile': 'zeile', 'Datum': 'datum', 'Referenz': 'ref', 'KONTO': 'konto', 'Betrag': 'betrag', 'Text': 'text'}
+    moved, known = [row for row in skipped if 'konto_app' in row], [row for row in skipped if 'konto_app' not in row]
+    if moved:
+        items.append(('warn', '<p>Diese Zeilen stehen in der App mit einem anderen Bankkonto und gelten als dieselbe Buchung. Ist eine davon eine eigene '
+                              f'Zahlung, bitte von Hand buchen.</p><details><summary>Anderes Bankkonto ({len(moved)})</summary>'
+                              f'{_text_import_table(moved, {**columns, "Konto in der App": "konto_app"})}</details>'))
+    items += _possible_items(result) + _conflict_items(result)
+    open_rows = _fdb_result_rows(result.get('not_found'))
+    if open_rows:
+        items.append(('warn', '<p>Diese Zeilen ließen sich keiner Buchung eindeutig zuordnen. Geändert wurde nichts.</p>'
+                              f'<details><summary>Nicht zugeordnete Zeilen ({len(open_rows)})</summary>'
+                              + _text_import_table(open_rows, {'CSV-Zeile': 'zeile', 'Datum': 'datum', 'Beleg-Nr.': 'beleg', 'Betrag': 'betrag', 'Text': 'text',
+                                                               'Grund': 'grund'}) + '</details>'))
+    items += _import_notice_items(result)
+    kept = _result_count(result.get('recipients_kept'))
+    if kept:
+        lines = '1 Zeile' if kept == 1 else f'{kept} Zeilen'
+        items.append(('info', f'<p>\u2139\ufe0f Bei {lines} steht an der Buchung schon ein anderer Empfänger oder eine andere IBAN; beides bleibt, wie es '
+                              'ist.</p>'))
+    if known:
+        items.append(('info', f'<details><summary>Übersprungene Zeilen (Duplikate) ({len(known)})</summary>{_text_import_table(known, columns)}</details>'))
+    return items
+
+
+def _import_notices(result):
+    """Was der Import eines Textexports zu melden hat (:func:`_text_import_items`), hintereinander als HTML: Dieser Kasten klappt seine Punkte nicht ein."""
+    return ''.join(html for _kind, html in _text_import_items(result))
 
 
 def _account_numbers(value, limit=30):
@@ -161,17 +278,12 @@ def _entry_rows_table(rows, with_id=True):
             amount = fmt_eur(row.get('amount'))
         except Exception:                       # Ergebnisdatei von Hand verändert
             amount = str(row.get('amount'))
-        row_id = row.get('id')
-        if isinstance(row_id, int) and not isinstance(row_id, bool):
-            id_cell = f'<a href="/transactions/edit?id={row_id}">{row_id}</a>'
-        else:
-            id_cell = _html.escape(str(row_id or ''))
         s += (f'<tr><td>{_html.escape(str(row.get("date") or ""))}</td>'
               f'<td>{_html.escape(amount)}</td>'
               f'<td>{_html.escape(str(row.get("account") if row.get("account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("counter_account") if row.get("counter_account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
-              f'{f"<td>{id_cell}</td>" if with_id else ""}</tr>')
+              f'{f"<td>{_booking_link(row.get("id"))}</td>" if with_id else ""}</tr>')
     return s + '</table>'
 
 
@@ -335,7 +447,7 @@ def _import_notice_items(result):
     tax_keys = _fdb_result_rows(result.get('unknown_tax_keys'))
     if tax_keys:
         s = ''
-        total = sum(_result_count(row.get('anzahl')) for row in tax_keys)
+        total = _result_count(result.get('unknown_tax_key_rows')) or sum(_result_count(row.get('anzahl')) for row in tax_keys)
         s += (f'<h3>\u26a0\ufe0f Unbekannte Steuerschlüssel &ndash; {total} Zeilen</h3>'
               '<p>Diese Zeilen tragen einen Steuerschlüssel, den die App nicht kennt. Sie wurden '
               'ohne Steuersatz importiert &ndash; bitte prüfen, ob dort Steuer zu buchen ist.</p>'
@@ -435,7 +547,7 @@ def _import_notice_items(result):
     filled = _result_count(result.get('accounts_filled'))
     if filled:
         rows = '1 schon importierte Buchung hatte' if filled == 1 else f'{filled} schon importierte Buchungen hatten'
-        items.append(('info', f'<p>\u2139\ufe0f {rows} auf einer Seite kein Konto; der Import hat es aus der WISO-Datenbank nachgetragen.</p>'))
+        items.append(('info', f'<p>\u2139\ufe0f {rows} auf einer Seite kein Konto; der Import hat es nachgetragen.</p>'))
     kept = _result_count(result.get('future_depreciations_kept'))
     if kept:
         s = ''
@@ -477,11 +589,6 @@ def _import_notice_items(result):
               'eigenen Firma (aus der WISO-Datenbank).</p>')
         items.append(('info', s))
     return items + _fdb_bank_items(result)
-
-
-def _import_notices(result):
-    """Die Hinweise aus :func:`_import_notice_items` hintereinander als HTML (Kasten des Textimports)."""
-    return ''.join(html for _kind, html in _import_notice_items(result))
 
 
 def _fdb_bank_items(result):
@@ -898,6 +1005,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 _last_result = _json.load(_f)
         except Exception:
             _last_result = None
+        if not isinstance(_last_result, dict):                  # von Hand verändert
+            _last_result = None
 
     s += '''
         <h2>WISO Mein Büro Import</h2>
@@ -949,11 +1058,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             div.style = 'margin-top:10px; padding:8px 14px; border-radius:4px; display:inline-block;';
             let msg;
             if (status === 'ok') {
-                const ec  = parseInt(p.get('err_count')    || '0');
-                const mc  = parseInt(p.get('missing_coa')  || '0');
-                const ms  = parseInt(p.get('missing_skr')  || '0');
-                const nf  = parseInt(p.get('not_found')    || '0');
-                const warn = ec > 0 || mc > 0 || ms > 0 || nf > 0;
+                let warn = false;
                 msg = '\u2705 Import abgeschlossen: '
                         + p.get('imported') + ' importiert, '
                         + p.get('updated')  + ' aktualisiert, '
@@ -962,10 +1067,12 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                 const rv = parseInt(p.get('resolved') || '0');
                 if (lk > 0) msg += ', ' + lk + ' verkn\u00fcpft';
                 if (rv > 0) msg += ', ' + rv + ' Debitoren aufgel\u00f6st';
-                if (nf > 0) msg += ', ' + nf + ' nicht gefunden';
-                if (mc > 0) msg += ', ' + mc + ' fehlende SKR-Konten';
-                if (ms > 0) msg += ', ' + ms + ' fehlende Gegenkonten';
-                if (ec > 0) msg += ', ' + ec + ' Fehler';
+                for (const [name, text, one] of [['not_found', ' nicht zugeordnet'], ['missing', ' Konten fehlen im Kontenrahmen', ' Konto fehlt im Kontenrahmen'],
+                                                 ['unclear', ' ohne sicheres Konto'], ['held', ' noch nicht gebucht'], ['possible', ' m\u00f6glicherweise doppelt'],
+                                                 ['conflicts', ' in abweichender Form'], ['err_count', ' nicht gelesen']]) {
+                    const count = parseInt(p.get(name) || '0');
+                    if (count > 0) { msg += ', ' + count + (count === 1 && one || text); warn = true; }
+                }
                 msg += '. Siehe Details unten.';
                 div.style.background = warn ? '#fff3cd' : '#d4edda';
                 div.style.color      = warn ? '#856404' : '#155724';
@@ -988,54 +1095,9 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     # Detail-Tabellen aus letztem Ergebnis rendern (Dateiname steht in der
     # Import-abgeschlossen-Box; hier nicht erneut anzeigen)
     if _last_result:
-        _skipped_rows = _last_result.get('skipped_rows', [])
-        _not_found    = _last_result.get('not_found', [])
-        _missing_coa  = _last_result.get('missing_coa', [])
-        _missing_skr  = _last_result.get('missing_skr', [])
-        _errors       = _last_result.get('errors', [])
-
-        if _skipped_rows:
-            s += f'<h3>\u26a0\ufe0f Übersprungene Zeilen (Duplikate) &ndash; {len(_skipped_rows)} Einträge</h3>'
-            _keys, _app_account = ('zeile', 'datum', 'ref', 'konto', 'betrag', 'text'), ''
-            if any('konto_app' in _r for _r in _skipped_rows):
-                _keys, _app_account = (*_keys, 'konto_app'), '<th>Konto in der App</th>'
-                s += ('<p>Zeilen mit einem Eintrag in der letzten Spalte stehen in der App mit diesem anderen Bankkonto und gelten als dieselbe Buchung. '
-                      'Ist eine davon eine eigene Zahlung, bitte von Hand buchen.</p>')
-            s += f'<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Referenz</th><th>KONTO</th><th>Betrag</th><th>Text</th>{_app_account}</tr>'
-            for _r in _skipped_rows:
-                s += _text_import_row(_r, _keys)
-            s += '</table>'
-
-        if _missing_coa:
-            s += f'<h3>\u26a0\ufe0f Fehlende SKR-Konten (KONTO nicht in Kontenrahmen) &ndash; {len(_missing_coa)} Einträge</h3>'
-            s += '<p>Diese Kontonummern wurden in den Buchungen verwendet, sind aber noch nicht im Kontenrahmen hinterlegt.<br>'
-            s += 'Die Buchungen wurden trotzdem importiert (ohne COA-Zuweisung). Bitte <a href="/masterdata/skr">in der SKR-Verwaltung</a> ergänzen:</p>'
-            s += '<p style="font-family:monospace;">'
-            s += ', '.join(_html.escape(str(_n)) for _n in _missing_coa)
-            s += '</p>'
-
-        if _missing_skr:
-            s += f'<h3>\u26a0\ufe0f Fehlende Gegenkonten (GEGENKONTO nicht in Kontenverwaltung) &ndash; {len(_missing_skr)} Einträge</h3>'
-            s += '<p>Diese SKR-Nummern stehen in der GEGENKONTO-Spalte, sind aber keinem Konto in der <a href="/masterdata/bankaccounts">Kontenverwaltung</a> zugewiesen:</p>'
-            s += '<p style="font-family:monospace;">'
-            s += ', '.join(_html.escape(str(_n)) for _n in _missing_skr)
-            s += '</p>'
-        if _not_found:
-            s += f'<h3>\u26a0\ufe0f Nicht eindeutig zuordenbar &ndash; {len(_not_found)} Eintr\u00e4ge</h3>'
-            s += ('<p>F\u00fcr diese Zeilen wurde keine <em>eindeutige</em> bestehende Buchung gefunden '
-                  '(kein Treffer oder mehrere Kandidaten \u00fcber Datum/Beleg-Nr./Betrag/Text). '
-                  'Es wurde nichts ge\u00e4ndert &ndash; die Buchungen k\u00f6nnen bereits vollst\u00e4ndig '
-                  'vorhanden sein; bei Bedarf manuell pr\u00fcfen.</p>')
-            s += '<table><tr><th>CSV-Zeile</th><th>Datum</th><th>Beleg-Nr.</th><th>Betrag</th><th>Text</th></tr>'
-            for _r in _not_found:
-                s += _text_import_row(_r, ('zeile', 'datum', 'beleg', 'betrag', 'text'))
-            s += '</table>'
+        if isinstance(_last_result.get('failed'), str) and _last_result['failed']:
+            s += f'<p class="errorColor">\u274c {_html.escape(_last_result["failed"])}</p>'
         s += _import_notices(_last_result)
-        if _errors:
-            s += f'<h3>\u274c Parse-Fehler &ndash; {len(_errors)} Einträge</h3><ul>'
-            for _e in _errors:
-                s += f'<li>{_html.escape(str(_e))}</li>'
-            s += '</ul>'
     s += '\t</div>'
 
     # ── WISO-Datenbank (Firebird) ─────────────────────────────────────────────
@@ -1046,6 +1108,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             with open(_fdb_path, encoding='utf-8') as _f:
                 _fdb = _json.load(_f)
         except Exception:
+            _fdb = None
+        if not isinstance(_fdb, dict):                          # von Hand verändert
             _fdb = None
 
     s += '\t<div class="rectRounded">'
@@ -1320,45 +1384,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
                     h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
                 h += '</details>'
             _items.append(('info', h))
-        _possible_rows = _fdb_result_rows(_fdb.get('possible_duplicates'))
-        if _possible_rows:
-            h = ''
-            _possible_count = _fdb.get('possible_duplicates_count', len(_possible_rows))
-            h += ('<p>Diese Buchungen gleichen einem neu angelegten Satz in Datum und Betrag, aber nicht in Konto, Gegenkonto oder Text. '
-                  'Bitte prüfen und eine von beiden löschen, falls es derselbe Vorgang ist.</p>'
-                  f'<details><summary>Möglicherweise doppelt ({_html.escape(str(_possible_count))})'
-                  '</summary>' + _fdb_rows_table(_possible_rows))
-            if len(_possible_rows) >= MAX_ADOPTED_ROWS:
-                h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
-            h += '</details>'
-            _items.append(('warn', h))
-        _items += _fdb_list_items(_fdb) + _import_notice_items(_fdb)
-        _conflict_rows = _fdb_result_rows(_fdb.get('form_conflicts'))
-        if _conflict_rows:
-            h = ''
-            _conflict_count = _result_count(_fdb.get('form_conflicts_count')) or len(_conflict_rows)
-            h += ('<p>Diese schon importierten Sätze sind anders gespeichert, als dieser Import sie '
-                  'schreiben würde (z.&nbsp;B. weil ein Konto inzwischen ein Geldkonto ist oder nicht '
-                  'mehr). Sie wurden <strong>nicht</strong> geändert &ndash; bitte prüfen.</p>'
-                  f'<details><summary>Abweichende Form ({_html.escape(str(_conflict_count))})'
-                  '</summary><table><tr><th>Datum</th><th>Betrag</th><th>Text</th>'
-                  '<th>Buchungs-ID</th><th>Gespeichert</th><th>Neu</th></tr>')
-            for _row in _conflict_rows:
-                try:
-                    _amount = fmt_eur(_row.get('amount'))
-                except Exception:                       # Ergebnisdatei von Hand verändert
-                    _amount = str(_row.get('amount'))
-                h += (f'<tr><td>{_html.escape(str(_row.get("date") or ""))}</td>'
-                      f'<td>{_html.escape(_amount)}</td>'
-                      f'<td>{_html.escape(str(_row.get("text") or ""))}</td>'
-                      f'<td>{_html.escape(str(_row.get("id") or ""))}</td>'
-                      f'<td>{_html.escape(str(_row.get("stored") or ""))}</td>'
-                      f'<td>{_html.escape(str(_row.get("fresh") or ""))}</td></tr>')
-            h += '</table>'
-            if len(_conflict_rows) >= MAX_ADOPTED_ROWS:
-                h += f'<p>Genannt werden die ersten {MAX_ADOPTED_ROWS}.</p>'
-            h += '</details>'
-            _items.append(('warn', h))
+        _items += _possible_items(_fdb) + _fdb_list_items(_fdb) + _import_notice_items(_fdb) + _conflict_items(_fdb)
         if _blocker:
             s += ('<h3>\u26a0\ufe0f Diese Datenbank passt nicht zum Importmodul</h3>'
                   '<p>Es wurde <strong>nichts</strong> importiert. Die folgenden '

@@ -125,12 +125,14 @@ Zwei Exportformate, erkannt an der Kopfzeile (`Database.import_wiso_csv(csv_byte
 | Format | Erkennung | `BookingType` |
 |---|---|---|
 | Original-Export (9 Spalten) | `KONTO` und `GEGENKONTO` | `entry` |
-| Tabellen-Export (7 Spalten, ältere 6) | `Empf./Auft.` und `Verwendungszweck` | `bank` |
+| Tabellen-Export (7 Spalten, ältere 6) | `Empf./Auft.` und `Verwendungszweck` | – (legt nichts an) |
 
 Ein DATEV-Buchungsstapel (erstes Feld `EXTF`/`DTVF`) wird erkannt und mit Klartext abgelehnt. Kodierung: BOM → strenges
 UTF-8 → CP1252 (so schreibt WISO) → Latin-1; eine Datei mit BOM, die kein gültiges UTF-8 ist, wird abgelehnt. Das
 Ergebnis ist ein dict `{imported, updated, skipped, errors, format, …}` (`format`: `original`, `table`, `datev`,
-`unknown`; der Original-Export nennt zusätzlich Zähler wie `negative_gross`, `legacy_mirrors`, `unknown_tax_keys`).
+`unknown`; der Original-Export nennt zusätzlich Zähler wie `negative_gross`, `legacy_mirrors`, `unknown_tax_keys`). Ein Satz,
+der sich nicht lesen lässt – andere Felderzahl als die Kopfzeile, kein Datum, kein Betrag, keine Kontonummer –, steht mit seinem
+Grund in `errors` und wird nicht gebucht; die übrigen kommen an.
 
 ### Original-Export
 
@@ -156,6 +158,14 @@ ID;DATUM;KONTO;GEGENKONTO;TEXT;REFERENZNUMMER;BRUTTOBETRAG;SCHLUESSEL;USTIDENTNU
   aus `importers.wiso_fdb.DEFAULT_LIQUID_ACCOUNTS`). Der SKR03-Kassenbereich 1000–1099 zählt nicht; Zeilen darauf meldet
   der Import (`stock_range_accounts`). Die Regeln stehen in `docs/regeln/import.md` (*Vorzeichen und Form*).
 
+* **Fehlende Konten:** Eine Nummer, die der Kontenrahmen nicht kennt, steht in `missing_coa` bzw. `missing_counter_coa`; der Satz
+  ist gebucht, auf dieser Seite ohne Konto. Nach dem Ergänzen im Kontenrahmen trägt ein weiterer Import derselben Datei sie nach –
+  wo feststeht, welches Konto zu welcher Buchung gehört. Sonst nennt er die Buchung (`unclear_rows`); Zeilen, die sie sein könnten,
+  bucht er erst, wenn ihr Konto in der App zugewiesen ist (`held`).
+* **Noch einmal importieren:** Vorhandene Buchungen erkennt der Import wieder, auch mit leerer Kontoseite, geändertem Text oder
+  gewechseltem Bankkonto. Ist in der App Konto, Beleg-Nr., Datum oder Betrag geändert, legt er den Satz noch einmal an; wo Datum und
+  Betrag noch gleichen, nennt er die vorhandene Buchung (`possible_duplicates`).
+
 ### Tabellen-Export
 
 ```
@@ -168,14 +178,16 @@ Verrechnungskontos als XLS exportieren, in einer Tabellenkalkulation die Statuss
 löschen, als CSV mit Semikolon speichern.
 
 Der Export legt nichts an, sondern **ergänzt vorhandene Buchungen** (nur leere Felder): `Empf./Auft.` → `RecipientClient`,
-`Verwendungszweck` → `Text` (Zeilenumbrüche werden Leerzeichen), `Kategorie` → `COA_ID` (über den Kontonamen),
-`Konto-Nr. / IBAN` → `ForeignBankAccount`. Die Zeile wird in dieser Reihenfolge gesucht; was nichts findet, steht in
-`not_found`:
+`Verwendungszweck` → `Text` (Zeilenumbrüche werden Leerzeichen), `Kategorie` → `COA_ID` (über den Kontonamen, wenn genau ein
+Konto so heißt), `Konto-Nr. / IBAN` → `ForeignBankAccount`. Gesucht wird unter den Buchungen des Tages (`db/wiso_text.py`):
 
-* Mit Beleg-Nr.: (1) Datum + Beleg-Nr. + |Betrag| genau ein Treffer; (2) Bankbuchung gleichen Datums und Betrags, deren
-  Kinder die Beleg-Nr. tragen; (3) Beleg-Split: alle Buchungen gleicher Beleg-Nr. mit passender Summe.
-* Ohne Beleg-Nr.: (A) Datum + |Betrag| trifft genau ein Bank-/Satz-Paar (Satz ist Kind der Bankbuchung, z. B. Entnahme,
-  Gebühr, Zinsen); (B) der normalisierte Verwendungszweck entscheidet bei mehreren gleichartigen Buchungen.
+* Mit Beleg-Nr.: Buchungen mit dieser Nummer und dem Betrag; sonst eine Bankbewegung über den Betrag, von deren Sätzen einer sie
+  trägt; sonst alle Sätze des Belegs, wenn sie zusammen den Betrag ergeben.
+* Ohne Beleg-Nr.: Buchungen ohne Nummer mit dem Betrag, deren Text dem Verwendungszweck nicht widerspricht; sonst die Sätze mit
+  genau diesem Text, wenn sie zusammen den Betrag ergeben.
+
+Der Betrag zählt mit seiner Richtung, eine Bankbewegung und ihre Sätze gehören zusammen. Zugeordnet wird nur, was eindeutig ist – ein
+gleicher Verwendungszweck geht vor. Jede andere Zeile steht mit ihrem Grund in `not_found`, und keine Buchung ändert sich.
 
 ### Verknüpfen (`link_bank_to_entries`)
 
@@ -202,8 +214,8 @@ link = db.link_bank_to_entries()      # die Web-Oberfläche tut das nach jedem I
 print(link['linked'])
 ```
 
-Empfohlene Reihenfolge: SKR-Konten prüfen (alle verwendeten müssen vorhanden sein), Original-Export importieren,
-Tabellen-Export importieren, das Ergebnis auf der Seite *Buchungen* prüfen. Die Oberfläche steht auf der Seite *Daten*
+Empfohlene Reihenfolge: eigene Bank- und Kassenkonten anlegen, Original-Export importieren, fehlende Konten im Kontenrahmen
+ergänzen und ihn noch einmal importieren, Tabellen-Export importieren, das Ergebnis auf der Seite *Buchungen* prüfen. Die Oberfläche steht auf der Seite *Daten*
 (`/miscellaneous`).
 
 ## 3. WISO-Datenbank (Firebird-Dateien)

@@ -421,8 +421,7 @@ def test_the_counters_read_as_sentences():
     def notices(**result):
         return [(kind, html.replace('\ufe0f', '')) for kind, html in _import_notice_items(result)]
 
-    assert notices(accounts_filled=1) == [('info', '<p>ℹ 1 schon importierte Buchung hatte auf einer Seite kein Konto; der Import hat es aus der '
-                                                   'WISO-Datenbank nachgetragen.</p>')]
+    assert notices(accounts_filled=1) == [('info', '<p>ℹ 1 schon importierte Buchung hatte auf einer Seite kein Konto; der Import hat es nachgetragen.</p>')]
     assert '3 schon importierte Buchungen hatten auf einer Seite' in notices(accounts_filled=3)[0][1]
     for key, one, many in (('accounts_unclear', '1 schon importierte Buchung hat auf einer Seite kein Konto', '2 schon importierte Buchungen haben auf einer'),
                            ('unresolved_accounts', '1 Kontoseite neuer Buchungssätze blieb leer', '2 Kontoseiten neuer Buchungssätze blieben leer'),

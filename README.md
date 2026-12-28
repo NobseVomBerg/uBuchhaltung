@@ -241,7 +241,7 @@ direkt aus der Datenbankdatei oder aus den Textexporten (*Daten* → *Import aus
   geschlossenem WISO; ein nicht sauber beendeter Stand wird nicht halbfertig übernommen, der Import nennt, wie viele Sätze das betraf.
   Eine unvollständige Datei (abgebrochene Kopie) lehnt er ab, bevor er etwas schreibt.
 - **Textexport:** der Original- und der Tabellen-Export, auch wiederholt im Parallelbetrieb – Details in
-  [docs/PARSER_README.md](docs/PARSER_README.md). CSV- und Datenbank-Import lassen sich nacheinander nutzen; bereits
+  [docs/PARSER_README.md](docs/PARSER_README.md). Was sich nicht lesen oder nicht eindeutig zuordnen lässt, nennt der Import mit dem Grund. CSV- und Datenbank-Import lassen sich nacheinander nutzen; bereits
   übernommene Buchungen werden erkannt und nicht verdoppelt.
 - **Konten:** SKR03 wird nach SKR04 umgeschlüsselt. Konten ohne eindeutige Zuordnung werden gemeldet, nicht geraten.
 - **BU-Schlüssel** der Buchungen und die Berater-/Mandantennummer (bei leeren Feldern der eigenen Firma) werden übernommen und gehen in den DATEV-Stapel.

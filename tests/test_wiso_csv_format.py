@@ -341,7 +341,7 @@ def test_unknown_tax_keys_reach_the_page_through_the_upload_and_the_stored_resul
 
 def test_a_datev_batch_through_the_upload_shows_the_message_and_no_header_value(db_with_coa):
     status, location = _upload(db_with_coa, (DATEV_HEAD + DATEV_BODY).encode('cp1252'))
-    assert status == 303 and 'wiso_import=ok' in location and 'err_count=1' in location
+    assert status == 303 and location.startswith('/miscellaneous?wiso_import=error&msg=Das%20ist%20ein%20DATEV-Buchungsstapel.')
 
     html = PageMiscellaneous(db_with_coa)
     assert 'Das ist ein DATEV-Buchungsstapel. Er lässt sich hier nicht importieren' in html
