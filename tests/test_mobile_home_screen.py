@@ -280,7 +280,7 @@ def test_a_home_screen_file_gets_no_session_cookie_and_does_not_renew(server_por
     assert resp.status == 200
     assert resp.headers.get_all('Set-Cookie') is None
     with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
-        expires = con.execute('SELECT ExpiresAt FROM Sessions WHERE Token = ?', (token,)).fetchone()[0]
+        expires = con.execute('SELECT ExpiresAt FROM Sessions WHERE Token = ?', (auth._stored_token(token),)).fetchone()[0]
     assert expires == BASE + auth.REMEMBER_TTL
 
 

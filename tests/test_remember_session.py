@@ -61,9 +61,9 @@ def clock(monkeypatch):
 
 
 def row_of(token, db_path=None):
-    """(ExpiresAt, Remember) der Sitzung oder None, direkt aus der Tabelle."""
+    """(ExpiresAt, Remember) der Sitzung oder None, direkt aus der Tabelle (dort steht das Token als Hash)."""
     with contextlib.closing(sqlite3.connect(db_path or auth.AUTH_DB)) as con:
-        return con.execute('SELECT ExpiresAt, Remember FROM Sessions WHERE Token = ?', (token,)).fetchone()
+        return con.execute('SELECT ExpiresAt, Remember FROM Sessions WHERE Token = ?', (auth._stored_token(token),)).fetchone()
 
 
 def columns(db_path):
@@ -445,7 +445,7 @@ def test_a_renewal_that_meets_an_ended_session_reports_no_new_lifetime(auth_db, 
         def execute(self, sql, *args):
             if sql.startswith('UPDATE Sessions'):
                 with contextlib.closing(sqlite3.connect(auth_db)) as other:
-                    other.execute('DELETE FROM Sessions WHERE Token = ?', (token,))
+                    other.execute('DELETE FROM Sessions WHERE Token = ?', (auth._stored_token(token),))
                     other.commit()
             return self._con.execute(sql, *args)
 

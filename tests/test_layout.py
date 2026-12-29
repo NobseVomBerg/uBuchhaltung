@@ -723,7 +723,7 @@ def test_run_server_does_not_migrate_an_installation_that_needs_none(monkeypatch
 
 
 class _FakeHTTPD:
-    """Statt des echten Servers: serve_forever() kehrt wie nach Strg+C sofort zurück. ``build_server`` legt den Server erst an und
+    """Statt des echten Servers: serve_forever() kehrt wie nach einem Signal zum Beenden sofort zurück. ``build_server`` legt den Server erst an und
     bindet ihn danach selbst (``bind_and_activate=False``, dann ``server_bind`` und ``server_activate``) – der Ersatz hält fest, dass
     beides geschah, ohne einen Port zu belegen."""
     instances = []
@@ -741,17 +741,49 @@ class _FakeHTTPD:
         self.activated = True
 
     def serve_forever(self):
-        raise KeyboardInterrupt
+        pass
 
     def server_close(self):
         self.closed = True
+
+    def finish_requests(self, seconds):
+        assert self.closed                                        # erst nimmt er nichts Neues mehr an
+        return True
 
 
 @pytest.fixture
 def fake_server(monkeypatch):
     _FakeHTTPD.instances = []
-    monkeypatch.setattr(server_app, "ThreadingHTTPServer", _FakeHTTPD)
+    monkeypatch.setattr(server_app, "WebServer", _FakeHTTPD)
     return _FakeHTTPD
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["neuer Umzug", "angefangener Umzug"])
+def test_an_old_account_in_another_spelling_does_not_stop_the_move(marked):
+    """Neben einem alten Konto „Admin“ heißt der Benutzer des Umzugs „admin2“; hat ein früherer Lauf schon „admin“ vermerkt, bleibt es dabei."""
+    make_legacy(extra_config={"migrating_to": "admin"} if marked else None)
+    auth.init_auth_db()
+    with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
+        con.execute("INSERT INTO Users (Username, PwHash, Salt, IsAdmin) VALUES ('Admin', x'00', x'00', 1)")
+        con.commit()
+    expected = "admin" if marked else "admin2"
+    assert layout.migrate(log=lambda line: None) == expected
+    assert auth.auto_login_user() == expected and os.path.isfile(_new("buch.db", user=expected))
+    assert layout.needs_migration() is False
+
+
+def test_a_second_start_beside_a_running_server_changes_nothing(capsys):
+    """Der Port ist belegt: Das zeigt sich, bevor die Benutzer-Datenbank umgestellt wird – der andere Server arbeitet damit."""
+    auth.create_user("alice", "geheim123")
+    write_config({"mode": "multi"})
+    with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
+        con.execute("INSERT INTO Sessions (Token, Username, ExpiresAt) VALUES ('klartext-token', 'alice', 9999999999)")
+        con.commit()
+    with socket.create_server(("127.0.0.1", 0)) as other, pytest.raises(SystemExit) as ended:
+        server_app.run_server(host="127.0.0.1", port=other.getsockname()[1])
+    assert ended.value.code == 1 and "bereits belegt" in capsys.readouterr().out
+    with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
+        assert con.execute("SELECT Token FROM Sessions").fetchall() == [("klartext-token",)]
 
 
 def test_run_server_brings_a_legacy_install_up_to_date(style, fake_server):

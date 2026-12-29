@@ -222,7 +222,7 @@ def test_run_server_builds_the_server_with_build_server(monkeypatch, capsys, tls
     calls = []
 
     class Stopping:
-        """Statt des Servers: ``serve_forever()`` kehrt wie nach Strg+C sofort zurück. Auch ein ``run_server``, das den Server selbst
+        """Statt des Servers: ``serve_forever()`` kehrt wie nach einem Signal zum Beenden sofort zurück. Auch ein ``run_server``, das den Server selbst
         anlegt, bindet damit keinen Port und blockiert nicht – der Test scheitert dann an ``calls``, statt zu hängen."""
         tls = False
         closed = False
@@ -231,10 +231,14 @@ def test_run_server_builds_the_server_with_build_server(monkeypatch, capsys, tls
             pass
 
         def serve_forever(self):
-            raise KeyboardInterrupt
+            pass
 
         def server_close(self):
             self.closed = True
+
+        def finish_requests(self, seconds):
+            assert self.closed and seconds == server_app.STOP_PATIENCE
+            return True
 
     built = Stopping()
     built.tls = tls
@@ -244,7 +248,7 @@ def test_run_server_builds_the_server_with_build_server(monkeypatch, capsys, tls
         return built
 
     monkeypatch.setattr(server_app, 'build_server', fake_build)
-    monkeypatch.setattr(server_app, 'ThreadingHTTPServer', Stopping)
+    monkeypatch.setattr(server_app, 'WebServer', Stopping)
     given = ('cert.pem', 'key.pem') if tls else (None, None)
     server_app.run_server(host='127.0.0.1', port=port, certfile=given[0], keyfile=given[1])
     assert calls == [('127.0.0.1', port, given[0], given[1])]

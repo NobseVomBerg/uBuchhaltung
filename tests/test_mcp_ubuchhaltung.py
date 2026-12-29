@@ -1577,7 +1577,7 @@ def test_the_tool_logs_in_with_an_ordinary_session_that_the_console_accepts(logi
     text, is_error = call(login_mode.server, "sql", query="SELECT 1 AS n")
     assert not is_error and text.splitlines()[:2] == ['["n"]', "[1]"]
     with contextlib.closing(sqlite3.connect(auth.AUTH_DB)) as con:
-        assert con.execute("SELECT Remember FROM Sessions WHERE Token = ?", (login_mode.client.session_token,)).fetchone() == (0,)
+        assert con.execute("SELECT Remember FROM Sessions WHERE Token = ?", (auth._stored_token(login_mode.client.session_token),)).fetchone() == (0,)
     info, is_error = call(login_mode.server, "info")
     assert not is_error and f"Angemeldet als: {ADMIN}" in info
 

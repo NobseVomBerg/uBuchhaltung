@@ -44,9 +44,9 @@ def needs_migration():
 
 
 def _free_username(base):
-    """``base``, sonst ``base2``, ``base3`` … – der erste Name ohne Benutzer und ohne Ordner."""
+    """``base``, sonst ``base2``, ``base3`` … – der erste Name ohne Benutzer (gleich in welcher Schreibweise) und ohne Ordner."""
     name, n = base, 1
-    while (auth.user_exists(name)
+    while (auth.name_taken(name)
            or os.path.lexists(os.path.join(userctx.DATA_ROOT, userctx.USERS_DIR, name))):
         n += 1
         name = f"{base}{n}"

@@ -147,10 +147,9 @@ def db_with_coa(tmp_db):
 
 def _serve(monkeypatch, tls):
     """Server auf 127.0.0.1 (freier Port) in einem Daemon-Thread starten; liefert (Server, Thread)."""
-    from http.server import ThreadingHTTPServer
-    from server.app import SimpleWebServer
+    from server.app import SimpleWebServer, build_server
     monkeypatch.setattr(SimpleWebServer, "log_message", lambda self, *args, **kwargs: None)
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), SimpleWebServer)
+    httpd = build_server("127.0.0.1", 0)
     httpd.tls = tls                  # run_server() setzt das, wenn Zertifikat und Schlüssel vorliegen
     thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01},
                               daemon=True)

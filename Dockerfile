@@ -30,19 +30,25 @@ ENV TZ=Europe/Berlin
 # Unprivilegierter App-Benutzer. Der Entrypoint startet als root, übereignet
 # das Daten-Volume und wechselt dann zu diesem Benutzer – so funktionieren
 # auch root-eigene Bind-Mounts (Unraid/Proxmox) ohne Handarbeit.
+# Ihm gehört nur /app/data: Den Programmcode kann die App lesen, aber nicht
+# ändern (chmod, weil ein Auszug des Quelltexts engere Rechte haben kann; den
+# Bytecode erzeugt der Bau, sie könnte ihn nicht ablegen).
 # sed entfernt evtl. Windows-Zeilenenden aus dem Entrypoint-Skript.
 RUN useradd --create-home --uid 1000 ubuch \
-    && mkdir -p /app/data \
-    && chown -R ubuch:ubuch /app \
     && sed -i 's/\r$//' docker-entrypoint.sh \
-    && chmod +x docker-entrypoint.sh
+    && chmod +x docker-entrypoint.sh \
+    && python -m compileall -q /app \
+    && chmod -R a+rX,go-w /app \
+    && mkdir -p /app/data \
+    && chown ubuch:ubuch /app/data
 
 VOLUME /app/data
 EXPOSE 2824
 
-# Healthy, sobald die Startseite antwortet (HTTPS wird berücksichtigt,
-# falls UBUCHHALTUNG_CERT gesetzt ist)
+# Healthy, sobald der Server antwortet: gefragt wird eine feste Datei – die
+# Startseite rechnete bei automatischer Anmeldung alle 30 s das ganze Dashboard
+# (HTTPS wird berücksichtigt, falls UBUCHHALTUNG_CERT gesetzt ist)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import os,ssl,urllib.request as u; https=bool(os.environ.get('UBUCHHALTUNG_CERT')); ctx=ssl._create_unverified_context() if https else None; u.urlopen(('https' if https else 'http')+'://127.0.0.1:'+os.environ.get('UBUCHHALTUNG_PORT','2824')+'/', timeout=4, context=ctx)"
+    CMD python -c "import os,ssl,urllib.request as u; https=bool(os.environ.get('UBUCHHALTUNG_CERT')); ctx=ssl._create_unverified_context() if https else None; u.urlopen(('https' if https else 'http')+'://127.0.0.1:'+os.environ.get('UBUCHHALTUNG_PORT','2824')+'/favicon.ico', timeout=4, context=ctx)"
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

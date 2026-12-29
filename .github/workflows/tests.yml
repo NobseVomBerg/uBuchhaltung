@@ -16,6 +16,7 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -52,6 +53,7 @@ jobs:
   # erzeugten Dateien hängen als Artefakt am Lauf (Sichtprüfung).
   einvoice:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
