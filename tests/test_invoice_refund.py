@@ -834,7 +834,7 @@ def test_the_condition_bank_effective_of_the_payment_formula_is_unchanged():
 
 
 # ── Freier Rest eines Ausgangs: die Sätze nach ihrer Wirkung auf das Konto der Bewegung ──
-# Der freie Rest ist ``|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze)``; die Wirkung eines Satzes ist die, mit der die
+# Der freie Rest ist ``|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze)``, und wo zu einer Zuordnung kein Satz passt, geht beides ab; die Wirkung eines Satzes ist die, mit der die
 # Split-Summe rechnet (``bank_effect``). Ein Spiegel aus dem Import (``mirror_coa``, Rohbetrag, positiv = Konto im Soll) unter
 # einem Ausgang „Bank → Tagesgeld“ steht als „1810 an 1800“ mit **+50**: Roh gerechnet sähe er nicht verbraucht aus.
 
@@ -886,8 +886,8 @@ FREE_REST_CASES = {
     'WISO-Spiegel': ([(1810, 1800, 50.0, MIRROR_COA)], {'source_group': 'WISO-TEST-1'}, 0),
     'WISO-Ausgabe-teilweise': ([(6815, 1800, -30.0, PURPOSE)], {'source_group': 'WISO-TEST-2'}, 20),
     'negative-Import-Zuordnung': ([], {'allocated': -30.0}, 20),
-    'Zuordnung-größer-als-der-Satz': ([(6815, 1800, -20.0, PURPOSE)], {'allocated': -30.0}, 20),
-    'Satz-größer-als-die-Zuordnung': ([(6815, 1800, -20.0, PURPOSE)], {'allocated': -10.0}, 30),
+    'Zuordnung-größer-als-der-Satz': ([(6815, 1800, -20.0, PURPOSE)], {'allocated': -30.0}, 0),             # Büromaterial und Zuordnung sind verschiedenes Geld
+    'Satz-größer-als-die-Zuordnung': ([(6815, 1800, -20.0, PURPOSE)], {'allocated': -10.0}, 20),
     'positiver-Satz-unter-negativer-Bewegung': ([(6815, 1800, 20.0, PURPOSE)], {}, 50),
     'Umbuchung-ohne-Geldkonto': ([(6815, 4400, -20.0, 'transfer')], {}, 50),
     'ohne-Sätze': ([], {}, 50),

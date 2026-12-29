@@ -1356,13 +1356,13 @@ def test_a_building_block_that_deletes_or_changes_a_row_is_rolled_back(db, acct,
     before = all_tables(db)
     original = Database._assign_in_tx
 
-    def deleting(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled=False):
-        result = original(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled)
+    def deleting(self, tx, invoice_id, booking_id, requested, ctx, **options):
+        result = original(self, tx, invoice_id, booking_id, requested, ctx, **options)
         tx.conn.execute('DELETE FROM Bookings WHERE ID = ?', (receivable,))
         return result
 
-    def altering(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled=False):
-        result = original(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled)
+    def altering(self, tx, invoice_id, booking_id, requested, ctx, **options):
+        result = original(self, tx, invoice_id, booking_id, requested, ctx, **options)
         tx.conn.execute("UPDATE Bookings SET Text = 'geändert' WHERE ID = ?", (bank,))
         return result
 

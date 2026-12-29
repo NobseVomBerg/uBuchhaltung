@@ -34,12 +34,15 @@ import re
 import sqlite3
 from collections import defaultdict, namedtuple
 from decimal import ROUND_HALF_UP, Decimal
+from itertools import chain, combinations, islice, takewhile
 
-from money import SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered, tax_from_gross
+from money import PAID_RESIDUE, SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered, tax_from_gross
 from tax_groups import (MAX_RATE_BP, MIN_RATE_BP, RateGroupsMismatch, booked_fault, booking_rate, bp_pct, group_label, item_rate_of, mixed_groups,
                         pct_text, rate_pct, refund_pool, split_payment, split_skonto)
-from .matching import FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, receivables_covered, settled_transit_coa_ids
+from .matching import (FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, is_bank_effective, receivables_covered,
+                       settled_transit_coa_ids)
 from .reporting import is_income_account
+from .wiso_payments import same_amount
 
 PAYMENT_MARK = 'invoice_payment'
 
@@ -838,6 +841,122 @@ def booked_by_rate(allocations, rows_of, pcts, waiting_ids):
     return booked
 
 
+#: Eine Bankbewegung mit Zuordnungen (``_allocated_movements``): ``paid`` ``{Rechnung: zugeordnet}``, ``rows`` ihre Sätze – ``label`` die Rechnung (ID), deren Nummer der Satz trägt, sonst seine
+#: Beleg-Nr., sonst ``None``; ``own``: die Rechnung, der er selbst zugeordnet ist, sonst ``None``; ``by_app``: für eine Zuordnung geschrieben, ``imported``: aus einer Quelle, ``group``: der
+#: Vorgang dort
+_Movement = namedtuple('_Movement', 'amount account_id paid rows')
+_MovementRow = namedtuple('_MovementRow', 'form amount coa_id counter_coa_id group label by_app own imported')
+_IS_INVOICE = "(i.DocumentType = 'invoice' OR i.DocumentType IS NULL)"
+_ROW_LABEL = "COALESCE(i.ID, NULLIF(TRIM({0}.DocumentNumber), ''))"
+
+#: Eine Bankbewegung mit Zuordnungen (``_movement_rests``): ihr Betrag, was von ihr höchstens ``free`` ist (Minor Units, nie negativ, auch beim Ausgang), und die Zuordnungen ohne Satz, für die
+#: neben den Sätzen kein Platz ist: ``{Rechnung: zugeordnet}``
+Rest = namedtuple('Rest', 'amount free overbooked')
+
+#: Ein Satz, der zu einer Zuordnung gehören kann (:func:`rows_missing`); ``gone``: von der Bewegung gelöst
+_Candidate = namedtuple('_Candidate', 'label minor gone')
+
+#: So viele Zusammenstellungen von Sätzen probiert :func:`_made_of` je Zuordnung, für so viele Zuordnungen sucht :func:`_search`, in so vielen Schritten
+_MAX_TRIES, _MAX_GOALS, _MAX_STEPS = 2000, 100, 300
+
+
+def rows_missing(paid, rows, detached=(), at_least=False):
+    """Zu welchen Zuordnungen einer Bankbewegung passt kein Buchungssatz unter ihr (mehr)? ``{Rechnung: was fehlt}`` in Minor Units. Ihr Geld ist vergeben, auch wenn es niemand gebucht hat.
+
+    ``paid``: ``{Rechnung: zugeordnet}``, ``rows``: die Sätze unter der Bewegung, ``detached``: die von ihr gelösten, beide als ``[(Rechnung, deren Nummer der Satz trägt, sonst seine Beleg-Nr.
+    als Text oder None, Betrag)]``.
+
+    Welcher Satz zu welcher Zuordnung gehört, steht nirgends, also sagt es der Betrag: Ein Import ordnet genau zu, was die Sätze einer Rechnung zusammen ergeben. Zuerst gelten alle Sätze mit
+    ihrer Nummer, dann ein einzelner, dann möglichst wenige mit derselben Beleg-Nr. Ist ein gelöster darunter, fehlt sein Teil; kommt er ebenso in Frage wie einer, der noch da ist, war er es.
+    Ergibt nichts den Betrag, fehlt er ganz: Der Satz ist gelöscht, geändert oder nie gebucht.
+
+    ``at_least``: nur, was sicher fehlt. Auch Sätze mit verschiedenen Beleg-Nummern gehören dann zusammen, ein größerer mit der Nummer der Rechnung enthält die Zuordnung, und jeder kleinere kann
+    ein Teil von ihr sein."""
+    pool = [_Candidate(None if at_least and isinstance(label, str) else label, minor, gone) for some, gone in ((rows, False), (detached, True)) for label, minor in some if minor]
+    goals = [(invoice, goal) for invoice, goal in paid.items() if goal]
+    found = _share_out(goals, pool)
+    missing = {invoice: gone for invoice, used in found.items() if (gone := sum(row.minor for row in used if row.gone))}
+    left = {invoice: goal for invoice, goal in goals if invoice not in found}
+    for used in found.values():
+        pool = _without(pool, used)
+    if any(_adds_up([row], sum(left.values())) for row in pool if not row.gone):       # ein Satz für alle, die übrig sind
+        return missing
+    if at_least:
+        for invoice, goal in left.items():
+            named = sum(row.minor for row in pool if row.label == invoice)
+            left[invoice] = goal - max(0, min(named, goal), *(row.minor for row in pool if row.minor < goal))
+        left = {invoice: minor for invoice, minor in left.items() if minor}
+    return missing | left
+
+
+def _share_out(goals, rows):
+    """Die Sätze auf diese Zuordnungen verteilen (``goals``: ``[(Rechnung, Betrag)]``): ``{Rechnung: ihre Sätze}`` für möglichst viele, jeder Satz einmal. Zuerst bekommt jede alle Sätze mit
+    ihrer Nummer, dann einen einzelnen, dann mehrere; bleibt danach eine ohne, sucht :func:`_search` noch einmal von vorn und darf alles zurücknehmen."""
+    found, rest = {}, rows
+
+    def give(invoice, used):
+        nonlocal rest
+        found[invoice], rest = used, _without(rest, used)
+
+    for invoice, goal in goals:
+        named = [row for row in rest if row.label == invoice]
+        if named and _adds_up(named, goal):
+            give(invoice, named)
+    for invoice, goal in goals:
+        if invoice not in found and (single := min((row for row in rest if _adds_up([row], goal)), key=lambda row: _rank(row, invoice), default=None)):
+            give(invoice, [single])
+    found |= _search([goal for goal in goals if goal[0] not in found], rest, 2)
+    return found if len(found) == len(goals) else max(found, _search(goals, rows, 1), key=len)
+
+
+def _rank(row, invoice):
+    """Die Reihenfolge der Sätze, die denselben Betrag ergeben: mit der Nummer der Rechnung, ohne die einer anderen, der Rest – unter gleichen zuerst ein gelöster."""
+    return row.label != invoice, isinstance(row.label, int), not row.gone
+
+
+def _search(goals, rows, smallest):
+    """Wie :func:`_share_out`, mit mindestens ``smallest`` Sätzen je Zuordnung: Nimmt eine die Sätze einer anderen, wird sie zurückgenommen."""
+    steps = 0
+
+    def share(goals, rows):
+        nonlocal steps
+        steps += 1
+        if not goals or steps > _MAX_STEPS:
+            return {}
+        (invoice, goal), *others = goals
+        best = {}
+        for used in _made_of(invoice, goal, rows, smallest):
+            best = max(best, {invoice: used} | share(others, _without(rows, used)), key=len)
+            if len(best) == len(goals) or steps > _MAX_STEPS:
+                return best
+        return max(best, share(others, rows), key=len)
+    return share([goal for goal in goals[:_MAX_GOALS] if next(_made_of(*goal, rows, smallest), None)], rows)
+
+
+def _made_of(invoice, goal, rows, smallest):
+    """Welche dieser Sätze ergeben zusammen genau ``goal``? Je Fund ihr Tupel, zuerst möglichst wenige. Zusammen gehören nur Sätze mit derselben Beleg-Nr. und solche ohne eine: Aus vielen
+    runden Beträgen ergäbe sich sonst fast jeder."""
+    alike = defaultdict(list)
+    for row in sorted(rows, key=lambda row: _rank(row, invoice)):
+        alike[row.label].append(row)
+    groups = [(label, same + alike[None] if label is not None else same) for label, same in list(alike.items())]
+    tries = chain.from_iterable(takewhile(lambda used, label=label: used[0].label == label, combinations(some, size))
+                                for size in range(smallest, max((len(some) for _label, some in groups), default=0) + 1) for label, some in groups if len(some) >= size)
+    return (used for used in islice(tries, _MAX_TRIES) if _adds_up(used, goal))
+
+
+def _adds_up(rows, goal):
+    """Ergeben diese Sätze die Zuordnung? Verglichen wird wie im Import."""
+    return same_amount(sum(row.minor for row in rows), goal)
+
+
+def _without(rows, used):
+    rows = list(rows)
+    for row in used:
+        rows.remove(row)
+    return rows
+
+
 class InvoicePaymentsMixin:
     # ── Bausteine ────────────────────────────────────────────────────────────
     def _recalc_invoice(self, conn, invoice_id, adjust_status=True, today=None):
@@ -873,7 +992,8 @@ class InvoicePaymentsMixin:
 
             Betrag − MAX(Σ Zuordnungen, Σ bankwirksame Buchungssätze darunter)
 
-        Die EINE Formel für Zuordnung, Kandidatenlisten und Kontakt-Guthaben. Der Rest kann
+        Mehr ist nie frei. Passt zu einer Zuordnung kein Satz, ist es weniger: Das rechnet ``_movement_rests``, und jede Stelle,
+        die den freien Rest nennt, nimmt das Kleinere (``_booking_free_minor``, ``get_unallocated_bank_bookings``). Der Rest kann
         negativ sein (überbucht). Bankwirksam: ``db.matching.is_bank_effective``. Für einen Ausgang gilt
         ``_outgoing_free_minor``."""
         effective, params = InvoicePaymentsMixin._bank_effective_sql(bank_coa_ids)
@@ -885,12 +1005,94 @@ class InvoicePaymentsMixin:
                 f'AND {effective}), 0))')
         return expr, params
 
-    def _booking_free_minor(self, conn, booking_id, bank_coa_ids):
-        """Freier Rest einer Bankbewegung in Minor Units (siehe ``_free_minor_sql``)."""
+    def _movement_rests(self, conn, bank_coa_ids, booking_id=None, invoice_id=None):
+        """Die Bankbewegungen mit Zuordnungen: ``{ID: Rest}``, am Stand der Verbindung ``conn``. ``booking_id``: nur diese Bewegung, ``invoice_id``: nur die dieser Rechnung. Nur bei ihnen kann
+        der freie Rest kleiner sein, als ``_free_minor_sql`` sagt.
+
+        Eine Zuordnung, zu der unter der Bewegung kein Satz passt (:func:`rows_missing`), ist anderes Geld als die Sätze und zählt zu ihnen dazu: Entfernt der Nutzer den importierten Satz einer
+        Zahlung, bleibt ihre Zuordnung an der Bewegung, und ihr Geld bezahlte sonst eine zweite Rechnung. Zu einer Zuordnung der App gehören ihre markierten Sätze, die mit ihr gehen.
+
+        **Im Zweifel ist Geld nicht frei – aber auch kein Befund.** ``overbooked`` zählt nur, was mindestens fehlt, und nur an einer Bewegung mit importierten Sätzen, der die App etwas
+        zugeordnet hat: Was jemand von Hand gebucht hat, kann eine Zuordnung enthalten, ohne ihren Betrag zu tragen, und was allein der Import so führt, nennt er selbst.
+
+        Die Wirkung eines Satzes ist die, mit der auch ``_free_minor_sql`` und ``_outgoing_free_minor`` rechnen: bei einem Eingang sein Betrag, wenn er bankwirksam ist, bei einem Ausgang
+        ``bank_effect``. Vier Abfragen, unabhängig von der Zahl der Bewegungen."""
+        movements = self._allocated_movements(conn, booking_id, invoice_id)
+        by_app = {bank_id: {row.label for row in movement.rows if row.by_app} for bank_id, movement in movements.items()}
+        waiting = {bank_id: {invoice: minor for invoice, minor in movement.paid.items() if invoice not in by_app[bank_id]} for bank_id, movement in movements.items()}
+        account_coas = self._account_coa_sets(conn.cursor()) if movements else {}
+        detached = self._detached_rows(conn, movements, waiting, account_coas) if any(waiting.values()) else {}
+
+        def rest(bank_id, movement):
+            sign = -1 if movement.amount < 0 else 1
+            own_coas = account_coas.get(movement.account_id)
+            transit = settled_transit_coa_ids([row[:4] for row in movement.rows], own_coas, bank_coa_ids) if sign < 0 else ()
+
+            def effect(row):
+                if sign < 0:
+                    return -bank_effect(*row[:4], own_coas, bank_coa_ids, transit)
+                return row.amount if is_bank_effective(row.coa_id, row.counter_coa_id, bank_coa_ids) else 0
+            goals = {invoice: minor * sign for invoice, minor in waiting[bank_id].items()}
+            there = [(row.own or row.label, effect(row)) for row in movement.rows if not row.by_app and (row.own is None or row.own in goals)]
+            unbooked = movement.amount * sign - sum(map(effect, movement.rows))
+            free = max(0, unbooked - sum(rows_missing(goals, there, [(row.label, effect(row)) for row in detached.get(bank_id, ())]).values()))
+            surely = rows_missing(goals, there, at_least=True) if by_app[bank_id] and any(row.imported for row in movement.rows) else {}
+            return Rest(movement.amount, free, {invoice: movement.paid[invoice] for invoice in surely} if sum(surely.values()) - unbooked >= PAID_RESIDUE else {})
+        return {bank_id: rest(bank_id, movement) for bank_id, movement in movements.items()}
+
+    @staticmethod
+    def _allocated_movements(conn, booking_id=None, invoice_id=None):
+        """Die Bankbewegungen mit Zuordnungen und den Sätzen darunter: ``{ID: _Movement}``. Eine Bewegung mit einem Betrag, der keine ganze Zahl ist, fehlt."""
+        place, params = (('= ?', (booking_id,)) if booking_id is not None else ('IN (SELECT BookingID FROM InvoicePayments WHERE InvoiceID = ?)', (invoice_id,)) if invoice_id is not None
+                         else ('IN (SELECT BookingID FROM InvoicePayments)', ()))
+        movements = {}
+        for bank_id, amount, account_id, invoice, minor in conn.execute(
+                'SELECT b.ID, b.Amount, b.Account_ID, ip.InvoiceID, SUM(ip.Amount) FROM InvoicePayments ip CROSS JOIN Bookings b ON b.ID = ip.BookingID '
+                f"WHERE b.BookingType = 'bank' AND ip.BookingID {place} GROUP BY b.ID, ip.InvoiceID", params):
+            movements.setdefault(bank_id, _Movement(amount, account_id, {}, [])).paid[invoice] = minor
+        if not movements:
+            return {}
+        for bank_id, *row, status, own, source in conn.execute(
+                f'SELECT k.ParentBooking_ID, k.EntryForm, k.Amount, k.COA_ID, k.CounterCOA_ID, k.SourceGroup, {_ROW_LABEL.format("k")}, k.Status, '
+                'o.InvoiceID, s.Booking_ID FROM Bookings k LEFT JOIN (SELECT BookingID, MIN(InvoiceID) AS InvoiceID FROM InvoicePayments GROUP BY BookingID) o ON o.BookingID = k.ID '
+                f'LEFT JOIN Invoices i ON i.InvoiceNumber = k.DocumentNumber AND {_IS_INVOICE} LEFT JOIN BookingSources s ON s.Booking_ID = k.ID WHERE k.ParentBooking_ID {place}', params):
+            if bank_id in movements:
+                movements[bank_id].rows.append(_MovementRow(*row, status == PAYMENT_MARK, own, bool(row[4]) or source is not None))
+        return {bank_id: movement for bank_id, movement in movements.items()
+                if all(type(minor) is int for minor in (movement.amount, *movement.paid.values(), *(row.amount for row in movement.rows)))}
+
+    @staticmethod
+    def _detached_rows(conn, movements, waiting, account_coas):
+        """Die Sätze, die der Nutzer von diesen Bewegungen gelöst hat (``{ID: [_MovementRow]}``): Sätze einer Quelle, die allein stehen, ohne eigene Zuordnung, auf dem Konto der Bewegung (oder nicht
+        ganz kontiert) – und aus demselben Vorgang wie ein Satz unter ihr oder mit der Nummer einer Rechnung, die auf ihren Satz wartet (``waiting``: ``{ID: {Rechnung: zugeordnet}}``). Woher
+        ein gelöster Satz kam, steht nirgends. Hängt er inzwischen unter einer anderen Bewegung, ist er deren Geld."""
+        by_group, by_invoice, found = defaultdict(set), defaultdict(set), defaultdict(list)
+        for bank_id, invoices in waiting.items():
+            for invoice in invoices:
+                by_invoice[invoice].add(bank_id)
+            for row in movements[bank_id].rows:
+                by_group[row.group].add(bank_id)
+        for *row, label in conn.execute(
+                f'SELECT r.EntryForm, r.Amount, r.COA_ID, r.CounterCOA_ID, r.SourceGroup, {_ROW_LABEL.format("r")} FROM Bookings r LEFT JOIN Invoices i ON i.InvoiceNumber = r.DocumentNumber AND {_IS_INVOICE} '
+                "WHERE r.ParentBooking_ID IS NULL AND r.BookingType = 'entry' AND r.SourceGroup <> '' AND r.ID NOT IN (SELECT BookingID FROM InvoicePayments WHERE BookingID IS NOT NULL)"):
+            row = _MovementRow(*row, label, False, None, True)
+            for bank_id in by_group.get(row.group, set()) | by_invoice.get(label, set()) if type(row.amount) is int else ():
+                own_coas = account_coas.get(movements[bank_id].account_id)
+                if not own_coas or None in (row.coa_id, row.counter_coa_id) or not own_coas.isdisjoint((row.coa_id, row.counter_coa_id)):
+                    found[bank_id].append(row)
+        return found
+
+    def _booking_free_minor(self, conn, booking_id, bank_coa_ids, formula_only=False):
+        """Freier Rest eines Zahlungseingangs in Minor Units: ``_free_minor_sql`` und, ohne ``formula_only``, höchstens ``_movement_rests``."""
         expr, params = self._free_minor_sql(bank_coa_ids)
         row = conn.execute(f'SELECT {expr} FROM Bookings b WHERE b.ID = ?',
                            params + [booking_id]).fetchone()
-        return row[0] if row and row[0] is not None else 0
+        free = row[0] if row and row[0] is not None else 0
+        if formula_only:
+            return free
+        for rest in self._movement_rests(conn, bank_coa_ids, booking_id=booking_id).values():
+            free = min(free, rest.free)
+        return free
 
     def _outgoing_free_minor(self, conn, bank_coa_ids, booking_id=None, contact_id=None):
         """Die ausgehenden Bankbewegungen (Betrag < 0) mit ihrem freien Rest in Minor Units – der Stand der Verbindung ``conn``
@@ -898,7 +1100,8 @@ class InvoicePaymentsMixin:
         ``Frei`` ist positiv; ≤ 0 heißt ausgeschöpft oder überbucht. ``booking_id`` und ``contact_id`` schränken auf diese
         Bewegung bzw. die Bewegungen dieses Kontakts ein. ``bank_coa_ids``: die eigenen Bankkonten.
 
-        Frei ist ``|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze darunter)``. Die Wirkung eines Satzes auf das Konto der
+        Frei ist ``|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze darunter)``, und weniger, wo zu einer Zuordnung
+        kein Satz passt (``_movement_rests``, wie beim Eingang). Die Wirkung eines Satzes auf das Konto der
         Bewegung ist die, mit der die Split-Summe rechnet (``db.matching.bank_effect``): ein Spiegel mit bekannter Lesart
         (``mirror_coa``/``mirror_counter``) wirkt nach seiner Position auf dem Konto der Bewegung – der Import-Spiegel „1810 an
         1800“ mit +50 unter einem Ausgang über 50 verbraucht ihn –, jeder andere Satz zählt mit seinem Betrag, wenn er ein
@@ -927,6 +1130,7 @@ class InvoicePaymentsMixin:
                 f'JOIN Bookings b ON b.ID = k.ParentBooking_ID WHERE {where}', params):
             rows_of[parent].append((form, amount, coa_id, counter_coa_id))
         account_coas = self._account_coa_sets(conn.cursor())
+        rests = self._movement_rests(conn, bank_coa_ids, booking_id=booking_id)
         result = []
         for ident, date, recipient, contact, amount, account_id in movements:
             parent_coas = account_coas.get(account_id)
@@ -936,6 +1140,8 @@ class InvoicePaymentsMixin:
             # nie mehr frei als der Betrag der Bewegung (eine positive Zuordnung unter einem Ausgang – die Bewegung wurde nach
             # der Zahlung umgedreht – machte ihn sonst „freier“, als er ist)
             free = min(-amount - max(-allocated.get(ident, 0), -effect), -amount)
+            if ident in rests:
+                free = min(free, rests[ident].free)
             result.append((ident, date, recipient, contact, amount, free))
         return result
 
@@ -1686,7 +1892,7 @@ class InvoicePaymentsMixin:
             result = self._assign_in_tx(tx, invoice_id, booking_id, requested, ctx, exact=exact)
         return result
 
-    def _assign_in_tx(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled=False, exact=False):
+    def _assign_in_tx(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled=False, exact=False, again=False):
         """Der Teil von ``assign_invoice_payment``, der in einer Transaktion läuft: prüfen, die Zuordnung und
         ihre Buchungssätze schreiben, die Rechnung neu rechnen. ``tx`` hat die Schreibsperre schon (``BEGIN
         IMMEDIATE`` – der Aufrufer holt sie); der Baustein committet nie. Er wird vom Umzug der Zahlungen beim
@@ -1708,6 +1914,8 @@ class InvoicePaymentsMixin:
         Stornorechnung) nimmt die Zuordnung an – nur für den Rest, der beim Umzug an der stornierten Rechnung bleibt.
         ``exact``: ``requested`` ist ein Betrag, der genau so zugeordnet werden muss – würde am frisch gelesenen Stand weniger zugeordnet (Rest der Rechnung oder freier Rest der Bewegung sind
         kleiner), lehnt der Baustein mit ``PAYMENT_STATE_CHANGED`` ab, vor dem ersten Schreiben.
+        ``again``: Umzug und Neuaufbau schreiben eine Zuordnung neu, die sie eben entfernt haben. Ihr Geld ist da, auch wenn zu einer anderen Zuordnung der Bewegung kein Satz passt: Der freie
+        Rest ist der nach ``_free_minor_sql`` allein.
 
         **Das Kennzeichen des Belegs und der Kontext müssen zusammenpassen:** Trägt der Beleg ``MixedTaxRates`` = 1, braucht der Kontext
         ``mixed`` – sonst (ein Kontext von Neuaufbau oder Umzug, die so einen Beleg nicht je Satz buchen, oder ein Beleg, der inzwischen gekennzeichnet
@@ -1752,7 +1960,7 @@ class InvoicePaymentsMixin:
         paid = conn.execute(f'SELECT COALESCE(SUM({settled_sql()}), 0) FROM InvoicePayments '
                             'WHERE InvoiceID = ?', (invoice_id,)).fetchone()[0]
         due = gross - paid
-        free = self._booking_free_minor(conn, booking_id, ctx['bank_coa_ids'])
+        free = self._booking_free_minor(conn, booking_id, ctx['bank_coa_ids'], again)
         alloc = min(due, free, due if requested is None else requested)
         if alloc <= 0:
             return _refused(NOTHING_TO_ASSIGN_MESSAGE)
@@ -3185,13 +3393,13 @@ class InvoicePaymentsMixin:
             try:
                 conn.execute('SAVEPOINT payment_move')
                 self._unassign(conn, pay_id, refill=False)
-                rebooked = booked(self._assign_in_tx(tx, new_id, bank_id, part, new_context), part)
+                rebooked = booked(self._assign_in_tx(tx, new_id, bank_id, part, new_context, again=True), part)
                 if rebooked and amount > part:
                     rebooked = booked(self._assign_in_tx(
                         tx, old_id, bank_id, amount - part,
                         {'tax_rate': old_rate, 'account_id': account_id, 'bank_coa': move['bank_coas'][account_id],
                          'revenue_coa': revenue_coa_old, 'bank_coa_ids': move['bank_coa_ids']},
-                        allow_cancelled=True), amount - part)
+                        allow_cancelled=True, again=True), amount - part)
                 if rebooked:
                     self._backfill_in(conn, bank_id, **self._movement_traces(conn, new_id, bank_id, revenue_coa_new))
                 else:
@@ -3258,6 +3466,9 @@ class InvoicePaymentsMixin:
                                  Bankbewegung;
         * ``duplicate_payment``  dasselbe Paar (Rechnung, Bewegung) mehrfach zugeordnet;
         * ``outgoing_payment``   Zuordnung auf einen Ausgang;
+        * ``movement_overbooked`` von einer Bewegung ist mehr vergeben, als sie hat (``_movement_rests``): Der importierte Satz einer
+                                 Zahlung ist gelöst oder gelöscht, und ihr Geld ist noch einmal vergeben. Genannt an der Rechnung dieser
+                                 Zahlung, mit ``invoice_id`` an dieser;
         * ``status_unsent``      Forderung gebucht, Status aber Entwurf/abgeschlossen;
         * ``amount_due_mismatch`` offener Rest passt nicht zu den Zuordnungen (Geld plus Skonto), oder sie überzahlen die Rechnung oder gehen in
                                   die Gegenrichtung;
@@ -3330,7 +3541,7 @@ class InvoicePaymentsMixin:
         debtor = self.DEBTOR_ACCOUNT_NUMBER
         waiting = tuple(number for number, _name in self.OPEN_REVENUE_ACCOUNTS.values())
         cursor = conn.cursor()
-        is_invoice = "(i.DocumentType = 'invoice' OR i.DocumentType IS NULL)"
+        is_invoice = _IS_INVOICE
         only = ' AND i.ID = ?' if invoice_id is not None else ''
         only_params = [invoice_id] if invoice_id is not None else []
         # Bankbewegung mit Sätzen aus dem Quellsystem (WISO): die Sätze gehören dem Import
@@ -3475,6 +3686,14 @@ class InvoicePaymentsMixin:
             add('outgoing_payment', inv, number,
                 f'Zuordnung #{pay_id}: Bewegung #{bank_id} ist ein Ausgang ({euro(bank_amount)}), '
                 f'zugeordnet sind {euro(amount)}.')
+
+        for bank_id, rest in sorted(self._movement_rests(conn, self._get_bank_coa_ids(cursor), invoice_id=invoice_id).items()):
+            numbers = dict(conn.execute('SELECT i.ID, i.InvoiceNumber FROM InvoicePayments ip JOIN Invoices i ON i.ID = ip.InvoiceID WHERE ip.BookingID = ?', (bank_id,))) if rest.overbooked else {}
+            for inv in sorted(numbers.keys() & rest.overbooked.keys(), key=numbers.get):
+                there = inv if invoice_id is None else invoice_id
+                add('movement_overbooked', there, numbers[there],
+                    f'Von Bewegung #{bank_id} ({euro(rest.amount)}) ist mehr vergeben, als sie hat: Zur Zuordnung der Rechnung {numbers[inv]} ({euro(rest.overbooked[inv])}) '
+                    'fehlt dort ein Buchungssatz.')
 
         for inv, number, status in conn.execute(
                 "SELECT i.ID, i.InvoiceNumber, i.Status FROM Invoices i "
@@ -3658,7 +3877,7 @@ class InvoicePaymentsMixin:
         sonst nichts – das Beispiel eines Belegs nach § 19 – ist kein Befund. Gelesen wird jede Position eines Belegs, der eine Momentaufnahme oder eine halbe trägt; ein Beleg
         ohne beides (der ganze Bestand) ist nie betroffen."""
         flagged = "typeof(i.MixedTaxRates) = 'integer' AND i.MixedTaxRates = 1"
-        is_invoice = "(i.DocumentType = 'invoice' OR i.DocumentType IS NULL)"
+        is_invoice = _IS_INVOICE
         only = ' AND i.ID = ?' if invoice_id is not None else ''
         only_params = [invoice_id] if invoice_id is not None else []
         findings = []

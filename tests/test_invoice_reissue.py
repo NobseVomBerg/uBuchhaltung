@@ -1834,8 +1834,8 @@ def test_a_wrong_amount_is_no_better_than_a_refusal(world, monkeypatch):
     db = world.db
     original = type(db)._assign_in_tx
 
-    def writes_less(self, tx, invoice_id, booking_id, requested, ctx, allow_cancelled=False):
-        return original(self, tx, invoice_id, booking_id, requested - 10000, ctx, allow_cancelled)
+    def writes_less(self, tx, invoice_id, booking_id, requested, ctx, **options):
+        return original(self, tx, invoice_id, booking_id, requested - 10000, ctx, **options)
     monkeypatch.setattr(type(db), '_assign_in_tx', writes_less)
 
     stays_untouched(s, not_moved(REASON_REBOOK))
@@ -2610,3 +2610,19 @@ def test_the_check_list_reads_the_receivables_of_the_app_once_so_the_number_of_s
     assert _storno_findings(db.find_payment_inconsistencies(by_number['S1'])) == [('storno_counter_mismatch', 'P1')]
     assert _storno_findings(db.find_payment_inconsistencies(by_number['L2'])) == [('legacy_cancelled_open', 'L2')]
     assert _storno_findings(db.find_payment_inconsistencies(by_number['P0'])) == []
+
+
+def test_a_payment_moves_beside_an_assignment_without_a_row(world, monkeypatch):
+    """200 € Eingang: 50 € zahlen die stornierte Rechnung, 150 € sind von Hand in einem Satz gebucht, darin 81 € einer anderen Rechnung (Zuordnung ohne markierte Sätze, alter Bestand).
+    Im Zweifel ist davon nichts frei – die 50 € sind es, denn sie wechseln nur die Rechnung."""
+    db, r1 = world.db, sent(world)
+    booking = db.insert_booking('2026-07-01', 200.0, booking_type='bank', account_id=world.bank, recipient_client=CUSTOMER_TEXT)
+    ok, error = handlers.link_booking_to_invoice_capped(db, r1, booking, 50.0)
+    assert ok, error
+    db.link_invoice_to_transaction(sent(world, number='ALT'), booking, 81.0)
+    db.insert_booking('2026-07-01', 150.0, coa_id=db.get_coa_id_by_account_number(1800), counter_coa_id=db.get_coa_id_by_account_number(4400), booking_type='entry', parent_booking_id=booking)
+    cancel(world, r1, '2026-07-02')
+    r2 = reissue(db, r1, monkeypatch)
+    code, _body = set_invoice_status(r2, 'sent')
+    assert code == 200
+    assert [row['InvoiceID'] for row in query_rows(db, 'SELECT InvoiceID FROM InvoicePayments WHERE Amount = 500000 AND BookingID = ?', booking)] == [r2]

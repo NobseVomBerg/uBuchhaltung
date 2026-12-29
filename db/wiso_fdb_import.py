@@ -2356,7 +2356,7 @@ class WisoFdbImportMixin:
     @staticmethod
     def _overbooked_payments(conn, line_of, strange, astray, in_file, noted, due, numbers, kept):
         """Die Hinweise zu den Buchungen, an denen nach dem Lauf mehr hängt, als sie verteilen können (:func:`db.wiso_payments.overbooked`) – am
-        fertigen Stand, wie immer er entstand: Hat der Nutzer einen Satz von seiner Bewegung gelöst, ist deren Geld in der App wieder frei.
+        fertigen Stand, wie immer er entstand: durch ältere Versionen, durch einen Satz, den der Nutzer von seiner Bewegung gelöst hat.
 
         Zu einer Bewegung zählen auch die Zuordnungen an den Sätzen darunter und an denen, die die Datei ihr gibt (``line_of``). Genannt wird sie nur, wenn eine
         Rechnung der Datei daran hängt (``in_file``) und eine Zuordnung, die nicht aus der Datei folgt (``strange``) oder die nur die App so führt (``astray``: Sie
