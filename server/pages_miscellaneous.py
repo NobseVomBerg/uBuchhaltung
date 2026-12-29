@@ -24,7 +24,7 @@ from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
 from .handlers import LEFTOVERS_CONFIRM_WORD, MAX_UPLOAD_BODY, WISO_TEXT_DEMO_REFUSED
-from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, script, script_json
+from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, on, script
 from .period import parse_iso_date
 
 
@@ -721,10 +721,8 @@ def _backup_table(can_delete):
         delete = ''
         if can_delete:
             note = ' Über sie führt der Weg zurück auf die Version vor der Umstellung.' if entry.kind == 'migration' else ''
-            question = _html.escape(script_json(f'Sicherung {entry.name} wirklich löschen?{note}'), quote=True)
-            file = _html.escape(script_json(entry.name), quote=True)
-            delete = (' <button type="button" class="coloredButton btn-sm bg-red" '
-                      f'onclick="appConfirmPost(\'/backup/delete\', {question}, {{file: {file}}})">Löschen</button>')
+            ask = on('click', 'appConfirmPost', '/backup/delete', f'Sicherung {entry.name} wirklich löschen?{note}', {'file': entry.name})
+            delete = f' <button type="button" class="coloredButton btn-sm bg-red" {ask}>Löschen</button>'
         s += (f'<tr><td>{_html.escape(entry.name)}</td><td>{_html.escape(kind)}</td>'
               f'<td>{_html.escape(_date_label(entry.mtime))}</td>'
               f'<td class="num">{_html.escape(_size_label(entry.size))}</td>'
@@ -750,7 +748,7 @@ def _restore_form():
         <p>Stellt ein Archiv aus <code>backup/</code> im Benutzerverzeichnis wieder her.
         Sicherungen mit „nur DB“ lassen sich nur ohne „vorher löschen“ zurückspielen.</p>
         <form method="POST" action="/backup/restore"
-              onsubmit="return confirm('Backup wirklich wiederherstellen? Aktuelle Daten werden ersetzt!')">
+              {on('submit', 'appAsk', 'Backup wirklich wiederherstellen? Aktuelle Daten werden ersetzt!')}>
             <div class="rowWithObjects">Archiv:&nbsp;<select name="archive">{options}</select></div>
             <div class="rowWithObjects">
                 <label><input type="radio" name="mode" value="wipe"> vorhandene Daten vorher löschen</label>
@@ -1298,13 +1296,12 @@ def _leftovers_box(user_dir, db):
         <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>
     </div>
     '''
-    question = _html.escape(script_json(LEFTOVERS_QUESTION), quote=True)
     word = _html.escape(LEFTOVERS_CONFIRM_WORD)
     return f'''
     <div class="rectRounded">
         <h2>Reste abgebrochener Wiederherstellungen</h2>
         <p class="hint">{_html.escape(LEFTOVERS_HINT)}</p>
-        <form method="POST" action="/backup/leftovers/remove" onsubmit="return confirm({question})">
+        <form method="POST" action="/backup/leftovers/remove" {on('submit', 'appAsk', LEFTOVERS_QUESTION)}>
             {table}
             {copies}
             <div class="rowWithObjects"><label>Zur Bestätigung <strong>{word}</strong> eintippen:&nbsp;
@@ -1355,7 +1352,6 @@ def _reset_box(db):
                 f'        <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>\n    </div>\n    ')
     counts = db.reset_stock_preview()
     goes = ', '.join(f'{_html.escape(label)} ({_html.escape(str(int(counts[key])))})' for label, key in RESET_GOES)
-    question = _html.escape(script_json(RESET_QUESTION), quote=True)
     word = _html.escape(_stock_reset.CONFIRM_WORD)
     return f'''
     <div class="rectRounded">
@@ -1363,7 +1359,7 @@ def _reset_box(db):
         <p>{_html.escape(RESET_INTRO)}</p>
         <p>Gelöscht werden: {goes}. {_html.escape(RESET_FILES)}</p>
         <p class="hint">{_html.escape(RESET_KEEPS)}</p>
-        <form method="POST" action="/data/reset" onsubmit="return confirm({question})">
+        <form method="POST" action="/data/reset" {on('submit', 'appAsk', RESET_QUESTION)}>
             <div class="rowWithObjects"><label>Zur Bestätigung <strong>{word}</strong> eintippen:&nbsp;
                 <input type="text" name="confirm_word" required autocomplete="off" spellcheck="false"></label></div>
             <br>

@@ -7,6 +7,9 @@
 var SUGGEST_DATA = JSON.parse(document.getElementById('suggest_data').textContent);
 var SUGGEST_IS_BANK = SUGGEST_DATA.isBank, SUGGEST_TX_ID = SUGGEST_DATA.id;
 
+// „Übernehmen“ neben der Auswahl der Rechnung: nur der Wert der Auswahl, kein Speichern
+function suggestInvoice(button, id) { button.form.elements['invoice_id'].value = String(id); }
+
 function suggestNote(msg, cls) {
     const el = document.getElementById('suggestNote');
     el.textContent = msg || '';

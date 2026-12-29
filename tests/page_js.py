@@ -27,7 +27,7 @@ Skripte der Seite global anlegen:
 
 Markup setzt ein Skript nie direkt ein (``innerHTML = …`` wirft, ``tests/js_dom.py``). Fertiges HTML des Servers – eine Antwort oder ein Datenblock der Seite (``<script type="text/html">``)
 – liest es mit ``DOMParser`` und holt die Knoten mit ``document.importNode`` herüber. Skripte darin laufen nicht; eines, das mit ``createElement`` entsteht und eingesetzt wird, läuft,
-sobald es geladen ist. Skript im Quelltext der Seite ist ein Fehler: Es steht in Dateien (``static/js``).
+sobald es geladen ist. Skript im Quelltext der Seite oder in einem Attribut ist ein Fehler: Es steht in Dateien (``static/js``), und was ein Element tut, nennt ``pages.on``.
 
 Ein Feld gehört wie im Browser dem Formular, das beim Lesen offen war – auch außerhalb seines Teilbaums. Zahl-, Datums- und Uhrzeitfelder verwerfen, was sie
 nicht lesen; eine Auswahl ohne passenden Eintrag ist leer und wird nicht mitgeschickt. Ohne Node überspringt ``NO_NODE`` den Test.
@@ -137,9 +137,7 @@ function grow(parent, node) {
   node.children.forEach(child => grow(element, child));
   if (node.owner !== null) owners.set(element, node.owner);
   if (['input', 'select', 'textarea', 'button'].includes(node.tag)) asControl(element);
-  for (const [name, value] of node.attrs) {
-    if (name.startsWith('on')) element.addEventListener(name.slice(2), event => vm.runInContext('(function (event) {' + value + '\n})', context).call(element, event));
-  }
+  for (const [name, value] of node.attrs) if (name.startsWith('on') || (value || '').startsWith('javascript:')) throw new Error('Skript im Attribut ' + name + ': ' + value);
 }
 
 // ── Markup vom Server ────────────────────────────────────────────────────────
@@ -250,14 +248,16 @@ async function settled() {
 }
 
 function fire(type, target, extra = {}) {
-  const event = Object.assign({type, target, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }}, extra);
-  (captured[type] || []).forEach(listener => listener(event));
   const path = [];
   for (let at = target; at; at = at.parentNode) path.push(at);
   if (path[path.length - 1] !== document) path.push(document);
+  const event = Object.assign({type, target, bubbles: !['focus', 'blur'].includes(type), defaultPrevented: false, cancelBubble: false, composedPath: () => [...path],
+                               preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.cancelBubble = true; }}, extra);
+  (captured[type] || []).forEach(listener => listener(event));
+  if (event.cancelBubble) return event;
   for (const holder of path) {
     for (const listener of (holder.listeners && holder.listeners[type]) || []) listener.call(holder, event);
-    if (event.stopped) break;
+    if (event.cancelBubble) break;
   }
   return event;
 }

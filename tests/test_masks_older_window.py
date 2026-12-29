@@ -30,7 +30,7 @@ from server.pages_receipts import PageReceiptEdit, PageReceipts
 from server.pages_masterdata import PageSkr
 from server.pages_tax_rates import PageTaxRates
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import calls, Dom
 from tests.entry_form_helpers import coa
 from tests.entry_form_roundtrip import adopt_row, open_form
 from tests.http_client import get, own_origin, post, send
@@ -527,10 +527,10 @@ def test_a_page_never_shows_older_values_than_its_state_of_a_document(world, mon
 def test_switching_a_tax_rate_off_twice_leaves_it_off(site):
     entry = site.db.fetch_tax_rates()[1]
     link = f'/masterdata/taxrates/toggle?id={entry.id}&on=0'
-    assert f"appPost('{link}')" in PageTaxRates(site.db)
+    assert f"appPost('{link}')" in calls(PageTaxRates(site.db))
     for _ in range(2):
         assert site.post(link).status == 303 and site.db.get_tax_rate(entry.id).active is False
-    assert f"appPost('{link[:-1]}1')" in PageTaxRates(site.db)
+    assert f"appPost('{link[:-1]}1')" in calls(PageTaxRates(site.db))
     for _ in range(2):
         assert site.post(link[:-1] + '1').status == 303 and site.db.get_tax_rate(entry.id).active is True
 
@@ -539,7 +539,7 @@ def test_hiding_an_account_twice_leaves_it_hidden(site):
     account = site.db.fetch_chart_of_accounts()[0][0]
     visible = lambda: {line[0]: line[7] for line in site.db.fetch_chart_of_accounts()}[account]
     for on in (0, 1):
-        assert f'toggleSkrMenu({account}, {on})' in PageSkr(site.db)
+        assert f'toggleSkrMenu({account}, {on})' in calls(PageSkr(site.db))
         for _ in range(2):
             assert site.post(f'/masterdata/skr/togglemenu?id={account}&on={on}').status == 303 and visible() == on
 

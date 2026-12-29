@@ -18,6 +18,7 @@ import userctx
 from db import numbering
 from server.handlers import SUGGEST_ONLY_INVOICES, handle_add_transaction, handle_transaction_suggest, link_booking_to_invoice_capped
 from server.pages_transactions import PageTransactions
+from tests.dom_helpers import calls
 from tests.invoice_world import build_world, make_invoice, set_invoice_status
 
 
@@ -614,6 +615,6 @@ def test_form_offers_the_suggestion_button(tmp_db):
     bk = tmp_db.insert_booking('2026-02-15', -10.00,
                                recipient_client='Partner', booking_type='entry')
     html = PageTransactions(tmp_db, edit_transaction_id=bk)
-    assert 'applySuggestion()' in html
+    assert 'applySuggestion()' in calls(html)
     assert 'Vorschlag</button>' in html
     assert 'name="suggest_range_id"' in html

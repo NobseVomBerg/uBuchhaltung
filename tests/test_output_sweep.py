@@ -14,7 +14,7 @@ echten Server (Port 0) ab:
 * ``test_every_page_shows_stored_values_only_escaped``: jede Seite (``PAGES``) ohne Angaben, mit einem Zeitraum über alle Jahre und mit dem Zeitraum des
   Demo-Monats, dazu die Meldungen der Adresse (``error``, ``err``, ``msg``) mit derselben Nutzlast. Die Antwort ist HTML mit Status 200; sie enthält das
   Element der Nutzlast nicht (``<xq…>``), kein Element trägt ein Attribut, das mit ``data-xq`` beginnt (das Ende eines Attributs, aus dem ein Wert
-  ausbrach), und kein Ereignis-Attribut (``onclick`` …) trägt das Element der Nutzlast als Text. Die Meldung nennt Seite und Spalte. Dazu die Gegenprobe:
+  ausbrach). Die Meldung nennt Seite und Spalte. Der Aufbau ist heil, und kein Skript steht im Quelltext oder in einem Attribut (``markup_problems``). Dazu die Gegenprobe:
   Was eine Seite zeigen soll (``Page.shows``, je Bestand auch ``Page.shows_all`` und ``Page.shows_branches``), steht maskiert auf ihr – sonst prüfte der
   Durchlauf nichts; eine Seite, die keinen gespeicherten Wert zeigt, sagt warum (``Page.static``) und zeigt wirklich keinen.
   Auf derselben Antwort: Jedes Formular beginnt und endet im selben Element (``torn_forms``) – sonst verliert es seine Felder, sobald ein Skript die Seite
@@ -56,7 +56,7 @@ import userctx
 from receipt_reading import READER_VERSION
 from server import app as server_app
 from server import pages_trips, pages_worktime
-from server.pages import script_json
+from server.pages import on, script, script_json
 from server.pages_login import PageLogin
 from server.pages_mobile import PageMobileLogin
 from server.pages_setup import PageSetupStart
@@ -411,21 +411,17 @@ def _column(tags, number):
 
 def _raw_findings(text, tags):
     """Was die Seite aus der Nutzlast roh übernommen hat – ``{Spalte: {Art, …}}``: ein Element der Nutzlast im Text oder im Skript (``im Text``,
-    ``als Element``), ein Attribut, das aus dem Wert ausbrach (``als Attribut``), oder ein Element der Nutzlast im Wert eines Ereignis-Attributs
-    (``im Skript von onclick``): Der Browser löst dort ein maskiertes Zeichen wieder auf, ein Wert gehört in Adressen und JSON, nicht als Text hinein."""
+    ``als Element``) oder ein Attribut, das aus dem Wert ausbrach (``als Attribut``)."""
     found = {}
     for number in RAW_ELEMENT.findall(text):
         found.setdefault(_column(tags, number), set()).add('im Text')
     for tag, attributes in Dom(text).tags:
         if re.fullmatch(r'xq[0-9]+|xqq', tag):
             found.setdefault(_column(tags, tag[2:]), set()).add('als Element')
-        for name, value in attributes.items():
+        for name in attributes:
             broken = re.fullmatch(r'data-xq[ab]([0-9]+|q)', name)
             if broken:
                 found.setdefault(_column(tags, broken.group(1)), set()).add(f'als Attribut von <{tag}>')
-            handler = re.search(r'<xq([0-9]+|q)>', value or '') if name.startswith('on') else None
-            if handler:
-                found.setdefault(_column(tags, handler.group(1)), set()).add(f'im Skript von {name} an <{tag}>')
     return found
 
 
@@ -456,15 +452,14 @@ def test_the_check_recognises_raw_values_and_accepts_encoded_ones():
         'Text': f'<p>{raw}</p>',
         'Skript': f'<script>var a = "{raw}";</script>',
         'Attribut': '<td title="x" data-xqa1="1\' data-xqb1=\'1&">',
-        'Ereignis': f'<a onclick="f(\'{html.escape(raw)}\')">x</a>',
+        'Ereignis': f"""<a data-click='["f", {json.dumps(raw)}]'>x</a>""",
     }
     for name, document in broken.items():
         assert _raw_findings(document, tags).keys() == {'T.A'}, name
     clean = [
         f'<p>{html.escape(raw)}</p>', f'<td title="{html.escape(raw)}" data-x=\'{html.escape(raw)}\'>x</td>',
         f'<script>var a = {script_json(raw)};</script>',
-        f'<a onclick="{html.escape("go(" + script_json("/x?v=" + urllib.parse.quote(raw, safe="")) + ")")}">x</a>',
-        f'<a onclick="{html.escape("appDownload(" + script_json(raw) + ")")}">x</a>',
+        f'<a {on("click", "appGo", "/x?v=" + urllib.parse.quote(raw, safe=""))}>x</a>', f'<a {on("click", "appDownload", raw)}>x</a>',
     ]
     for document in clean:
         assert _raw_findings(document, tags) == {}, document
@@ -505,7 +500,12 @@ def test_the_pages_before_the_login_are_built_correctly_too(page):
     ('<script>var a = 1;</script><script type="module">let b;</script>', ['Skript im Quelltext']),
     ('<script src="/js/gibt_es_nicht.js?v=1.2.3"></script><script src="/receipts/a.js"></script>',
      ['Skript /js/gibt_es_nicht.js?v=1.2.3 gehört nicht zur App', 'Skript /receipts/a.js gehört nicht zur App']),
-], ids=['wohlgeformt', 'Daten', 'Ende-ohne-Anfang', 'Formular-über-Kästen', 'mitgeschlossen', 'offen', 'doppelte-id', 'Datei', 'Skript', 'fremde-Datei'])
+    ('<b onclick="f()">x</b><a href=" JavaScript:f()">x</a>', ['Skript im Attribut onclick', 'Skript im Attribut href']),
+    (f'<b {on("click", "eval", "1")}>x</b>', ['eval steht nicht in events.js']),
+    (f'{script("events")}<b {on("click", "reportFile", "pdf")}>x</b><b {on("change", "appGo", "/")}>x</b>{script("app")}', ['reportFile fehlt in den Skripten der Seite']),
+    (f'<form {on("submit", "appAsk", "Weg?")}><input name="csrf"></form><form><input name="csrf"></form>', ['Formular mit Rückfrage trägt sein Token selbst']),
+], ids=['wohlgeformt', 'Daten', 'Ende-ohne-Anfang', 'Formular-über-Kästen', 'mitgeschlossen', 'offen', 'doppelte-id', 'Datei', 'Skript', 'fremde-Datei',
+        'Ereignis-Attribut', 'unbekannte-Funktion', 'fehlende-Funktion', 'eigenes-Token'])
 def test_the_check_of_the_markup_finds_what_is_wrong(page, problems):
     assert markup_problems(page) == problems
 

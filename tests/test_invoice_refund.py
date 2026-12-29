@@ -44,7 +44,7 @@ from server.pages_contacts import PageContacts
 from server.pages_invoice import PageInvoice, REFUND_CONFIRM_QUESTION, revenue_coa_choice
 from server.pages_transactions import PageTransactions
 from tests.document_helpers import post_json
-from tests.dom_helpers import data_block, Dom, footer_function, shown_message
+from tests.dom_helpers import call, calls, data_block, Dom, footer_function, shown_message
 from tests.entry_form_roundtrip import add_row, differences, drop_row, open_form, snapshot as bookings_snapshot, submit
 from tests.http_client import FOREIGN_ORIGIN, get, post
 from tests.invoice_world import add_payment, columns, make_invoice, query_rows, run_sql, set_invoice_status
@@ -1941,7 +1941,7 @@ def refund_buttons(html):
     amounts = {a['id']: a['value'] for a in dom.all('input') if (a.get('id') or '').startswith('payAmount_')}
     found = []
     for button in dom.all('button'):
-        match = re.fullmatch(r'linkPayment\((\d+), this\)', button.get('onclick') or '')
+        match = re.fullmatch(r'linkPayment\((\d+), this\)', call(button) or '')
         if match:
             found.append((int(match.group(1)), amounts[f'payAmount_{match.group(1)}']))
     return found
@@ -1971,7 +1971,7 @@ def test_the_credit_note_page_offers_the_outgoing_movements_of_the_customer_firs
     assert '✓' in box                                                                          # Frei = Guthaben
     dom = Dom(html)
     assert dom.one('input', id='invoice_locked')['value'] == 'true'                           # die Seite bleibt schreibgeschützt
-    assert not any('saveInvoice' in (b.get('onclick') or '') for b in dom.all('button'))
+    assert not any('saveInvoice' in (call(b) or '') for b in dom.all('button'))
 
 
 def test_the_credit_note_page_without_credit_and_without_refunds_keeps_the_old_hint(world, monkeypatch):
@@ -2000,7 +2000,7 @@ def test_after_a_partial_refund_the_page_lists_it_with_removal_and_offers_the_re
     dom = Dom(box_of(html))
     assert (f'<td>2026-07-10</td><td><a href="/transactions/edit?id={first}">#{first} RÜ-1</a></td>'
             '<td class="num">-20,00 €</td>') in box_of(html)
-    assert any(a.get('onclick') == f'deletePayment({payment_id})' for a in dom.all('a'))
+    assert any(call(a) == f'deletePayment({payment_id})' for a in dom.all('a'))
     assert refund_buttons(html) == [(second, '30.00')]                                       # die schon zugeordnete fehlt
     row = '<tr><td>Storno:</td><td>Guthaben des Kunden: 30,00 € – Zahlungen auf die stornierte Rechnung</td></tr>'
     assert row in html and row in PageInvoice(db, {}, r1)
@@ -2032,7 +2032,7 @@ def test_after_a_full_refund_both_pages_say_so_and_the_credit_note_offers_only_t
     box = box_of(html)
     assert 'Das Guthaben ist vollständig erstattet.' in box and refund_buttons(html) == []
     assert 'Ausgehende Bankbewegung als Erstattung zuordnen' not in box
-    assert f'deletePayment({payment_id})' in box and other not in [b for b, _a in refund_buttons(html)]
+    assert f'deletePayment({payment_id})' in calls(box) and other not in [b for b, _a in refund_buttons(html)]
     assert box_of(PageInvoice(db, {}, r1)) is None                                           # die stornierte Rechnung hat keinen
     # eine nie erstattete Rechnung zeigt die Zeile nicht
     assert 'Guthaben vollständig' not in PageInvoice(db, {}, sent(world, number='T-400'))
@@ -2242,7 +2242,7 @@ def test_over_http_the_link_route_refunds_a_credit_note_and_the_delete_route_tak
     assert [r[2:4] for r in payment_rows(db, '26R001')] == [(-200000, None), (-200000, -31900)]
     assert query_rows(db, 'SELECT Contact_ID FROM Bookings WHERE ID = ?', bank) == [{'Contact_ID': books.cust}]
     page = get(server_port, f'/invoice?id={s1}').text
-    assert 'id="refund_box"' in page and 'Guthaben des Kunden: 30,00 €' in page and 'deletePayment(' in page
+    assert 'id="refund_box"' in page and 'Guthaben des Kunden: 30,00 €' in page and 'deletePayment' in page
     payment_id = db.get_invoice_payments(s1)[0][0]
 
     # die Zahlung lässt sich nicht entfernen, solange erstattet ist

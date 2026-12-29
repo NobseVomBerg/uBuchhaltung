@@ -57,12 +57,12 @@ from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_MAX_AGE_DAYS, DOCUMENT_TO
                       format_recon, format_whole, input_tax_date, is_calendar_quarter, is_input_tax_entry, period_label, quarter_end_month, tax_on_whole_euros,
                       ustva_filename, ustva_period, whole_euros)
 from money import FACTOR, from_minor, to_minor
-from server.pages import Header1
+from server.pages import Header1, on
 from server.pages_bwa import REPORT_PAGES, reports_submenu
 from server.pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR, PageUstva, UstvaQuery, input_tax_address, read_kind, read_ustva_pdf_query
 from server.period import MONTHS_ALWAYS, period_filter_widget
 from tests import susa_helpers as helpers
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, call, Dom
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.liquidity_helpers import random_books, two_banks
@@ -2802,12 +2802,12 @@ def test_the_page_shows_the_kind_form_with_the_chosen_value_and_the_pdf_button(d
         page = page_of(db, 2026, 3, kind, '2026-03-01', '2026-03-31')
         dom = Dom(page)
         assert dom.one('form', action='/ustva')['method'] == 'get'
-        assert [attrs['name'] for attrs in dom.all('select')] == ['art'] and dom.one('select', name='art')['onchange'] == 'this.form.submit()'
+        assert [attrs['name'] for attrs in dom.all('select')] == ['art'] and call(dom.one('select', name='art'), 'change') == 'appSend(this)'
         assert dom.one('input', type='hidden', name='from')['value'] == '2026-03-01' and dom.one('input', type='hidden', name='to')['value'] == '2026-03-31'
         options = [attrs for tag, attrs in dom.tags if tag == 'option']
         assert [attrs['value'] for attrs in options] == ['monat', 'quartal'] and [attrs['value'] for attrs in options if 'selected' in attrs] == [kind]
         assert 'Monat</option>' in page and 'Quartal</option>' in page and 'Anmeldezeitraum' in page and 'Anzeigen' not in page
-        assert 'onclick="reportFile(\'pdf\')"' in page and 'onclick="reportToggleAll()"' in page
+        assert on('click', 'reportFile', 'pdf') in page and on('click', 'reportToggleAll') in page
 
 
 def test_without_a_common_period_the_menu_row_holds_the_period_of_the_query(db):
@@ -2902,7 +2902,7 @@ def test_the_accounts_are_closed_at_first_and_belong_to_their_line(worlds):
     assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
     parents = {attrs['data-report-parent'] for attrs in children}
     assert parents == {'kz81', 'kz86', 'kz66'}
-    heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
+    heads = {call(attrs) for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
     assert heads == {f"reportToggle('{key}')" for key in parents}
     icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
     assert icons == {f'report-icon-{key}' for key in parents}

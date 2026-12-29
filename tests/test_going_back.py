@@ -16,6 +16,7 @@ from tests.dom_helpers import Dom, unmarked_choices
 from tests.http_client import get
 from tests.invoice_world import build_world
 from tests.page_js import NO_NODE, use_page
+from server.pages import on, script
 
 YEAR = 'from=2026-01-01&to=2026-12-31'
 
@@ -79,9 +80,10 @@ def test_every_choice_that_loads_the_page_carries_the_mark(site, server_port, pa
 
 
 def test_the_check_finds_a_choice_without_the_mark():
-    script = "<script>function other() { x(); }\nfunction load() { window.location.href = '/a'; }</script>"
-    assert unmarked_choices('<select id="a" onchange="load()"></select><select id="b" onchange="load()" data-shown></select><select id="c" onchange="other()"></select>'
-                            '<select name="d" onchange="this.form.submit()"></select><input id="e" onchange="window.location.href=1">' + script) == ['a', 'd', 'e']
+    code = "<script>function other() { x(); }\nfunction load() { window.location.href = '/a'; }</script>"
+    load, other, send, go = (on('change', name) for name in ('load', 'other', 'appSend', 'appGo'))
+    assert unmarked_choices(f'<select id="a" {load}></select><select id="b" {load} data-shown></select><select id="c" {other}></select>'
+                            f'<select name="d" {send}></select><input id="e" {go}>{code}{script("app")}') == ['a', 'd', 'e']
 
 
 # ── Listen, die der Browser filtert ──────────────────────────────────────────

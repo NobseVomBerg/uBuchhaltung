@@ -2,10 +2,9 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
-Werte aus Adresse und Datenbank in JavaScript-Kontexten (Skriptblöcke, ``onclick``), 2.0.3.
+Werte aus Adresse und Datenbank als Daten für ein Skript (JSON-Blöcke, Aufrufe an Knöpfen: ``pages.on``).
 
-Ein ``</script>`` in einem Wert beendet den Skriptblock, ein nur HTML-maskiertes ``'`` löst der
-Browser im ``onclick`` wieder zu einem echten Hochkomma auf. Deshalb gilt:
+Ein ``</script>`` in einem Wert beendet den Skriptblock, ein ``'`` das Attribut. Deshalb gilt:
 
 - JSON für ``<script>``-Blöcke nur über ``pages.script_json`` (``<``, ``>``, ``&``, U+2028/2029
   als ``\\uXXXX``, sonst ``json.dumps(ensure_ascii=False)``)
@@ -17,18 +16,17 @@ Gelesen werden die Seiten wie im Browser (``tests/dom_helpers.py``). Alle Werte 
 Testdaten.
 """
 import json
-import re
 import sqlite3
 import urllib.parse
 
 import pytest
 
-from server.pages import script_json
+from server.pages import on, script_json
 from server.pages_masterdata import PageSkr
 from server.pages_receipts import PageReceipts
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
-from tests.dom_helpers import assert_same_structure, data_block, Dom, shown_message
+from tests.dom_helpers import assert_same_structure, calls, data_block, Dom, shown_message
 from tests.http_client import get, post
 
 PAYLOAD = '</script><img src=x onerror=alert(1)>'
@@ -220,8 +218,6 @@ def test_skr_literal_payload_in_the_address(server_port, auto_login):
 # ── „Löschen“-Link der Belegliste ────────────────────────────────────────────
 # Seit 2.4.2 trägt die Adresse nur noch die ID des Belegs (vorher die Nummer, die nicht eindeutig ist): Der Text der Nummer
 # steht in keiner Adresse mehr; die Tests prüfen, dass die Adresse nur die Zahl nennt und der Link genau diesen Beleg löscht.
-DELETE_ONCLICK = re.compile(r'onclick="appConfirmPost\(\'/receipts/delete\?id=(.*?)\', '
-                            r'\'Beleg wirklich löschen\?\'\)"')
 HOSTILE_NUMBER = "X', alert(1), '"
 AWKWARD_NUMBERS = ["R 2026/004 & Co #1 +5% Ü", 'B"1"', 'a<b>c', 'x;y=z?w', "O'Brien-1", '\\1',
                    'Beleg\u2028Zwei']
@@ -240,23 +236,17 @@ def receipt_ids(db):
 
 def test_the_delete_address_of_a_receipt_carries_only_its_id(tmp_db):
     html = receipt_page(tmp_db, HOSTILE_NUMBER)
-    found = DELETE_ONCLICK.findall(html)
-    assert found == [str(receipt_ids(tmp_db)[0])]
-    # Gelesen wie im Browser: genau zwei Zeichenketten-Argumente, nichts eingeschleust
-    onclick = [a['onclick'] for t, a in Dom(html).tags if t == 'a' and 'delete-icon' in a.get('class', '')]
-    assert onclick == [f"appConfirmPost('/receipts/delete?id={found[0]}', 'Beleg wirklich löschen?')"]
-    assert re.fullmatch(r"appConfirmPost\('[^']*', '[^']*'\)", onclick[0])
-    assert 'alert' not in onclick[0] and HOSTILE_NUMBER not in html          # die Nummer steht nur maskiert in der Seite
+    # Gelesen wie im Browser: genau zwei Zeichenketten, nichts eingeschleust
+    actions = [json.loads(a['data-click']) for t, a in Dom(html).tags if t == 'a' and 'delete-icon' in a.get('class', '')]
+    assert actions == [['appConfirmPost', f'/receipts/delete?id={receipt_ids(tmp_db)[0]}', 'Beleg wirklich löschen?']]
+    assert HOSTILE_NUMBER not in html                                        # die Nummer steht nur maskiert in der Seite
 
 
 @pytest.mark.parametrize('number', AWKWARD_NUMBERS)
 def test_awkward_receipt_numbers_never_reach_the_delete_address(tmp_db, number):
     html = receipt_page(tmp_db, number)
-    onclick = [a['onclick'] for t, a in Dom(html).tags if t == 'a' and 'delete-icon' in a.get('class', '')]
-    assert len(onclick) == 1
-    found = re.fullmatch(r"appConfirmPost\('([^']*)', '([^']*)'\)", onclick[0])
-    assert found, onclick[0]
-    address = found.group(1)
+    [[name, address, question]] = [json.loads(a['data-click']) for t, a in Dom(html).tags if t == 'a' and 'delete-icon' in a.get('class', '')]
+    assert (name, question) == ('appConfirmPost', 'Beleg wirklich löschen?')
     assert address == f'/receipts/delete?id={receipt_ids(tmp_db)[0]}'
     assert urllib.parse.parse_qs(urllib.parse.urlsplit(address).query) == {'id': [str(receipt_ids(tmp_db)[0])]}
     for form in ("'", '&#x27;', '&#39;', '"', '<', '>', ' ', '\u2028'):
@@ -266,8 +256,7 @@ def test_awkward_receipt_numbers_never_reach_the_delete_address(tmp_db, number):
 def test_normal_receipt_numbers_have_the_same_delete_markup(tmp_db):
     html = receipt_page(tmp_db, 'B-2026-001', 'R26003', 'Beleg_7.final~1')
     for receipt_id in receipt_ids(tmp_db):
-        assert (f"onclick=\"appConfirmPost('/receipts/delete?id={receipt_id}', "
-                f"'Beleg wirklich löschen?')\">&#128465;</a>") in html
+        assert f"{on('click', 'appConfirmPost', f'/receipts/delete?id={receipt_id}', 'Beleg wirklich löschen?')}>&#128465;</a>" in html
 
 
 def test_a_hostile_receipt_number_does_not_change_the_page_structure(tmp_db):
@@ -289,8 +278,7 @@ def test_receipt_with_an_awkward_number_can_be_deleted_through_its_link(server_p
     awkward_id = next(row[0] for row in auto_login.db.fetch_receipts() if row[1] == number)
     page = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31')
     assert page.status == 200
-    addresses = [m for m in DELETE_ONCLICK.findall(page.text)]
-    assert str(awkward_id) in addresses
+    assert f"appConfirmPost('/receipts/delete?id={awkward_id}', 'Beleg wirklich löschen?')" in calls(page.text)
     resp = post(server_port, f'/receipts/delete?id={awkward_id}', csrf=auto_login.csrf)
     assert resp.status == 303
     assert [r[1] for r in auto_login.db.fetch_receipts()] == ['B-2026-001']

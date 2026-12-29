@@ -41,7 +41,7 @@ from server.pages_invoice import (PageInvoice, default_choice, legacy_choices, m
                                   mixed_tax_script, rate_key)
 from server.pages_quote import PageQuote
 from tests.document_helpers import post_json
-from tests.dom_helpers import data_block, data_line, Dom, script_file, script_names
+from tests.dom_helpers import call, data_block, data_line, Dom, script_file, script_names
 from tests.http_client import get, own_origin, post
 from tests.invoice_world import build_world, columns, force_status, make_payload, query_rows, run_sql, save
 
@@ -167,7 +167,7 @@ def table_classes(html):
 # ── Der Prüfstand für das Skript: Node mit einer DOM-Attrappe ────────────────
 # Gebaut wird sie aus dem HTML der Seite (ohne die Skriptblöcke): Elemente mit Attributen, ``value``/``checked``/``disabled``, ``classList``,
 # ``querySelector(All)`` (Tag, Klasse, ``#id``, ``[attr]``, ``:first-child``, Nachfahren), ``insertBefore``, ``innerHTML`` (für die festen
-# Zeilenvorlagen der Seite) und ``textContent``. ``fire`` löst die Ereignisse aus wie ein Klick: erst die Zuhörer, dann das Attribut ``on<Ereignis>``.
+# Zeilenvorlagen der Seite) und ``textContent``. ``fire`` löst ein Ereignis aus: erst ruft es, was das Element nennt (``pages.on``), dann die Zuhörer.
 
 HARNESS = r"""
 'use strict';
@@ -367,9 +367,9 @@ const sandbox = {
 const context = vm.createContext(sandbox);
 const run = code => vm.runInContext(code, context);
 sandbox.fire = (el, type) => {
-  (el.listeners[type] || []).forEach(fn => fn.call(el, {type, target: el}));
-  const inline = el.getAttribute('on' + type);
-  if (inline) { sandbox.__element = el; run('(function () {' + inline + '\n}).call(__element);'); }        // ``this`` ist das Element
+  const named = el.getAttribute('data-' + type), event = {type, target: el}, marks = {this: el, value: el.value, event};
+  if (named) { const [name, ...values] = JSON.parse(named); sandbox[name].apply(el, values.map(value => (value && value.$ ? marks[value.$] : value))); }
+  (el.listeners[type] || []).forEach(fn => fn.call(el, event));
 };
 sandbox.$ = id => document.getElementById(id);
 sandbox.rows = () => document.querySelectorAll('.invoice-item-row');
@@ -495,7 +495,7 @@ def test_a_new_document_offers_the_checkbox_and_the_column_but_starts_without_a_
     html = page_of(kind, world)
 
     box = box_of(html)
-    assert 'checked' not in box and 'disabled' not in box and box['onchange'] == 'mixToggle()'
+    assert 'checked' not in box and 'disabled' not in box and call(box, 'change') == 'mixToggle()'
     assert '<th class="mixedTaxCol">USt</th>' in html and ' Steuersatz je Position</label>' in html
     assert table_classes(html) == ['invoice-items']                                  # die Spalte bleibt aus: kein mixedTaxOn
     (row,) = rows_of(html)                                                           # die eine leere Zeile trägt das Auswahlfeld schon

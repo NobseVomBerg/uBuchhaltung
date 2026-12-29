@@ -17,6 +17,11 @@ function prefillFromCategory() {
     updatePreview();
 }
 
+// Die Methode selbst gewählt: Der Hinweis auf beide Methoden gilt nicht mehr
+function chooseMethod(select) {
+    select.dataset.both = '';
+    updatePreview();
+}
 function updatePreview() {
     const form = document.getElementById('asset_form').elements, box = document.getElementById('afa_preview');
     if (!box) return;                                    // die AfA einer Erweiterung steckt im Plan der Hauptanlage

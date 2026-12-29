@@ -216,9 +216,9 @@ STOP_PATIENCE = 8             # Sekunden, die laufende Anfragen beim Beenden noc
 
 # ── Schutz-Header ────────────────────────────────────────────────────────────
 # Was eine Seite der App darf: die eigenen Skripte und Stylesheets, Stile im Quelltext, eigene Bilder (und die Vorschau eines Logos als ``data:``),
-# Anfragen und Formulare an sich selbst. Alles Fremde bleibt zu: Käme trotz Maskierung einmal fremder Text als Skript in eine Seite, lüde es nichts nach und schickte
-# per fetch, Bild oder Formular nichts hinaus. ``'unsafe-inline'`` bleibt nötig, solange Elemente ihre Handler im Attribut tragen (``onclick="…"``).
-CONTENT_SECURITY_POLICY = ("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+# Anfragen und Formulare an sich selbst. Alles Fremde bleibt zu: Käme trotz Maskierung einmal fremder Text als Markup in eine Seite, führte der Browser kein Skript darin aus –
+# weder im Quelltext noch im Attribut (``onclick="…"``) –, lüde nichts von woanders und schickte kein Formular an einen anderen Server.
+CONTENT_SECURITY_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
                            "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 
 

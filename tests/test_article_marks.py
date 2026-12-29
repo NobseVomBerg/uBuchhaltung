@@ -605,7 +605,7 @@ def test_every_row_gets_one_plus_in_its_last_cell_behind_the_cross_and_marking_a
       emit('cells', rows().map(function (row) {
         var cell = row.querySelector('td.no-pdf'), buttons = cell.querySelectorAll('button'), plus = row.querySelector('.itemAddArticle');
         return {count: row.querySelectorAll('.itemAddArticle').length, inLastCell: plus.parentNode === cell, buttons: buttons.length,
-                firstIsCross: (buttons[0].getAttribute('onclick') || '').indexOf('removeRow') === 0, plus: [plus.type, plus.title, plus.textContent, plus.className]};
+                firstIsCross: (buttons[0].getAttribute('data-click') || '').indexOf('["removeRow"') === 0, plus: [plus.type, plus.title, plus.textContent, plus.className]};
       }));
     """
 

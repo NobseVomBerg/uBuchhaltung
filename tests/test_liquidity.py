@@ -50,7 +50,7 @@ from server.pages_liquidity import PageLiquidity
 from tests import entry_form_world
 from tests import liquidity_helpers as helpers
 from tests.bwa_helpers import book
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, call, calls, Dom
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.liquidity_helpers import (account_numbers, check_against_sources, liquidity_from, reports_from, rows_by_number, two_banks, unassigned_of, values_of,
@@ -1429,7 +1429,7 @@ def test_the_row_of_the_other_transfers_without_cash_stands_on_the_page_only_wit
     rows = table_text(page)
     assert rows.index(f'▶ {label} | 300,00 | 300,00') == rows.index('▶ Anlagenabgänge zum Restbuchwert | 0,00 | 0,00') + 1          # direkt hinter den Anlagenabgängen
     assert rows[rows.index(f'▶ {label} | 300,00 | 300,00') + 1] == '6815 Bürobedarf | 300,00 | 300,00'
-    assert 'data-report-parent="noncash_other"' in page and "reportToggle('noncash_other')" in page and BALANCED_TEXT in page
+    assert 'data-report-parent="noncash_other"' in page and "reportToggle('noncash_other')" in calls(page) and BALANCED_TEXT in page
     assert 'Abschreibungen | 400,00 | 400,00' in ' '.join(rows)
 
 
@@ -1437,7 +1437,7 @@ def test_the_page_shows_the_variant_form_with_the_chosen_value(tmp_db):
     page = PageLiquidity(tmp_db, BwaQuery(2026, 3, 'jahr'))
     dom = Dom(page)
     assert dom.one('form', action='/liquiditaet')['method'] == 'get'
-    assert [attrs['name'] for attrs in dom.all('select')] == ['variant'] and dom.one('select', name='variant')['onchange'] == 'this.form.submit()'
+    assert [attrs['name'] for attrs in dom.all('select')] == ['variant'] and call(dom.one('select', name='variant'), 'change') == 'appSend(this)'
     assert dom.one('input', type='hidden', name='from')['value'] == '2026-03-01' and dom.one('input', type='hidden', name='to')['value'] == '2026-03-31'
     assert not [attrs for attrs in dom.all('input') if attrs.get('name') == 'year'] and 'Anzeigen' not in page          # kein Monat, kein Jahr, kein Knopf
     options = [attrs for tag, attrs in dom.tags if tag == 'option']
@@ -1452,7 +1452,7 @@ def test_the_accounts_are_closed_at_first_and_belong_to_their_line(demo_db):
     assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
     parents = {attrs['data-report-parent'] for attrs in children}
     assert parents == {'assets', 'withdrawals', 'deposits'}                          # die Zeilen mit Konten in einem der vier Zeiträume
-    heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
+    heads = {call(attrs) for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
     assert heads == {f"reportToggle('{key}')" for key in parents}
     icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
     assert icons == {f'report-icon-{key}' for key in parents}

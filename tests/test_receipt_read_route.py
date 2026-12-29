@@ -39,7 +39,7 @@ from server import receipt_files, receipt_reader
 from server.pages_receipts import READING_HINT, PageReceiptEdit
 from tests import installation
 from tests.document_helpers import add_contacts, state
-from tests.dom_helpers import Dom, script_file, script_names
+from tests.dom_helpers import call, calls, Dom, script_file, script_names
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
 from tests.test_receipt_reading_einvoice import ubl
 from tests.test_receipt_upload import created, demo_site, upload
@@ -729,8 +729,8 @@ def read_box(page):
     box = dom.one('div', id='readBox')
     start = page.index('id="readBox"')
     text = re.sub(r'<[^>]+>', '', page[start:page.index('</div>', start)])
-    buttons = [a for a in dom.all('button') if 'readReceipts' in (a.get('onclick') or '')]
-    return box, html.unescape(text.split('>', 1)[-1]).strip(), (buttons[0]['onclick'] if buttons else None)
+    buttons = [a for a in dom.all('button') if 'readReceipts' in (call(a) or '')]
+    return box, html.unescape(text.split('>', 1)[-1]).strip(), (call(buttons[0]) if buttons else None)
 
 
 def test_the_box_over_the_list_offers_to_read_the_unread_receipts_with_their_ids(server_port, auto_login):
@@ -824,7 +824,7 @@ def box_of(page):
 
 
 def buttons_of(page):
-    return {(a.get('onclick') or ''): a for a in Dom(page).all('button')}
+    return {(call(a) or ''): a for a in Dom(page).all('button')}
 
 
 def test_the_page_of_a_receipt_has_the_date_field_with_an_id_and_the_box_before_the_linked_bookings(server_port, auto_login):
@@ -842,7 +842,7 @@ def test_a_receipt_with_a_file_and_no_reading_says_so_and_offers_to_read(server_
     assert 'Noch nicht gelesen.' in text and READING_HINT not in text and 'table' not in markup
     buttons = buttons_of(page)
     assert buttons['receiptRead(this)']['data-id'] == str(receipt)
-    assert [a for a in Dom(page).all('button') if (a.get('onclick') or '') == 'receiptRead(this)'] and '>Lesen</button>' in markup
+    assert [a for a in Dom(page).all('button') if (call(a) or '') == 'receiptRead(this)'] and '>Lesen</button>' in markup
     assert 'Neu lesen' not in markup and 'receiptTakeDate' not in markup
 
 
@@ -924,8 +924,8 @@ def test_in_demo_mode_the_page_of_a_receipt_has_no_button_to_read_but_still_offe
     receipt = add_file_receipt(db, 'a.xml', ubl(), user='demo', day='2026-03-09')
     store_reading(db, receipt)
     markup, text = box_of(edit_page(server_port, receipt))
-    assert 'receiptRead(this)' not in markup and 'Neu lesen' not in markup and '>Lesen<' not in markup
-    assert 'receiptTakeDate(this)' in markup and 'gelesen · aus dem Text gelesen' in re.sub(r'\s+', ' ', text)
+    assert '["receiptRead"' not in markup and 'Neu lesen' not in markup and '>Lesen<' not in markup
+    assert 'receiptTakeDate(this)' in calls(markup) and 'gelesen · aus dem Text gelesen' in re.sub(r'\s+', ' ', text)
 
 
 def test_the_page_of_a_receipt_still_says_not_found_for_an_unknown_id(tmp_db):

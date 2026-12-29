@@ -691,7 +691,7 @@ function rowField(part, type, value, width) {
 function addRow(unit, description, price, rate, articleId) {
     var remove = document.createElement('button');
     remove.setAttribute('type', 'button');
-    remove.setAttribute('onclick', 'removeRow(this)');
+    remove.setAttribute('data-click', '["removeRow", {"$": "this"}]');
     remove.style.color = 'red';
     remove.textContent = '✕';
     var row = document.createElement('tr');
@@ -779,6 +779,14 @@ function searchMark(index) {
     options[wanted].scrollIntoView({block: 'nearest'});
 }
 
+// Beim Hineingehen in das Suchfeld klappt die Liste auf. Beim Verlassen verschwindet sie erst nach einem Augenblick: Ein Klick auf einen Treffer kommt noch an
+var articleField = document.getElementById('articleComboInput');
+if (articleField) {
+    articleField.addEventListener('focus', function () { filterArticles(articleField.value); });
+    articleField.addEventListener('blur', function () {
+        setTimeout(function () { document.getElementById('articleDropdown').style.display = 'none'; }, 150);
+    });
+}
 function searchKey(event) {
     var dropdown = document.getElementById('articleDropdown');
     var field = document.getElementById('articleComboInput');

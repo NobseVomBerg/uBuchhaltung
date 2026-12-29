@@ -53,7 +53,7 @@ const sandbox = {
     headers.set('Origin', scenario.origin); if (scenario.cookie) headers.set('Cookie', scenario.cookie);
     return realFetch(scenario.base + url, Object.assign({}, init, {headers}));
   },
-  scenario, metas, bar, listeners, emit: (name, value) => { out[name] = value; },
+  APP_ACTIONS: [], scenario, metas, bar, listeners, emit: (name, value) => { out[name] = value; },
   wait: delay => timers.forEach((timer, i) => { if (timer && timer[1] <= delay) { timers[i] = null; timer[0](); } }),
 };
 sandbox.window = sandbox;

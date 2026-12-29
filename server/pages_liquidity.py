@@ -32,7 +32,6 @@ LIQUIDITY_PDF_FAILED_TEXT = 'Die Liquiditätsrechnung ließ sich nicht als PDF e
 
 def _line_rows(report: LiquidityReport, line: LiquidityLine) -> str:
     """Die Zeile und – hinter ihr, zugeklappt – ihre Konten."""
-    key = _esc(line.key)
     label = line_label(report, line)
     values = numbers(cells(report, line.values))
     if line.kind in (SUM, RESULT):
@@ -42,9 +41,9 @@ def _line_rows(report: LiquidityReport, line: LiquidityLine) -> str:
         return f'<tr class="hint"><td>{_esc(label)}</td>{values}</tr>'
     accounts = visible_accounts(line)
     warn = ' class="warnColor"' if line.key == 'unassigned' and any(line.values.values()) else ''
-    row = group_row(key, label, values, bool(accounts), row_class=warn)
+    row = group_row(line.key, label, values, bool(accounts), row_class=warn)
     for account in accounts:
-        row += account_row(key, f'<td>{_esc(account_label(account))}</td>{numbers(cells(report, account.values))}')
+        row += account_row(line.key, f'<td>{_esc(account_label(account))}</td>{numbers(cells(report, account.values))}')
     return row
 
 

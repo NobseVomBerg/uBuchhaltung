@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 from db import Database
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, message, script
+from .pages import THIS, VALUE, Header1, Header2, Header3, Footer, message, on, script
 from .period import parse_iso_date, period_filter_widget
 
 # Arbeitszeit-Arten (Kind) und fachliche Labels
@@ -259,9 +259,7 @@ def _customer_filter_select(db: Database, customers, entries, selected, person_i
         f'{_html.escape(name)}</option>' for value, name in options)
     # Zeitraum prozentkodiert wie bei der Personenauswahl; der gewählte Wert kommt aus dem Feld selbst
     return ('<label>Kunde:</label> '
-            f"<select id=\"wtCustomerFilter\" data-shown onchange=\"window.location.href='/worktime?person={person_id}"
-            f"&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}"
-            f"&customer=' + encodeURIComponent(this.value)\">{html_options}</select>")
+            f'<select id="wtCustomerFilter" data-shown {on("change", "appGo", f"/worktime{page_query(person_id, date_from, date_to)}&customer=", VALUE)}>{html_options}</select>')
 
 
 #: Ohne wählbare Person (frische Installation) steht dieser Satz über dem Formular
@@ -289,9 +287,9 @@ def page_query(person_id, date_from, date_to):
 def person_select(label, path, persons, person_id, date_from, date_to):
     """Die Auswahl der Person in der zweiten Menüzeile; ein Wechsel lädt die Seite ``path`` mit demselben Zeitraum."""
     options = ''.join(f'<option value="{p[0]}" {"selected" if p[0] == person_id else ""}>{_html.escape(p[3] or f"ID {p[0]}")}</option>' for p in persons)
+    period = f'&from={quote(date_from, safe="")}&to={quote(date_to, safe="")}'
     return (f'<label>{label}</label> '
-            f"<select data-shown onchange=\"window.location.href='{path}?person=' + this.value "
-            f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{options}</select>")
+            f'<select data-shown {on("change", "appGo", f"{path}?person=", VALUE, period)}>{options}</select>')
 
 
 def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
@@ -386,9 +384,9 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
             f'<td>{info}</td><td>{note}</td>'
             f'<td>'
             f'<a href="#" class="action-icon" title="Bearbeiten" '
-            f'onclick="wtEditFromRow(this); return false;">&#9998;</a> '
-            f'<a href="javascript:void(0);" class="action-icon delete-icon" title="Löschen" '
-            f"onclick=\"appConfirmPost('/worktime/delete{here}&id={e[0]}', 'Eintrag wirklich löschen?')\">"
+            f'{on("click", "wtEditFromRow", THIS)}>&#9998;</a> '
+            f'<a href="#" class="action-icon delete-icon" title="Löschen" '
+            f'{on("click", "appConfirmPost", f"/worktime/delete{here}&id={e[0]}", "Eintrag wirklich löschen?")}>'
             f'&#128465;</a>'
             f'</td></tr>'
         )
@@ -402,7 +400,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
             f'<td>{wd}</td><td>{date_label(d)}</td>'
             f'<td></td><td></td><td></td><td></td><td></td><td></td>'
             f'<td><a href="#" class="action-icon" title="Eintrag anlegen" '
-            f"onclick=\"wtNewForDay('{d.isoformat()}'); return false;\">&#10010;</a></td>"
+            f'{on("click", "wtNewForDay", d.isoformat())}>&#10010;</a></td>'
             f'</tr>'
         )
 
@@ -522,34 +520,34 @@ def _worktime_form(person_id, date_from, date_to, customers, filter_text=''):
         <h2 id="wtFormTitle">Neuer Eintrag</h2>
         {hint}
         <div class="rowWithObjects">
-            <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenPdf()" title="Angezeigten Zeitraum als PDF">📄 PDF</button>
-            <button type="button" class="coloredButton btn-sm bg-indigo" onclick="wtOpenZip()" title="Je Kunde ein Stundenzettel für den angezeigten Zeitraum, zusammen als ZIP">ZIP je Kunde</button>
+            <button type="button" class="coloredButton btn-sm bg-indigo" {on('click', 'wtOpenPdf')} title="Angezeigten Zeitraum als PDF">📄 PDF</button>
+            <button type="button" class="coloredButton btn-sm bg-indigo" {on('click', 'wtOpenZip')} title="Je Kunde ein Stundenzettel für den angezeigten Zeitraum, zusammen als ZIP">ZIP je Kunde</button>
             <label title="Die Notiz jedes Eintrags steht in der Info-Spalte des Stundenzettels"><input type="checkbox" id="wtPdfNotes" checked> Mit Notiz</label>
             <label title="Der Arbeitsort jedes Arbeitstags steht in der Info-Spalte des Stundenzettels"><input type="checkbox" id="wtPdfLocation" checked> Mit Arbeitsort</label>
             <label title="Im Monatszettel auch die Tage ohne Eintrag auflisten"><input type="checkbox" id="wtPdfEmptyDays" checked> Mit leeren Tagen</label>
         </div>
         <div class="rowWithObjects" id="wtEditButtons" style="display:none;">
             <input type="submit" id="wtSubmit" value="💾 Speichern" class="coloredButton btn-sm bg-green">
-            <button type="button" id="wtCopyBtn" class="coloredButton btn-sm bg-gray" onclick="wtCopyAsNew()" style="display:none;" title="Diesen Eintrag als Vorlage für einen neuen nehmen – gespeichert wird erst mit „Speichern“">📋 Als neu kopieren</button>
-            <button type="button" class="coloredButton btn-sm bg-gray" onclick="wtCancel()">✖ Abbrechen</button>
+            <button type="button" id="wtCopyBtn" class="coloredButton btn-sm bg-gray" {on('click', 'wtCopyAsNew')} style="display:none;" title="Diesen Eintrag als Vorlage für einen neuen nehmen – gespeichert wird erst mit „Speichern“">📋 Als neu kopieren</button>
+            <button type="button" class="coloredButton btn-sm bg-gray" {on('click', 'wtCancel')}>✖ Abbrechen</button>
         </div>
     </div>
 
     <!-- Box 2: Formularfelder -->
     <div class="rectRounded">
         <table class="form-table">
-            <tr><td>Datum:</td><td><input type="date" name="date" id="wtDate" onchange="wtOnDateChange()"></td></tr>
-            <tr><td>Art:</td><td><select name="kind" id="wtKind" onchange="wtOnKindChosen()">{kind_opts}</select></td></tr>
-            <tr><td>Kunde:</td><td><select name="customer_id" id="wtCustomer" onchange="wtOnCustomerChange()">{customer_opts}</select></td></tr>
-            <tr><td>Startzeit:</td><td><input type="time" name="start_time" id="wtStart" onchange="wtUpdateHours()"></td></tr>
-            <tr><td>Endzeit:</td><td><input type="time" name="end_time" id="wtEnd" onchange="wtUpdateHours()"></td></tr>
-            <tr><td>Pausen:</td><td><input type="text" name="pause_text" id="wtPauseText" maxlength="{PAUSE_TEXT_MAX_LENGTH}" placeholder="z.B. 12:00-12:30" onchange="wtOnPauseText()"></td></tr>
-            <tr><td>Pause (min):</td><td><input type="number" name="pause_minutes" id="wtPause" min="0" value="0" onchange="wtOnPauseMinutes()"></td></tr>
+            <tr><td>Datum:</td><td><input type="date" name="date" id="wtDate" {on('change', 'wtOnDateChange')}></td></tr>
+            <tr><td>Art:</td><td><select name="kind" id="wtKind" {on('change', 'wtOnKindChosen')}>{kind_opts}</select></td></tr>
+            <tr><td>Kunde:</td><td><select name="customer_id" id="wtCustomer" {on('change', 'wtOnCustomerChange')}>{customer_opts}</select></td></tr>
+            <tr><td>Startzeit:</td><td><input type="time" name="start_time" id="wtStart" {on('change', 'wtUpdateHours')}></td></tr>
+            <tr><td>Endzeit:</td><td><input type="time" name="end_time" id="wtEnd" {on('change', 'wtUpdateHours')}></td></tr>
+            <tr><td>Pausen:</td><td><input type="text" name="pause_text" id="wtPauseText" maxlength="{PAUSE_TEXT_MAX_LENGTH}" placeholder="z.B. 12:00-12:30" {on('change', 'wtOnPauseText')}></td></tr>
+            <tr><td>Pause (min):</td><td><input type="number" name="pause_minutes" id="wtPause" min="0" value="0" {on('change', 'wtOnPauseMinutes')}></td></tr>
             <tr><td>Stunden:</td><td><span id="wtHoursPreview" class="muted">0,00</span> <span id="wtNextDayHint" class="muted"></span></td></tr>
             <tr><td>Arbeitsort:</td><td>
-                <label><input type="radio" name="location_mode" value="own" onchange="wtOnLocModeChange()"> eigener Ort</label><br>
-                <label><input type="radio" name="location_mode" value="customer" checked onchange="wtOnLocModeChange()"> Ort des Kunden</label><br>
-                <label><input type="radio" name="location_mode" value="other" onchange="wtOnLocModeChange()"> Sonstiger:</label>
+                <label><input type="radio" name="location_mode" value="own" {on('change', 'wtOnLocModeChange')}> eigener Ort</label><br>
+                <label><input type="radio" name="location_mode" value="customer" checked {on('change', 'wtOnLocModeChange')}> Ort des Kunden</label><br>
+                <label><input type="radio" name="location_mode" value="other" {on('change', 'wtOnLocModeChange')}> Sonstiger:</label>
                 <input type="text" name="location_city" id="wtLocCity" maxlength="{LOCATION_MAX_LENGTH}" placeholder="Stadt/Dorf">
             </td></tr>
             <tr><td>Notiz:</td><td><input type="text" name="note" id="wtNote" maxlength="{NOTE_MAX_LENGTH}" placeholder="Was wurde gemacht?"></td></tr>

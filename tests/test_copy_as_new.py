@@ -18,6 +18,7 @@ import re
 import pytest
 
 from server import handlers
+from server.pages import on
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
 from tests.dom_helpers import script_file
@@ -48,13 +49,13 @@ def button(html, element_id):
     return found.group(0)
 
 
-@pytest.mark.parametrize('page, element_id, call', [(PageWorkTimes, 'wtCopyBtn', 'wtCopyAsNew()'),
-                                                     (PageTrips, 'trCopyBtn', 'trCopyAsNew()')])
-def test_the_button_is_a_plain_button_that_never_submits_and_starts_hidden(tmp_db, person, page, element_id, call):
+@pytest.mark.parametrize('page, element_id, name', [(PageWorkTimes, 'wtCopyBtn', 'wtCopyAsNew'),
+                                                     (PageTrips, 'trCopyBtn', 'trCopyAsNew')])
+def test_the_button_is_a_plain_button_that_never_submits_and_starts_hidden(tmp_db, person, page, element_id, name):
     html = page(tmp_db, person_id=person, **PERIOD)
     tag = button(html, element_id)
     assert tag.startswith('<button ') and 'type="button"' in tag            # ein Absende-Knopf speicherte sofort
-    assert f'onclick="{call}"' in tag and 'style="display:none;"' in tag and 'formaction' not in tag
+    assert on('click', name) in tag and 'style="display:none;"' in tag and 'formaction' not in tag
     assert html.count('📋 Als neu kopieren') == 1
 
 

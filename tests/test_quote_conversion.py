@@ -19,7 +19,7 @@ import server.handlers as handlers
 from db.invoices import QuoteNotConvertible
 from server.pages_quote import PageQuote
 from tests.document_helpers import state
-from tests.dom_helpers import shown_message
+from tests.dom_helpers import calls, shown_message
 from tests.http_client import get, own_origin, post
 from tests.invoice_world import build_world
 
@@ -300,7 +300,7 @@ def test_a_new_quote_never_starts_as_converted(routed):
 def test_the_page_offers_the_conversion_only_where_the_server_allows_it(numbered, status, offered):
     quote_id = quote(numbered, status=status)
     html = PageQuote(numbered, {}, quote_id)
-    assert html.count(f'onclick="convertQuote({quote_id})"') == (2 if offered else 0)                         # das Symbol in der Liste und der Knopf am Angebot
+    assert calls(html).count(f'convertQuote({quote_id})') == (2 if offered else 0)                         # das Symbol in der Liste und der Knopf am Angebot
     choices = html.split('<select id="statusChangeSelect"')[1].split('</select>')[0]
     assert ('value="converted"' in choices) == (status == 'converted')
 

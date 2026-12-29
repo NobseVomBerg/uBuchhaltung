@@ -49,7 +49,7 @@ from server.pages_input_tax import (INPUT_TAX_ALL_LABEL, INPUT_TAX_BACK_LABEL, I
                                     SET_ROWS_HEADING, SET_ROWS_MORE_TEXT, SET_ROWS_REASONS, SET_ROWS_TEXT, TEXT_MAX, InputTaxQuery, PageInputTax, read_input_tax_query, review_address)
 from server.pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR
 from tests import installation
-from tests.dom_helpers import assert_same_structure, Dom, footer_function, script_file, script_names
+from tests.dom_helpers import assert_same_structure, call, calls, Dom, footer_function, script_file, script_names
 from tests.entry_form_helpers import query
 from tests.entry_form_roundtrip import add_row, drop_row, open_form, submit
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
@@ -720,7 +720,7 @@ def test_every_row_carries_the_id_of_its_entry_a_date_field_with_the_set_date_an
     fields = [attrs for tag, attrs in dom.tags if tag == 'input']
     assert [attrs.get('value') for attrs in fields] == [None, '2026-04-02', None, None, '2026-03-02']                     # nur in den Zeilen mit Satz zum Prüfen, mit dem gesetzten Datum
     assert all(attrs['type'] == 'date' and attrs['min'] == '1900-01-01' and attrs['max'] == '2200-12-31' and attrs['aria-label'] == 'Vorsteuer-Datum' for attrs in fields)
-    buttons = [(attrs['class'], attrs['onclick']) for tag, attrs in dom.tags if tag == 'button']
+    buttons = [(attrs['class'], call(attrs)) for tag, attrs in dom.tags if tag == 'button']
     assert buttons.count(('coloredButton bg-green btn-sm', 'ustvaInputSet(this, false)')) == 5
     assert buttons.count(('coloredButton bg-gray btn-sm', 'ustvaInputSet(this, true)')) == 4                      # zwei Zeilen mit gesetztem Datum, dazu der Abschnitt mit zwei Sätzen
     assert {attrs['type'] for tag, attrs in dom.tags if tag == 'button'} == {'button'}
@@ -736,8 +736,8 @@ def test_the_section_for_dates_without_effect_names_the_entries_the_reason_and_o
     reason = SET_ROWS_REASONS[IDLE_NOT_INPUT_TAX]
     assert rows == [f'15.03.2026 | Probe ohne Steuer |  | 6815 Bürobedarf | -119,00 | 01.03.2026 | {reason} | Zurücksetzen',
                     f'20.03.2026 | Probe Erlös |  | 4400 Erlöse 19% USt | 119,00 | 05.03.2026 | {reason} | Zurücksetzen']
-    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script')]
-    assert 'type="date"' not in section and 'ustvaInputSet(this, false)' not in section and section.count('ustvaInputSet(this, true)') == 2
+    section = page[(start := page.index(f'<h4>{SET_ROWS_HEADING}</h4>')):page.index('<script', start)]
+    assert 'type="date"' not in section and calls(section) == ['ustvaInputSet(this, true)'] * 2
 
 
 def test_the_section_names_every_reason_in_its_own_words_and_a_bank_movement_has_no_button(db):
@@ -750,8 +750,8 @@ def test_the_section_names_every_reason_in_its_own_words_and_a_bank_movement_has
     assert set(by_reason) == {SET_ROWS_REASONS[reason] for reason in IDLE_REASONS.values()}
     assert {by_reason[SET_ROWS_REASONS[reason]] for reason in (IDLE_NOT_INPUT_TAX, IDLE_RESOLVED, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_STANDALONE)} == {'Zurücksetzen'}
     assert by_reason[SET_ROWS_REASONS[IDLE_NOT_AN_ENTRY]] == ''                                           # ein Datum an einer Bankbewegung lässt sich nicht zurücksetzen: kein Knopf
-    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script')]
-    assert section.count('ustvaInputSet(this, true)') == 6 and section.count('<tr data-ustva-id=') == 7
+    section = page[(start := page.index(f'<h4>{SET_ROWS_HEADING}</h4>')):page.index('<script', start)]
+    assert calls(section) == ['ustvaInputSet(this, true)'] * 6 and section.count('<tr data-ustva-id=') == 7
     for text in SET_ROWS_REASONS.values():
         assert not [brand for brand in BRANDS if brand.lower() in text.lower()] and 'Steuerberat' not in text
 

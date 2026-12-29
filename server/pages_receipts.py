@@ -15,14 +15,14 @@ from . import masks
 from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
-from .pages import Header1, Header2, Header3, Footer, message, script, script_json, esc as _esc
+from .pages import THIS, EVENT, Header1, Header2, Header3, Footer, message, on, script, esc as _esc
 from .pages_worktime import saved_note
 from .period import period_filter_widget
 from .upload_handler import RECEIPTS_DEMO_REFUSED
 
 NO_FILE_TEXT = 'keine Datei'
 FILE_OUTSIDE_TEXT = 'Datei nicht im Belegordner'
-DELETE_QUESTION = "'Beleg wirklich löschen?'"          # als Argument im onclick (Anführungszeichen gehören dazu)
+DELETE_QUESTION = 'Beleg wirklich löschen?'
 UNREAD_CELL_TEXT = 'ungelesen'                         # Spalte „Gelesen“: eine Datei ohne Lesung
 READING_HINT = 'Gelesene Werte sind eine Lesung der Datei – bitte prüfen.'
 SUGGESTIONS_HINT = 'Vorschläge beruhen auf der Lesung der Datei: Betrag, Rechnungsnummer, Name und Datum. Bitte prüfen.'
@@ -72,17 +72,16 @@ def _file_cell(info, id_url):
     links = []
     if info.inline:
         links.append(f'<a href="/receipts/file?id={id_url}&amp;inline=1" target="_blank" rel="noopener">Ansehen</a>')
-    links.append(f'<a href="javascript:void(0);" onclick="appDownload(\'/receipts/file?id={id_url}\')">Herunterladen</a>')
+    links.append(f'<a href="#" {on("click", "appDownload", f"/receipts/file?id={id_url}")}>Herunterladen</a>')
     return ' | '.join(links)
 
 
 def _delete_question(number, info):
-    """Das zweite Argument des ``appConfirmPost`` zum Löschen. Wird die Datei mitgelöscht (sie liegt in ``Belege/``), sagt die
-    Rückfrage es und nennt die Nummer; die Nummer ist ein Wert aus der Datenbank: als JSON-Zeichenkette, im Attribut maskiert."""
+    """Die Rückfrage vor dem Löschen. Wird die Datei mitgelöscht (sie liegt in ``Belege/``), sagt sie es und nennt die Nummer des Belegs."""
     if not info or not info.removable:
         return DELETE_QUESTION
     label = f"Beleg {str(number or '').strip()}".strip()
-    return _esc(script_json(f'{label} und seine Datei wirklich löschen?'))
+    return f'{label} und seine Datei wirklich löschen?'
 
 
 def _read_cell(info, summary):
@@ -109,7 +108,7 @@ def suggestions_empty_text(linked, reading):
 def _unread_box(count, ids):
     """Der Kasten über der Liste: wie viele Belege mit Datei noch nicht (oder nur mit älteren Regeln) gelesen sind, und der Knopf, der
     die ``ids`` (höchstens ``READ_BATCH``) nacheinander liest (``readReceipts``). Ohne ungelesene Belege ein versteckter, leerer Platz:
-    Dort zeigt das Skript nach einem Upload seinen Fortschritt. Die IDs gehen über ``script_json`` ins ``onclick``."""
+    Dort zeigt das Skript nach einem Upload seinen Fortschritt."""
     if not ids:
         return '<div id="readBox" class="rectRounded" hidden></div>\n'
     one = count == 1
@@ -119,7 +118,7 @@ def _unread_box(count, ids):
         text += f' Gelesen werden die nächsten {len(ids)}.'
     label = '1 ungelesenen Beleg lesen' if len(ids) == 1 else f'{len(ids)} ungelesene Belege lesen'
     return (f'<div id="readBox" class="rectRounded"><p>{_esc(text)}</p>'
-            f'<button type="button" class="coloredButton btn-sm bg-blue" onclick="readReceipts({_esc(script_json(ids))})">'
+            f'<button type="button" class="coloredButton btn-sm bg-blue" {on("click", "readReceipts", ids)}>'
             f'{_esc(label)}</button></div>\n')
 
 
@@ -162,7 +161,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
     s += Header2(
         '<div class="rowWithObjects"><div>'
         '<label>🔍 Suche:</label> '
-        '<input type="text" id="receiptSearch" oninput="filterReceipts()" '
+        f'<input type="text" id="receiptSearch" {on("input", "filterReceipts")} '
         'placeholder="Nummer / Dateiname / Info" style="width: 200px;">'
         '</div></div>'
     )
@@ -183,8 +182,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
     for row in rows:
         rid = _esc(row[0])
         n   = _esc(row[1])
-        # Gelöscht wird über die ID des Belegs (die Nummer ist nicht eindeutig). In der Adresse innerhalb des onclick
-        # steht sie prozentkodiert: Ein nur HTML-maskiertes Hochkomma löst der Browser dort wieder auf (gespeichertes Skript).
+        # Gelöscht wird über die ID des Belegs (die Nummer ist nicht eindeutig); in Adressen steht sie prozentkodiert
         id_url = quote(str(row[0]), safe='')
         dt  = _esc(row[2])
         fn  = _esc(row[3])
@@ -197,9 +195,9 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
         s += (f'<td><a href="/receipts/edit?id={id_url}" title="Verknüpfte Buchungen ansehen und zuordnen">'
               f'{counts.get(row[0], 0)}</a></td>')
         s += (f'<td>'
-              f'<a href="#" class="action-icon" onclick="editReceiptFromRow(this); return false;" title="Bearbeiten">&#9998;</a>'
-              f' <a href="javascript:void(0);" class="action-icon delete-icon" title="L\u00f6schen"'
-              f' onclick="appConfirmPost(\'/receipts/delete?id={id_url}\', {_delete_question(row[1], info)})">&#128465;</a>'
+              f'<a href="#" class="action-icon" {on("click", "editReceiptFromRow", THIS)} title="Bearbeiten">&#9998;</a>'
+              f' <a href="#" class="action-icon delete-icon" title="L\u00f6schen"'
+              f' {on("click", "appConfirmPost", f"/receipts/delete?id={id_url}", _delete_question(row[1], info))}>&#128465;</a>'
               f'</td></tr>')
     s += '''
             </table>
@@ -217,7 +215,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
                 <div id="dropZone">
                     <p>Dateien hier ablegen (Drag &amp; Drop)</p>
                     <input type="file" id="fileInput" multiple>
-                    <button id="fileButton" autocomplete="off" onclick="document.getElementById('fileInput').click()">Oder Dateien ausw&auml;hlen</button>
+                    <button id="fileButton" autocomplete="off" ''' + on('click', 'appClick', 'fileInput') + '''>Oder Dateien ausw&auml;hlen</button>
                 </div>
                 <div id="uploadStatus"></div>
         '''
@@ -254,7 +252,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
                             </div>
                             <div id="btnEdit" style="display:none">
                                 <input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">
-                                <button type="button" class="coloredButton btn-sm bg-gray" onclick="resetReceiptForm()">Abbrechen</button>
+                                <button type="button" class="coloredButton btn-sm bg-gray" ''' + on('click', 'resetReceiptForm') + '''>Abbrechen</button>
                             </div>
                         </td></tr>
                     </table>
@@ -306,12 +304,12 @@ def _reading_box(receipt, info, payload, read_allowed):
     if info and read_allowed:
         label = 'Lesen' if payload is None else 'Neu lesen'
         controls += (f'<button type="button" class="coloredButton btn-sm bg-blue" data-id="{_esc(receipt[0])}" '
-                     f'onclick="receiptRead(this)">{label}</button> ')
+                     f'{on("click", "receiptRead", THIS)}>{label}</button> ')
     day = payload['docDate'] if payload else None
     if day and day != str(receipt[2] or ''):
         german = datetime.date.fromisoformat(day).strftime('%d.%m.%Y')
         controls += (f'<button type="button" class="coloredButton btn-sm bg-green" data-date="{_esc(day)}" '
-                     f'onclick="receiptTakeDate(this)">Gelesenes Datum übernehmen ({german})</button> '
+                     f'{on("click", "receiptTakeDate", THIS)}>Gelesenes Datum übernehmen ({german})</button> '
                      '<span id="receiptDateHint" class="warnColor"></span>')
     if controls:
         h += f'        <p>{controls}</p>\n'
@@ -375,8 +373,7 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None, period=None):
     id_url = quote(str(receipt[0]), safe='')
     # Ansehen und Herunterladen nur bei einer gültigen Datei (wie in der Liste); der Pfad steht nie auf der Seite
     file_links = f'<tr><td></td><td>{_file_cell(info, id_url)}</td></tr>' if info else ''
-    # Jeder Wert stammt aus der Datenbank: in HTML maskiert, in den Adressen des onclick
-    # prozentkodiert (ein nur HTML-maskiertes Hochkomma löst der Browser dort wieder auf).
+    # Jeder Wert stammt aus der Datenbank: in HTML maskiert, in Adressen prozentkodiert
     s+= f'''
         <form method="POST" action="/update_receipt" data-once>
             <input type="hidden" name="id" value="{_esc(receipt[0])}">
@@ -409,8 +406,8 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None, period=None):
         <h3>Buchung suchen</h3>
         <div class="rowWithObjects">
             <input type="search" id="receiptBookingQuery" maxlength="{receipt_links.SEARCH_MAX_LENGTH}" placeholder="Empfänger, Text, Beleg-Nr., Betrag oder Datum"
-                   onkeydown="if (event.key === 'Enter') {{ event.preventDefault(); receiptBookingSearch(); }}">
-            <button type="button" class="coloredButton btn-sm bg-blue" onclick="receiptBookingSearch()">Buchung suchen</button>
+                   {on('keydown', 'receiptBookingKey', EVENT)}>
+            <button type="button" class="coloredButton btn-sm bg-blue" {on('click', 'receiptBookingSearch')}>Buchung suchen</button>
         </div>
         <div id="receiptBookingResults"></div>
     '''

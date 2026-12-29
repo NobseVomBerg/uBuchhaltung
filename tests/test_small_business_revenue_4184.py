@@ -906,7 +906,7 @@ def test_the_page_of_a_section_19_invoice_shows_no_choice_of_the_revenue_account
 
     html = PageInvoice(db, {}, invoice)
 
-    assert 'rebuildPayments(' in html and 'id="rebuildRevenueCoa"' not in html and 'Für den Neuaufbau ist kein Erlöskonto hinterlegt' not in html
+    assert 'rebuildPayments' in html and 'id="rebuildRevenueCoa"' not in html and 'Für den Neuaufbau ist kein Erlöskonto hinterlegt' not in html
 
 
 def test_the_page_of_a_rate_of_zero_with_tax_shows_the_choice_when_4185_is_missing(db, acct):
@@ -915,7 +915,7 @@ def test_the_page_of_a_rate_of_zero_with_tax_shows_the_choice_when_4185_is_missi
 
     html = PageInvoice(db, {}, invoice)
 
-    assert 'rebuildPayments(' in html and 'id="rebuildRevenueCoa"' in html
+    assert 'rebuildPayments' in html and 'id="rebuildRevenueCoa"' in html
 
 
 def test_a_wiso_style_link_without_rows_creates_no_account(db, acct):

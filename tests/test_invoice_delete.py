@@ -28,7 +28,7 @@ from export.invoice_files import generate_invoice_documents
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import (document_files, post_action, post_json, read_file, row, state,
                                     stored_documents, user_dir, write_file)
-from tests.dom_helpers import script_file, shown_message
+from tests.dom_helpers import calls, script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
 from tests.invoice_world import (add_payment, build_world, columns, force_status, make_invoice, make_payload,
                                  snapshot)
@@ -293,7 +293,7 @@ def test_the_list_shows_the_trash_icon_for_drafts_only(world):
            for i, status in enumerate(STATUS_LABELS)}
     html = PageInvoice(world.db, {}, None)
     list_part = html.split('Ende gridLeftCol')[0]
-    shown = {int(i) for i in re.findall(r'onclick="deleteInvoiceDraft\((\d+), false\)"', list_part)}
+    shown = {int(i) for i in re.findall(r'deleteInvoiceDraft\((\d+), false\)', ' '.join(calls(list_part)))}
     assert shown == {ids['draft']}
     assert 'class="action-icon delete-icon" title="Entwurf löschen"' in list_part
     assert "appConfirmPost('/invoice/delete?id=' + invoiceId" in script_file('invoices')         # POST nach Rückfrage, kein Link
@@ -302,4 +302,4 @@ def test_the_list_shows_the_trash_icon_for_drafts_only(world):
 
 def test_the_list_has_no_trash_icon_without_a_draft(world):
     make_invoice(world, 'sent')
-    assert 'onclick="deleteInvoiceDraft(' not in PageInvoice(world.db, {}, None).split('Ende gridLeftCol')[0]
+    assert 'deleteInvoiceDraft' not in PageInvoice(world.db, {}, None).split('Ende gridLeftCol')[0]

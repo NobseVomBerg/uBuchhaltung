@@ -18,7 +18,7 @@ from server.pages import Header1
 from server.pages_assets import PageAssets, PageAssetView
 from server.pages_contacts import PageContacts
 from server.pages_masterdata import PageSkr
-from tests.dom_helpers import Dom, form_fields, script_file
+from tests.dom_helpers import calls, Dom, form_fields, script_file
 from tests.test_depreciation_booking import _coa, this_year
 from tests.test_document_page_layout import css, rule
 
@@ -72,7 +72,7 @@ def test_the_booking_form_of_a_year_opens_below_its_row_over_the_whole_width(pla
         year_row, form_row = re.search(rf'(<tr><td>{year}</td>.*?</tr>)(<tr.*?</form>\s*</div></td></tr>)', block, re.S).groups()
         assert 'AfA buchen</button>' in year_row and '<form' not in year_row and '<select' not in year_row
         # der Knopf bleibt stehen und klappt auf und zu: Nach „Abbrechen“ lässt sich das Formular wieder öffnen
-        assert f"var f = document.getElementById('depr_form_{asset}_{year}'); f.style.display = f.style.display === 'none' ? 'block' : 'none';" in year_row
+        assert calls(year_row) == [f"appToggle('depr_form_{asset}_{year}')"]
         assert re.match(rf'<tr class="planForm"><td colspan="{PLAN_COLUMNS}"><div id="depr_form_{asset}_{year}" style="display:none">', form_row)
         assert 'width:' not in form_row                                                    # die Felder nehmen die Breite der Maske
     assert block.count('class="planForm"') == 2                                           # künftige Jahre bucht niemand

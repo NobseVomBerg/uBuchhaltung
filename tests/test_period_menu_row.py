@@ -37,7 +37,7 @@ from server.pages_transactions import PageTransactions
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes, _persons
 from server.period import MONTHS_ALWAYS, MONTHS_NONE, period_filter_widget as widget
-from tests.dom_helpers import data_block, Dom, script_file, script_names
+from tests.dom_helpers import call, calls, data_block, Dom, script_file, script_names
 from tests.http_client import get
 from tests.test_period_filter import MONTH_LABELS, _active_months, _active_years, _buttons, _months, _years
 
@@ -132,7 +132,7 @@ def test_the_dashboard_has_neither_of_its_old_year_scripts_nor_an_inline_style_i
     page = PageDashboard(db_with_coa, '2026-03-01', '2026-03-31')
     assert 'style=' not in header3(page) and script_names(header3(page)) == ['period'] and script_names(page) == ['period', 'dashboard', 'app']
     for kept in ('toggleAllDashAccounts()', 'syncDashAccounts()'):
-        assert f'onchange="{kept}"' in page and f'function {kept}' in script_file('dashboard')
+        assert kept in calls(page, 'change') and f'function {kept}' in script_file('dashboard')
     assert "document.getElementById('dateFrom')" in script_file('dashboard') and 'id="dateFrom"' in header3(page)          # die Kontenauswahl liest weiter #dateFrom/#dateTo
 
 
@@ -158,8 +158,8 @@ def test_the_chosen_accounts_stand_in_the_addresses_of_the_year_buttons_and_of_t
     hrefs = [href for _label, href, _active in _years(row)]
     assert len(hrefs) == 5 and all(href.endswith('&acct=2&acct=3') for href in hrefs)
     assert data_block(Dom(row), 'PERIOD_DATA')['extra'] == '&acct=2&acct=3'          # die Von/Bis-Felder (gotoPeriod)
-    assert '&acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31'))          # alle Konten: nichts mitzuführen
-    assert '&acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31', []))
+    assert 'acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31'))          # alle Konten: nichts mitzuführen
+    assert 'acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31', []))
 
 
 # ── Die Darstellung bleibt, der Zeitraum bleibt ──────────────────────────────
@@ -181,7 +181,7 @@ def test_the_variant_stays_over_a_change_of_the_period_and_the_period_over_a_cha
         form = dom.one('form', action=path)
         assert form['method'] == 'get' and form['class'] == 'rowWithObjects'
         assert dom.one('input', type='hidden', name='from')['value'] == '2026-01-01' and dom.one('input', type='hidden', name='to')['value'] == '2026-12-31'
-        assert dom.one('select', name='variant')['onchange'] == 'this.form.submit()'
+        assert call(dom.one('select', name='variant'), 'change') == 'appSend(this)'
         assert [attrs['value'] for tag, attrs in dom.tags if tag == 'option' and 'selected' in attrs] == [selected]
 
 

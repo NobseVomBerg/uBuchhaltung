@@ -49,7 +49,7 @@ from db.matching import DoubtfulEntry
 from db.susa import Posting
 from export import datev
 from money import from_minor, to_minor
-from server.pages import Header1
+from server.pages import Header1, on
 from server.pages_bwa import reports_submenu
 from server.pages_susa import INVALID_PERIOD_ERROR, SUSA_PDF_FAILED_TEXT, PageSusa, SusaQuery, read_susa_pdf_query
 from tests import susa_helpers as helpers
@@ -1797,10 +1797,9 @@ def test_the_page_shows_the_submenu_the_menu_row_the_title_and_the_two_header_ro
     dom = Dom(page)
     assert not dom.all('form') and not dom.all('select') and not dom.all('option')                    # die Menüzeile ist die der anderen Seiten
     assert dom.one('input', id='dateFrom')['value'] == '2026-03-01' and dom.one('input', id='dateTo')['value'] == '2026-03-31'
-    assert re.findall(r"<button class='active' type=\"button\" onclick=\"window\.location\.href='([^']*)'\">(\D[^<]*)</button>", page) == [
-        ('/susa?from=2026-03-01&to=2026-03-31', 'Mär')]                                               # der aktive Monat führt auf sich selbst
+    assert f"<button class='active' type=\"button\" {on('click', 'appGo', '/susa?from=2026-03-01&to=2026-03-31')}>Mär</button>" in page        # der aktive Monat führt auf sich selbst
     assert f'{susa.TITLE} – März 2026</h3>' in page and susa.SUSA_HINT_TEXT in page and susa.SALDO_TEXT in page and 'warnColor' not in page
-    assert 'onclick="reportFile(\'pdf\')"' in page
+    assert on('click', 'reportFile', 'pdf') in page
     rows = table_rows(page)
     assert rows[0] == ' | März 2026 | Januar bis März 2026 | '                                   # verbundene Zelle, Monat, aufgelaufen, Endsaldo leer
     assert re.search(r'<th colspan="3"></th><th class="bwaBlock" colspan="2">März 2026</th><th class="bwaBlock" colspan="2">Januar bis März 2026</th>'

@@ -31,7 +31,7 @@ from server.pages_quote import PageQuote
 from server.pages_receipts import PageReceiptEdit, PageReceipts
 from server.pages_transactions import PageTransactions
 from tests.document_helpers import add_contacts, add_document, table_rows
-from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, script_names, shown_message
+from tests.dom_helpers import assert_same_structure, call, data_block, Dom, script_file, script_names, shown_message
 from tests.http_client import get, post
 
 SCRIPT = '<script>alert(1)</script>'
@@ -592,7 +592,7 @@ def test_receipts_page_shows_hostile_values_as_text_and_in_the_data_attributes(t
     # Löschen: Seit 2.4.2 trägt die Adresse im onclick nur die ID des Belegs (vorher die Nummer, die nicht eindeutig ist) –
     # der feindliche Text der Nummer steht dort gar nicht mehr
     receipt_id = tmp_db.fetch_receipts()[0][0]
-    delete = [a['onclick'] for a in Dom(hostile).all('a') if 'delete-icon' in a.get('class', '').split()]
+    delete = [call(a) for a in Dom(hostile).all('a') if 'delete-icon' in a.get('class', '').split()]
     assert delete == [f"appConfirmPost('/receipts/delete?id={receipt_id}', 'Beleg wirklich löschen?')"]
     assert Dom(hostile).all('img') == []
     sql(tmp_db, "UPDATE Documents SET Number = '26-001', Date = '2026-01-01', Filename = 'beleg.pdf', "
@@ -713,8 +713,8 @@ def test_asset_category_page_passes_the_id_in_the_addresses_percent_encoded(tmp_
     tmp_db.insert_asset_category('Probe', 5, 'linear', None, '')
     category = next(c[0] for c in tmp_db.fetch_asset_categories() if c[1] == 'Probe')
     html = PageAssetCategories(tmp_db)
-    clicks = [a['onclick'] for a in Dom(html).all('a') if a.get('onclick')
-              and f'id={category}' in a['onclick']]
+    clicks = [call(a) for a in Dom(html).all('a') if call(a)
+              and f'id={category}' in call(a)]
     assert clicks == [f"openEditForm('/asset_categories/edit?id={category}')",
                       f"appConfirmPost('/asset_categories/delete?id={category}', 'Kategorie wirklich löschen?')"]
 

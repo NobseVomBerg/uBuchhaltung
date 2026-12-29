@@ -47,6 +47,7 @@ from money import from_minor, to_minor
 from server.pages_invoice import PageInvoice, revenue_coa_choice
 from server.pages_transactions import PageTransactions
 from tax_groups import booking_rate, group_label, item_groups
+from tests.dom_helpers import calls
 from tests.invoice_world import add_payment, columns, query_rows, run_sql
 from tests.test_invoice_reissue import allocations, reissue
 from tests.test_invoice_storno import ONE_ITEM, USER, balance, cancel, sent, tables, world   # noqa: F401  (``world`` ist die Fixture)
@@ -1404,7 +1405,7 @@ def test_the_payment_box_the_mask_and_the_rebuild_box_offer_no_choice_for_an_acc
 
     assert 'name="revenue_coa_id"' not in entry_page and 'id="rebuildRevenueCoa"' not in entry_page and 'kein Erlöskonto hinterlegt' not in entry_page
     assert 'name="revenue_coa_id"' not in entry_mask and 'R-1' in entry_mask
-    assert 'rebuildPayments(%d, false)' % with_entry in entry_page                                       # der Neuaufbau-Knopf bleibt (nur der offene Betrag)
+    assert 'rebuildPayments(%d, false)' % with_entry in calls(entry_page)                                       # der Neuaufbau-Knopf bleibt (nur der offene Betrag)
     assert 'name="revenue_coa_id"' in plain_page and 'id="rebuildRevenueCoa"' in plain_page and 'name="revenue_coa_id"' in plain_mask   # die Gegenprobe: ohne Konto der Stammdaten wie heute
     assert tables(world.db) == before                                                                   # Anzeigen ändert nichts
 

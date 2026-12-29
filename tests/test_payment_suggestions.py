@@ -49,10 +49,11 @@ from db.payment_suggestions import _OPEN_INVOICES, _UNBOOKED_MOVEMENTS, MAX_INVO
 from money import fmt_eur, from_minor, to_minor
 from server import handlers
 from server.handlers import PAYMENT_NOT_ASSIGNED, handle_add_transaction
+from server.pages import THIS, on
 from server.pages_invoice import PageInvoice
 from server.pages_transactions import PAY_BADGE_LIMIT, PAY_FAILED, PAY_SUGGEST_LIMIT, PageTransactions
 from tests.document_helpers import post_json, state, table_rows
-from tests.dom_helpers import assert_same_structure, data_block, Dom, footer_function, script_file, shown_message
+from tests.dom_helpers import assert_same_structure, call, calls, data_block, Dom, footer_function, script_file, shown_message
 from tests.entry_form_roundtrip import differences, open_form, snapshot
 from tests.http_client import get, own_origin
 from tax_groups import rate_groups
@@ -745,7 +746,7 @@ def test_the_box_shows_one_row_per_suggestion_with_the_planned_cells(tmp_db):
     assert table_rows(box)[0] == ['Datum', 'Auftraggeber', 'Betrag (frei)', 'Rechnung', 'Kunde', 'offen', 'Begründung', '']
     assert '<h3>Zahlungseingänge zu offenen Rechnungen</h3>' in box and 'Vorschläge aus allen Zeiträumen' in box
     assert f'<a href="/invoice/edit?id={w["one"]}">R26001</a>' in box                            # die Nummer ist ein Link auf die Rechnung
-    assert f'onclick="payAssign({w["one"]}, {w["first"]}, this)"' in box and f'onclick="payAssign({w["two"]}, {w["second"]}, this)"' in box
+    assert on('click', 'payAssign', w['one'], w['first'], THIS) in box and on('click', 'payAssign', w['two'], w['second'], THIS) in box
     assert '… und' not in box and 'selected' not in box
 
 
@@ -909,7 +910,7 @@ def test_assign_names_a_failure_without_an_answer_with_the_fixed_sentence(scenar
 # „Alle eindeutigen zuordnen“ und das Abzeichen „Rechnung?“ (2.9.2)
 # ═════════════════════════════════════════════════════════════════════════════
 
-ALL_BUTTON = re.compile(r'<button type="button" class="coloredButton btn-sm bg-green" onclick="payAssignAll\(this\)">(.*?)</button>')
+ALL_BUTTON = re.compile(re.escape(f'<button type="button" class="coloredButton btn-sm bg-green" {on("click", "payAssignAll", THIS)}>') + '(.*?)</button>')
 CERTAIN_SENTENCE = 'Eindeutig: Rechnungsnummer im Verwendungszweck und Betrag stimmt.'
 BADGE = re.compile(r"<span class='badge bg-blue' title='([^']*)'>Rechnung\?</span>")
 OPEN_BADGE = "<span class='badge bg-orange' title='Noch nicht verbucht'>offen</span>"
@@ -965,7 +966,7 @@ def test_with_two_certain_rows_the_box_offers_the_button_for_all_of_them_and_the
     a_world(tmp_db)
     box = box_of(period_page(tmp_db))
     assert [unescape(label) for label in ALL_BUTTON.findall(box)] == ['Alle eindeutigen zuordnen (2)']
-    assert box.index('payAssignAll(this)') < box.index('<table')                                   # über der Tabelle
+    assert box.index('payAssignAll') < box.index('<table')                                   # über der Tabelle
     hint = unescape(re.search(r'<p class="hint">(.*?)</p>', box, re.S).group(1))
     assert hint == f'Vorschläge aus allen Zeiträumen, nicht nur aus dem gewählten. Zugeordnet wird erst mit „Zuordnen“. {CERTAIN_SENTENCE}'
 
@@ -1344,7 +1345,7 @@ def test_the_suggestion_line_names_the_best_invoice_and_takes_over_only_the_valu
     line = re.search(r'<div class="hint" id="invoiceSuggestion">(.*?)</div>', page, re.S).group(1)
     assert line.startswith(f'Vorschlag: Rechnung R26001 ({NUMBER_AND_NAME}) ')
     button = Dom(line).one('button')
-    assert button['type'] == 'button' and button['onclick'] == f"this.form.elements['invoice_id'].value = '{w['one']}'"
+    assert button['type'] == 'button' and call(button) == f"suggestInvoice(this, {w['one']})"
     assert line.rstrip().endswith('Übernehmen</button>')
     start = page.index('<form method="POST" action="/transactions/add" data-once>')
     assert 'id="invoiceSuggestion"' in page[start:page.index('</form>', start)]                  # im Formular, damit this.form das Auswahlfeld findet
@@ -1467,7 +1468,7 @@ def test_the_error_way_of_the_list_page_still_works(server_port, auto_login):
 
 def candidate_buttons(page):
     """Die IDs der Bewegungen in der Liste „Vorhandene Buchung verknüpfen“, in der Reihenfolge der Zeilen."""
-    return [int(n) for n in re.findall(r'onclick="linkPayment\((\d+), this\)"', page)]
+    return [int(n) for n in re.findall(r'linkPayment\((\d+), this\)', ' '.join(calls(page)))]
 
 
 def test_the_invoice_page_lists_the_suggestions_first_with_the_reason_under_the_payer(tmp_db):
@@ -1477,10 +1478,10 @@ def test_the_invoice_page_lists_the_suggestions_first_with_the_reason_under_the_
     buttons = candidate_buttons(page)
     assert buttons[0] == w['first'] and set(buttons) == {w['first'], later, w['second']} and buttons.index(w['first']) < buttons.index(later)
     row = page[page.index('<h4 id="movements">Vorhandene Buchung verknüpfen</h4>'):]
-    first_row = row[row.index('<tr>', row.index('</tr>')):row.index(f'linkPayment({w["first"]}, this)')]
+    first_row = row[row.index('<tr>', row.index('</tr>')):row.index(on('click', 'linkPayment', w['first'], THIS))]
     assert f'Käufer AG<div class="hint">{NUMBER_AND_NAME}</div>' in first_row               # die Begründung klein unter dem Auftraggeber
     assert '119,00 € ✓' in first_row                                                         # der Haken bei gleichem Betrag bleibt
-    others = row[row.index(f'linkPayment({w["first"]}, this)'):]
+    others = row[row.index(on('click', 'linkPayment', w['first'], THIS)):]
     assert 'class="hint">Rechnungsnummer' not in others and '20,00 €' in others                # die übrigen wie bisher, ohne Begründung
 
 

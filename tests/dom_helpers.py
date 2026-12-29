@@ -20,6 +20,10 @@ from html.parser import HTMLParser
 from server.pages import script_json
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / 'static' / 'js'
+EVENTS_JS = (SCRIPTS / 'events.js').read_text(encoding='utf-8')
+#: Was das HTML einer Seite aufrufen darf, und die Ereignisse dazu (``static/js/events.js``)
+ACTIONS = re.findall(r"'(\w+)'", re.search(r'(?s)var APP_ACTIONS = \[(.*?)\n\];', EVENTS_JS)[1])
+EVENTS = re.findall(r"'(\w+)'", re.search(r"\['click'.*?\]", EVENTS_JS)[0])
 
 
 def script_file(name, section=None, **data):
@@ -36,9 +40,28 @@ def _with_data(name, data):
     return code.replace(reader, data)
 
 
+def call(attrs, event='click'):
+    """Was ein Element bei einem Ereignis tut (``pages.on``), lesbar wie ein Aufruf – ``linkPayment(12, this)``, ``appGo('/quote')`` –, oder ``None``."""
+    if f'data-{event}' not in attrs:
+        return None
+    name, *values = json.loads(attrs[f'data-{event}'])
+    marks = {'this': 'this', 'value': 'this.value', 'event': 'event'}
+
+    def shown(value):
+        if isinstance(value, dict) and '$' in value:
+            return marks[value['$']]
+        return f"'{value}'" if isinstance(value, str) and "'" not in value else json.dumps(value, ensure_ascii=False)
+    return f"{name}({', '.join(map(shown, values))})"
+
+
+def calls(page, event='click'):
+    """Alle Aufrufe einer Seite bei diesem Ereignis, in ihrer Reihenfolge (``call``)."""
+    return [call(attrs, event) for _tag, attrs in Dom(page).tags if f'data-{event}' in attrs]
+
+
 def script_names(page):
-    """Die Skriptdateien, die eine Seite einbindet, in ihrer Reihenfolge."""
-    return re.findall(r'<script src="/js/(\w+)\.js\?v=[^"]*"></script>', page)
+    """Die Skriptdateien, die eine Seite einbindet, in ihrer Reihenfolge – ohne ``events.js``, das im Kopf jeder Seite für den PC steht."""
+    return [name for name in re.findall(r'<script src="/js/(\w+)\.js\?v=[^"]*"></script>', page) if name != 'events']
 
 
 def inlined(page):
@@ -66,21 +89,23 @@ def expanded(page):
 
 
 class Dom(HTMLParser):
-    """Starttags mit Attributen und der Text der <script>-Elemente einer Seite (die Zeilen der Buchungsliste aufgeklappt, ``expanded``, die Skripte an ihrer Stelle, ``inlined``)."""
+    """Starttags mit Attributen und der Text der <script>-Elemente im Rumpf einer Seite (die Zeilen der Buchungsliste aufgeklappt, ``expanded``, die Skripte an ihrer Stelle, ``inlined``)."""
 
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
-        self.tags, self.scripts, self._in_script = [], [], False
+        self.tags, self.scripts, self._in_script, self._in_head = [], [], False, False
         self.feed(expanded(inlined(text)))
         self.close()
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))
-        if tag == 'script':
+        self._in_head = tag == 'head' or self._in_head
+        if tag == 'script' and not self._in_head:
             self._in_script = True
             self.scripts.append('')
 
     def handle_endtag(self, tag):
+        self._in_head = self._in_head and tag != 'head'
         if tag == 'script':
             self._in_script = False
 
@@ -176,7 +201,9 @@ def torn_forms(page):
 
 class _Markup(HTMLParser):
     """Was am Aufbau einer Seite nicht stimmt (``problems``): ein Endtag ohne Anfang, eines, das ein noch offenes Element mitschließt, ein Element, das niemand schließt, eine
-    ``id``, die zweimal vorkommt, und Skript im Quelltext statt in einer Datei der App (``pages.script``; Daten stehen als JSON in der Seite). Wo HTML das Endtag freistellt
+    ``id``, die zweimal vorkommt, Skript im Quelltext, in einem Attribut (``onclick``) oder in einer Adresse (``javascript:``) statt in einer Datei der App (``pages.script``; Daten
+    stehen als JSON in der Seite), ein Aufruf (``pages.on``), den ``events.js`` nicht kennt oder dessen Funktion auf der Seite fehlt, und ein Formular, das erst fragt, mit einem eigenen Token (es kommt
+    aus ``app.js``: Lädt kein Skript, fragt niemand, und der Server lehnt das Formular ab). Wo HTML das Endtag freistellt
     (``OPTIONAL``) und bei Elementen ohne Inhalt (``VOID``) fehlt nichts."""
 
     VOID = ('area', 'base', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr')
@@ -184,16 +211,22 @@ class _Markup(HTMLParser):
 
     def __init__(self, page):
         super().__init__(convert_charrefs=True)
-        self.problems, self._open, self._ids = [], [], set()
+        self.problems, self._open, self._ids, self._calls, self._asks = [], [], set(), set(), False
         self.feed(expanded(page))
         self.close()
+        self.problems += [f'{name} steht nicht in events.js' for name in sorted(self._calls - set(ACTIONS))]
+        if self._calls and '<html' in page and '/js/events.js' not in page:
+            self.problems.append('events.js fehlt')
+        if '/js/events.js' in page:                                                          # eine ganze Seite: Ihre Skripte müssen haben, was sie ruft
+            there = set(re.findall(r'(?m)^(?:async )?function (\w+)\(', '\n'.join(map(script_file, script_names(page)))))
+            self.problems += [f'{name} fehlt in den Skripten der Seite' for name in sorted(self._calls & set(ACTIONS) - there)]
         self.problems += [f'<{tag}> bleibt offen' for tag in self._open if tag not in self.OPTIONAL]
 
     def handle_startendtag(self, tag, attrs):
-        self._note_id(attrs)
+        self._note(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
-        self._note_id(attrs)
+        self._note(tag, attrs)
         if tag == 'script':
             self._note_script(dict(attrs))
         if tag not in self.VOID:
@@ -207,7 +240,16 @@ class _Markup(HTMLParser):
         elif attrs.get('type') != 'application/json':
             self.problems.append('Skript im Quelltext')
 
-    def _note_id(self, attrs):
+    def _note(self, tag, attrs):
+        if tag == 'form':
+            self._asks = 'data-submit' in dict(attrs)
+        elif self._asks and dict(attrs).get('name') == 'csrf':
+            self.problems.append('Formular mit Rückfrage trägt sein Token selbst')
+        for name, value in attrs:
+            if name.startswith('on') or (value or '').strip().lower().startswith('javascript:'):
+                self.problems.append(f'Skript im Attribut {name}')
+            elif name.removeprefix('data-') in EVENTS and name.startswith('data-'):
+                self._calls.add(json.loads(value)[0])
         name = dict(attrs).get('id')
         if name and name in self._ids:
             self.problems.append(f'id {name} steht zweimal da')
@@ -256,7 +298,8 @@ def data_line(script):
 def shown_message(page):
     """Die Meldung, die der Server der Seite mitgibt (``pages.message``): ``[Text, Art]``, dahinter ``True``, wenn sie stehen bleibt; ohne Meldung ``None``."""
     dom = page if isinstance(page, Dom) else Dom(page)
-    notes = [script for (_tag, attrs), script in zip([tag for tag in dom.tags if tag[0] == 'script'], dom.scripts) if 'data-message' in attrs]
+    scripts = dom.all('script')[-len(dom.scripts):] if dom.scripts else []                 # ohne das im Kopf
+    notes = [script for attrs, script in zip(scripts, dom.scripts) if 'data-message' in attrs]
     assert len(notes) <= 1, f'{len(notes)} Meldungen in der Seite'
     if not notes:
         return None
@@ -277,26 +320,24 @@ def without_mask_fields(page):
 
 def assert_same_structure(hostile, benign):
     """Der Aufbau der Seite hängt nicht vom feindlichen Wert ab: dieselben Elemente in
-    derselben Reihenfolge, dieselbe Zahl <script>-Blöcke, keine Ereignis-Attribute mit
-    Skriptcode und keine zusätzlichen Elemente, die Code nachladen könnten."""
+    derselben Reihenfolge, dieselbe Zahl <script>-Blöcke, dieselben Aufrufe (``pages.on``), kein
+    Ereignis-Attribut und keine zusätzlichen Elemente, die Code nachladen könnten."""
     a, b = Dom(hostile), Dom(benign)
     assert a.names == b.names, 'durch den Wert sind Elemente hinzugekommen oder weggefallen'
     assert len(a.scripts) == len(b.scripts)
-    for tag, attrs in a.tags:
-        for name, value in attrs.items():
-            assert not (name.startswith('on') and 'alert(' in (value or '')), (tag, name, value)
+    called = [[json.loads(value)[0] for _tag, attrs in dom.tags for name, value in attrs.items() if name.startswith('data-') and name[5:] in EVENTS] for dom in (a, b)]
+    assert called[0] == called[1] and not [(tag, name) for tag, attrs in a.tags for name in attrs if name.startswith('on')]
     dangerous = ('img', 'iframe', 'svg', 'object', 'embed', 'link', 'meta', 'base')
     assert [t for t in a.names if t in dangerous] == [t for t in b.names if t in dangerous]
 
 
 def unmarked_choices(page):
-    """Die Felder einer Seite, deren Wechsel sie neu lädt, ohne die Marke ``data-shown`` – Name oder ID, in der Reihenfolge der Seite. „Lädt neu“ heißt: ``onchange`` setzt
-    die Adresse, schickt sein Formular ab oder ruft eine Funktion der Seite, die die Adresse setzt."""
+    """Die Felder einer Seite, deren Wechsel sie neu lädt, ohne die Marke ``data-shown`` – Name oder ID, in der Reihenfolge der Seite. „Lädt neu“ heißt: Die Funktion, die der
+    Wechsel ruft, setzt die Adresse, schickt ihr Formular ab oder ruft eine, die das tut."""
     dom = Dom(page)
     bodies = [body for script in dom.scripts for body in re.split(r'(?=\bfunction \w+\()', script)]
     functions = {body.split('(')[0].split()[1]: body for body in bodies if body.startswith('function ')}
-    loaders = {name for name, body in functions.items() if 'location.href = ' in body}
+    loaders = {name for name, body in functions.items() if 'location.href = ' in body or '.form.submit()' in body}
     loaders |= {name for name, body in functions.items() if set(re.findall(r'(\w+)\(', body)) & loaders}
     return [attrs.get('id') or attrs.get('name') for tag, attrs in dom.tags if tag in ('select', 'input') and 'data-shown' not in attrs
-            and ('location.href' in (attrs.get('onchange') or '') or '.submit(' in (attrs.get('onchange') or '')
-                 or set(re.findall(r'(\w+)\(', attrs.get('onchange') or '')) & loaders)]
+            and 'data-change' in attrs and json.loads(attrs['data-change'])[0] in loaders]

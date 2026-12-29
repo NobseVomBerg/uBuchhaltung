@@ -16,6 +16,7 @@ import pytest
 
 import server.handlers as handlers
 from server.handlers import recompute_invoice_totals
+from tests.dom_helpers import calls
 from tests.test_article_marks import BOOK, CONSULTING, TRAINING, add_articles
 from tests.test_document_mask_saved import document, run_page
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, SAVE_FUNCTION, item, make_doc, page_of, run_mask, stylesheet
@@ -106,7 +107,7 @@ var descriptions = function () { return rows().map(function (row) { return row.q
 def test_the_arrow_keys_choose_an_article_and_enter_takes_it(world, tmp_path, kind):
     add_articles(world, CONSULTING, TRAINING, BOOK)
     html = page_of(kind, world)
-    assert html.count('onkeydown="searchKey(event)"') == 1
+    assert calls(html, 'keydown') == ['searchKey(event)']
     out = run_page(tmp_path, html, kind, SEARCH + """
         type(field, 'u');
         emit('typed', [hits(), marked()]);
@@ -129,7 +130,7 @@ def test_the_arrow_keys_choose_an_article_and_enter_takes_it(world, tmp_path, ki
 def test_enter_takes_nothing_nobody_has_chosen_and_escape_closes_the_list(world, tmp_path):
     add_articles(world, CONSULTING, TRAINING)
     out = run_page(tmp_path, page_of('invoice', world), 'invoice', SEARCH + """
-        filterArticles('');                                             // nur hineingeklickt: die ganze Liste, aber kein Treffer vorgewählt
+        fire(field, 'focus');                                           // nur hineingeklickt: die ganze Liste, aber kein Treffer vorgewählt
         emit('focused', [hits(), marked(), key('Enter'), descriptions()]);
         key('ArrowUp'); emit('up', marked());
         emit('closed', [key('Escape'), hits(), key('Escape')]);         // die zweite Taste gehört wieder dem Browser
@@ -138,8 +139,11 @@ def test_enter_takes_nothing_nobody_has_chosen_and_escape_closes_the_list(world,
         key('ArrowDown'); key('Escape'); key('ArrowUp'); emit('reopened', marked());
         type(field, 'gibt es nicht'); key('ArrowDown'); key('Enter');
         emit('nothing', [hits(), marked(), descriptions()]);
-        emit('letter', key('a'));""")
+        emit('letter', key('a'));
+        type(field, ''); fire(field, 'blur');                            // die Liste bleibt noch, bis ein Klick auf einen Treffer angekommen wäre
+        emit('left', [hits(), later(150), hits()]);""")
 
+    assert out['left'] == [['Beratung', 'Schulung'], '', None]
     assert out['focused'] == [['Beratung', 'Schulung'], [], True, ['']]
     assert out['up'] == ['Schulung']
     assert out['closed'] == [True, None, False]

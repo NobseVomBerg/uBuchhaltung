@@ -85,7 +85,8 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
 - Bodys nur über `_read_body(limit)`/`_check_body_size`; IDs aus der Adresse über `_int_param`/`_id_param`, aus
   Formularen über `_form_id`/`_form_int`, aus JSON über `_json_positive_id`.
 - Jeder Wert wird beim Einsetzen maskiert: HTML mit `html.escape(…, quote=True)`, Daten für ein Skript nur über `pages.script`,
-  in Adressen im Inline-JS `quote(…, safe='')`; im Browser `textContent`/`createElement`, nie `innerHTML` mit Daten.
+  was ein Element bei einem Ereignis tut nur über `pages.on` (nie `onclick="…"`), in Adressen `quote(…, safe='')`; im Browser
+  `textContent`/`createElement`, nie `innerHTML` mit Daten.
 - Nie Ausnahmetext, Serverpfad oder Dateiinhalt in einer Antwort: feste Sätze, der volle Fehler ins Server-Log.
 - Dateipfade bestimmt der Server, nie der Client; gespeicherte Pfade nur über die Prüfstellen (`stored_receipt_path`,
   `stored_invoice_path`, `realpath` + `commonpath`).

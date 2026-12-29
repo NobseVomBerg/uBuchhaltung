@@ -39,7 +39,7 @@ appPost = function (url, data) { calls.push(url); };
 appDownload = function (url) { calls.push(url); };
 var message = function () { return $('%s').textContent; };
 var press = function (call) {                       // der Knopf mit diesem Aufruf: [Meldung, Anfragen und Downloads, Rückfragen]
-  var hits = document.querySelectorAll('button').filter(function (b) { return b.getAttribute('onclick') === call; });
+  var hits = document.querySelectorAll('button').filter(function (b) { var [name, ...values] = JSON.parse(b.getAttribute('data-click') || '[]'); return name + '(' + values.map(JSON.stringify).join(', ') + ')' === call; });
   if (hits.length !== 1) throw new Error(call + ': ' + hits.length + ' Treffer');
   $('%s').textContent = ''; window.location.href = ''; calls.length = 0; sent.length = 0; asked.length = 0;
   fire(hits[0], 'click');

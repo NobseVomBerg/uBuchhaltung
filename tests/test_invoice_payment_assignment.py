@@ -37,7 +37,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from server.pages_transactions import PageTransactions
 from tests.datev_helpers import confirmed_export
 from tests.document_helpers import make_books, post_json
-from tests.dom_helpers import inlined
+from tests.dom_helpers import calls, inlined
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import link_payment, receivable_booking
 
@@ -876,7 +876,7 @@ def test_invoice_page_offers_the_revenue_account_only_without_a_stored_one(db, a
     assert '<option value="">— bitte wählen —</option>' in page
     assert '4401 Erlöse 16 % USt</option>' in page
     assert '4405 ' not in page.split(FIELD)[1].split('</select>')[0]       # kein Wartekonto
-    assert 'revenueCoaChoice()' in page and 'bookPayment(this)' in page
+    assert 'revenueCoaChoice()' in page and 'bookPayment(this)' in calls(page)
 
     assert FIELD not in PageInvoice(db, {}, nineteen)
     assert FIELD not in PageInvoice(db, {}, free)

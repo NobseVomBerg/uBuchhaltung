@@ -31,7 +31,7 @@ from server.pages_dashboard import (
     DEFAULT_VIEW, VIEWS, PageDashboard, Plot, _nice_ticks, load_dashboard_data, pct_change, previous_period, valid_view,
 )
 from tests.document_helpers import make_books
-from tests.dom_helpers import script_file, script_names
+from tests.dom_helpers import calls, script_file, script_names
 from tests.entry_form_helpers import D1, D2, bank_account, cash_account_id, coa, execute
 from tests.http_client import get
 from tests.shortcuts import dashboard
@@ -394,7 +394,7 @@ def test_the_account_choice_and_the_year_buttons_stay_on_the_dashboard(w, view):
     html = page(w.db, view, accounts=[w.giro])
 
     assert "let url = '/dashboard?from=' + f + '&to=' + t;" in script_file('dashboard') and script_names(html).count('dashboard') == 1
-    assert f'/dashboard?from=2026-01-01&to=2026-12-31&acct={w.giro}' in html
+    assert f"appGo('/dashboard?from=2026-01-01&to=2026-12-31&acct={w.giro}')" in calls(html)
     assert 'dashboard-entwurf' not in html and 'Entwurf' not in html
 
 

@@ -22,6 +22,7 @@ import pytest
 from db.invoice_payments import PAYMENT_MARK
 from money import to_minor
 from server.handlers import (INVALID_REQUEST, PAYMENT_ROW_READONLY, handle_add_transaction, handle_delete_transaction, link_booking_to_invoice_capped)
+from server.pages import on
 from server.pages_transactions import PageTransactions
 from tests.dom_helpers import Dom
 from tests.entry_form_helpers import bank_account, coa, execute, query
@@ -164,8 +165,8 @@ def _named(row, name):
 
 
 def _locked_inputs(row):
-    """Haben alle sichtbaren Eingaben der Zeile ``readonly`` und keine ein Skript (``oninput``)?"""
-    return all('readonly' in _named(row, name)[0][1] and 'oninput' not in _named(row, name)[0][1]
+    """Haben alle sichtbaren Eingaben der Zeile ``readonly`` und keine ein Skript (``data-input``)?"""
+    return all('readonly' in _named(row, name)[0][1] and 'data-input' not in _named(row, name)[0][1]
                for name in ('split_text', 'split_amount', 'split_tax_rate', 'split_tax_amount', 'split_docnr'))
 
 
@@ -461,11 +462,11 @@ def test_the_single_mask_page_of_a_payment_row_shows_the_sentence_and_has_neithe
     for row_id in marked:
         page = PageTransactions(db, edit_transaction_id=row_id)
         assert f'<p class="warnColor">{PAYMENT_ROW_READONLY}</p>' in page
-        assert 'value="Aktualisieren"' not in page and 'onclick="applySuggestion()"' not in page and 'name="suggest_range_id"' not in page
+        assert 'value="Aktualisieren"' not in page and 'applySuggestion' not in page and 'name="suggest_range_id"' not in page
         assert 'Abbrechen' in page                                                                      # der Weg zurück bleibt
         assert not [attrs for tag, attrs in Dom(page).tags if tag == 'input' and attrs.get('type') == 'submit']
     page = PageTransactions(db, edit_transaction_id=ordinary)                                           # der gewöhnliche Satz: wie bisher
-    assert 'value="Aktualisieren"' in page and 'onclick="applySuggestion()"' in page and PAYMENT_ROW_READONLY not in page
+    assert 'value="Aktualisieren"' in page and on('click', 'applySuggestion') in page and PAYMENT_ROW_READONLY not in page
     page = PageTransactions(db, edit_transaction_id=bank)                                               # die Bankbewegung: wie bisher
     assert 'value="Aktualisieren"' in page and PAYMENT_ROW_READONLY not in page
 

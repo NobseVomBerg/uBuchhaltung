@@ -36,7 +36,7 @@ from db.invoices import InvoiceNotDeletable
 from server.pages import PageReminders
 from server.pages_invoice import PageInvoice, STORNO_COPY_MESSAGE, cancel_question
 from tests.document_helpers import post_json, state
-from tests.dom_helpers import Dom, script_file, shown_message
+from tests.dom_helpers import call, calls, Dom, script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get
 from tests.invoice_world import (add_payment, build_world, columns, force_status, make_invoice, make_payload,
                                  protocol, query_rows, run_sql, save, save_raw, set_invoice_status, snapshot)
@@ -919,11 +919,11 @@ def test_a_cancelled_invoice_without_a_positive_amount_can_be_revived(world):
 def test_the_page_of_such_an_invoice_offers_the_status_and_no_cancel_button(world, items, gross):
     invoice_id = sent(world, number='G-1', items=items, **NO_SKONTO)
     html = PageInvoice(world.db, {}, invoice_id)
-    assert 'cancelInvoice(' not in html and 'Stornieren &hellip;' not in html
+    assert 'cancelInvoice' not in html and 'Stornieren &hellip;' not in html
     assert _status_options(html) == ['sent', 'draft', 'finalized', 'overdue', 'cancelled']
     positive = sent(world, number='T-101')
     html = PageInvoice(world.db, {}, positive)
-    assert f'onclick="cancelInvoice({positive})"' in html and 'cancelled' not in _status_options(html)
+    assert f'cancelInvoice({positive})' in calls(html) and 'cancelled' not in _status_options(html)
     set_invoice_status(invoice_id, 'cancelled')
     assert _status_options(PageInvoice(world.db, {}, invoice_id)) == ['cancelled', 'sent', 'overdue']
 
@@ -944,7 +944,7 @@ def test_the_pages_of_the_pair_link_to_each_other_and_are_locked(world, credit_n
     for element_id in ('invoice_date', 'invoice_number', 'customer_select', 'delivery_date', 'payment_terms',
                        'order_number', 'buyer_route_id'):
         assert 'disabled' in [a for t, a in dom.tags if a.get('id') == element_id][0], element_id
-    buttons = [a.get('onclick') for t, a in dom.tags if t == 'button']
+    buttons = [call(a) for t, a in dom.tags if t == 'button']
     assert 'saveInvoice()' not in buttons                                      # kein Berichtigen
     assert not any('copyInvoiceAsNew' in (b or '') or 'cancelInvoice' in (b or '') for b in buttons)
     assert 'setInvoiceStatus' not in ''.join(b or '' for b in buttons) and 'statusChangeSelect"' not in credit_page
@@ -961,10 +961,10 @@ def test_the_pages_of_the_pair_link_to_each_other_and_are_locked(world, credit_n
 
 def test_only_a_sent_invoice_offers_cancelling_and_the_dialog_has_a_date_field(world):
     draft = make_invoice(world, 'draft', number='T-400')
-    assert 'cancelInvoice(' not in PageInvoice(world.db, {}, draft)
+    assert 'cancelInvoice' not in PageInvoice(world.db, {}, draft)
     invoice_id = sent(world)
     html = PageInvoice(world.db, {}, invoice_id)
-    assert f'onclick="cancelInvoice({invoice_id})"' in html and 'Stornieren &hellip;' in html
+    assert f'cancelInvoice({invoice_id})' in calls(html) and 'Stornieren &hellip;' in html
     script = next(s for s in Dom(html).scripts if 'function cancelInvoice(' in s)
     assert "fetch('/invoice/cancel'" in script and 'invoiceId: invId, date: day' in script
     assert json.dumps(cancel_question('T-100'), ensure_ascii=False) in script        # die Rückfrage mit der Nummer
@@ -975,11 +975,11 @@ def test_only_a_sent_invoice_offers_cancelling_and_the_dialog_has_a_date_field(w
     assert f'"value": "{max(datetime.date.today().isoformat(), "2026-06-07")}"' in script       # vorbelegt mit heute
     for status in ('overdue', 'partial_payment', 'paid'):
         force_status(world.db, invoice_id, status)
-        assert 'cancelInvoice(' in PageInvoice(world.db, {}, invoice_id)
+        assert f'cancelInvoice({invoice_id})' in calls(PageInvoice(world.db, {}, invoice_id))
     force_status(world.db, invoice_id, 'cancelled')
     html = PageInvoice(world.db, {}, invoice_id)                              # von Hand storniert, ohne Stornorechnung:
     assert 'Stornieren &hellip;' not in html and 'Stornieren und neu ausstellen' not in html     # kein Stornieren mehr …
-    assert f'onclick="cancelInvoice({invoice_id})"' in html and 'Stornorechnung nachträglich erstellen &hellip;' in html   # … aber die Stornorechnung nachträglich
+    assert f'cancelInvoice({invoice_id})' in calls(html) and 'Stornorechnung nachträglich erstellen &hellip;' in html   # … aber die Stornorechnung nachträglich
 
 
 def test_the_list_marks_credit_notes_and_leaves_them_out_of_the_sums(world, credit_note):

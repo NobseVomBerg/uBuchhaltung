@@ -22,7 +22,7 @@ function skoMaskInit() {
   var take = document.querySelector('#invoiceSuggestion button');
   if (select) { select.addEventListener('change', skoMask); }
   if (amount) { amount.addEventListener('input', skoMask); }
-  if (take) { take.addEventListener('click', skoMask); }       // „Übernehmen“ setzt den Wert der Auswahl ohne Änderungsereignis (sein onclick läuft zuerst)
+  if (take) { take.addEventListener('click', skoMask); }       // „Übernehmen“ setzt den Wert der Auswahl ohne Änderungsereignis (suggestInvoice läuft zuerst)
   skoMask();
 }
 skoMaskInit();

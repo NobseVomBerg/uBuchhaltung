@@ -27,7 +27,7 @@ from db.euer import german_date
 from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
                       INPUT_OTHER_PERIOD, KZ_66, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE, UNASSIGNED_REASONS, USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE,
                       USTVA_UNSET_TEXT, InputTaxRow, SetDateRow, account_text, period_label, ustva_period)
-from .pages import Footer, Header1, Header2, Header3, script, esc as _esc
+from .pages import THIS, Footer, Header1, Header2, Header3, on, script, esc as _esc
 from .pages_bwa import _single, reports_submenu
 from .pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR, read_ustva_pdf_query
 
@@ -123,11 +123,11 @@ def _num(text) -> str:
 
 
 def _save_button() -> str:
-    return f'<button type="button" class="coloredButton bg-green btn-sm" onclick="ustvaInputSet(this, false)">{_esc(INPUT_TAX_SAVE_LABEL)}</button>'
+    return f'<button type="button" class="coloredButton bg-green btn-sm" {on("click", "ustvaInputSet", THIS, False)}>{_esc(INPUT_TAX_SAVE_LABEL)}</button>'
 
 
 def _reset_button() -> str:
-    return f'<button type="button" class="coloredButton bg-gray btn-sm" onclick="ustvaInputSet(this, true)">{_esc(INPUT_TAX_RESET_LABEL)}</button>'
+    return f'<button type="button" class="coloredButton bg-gray btn-sm" {on("click", "ustvaInputSet", THIS, True)}>{_esc(INPUT_TAX_RESET_LABEL)}</button>'
 
 
 def _notes(row: InputTaxRow) -> str:

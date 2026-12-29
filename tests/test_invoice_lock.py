@@ -43,7 +43,7 @@ from db.invoice_lock import (CANCEL_VIA_STORNO_MESSAGE, CHANGED_MESSAGE, CLOSED_
 from export.invoice_files import generate_invoice_documents
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import post_json, row, stored_documents
-from tests.dom_helpers import Dom, inlined
+from tests.dom_helpers import call, calls, Dom, inlined
 from tests.invoice_world import (GROSS, add_payment, booking_count, build_world, columns, finance,
                                  force_status, make_invoice, make_payload, run_sql, save, save_raw,
                                  set_invoice_status, snapshot)
@@ -926,7 +926,7 @@ def _by_id(dom, element_id):
 
 
 def _buttons(dom, onclick):
-    return [a for t, a in dom.tags if t == 'button' and a.get('onclick') == onclick]
+    return [a for t, a in dom.tags if t == 'button' and call(a) == onclick]
 
 
 def _status_options(html):
@@ -963,7 +963,7 @@ def test_the_form_of_a_draft_is_fully_editable_and_offers_deleting(world):
     for element_id in FINANCE_IDS + OPEN_IDS:
         assert 'disabled' not in _by_id(dom, element_id), element_id
     assert dom.one('input', id='invoice_locked')['value'] == 'false'
-    assert "appConfirmPost('/invoice/delete?id=%d'" % invoice_id in html
+    assert any(text.startswith(f"appConfirmPost('/invoice/delete?id={invoice_id}', ") for text in calls(html))
     assert len(_buttons(dom, 'saveInvoice()')) == 1
 
 

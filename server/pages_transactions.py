@@ -19,7 +19,7 @@ from db.payment_matching import is_certain, reason_text
 from db.receipt_proposal import HINT_ACCOUNT_HIDDEN, REFUSE_HAS_ROWS
 from . import masks
 from .handlers import NO_ACCOUNT, PAYMENT_ROW_READONLY, split_amount_text, split_line_text, split_rate_text, split_step, split_tax_text
-from .pages import Header1, Header2, Header3, Footer, message, script
+from .pages import THIS, EVENT, Header1, Header2, Header3, Footer, message, on, script
 from .pages_invoice import revenue_coa_choice, skonto_check_html
 from .period import period_filter_widget
 from .receipt_links import SEARCH_MAX_LENGTH, linked_documents
@@ -300,8 +300,8 @@ def _receipt_links_block(db, booking_id, propose=False):
         f'<h3>Belege</h3><div id="txReceipts" data-booking="{int(booking_id)}"></div>'
         '<div class="rowWithObjects">'
         f'<input type="search" id="txReceiptQuery" maxlength="{SEARCH_MAX_LENGTH}" placeholder="Nummer, Dateiname oder Info" '
-        'onkeydown="if (event.key === \'Enter\') { event.preventDefault(); txReceiptSearch(); }">'
-        '<button type="button" class="coloredButton btn-sm bg-blue" onclick="txReceiptSearch()">Beleg suchen</button>'
+        f'{on("keydown", "txReceiptKey", EVENT)}>'
+        f'<button type="button" class="coloredButton btn-sm bg-blue" {on("click", "txReceiptSearch")}>Beleg suchen</button>'
         '</div>'
         '<div id="txReceiptResults"></div>'
         + script('links') + script('booking_receipts', id=int(booking_id), receipts=linked_documents(db, booking_id), propose=PROPOSE_TEXTS if propose else None))
@@ -371,7 +371,7 @@ def _payment_suggestions_html(overview):
         if suggestion.skonto:
             with_skonto = True
             skonto_button = (f' <button type="button" class="coloredButton btn-sm bg-blue" title="{esc(PAY_SKONTO_TITLE)}" '
-                             f'onclick="payAssign({int(invoice["id"])}, {int(movement["id"])}, this, true)">{esc(PAY_SKONTO_BUTTON)}</button>')
+                             f'{on("click", "payAssign", int(invoice["id"]), int(movement["id"]), THIS, True)}>{esc(PAY_SKONTO_BUTTON)}</button>')
         certain = is_certain(suggestion)
         certain_rows += certain
         certain_attribute = ' data-certain="1"' if certain else ''
@@ -386,11 +386,11 @@ def _payment_suggestions_html(overview):
             f'<td>{esc(invoice["label"])}</td><td class="num">{esc(fmt_eur(from_minor(invoice["open_minor"])))}</td>'
             f'<td>{esc(reason_text(suggestion))}</td>'
             f'<td><button type="button" class="coloredButton btn-sm bg-green" title="Ordnet den Zahlungseingang dieser Rechnung zu" '
-            f'onclick="payAssign({int(invoice["id"])}, {int(movement["id"])}, this)">Zuordnen</button>{skonto_button}</td></tr>\n')
+            f'{on("click", "payAssign", int(invoice["id"]), int(movement["id"]), THIS)}>Zuordnen</button>{skonto_button}</td></tr>\n')
     more = len(overview.items) - len(shown) + overview.more
     more = f'<p class="hint">… und {int(more)} weitere</p>\n' if more else ''
     with_all = certain_rows >= PAY_CERTAIN_MIN
-    all_button = (f'<p><button type="button" class="coloredButton btn-sm bg-green" onclick="payAssignAll(this)">{esc(PAY_CERTAIN_BUTTON)} ({certain_rows})</button></p>\n'
+    all_button = (f'<p><button type="button" class="coloredButton btn-sm bg-green" {on("click", "payAssignAll", THIS)}>{esc(PAY_CERTAIN_BUTTON)} ({certain_rows})</button></p>\n'
                   if with_all else '')
     return ('<div class="rectRounded">\n'
             '<h3>Zahlungseingänge zu offenen Rechnungen</h3>\n'
@@ -428,7 +428,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     accounts = db.fetch_accounts()
     account_checkboxes = (
         '<div><label><input type="checkbox" id="account_all" checked '
-        'onchange="toggleAllAccounts()"> <strong>Alle</strong></label></div>'
+        f'{on("change", "toggleAllAccounts")}> <strong>Alle</strong></label></div>'
         '<hr style="margin:5px 0;border:none;border-top:1px solid #888;">'
     )
     for account in accounts:
@@ -438,7 +438,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         account_checkboxes += (
             f'<div><label><input type="checkbox" id="account_{account_id}" '
             f'name="account_{account_id}" data-iban="{account_iban}" checked '
-            f'onchange="syncAllAccountsAndFilter()"> {account_name}</label></div>'
+            f'{on("change", "syncAllAccountsAndFilter")}> {account_name}</label></div>'
         )
 
     # Panel als Overlay per Inline-Style (cache-unabhängig: erscheint über dem
@@ -446,14 +446,14 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # kommen aus der bereits vorhandenen Klasse rectRounded.
     header2_content = f'''<div class="rowWithObjects">
         <div style="position:relative; display:inline-block;">
-            <button type="button" id="acctMenuBtn" onclick="toggleAcctMenu(event)">🏦 Konten <span id="acctMenuLabel">(alle)</span> ▾</button>
+            <button type="button" id="acctMenuBtn" {on('click', 'toggleAcctMenu', EVENT)}>🏦 Konten <span id="acctMenuLabel">(alle)</span> ▾</button>
             <div class="rectRounded" id="acctMenuPanel" style="display:none; position:absolute; top:100%; left:0; z-index:50; min-width:220px; max-height:340px; overflow-y:auto; white-space:nowrap; box-shadow:0 2px 8px rgba(0,0,0,.25);">{account_checkboxes}</div>
         </div>
-        <div>🔍 <input type="text" id="txSearch" placeholder="Empfänger / Verwendungszweck" oninput="filterTransactions()" style="width: 240px;"></div>
-        <div><button type="button" id="rowModeBtn" onclick="toggleRowMode()" title="Textanzeige umschalten: Kompakt (eine Zeile mit …) oder Voll (Text bricht um)">▤ Kompakt</button></div>
+        <div>🔍 <input type="text" id="txSearch" placeholder="Empfänger / Verwendungszweck" {on('input', 'filterTransactions')} style="width: 240px;"></div>
+        <div><button type="button" id="rowModeBtn" {on('click', 'toggleRowMode')} title="Textanzeige umschalten: Kompakt (eine Zeile mit …) oder Voll (Text bricht um)">▤ Kompakt</button></div>
         <div>
             <label>Währung:</label>
-            <select id="currencyFilter" onchange="filterTransactions()">
+            <select id="currencyFilter" {on('change', 'filterTransactions')}>
                 <option value="" selected>Alle</option>
                 <option value="EUR">EUR</option>
                 <option value="USD">USD</option>
@@ -462,8 +462,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             </select>
         </div>
         <div>
-            <label>Min. Betrag:</label> <input type="number" step="0.01" class="noButtons" id="minAmount" onchange="filterTransactions()" style="width: 80px;">
-            <label>Max. Betrag:</label> <input type="number" step="0.01" class="noButtons" id="maxAmount" onchange="filterTransactions()" style="width: 80px;">
+            <label>Min. Betrag:</label> <input type="number" step="0.01" class="noButtons" id="minAmount" {on('change', 'filterTransactions')} style="width: 80px;">
+            <label>Max. Betrag:</label> <input type="number" step="0.01" class="noButtons" id="maxAmount" {on('change', 'filterTransactions')} style="width: 80px;">
         </div>
     </div>'''
 
@@ -669,7 +669,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         suggestion_line = ('<div class="hint" id="invoiceSuggestion">Vorschlag: Rechnung '
                            f'{_html.escape(str(best_invoice["number"] or best_invoice["id"]))} ({_html.escape(reason_text(best_pair))}) '
                            '<button type="button" class="coloredButton btn-sm bg-blue" '
-                           f'onclick="this.form.elements[\'invoice_id\'].value = \'{int(best_invoice["id"])}\'">Übernehmen</button></div>')
+                           f'{on("click", "suggestInvoice", THIS, int(best_invoice["id"]))}>Übernehmen</button></div>')
     # Der Haken „Rest … als Skonto ausbuchen“ (Formularfeld ``skonto``, Wert ``1``): versteckt und nie angehakt; er steht nur da, wenn eine Option der Auswahl ein Skonto kennt. ``data-used``:
     # der Teil der Bewegung, den schon andere Zuordnungen und Sätze verbrauchen (Betrag minus freier Rest, Euro) – eine neue Bewegung hat keinen; so rechnet das Skript wie das Zuordnen mit dem
     # freien Rest. Ein Vorschlag („Übernehmen“) setzt ihn nie.
@@ -787,7 +787,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             f'<tr><td>Steuerbetrag:</td><td><input type="number" step="{split_step(tax_text)}"'
             f' class="noButtons" name="tax_amount" id="tax_amount"'
             f' value="{_html.escape(tax_text, quote=True)}"></td></tr>')
-    follow = ' oninput="splitNumbers()"' if is_bank_form else ''              # neue Zeilen des Editors tragen sie mit
+    follow = ' ' + on('input', 'splitNumbers') if is_bank_form else ''              # neue Zeilen des Editors tragen sie mit
     tax_rows += (
         f'<tr><td>Beleg-Nr.:</td><td><input type="text" name="document_nr"{follow}'
         f' value="{_html.escape(split_line_text(edit_trans[16])) if edit_trans and edit_trans[16] else _html.escape(str(prefill.get("document_nr", "")))}"></td></tr>')
@@ -803,18 +803,18 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     # Vorschlag (todo #1): kontiert aus der Historie desselben Empf\u00e4ngers und
     # schl\u00e4gt die n\u00e4chste Beleg-Nr. vor \u2013 gespeichert wird dabei nichts.
     suggest_button = (
-        '<button type="button" onclick="applySuggestion()"'
+        f'<button type="button" {on("click", "applySuggestion")}'
         ' class="coloredButton btn-sm bg-blue"'
         ' title="SKR-Konto und Steuersatz der letzten Buchung dieses Empf\u00e4ngers'
         ' \u00fcbernehmen, n\u00e4chste Beleg-Nr. eintragen (speichert nicht)">'
         '\U0001FA84 Vorschlag</button>'
         '<input type="hidden" name="suggest_range_id" id="suggestRangeId" value="">')
     if read_only:
-        form_buttons = '<button type="button" onclick="window.location.href=\'/transactions\'" class="coloredButton btn-sm bg-gray">Abbrechen</button>'
+        form_buttons = f'<button type="button" {on("click", "appGo", "/transactions")} class="coloredButton btn-sm bg-gray">Abbrechen</button>'
     elif edit_trans:
         form_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
                         f'{suggest_button}'
-                        '<button type="button" onclick="window.location.href=\'/transactions\'" class="coloredButton btn-sm bg-gray">Abbrechen</button>')
+                        f'<button type="button" {on("click", "appGo", "/transactions")} class="coloredButton btn-sm bg-gray">Abbrechen</button>')
     else:
         form_buttons = ('<input type="submit" value="Transaktion hinzuf\u00fcgen" class="coloredButton btn-sm bg-green">'
                         f'{suggest_button}')
@@ -891,8 +891,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # Eine gesperrte Zeile führt alle Felder wie jede andere (gelesen wird über den Index): die Eingaben ``readonly`` (gesendet, ohne Skript), das Konto als
             # ``disabled``-Auswahl (nur zur Anzeige, nie gesendet) plus verstecktes Feld ``split_coa`` mit dem Wert
             readonly = ' readonly' if locked else ''
-            on_amount = '' if locked else ' oninput="splitAmount(this)"'
-            on_rate = '' if locked else ' oninput="splitTax(this)"'
+            on_amount = '' if locked else ' ' + on('input', 'splitAmount', THIS)
+            on_rate = '' if locked else ' ' + on('input', 'splitTax', THIS)
             if locked:
                 coa_cell = (f'<select title="{_attr(sel_label)}" disabled>{opts}</select>'
                             f'<input type="hidden" autocomplete="off" name="split_coa" value="{_attr(sel_coa)}">')
@@ -900,7 +900,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 # title zeigt den vollen Kontonamen – in der schmalen Spalte
                 # schneidet das Auswahlfeld lange SKR-Bezeichnungen ab.
                 coa_cell = (f'<select name="split_coa" autocomplete="off" title="{_attr(sel_label)}"'
-                            f' onchange="this.title = this.selectedOptions[0].text">'
+                            f' {on("change", "splitTitle", THIS)}>'
                             f'{opts}</select>')
             # Die Zeile eines vorhandenen Satzes zeigt seine Steuer; die Vorlage zeigt keine – erst ``splitAdopt`` setzt die Marke,
             # wenn es die Steuer einer zugeordneten Buchung in die Zeile schreibt (``handlers._plan_split_rows``).
@@ -920,8 +920,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 f'<td><input type="number" autocomplete="off" step="{split_step(tax)}" class="noButtons splitTax"'
                 f' name="split_tax_amount" value="{tax}"{readonly}></td>'
                 f'<td><input type="text" autocomplete="off" name="split_docnr" value="{docnr}"{readonly}></td>'
-                f'<td><a href="javascript:void(0)" class="action-icon delete-icon"'
-                f' title="{remove_title}" onclick="splitRemove(this)">&#10005;</a></td>'
+                f'<td><a href="#" class="action-icon delete-icon"'
+                f' title="{remove_title}" {on("click", "splitRemove", THIS)}>&#10005;</a></td>'
                 f'</tr>')
 
         rows_html = ''.join(_split_row(r) for r in split_rows)
@@ -957,7 +957,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 '<select id="adoptSelect" style="max-width:340px;">'
                 '<option value="">-- vorhandene Buchung zuordnen --</option>'
                 f'{adopt_opts}</select>'
-                '<button type="button" onclick="splitAdopt()"'
+                f'<button type="button" {on("click", "splitAdopt")}'
                 ' class="coloredButton btn-sm bg-gray"'
                 ' title="Bereits erfasste Buchung dieser Bankbewegung zuordnen">'
                 '&#8631; Zuordnen</button>')
@@ -978,7 +978,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             </table>
             </div>
             <div class="rowWithObjects" style="margin-top:6px;">
-                <button type="button" onclick="splitAdd()" class="coloredButton btn-sm bg-blue">+ Teilbuchung</button>
+                <button type="button" {on('click', 'splitAdd')} class="coloredButton btn-sm bg-blue">+ Teilbuchung</button>
                 {adopt_widget}
                 <span id="splitSummary"></span>
             </div>
@@ -1019,7 +1019,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
         s+= '''            <div id="dropZone">
                 <p>Dateien hier ablegen (Drag & Drop) – PDF, CAMT.053 oder CAMT.052 (XML/ZIP) oder CSV (Umsatzliste der DKB)</p>
                 <input type="file" id="fileInput" multiple accept=".pdf,.xml,.zip,.csv,application/pdf,text/xml,application/zip,text/csv">
-                <button onclick="document.getElementById('fileInput').click()">Oder Dateien auswählen</button>
+                <button ''' + on('click', 'appClick', 'fileInput') + '''>Oder Dateien auswählen</button>
             </div>
 '''
     s+= '''            <div id="uploadStatus"></div>

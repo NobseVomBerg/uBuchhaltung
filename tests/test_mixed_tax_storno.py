@@ -48,6 +48,7 @@ from db.invoice_repair import REBUILD_NOTHING_MESSAGE, REBUILD_SKIP_REASONS
 from db.invoice_storno import NO_COUNTER_BOOKING_HINT
 from money import fmt_eur, from_minor, to_minor
 from server.pages_invoice import PageInvoice, revenue_coa_choice
+from tests.dom_helpers import calls
 from tests.entry_form_roundtrip import drop_row, open_form
 from tests.invoice_world import columns, force_status, make_invoice, query_rows, run_sql
 from tests.shortcuts import remove_split_row
@@ -1626,5 +1627,5 @@ def test_the_rebuild_box_of_a_mixed_invoice_has_the_button_but_no_revenue_accoun
 
     mixed_page, single_page = PageInvoice(world.db, {}, invoice_id), PageInvoice(world.db, {}, single)
 
-    assert 'rebuildPayments(%d, false)' % invoice_id in mixed_page and 'id="rebuildRevenueCoa"' not in mixed_page
-    assert 'rebuildPayments(%d, false)' % single in single_page and 'id="rebuildRevenueCoa"' in single_page      # die Wahl bleibt bei einem Satz
+    assert 'rebuildPayments(%d, false)' % invoice_id in calls(mixed_page) and 'id="rebuildRevenueCoa"' not in mixed_page
+    assert 'rebuildPayments(%d, false)' % single in calls(single_page) and 'id="rebuildRevenueCoa"' in single_page      # die Wahl bleibt bei einem Satz

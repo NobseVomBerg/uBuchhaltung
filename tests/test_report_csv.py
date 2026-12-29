@@ -39,13 +39,14 @@ from export.csv_susa import generate_susa_csv, susa_csv_rows
 from export.csv_table import TEXT_LIMIT, amount_cell, csv_bytes, percent_cell, text_cell
 from money import SCALE
 from server import app as server_app
+from server.pages import on
 from server.pages_bwa import BWA_CSV_FAILED_TEXT, BwaQuery, PageBwa
 from server.pages_liquidity import PageLiquidity
 from server.pages_susa import SUSA_CSV_FAILED_TEXT, PageSusa, SusaQuery
 from tests import installation
 from tests import susa_helpers as helpers
 from tests.bwa_helpers import book, report_from, some_books
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, Dom
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt und der Demobestand)
@@ -591,9 +592,9 @@ def test_the_csv_routes_are_not_in_the_allowlist_of_the_diagnosis_tool():
 
 # ═══ Seiten ═══════════════════════════════════════════════════════════════════
 def buttons_of(page):
-    """Die Knöpfe der Zeile mit dem PDF-Knopf: ``(Klassen, onclick, Beschriftung)``."""
-    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" onclick="'):page.index('<div class="splitScroll">')]
-    return re.findall(r'<button type="button" class="([^"]*)" onclick="([^"]*)">([^<]*)</button>', row)
+    """Die Knöpfe der Zeile mit dem PDF-Knopf: ``(Klassen, Aufruf, Beschriftung)``."""
+    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" data-click='):page.index('<div class="splitScroll">')]
+    return [(css, call({'data-click': action}), label) for css, action, label in re.findall(r"""<button type="button" class="([^"]*)" data-click='([^']*)'>([^<]*)</button>""", row)]
 
 
 @pytest.mark.parametrize('variant', ['jahr', 'vorjahr'])
@@ -601,11 +602,11 @@ def test_the_bwa_page_has_a_csv_button_next_to_the_pdf_button(tmp_db, variant):
     some_books(tmp_db)
     page = PageBwa(tmp_db, BwaQuery(2026, 3, variant))
     buttons = buttons_of(page)
-    assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV'), ('reportToggleAll()', 'Alle Konten auf-/zuklappen')]
+    assert [(action, label) for _css, action, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV'), ('reportToggleAll()', 'Alle Konten auf-/zuklappen')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1       # dieselben Klassen, kein neues CSS
     assert ' style=' not in page[page.index('<div class="rectRounded">'):page.index('<div id="app_confirm"')]
     outside_script = re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
-    assert '/bwa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1      # die Adresse steht nur im Skriptblock
+    assert '/bwa/csv' not in outside_script and outside_script.count(on('click', 'reportFile', 'csv')) == 1      # die Adresse steht nur im Skriptblock
     script = Dom(page).scripts[1]                                                                             # hinter dem Skript der Menüzeile (gotoPeriod)
     data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)
     assert json.loads(data) == {'pdf': f'/bwa/pdf?year=2026&month=3&variant={variant}', 'csv': f'/bwa/csv?year=2026&month=3&variant={variant}'}
@@ -617,10 +618,10 @@ def test_the_bwa_page_has_a_csv_button_next_to_the_pdf_button(tmp_db, variant):
 def test_the_susa_page_has_a_csv_button_next_to_the_pdf_button(susa_world):
     page = PageSusa(susa_world.db, SusaQuery(2026, 3))
     buttons = buttons_of(page)
-    assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV')]
+    assert [(action, label) for _css, action, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1
     outside_script = re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
-    assert '/susa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1 and 'reportAccounts' not in outside_script
+    assert '/susa/csv' not in outside_script and outside_script.count(on('click', 'reportFile', 'csv')) == 1 and 'reportAccounts' not in outside_script
     script = Dom(page).scripts[1]
     data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)
     assert json.loads(data) == {'pdf': '/susa/pdf?year=2026&month=3', 'csv': '/susa/csv?year=2026&month=3'}
@@ -630,8 +631,8 @@ def test_the_susa_page_has_a_csv_button_next_to_the_pdf_button(susa_world):
 
 def test_the_liquidity_page_has_no_csv_button(demo_db):
     page = PageLiquidity(demo_db, BwaQuery(2026, 3, 'vorjahr'))
-    assert [label for _css, _onclick, label in buttons_of(page)] == ['PDF', 'Alle Konten auf-/zuklappen']
-    assert '>CSV<' not in page and '/csv' not in page and "reportFile('csv')" not in page
+    assert [label for _css, _action, label in buttons_of(page)] == ['PDF', 'Alle Konten auf-/zuklappen']
+    assert '>CSV<' not in page and '/csv' not in page and on('click', 'reportFile', 'csv') not in page
 
 
 def test_the_served_pages_carry_the_csv_address_of_the_month_they_show(server_port, auto_login):
