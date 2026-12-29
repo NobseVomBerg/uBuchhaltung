@@ -30,7 +30,7 @@ from db.settings import (SETTING_DASHBOARD_VIEW, SETTING_NAME_UNKNOWN, SETTING_N
                          SettingsMixin)
 from tests import installation
 from tests.document_helpers import add_contacts, add_document
-from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
+from tests.entry_form_world import (INDEXES_2017, to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010)
 
 NEW_TABLE = 'Settings'
@@ -232,7 +232,7 @@ def test_no_existing_table_and_no_existing_index_changes(stock):
     for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite'), ('Assets', 'DegressiveRateBp')):      # 2.15.0 und 2.16.0 hängen beim selben Start je eine Spalte an: test_website_schema_2015.py, test_degressive_rate_schema_2016.py
         assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
     assert after == columns
-    assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes} == {NEW_TABLE, 'YearEndBookings'}      # YearEndBookings bringt den Index auf Art und Jahr mit
+    assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes - INDEXES_2017} == {NEW_TABLE, 'YearEndBookings'}      # YearEndBookings bringt den Index auf Art und Jahr mit
 
 
 # ── Der Bestand bleibt ───────────────────────────────────────────────────────

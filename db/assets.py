@@ -527,18 +527,24 @@ class AssetsMixin:
         (``counts_toward_parent``) mit Jahr ≤ ``year`` (Standard: das laufende Jahr; das Jahr einer Erweiterung
         ist das ihres Anschaffungsdatums, nie vor dem Kaufjahr der Anlage). Für eine Erweiterung selbst ist es
         ihr eigener Preis, eine unbekannte Anlage ergibt 0."""
-        if year is None:
-            year = datetime.date.today().year
-        conn = self._get_connection()
-        try:
-            row = conn.execute('SELECT PurchasePrice FROM Assets WHERE ID = ?', (asset_id,)).fetchone()
-            if row is None:
-                return 0.0
-            return _euro(_cents(row[0] or 0)
-                         + sum(cents for added_year, cents, _day in self._additions_on(conn, asset_id)
-                               if added_year <= year))
-        finally:
-            conn.close()
+        with self._reading() as conn:
+            return self._acquisition_cost_on(conn, asset_id, datetime.date.today().year if year is None else year)
+    def _acquisition_cost_on(self, conn, asset_id, year):
+        """``acquisition_cost`` über eine vorhandene Verbindung."""
+        row = conn.execute('SELECT PurchasePrice FROM Assets WHERE ID = ?', (asset_id,)).fetchone()
+        if row is None:
+            return 0.0
+        return _euro(_cents(row[0] or 0)
+                     + sum(cents for added_year, cents, _day in self._additions_on(conn, asset_id)
+                           if added_year <= year))
+    def asset_figures(self, assets):
+        """``[(Anschaffungswert, AfA-Plan, Buchwert)]`` zu den Zeilen ``assets`` (``fetch_assets``), Stand heute – was ``acquisition_cost``, ``depreciation_plan`` und
+        ``get_book_value_at_date`` zu jeder einzelnen sagen. Alles über EINE Verbindung und mit EINEM Plan je Anlage: Eine Verbindung zu öffnen kostet mehr als jede Abfrage darüber,
+        und eine Liste mit hundert Anlagen öffnete sonst mehrere hundert."""
+        today = datetime.date.today()
+        with self._reading() as conn:
+            plans = [self._depreciation_plan_on(conn, asset[0]) for asset in assets]
+            return [(self._acquisition_cost_on(conn, asset[0], today.year), plan, self._book_value_on(conn, asset, today, plan)) for asset, plan in zip(assets, plans)]
     def calculate_depreciation_plan(self, purchase_price, purchase_date, useful_life_years,
                                      depreciation_method='linear', rate_bp=None):
         """Der AfA-Plan nach der Formel: je Jahr ein dict (``year``, ``book_value_start``, ``depreciation``, ``book_value_end``, ``method``). Leer ohne Preis, ohne lesbares
@@ -750,8 +756,10 @@ class AssetsMixin:
         asset = self.get_asset_by_id(asset_id)
         if not asset:
             return 0.0
-        if at_date is None:
-            at_date = datetime.date.today()
+        with self._reading() as conn:
+            return self._book_value_on(conn, asset, at_date or datetime.date.today())
+    def _book_value_on(self, conn, asset, at_date, plan=None):
+        """``get_book_value_at_date`` zu einer gelesenen Zeile über eine vorhandene Verbindung. ``plan``: der AfA-Plan der Anlage, wenn er schon gerechnet ist."""
         sold = _iso_day(asset[15])                                          # SaleDate
         if sold is not None:
             if at_date >= sold:
@@ -760,12 +768,12 @@ class AssetsMixin:
             gone = disposal_year(asset[15])
             if gone is not None and at_date.year > gone:
                 return 0.0
-        if self.counts_toward_parent(asset_id):
+        if self._counts_toward_parent_on(conn, asset[0]):
             return 0.0
         purchase_price = float(asset[7]) if asset[7] is not None else 0.0   # PurchasePrice
         current_year = at_date.year
         book_value = purchase_price
-        for entry in self.depreciation_plan(asset_id):
+        for entry in self._depreciation_plan_on(conn, asset[0]) if plan is None else plan:
             if entry['year'] <= current_year:
                 book_value = entry['book_value_end']
             else:

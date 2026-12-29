@@ -1,6 +1,6 @@
 # Datenbankmodell uBuchhaltung
 
-**Stand:** Schema 2016 (`version.SCHEMA_VERSION`)
+**Stand:** Schema 2017 (`version.SCHEMA_VERSION`)
 **DBMS:** SQLite 3
 **Datei:** `data/users/<Name>/buch.db`
 
@@ -276,7 +276,8 @@ Zentrale Tabelle für Bankbewegungen (`BookingType='bank'`) und Buchungssätze (
 | DatevKey | 23 | INTEGER | | BU-Schlüssel, den die Quelle mitgebracht hat oder für diesen Satz in den Stapel schreibt (1–9999, NULL = keiner; 0 = die Quelle nennt ausdrücklich keinen, nur der Import aus der Datenbank schreibt sie); der Export gibt ihn unverändert aus, schreibt bei 0 eine 0 und leitet sonst ab. Nur Importe schreiben ihn; er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz ändern |
 
 Indizes: `idx_bookings_type` (BookingType), `idx_bookings_parent` (ParentBooking_ID), `idx_bookings_group` (BookingGroup_ID), `idx_bookings_date` (DateBooking),
-`idx_bookings_sourcegroup` (SourceGroup; der Re-Import des WISO-Datenbankimports sucht darüber). Zusatzangaben zu einer Zeile stehen in eigenen Tabellen (9c, 9d): `Bookings` wird positionsbasiert gelesen und bleibt bei 24 Spalten.
+`idx_bookings_sourcegroup` (SourceGroup; der Re-Import des WISO-Datenbankimports sucht darüber). Keiner auf (BookingType, DateBooking): SQLite nähme ihn auch dort, wo SourceGroup
+besser trifft; die Auswertungen finden ihren Zeitraum über das Datum (`docs/regeln/auswertungen.md`). Zusatzangaben zu einer Zeile stehen in eigenen Tabellen (9c, 9d): `Bookings` wird positionsbasiert gelesen und bleibt bei 24 Spalten.
 
 **Form eines Buchungssatzes** (`EntryForm`, `db/matching.py`): steht beim Schreiben fest, statt bei jedem Lesen aus der Kontenliste von heute geraten zu werden.
 
@@ -538,7 +539,8 @@ Ersatzrechnung, Angebot → Rechnung), nehmen sie unverändert mit (`db.invoice_
 | SkontoAmount | 7 | INTEGER | | Skonto (Schema 2009): der Rest der Rechnung, den diese Zahlung als Skonto ausbucht; NULL = keines (der ganze Bestand). Nur an der Zuordnung, die die Rechnung mit Skonto schließt; bei einer Rechnung mit Steuersatz je Position die Summe über die Sätze (je Satz ein Skonto-Satz unter der Bankbewegung) |
 
 Das Paar (`InvoiceID`, `BookingID`) kommt höchstens einmal vor: UNIQUE-Index `ux_invoicepayments_invoice_booking` (neue Datenbanken gleich, bestehende
-beim Öffnen – nur ohne Dubletten; sonst wird er übersprungen und die Prüfliste meldet sie). Was eine Zuordnung an der Rechnung erledigt, ist
+beim Öffnen – nur ohne Dubletten; sonst wird er übersprungen und die Prüfliste meldet sie). `idx_invoicepayments_booking` (BookingID) findet die Zahlungen
+zu einer Buchung. Was eine Zuordnung an der Rechnung erledigt, ist
 `Amount + COALESCE(SkontoAmount, 0)` (`db.invoice_payments.settled_sql`); alles, was das Geld selbst meint, liest `Amount`. Regeln: `docs/regeln/zahlungen.md`.
 
 ### 14a. InvoiceDocumentVersions (abgelegte Fassungen)
@@ -597,7 +599,7 @@ Standard-Anlagekonto), `Notes`. Seed: 30 BMF-Kategorien.
 | Status | TEXT | DEFAULT 'planned' | `planned`, `posted` (vom Programm gebucht), `booked` (WISO-Import: der Satz steht in den Büchern, ohne `Booking_ID`) |
 | BookedAt | DATETIME | | |
 
-UNIQUE(Asset_ID, Year). „Gebucht“ heißt: die Buchung gibt es (oder `booked`). Plan (`Database.depreciation_plan`, `db/assets.py`: Formel oder
+UNIQUE(Asset_ID, Year); `idx_assetdepreciations_booking` (Booking_ID) sagt je Satz, ob eine AfA auf ihn zeigt. „Gebucht“ heißt: die Buchung gibt es (oder `booked`). Plan (`Database.depreciation_plan`, `db/assets.py`: Formel oder
 Fortschreibung), Buchen, Abgang, Erweiterungen, Löschen und der Abgleich mit dem WISO-Datenbank-Import: `docs/regeln/buchungen.md` (Abschnitt AfA) und
 `docs/regeln/import.md`.
 

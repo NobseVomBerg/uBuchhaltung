@@ -296,9 +296,25 @@ def add_roundtrip_rows(db):
                 conn.commit()
 
 
+#: ``(Name, Tabelle)`` der Indizes von 2.17.0: Bei der Umstellung aus jedem älteren Stand entstehen sie beim selben Start (``test_lookup_indexes_schema_2017.py``)
+INDEXES_2017 = {('idx_invoicepayments_booking', 'InvoicePayments'), ('idx_assetdepreciations_booking', 'AssetDepreciations')}
+
+
+def to_state_2016(db_path):
+    """Die Datenbank in den Stand zurückversetzen, den 2.16.x geschrieben hat: die zwei Indizes von 2.17.0 entfernt, ``PRAGMA user_version`` = 2016. Wiederholbar: Was schon fehlt,
+    wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2016``.)"""
+    with closing(sqlite3.connect(db_path)) as conn:
+        for name, _table in INDEXES_2017:
+            conn.execute(f'DROP INDEX IF EXISTS {name}')
+        conn.execute('PRAGMA user_version = 2016')
+        conn.commit()
+
+
 def to_state_2015(db_path):
-    """Die Datenbank in den Stand zurückversetzen, den 2.15.x geschrieben hat: die Spalte ``Assets.DegressiveRateBp`` entfernt, ``PRAGMA user_version`` = 2015.
-    Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2015``: Er trägt die Spalte nie – sonst wäre er kein Stand von damals.)"""
+    """Die Datenbank in den Stand zurückversetzen, den 2.15.x geschrieben hat: zusätzlich zu 2.16.x (``to_state_2016``) die Spalte ``Assets.DegressiveRateBp`` entfernt,
+    ``PRAGMA user_version`` = 2015. Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2015``: Er trägt die Spalte nie – sonst wäre er kein
+    Stand von damals.)"""
+    to_state_2016(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         if 'DegressiveRateBp' in {row[1] for row in conn.execute('PRAGMA table_info(Assets)')}:
             conn.execute('ALTER TABLE Assets DROP COLUMN DegressiveRateBp')

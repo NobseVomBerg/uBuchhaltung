@@ -146,21 +146,17 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
     total_depr_planned = 0.0
     total_depr_posted = 0.0
 
-    for a in assets:
+    for a, (purchase_price, plan, book_value) in zip(assets, db.asset_figures(assets)):      # der Preis samt zählenden Erweiterungen, passend zum Buchwert
         asset_id = a[0]
-        purchase_price = db.acquisition_cost(asset_id)  # Preis samt zählenden Erweiterungen, passend zum Buchwert
         purchase_date = a[6]
         method = a[9]
         status = a[17]
 
-        plan = db.depreciation_plan(asset_id)
-        book_value = db.get_book_value_at_date(asset_id)
-
         year_entry = next((e for e in plan if e['year'] == current_year), None)
         depr_this_year = year_entry['depreciation'] if year_entry else 0.0
 
-        # Gebucht: die Buchung gibt es, oder das Jahr stammt als 'booked' aus dem WISO-Import
-        depr_status = 'posted' if current_year in db.get_booked_depreciation_years(asset_id) else 'planned'
+        # Gebucht: die Buchung gibt es, oder das Jahr stammt als 'booked' aus dem WISO-Import. Ein gebuchtes Jahr steht immer im Plan
+        depr_status = 'posted' if year_entry and year_entry['booked'] else 'planned'
 
         if status == 'active':
             total_purchase += purchase_price

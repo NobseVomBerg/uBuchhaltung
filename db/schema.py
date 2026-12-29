@@ -169,6 +169,17 @@ WEBSITE_SCHEMA = 2015
 #: Datenbank sie führt; der Bestand behält NULL – sein Plan rechnet mit demselben Satz weiter.
 DEGRESSIVE_RATE_SCHEMA = 2016
 
+#: Ab dieser Schema-Zahl (Version 2.17.0) gibt es die Indizes ``LOOKUP_INDEXES``: Abfragen, die zu jeder Buchung nachsehen, ob eine Zahlung oder eine AfA auf sie zeigt, läsen dafür
+#: sonst jedes Mal die ganze Tabelle. Keine Tabelle ändert sich, keine Zeile, kein Wert. Die Indizes entstehen in ``_ensure_lookup_indexes`` (in der Transaktion der Umstellung, ohne
+#: eigenen Schritt in ``_run_migrations``).
+LOOKUP_INDEX_SCHEMA = 2017
+
+#: ``(Name, Tabelle und Spalten)`` der Indizes von Schema 2017
+LOOKUP_INDEXES = (
+    ('idx_invoicepayments_booking', 'InvoicePayments(BookingID)'),
+    ('idx_assetdepreciations_booking', 'AssetDepreciations(Booking_ID)'),
+)
+
 
 class SchemaMixin:
     def _column_exists(self, cursor, table, column):
@@ -1041,6 +1052,7 @@ class SchemaMixin:
             self._ensure_booking_sources_schema(cursor)
             self._ensure_input_tax_dates_schema(cursor)
             self._ensure_year_end_schema(cursor)
+            self._ensure_lookup_indexes(cursor)
 
             # Schema-Version in der DB hinterlegen (MAJOR × 1000 + SCHEMA_STEP, siehe
             # version.py). Bei jeder Schema-Änderung SCHEMA_STEP dort erhöhen.
@@ -1274,6 +1286,12 @@ class SchemaMixin:
             )
         """)
         cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_yearendbookings_kind_year ON YearEndBookings(Kind, Year)")
+
+    def _ensure_lookup_indexes(self, cursor):
+        """Die Indizes, über die eine Abfrage je Zeile nachschlägt (2.17.0, Schema 2017; ``LOOKUP_INDEXES``). Läuft bei der Umstellung in deren Transaktion (nach den
+        Schritten davor), bei einer frischen Datenbank gleich beim Anlegen."""
+        for name, columns in LOOKUP_INDEXES:
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS {name} ON {columns}')
 
     def ensure_kasse_exists(self):
         """Ensure the default 'Kasse' account exists (``delete_account`` hält dasselbe ein: Das letzte Konto ohne Bank geht nur gegen eine neue Kasse).

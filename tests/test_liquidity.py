@@ -511,11 +511,20 @@ def test_get_liquidity_reads_each_span_once(tmp_db, monkeypatch, month, variant,
         return real_euer(*args, **kwargs)
     monkeypatch.setattr(tmp_db, 'get_euer_data', counting_euer)
     monkeypatch.setattr(tmp_db, '_dashboard_movements',
-                        lambda cursor, date_from, date_to, scope: dashboard.append((date_from, date_to)) or real_dashboard(cursor, date_from, date_to, scope))
+                        lambda cursor, date_from, date_to, scope, cover=None: dashboard.append((date_from, date_to)) or real_dashboard(cursor, date_from, date_to, scope, cover))
     report = at(tmp_db, 2026, month, variant)
     assert len(euer) == len(set(euer)) == len(moved) == len(set(moved)) == reads and len(dashboard) == len(set(dashboard)) == reads
     assert set(euer) == set(moved) == set(dashboard) == set(report.periods.values())
     assert set(report.periods) == set(periods_for(variant)) and set(report.line('result').values) == set(report.periods)
+
+
+@pytest.mark.parametrize('variant', ['jahr', 'vorjahr'])
+def test_get_liquidity_reads_the_whole_stock_once(susa_db, monkeypatch, variant):
+    """Die Übertragsrechnung (``_settle_stock``) liest den ganzen Bestand. Töpfe und Bewegungen ohne Satz brauchen sie in jedem Zeitraum – alle nehmen dieselbe."""
+    stock, settle = [], susa_db._settle_stock
+    monkeypatch.setattr(susa_db, '_settle_stock', lambda cursor: stock.append(1) or settle(cursor))
+    report = at(susa_db, 2026, 8, variant)
+    assert report.line('unbooked').values['month'] and stock == [1]                    # der August hat eine Bewegung ohne Satz
 
 
 def test_an_empty_book_has_zero_everywhere_and_balances(tmp_db):
