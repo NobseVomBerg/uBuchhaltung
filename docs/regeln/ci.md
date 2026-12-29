@@ -13,12 +13,17 @@
   die Vorlagen weiterer Projekte unter `templates/` – dort `templates/uimmo.xml` für uImmo (Quelltext und Image in `NobseVomBerg/uImmo`, eine gleichlautende Kopie liegt dort als `unraid-template.xml`). Jede Vorlage nennt in `<TemplateURL>` ihre eigene Rohadresse in diesem Repo;
   Bilder nur von GitHub. `ca_profile.xml` beschreibt alle Apps des Repos (`tests/test_workflow_docker_hub.py`). Geprüft wird über das Portal `ca.unraid.net` (Meine Einsendungen).
 - Container-Standardport 2824; Betriebsdoku in `DEPLOYMENT.md`.
+- **Im Container** (`tests/test_container_files.py`) gehört dem App-Benutzer nur `/app/data`; den Programmcode samt Bytecode kann er lesen, nicht ändern. Python ersetzt die Shell des Startskripts und ist der erste Prozess, als root gestartet (`setpriv`) wie mit `--user`: Nur so erreicht `docker stop` die App (`sicherheit.md`, „Ende“).
+  Der Healthcheck fragt eine feste Datei ohne Anmeldung ab, nie eine Seite, die rechnet.
 
 ## Workflows
 
 - **Actions sind auf einen Commit festgelegt** (`uses: …@<40 Hex-Zeichen>  # vX.Y.Z`, in ALLEN Workflows, auch dem für Image und Release). Aktualisieren: neuen Commit des Versions-Tags eintragen
   (`git ls-remote https://github.com/<action> refs/tags/vX.Y.Z`), Kommentar mitziehen; je Action derselbe Commit in allen Workflows (`tests/test_workflow_pins.py`).
+- Jeder Job hat eine Zeitgrenze (`timeout-minutes`, höchstens 60; `tests/test_container_files.py`): Ein Lauf, der hängt, belegte sonst sechs Stunden lang einen Rechner.
 - Jeder Push (alle Branches) → `.github/workflows/tests.yml`: Anonymisierungs-Guard + pytest (Python 3.13, wie das Docker-Image – die Mindestversion).
+- **Das Image läuft einmal, bevor es jemand bekommt** (Job `image` derselben Datei): bauen, starten, von außen abfragen, `docker stop` – wie vorgesehen und so eng, wie `DEPLOYMENT.md` es beschreibt (`--user`, schreibgeschützt, ohne Capabilities). Rot heißt: Es antwortet nicht, läuft nicht als App-Benutzer, die App findet kein 7-Zip, der Programmcode ist beschreibbar, oder es endet nicht mit 0.
+  `docker-publish.yml` baut und verteilt nur; ein PR mit rotem `image` kommt nicht auf `main`.
 - **Validator im Zwischenspeicher** (Job `einvoice` derselben Datei, `rechnungen.md` Abschnitt Dokumente): Die Mustang-JAR kommt über `actions/cache` (Pfad `mustang.jar`, Schlüssel `mustang-<Version>-<SHA-256>`);
   von Maven Central wird nur bei einem Fehltreffer geladen (ein Lauf scheiterte dort einmal an HTTP 429). **Die SHA-256-Prüfung läuft immer, auch nach einem Treffer** – der Zwischenspeicher ersetzt sie nie
   (`tests/test_workflow_mustang_cache.py`). Neue Version = neue Prüfsumme = neuer Eintrag.

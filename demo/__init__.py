@@ -140,7 +140,7 @@ def _install_logo(db):
 
 def _seed():
     from db import Database
-    os.makedirs(userctx.DATA_ROOT, exist_ok=True)
+    userctx.create_data_root()
     if userctx.get_mode() is None:
         userctx.set_mode("multi")
     auth.init_auth_db()

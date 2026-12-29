@@ -4,7 +4,7 @@
 """
 Main HTTP server class with routing
 """
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, quote, urlsplit
 from http.cookies import SimpleCookie
 import collections
@@ -13,6 +13,8 @@ import datetime
 import html
 import ipaddress
 import json
+import shlex
+import signal
 import socket
 import ssl
 import sys
@@ -33,6 +35,7 @@ from . import receipt_files
 from . import receipt_links
 from . import upload_handler
 from . import wiso_upload
+from .connections import StopRequest, WebServer
 from .pages_login import PageLogin
 from . import pages_mobile
 from .pages_users import PageUsers
@@ -198,6 +201,14 @@ SEND_CHUNK = 256 * 1024       # Antworten gehen in Stücken dieser Größe hinau
 DRAIN_TIMEOUT = 2             # Sekunden, die der Server nach der Antwort auf den ungelesenen Rest eines Bodys wartet (``_settle_body``)
 TLS_HANDSHAKE_TIMEOUT = 15    # Sekunden für den TLS-Handshake einer neuen Verbindung, dann wird sie geschlossen
 ACCEPT_QUEUE = 128            # Verbindungen, die das Betriebssystem annimmt, bevor der Server sie abholt (Standard der Bibliothek: 5)
+STOP_PATIENCE = 8             # Sekunden, die laufende Anfragen beim Beenden noch bekommen (``docker stop`` bricht nach 10 ab)
+
+# ── Schutz-Header ────────────────────────────────────────────────────────────
+# Was eine Seite der App darf: ihre eigenen Skripte und Stile im Quelltext, das eigene Stylesheet, eigene Bilder (und die Vorschau eines Logos als ``data:``),
+# Anfragen und Formulare an sich selbst. Alles Fremde bleibt zu: Käme trotz Maskierung einmal fremder Text als Skript in eine Seite, lüde es nichts nach und schickte
+# per fetch, Bild oder Formular nichts hinaus. ``'unsafe-inline'`` bleibt nötig, solange die Skripte im Quelltext der Seiten stehen.
+CONTENT_SECURITY_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+                           "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 
 
 class _TimedReader:
@@ -556,8 +567,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
     #
     # Ließ sich die Antwort nicht zustellen (der Client ist weg oder holt sie nicht ab), gibt es nichts mehr zu senden: Die breiten
     # ``except``-Zweige reichen den Fehler dann weiter, statt eine 500 zu versuchen (``if self.wfile.failed: raise``), und hier endet er
-    # mit EINER Logzeile – bei einer Zeitüberschreitung schreibt sie die Standardbibliothek.
+    # mit EINER Logzeile – bei einer Zeitüberschreitung schreibt sie die Standardbibliothek. Ebenso, wenn der Client mitten in seiner Anfrage
+    # abbricht; ohne begonnene Anfrage (er legt eine offene Verbindung einfach auf, oder der Server hat sie aufgegeben) bleibt es still. Nie ein
+    # Traceback: Wer nur verbindet und abbricht, füllte damit das Log.
     def handle_one_request(self):
+        self._release_connection()                  # die vorige Anfrage ist beantwortet: Ab hier wartet die Verbindung (``server.connections``)
         self._request_begun = False
         self._request_parsed = False
         self._session_renewal = None                # gilt nur für EINE Anfrage, siehe ``_gate`` und ``end_headers``
@@ -565,14 +579,30 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         self._interim = False
         try:
             super().handle_one_request()
-        except ConnectionError as exc:
-            if not self.wfile.failed:
-                raise
+        except (ConnectionError, ssl.SSLError) as exc:
             self.close_connection = True
-            self.log_error("Antwort nicht zugestellt (%s)", type(exc).__name__)
+            if self.wfile.failed:
+                self.log_error("Antwort nicht zugestellt (%s)", type(exc).__name__)
+            elif self._request_begun:
+                self.log_error("Anfrage abgebrochen (%s)", type(exc).__name__)
             return
         if self._request_parsed and not self.close_connection:
             self._settle_body()
+
+    def _claim_connection(self):
+        """Ab hier läuft die Anfrage eines angemeldeten Benutzers: Der Server gibt ihre Verbindung nicht mehr auf (``connections.WebServer.claim``). ``False``, wenn er es
+        eben schon getan hat: Dann endet die Anfrage hier, ohne dass etwas geschieht."""
+        if self.server.claim(self.request):
+            return True
+        self.close_connection = True
+        return False
+
+    def _release_connection(self):
+        self.server.release(self.request)
+
+    def version_string(self):
+        """Der Kopf ``Server``: ohne die Versionen von Python und seiner Bibliothek, die der Standard nennt."""
+        return 'uBuchhaltung'
 
     def parse_request(self):
         self._request_begun = True
@@ -638,6 +668,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # DENY statt SAMEORIGIN.
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Frame-Options', 'DENY')
+            # ``same-origin``: Ein Verweis nach draußen verrät die Adresse der App nicht. Nie ``no-referrer`` – damit schickte der Browser auch an die App selbst
+            # ``Origin: null``, und ``request_is_same_origin`` lehnte jedes Formular ab.
+            self.send_header('Referrer-Policy', 'same-origin')
+            if getattr(self, '_html_answer', False):                    # nur Seiten: Ein PDF zeigt der Betrachter des Browsers, den die Regeln einer Seite stören
+                self.send_header('Content-Security-Policy', CONTENT_SECURITY_POLICY)
             # „Angemeldet bleiben“: Hat der Türsteher die Sitzung dieser Anfrage verlängert, bekommt das Cookie die neue Laufzeit –
             # als eigener Header neben einem Zeitraum-Cookie der Seite. Setzt die Antwort das Sitzungs-Cookie selbst (Anmelden,
             # Abmelden, Benutzerwechsel), bleibt es bei dem.
@@ -653,6 +688,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self._cache_control_sent = False
             self._session_cookie_sent = False
             self._session_renewal = None
+            self._html_answer = False
 
     def send_response_only(self, code, message=None):
         self._interim = int(code) < 200                                 # ``100 Continue`` ist noch nicht die Antwort
@@ -673,6 +709,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         super().send_header(keyword, value)
         if keyword.lower() == 'cache-control':
             self._cache_control_sent = True                             # ``end_headers`` schreibt dann keinen zweiten dazu
+        elif keyword.lower() == 'content-type':
+            self._html_answer = value.lower().startswith('text/html')
         elif keyword.lower() == 'set-cookie' and value.startswith('session='):
             self._session_cookie_sent = True                            # ``end_headers`` verlängert dann kein Cookie daneben
 
@@ -1009,7 +1047,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._drain_body()
                 self.respond(303, "", headers={"Location": "/"})
                 return False
-            return True
+            return self._claim_connection()
         token = self._session_token()
         user, renewed, remembered = auth.use_session(token)
         if user:
@@ -1018,7 +1056,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             userctx.set_user(user)
             userctx.set_remembered_session(remembered)      # je Anfrage, wie der Benutzer: ``clear()`` zu Beginn jeder Anfrage leert es
             userctx.set_csrf_token(auth.csrf_for(self._csrf_key()))
-            return True
+            return self._claim_connection()
         if path in ('/login', '/logout'):
             return True                                  # Anmeldeseite / Logout
         self._drain_body()
@@ -1126,6 +1164,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         # „Angemeldet bleiben“ gibt es nur auf der mobilen Anmeldung; die Anmeldung am PC bleibt ohne
         remember = mobile and pages_mobile.wants_remember(post_data)
         if outcome.ok:
+            auth.delete_session(self._session_token())          # das neue Cookie ersetzt es: Die vorige Sitzung dieses Browsers gälte sonst weiter
             token = auth.create_session(outcome.username, remember=remember)
             max_age = auth.REMEMBER_TTL if remember else None
             self.respond(303, "", headers={"Location": pages_mobile.HOME if mobile else "/",
@@ -2721,15 +2760,13 @@ def _ensure_directories():
     Es werden keine globalen Typ-Verzeichnisse angelegt – die Dateien jedes Nutzers
     entstehen bei Bedarf unter data/users/<user>/.
     """
-    import os
-    root = userctx.DATA_ROOT
-    os.makedirs(root, exist_ok=True)
+    userctx.create_data_root()
     if userctx.get_mode() == "multi":
-        os.makedirs(os.path.join(root, "users"), exist_ok=True)
+        os.makedirs(os.path.join(userctx.DATA_ROOT, "users"), exist_ok=True)
 
 
 def build_server(host, port, certfile=None, keyfile=None):
-    """Den HTTP-Server anlegen (``ThreadingHTTPServer`` mit ``SimpleWebServer``), mit Zertifikat und Schlüssel als HTTPS-Server.
+    """Den HTTP-Server anlegen (``connections.WebServer`` mit ``SimpleWebServer``), mit Zertifikat und Schlüssel als HTTPS-Server.
 
     Der lauschende Socket verhandelt kein TLS selbst (``do_handshake_on_connect=False``): ``accept()`` nimmt die Verbindung nur an, den
     Handshake führt je Verbindung ``SimpleWebServer.setup()`` in ihrem eigenen Thread aus, mit der Zeitgrenze ``TLS_HANDSHAKE_TIMEOUT``.
@@ -2739,7 +2776,7 @@ def build_server(host, port, certfile=None, keyfile=None):
     Die Warteschlange angenommener Verbindungen ist ``ACCEPT_QUEUE`` lang: Mit dem Standard der Bibliothek (5) blieben bei mehreren
     Browsern, die je einige Verbindungen zugleich öffnen, einzelne im Betriebssystem liegen, bis wieder Platz ist.
     """
-    httpd = ThreadingHTTPServer((host, port), SimpleWebServer, bind_and_activate=False)
+    httpd = WebServer((host, port), SimpleWebServer, bind_and_activate=False)
     httpd.request_queue_size = ACCEPT_QUEUE
     try:
         httpd.server_bind()
@@ -2757,8 +2794,9 @@ def build_server(host, port, certfile=None, keyfile=None):
 
 
 # Start web server
-def run_server(host=None, port=None, certfile=None, keyfile=None):
-    """Web-Server starten.
+def run_server(host=None, port=None, certfile=None, keyfile=None, stop=None):
+    """Web-Server starten – bis SIGTERM oder Strg+C (``connections.StopRequest``; ``main.py`` gibt mit ``stop`` das mit, das seit dem Start auf SIGTERM hört). Danach
+    bekommen laufende Anfragen noch ``STOP_PATIENCE`` Sekunden.
 
     Defaults kommen aus Umgebungsvariablen (für Deployment im LAN/VM):
       UBUCHHALTUNG_HOST (Default 'localhost'; '0.0.0.0' für Netzzugriff),
@@ -2777,13 +2815,7 @@ def run_server(host=None, port=None, certfile=None, keyfile=None):
     certfile = certfile or os.environ.get("UBUCHHALTUNG_CERT")
     keyfile = keyfile or os.environ.get("UBUCHHALTUNG_KEY")
 
-    from server import layout
-    if layout.needs_migration():
-        layout.migrate()
-    _ensure_directories()
-    if userctx.auth_enabled():
-        auth.init_auth_db()                      # Auth-Tabellen vor dem ersten Request anlegen
-    # Prüfen ob der Port schon belegt ist
+    # Prüfen ob der Port schon belegt ist – bevor sich an den Daten etwas ändert: Läuft dort noch ein anderer Server, arbeitet der damit
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
         if _s.connect_ex((host, port)) == 0:
             print(f"\nFEHLER: Port {port} ist bereits belegt – läuft noch eine andere Server-Instanz?")
@@ -2791,12 +2823,29 @@ def run_server(host=None, port=None, certfile=None, keyfile=None):
             print(f"  Unix:     kill $(lsof -ti:{port})")
             sys.exit(1)
 
+    from server import layout
+    if layout.needs_migration():
+        layout.migrate()
+    _ensure_directories()
+    if userctx.open_to_others():
+        folder = os.path.realpath(userctx.DATA_ROOT)
+        print(f"HINWEIS: Andere Benutzer dieses Rechners können den Datenordner lesen ({folder}). Nur für den eigenen Benutzer: chmod 700 {shlex.quote(folder)}")
+    if userctx.auth_enabled():
+        auth.init_auth_db()                      # Auth-Tabellen vor dem ersten Request anlegen und auf den heutigen Stand bringen
+
     httpd = build_server(host, port, certfile, keyfile)
     scheme = "https" if httpd.tls else "http"
 
     print(f"Starting server on {scheme}://{host}:{port} ...")
+    stop = stop or StopRequest()
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
+        stop.watch(signal.SIGTERM, signal.SIGINT)
+        stop.serve(httpd)
         print("\nShutting down server.")
+        httpd.server_close()                     # keine neuen Verbindungen
+        if not httpd.finish_requests(STOP_PATIENCE):
+            print(f"Nach {STOP_PATIENCE} Sekunden läuft noch eine Anfrage – sie wird abgebrochen.")
+    except KeyboardInterrupt:                    # ein zweites Signal: sofort
         httpd.server_close()
+    finally:
+        stop.unwatch()

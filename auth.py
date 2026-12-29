@@ -6,6 +6,7 @@
 Eigene SQLite-Datenbank (``data/auth.db``), getrennt von den Nutzer-Büchern.
 Passwörter werden mit ``scrypt`` (stdlib) und einem zufälligen Salt pro Nutzer
 gehasht – niemals im Klartext gespeichert; der Vergleich erfolgt zeitkonstant.
+Auch das Token einer Sitzung steht nur als Hash in der Datei (``_stored_token``).
 
 Alle Funktionen akzeptieren optional einen ``db_path`` (für Tests), sonst gilt
 die zentrale ``AUTH_DB``.
@@ -30,13 +31,17 @@ SESSION_TTL = 7 * 24 * 3600          # 7 Tage
 # Benutzer-Datenbank.
 REMEMBER_TTL = 90 * 24 * 3600
 REMEMBER_RENEW_AFTER = 24 * 3600
-_USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+_NO_PLAIN_TOKENS = 1                 # ``user_version`` einer auth.db, in der auch in freien Bereichen kein Token im Klartext steht (``_hash_plain_tokens``)
+_TOKEN_HASH = "sha256:"              # so beginnt ein gespeichertes Token (``_stored_token``); im Klartext kommt kein Doppelpunkt vor
+_USERNAME_RE = re.compile(r"[A-Za-z0-9_-]{3,32}")
 # Reservierte Benutzernamen (Vergleich ohne Groß-/Kleinschreibung): "tests" ist
 # der Ordner für Testartefakte im Datenverzeichnis (data/tests/) und wird von
 # Datensicherung und Umzug übergangen, "demo" ist der Benutzer des Demo-Modus
 # (demo/__init__.py) – kein Nutzer darf so heißen. Nur der Code selbst legt sie an
-# (create_user(..., allow_reserved=True)).
-_RESERVED_USERNAMES = frozenset({"tests", "demo"})
+# (create_user(..., allow_reserved=True)). Dazu die Gerätenamen von Windows: Einen
+# Datenordner data/users/CON/ kann es dort nicht geben.
+_RESERVED_USERNAMES = frozenset({"tests", "demo", "con", "prn", "aux", "nul",
+                                 *(f"{device}{number}" for device in ("com", "lpt") for number in range(10))})
 _MIN_PW_LEN = 8      # gilt beim Setzen; bestehende kürzere Passwörter bleiben gültig
 
 # scrypt-Parameter (RFC 7914): n=2^14 ⇒ ~16 MB, für interaktiven Login angemessen.
@@ -45,6 +50,10 @@ _SCRYPT = dict(n=2 ** 14, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
 # Höchstens zwei scrypt-Läufe gleichzeitig (je ~16 MB): Ohne Grenze belegten parallele Anmeldeversuche
 # beliebig viel Speicher und Rechenzeit.
 _HASH_SLOTS = threading.BoundedSemaphore(2)
+# So viele Anmeldungen warten zugleich auf einen der beiden Plätze; jede weitere ist sofort „ausgelastet“. Jede wartende hält eine
+# Verbindung – ohne Grenze belegte eine Flut von Anmeldungen alle (``server.connections``).
+LOGIN_QUEUE = 32
+_LOGIN_QUEUE = threading.BoundedSemaphore(LOGIN_QUEUE)
 
 # Drosselung der Anmeldung (``attempt_login``), alles im Speicher: ein Neustart hebt Sperren auf.
 LOGIN_FREE_ATTEMPTS = 5        # mit dem fünften Fehlversuch in Folge beginnt die Sperre (davor keine)
@@ -56,7 +65,15 @@ LOGIN_SLOT_WAIT = 10           # Sekunden, die eine Anmeldung auf einen freien s
 
 
 class LoginBusy(Exception):
-    """Beide scrypt-Plätze sind belegt, und die Wartezeit ist um."""
+    """Beide scrypt-Plätze sind belegt, und die Wartezeit ist um oder die Reihe davor voll."""
+
+
+class AdminExists(Exception):
+    """Die Ersteinrichtung ist schon geschehen: Es gibt einen Administrator (``create_user(…, first_admin=True)``)."""
+
+
+class LastAdmin(Exception):
+    """Der letzte Administrator lässt sich weder löschen noch herabstufen (``keep_last_admin=True``)."""
 
 
 # Prozess-Geheimnis für CSRF-Token (im Speicher; Neustart invalidiert offene
@@ -72,10 +89,11 @@ def csrf_for(session_token):
 
 
 def check_csrf(session_token, token):
-    """Zeitkonstanter Vergleich des übermittelten CSRF-Tokens."""
+    """Zeitkonstanter Vergleich des übermittelten CSRF-Tokens. Verglichen werden Bytes: ``compare_digest`` nimmt Text nur in ASCII, und
+    was der Browser schickt, kann alles sein."""
     if not session_token or not token:
         return False
-    return hmac.compare_digest(csrf_for(session_token), token)
+    return hmac.compare_digest(csrf_for(session_token).encode("ascii"), token.encode("utf-8", "replace"))
 
 
 # ── DB-Helfer ────────────────────────────────────────────────────────────────
@@ -87,15 +105,48 @@ def _path(db_path):
 
 def _conn(db_path=None):
     db_path = _path(db_path)
-    d = os.path.dirname(db_path)
-    if d and not os.path.exists(d):
-        os.makedirs(d, exist_ok=True)
+    folder = os.path.dirname(db_path)
+    if folder and not os.path.exists(folder):
+        import userctx
+        userctx.create_private(folder)                 # der Datenordner
     return sqlite3.connect(db_path)
 
 
+def _stored_token(token):
+    """Was von einem Sitzungs-Token in der Datenbank steht: sein SHA-256 mit Kennzeichen. Das Token selbst hat nur der Browser – wer die
+    Datei liest (eine Kopie, ein anderer Benutzer des Rechners), kann sich damit nicht anmelden. Der schnelle Hash genügt, weil das
+    Token zufällig ist (256 Bit) und nicht gewählt wie ein Passwort."""
+    return _TOKEN_HASH + hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
+
+
+def _hash_plain_tokens(con):
+    """Sitzungen, deren Token im Klartext in der Datei steht (von einem älteren Stand), auf den Hash umstellen: Niemand wird abgemeldet.
+
+    Danach wird die Datei neu geschrieben (``VACUUM``): In ihren freien Bereichen stünden die Token sonst weiter im Klartext – und sie
+    gelten ja noch. Dass das gelungen ist, sagt ``PRAGMA user_version`` (``_NO_PLAIN_TOKENS``); bis dahin holt es jeder Start nach.
+
+    Lässt sich die Datei gerade nicht schreiben, hält das den Start nicht auf: Was nicht umgestellt ist, gilt nicht mehr
+    (``use_session`` sucht den Hash), und die nächste Anmeldung löscht es."""
+    plain = con.execute("SELECT Token FROM Sessions WHERE substr(Token, 1, ?) <> ?", (len(_TOKEN_HASH), _TOKEN_HASH)).fetchall()
+    if not plain and con.execute("PRAGMA user_version").fetchone()[0] == _NO_PLAIN_TOKENS:
+        return
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("PRAGMA user_version = 0")          # im selben Schritt: Endet der Prozess vor dem VACUUM, weiß es der nächste Start
+        con.executemany("UPDATE Sessions SET Token = ? WHERE Token = ?", [(_stored_token(token), token) for (token,) in plain])
+        con.commit()
+        con.execute("VACUUM")
+        con.execute(f"PRAGMA user_version = {_NO_PLAIN_TOKENS}")
+    except sqlite3.OperationalError as failure:
+        print("WARNUNG: Die Sitzungen in der Benutzer-Datenbank ließen sich nicht vollständig auf Hashes umstellen – wer betroffen ist, meldet sich neu an; "
+              f"ein neues Passwort beendet frühere Sitzungen. {failure}")
+
+
 def init_auth_db(db_path=None):
-    """Auth-Tabellen anlegen (idempotent)."""
+    """Auth-Tabellen anlegen und auf den heutigen Stand bringen (idempotent)."""
     with contextlib.closing(_conn(db_path)) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master").fetchone():
+            con.execute(f"PRAGMA user_version = {_NO_PLAIN_TOKENS}")        # eine neue Datei: In ihr stand noch nie ein Token
         con.execute('''
             CREATE TABLE IF NOT EXISTS Users (
                 Username  TEXT PRIMARY KEY,
@@ -123,13 +174,14 @@ def init_auth_db(db_path=None):
                 if 'Remember' not in {row[1] for row in con.execute("PRAGMA table_info(Sessions)")}:
                     raise
         con.commit()
+        _hash_plain_tokens(con)
 
 
 # ── Passwort-Hashing ─────────────────────────────────────────────────────────
 def valid_username(username, allow_reserved=False):
     name = username or ""
-    return bool(_USERNAME_RE.match(name)) and (allow_reserved
-                                               or name.lower() not in _RESERVED_USERNAMES)
+    return bool(_USERNAME_RE.fullmatch(name)) and (allow_reserved
+                                                   or name.lower() not in _RESERVED_USERNAMES)
 
 
 def _scrypt(password, salt):
@@ -138,10 +190,17 @@ def _scrypt(password, salt):
 
 @contextlib.contextmanager
 def _hash_slot(wait=None):
-    """Einen der beiden scrypt-Plätze belegen. ``wait``: Sekunden, die auf einen freien gewartet wird
-    (``None``: so lange wie nötig); bekommt der Aufrufer keinen, wird ``LoginBusy`` geworfen."""
-    if not _HASH_SLOTS.acquire(timeout=wait):
+    """Einen der beiden scrypt-Plätze belegen. ``wait``: Sekunden, die eine Anmeldung auf einen freien wartet – höchstens ``LOGIN_QUEUE``
+    zugleich (``None``: so lange wie nötig, ohne diese Grenze); bekommt der Aufrufer keinen, wird ``LoginBusy`` geworfen."""
+    queued = wait is not None
+    if queued and not _LOGIN_QUEUE.acquire(blocking=False):
         raise LoginBusy()
+    try:
+        if not _HASH_SLOTS.acquire(timeout=wait):
+            raise LoginBusy()
+    finally:
+        if queued:
+            _LOGIN_QUEUE.release()
     try:
         yield
     finally:
@@ -162,11 +221,15 @@ def has_any_user(db_path=None):
     return n > 0
 
 
-def create_user(username, password, is_admin=False, db_path=None, allow_reserved=False):
+def create_user(username, password, is_admin=False, db_path=None, allow_reserved=False, first_admin=False):
     """Neuen Benutzer anlegen. Wirft ValueError bei ungültigen Eingaben/Duplikat.
 
-    ``allow_reserved`` erlaubt reservierte Namen (``demo``) – nur für den Code selbst
-    (Demo-Modus, Umzug), nie für Eingaben aus dem Browser."""
+    Ein Name, der sich von einem vorhandenen nur in der Groß- und Kleinschreibung unterscheidet, gilt als vergeben (``name_taken``):
+    Unter Windows und macOS arbeiteten beide im selben Datenordner.
+
+    ``allow_reserved`` erlaubt reservierte Namen (``demo``) und die andere Schreibweise eines vorhandenen – nur für den Code selbst
+    (Demo-Modus, Umzug: Er darf an einem alten Konto „Admin“ nicht scheitern), nie für Eingaben aus dem Browser. ``first_admin``: der Administrator der
+    Ersteinrichtung – gibt es schon einen, wirft es ``AdminExists`` und legt nichts an."""
     if not allow_reserved and (username or "").lower() in _RESERVED_USERNAMES:
         raise ValueError("Dieser Benutzername ist reserviert.")
     if not valid_username(username, allow_reserved=allow_reserved):
@@ -178,15 +241,38 @@ def create_user(username, password, is_admin=False, db_path=None, allow_reserved
     pwhash = _hash(password, salt)
     con = _conn(db_path)
     try:
+        con.execute("BEGIN IMMEDIATE")            # Prüfung und Anlegen im selben Stand: Zwei gleichzeitige Anfragen sehen sich
+        if first_admin and _admins(con):
+            raise AdminExists()
+        taken = _taken_as(con, username)
+        if taken == username:
+            raise ValueError("Benutzer existiert bereits.")
+        if taken and not allow_reserved:
+            raise ValueError(f"Es gibt schon den Benutzer „{taken}“ – Namen müssen sich in mehr als der "
+                             "Groß- und Kleinschreibung unterscheiden.")
         con.execute(
             "INSERT INTO Users (Username, PwHash, Salt, IsAdmin) VALUES (?, ?, ?, ?)",
-            (username, pwhash, salt, 1 if is_admin else 0),
+            (username, pwhash, salt, 1 if is_admin or first_admin else 0),
         )
         con.commit()
-    except sqlite3.IntegrityError:
-        raise ValueError("Benutzer existiert bereits.")
     finally:
         con.close()
+
+
+def _taken_as(con, username):
+    """Der vorhandene Benutzer mit diesem Namen, sonst einer, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, sonst ``None``."""
+    row = con.execute("SELECT Username FROM Users WHERE Username = ? COLLATE NOCASE ORDER BY Username = ? DESC", (username, username)).fetchone()
+    return row[0] if row else None
+
+
+def name_taken(username, db_path=None):
+    """Gibt es einen Benutzer mit diesem Namen, gleich in welcher Groß- und Kleinschreibung? (``user_exists`` fragt nach genau diesem.)"""
+    with contextlib.closing(_conn(db_path)) as con:
+        return _taken_as(con, username) is not None
+
+
+def _admins(con):
+    return [name for (name,) in con.execute("SELECT Username FROM Users WHERE IsAdmin = 1")]
 
 
 def _user_row(username, db_path=None):
@@ -366,14 +452,18 @@ def set_password(username, password, db_path=None, keep_session=None):
                     (pwhash, salt, username))
         # IS NOT: Ohne keep_session (NULL) trifft es alle Sitzungen des Benutzers
         con.execute("DELETE FROM Sessions WHERE Username = ? AND Token IS NOT ?",
-                    (username, keep_session))
+                    (username, _stored_token(keep_session) if keep_session else None))
         con.commit()
     finally:
         con.close()
 
 
-def delete_user(username, db_path=None):
+def delete_user(username, db_path=None, keep_last_admin=False):
+    """Benutzer samt Sitzungen löschen. ``keep_last_admin``: Den letzten Administrator nicht – dann ``LastAdmin``, geprüft im selben Stand."""
     with contextlib.closing(_conn(db_path)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        if keep_last_admin and _admins(con) == [username]:
+            raise LastAdmin()
         con.execute("DELETE FROM Sessions WHERE Username = ?", (username,))
         con.execute("DELETE FROM Users WHERE Username = ?", (username,))
         con.commit()
@@ -386,8 +476,12 @@ def is_admin(username, db_path=None):
     return bool(row and row[0])
 
 
-def set_admin(username, is_admin_flag, db_path=None):
+def set_admin(username, is_admin_flag, db_path=None, keep_last_admin=False):
+    """Administratorrechte geben oder entziehen. ``keep_last_admin``: dem letzten Administrator nicht – dann ``LastAdmin``, geprüft im selben Stand."""
     with contextlib.closing(_conn(db_path)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        if keep_last_admin and not is_admin_flag and _admins(con) == [username]:
+            raise LastAdmin()
         con.execute("UPDATE Users SET IsAdmin = ? WHERE Username = ?",
                     (1 if is_admin_flag else 0, username))
         con.commit()
@@ -509,16 +603,20 @@ def _with_sessions(db_path, work):
 
 
 def create_session(username, db_path=None, ttl=None, remember=False, now=None):
-    """Neue Sitzung, liefert ihr Token. ``remember``: „Angemeldet bleiben“ – die Sitzung läuft ``REMEMBER_TTL`` und wird bei
-    Nutzung verlängert (``use_session``); ohne läuft sie fest ``SESSION_TTL``."""
+    """Neue Sitzung, liefert ihr Token (gespeichert wird nur sein Hash, ``_stored_token``). ``remember``: „Angemeldet bleiben“ – die
+    Sitzung läuft ``REMEMBER_TTL`` und wird bei Nutzung verlängert (``use_session``); ohne läuft sie fest ``SESSION_TTL``.
+
+    Dabei fällt weg, was nie wieder jemand benutzt: abgelaufene Sitzungen aller Benutzer und Zeilen mit einem Token im Klartext (aus einer
+    Datei, die seit dem Start an diese Stelle kam)."""
     if ttl is None:
         ttl = REMEMBER_TTL if remember else SESSION_TTL
     token = secrets.token_urlsafe(32)
-    expires = (_now() if now is None else int(now)) + ttl
+    now = _now() if now is None else int(now)
 
     def insert(con):
+        con.execute("DELETE FROM Sessions WHERE ExpiresAt < ? OR substr(Token, 1, ?) <> ?", (now, len(_TOKEN_HASH), _TOKEN_HASH))
         con.execute("INSERT INTO Sessions (Token, Username, ExpiresAt, Remember) VALUES (?, ?, ?, ?)",
-                    (token, username, expires, 1 if remember else 0))
+                    (_stored_token(token), username, now + ttl, 1 if remember else 0))
         con.commit()
     _with_sessions(db_path, insert)
     return token
@@ -539,22 +637,23 @@ def use_session(token, db_path=None, now=None):
     if not token:
         return None, None, False
     now = _now() if now is None else int(now)
+    stored = _stored_token(token)
 
     def use(con):
-        row = con.execute("SELECT Username, ExpiresAt, Remember FROM Sessions WHERE Token = ?", (token,)).fetchone()
+        row = con.execute("SELECT Username, ExpiresAt, Remember FROM Sessions WHERE Token = ?", (stored,)).fetchone()
         if row is None:
             return None, None, False
         username, expires, remember = row
         remembered = bool(remember)
         if expires < now:
-            con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+            con.execute("DELETE FROM Sessions WHERE Token = ?", (stored,))
             con.commit()
             return None, None, False
         if not remember or now - (expires - REMEMBER_TTL) < REMEMBER_RENEW_AFTER:
             return username, None, remembered
         try:
             changed = con.execute("UPDATE Sessions SET ExpiresAt = ? WHERE Token = ? AND Remember = 1",
-                                  (now + REMEMBER_TTL, token)).rowcount
+                                  (now + REMEMBER_TTL, stored)).rowcount
             con.commit()
         except sqlite3.OperationalError:
             return username, None, remembered
@@ -567,11 +666,12 @@ def get_session_user(token, db_path=None):
     """Username zu einem gültigen Session-Token (oder None). Räumt abgelaufene Token ab."""
     if not token:
         return None
+    stored = _stored_token(token)
     with contextlib.closing(_conn(db_path)) as con:
         row = con.execute("SELECT Username, ExpiresAt FROM Sessions WHERE Token = ?",
-                          (token,)).fetchone()
+                          (stored,)).fetchone()
         if row and row[1] < int(time.time()):
-            con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+            con.execute("DELETE FROM Sessions WHERE Token = ?", (stored,))
             con.commit()
             row = None
     return row[0] if row else None
@@ -581,7 +681,7 @@ def delete_session(token, db_path=None):
     if not token:
         return
     with contextlib.closing(_conn(db_path)) as con:
-        con.execute("DELETE FROM Sessions WHERE Token = ?", (token,))
+        con.execute("DELETE FROM Sessions WHERE Token = ?", (_stored_token(token),))
         con.commit()
 
 

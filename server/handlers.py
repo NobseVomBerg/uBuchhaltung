@@ -3764,23 +3764,9 @@ def _json_request(post_body):
     return data
 
 
-_REQUIRED = object()
-
-
-def _json_id(data, key, missing=_REQUIRED):
-    """Ganzzahl (ID) aus einem JSON-Objekt. Fehlt das Feld, gilt ``missing`` – ohne Angabe ist es
-    eine :class:`InvalidRequest`, ebenso ein Wert, der keine Ganzzahl ist."""
-    value = data.get(key)
-    if value is None or value == '':
-        if missing is _REQUIRED:
-            raise InvalidRequest(f'{key} fehlt')
-        return missing
-    if isinstance(value, bool):
-        raise InvalidRequest(f'{key} ist keine Zahl')
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        raise InvalidRequest(f'{key} ist keine Zahl') from None
+def _json_optional_id(data, key, missing):
+    """Wie ``_json_positive_id``; fehlt das Feld (auch ``null`` und leer), gilt ``missing``."""
+    return missing if data.get(key) in (None, '') else _json_positive_id(data, key)
 
 
 def _json_positive_id(data, key):
@@ -4119,7 +4105,7 @@ def handle_update_invoice_status(post_body: bytes):
     Returns tuple: (status_code, json_body)
     """
     data = _json_request(post_body)
-    invoice_id = _json_id(data, 'invoice_id')
+    invoice_id = _json_positive_id(data, 'invoice_id')
     new_status = data.get('status')
     if not isinstance(new_status, str):
         raise InvalidRequest('status fehlt')
@@ -4385,12 +4371,12 @@ def handle_link_invoice_payment(post_body: bytes):
     Returns tuple: (status_code, message_or_path)
     """
     data = _json_request(post_body)
-    invoice_id = _json_id(data, 'invoice_id', missing=0)
-    transaction_id = _json_id(data, 'transaction_id', missing=0)
+    invoice_id = _json_optional_id(data, 'invoice_id', missing=0)
+    transaction_id = _json_optional_id(data, 'transaction_id', missing=0)
     amount_paid = data.get('amount_paid')
     if amount_paid in (None, ''):
         amount_paid = None
-    revenue_coa_id = _json_id(data, 'revenue_coa_id', missing=None)   # nur bei Wahl des Nutzers
+    revenue_coa_id = _json_optional_id(data, 'revenue_coa_id', missing=None)   # nur bei Wahl des Nutzers
     skonto = data.get('skonto', False)
     exact = data.get('exact', False)
 
@@ -4434,10 +4420,7 @@ def handle_delete_invoice_payment(post_body: bytes):
     Returns tuple: (status_code, message)
     """
     data = _json_request(post_body)
-    payment_id = _json_id(data, 'payment_id')
-
-    if not payment_id:
-        return 400, "Missing payment_id"
+    payment_id = _json_positive_id(data, 'payment_id')
 
     db = Database()
 
@@ -5369,7 +5352,7 @@ def handle_send_invoice_email(post_body: bytes):
     Returns JSON response with success status
     """
     data = _json_request(post_body)
-    invoice_id = _json_id(data, 'invoice_id')
+    invoice_id = _json_positive_id(data, 'invoice_id')
     recipient_email = data.get('recipient_email')
     recipient_name = data.get('recipient_name', '')
     message_text = data.get('message_text')
@@ -6074,11 +6057,11 @@ def handle_update_quote_status(post_body: bytes):
     """Angebots-Status setzen. Returns (status_code, json_body). Nur für Angebote: die ID
     einer Rechnung ändert nichts (404)."""
     data = _json_request(post_body)
-    quote_id = _json_id(data, 'quote_id')
+    quote_id = _json_positive_id(data, 'quote_id')
     new_status = data.get('status')
     if not isinstance(new_status, str):
         raise InvalidRequest('status fehlt')
-    if not quote_id or new_status not in _QUOTE_STATUSES:
+    if new_status not in _QUOTE_STATUSES:
         return 400, '{"success": false, "error": "Ungültiger Status"}'
     db = Database()
     quote = db.get_document(quote_id, 'quote')
@@ -6862,7 +6845,9 @@ def handle_setup_start(post_data):
         # Anmeldung durch ein selbst gewähltes ersetzt.
         password = secrets.token_urlsafe(24)
     try:
-        auth.create_user(username, password, is_admin=True)
+        auth.create_user(username, password, first_admin=True)
+    except auth.AdminExists:                   # eine zweite Einrichtung war schneller als diese
+        return None, '', False, None
     except ValueError as e:
         return False, username, with_login, str(e)
     if mode != 'multi':
@@ -6952,9 +6937,10 @@ def handle_user_delete(post_data):
         return _users_redirect(err='Benutzer existiert nicht.')
     if username == userctx.get_auto_login():
         return _users_redirect(err='Dieser Benutzer wird automatisch angemeldet – erst die automatische Anmeldung ausschalten.')
-    if auth.is_admin(username) and auth.count_admins() <= 1:
+    try:
+        auth.delete_user(username, keep_last_admin=True)
+    except auth.LastAdmin:
         return _users_redirect(err='Der letzte Administrator kann nicht gelöscht werden.')
-    auth.delete_user(username)
     return _users_redirect(info=f'Benutzer „{username}" gelöscht (Daten bleiben erhalten).')
 
 
@@ -6989,9 +6975,10 @@ def handle_user_toggle_admin(post_data):
     if username == demo.USERNAME:
         # Im Demo-Modus arbeitet jeder Besucher als dieser Benutzer.
         return _users_redirect(err='Der Demo-Benutzer kann kein Administrator werden.')
-    if not wanted and auth.is_admin(username) and auth.count_admins() <= 1:
+    try:
+        auth.set_admin(username, wanted, keep_last_admin=True)
+    except auth.LastAdmin:
         return _users_redirect(err='Der letzte Administrator kann nicht herabgestuft werden.')
-    auth.set_admin(username, wanted)
     state = 'Administrator' if wanted else 'normaler Benutzer'
     return _users_redirect(info=f'„{username}" ist jetzt {state}.')
 

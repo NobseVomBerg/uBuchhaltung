@@ -79,6 +79,9 @@ Einzelheiten stehen im Server-Log.
   Bearbeitung einer Anfrage selbst hat keine Zeitgrenze. Ein Reverse-Proxy sollte ungenutzte Verbindungen zur App kürzer
   offen halten (z. B. 60 Sekunden). Beim Herunterladen großer Sicherungen darf er die Antwort nicht nach kurzer Zeit
   abbrechen (nginx: `proxy_read_timeout`).
+- **Verbindungen:** Der Server hält höchstens 128 zugleich, weniger, wenn das System dem Prozess nur wenige offene Dateien erlaubt.
+  Kommen mehr, schließt er die, die am längsten warten; laufende Anfragen angemeldeter Benutzer bleiben. Im Log steht dann „Viele
+  Verbindungen zugleich“.
 - Anmeldung: Nach fünf Fehlversuchen in Folge ist ein Benutzername zeitweise gesperrt (je Name, nicht je Adresse – hinter
   einem Proxy teilen sich alle dieselbe). Ein Neustart des Servers hebt die Sperre auf. Ein neues Passwort braucht
   mindestens 8 Zeichen.
@@ -124,11 +127,12 @@ Voraussetzung: Python 3.13 oder neuer, `pip install -r requirements.txt`.
    Kontaktdaten ein.
 
 **Schnellstart mit HTTPS (Windows):** `run_https.ps1` erzeugt beim ersten Aufruf ein selbst-signiertes Zertifikat
-(`cert.pem`/`key.pem`, per `.gitignore` ausgeschlossen; braucht `openssl`) und startet den Server per HTTPS:
+(`cert.pem`/`key.pem`, per `.gitignore` ausgeschlossen; braucht `openssl`) und startet den Server per HTTPS. Es gilt für
+`localhost` und den Namen oder die Adresse aus `-CommonName`; für ein neues `cert.pem` und `key.pem` löschen:
 
 ```powershell
 .\run_https.ps1            # nur lokal (localhost)
-.\run_https.ps1 -BindAll   # im LAN erreichbar (0.0.0.0)
+.\run_https.ps1 -BindAll -CommonName 192.168.1.10   # im LAN erreichbar (0.0.0.0), Zertifikat auch für diese Adresse
 ```
 
 **Zertifikat von Hand erzeugen:** Ein selbst-signiertes Zertifikat genügt im privaten LAN (der Browser warnt beim ersten
@@ -142,7 +146,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
 
 ## Daten und Sicherung
 
-- `data/auth.db` – zentrale Benutzer- und Sitzungsverwaltung.
+- **Rechte:** Unter Linux und macOS legt die App `data/` nur für den eigenen Benutzer lesbar an. Einen vorhandenen Ordner ändert
+  sie nicht; können andere Benutzer des Rechners ihn lesen, steht beim Start der Befehl dagegen im Log (`chmod 700 …`). Bei Docker
+  gelten die Rechte des eingebundenen Ordners auf dem Host. Wer den Ordner lesen kann, kennt alle Bücher – das gilt auch für jede Kopie.
+- `data/auth.db` – zentrale Benutzer- und Sitzungsverwaltung (Passwörter und Sitzungen nur als Hash).
 - `data/users/<user>/` – je Nutzer: `buch.db`, `Belege/`, `invoices/`, `quotes/`, `worktime/`, `logos/`, `backup/`, die
   SQL-Protokolle (`sql_operations.log`/`.sql`) und, wenn angelegt, `db-export.sql`. `upload_tmp/` hält nur Zwischendateien;
   die Datensicherung der App lässt den Ordner aus.
@@ -162,7 +169,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem \
 - Ist die Datenbank beschädigt, zeigen die Seiten statt ihres Inhalts die Wiederherstellung mit den vorhandenen Sicherungen.
   Die ersetzte Datei bleibt als `backup/JJJJMMTT_ersetzt_buch.db` liegen. Eine Sicherung der beschädigten Datenbank heißt
   `…_Backup_beschaedigt` und lässt sich nicht zurückspielen – dann die älteren behalten.
-- Das Löschen eines Nutzers in der Benutzerverwaltung entfernt nur das Login; sein Datenverzeichnis bleibt erhalten und
+- Benutzernamen müssen sich in mehr als der Groß- und Kleinschreibung unterscheiden (unter Windows und macOS wäre es derselbe
+  Datenordner). Das Löschen eines Nutzers in der Benutzerverwaltung entfernt nur das Login; sein Datenverzeichnis bleibt erhalten und
   kann bei Bedarf von Hand entfernt werden. Die Benutzerverwaltung ändert nur, wer sich ohne „Angemeldet bleiben“ angemeldet hat – in
   einer Sitzung mit dem Haken ist sie nur lesbar (auch das eigene Passwort und die automatische Anmeldung lassen sich dort nicht ändern).
 - Die **SQL-Konsole** und der **DB-Export** stehen auf der Seite *About* (ganz unten) und nur Administratoren zur
@@ -203,7 +211,10 @@ Ein Versionssprung in `version.py` auf `main` ist der Release: Tests, Image, Tag
 - Der Container startet als root, übereignet das Daten-Volume einmalig dem unprivilegierten App-Benutzer (UID 1000) und gibt
   die Rechte dann ab – root-eigene appdata-Verzeichnisse (Unraid) funktionieren so ohne Handarbeit. Mit `--user` gestartet,
   läuft der Container direkt unter diesem Benutzer.
-- Der Healthcheck des Images fragt die Startseite ab (bei gesetztem `UBUCHHALTUNG_CERT` über HTTPS).
+- Schreiben kann die App nur in `/app/data` und in ihre Zwischendateien unter `/tmp`; ihr eigener Programmcode ist für sie nur
+  lesbar. Wer will, sperrt den Rest ganz: `--read-only --tmpfs /tmp`.
+- `docker stop` lässt laufende Anfragen noch bis zu 8 Sekunden zu Ende kommen.
+- Der Healthcheck des Images fragt eine feste Datei ab (bei gesetztem `UBUCHHALTUNG_CERT` über HTTPS).
 - Das Firmenlogo lädt man in den Stammdaten beim eigenen Kontakt hoch (PNG, JPG, GIF oder WEBP bis 5 MB); es landet in
   `users/<Name>/logos/`. Ein von Hand eingetippter Serverpfad ergibt kein Logo.
 - `seed_data/private/` (eigenes Logo/Briefpapier) ist bewusst **nicht** im Image; bei Bedarf als Read-only-Volume nach

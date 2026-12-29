@@ -16,6 +16,8 @@ import json
 import sqlite3
 from decimal import Decimal
 
+import pytest
+
 from server import handlers
 from server.handlers import (handle_add_transaction, handle_link_invoice_payment,
                              link_booking_to_invoice_capped)
@@ -195,8 +197,9 @@ def test_link_payment_endpoint_caps_amount(tmp_db, monkeypatch):
 
 def test_link_payment_endpoint_rejects_bad_params(tmp_db, monkeypatch):
     monkeypatch.setattr(handlers, 'Database', lambda: tmp_db)
-    status, _ = handle_link_invoice_payment(b'{"invoice_id": 0, "transaction_id": 0}')
-    assert status == 400
+    assert handle_link_invoice_payment(b'{}') == (400, 'Ungültige Parameter')
+    with pytest.raises(handlers.InvalidRequest):                                # die Route antwortet darauf mit 400
+        handle_link_invoice_payment(b'{"invoice_id": 0, "transaction_id": 0}')
 
 
 # ── Offene Posten / Kandidaten ───────────────────────────────────────────────

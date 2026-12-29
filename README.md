@@ -469,8 +469,8 @@ Die Suite läuft bei jedem Push (GitHub Actions); Testdaten sind ausschließlich
 
 ## Sicherheitshinweise
 
-- **Mit Anmeldung**: Login mit scrypt-Passwort-Hashes, Sessions (HttpOnly, SameSite=Strict), CSRF-Schutz für schreibende Anfragen, je Nutzer
-  isolierte Daten; optional HTTPS (siehe [DEPLOYMENT.md](DEPLOYMENT.md)).
+- **Mit Anmeldung**: Login mit scrypt-Passwort-Hashes, Sessions (HttpOnly, SameSite=Strict; gespeichert nur als Hash), CSRF-Schutz für schreibende
+  Anfragen, je Nutzer isolierte Daten; optional HTTPS (siehe [DEPLOYMENT.md](DEPLOYMENT.md)).
 - **Ohne Anmeldung** (automatische Anmeldung für einen Benutzer) gibt es keine Passwortabfrage – nur auf `localhost` bzw. im eigenen,
   vertrauenswürdigen Netz betreiben.
 - **Wichtig:** Konzipiert für lokalen bzw. LAN-Einsatz – **nicht für das offene Internet** (einfacher HTTP-Server, SQL-Konsole mit direktem

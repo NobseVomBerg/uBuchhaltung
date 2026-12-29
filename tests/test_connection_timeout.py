@@ -628,6 +628,40 @@ def test_a_client_that_hangs_up_while_a_page_is_sent_costs_one_line_and_no_error
     assert 'Traceback' not in capsys.readouterr().err
 
 
+def _reset(wire):
+    """Die Verbindung hart beenden (RST), wie ein Client, der abstürzt oder abgebrochen wird."""
+    wire.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    wire.stream.close()
+    wire.sock.close()
+
+
+def test_a_client_that_hangs_up_between_two_requests_leaves_no_line(server_port, auto_login, log_lines, monkeypatch, capfd):
+    ended = threading.Event()
+    original = server_app.SimpleWebServer.finish
+    monkeypatch.setattr(server_app.SimpleWebServer, 'finish', lambda self: (original(self), ended.set()))
+    wire = Wire(server_port)
+    _reset(wire)
+    assert ended.wait(WAIT) and log_lines == []
+    assert 'Traceback' not in capfd.readouterr().err
+
+
+def test_a_client_that_hangs_up_in_the_middle_of_its_request_costs_one_line(server_port, auto_login, log_lines, monkeypatch, capfd):
+    reading = threading.Event()
+    original = server_app.SimpleWebServer._read_body
+    monkeypatch.setattr(server_app.SimpleWebServer, '_read_body', lambda self, *args, **kwargs: (reading.set(), original(self, *args, **kwargs))[1])
+    wire = Wire(server_port)
+    wire.sock.sendall(f'POST {FORM_ROUTE} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 500\r\n\r\nname='.encode())
+    assert reading.wait(WAIT)
+    _reset(wire)
+    deadline = time.monotonic() + WAIT
+    while not log_lines:
+        assert time.monotonic() < deadline, 'der Server hat das Ende der Verbindung nie bemerkt'
+        time.sleep(0.02)
+    assert get(server_port, '/about').status == 200
+    assert [line for line in log_lines if 'GET /about' not in line] == ['Anfrage abgebrochen (ConnectionResetError)']
+    assert 'Traceback' not in capfd.readouterr().err
+
+
 def drain_after(sock, pause):
     """Erst ``pause`` Sekunden nichts abholen (die Puffer laufen voll, der Server läuft in seine Zeitgrenze), dann alles lesen."""
     time.sleep(pause)

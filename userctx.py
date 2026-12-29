@@ -32,6 +32,37 @@ def config_path():
     return os.path.join(DATA_ROOT, CONFIG_FILE)
 
 
+def create_private(folder):
+    """``folder`` anlegen, wenn es ihn noch nicht gibt – unter Linux und macOS nur für den Benutzer lesbar, unter dem die App läuft (0700). Einen vorhandenen
+    Ordner fasst sie nie an: Seine Rechte hat der Betreiber gesetzt oder Docker, und eine Sicherung von außen kann davon abhängen. Unter Windows gelten die
+    Rechte des Ordners darüber."""
+    if not os.path.isdir(folder):
+        os.makedirs(folder, mode=0o700 if os.name == "posix" else 0o777, exist_ok=True)
+
+
+def create_data_root():
+    """Den Datenordner anlegen (``create_private``): Darin liegen die Bücher, die Belege und die Passwort-Hashes."""
+    create_private(DATA_ROOT)
+
+
+def open_to_others():
+    """Können andere Benutzer dieses Rechners den Datenordner lesen oder betreten? Unter Linux und macOS an den Rechten des Ordners und aller Ordner darüber
+    abgelesen; im Container und unter Windows immer ``False`` (dort sagen die Rechte darüber nichts)."""
+    if os.name != "posix" or os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):
+        return False
+    folder = os.path.realpath(DATA_ROOT)
+    try:
+        if not os.stat(folder).st_mode & 0o005:
+            return False
+        while folder != os.path.dirname(folder):
+            folder = os.path.dirname(folder)
+            if not os.stat(folder).st_mode & 0o001:        # ein geschlossener Ordner darüber: Niemand kommt bis hierher
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def _read_config():
     """Inhalt von config.json als dict ({} wenn die Datei fehlt oder unlesbar ist)."""
     try:
@@ -45,7 +76,7 @@ def _read_config():
 def _write_config(data):
     """config.json ersetzen – über eine Nachbardatei, damit ein Abbruch mitten im
     Schreiben keine halbe (unlesbare) Datei hinterlässt."""
-    os.makedirs(DATA_ROOT, exist_ok=True)
+    create_data_root()
     path = config_path()
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
