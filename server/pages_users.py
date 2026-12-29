@@ -14,7 +14,7 @@ In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) blei
 """
 import html as _html
 import auth
-from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3
+from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, on
 
 
 def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_login_user=None):
@@ -64,8 +64,7 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
                 f'<button type="submit" class="coloredButton btn-sm bg-gray">{toggle_label}</button>'
                 f'</form> '
                 f'<form method="POST" action="/users/delete" style="display:inline" '
-                f'onsubmit="return confirm(\'Benutzer {u} wirklich löschen? Die Buchungsdaten bleiben auf der Festplatte erhalten.\')">'
-                f'<input type="hidden" name="csrf" value="{csrf}">'
+                f'{on("submit", "appAsk", f"Benutzer {username} wirklich löschen? Die Buchungsdaten bleiben auf der Festplatte erhalten.")}>'
                 f'<input type="hidden" name="username" value="{u}">'
                 f'<button type="submit" class="coloredButton btn-sm bg-red">Löschen</button>'
                 f'</form>'
@@ -110,9 +109,8 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
               f'als Administrator; andere Benutzer können sich so lange nicht anmelden. '
               f'Nur im eigenen Netz verwenden.</p>')
         s += (f'<form method="POST" action="/users/auto-login" '
-              f'onsubmit="return confirm(\'Automatische Anmeldung für {u} einschalten? '
-              f'Wer diese Adresse erreicht, arbeitet dann ohne Passwort als Administrator.\')">'
-              f'<input type="hidden" name="csrf" value="{c}">'
+              + on('submit', 'appAsk', f'Automatische Anmeldung für {current_user or ""} einschalten? '
+                                       'Wer diese Adresse erreicht, arbeitet dann ohne Passwort als Administrator.') + '>'
               f'<input type="hidden" name="action" value="enable">'
               f'<div class="rowWithObjects">'
               f'<button type="submit" class="coloredButton bg-orange">Für {u} einschalten</button>'

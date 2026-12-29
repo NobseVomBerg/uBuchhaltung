@@ -15,7 +15,7 @@ import subprocess
 import pytest
 
 from server.pages_bwa import account_row, choice_form, file_buttons, group_row, numbers, report_script
-from tests.dom_helpers import script_file
+from tests.dom_helpers import calls, script_file
 from tests.js_dom import MINI_DOM_JS
 
 NODE = shutil.which('node')
@@ -102,7 +102,7 @@ def test_the_script_uses_only_var_and_function_and_the_ids_the_rows_carry():
     assert re.findall(r'^function (\w+)\(', script, flags=re.M) == ['reportFile', 'reportSetGroup', 'reportToggle', 'reportToggleAll']
     assert "substring(12)" in script and len('report-icon-') == 12
     assert 'id="report-icon-k"' in group_row('k', 'Zeile', '', True) and 'data-report-parent="k"' in account_row('k', '')
-    assert file_buttons('pdf', 'csv').count("reportFile('") == 2
+    assert calls(file_buttons('pdf', 'csv')) == ["reportFile('pdf')", "reportFile('csv')"]
 
 
 def test_every_value_of_the_blocks_is_escaped():

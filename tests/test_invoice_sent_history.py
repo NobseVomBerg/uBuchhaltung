@@ -25,7 +25,7 @@ import userctx
 from db.invoice_lock import InvoiceLocked
 from server.pages_invoice import PageInvoice, delete_question
 from tests.document_helpers import write_file
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, calls, Dom
 from tests.invoice_world import (add_payment, build_world, columns, document_version, force_status,
                                  make_invoice, make_payload, protocol, query_rows, run_sql, save,
                                  save_raw, set_invoice_status, snapshot)
@@ -281,11 +281,11 @@ def test_the_questions_of_the_form_and_the_list_use_the_new_answer(world):
     set_invoice_status(reopened, 'draft')                                      # ohne Datei – früher: „unverdächtig“
     plain = new_invoice(world, customerId=world.cust2)
     list_part = PageInvoice(world.db, {}, None).split('Ende gridLeftCol')[0]
-    assert f'onclick="deleteInvoiceDraft({reopened}, true)"' in list_part
-    assert f'onclick="deleteInvoiceDraft({plain}, false)"' in list_part
+    assert f'deleteInvoiceDraft({reopened}, true)' in calls(list_part)
+    assert f'deleteInvoiceDraft({plain}, false)' in calls(list_part)
     page = PageInvoice(world.db, {}, reopened)
-    assert any(f"/invoice/delete?id={reopened}'" in a.get('onclick', '') and
-               delete_question(True) in a['onclick'] for a in Dom(page).all('button'))
+    assert any(f"/invoice/delete?id={reopened}'" in (call(a) or '') and
+               delete_question(True) in call(a) for a in Dom(page).all('button'))
 
 
 # ── Die Nummer eines zurückgeholten Entwurfs ─────────────────────────────────

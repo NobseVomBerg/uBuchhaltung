@@ -160,7 +160,11 @@ def _serve(monkeypatch, tls):
 
 
 def _stop(httpd, thread):
+    """Den Server beenden und warten, bis jede Verbindung zu ist: Eine Anfrage, die ihren Test überlebt (der Client war schon weg), läse und schriebe danach im echten ``data/``."""
     httpd.shutdown()
+    httpd.finish_requests(TIMEOUT)
+    with httpd._state:
+        httpd._state.wait_for(lambda: not httpd._connections, timeout=TIMEOUT)
     httpd.server_close()
     thread.join(timeout=TIMEOUT)
 

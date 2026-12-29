@@ -19,7 +19,7 @@ import pytest
 
 from server.handlers import INVALID_REQUEST, TAX_AMOUNT_REFUSED, handle_add_transaction
 from server.pages_transactions import PageTransactions
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, Dom
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.entry_form_roundtrip import add_row, open_form, snapshot, submit
 
@@ -96,7 +96,7 @@ def run(db, booking, single=False, **scenario):
     sources = [[text for text in Dom(page).scripts if marker in text] for marker in markers]
     assert [len(found) for found in sources] == [1] * len(markers)
     listeners = {} if single else {
-        name: page.split(f'name="split_{key}"', 1)[1].split('oninput="', 1)[1].split('"', 1)[0] for name, key in (('amount', 'amount'), ('rate', 'tax_rate'))}
+        name: call({'data-input': page.split(f'name="split_{key}"', 1)[1].split("data-input='", 1)[1].split("'", 1)[0]}, 'input') for name, key in (('amount', 'amount'), ('rate', 'tax_rate'))}
     done = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'sources': [found[0] for found in sources], 'listeners': listeners, 'text': TEXT, **scenario}),
                           capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert done.returncode == 0, done.stderr

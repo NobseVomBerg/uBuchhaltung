@@ -18,7 +18,7 @@ def test_invoice_downloads_pdf_as_file(db_with_coa):
     # Echter Download über appDownload (Blob + <a download>), kein Tab mit
     # Server-URI (todo #1) – Liste und Formular nutzen denselben Weg.
     assert "appDownload('/invoice/pdf_download?id='" in html
-    assert "&inline=1" not in html
+    assert 'inline=1' not in html
 
 
 def test_quote_opens_pdf_inline_new_tab(db_with_coa):

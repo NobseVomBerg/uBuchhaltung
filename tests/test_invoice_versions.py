@@ -33,7 +33,7 @@ from server.pages import script_json
 from server.pages_invoice import PageInvoice, delete_question
 from tests.backup_helpers import write_db
 from tests.document_helpers import read_file, write_file
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, calls, Dom
 from tests.invoice_world import (build_world, columns, make_invoice, make_payload, run_sql, save,
                                  set_invoice_status, snapshot)
 
@@ -458,8 +458,8 @@ def test_version_files_name_the_year_folder_and_a_year_picks_exactly_that_folder
 
 def delete_onclick(html, invoice_id):
     dom = Dom(html)
-    found = [a['onclick'] for a in dom.all('button')
-             if f"/invoice/delete?id={invoice_id}'" in a.get('onclick', '')]
+    found = [call(a) for a in dom.all('button')
+             if f"/invoice/delete?id={invoice_id}'" in (call(a) or '')]
     assert len(found) == 1
     return found[0]
 
@@ -470,10 +470,10 @@ def test_the_form_of_a_reopened_draft_says_what_stays(world):
     send(invoice_id)
     assert reopen(invoice_id)[0] == 200
     html = PageInvoice(world.db, {}, invoice_id)
-    assert script_json(delete_question(True)) in delete_onclick(html, invoice_id)
+    assert delete_question(True) in delete_onclick(html, invoice_id)
     assert 'Diese Rechnung war bereits versendet. Die versendete Fassung bleibt im Ordner „Fassungen“ ' \
            'erhalten, die Nummer wird nicht neu vergeben.' in delete_question(True)
-    assert script_json('Entwurf wirklich löschen?') in delete_onclick(PageInvoice(world.db, {}, plain), plain)
+    assert 'Entwurf wirklich löschen?' in delete_onclick(PageInvoice(world.db, {}, plain), plain)
 
 
 def test_the_list_marks_reopened_drafts_for_the_confirmation(world):
@@ -482,8 +482,8 @@ def test_the_list_marks_reopened_drafts_for_the_confirmation(world):
     send(invoice_id)
     assert reopen(invoice_id)[0] == 200
     list_part = PageInvoice(world.db, {}, None).split('Ende gridLeftCol')[0]
-    assert f'onclick="deleteInvoiceDraft({invoice_id}, true)"' in list_part
-    assert f'onclick="deleteInvoiceDraft({plain}, false)"' in list_part
+    assert f'deleteInvoiceDraft({invoice_id}, true)' in calls(list_part)
+    assert f'deleteInvoiceDraft({plain}, false)' in calls(list_part)
     assert script_json(delete_question(True)) in list_part               # der Text steht im Skript der Liste
 
 

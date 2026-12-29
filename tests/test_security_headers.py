@@ -35,7 +35,7 @@ def test_every_page_locks_everything_foreign_out(server_port, auto_login, path):
     resp = get(server_port, path)
     assert resp.headers['Content-Type'].startswith('text/html')
     assert policy(resp) == {
-        'default-src': ["'none'"], 'script-src': ["'self'", "'unsafe-inline'"], 'style-src': ["'self'", "'unsafe-inline'"], 'img-src': ["'self'", 'data:'],
+        'default-src': ["'none'"], 'script-src': ["'self'"], 'style-src': ["'self'", "'unsafe-inline'"], 'img-src': ["'self'", 'data:'],
         'connect-src': ["'self'"], 'manifest-src': ["'self'"], 'form-action': ["'self'"], 'base-uri': ["'none'"], 'frame-ancestors': ["'none'"]}
     assert resp.headers.get_all('Referrer-Policy') == ['same-origin']
     assert resp.headers.get_all('X-Frame-Options') == ['DENY'] and resp.headers.get_all('X-Content-Type-Options') == ['nosniff']

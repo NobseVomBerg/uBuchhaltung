@@ -36,7 +36,7 @@ from export.pdf_worktime import (COL_X, CUSTOMER_LINE_CHARS, CUSTOMER_LINE_SIZE,
 from server import handlers
 from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, customer_filter,
                                    customer_query, entry_matches_customer)
-from tests.dom_helpers import data_block, Dom, script_file
+from tests.dom_helpers import call, data_block, Dom, script_file
 from tests.http_client import get, post
 from tests.test_copy_as_new import function_body
 from tests.test_worktime_pdf_info import _info_cells
@@ -303,12 +303,12 @@ def test_the_form_and_the_script_carry_the_filter(tmp_db):
 def test_the_delete_links_keep_the_filter(tmp_db):
     s = _scenario(tmp_db)
     for chosen, tail in ((s.x, f'&customer={s.x}'), (CUSTOMER_NONE, '&customer=none'), (CUSTOMER_ALL, '')):
-        links = [attrs['onclick'] for tag, attrs in Dom(_page(tmp_db, s, chosen)).tags
+        links = [call(attrs) for tag, attrs in Dom(_page(tmp_db, s, chosen)).tags
                  if tag == 'a' and attrs.get('title') == 'Löschen']
         listed = _expected(s, chosen)[0]
         assert len(links) == len(listed)
-        for onclick, entry in zip(links, listed):
-            assert onclick == (f"appConfirmPost('/worktime/delete?person={s.person}&from={MARCH[0]}&to={MARCH[1]}{tail}"
+        for action, entry in zip(links, listed):
+            assert action == (f"appConfirmPost('/worktime/delete?person={s.person}&from={MARCH[0]}&to={MARCH[1]}{tail}"
                                f"&id={entry}', 'Eintrag wirklich löschen?')")
 
 
@@ -316,25 +316,22 @@ def test_without_a_filter_no_address_of_the_page_names_a_customer(tmp_db):
     s = _scenario(tmp_db)
     dom = Dom(_page(tmp_db, s))
     assert 'customer=' not in data_block(dom, 'WT_DATA')['pdfBase']
-    assert not [a for t, a in dom.tags if t == 'a' and 'customer=' in (a.get('onclick') or '')]
-    buttons = [a['onclick'] for t, a in dom.tags if t == 'button' and '/worktime?from=' in (a.get('onclick') or '')]
-    assert len(buttons) == 17 and not [onclick for onclick in buttons if 'customer' in onclick]     # 5 Jahre, 12 Monate
+    assert not [a for t, a in dom.tags if t == 'a' and 'customer=' in (call(a) or '')]
+    buttons = [call(a) for t, a in dom.tags if t == 'button' and '/worktime?from=' in (call(a) or '')]
+    assert len(buttons) == 17 and not [action for action in buttons if 'customer' in action]     # 5 Jahre, 12 Monate
     assert 'customer' not in data_block(dom, 'PERIOD_DATA')['extra']
 
 
 def test_the_period_filter_and_the_selection_keep_the_filter_the_person_selection_drops_it(tmp_db):
     s = _scenario(tmp_db)
     dom = Dom(_page(tmp_db, s, s.x))
-    buttons = [a['onclick'] for t, a in dom.tags if t == 'button' and '/worktime?from=' in (a.get('onclick') or '')]
+    buttons = [call(a) for t, a in dom.tags if t == 'button' and '/worktime?from=' in (call(a) or '')]
     assert len(buttons) == 17                                                                        # 5 Jahre, 12 Monate
-    assert all(onclick.endswith(f"&person={s.person}&customer={s.x}'") for onclick in buttons)
+    assert all(action.endswith(f"&person={s.person}&customer={s.x}')") for action in buttons)
     assert data_block(dom, 'PERIOD_DATA')['extra'] == f'&person={s.person}&customer={s.x}'          # die Von/Bis-Felder
-    selects = [a['onchange'] for t, a in dom.tags if t == 'select' and a.get('onchange')]
-    person_select = [onchange for onchange in selects if "this.value + '&from=" in onchange]
-    assert person_select == [f"window.location.href='/worktime?person=' + this.value + '&from={MARCH[0]}&to={MARCH[1]}'"]
-    assert dom.one('select', id='wtCustomerFilter')['onchange'] == (
-        f"window.location.href='/worktime?person={s.person}&from={MARCH[0]}&to={MARCH[1]}&customer=' "
-        "+ encodeURIComponent(this.value)")
+    selects = [call(a, 'change') for t, a in dom.tags if t == 'select' and call(a, 'change')]
+    assert [action for action in selects if '?person=\'' in action] == [f"appGo('/worktime?person=', this.value, '&from={MARCH[0]}&to={MARCH[1]}')"]
+    assert call(dom.one('select', id='wtCustomerFilter'), 'change') == f"appGo('/worktime?person={s.person}&from={MARCH[0]}&to={MARCH[1]}&customer=', this.value)"
 
 
 def test_a_customer_name_with_markup_is_escaped_in_the_selection(tmp_db):

@@ -28,7 +28,7 @@ from urllib.parse import quote
 from http.cookies import SimpleCookie
 
 from db.dates import iso_day
-from .pages import script
+from .pages import on, script
 
 # Monats-Kurzlabels (wie in pages_worktime.py)
 _MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
@@ -237,11 +237,8 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
     current_year = today.year
     extra_qs = _extra_query(extra_params)
 
-    # Nichts davon steht roh in HTML oder JS (für gültige ISO-Daten und feste Pfade
-    # ändert sich die Ausgabe nicht): Daten maskiert, weil sie in Attributen stehen;
-    # der Pfad prozentkodiert, weil er in JavaScript-Zeichenketten steht – und eine
-    # dort mit html.escape maskierte Anführungszeichen-Entität löst der Browser in
-    # einem onclick-Attribut vor dem Ausführen wieder zu einem echten Zeichen auf.
+    # Nichts davon steht roh in der Seite (für gültige ISO-Daten und feste Pfade ändert
+    # sich die Ausgabe nicht): Daten maskiert, der Pfad prozentkodiert wie jede Adresse.
     h_from = html.escape(str(date_from), quote=True)
     h_to = html.escape(str(date_to), quote=True)
     url_base = quote(base_path, safe='/')
@@ -268,7 +265,7 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
             yf, yt = f'{y}-01-01', f'{y}-12-31'
         cls = " class='active'" if year == y else ''
         year_buttons += (f'<button{cls} type="button" '
-                         f"onclick=\"window.location.href='{href(yf, yt)}'\">{y}</button> ")
+                         f'{on("click", "appGo", href(yf, yt))}>{y}</button> ')
 
     # Monats-Buttons fürs aktive Jahr; im Toggle-Modus führt der aktive Monat beim erneuten Klick aufs ganze Jahr.
     month_div = ''
@@ -283,7 +280,7 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
                 mf, mt = f'{year}-{m:02d}-01', f'{year}-{m:02d}-{last:02d}'
             cls = " class='active'" if is_active else ''
             month_buttons += (f'<button{cls} type="button" '
-                              f"onclick=\"window.location.href='{href(mf, mt)}'\">{_MONTHS[m-1]}</button> ")
+                              f'{on("click", "appGo", href(mf, mt))}>{_MONTHS[m-1]}</button> ')
         month_div = f'\n        <div>{month_buttons}</div>'
 
     limits = f'min="{FIRST_DAY}" max="{LAST_DAY}" required data-shown'

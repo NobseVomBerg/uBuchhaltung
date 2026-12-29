@@ -15,7 +15,7 @@ from db.year_end import (GWG_AMBIGUOUS, GWG_EXPENSE_MISSING, GWG_NO_ACCOUNT, GWG
 from money import fmt_eur, from_minor, to_minor
 from tax_groups import bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, message, script, esc as _esc
+from .pages import THIS, Header1, Header2, Header3, Footer, message, on, script, esc as _esc
 
 
 # ─── Helper ──────────────────────────────────────────────────────────────────
@@ -57,7 +57,7 @@ def plan_rows(plan):
 
 
 def _delete_icon(asset_id):
-    return (f"<a href='javascript:void(0)' onclick='appConfirmPost(\"/assets/delete?id={int(asset_id)}\", \"Anlage wirklich löschen?\")'"
+    return (f"<a href='#' {on('click', 'appConfirmPost', f'/assets/delete?id={int(asset_id)}', 'Anlage wirklich löschen?')}"
             " class='action-icon delete-icon' title='Löschen'>&#128465;</a>")
 
 def _fmt(value):
@@ -209,6 +209,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
               f"<th style='text-align:right;'>AfA {current_year}</th><th>Status</th><th></th></tr>")
         for row in asset_rows:
             aid = row['id']
+            edit = on('click', 'openEditForm', f'/assets/edit?id={aid}')
             depr_badge = ''
             if row['depr_this_year'] > 0:
                 if row['depr_status'] == 'posted':
@@ -216,14 +217,14 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
                 else:
                     depr_badge = " <span style='color:orange;font-size:0.8em;'>● offen</span>"
             status_color = {'active': 'green', 'sold': '#888', 'scrapped': '#cc0000'}.get(row['status'], '#000')
-            s += (f"<tr><td><a href='javascript:void(0)' onclick='openEditForm(\"/assets/edit?id={aid}\")'>{row['inv'] or ''}</a></td>"
-                  f"<td style='white-space:normal;'><a href='javascript:void(0)' onclick='openEditForm(\"/assets/edit?id={aid}\")'>{row['name']}</a></td>"
+            s += (f"<tr><td><a href='#' {edit}>{row['inv'] or ''}</a></td>"
+                  f"<td style='white-space:normal;'><a href='#' {edit}>{row['name']}</a></td>"
                   f"<td style='white-space:normal;'>{row['cat']}</td><td>{row['purchase_date']}</td>"
                   f"<td style='text-align:right;'>{_fmt(row['purchase_price'])}</td>"
                   f"<td style='text-align:right;'>{_fmt(row['book_value'])}</td>"
                   f"<td class='num docStatus'><span class='nowrap'>{_fmt(row['depr_this_year'])}</span>{depr_badge}</td>"
                   f"<td class='docStatus' style='color:{status_color};'>{_status_label(row['status'])}{' ' * bool(row['sold'])}{row['sold']}</td>"
-                  f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/assets/edit?id={aid}\")' class='action-icon' title='Öffnen / Bearbeiten'>&#9998;</a>"
+                  f"<td><a href='#' {edit} class='action-icon' title='Öffnen / Bearbeiten'>&#9998;</a>"
                   f" {_delete_icon(aid)}</td></tr>")
         s += "</table>"
     s += _gwg_year_end_box(db)
@@ -422,8 +423,7 @@ def _book_depr_form(asset_id, year, coa_rows, asset_coa=None, method=''):
     asset_selected = asset_coa if any(c[0] == asset_coa for c in asset_rows) else None
     asset_options = options(asset_rows, asset_selected)
     coa_options = options(shown, expense_coa)
-    toggle = f"var f = document.getElementById('{form_id}'); f.style.display = f.style.display === 'none' ? 'block' : 'none';"
-    button = f'<button type="button" onclick="{toggle}" style="font-size:0.85em; padding:2px 8px;">AfA buchen</button>'
+    button = f'<button type="button" {on("click", "appToggle", form_id)} style="font-size:0.85em; padding:2px 8px;">AfA buchen</button>'
     return button, f'''<tr class="planForm"><td colspan="{PLAN_COLUMNS}"><div id="{form_id}" style="display:none">
             <form method="POST" action="/assets/depreciate">
                 <input type="hidden" name="asset_id" value="{asset_id}">
@@ -440,7 +440,7 @@ def _book_depr_form(asset_id, year, coa_rows, asset_coa=None, method=''):
                     </td></tr>
                     <tr><td></td><td>
                         <input type="submit" value="✓ Jetzt buchen">
-                        <button type="button" onclick="document.getElementById('{form_id}').style.display='none';">Abbrechen</button>
+                        <button type="button" {on('click', 'appHide', form_id)}>Abbrechen</button>
                     </td></tr>
                 </table>
             </form>
@@ -545,15 +545,15 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
         depreciation = f'''
         <tr><td>Nutzungsdauer (Jahre):*</td>
             <td><input type="number" name="useful_life_years" id="useful_life" value="{v['useful_life']}"
-                min="1" max="100" required onchange="updatePreview()"></td></tr>
+                min="1" max="100" required {on('change', 'updatePreview')}></td></tr>
         <tr><td>AfA-Methode:*</td>
-            <td><select name="depreciation_method" id="depr_method" onchange="this.dataset.both = ''; updatePreview()">
+            <td><select name="depreciation_method" id="depr_method" {on('change', 'chooseMethod', THIS)}>
                 <option value="linear"{' selected' if rate_bp is None else ''}>Linear</option>
                 <option value="degressive"{'' if rate_bp is None else ' selected'}>Degressiv</option>
             </select></td></tr>
         <tr id="degressive_row"{' hidden' if rate_bp is None else ''}><td>Satz im Jahr (%):*</td>
             <td><input type="text" name="degressive_rate" id="degressive_rate" value="{'' if rate_bp is None else rate_text(rate_bp)}"
-                inputmode="decimal" required{' disabled' if rate_bp is None else ''} onchange="updatePreview()">
+                inputmode="decimal" required{' disabled' if rate_bp is None else ''} {on('change', 'updatePreview')}>
                 <span id="degressive_note" class="{'warnColor' if warns else 'muted'}">{note}</span></td></tr>'''
 
     s += f'''
@@ -563,14 +563,14 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
         <tr><td>Beschreibung:</td>
             <td><input type="text" name="description" value="{v['description']}"></td></tr>
         <tr><td>AfA-Kategorie:</td>
-            <td><select name="asset_category_id" id="cat_select" onchange="prefillFromCategory()">{cat_options}</select></td></tr>
+            <td><select name="asset_category_id" id="cat_select" {on('change', 'prefillFromCategory')}>{cat_options}</select></td></tr>
         <tr><td>SKR-Konto (Anlage):</td>
             <td><select name="coa_id">{coa_options}</select></td></tr>
         <tr><td>Anschaffungsdatum:*</td>
-            <td><input type="date" name="purchase_date" value="{v['purchase_date']}" required onchange="updatePreview()"></td></tr>
+            <td><input type="date" name="purchase_date" value="{v['purchase_date']}" required {on('change', 'updatePreview')}></td></tr>
         <tr><td>Anschaffungskosten (netto €):*</td>
             <td><input type="number" name="purchase_price" id="purchase_price" value="{v['purchase_price']}"
-                min="0" step="{price_step}" required onchange="updatePreview()">
+                min="0" step="{price_step}" required {on('change', 'updatePreview')}>
                 {'' if counting else '<span class="muted"> ≤ 800 € → GWG-Sofortabschreibung</span>'}</td></tr>{depreciation}
         <tr><td>Seriennummer:</td>
             <td><input type="text" name="serial_number" value="{v['serial']}"></td></tr>
@@ -589,13 +589,13 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
         for val, label in [('active', 'Aktiv'), ('sold', 'Verkauft'), ('scrapped', 'Abgang')]:
             sel = 'selected' if v['status'] == val else ''
             status_opts += f'<option value="{val}" {sel}>{label}</option>'
-        s += f'<tr><td>Status:</td><td><select name="status" onchange="updatePreview()">{status_opts}</select></td></tr>'
+        s += f'<tr><td>Status:</td><td><select name="status" {on("change", "updatePreview")}>{status_opts}</select></td></tr>'
 
     s += f'''
         <tr><td></td><td>
             <input type="submit" value="{'Anlage aktualisieren' if is_edit else 'Anlage anlegen'}"
                 class="coloredButton btn-sm bg-indigo">
-            <button type="button" onclick="window.location.href='/assets'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
+            <button type="button" {on('click', 'appGo', '/assets')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
         </td></tr>
     </table>
     </form>
@@ -663,7 +663,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
     if edit_cat:
         action_buttons = (
             '<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
-            '<button type="button" onclick="window.location.href=\'/asset_categories\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
+            f'<button type="button" {on("click", "appGo", "/asset_categories")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
         )
     else:
         action_buttons = ('<input type="submit" value="Kategorie hinzufügen" '
@@ -693,8 +693,6 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
     '''
     for c in categories:
         coa_label = coa_map.get(str(c[4]), '–') if c[4] else '–'
-        # In den Adressen innerhalb des onclick steht die ID prozentkodiert (ein nur
-        # HTML-maskiertes Hochkomma löst der Browser dort wieder auf)
         cat_url = quote(str(c[0]), safe='')
         s += f'''<tr>
             <td>{_esc(c[0])}</td>
@@ -704,9 +702,9 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
             <td>{coa_label}</td>
             <td class="muted">{_esc(c[5])}</td>
             <td>
-                <a href="javascript:void(0)" onclick="openEditForm('/asset_categories/edit?id={cat_url}')" class="action-icon" title="Bearbeiten">&#9998;</a>
-                <a href="javascript:void(0);" class="action-icon delete-icon" title="Löschen"
-                   onclick="appConfirmPost('/asset_categories/delete?id={cat_url}', 'Kategorie wirklich löschen?')">&#128465;</a>
+                <a href="#" {on('click', 'openEditForm', f'/asset_categories/edit?id={cat_url}')} class="action-icon" title="Bearbeiten">&#9998;</a>
+                <a href="#" class="action-icon delete-icon" title="Löschen"
+                   {on('click', 'appConfirmPost', f'/asset_categories/delete?id={cat_url}', 'Kategorie wirklich löschen?')}>&#128465;</a>
             </td>
         </tr>'''
 

@@ -29,7 +29,7 @@ from export.einvoice_model import (IBAN_GAP, SCOPE_EN16931, SCOPE_XRECHNUNG, bui
                                    skonto_until, unit_display)
 from export.invoice_files import is_quote, stored_invoice_path, version_files, wants_xrechnung
 from .pages import (
-    Header1, Header2, Header3, Footer, logo_url, message, script, script_json,
+    Header1, Header2, Header3, Footer, logo_url, message, script, on, THIS, VALUE, EVENT,
 )
 from . import masks
 from .period import period_filter_widget
@@ -262,7 +262,7 @@ def mixed_select_html(selected, disabled='', choices=None, snapshot=None, openin
 
 
 MIXED_HEAD_CELL = '<th class="mixedTaxCol">USt</th>'
-HEAD_SELECT_OPENING = '<select id="tax_choice" class="taxChoice" onchange="mixHeadChange()"'
+HEAD_SELECT_OPENING = f'<select id="tax_choice" class="taxChoice" {on("change", "mixHeadChange")}'
 
 
 def mixed_cell_html(selected, disabled='', choices=None, snapshot=None):
@@ -302,7 +302,7 @@ def head_select(choices, items, tax_pct, loaded, show_tax, disabled=''):
 def mixed_checkbox_html(checked, disabled):
     """Das Häkchen „Steuersatz je Position“ unter „Umsatzsteuer ausweisen“ – in derselben Zelle, die Zeile ist ``no-pdf``. ``disabled``: ``' disabled'`` oder leer."""
     return ('<br><label><input type="checkbox" id="mixed_tax"' + (' checked' if checked else '') + disabled
-            + ' onchange="mixToggle()"> Steuersatz je Position</label>')
+            + f' {on("change", "mixToggle")}> Steuersatz je Position</label>')
 
 
 # Der Link zu den Stammdaten (hinter dem Häkchen „Steuersatz je Position“, in derselben Zeile) und der Hinweis zum Grund einer Steuerbefreiung (das Skript füllt ihn: ``mixNote``)
@@ -327,12 +327,12 @@ ARTICLE_TEXTS = {
 def add_rows_html(lock_attr=''):
     """Der Knopf für eine freie Position und die Artikelsuche (``static/js/documents.js``) unter der Tabelle der Positionen, für beide Masken. ``lock_attr``: ``' disabled'`` oder leer."""
     return ('''<div style="margin: 10px 0;" class="no-pdf">
-            <button type="button" onclick="addFreeRow()" style="margin-right: 10px;"''' + lock_attr + '''>+ Position frei editierbar hinzufügen</button>
+            <button type="button" ''' + on('click', 'addFreeRow') + ''' style="margin-right: 10px;"''' + lock_attr + '''>+ Position frei editierbar hinzufügen</button>
             <span style="position:relative; display:inline-block;">
                 <input type="text" id="articleComboInput" placeholder="Artikel suchen …"
                        style="width:280px; padding:4px 8px;" autocomplete="off"
-                       oninput="filterArticles(this.value)" onfocus="filterArticles(this.value)" onkeydown="searchKey(event)"
-                       onblur="setTimeout(()=>document.getElementById('articleDropdown').style.display='none',150)"''' + lock_attr + '''>
+                       ''' + on('input', 'filterArticles', VALUE) + ' ' + on('keydown', 'searchKey', EVENT)
+            + lock_attr + '''>
                 <div id="articleDropdown" style="display:none; position:absolute; top:100%; left:0;
                      width:440px; background:#fff; border:1px solid #ccc; border-radius:4px;
                      max-height:280px; overflow-y:auto; z-index:999;
@@ -629,11 +629,11 @@ def _outgoing_box_html(db, invoice_id, invoice, words, assigned, open_amount, ch
                 h += ('            <tr><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td>'
                       '<td class="num"><input type="number" step="0.01" min="0.01" class="noButtons" '
                       'id="payAmount_%d" value="%s"></td>'
-                      '<td><button onclick="linkPayment(%d, this)" class="coloredButton btn-sm bg-blue">'
+                      '<td><button %s class="coloredButton btn-sm bg-blue">'
                       'Als %s zuordnen</button></td></tr>\n'
                       % (_html.escape(str(b_date or '–')), _html.escape(str(b_recipient or '')),
                          _html.escape(fmt_eur(b_amount)), _html.escape(fmt_eur(b_free) + match_mark), int(b_id),
-                         format_plain(to_minor(min(open_amount, b_free))), int(b_id), words.word))
+                         format_plain(to_minor(min(open_amount, b_free))), on('click', 'linkPayment', int(b_id), THIS), words.word))
             h += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more else '')
         else:
             h += ('        <p class="hint">Es gibt keine ausgehende Bankbewegung mit freiem Rest, die sich als '
@@ -644,10 +644,10 @@ def _outgoing_box_html(db, invoice_id, invoice, words, assigned, open_amount, ch
               '            <tr><th>Datum</th><th>Buchung</th><th class="num">Betrag</th><th></th></tr>\n')
         for payment_id, _invoice, booking_id, amount, pay_date, _notes, booking_ref in assigned:
             h += ('            <tr><td>%s</td><td><a href="/transactions/edit?id=%d">#%d %s</a></td>'
-                  '<td class="num">%s</td><td><a href="javascript:void(0);" onclick="deletePayment(%d)" '
+                  '<td class="num">%s</td><td><a href="#" %s '
                   'class="action-icon delete-icon">&#10005; Entfernen</a></td></tr>\n'
                   % (_html.escape(str(pay_date or '–')), int(booking_id), int(booking_id),
-                     _html.escape(str(booking_ref or '')), _html.escape(fmt_eur(amount)), int(payment_id)))
+                     _html.escape(str(booking_ref or '')), _html.escape(fmt_eur(amount)), on('click', 'deletePayment', int(payment_id))))
         h += '        </table>\n'
     h += '    </div>\n'
     return h + script('payments', invoiceId=int(invoice_id), question=words.confirm, linkFailed=f'Die {words.word} konnte nicht zugeordnet werden.',
@@ -677,7 +677,7 @@ def _rebuild_box_html(db, invoice_id, tax_rate, mixed=False, entry=False):
         h += ('        <p class="hint">Für den Neuaufbau ist kein Erlöskonto hinterlegt – bitte wählen.</p>\n'
               f'        <p><label>Erlöskonto: {_revenue_coa_select(db, tax_rate, field_id="rebuildRevenueCoa")}</label></p>\n')
     return h + ('        <p><button type="button" class="coloredButton btn-sm bg-blue" '
-                f'onclick="rebuildPayments({int(invoice_id)}, false)">Zuordnung prüfen und neu aufbauen &hellip;</button></p>\n'
+                f'{on("click", "rebuildPayments", int(invoice_id), False)}>Zuordnung prüfen und neu aufbauen &hellip;</button></p>\n'
                 '        <div id="rebuildPreview" class="no-pdf"></div>\n')
 
 
@@ -751,7 +751,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         'cancelled': 'Storniert'
     }
 
-    status_dropdown = '<select id="statusFilter" onchange="applyInvoiceFilters()" data-shown>'
+    status_dropdown = f'<select id="statusFilter" {on("change", "applyInvoiceFilters")} data-shown>'
     for value, label in status_options.items():
         selected = 'selected' if status_filter == value or (not status_filter and value == 'all') else ''
         status_dropdown += f'<option value="{value}" {selected}>{label}</option>'
@@ -762,7 +762,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         f'<div>{document_submenu("invoice")}</div>'
         f'<div><label>🔍 Suche:</label> <input type="text" id="searchQuery" '
         f'value="{_html.escape(search_query)}" placeholder="RNr. oder Kunde" '
-        'onchange="applyInvoiceFilters()" data-shown style="width: 200px;"></div>'
+        f'{on("change", "applyInvoiceFilters")} data-shown style="width: 200px;"></div>'
         f'<div><label>Status:</label> {status_dropdown}</div>'
         '</div>'
     )
@@ -848,15 +848,12 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
             s+= f"<td>"
             # PDF-Symbol laedt nur herunter, was abgelegt ist (todo #3) – gefragt wird dasselbe
             # wie beim Download (geprüfter Pfad mit Fallback auf das Namensschema)
-            has_pdf = "true" if stored_invoice_path(db, inv_id, 'pdf', invoice)[0] else "false"
-            has_xml = "true" if stored_invoice_path(db, inv_id, 'xml', invoice)[0] else "false"
-            pdf_title = 'PDF herunterladen' if has_pdf == "true" else 'Kein PDF vorhanden'
-            s+= (f'<a href="javascript:void(0);" onclick="downloadInvoiceDocs({inv_id}, '
-                 f'{has_pdf}, {has_xml})" class="action-icon" title="{pdf_title}">&#128196;</a> ')
+            has_pdf, has_xml = (bool(stored_invoice_path(db, inv_id, kind, invoice)[0]) for kind in ('pdf', 'xml'))
+            pdf_title = 'PDF herunterladen' if has_pdf else 'Kein PDF vorhanden'
+            s+= f'<a href="#" {on("click", "downloadInvoiceDocs", inv_id, has_pdf, has_xml)} class="action-icon" title="{pdf_title}">&#128196;</a> '
             s+= f"<a href='/invoice?id={inv_id}' class='action-icon' title='{action_title}'>{action_icon}</a>"
             if status == 'draft':
-                sent_before = 'true' if db.was_sent_before(inv_id) else 'false'
-                s+= (f' <a href="javascript:void(0);" onclick="deleteInvoiceDraft({int(inv_id)}, {sent_before})" '
+                s+= (f' <a href="#" {on("click", "deleteInvoiceDraft", int(inv_id), bool(db.was_sent_before(inv_id)))} '
                      'class="action-icon delete-icon" title="Entwurf löschen">&#128465;</a>')
             s+= f"</td>"
             s+= f"</tr>"
@@ -1101,13 +1098,12 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
         )
         set_status_attr = '' if targets else ' disabled'
         save_button = ('' if closed else
-                       '<button onclick="saveInvoice()" class="coloredButton btn-sm bg-green">'
+                       f'<button {on("click", "saveInvoice")} class="coloredButton btn-sm bg-green">'
                        + ('✏ Berichtigen' if locked else '💾 Speichern') + '</button>')
         # Löschen gibt es nur für einen Entwurf (POST nach Rückfrage); sonst erst auf Entwurf zurücksetzen
         delete_button = ('' if invoice_status != 'draft' else
-                         f'<button onclick="appConfirmPost(\'/invoice/delete?id={int(invoice_id)}\', '
-                         + _html.escape(script_json(delete_question(db.was_sent_before(invoice_id))))
-                         + ')" class="coloredButton btn-sm bg-red">🗑 Löschen</button>')
+                         f'<button {on("click", "appConfirmPost", f"/invoice/delete?id={int(invoice_id)}", delete_question(db.was_sent_before(invoice_id)))} '
+                         'class="coloredButton btn-sm bg-red">🗑 Löschen</button>')
         # Stornieren gibt es für eine versendete Rechnung mit positivem Betrag (gesperrt, noch nicht storniert), nie für
         # eine Stornorechnung; eine ohne positiven Betrag wird über den Status storniert. Kopieren lässt sich eine
         # Stornorechnung nicht
@@ -1121,19 +1117,17 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                        and replacement_invoice is None)
         cancel_button = ''
         if can_cancel:
-            cancel_button = ('<button onclick="cancelInvoice(%d)" class="coloredButton btn-sm bg-red">'
+            cancel_button = (f'<button {on("click", "cancelInvoice", int(invoice_id))} class="coloredButton btn-sm bg-red">'
                              '&#10060; Stornieren &hellip;</button>\n'
-                             '                    <button onclick="cancelInvoice(%d, true)" '
-                             'class="coloredButton btn-sm bg-red">&#10060; Stornieren und neu ausstellen '
-                             '&hellip;</button>' % (int(invoice_id), int(invoice_id)))
+                             f'                    <button {on("click", "cancelInvoice", int(invoice_id), True)} '
+                             'class="coloredButton btn-sm bg-red">&#10060; Stornieren und neu ausstellen &hellip;</button>')
         elif can_late_cancel:
-            cancel_button = ('<button onclick="cancelInvoice(%d)" class="coloredButton btn-sm bg-red">'
-                             '&#10060; Stornorechnung nachträglich erstellen &hellip;</button>' % int(invoice_id))
+            cancel_button = (f'<button {on("click", "cancelInvoice", int(invoice_id))} class="coloredButton btn-sm bg-red">'
+                             '&#10060; Stornorechnung nachträglich erstellen &hellip;</button>')
         elif can_reissue:
-            cancel_button = ('<button onclick="reissueInvoice(%d)" class="coloredButton btn-sm bg-blue">'
-                             '&#8635; Neu ausstellen &hellip;</button>' % int(invoice_id))
+            cancel_button = f'<button {on("click", "reissueInvoice", int(invoice_id))} class="coloredButton btn-sm bg-blue">&#8635; Neu ausstellen &hellip;</button>'
         copy_button = ('' if is_storno else
-                       f'<button onclick="copyInvoiceAsNew({invoice_id})" class="coloredButton btn-sm bg-gray">📋 Als neu kopieren</button>')
+                       f'<button {on("click", "copyInvoiceAsNew", int(invoice_id))} class="coloredButton btn-sm bg-gray">📋 Als neu kopieren</button>')
         invoice_number_text = existing_invoice[1] or ''
         if can_cancel or can_late_cancel:
             invoice_day = str(existing_invoice[2])[:10]
@@ -1181,7 +1175,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 <td>Neuer Status:</td>
                 <td><div class="rowWithObjects">
                     <select id="statusChangeSelect">{status_options_html}</select>
-                    <button onclick="setInvoiceStatus({invoice_id})" class="coloredButton btn-sm bg-blue"{set_status_attr}>&#9888; Status setzen</button>
+                    <button {on('click', 'setInvoiceStatus', int(invoice_id))} class="coloredButton btn-sm bg-blue"{set_status_attr}>&#9888; Status setzen</button>
                 </div></td>
             </tr>'''
         s += '<div class="rectRounded no-pdf">' #right Column Headline, Status and Buttons
@@ -1208,9 +1202,9 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 <td>Rechnung:</td>
                 <td><div class="rowWithObjects">
                     {save_button}
-                    <button onclick="window.location.href='/invoice'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
-                    <button onclick="generatePDF()" class="coloredButton btn-sm bg-blue">📄 PDF + E-Rechnung</button>
-                    <button onclick="downloadPDF()" class="coloredButton btn-sm bg-blue">⬇ Herunterladen</button>
+                    <button {on('click', 'appGo', '/invoice')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
+                    <button {on('click', 'generatePDF')} class="coloredButton btn-sm bg-blue">📄 PDF + E-Rechnung</button>
+                    <button {on('click', 'downloadPDF')} class="coloredButton btn-sm bg-blue">⬇ Herunterladen</button>
                     {copy_button}
                     {cancel_button}
                     {delete_button}
@@ -1222,13 +1216,13 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     else:
         s += '<div class="rectRounded no-pdf">'
         s += f'<h2>{page_title}</h2>'
-        s += '''
+        s += f'''
         <table width="100%">
             <tr>
                 <td>Rechnung:</td>
                 <td><div class="rowWithObjects">
-                    <button onclick="saveInvoice()" class="coloredButton btn-sm bg-green">💾 Speichern</button>
-                    <button onclick="window.location.href=\'/invoice\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
+                    <button {on('click', 'saveInvoice')} class="coloredButton btn-sm bg-green">💾 Speichern</button>
+                    <button {on('click', 'appGo', '/invoice')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
                 </div></td>
             </tr>
         </table>
@@ -1236,7 +1230,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     s += '''<div class="invoice-container" id="invoice_container">
         <div class="invoice-header">
             <div class="invoice-logo">
-                <img id="company_logo" src="" alt="Firmenlogo" style="max-width: 150px; max-height: 80px;" onerror="this.style.display='none';">
+                <img id="company_logo" src="" alt="Firmenlogo" style="max-width: 150px; max-height: 80px; display: none;">
             </div>
             <div class="invoice-meta">
                 <table class="invoice-meta-table">
@@ -1268,7 +1262,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
         
         <div class="invoice-address-block">
             <div class="invoice-customer-address">
-                <select id="own_company_select" onchange="updateOwnCompany()" style="margin-bottom: 10px; width: 100%;" class="no-pdf"''' + lock_attr + '''>
+                <select id="own_company_select" ''' + on('change', 'updateOwnCompany') + ''' style="margin-bottom: 10px; width: 100%;" class="no-pdf"''' + lock_attr + '''>
                     <option value="">-- Eigene Firma auswählen --</option>
     '''
     
@@ -1292,7 +1286,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
         s += 'Eigene Adresse in Kontakte anlegen (Typ: own)'
     
     s += '''            </div>
-                <select id="customer_select" onchange="updateCustomerAddress()" style="margin-bottom: 10px; width: 100%;" class="no-pdf"''' + lock_attr + '''>
+                <select id="customer_select" ''' + on('change', 'updateCustomerAddress') + ''' style="margin-bottom: 10px; width: 100%;" class="no-pdf"''' + lock_attr + '''>
                     <option value="">-- Kunde auswählen --</option>
     '''
     
@@ -1359,7 +1353,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                     {mixed_cell_html(item[ITEM_TAX_RATE], lock_attr, choices, item_snapshot(item))}
                     <td><input type="number" class="item-price" value="{price}" min="0" step="0.01" style="width: 80px;"{lock_attr}> €</td>
                     <td class="item-total" style="text-align: right;">{fmt_eur(total)}</td>
-                    <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color: red;"{lock_attr}>✕</button></td>
+                    <td class="no-pdf"><button type="button" {on('click', 'removeRow', THIS)} style="color: red;"{lock_attr}>✕</button></td>
                 </tr>'''
     else:
         s += '''
@@ -1371,7 +1365,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                     ''' + mixed_cell_html(head.row_state[0], '', choices, head.row_state[1]) + '''
                     <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width: 80px;"> €</td>
                     <td class="item-total" style="text-align: right;">0,00 €</td>
-                    <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color: red;">✕</button></td>
+                    <td class="no-pdf"><button type="button" ''' + on('click', 'removeRow', THIS) + ''' style="color: red;">✕</button></td>
                 </tr>'''
     
     s += '''
@@ -1385,7 +1379,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 </tr>
                 <tr class="no-pdf">
                     <td colspan="7" style="text-align: right; border: none;">
-                        <label><input type="checkbox" id="show_tax" ''' + ('checked' if show_tax else '') + lock_attr + ''' onchange="calculateTotals()"> Umsatzsteuer ausweisen</label>
+                        <label><input type="checkbox" id="show_tax" ''' + ('checked' if show_tax else '') + lock_attr + f''' {on('change', 'calculateTotals')}> Umsatzsteuer ausweisen</label>
                         <small style="color:#888;">(aus = Kleinunternehmer §&nbsp;19 UStG; der Hinweis darauf wird automatisch gedruckt)</small>
                         ''' + mixed_checkbox_html(mixed_on, mixed_attr) + ' ' + TAX_LINK_HTML + '''
                         ''' + tax_prefill_note + '''
@@ -1472,7 +1466,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                     </td>
                     <td class="footer-col-right">
                         <strong>Bankverbindung</strong><br>
-                        <select id="bank_account_select" onchange="updateBankDetails()" style="width: 100%; margin-top: 5px;" class="no-pdf"''' + lock_attr + '''>
+                        <select id="bank_account_select" ''' + on('change', 'updateBankDetails') + ''' style="width: 100%; margin-top: 5px;" class="no-pdf"''' + lock_attr + '''>
                             <option value="">-- Konto auswählen --</option>
     '''
     
@@ -1497,7 +1491,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     
     <!-- XRechnung / E-Rechnung Zusatzdaten (optional) -->
     <div class="rectRounded no-pdf">
-        <button type="button" onclick="toggleXRechnungFields()" class="coloredButton bg-gray">⚙️ XRechnung / E-Rechnung Zusatzdaten (optional) <span id="xrechnung_toggle">&#9654;</span></button>
+        <button type="button" ''' + on('click', 'toggleXRechnungFields') + ''' class="coloredButton bg-gray">⚙️ XRechnung / E-Rechnung Zusatzdaten (optional) <span id="xrechnung_toggle">&#9654;</span></button>
         <div id="xrechnung_fields" style="display: none;">
             <table style="width: 100%; border-collapse: collapse;">
                 <tr>
@@ -1653,7 +1647,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 <td style="padding:6px 8px;">#{_html.escape(str(booking_id), quote=True)} {_html.escape(str(booking_ref or ""))}</td>
                 <td style="padding:6px 8px; text-align:right;">{fmt_eur(amount)}{skonto_note}</td>
                 <td style="padding:6px 8px; text-align:center;">
-                    <a href="javascript:void(0);" onclick="deletePayment({pid})" style="color:#c00;">✕ Entfernen</a>
+                    <a href="#" {on('click', 'deletePayment', pid)} style="color:#c00;">✕ Entfernen</a>
                 </td>
             </tr>
 '''
@@ -1706,7 +1700,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 s += (f'        <p class="hint">{choice[1]}</p>\n'
                       f'        <p><label>Erlöskonto: {choice[0]}</label></p>\n')
             s += (f'        <p><a href="/transactions?from_invoice={invoice_id}" '
-                  'class="coloredButton btn-sm bg-green" onclick="return bookPayment(this)">'
+                  f'class="coloredButton btn-sm bg-green" {on("click", "bookPayment", THIS)}>'
                   '💶 Zahlung verbuchen</a></p>\n')
             # Skonto (2.9.0): was die Rechnung vorsieht (mit der Frist), oder der feste Satz, warum sich keines ausbuchen lässt. Nur mit Skonto-Bedingungen steht hier etwas;
             # die Häkchen der Kandidaten gibt es nur, wo die Rechnung ein Skonto zulässt (``skonto_bookable``). Die Seite hängt nicht daran.
@@ -1752,14 +1746,14 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                     if skonto_bookable:
                         skonto_row = skonto_check_html(f'paySkontoRow_{int(b_id)}', f'paySkonto_{int(b_id)}', f'paySkontoRest_{int(b_id)}',
                                                        data=f' data-free="{format_plain(round_minor(to_minor(b_free), 2))}"')
-                        oninput = f' oninput="skoInvoiceRow({int(b_id)})"'
+                        oninput = ' ' + on('input', 'skoInvoiceRow', int(b_id))
                     s += f'''            <tr>
                 <td style="padding:6px 8px;">{_html.escape(str(b_date or "–"))}</td>
                 <td style="padding:6px 8px;">{_html.escape(str(b_recipient or ""))}{reason_html}</td>
                 <td style="padding:6px 8px; text-align:right;">{fmt_eur(b_amount)}</td>
                 <td style="padding:6px 8px; text-align:right;">{fmt_eur(b_free)}{match_mark}</td>
                 <td style="padding:6px 8px; text-align:right;"><input type="number" step="0.01" class="noButtons" id="payAmount_{b_id}" value="{default_alloc:.2f}" style="width:90px; text-align:right;"{oninput}>{skonto_row}</td>
-                <td style="padding:6px 8px;"><button onclick="linkPayment({b_id}, this)" class="coloredButton btn-sm bg-blue">Verknüpfen</button></td>
+                <td style="padding:6px 8px;"><button {on('click', 'linkPayment', b_id, THIS)} class="coloredButton btn-sm bg-blue">Verknüpfen</button></td>
             </tr>
 '''
                 s += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more_movements else '')
@@ -1796,8 +1790,7 @@ def _download_link(invoice_id, year, filename, label):
     Jahresordner: Dieselbe Datei kann in zwei Jahresordnern liegen, der Name allein träfe den ersten."""
     url = (f'/invoice/version_download?id={int(invoice_id)}&file={quote(filename, safe="")}'
            f'&year={quote(year, safe="")}')
-    return (f'<a href="javascript:void(0);" onclick="{_html.escape("appDownload(" + script_json(url) + ")")}">'
-            f'{_html.escape(label)}</a>')
+    return f'<a href="#" {on("click", "appDownload", url)}>{_html.escape(label)}</a>'
 
 
 def _version_rows(db, invoice_id):

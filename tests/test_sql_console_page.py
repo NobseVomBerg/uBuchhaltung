@@ -32,7 +32,7 @@ from types import SimpleNamespace
 import pytest
 
 from server import handlers
-from server.pages import PageAbout
+from server.pages import PageAbout, on
 from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.dom_helpers import Dom, script_file, script_names
@@ -58,14 +58,14 @@ def test_the_page_shows_the_unchecked_write_box_with_its_hint_below_the_sql_fiel
     assert box.get("autocomplete") == "off"                          # auch nicht vom Browser nach einem Neuladen wiederhergestellt
     assert "&nbsp;Schreiben erlauben</label>" in page
     assert f'<p class="hint">{HINT_TEXT}</p>' in page
-    assert page.index('id="sql_input"') < page.index('id="sql_write"') < page.index('onclick="executeSql()"')
+    assert page.index('id="sql_input"') < page.index('id="sql_write"') < page.index(on('click', 'executeSql'))
 
 
 def test_the_write_box_needs_no_new_css_class(probe_db):
     page = PageAbout(probe_db)
     with open(os.path.join(ROOT, 'static', "buch.css"), encoding="utf-8") as handle:
         css = handle.read()
-    area = page[page.index('id="sql_input"'):page.index('onclick="executeSql()"')]
+    area = page[page.index('id="sql_input"'):page.index(on('click', 'executeSql'))]
     classes = set(re.findall(r'class="([^"]+)"', area)) - {"textareaSql"}
     assert classes == {"rowWithObjects", "hint"}
     for name in classes:

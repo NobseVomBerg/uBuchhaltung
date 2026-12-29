@@ -35,7 +35,7 @@ from server.pages_quote import PageQuote
 from tests.document_helpers import (CUSTOMER, INVOICE_NUMBER, PDF, PDF_PATH, QUOTE_NUMBER, XML_PATH,
                                     add_contacts, add_document, fake_smtp, make_books, post_json,
                                     quote_year, read_file, row, set_column, write_file)
-from tests.dom_helpers import Dom
+from tests.dom_helpers import calls, Dom
 from tests.http_client import get
 
 SECRET = b'%PDF-1.4 vertraulich - gehoert nicht in den Dokumentordner'
@@ -179,9 +179,9 @@ def test_a_number_as_stored_path_is_never_opened(world):
 # ── Listen und Formulare bieten nur an, was auch heruntergeladen werden kann ──
 def _offers(world):
     """(Rechnungsliste, Rechnungsformular, Angebotsliste, Angebotsformular) als ``(pdf, xml)``-Angebote."""
-    invoice_list = re.findall(r'downloadInvoiceDocs\((\d+), (true|false), (true|false)\)', PageInvoice(world.db, {}))
+    invoice_list = re.findall(r'downloadInvoiceDocs\((\d+), (true|false), (true|false)\)', ' '.join(calls(PageInvoice(world.db, {}))))
     form = Dom(PageInvoice(world.db, {}, world.invoice))
-    quote_list = re.findall(r'handleQuotePDF\((\d+), (true|false)\)', PageQuote(world.db, {}))
+    quote_list = re.findall(r'handleQuotePDF\((\d+), (true|false)\)', ' '.join(calls(PageQuote(world.db, {}))))
     quote_form = Dom(PageQuote(world.db, {}, world.quote))
     return (
         [(i, p, x) for i, p, x in invoice_list],

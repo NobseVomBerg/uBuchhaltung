@@ -69,7 +69,7 @@ def use(server_port, tmp_path, ids):
         listing, mask, field = PAGES[page]
         first, second = ids(page)
         head = (f"const ids = ['{first}', '{second}'], mask = n => '{mask}' + ids[n], shown = () => named('{field}').value;"
-                "const pencil = n => document.querySelectorAll('a').find(a => a.textContent.includes('\\u270e') && [a.getAttribute('href'), a.getAttribute('onclick')].join().match(/id=(\\d+)/)[1] === ids[n]);")
+                "const pencil = n => document.querySelectorAll('a').find(a => a.textContent.includes('\\u270e') && [a.getAttribute('href'), a.getAttribute('data-click')].join().match(/id=(\\d+)/)[1] === ids[n]);")
         return use_page(tmp_path, server_port, listing, head + program)
     return run
 

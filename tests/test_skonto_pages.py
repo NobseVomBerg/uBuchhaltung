@@ -41,11 +41,12 @@ from db.invoice_payments import (MIXED_GROUPS_MISMATCH, SKONTO_GROUP_RATE, SKONT
                                  SKONTO_TOO_LARGE)
 from money import fmt_eur
 from server.handlers import INVALID_REQUEST, PAYMENT_NOT_ASSIGNED, SKONTO_TAKEN_BACK_HINT, handle_add_transaction, handle_link_invoice_payment
+from server.pages import THIS, on
 from server.pages_invoice import PageInvoice, SKONTO_CHECK_TITLE, SKONTO_EXPIRED, skonto_check_html
 from server.pages_transactions import (PAY_SKONTO_BUTTON, PAY_SKONTO_HINT, PAY_SKONTO_TITLE, PageTransactions)
 from tests import installation
 from tests.document_helpers import post_json, state
-from tests.dom_helpers import data_block, data_line, Dom, script_file, script_names
+from tests.dom_helpers import call, calls, data_block, data_line, Dom, script_file, script_names
 from tests.entry_form_roundtrip import differences, open_form, snapshot, submit
 from tests.http_client import own_origin, post
 from tests.test_invoice_storno import at, sent as world_sent, world  # noqa: F401  (world: Fixture mit den Routen der Oberfläche)
@@ -502,7 +503,7 @@ def test_taking_over_the_suggestion_does_not_set_the_tick(tmp_db):
     line = page[page.index('<div class="hint" id="invoiceSuggestion">'):]
     line = line[:line.index('</div>') + 6]
     assert 'Betrag nach Skonto stimmt' in line
-    assert "onclick=\"this.form.elements['invoice_id'].value = '%d'\"" % invoice_id in line          # der Knopf setzt nur den Wert der Auswahl
+    assert on('click', 'suggestInvoice', THIS, invoice_id) in line          # der Knopf setzt nur den Wert der Auswahl
     assert 'skonto' not in line.replace('Betrag nach Skonto stimmt', '').lower()                       # … und nichts am Haken
     assert 'checked' not in Dom(page).one('input', id='skontoBox')
 
@@ -664,9 +665,9 @@ def test_each_candidate_has_a_hidden_tick_that_is_never_ticked(tmp_db):
         assert 'hidden' in row and row['data-free'] == free
         box = Dom(page).one('input', id=f'paySkonto_{payment}')
         assert box['type'] == 'checkbox' and box['autocomplete'] == 'off' and 'checked' not in box and 'name' not in box        # nie vorgewählt, kein Formularfeld
-        assert Dom(page).one('input', id=f'payAmount_{payment}')['oninput'] == f'skoInvoiceRow({payment})'
+        assert call(Dom(page).one('input', id=f'payAmount_{payment}'), 'input') == f'skoInvoiceRow({payment})'
         assert f'Rest <span id="paySkontoRest_{payment}"></span> als Skonto ausbuchen</label>' in page
-    assert sorted(int(n) for n in re.findall(r'onclick="linkPayment\((\d+), this\)"', page)) == sorted([one, two])                 # die Knöpfe bleiben, wie sie waren
+    assert sorted(int(n) for n in re.findall(r'linkPayment\((\d+), this\)', ' '.join(calls(page)))) == sorted([one, two])                 # die Knöpfe bleiben, wie sie waren
     assert sorted(data_block(Dom(page), 'PAYMENTS_DATA')['skontoRows']) == sorted([one, two])
 
 
@@ -743,8 +744,8 @@ def test_a_suggestion_with_the_discounted_amount_gets_the_second_button(tmp_db):
 
     (row,) = box_rows(page)
     assert row[-2] == 'Betrag nach Skonto stimmt · Kunde passt' and row[-1] == f'Zuordnen {PAY_SKONTO_BUTTON}'
-    assert f'onclick="payAssign({invoice_id}, {payment}, this)">Zuordnen</button>' in page                       # „Zuordnen“ bleibt: die Teilzahlung wie bisher
-    assert f'onclick="payAssign({invoice_id}, {payment}, this, true)">{PAY_SKONTO_BUTTON}</button>' in page
+    assert f'{on("click", "payAssign", invoice_id, payment, THIS)}>Zuordnen</button>' in page                       # „Zuordnen“ bleibt: die Teilzahlung wie bisher
+    assert f'{on("click", "payAssign", invoice_id, payment, THIS, True)}>{PAY_SKONTO_BUTTON}</button>' in page
     assert f'title="{PAY_SKONTO_TITLE}"' in page and PAY_SKONTO_HINT in page
     assert PAY_SKONTO_BUTTON == 'Mit Skonto zuordnen'
 
@@ -767,10 +768,10 @@ def test_only_the_rows_with_the_signal_have_the_second_button(tmp_db):
     with_signal = add_payment(tmp_db, account, 116.62, '2026-03-10', 'Käufer AG', 'Danke')
     without = add_payment(tmp_db, account, 238.00, '2026-03-11', 'Müller GmbH', 'Rechnungs-Nr R26002')
 
-    page = period_page(tmp_db)
+    buttons = calls(period_page(tmp_db))
 
-    assert page.count('this, true)') == 1 and f'payAssign({invoice_id}, {with_signal}, this, true)' in page
-    assert f'payAssign({other}, {without}, this)' in page and f'payAssign({other}, {without}, this, true)' not in page
+    assert [text for text in buttons if text.endswith('this, true)')] == [f'payAssign({invoice_id}, {with_signal}, this, true)']
+    assert f'payAssign({other}, {without}, this)' in buttons
 
 
 def test_nothing_is_assigned_by_looking_at_the_pages_with_a_discount_on_offer(tmp_db):
@@ -1061,14 +1062,12 @@ def test_taking_over_the_suggestion_shows_the_tick_but_does_not_tick_it(tmp_db, 
 const state = () => ({hidden: $('skontoRow').hidden, ticked: $('skontoBox').checked, rest: $('skontoRest').textContent});
 const select = document.querySelector('select[name="invoice_id"]'), take = document.querySelector('#invoiceSuggestion button');
 emit('initial', {value: select.value, state: state()});
-// Der Browser ruft zuerst das Attribut onclick (es hängt am Knopf, seit die Seite gelesen wurde), dann die Zuhörer; die Attrappe macht es umgekehrt – also von Hand in der Reihenfolge des Browsers
 take.form = {elements: {invoice_id: select}};
-new Function(take.getAttribute('onclick')).call(take);
-(take.listeners.click || []).forEach(fn => fn.call(take, {type: 'click', target: take}));
+fire(take, 'click');
 emit('taken', {value: select.value, state: state()});
 """
 
-    out = run_page(tmp_path, page, [script_file('skonto'), script_file('skonto_mask')], '', program)
+    out = run_page(tmp_path, page, [script_file('skonto'), script_file('skonto_mask'), extract_function(script_file('suggest'), 'suggestInvoice')], '', program)
 
     assert out['initial'] == {'value': '', 'state': {'hidden': True, 'ticked': False, 'rest': ''}}
     assert out['taken'] == {'value': str(invoice_id), 'state': {'hidden': False, 'ticked': False, 'rest': '2,38 €'}}

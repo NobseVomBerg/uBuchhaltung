@@ -207,7 +207,7 @@ def test_a_row_carries_no_script_and_nothing_twice(tmp_db, giro):
     page = PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
     table = expanded(page[page.index("<table id='transactionsTable'>"):])
     table = table[:table.index('</table>')]
-    assert table.count('<tr') == 1 + 4 + 3 and not re.search(r"\son\w+=|javascript:", table)
+    assert table.count('<tr') == 1 + 4 + 3 and "data-click" not in table and "data-change" not in table
     assert [found.group(0) for found in re.finditer(r"<td[^>]* title='([^']*)'[^>]*>\1<", table)] == []
     rows = {Dom(row).tags[0][1].get('data-text'): Dom(row).tags[0][1] for row in re.findall(r"<tr class='transaction-row.*?</tr>", table, re.S)}
     assert sorted(rows, key=str) == [None, 'Zwei a b'] and all('data-recipient' not in attributes for attributes in rows.values())

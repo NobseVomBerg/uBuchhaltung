@@ -40,7 +40,7 @@ from server.pages_contacts import PageContacts
 from server.pages_invoice import (PageInvoice, cancel_question, late_cancel_question, new_draft_question,
                                   reissue_question)
 from tests.document_helpers import post_json, read_file
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, Dom
 from tests.http_client import FOREIGN_ORIGIN, get
 from tests.invoice_world import (add_payment, columns, make_invoice, make_payload, protocol, query_rows, run_sql, save,
                                  save_open, set_invoice_status, snapshot)
@@ -632,7 +632,7 @@ def test_over_http_the_reissue_id_must_be_a_whole_number(server_port, books, bad
 # ── Die Seiten ───────────────────────────────────────────────────────────────
 
 def _buttons(html):
-    return [a.get('onclick') for tag, a in Dom(html).tags if tag == 'button']
+    return [call(a) for tag, a in Dom(html).tags if tag == 'button']
 
 
 def test_a_sent_invoice_offers_both_ways_of_cancelling(world):
@@ -644,7 +644,7 @@ def test_a_sent_invoice_offers_both_ways_of_cancelling(world):
     assert json.dumps(reissue_question('T-100'), ensure_ascii=False) in script
     assert json.dumps(cancel_question('T-100'), ensure_ascii=False) in script
     assert 'invoiceId: invId, date: day' in script and 'reissue: true' in script
-    assert 'reissueInvoice(' not in html                     # kein Knopf dafür
+    assert 'reissueInvoice' not in html                      # kein Knopf dafür
     # ein Entwurf und eine Stornorechnung bieten weder das eine noch das andere an
     credit = cancel(world, sent(world, number='T-401')).storno_id
     for page in (PageInvoice(world.db, {}, make_invoice(world, 'draft', number='T-400')),
@@ -2376,7 +2376,7 @@ def test_the_page_offers_the_late_credit_note_only_where_it_applies(world):
     alt = _cancelled_by_hand_with_receivable(world, paid=None)
     html = PageInvoice(db, {}, alt)
     assert f'cancelInvoice({alt})' in _buttons(html) and 'Stornorechnung nachträglich erstellen &hellip;' in html
-    assert 'cancelInvoice(' + str(alt) + ', true)' not in html and 'reissueInvoice' not in html
+    assert f'cancelInvoice({alt}, true)' not in _buttons(html) and 'reissueInvoice' not in html
     script = next(s for s in Dom(html).scripts if 'function cancelInvoice(' in s)
     assert json.dumps(late_cancel_question('T-100'), ensure_ascii=False) in script
     assert '"label": "Stornodatum:"' in script and '"min": "2026-06-07"' in script
@@ -2392,7 +2392,7 @@ def test_the_page_offers_the_late_credit_note_only_where_it_applies(world):
     credit = sent(world, number='G-1', items=[dict(ONE_ITEM[0], unitPrice=-100.0)], **NO_SKONTO)
     set_invoice_status(credit, 'cancelled')
     html = PageInvoice(db, {}, credit)
-    assert 'cancelInvoice(' not in html and 'reissueInvoice' not in html and 'nachträglich' not in html
+    assert 'cancelInvoice' not in html and 'reissueInvoice' not in html and 'nachträglich' not in html
     # ein Entwurf und eine versendete Rechnung bieten es nicht an
     assert 'nachträglich' not in PageInvoice(db, {}, sent(world, number='T-201'))
 

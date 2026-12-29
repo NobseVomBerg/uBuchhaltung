@@ -15,10 +15,12 @@ Monats-Buttons in Header3). Dass JEDE Seite mit Zeitraum ihre dritte Menüzeile 
 Funktion bekommt, prüft ``test_period_menu_row.py``.
 """
 import datetime
+import json
 import re
 
 import pytest
 
+from server.pages import EVENT, on
 from server.period import (MONTHS_ALWAYS, MONTHS_NONE, MONTHS_TOGGLE, YEAR_BUTTONS, period_filter_widget,
                            period_month)
 from tests.dom_helpers import data_block, Dom, script_names
@@ -47,23 +49,19 @@ def test_widget_single_month_marks_active_month():
 
 def test_widget_active_month_toggles_back_to_full_year():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/transactions')
-    m = re.search(r"<button class='active' type=\"button\" onclick=\"window.location.href='([^']+)'\">Jun<", h)
-    assert m, 'aktiver Monats-Button nicht gefunden'
-    assert m.group(1) == '/transactions?from=2026-01-01&to=2026-12-31'
+    assert ('Jun', '/transactions?from=2026-01-01&to=2026-12-31', True) in _buttons(h)
 
 
 def test_widget_year_button_is_month_preserving_in_month_mode():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/transactions')
-    m = re.search(r"onclick=\"window.location.href='([^']+)'\">2025<", h)
-    assert m
-    assert m.group(1) == '/transactions?from=2025-06-01&to=2025-06-30'
+    assert ('2025', '/transactions?from=2025-06-01&to=2025-06-30', False) in _buttons(h)
 
 
 def test_widget_extra_params_are_carried_and_encoded():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/invoice',
                              extra_params={'status': 'paid', 'search': 'a b', 'id': 3})
     # an Buttons angehängt
-    assert '&status=paid&search=a%20b&id=3' in h
+    assert all(address.endswith('&status=paid&search=a%20b&id=3') for _label, address, _active in _buttons(h))
     # auch für das Skript der Felder Von und Bis
     assert data_block(Dom(h), 'PERIOD_DATA')['extra'] == '&status=paid&search=a%20b&id=3'
 
@@ -71,17 +69,17 @@ def test_widget_extra_params_are_carried_and_encoded():
 def test_widget_empty_extra_params_are_skipped():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/invoice',
                              extra_params={'status': '', 'search': None, 'id': ''})
-    assert "from=2026-01-01&to=2026-12-31'" in h  # Toggle-Ziel ohne Anhang
-    assert '&status=' not in h
-    assert '&search=' not in h
+    assert ('Jun', '/invoice?from=2026-01-01&to=2026-12-31', True) in _buttons(h)               # Toggle-Ziel ohne Anhang
+    assert 'status=' not in h
+    assert 'search=' not in h
 
 
 # ── fünf Jahre, Aufbau der Zeile ─────────────────────────────────────────────
 
 def _buttons(html):
     """(Beschriftung, Adresse, aktiv) je Knopf der Zeile, in der Reihenfolge der Seite."""
-    pattern = r"<button( class='active')? type=\"button\" onclick=\"window\.location\.href='([^']*)'\">([^<]*)</button>"
-    return [(m.group(3), m.group(2), bool(m.group(1))) for m in re.finditer(pattern, html)]
+    found = re.findall(r"""<button( class='active')? type="button" data-click='(\["appGo", [^']*\])'>([^<]*)</button>""", html)
+    return [(label, json.loads(action)[1], bool(active)) for active, action, label in found]
 
 
 def _years(html):
@@ -222,14 +220,14 @@ def test_a_list_in_extra_params_repeats_the_key():
     assert all(href.endswith('&acct=1&acct=2') for _label, href, _active in _buttons(h)) and len(_buttons(h)) == 5
     assert data_block(Dom(h), 'PERIOD_DATA')['extra'] == '&acct=1&acct=2'
     single = period_filter_widget('2026-06-01', '2026-06-30', '/dashboard', extra_params={'acct': (7,)}, today=TODAY)
-    assert single.count('&acct=7') == 17 and data_block(Dom(single), 'PERIOD_DATA')['extra'] == '&acct=7'
+    assert [address.endswith('&acct=7') for _label, address, _active in _buttons(single)] == [True] * 17 and data_block(Dom(single), 'PERIOD_DATA')['extra'] == '&acct=7'
 
 
 def test_empty_items_and_empty_lists_in_extra_params_are_left_out():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/invoice', today=TODAY,
                              extra_params={'acct': [], 'x': ['', None, 3], 'y': (), 'z': (4, 5), 'person': 7})
-    assert '&x=3&z=4&z=5&person=7' in h
-    assert 'acct' not in h and '&y=' not in h and '&x=&' not in h and '&x=None' not in h
+    assert all(re.fullmatch(r'/invoice\?from=[\d-]+&to=[\d-]+&x=3&z=4&z=5&person=7', address) for _label, address, _active in _buttons(h)) and len(_buttons(h)) == 17
+    assert 'acct' not in h
     bare = period_filter_widget('2026-06-01', '2026-06-30', '/invoice', today=TODAY)
     assert period_filter_widget('2026-06-01', '2026-06-30', '/invoice', today=TODAY, extra_params={'acct': [], 'x': ['', None]}) == bare
 
@@ -239,7 +237,7 @@ def test_hostile_items_of_a_list_are_encoded_like_any_other_value():
                              extra_params={'acct': ["1'2", '</script>', '"><img src=x>']})
     dom = Dom(h)
     assert len(dom.scripts) == 1 and 'img' not in dom.names
-    assert '&acct=1%272&acct=%3C/script%3E&acct=%22%3E%3Cimg%20src%3Dx%3E' in h
+    assert all(address.endswith('&acct=1%272&acct=%3C/script%3E&acct=%22%3E%3Cimg%20src%3Dx%3E') for _label, address, _active in _buttons(h))
     assert "1'2" not in h and '"><img' not in h and '</script>' not in dom.scripts[0]
 
 
@@ -271,7 +269,7 @@ def test_transactions_account_dropdown_and_filters(db_with_coa):
     assert 'position:absolute' in h          # Overlay statt 2. Header-Zeile
     assert 'id="account_all"' in h          # Checkbox-Logik bleibt erhalten
     assert 'id="txSearch"' in h
-    assert 'onclick="toggleAcctMenu(event)"' in h and 'transactions' in script_names(h)
+    assert on('click', 'toggleAcctMenu', EVENT) in h and 'transactions' in script_names(h)
     assert '>Jun<' in h
 
 
@@ -280,7 +278,7 @@ def test_worktime_uses_central_widget(db_with_coa):
     h = PageWorkTimes(db_with_coa, person_id=None,
                       date_from='2026-06-01', date_to='2026-06-30')
     assert '>Jun<' in h
-    assert '&person=' in h
+    assert all('&person=' in address for _label, address, _active in _buttons(h)) and _buttons(h)
     assert 'wtGotoDates' not in h           # eigene JS-Funktion ersetzt
 
 

@@ -10,6 +10,7 @@ import re
 import pytest
 
 from server.pages_invoice import MOVEMENTS_ALL, MOVEMENTS_SHOWN, PageInvoice
+from tests.dom_helpers import calls
 from tests.http_client import get
 from tests.test_invoice_storno import cancel, pay, sent, world                     # noqa: F401 – ``world`` ist eine Fixture
 
@@ -24,7 +25,7 @@ def movements(w, sign, count=MOVEMENTS_SHOWN + 5):
 
 
 def offered(html):
-    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', html)]
+    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', ' '.join(calls(html)))]
 
 
 def open_invoice(w, kind):

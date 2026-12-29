@@ -38,6 +38,7 @@ from db.bookings import (BOOKING_GONE, RECEIPT_GONE, RELATION_DEFAULT, RELATION_
                          LinkResult)
 from db.core import SEARCH_LIMIT_MAX
 from server import handlers, receipt_links
+from server.pages import on
 from server.pages_receipts import PageReceiptEdit, PageReceipts
 from server.pages_transactions import PageTransactions
 from tests import installation
@@ -1009,7 +1010,7 @@ def test_the_page_of_a_receipt_with_a_valid_file_offers_view_and_download_and_no
     outside = add_receipt(db, '26B003', path='/srv/alt/x.pdf')
     page = get(server_port, f'/receipts/edit?id={ok}').text
     assert f'<a href="/receipts/file?id={ok}&amp;inline=1" target="_blank" rel="noopener">Ansehen</a>' in page
-    assert f"onclick=\"appDownload('/receipts/file?id={ok}')\">Herunterladen</a>" in page
+    assert f"{on('click', 'appDownload', f'/receipts/file?id={ok}')}>Herunterladen</a>" in page
     assert '26B001_rechnung.pdf' in page and 'Belege/2026' not in page
     for receipt, text in ((paper, 'keine Datei'), (outside, 'Datei nicht im Belegordner')):
         page = get(server_port, f'/receipts/edit?id={receipt}').text

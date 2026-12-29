@@ -17,7 +17,7 @@ from db import Database
 from db.tax_rates import FIXED_TAX_BPS
 from tax_groups import EXEMPT, MAX_LABEL_LENGTH, MAX_REASON_LENGTH, MIXED_TAX_RATES, STANDARD, bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, message, esc as _esc
+from .pages import Header1, Header2, Header3, Footer, message, on, esc as _esc
 
 
 def _percent_list(percents):
@@ -94,7 +94,7 @@ def _waiting_cell(db, entry):
 
 
 def _row_html(db, entry, accounts):
-    # Die ID stammt aus der Datenbank (INTEGER PRIMARY KEY) und steht in Adressen innerhalb des onclick prozentkodiert
+    # Die ID stammt aus der Datenbank (INTEGER PRIMARY KEY) und steht in Adressen prozentkodiert
     url_id = quote(str(entry.id), safe='')
     toggle_title = 'Abschalten (nicht mehr wählbar)' if entry.active else 'Einschalten (wählbar)'
     toggle_icon = '&#9745;' if entry.active else '&#9744;'
@@ -103,10 +103,10 @@ def _row_html(db, entry, accounts):
             f"<td>{_reason_cell(entry)}</td><td>{revenue}</td>"
             f"<td>{_account_text(accounts, entry.vat_coa_id)}</td><td>{_account_text(accounts, entry.input_tax_coa_id)}</td>"
             f"<td title=\"{_esc(WAITING_HELP)}\">{_waiting_cell(db, entry)}</td>"
-            f"<td><a href='javascript:void(0)' onclick=\"openEditForm('/masterdata/taxrates/edit?id={url_id}')\" class='action-icon' title='Bearbeiten'>&#9998;</a>"
-            f"&nbsp;<a href='javascript:void(0)' onclick=\"appPost('/masterdata/taxrates/toggle?id={url_id}&on={0 if entry.active else 1}')\" class='action-icon' title='{toggle_title}'>{toggle_icon}</a>"
-            f"&nbsp;<a href='javascript:void(0)' class='action-icon delete-icon' title='Löschen'"
-            f" onclick=\"appConfirmPost('/masterdata/taxrates/delete?id={url_id}', '{DELETE_QUESTION}')\">&#128465;</a></td></tr>")
+            f"<td><a href='#' {on('click', 'openEditForm', f'/masterdata/taxrates/edit?id={url_id}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
+            f"&nbsp;<a href='#' {on('click', 'appPost', f'/masterdata/taxrates/toggle?id={url_id}&on={0 if entry.active else 1}')} class='action-icon' title='{toggle_title}'>{toggle_icon}</a>"
+            f"&nbsp;<a href='#' class='action-icon delete-icon' title='Löschen'"
+            f" {on('click', 'appConfirmPost', f'/masterdata/taxrates/delete?id={url_id}', DELETE_QUESTION)}>&#128465;</a></td></tr>")
 
 
 def PageTaxRates(db: Database, edit_id=None, err=None):
@@ -136,7 +136,7 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
         sort_order, active = edit.sort_order, edit.active
         id_row = f'<input type="hidden" name="id" value="{_esc(edit.id)}">'
         buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
-                   '<button type="button" onclick="window.location.href=\'/masterdata/taxrates\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
+                   f'<button type="button" {on("click", "appGo", "/masterdata/taxrates")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:
         title = 'Neuer Steuersatz'
         label = rate = reason = ''

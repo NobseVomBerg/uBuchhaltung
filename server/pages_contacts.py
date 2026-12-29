@@ -18,7 +18,7 @@ from export.pdf_core import LOGO_CONTENT_TYPES
 from money import fmt_eur
 from . import masks
 from .handlers import LOGO_DEMO_REFUSED
-from .pages import Footer, Header1, Header2, Header3, logo_on_server, logo_url, message, script
+from .pages import Footer, Header1, Header2, Header3, logo_on_server, logo_url, message, on, script
 
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -256,7 +256,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         logo_picker = f'<small class="muted">{_esc(LOGO_DEMO_REFUSED, quote=True)}</small>'
     else:
         logo_picker = ('<button type="button"\n'
-                       '                        onclick="document.getElementById(\'logo_file_input\').click()">Datei wählen</button>\n'
+                       f'                        {on("click", "appClick", "logo_file_input")}>Datei wählen</button>\n'
                        '                <input type="file" id="logo_file_input" accept="' + ','.join(LOGO_CONTENT_TYPES) + '" style="display:none">')
 
     # Fachliche Rollen (nur für Personen) – muss vor entity_section stehen (wird darin referenziert)
@@ -473,7 +473,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
     s += f'<h2>{form_title}</h2>'
     s += '<div class="rowWithObjects">'
     s += '<button type="submit" form="contact_form" class="coloredButton btn-sm bg-green">💾 Speichern</button>'
-    s += '<button type="button" onclick="window.location.href=\'/masterdata/contacts\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
+    s += f'<button type="button" {on("click", "appGo", "/masterdata/contacts")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
     s += '</div>'
     s += '</div>'
     s += f'<div class="rectRounded">{form_html}</div>'
@@ -591,9 +591,9 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
         s += f"<td>{email.replace('@', '@<wbr>')}</td>"                              # eine lange Adresse darf hinter dem @ umbrechen
         s += f"<td>{phone}</td>"
         s += f"<td>"
-        s += f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/contacts/edit?id={cid}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-        s += f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "
-        s += f"onclick='appConfirmPost(\"/masterdata/contacts/delete?id={cid}\", \"Kontakt wirklich löschen?\")'>&#128465;</a>"
+        s += f"<a href='#' {on('click', 'openEditForm', f'/masterdata/contacts/edit?id={cid}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
+        s += f" <a href='#' class='action-icon delete-icon' title='Löschen' "
+        s += f"{on('click', 'appConfirmPost', f'/masterdata/contacts/delete?id={cid}', 'Kontakt wirklich löschen?')}>&#128465;</a>"
         s += f"</td></tr>"
 
     if not contacts:

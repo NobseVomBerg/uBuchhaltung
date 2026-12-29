@@ -43,11 +43,12 @@ from export import pdf_worktime, pdfa
 from export.pdf_worktime import (COL_X, CUSTOMER_LINE_Y, WorktimeZipRefused, generate_worktime_pdf, generate_worktime_zip,
                                  worktime_filename)
 from server import handlers
+from server.pages import on
 from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, compute_minutes,
                                    entry_matches_customer)
 from tests import installation
 from tests.document_helpers import document_files, user_dir
-from tests.dom_helpers import data_block, Dom, script_file
+from tests.dom_helpers import call, data_block, Dom, script_file
 from tests.http_client import get
 from tests.test_copy_as_new import function_body
 from tests.test_demo_http import _add_demo
@@ -620,11 +621,11 @@ def _page(db, s, customer=CUSTOMER_ALL):
 
 def test_the_page_has_the_zip_button_right_behind_the_pdf_button(tmp_db):
     html = _page(tmp_db, _scenario(tmp_db))
-    assert Dom(html).one('button', onclick='wtOpenZip()') == {
-        'type': 'button', 'class': 'coloredButton btn-sm bg-indigo', 'onclick': 'wtOpenZip()',
+    assert next(a for a in Dom(html).all('button') if call(a) == 'wtOpenZip()') == {
+        'type': 'button', 'class': 'coloredButton btn-sm bg-indigo', 'data-click': '["wtOpenZip"]',
         'title': 'Je Kunde ein Stundenzettel für den angezeigten Zeitraum, zusammen als ZIP'}
     assert '>ZIP je Kunde</button>' in html
-    assert html.index('onclick="wtOpenPdf()"') < html.index('onclick="wtOpenZip()"') < html.index('id="wtPdfNotes"')
+    assert html.index(on('click', 'wtOpenPdf')) < html.index(on('click', 'wtOpenZip')) < html.index('id="wtPdfNotes"')
 
 
 def test_the_zip_address_of_the_page_names_person_and_period_but_never_the_customer_filter(tmp_db):

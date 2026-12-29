@@ -23,8 +23,8 @@ APP = [path for path in sorted(ROOT.rglob('*.py')) if (top := path.relative_to(R
 SOURCE = {path.relative_to(ROOT).as_posix(): path.read_text(encoding='utf-8') for path in APP}
 TREE = {name: ast.parse(source) for name, source in SOURCE.items()}
 STATIC = {path.name: path.read_text(encoding='utf-8') for path in sorted((ROOT / 'static').iterdir()) if path.suffix == '.css'}
-#: Die Skripte ohne Kommentare: Was nur ein Kommentar nennt, benutzt niemand
-SCRIPTS = {path.name: re.sub(r'(?m)^\s*//.*$|\s//\s.*$|/\*(?s:.*?)\*/', '', path.read_text(encoding='utf-8')) for path in sorted((ROOT / 'static' / 'js').glob('*.js'))}
+#: Die Skripte ohne Kommentare und ohne die Liste der Funktionen, die ein Element rufen darf (``events.js``): Was nur dort steht, benutzt niemand
+SCRIPTS = {path.name: re.sub(r'(?m)^\s*//.*$|\s//\s.*$|/\*(?s:.*?)\*/|(?<=var APP_ACTIONS = \[)[^\]]*', '', path.read_text(encoding='utf-8')) for path in sorted((ROOT / 'static' / 'js').glob('*.js'))}
 
 #: Namen, die der Code der App nie nennt und die trotzdem bleiben, mit dem Grund
 KEPT = {
@@ -154,7 +154,7 @@ def test_every_browser_function_is_called():
     """Eine Funktion eines Skripts ruft jemand auf – ein Knopf, eine andere Funktion –, oder sie ruft sich gleich selbst: ``(function name() {…})()``."""
     code = '\n'.join([*SOURCE.values(), *SCRIPTS.values()])
     functions, words = collections.Counter(re.findall(r'(?<!\()\bfunction\s+([A-Za-z_$][\w$]*)\s*\(', code)), collections.Counter(re.findall(r'[A-Za-z_$][\w$]*', code))
-    assert len(functions) > 100
+    assert len(functions) > 100 and 'deleteQuote' not in SCRIPTS['events.js']                         # die Liste dort benutzt nichts
     assert [name for name, count in sorted(functions.items()) if words[name] <= count] == []
 
 

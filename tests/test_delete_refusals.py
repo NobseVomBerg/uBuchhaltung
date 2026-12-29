@@ -25,7 +25,6 @@ wieder frei, und es geht nur die Nummer zurück, die der Kreis selbst vergibt (�
 Alle Namen, Nummern und Beträge sind erfundene Testwerte.
 """
 import contextlib
-import html
 import os
 import re
 import sqlite3
@@ -39,7 +38,7 @@ from db.core import reference_texts
 from server import receipt_files
 from server.pages_masterdata import CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION, PageArticles, PageBankAccounts
 from tests.document_helpers import add_contacts, add_document, make_books
-from tests.dom_helpers import assert_same_structure, Dom, shown_message
+from tests.dom_helpers import assert_same_structure, calls, Dom, shown_message
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import dashboard
 from tests.test_backup_download import make_symlink
@@ -648,8 +647,8 @@ def test_the_list_calls_an_account_without_bank_on_1460_a_clearing_account(tmp_d
 def test_the_list_offers_deleting_for_every_account_and_asks_with_a_fixed_text(tmp_db):
     account = bank(tmp_db)
     page = PageBankAccounts(tmp_db)
-    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={account}', 'Konto wirklich löschen?')" in page
-    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={cash(tmp_db)}', '{CASH_DELETE_QUESTION}')" in page
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={account}', 'Konto wirklich löschen?')" in calls(page)
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={cash(tmp_db)}', '{CASH_DELETE_QUESTION}')" in calls(page)
     for question in (CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION):
         assert not set(question) & set('\'"<>&' + chr(92))
 
@@ -657,7 +656,7 @@ def test_the_list_offers_deleting_for_every_account_and_asks_with_a_fixed_text(t
 def test_the_question_before_deleting_a_clearing_account_says_that_it_cannot_be_created_again(tmp_db):
     extra = second_cash(tmp_db)
     page = PageBankAccounts(tmp_db)
-    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={extra}', '{CLEARING_DELETE_QUESTION}')" in page
+    assert f"appConfirmPost('/masterdata/bankaccounts/delete?id={extra}', '{CLEARING_DELETE_QUESTION}')" in calls(page)
     assert 'nicht wieder anlegen' in CLEARING_DELETE_QUESTION and '1460' in CLEARING_DELETE_QUESTION
 
 
@@ -1136,7 +1135,7 @@ def test_a_file_the_upload_did_not_lay_down_stays_when_its_entry_goes_and_the_qu
     auto_login.db.insert_receipt('X-1', DAY, 'x.pdf', path if stored == 'ABSOLUT' else stored, '')
     receipt_id = auto_login.db.fetch_receipts()[-1][0]
     page = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text
-    assert list_rows(page)[receipt_id].delete == f"appConfirmPost('/receipts/delete?id={receipt_id}', 'Beleg wirklich löschen?')"    # ohne „und seine Datei“
+    assert list_rows(page)[receipt_id].delete == ['appConfirmPost', f'/receipts/delete?id={receipt_id}', 'Beleg wirklich löschen?']    # ohne „und seine Datei“
     resp = post(server_port, f'/receipts/delete?id={receipt_id}', headers={'Origin': own_origin(server_port)}, csrf=auto_login.csrf)
     assert resp.status == 303 and resp.headers['Location'] == '/receipts'
     assert auto_login.db.fetch_receipts() == []                                    # der Eintrag ist weg
@@ -1208,8 +1207,7 @@ def test_a_file_the_upload_laid_down_goes_with_its_entry_and_the_page_asks_so(se
     path = os.path.join(userctx.DATA_ROOT, 'users', 'admin', *relative.split('/'))
     assert (number, relative) == ('26B001', 'Belege/2026/26B001_rechnung.pdf') and os.path.isfile(path)
     page = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text
-    assert html.unescape(list_rows(page)[receipt_id].delete) == (
-        f"appConfirmPost('/receipts/delete?id={receipt_id}', \"Beleg 26B001 und seine Datei wirklich löschen?\")")
+    assert list_rows(page)[receipt_id].delete == ['appConfirmPost', f'/receipts/delete?id={receipt_id}', 'Beleg 26B001 und seine Datei wirklich löschen?']
     resp = post(server_port, f'/receipts/delete?id={receipt_id}', headers={'Origin': own_origin(server_port)}, csrf=auto_login.csrf)
     assert resp.status == 303 and not os.path.exists(path) and auto_login.db.fetch_receipts() == []
 

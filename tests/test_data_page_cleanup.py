@@ -42,7 +42,7 @@ from server import handlers
 from server.pages import DB_EXPORT_FAILED_TEXT, Footer, PageAbout, export_message
 from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
-from tests.dom_helpers import data_block, Dom, script_file, shown_message
+from tests.dom_helpers import call, data_block, Dom, script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post, send
 from tests.test_backup_download import MIGRATION, NAME, admin_dir, backup_folder, make_symlink, plant_decoys, put
 from tests.test_demo_http import demo_site  # noqa: F401  (Fixture: Besucher des Demo-Modus)
@@ -383,17 +383,14 @@ def test_the_handler_asks_before_it_touches_the_database(tmp_db, monkeypatch):
 
 
 # ── Sicherungen löschen: die Liste und der Knopf ─────────────────────────────
-ONCLICK = re.compile(r"""appConfirmPost\('/backup/delete', (".*?"), \{file: (".*?")\}\)""", re.S)
-
-
 def delete_buttons(page):
-    """``[(Name, Frage)]`` der Knöpfe „Löschen“ in der Liste der Sicherungen, so gelesen, wie der Browser das Attribut liest."""
+    """``[(Name, Frage)]`` der Knöpfe „Löschen“ in der Liste der Sicherungen, so gelesen, wie das Skript der Seite sie liest."""
     found = []
     for tag, attrs in Dom(page).tags:
-        if tag == 'button' and '/backup/delete' in (attrs.get('onclick') or ''):
-            parts = ONCLICK.fullmatch(attrs['onclick'])
-            assert parts, attrs['onclick']
-            found.append((json.loads(parts.group(2)), json.loads(parts.group(1))))
+        if tag == 'button' and '/backup/delete' in (call(attrs) or ''):
+            name, address, question, fields = json.loads(attrs['data-click'])
+            assert (name, address, list(fields)) == ('appConfirmPost', '/backup/delete', ['file'])
+            found.append((fields['file'], question))
     return found
 
 
@@ -476,12 +473,12 @@ console.log(JSON.stringify(log));
 """
 
 
-def _click(tmp_path, onclick):
-    """Das Skript im Fuß der Seite in Node, mit einem gespielten Browser, und der Aufruf aus ``onclick``; danach der Klick auf „OK“."""
+def _click(tmp_path, action):
+    """Das Skript im Fuß der Seite in Node, mit einem gespielten Browser, und der Aufruf des Knopfes; danach der Klick auf „OK“."""
     footer = [script for script in Dom(Footer()).scripts if 'function appConfirm(' in script]
     assert len(footer) == 1
     (tmp_path / 'footer.js').write_text(footer[0], encoding='utf-8')
-    (tmp_path / 'click.js').write_text(onclick, encoding='utf-8')
+    (tmp_path / 'click.js').write_text(action, encoding='utf-8')
     (tmp_path / 'runner.js').write_text(FOOTER_RUNNER, encoding='utf-8')
     done = subprocess.run([NODE, str(tmp_path / 'runner.js'), str(tmp_path / 'footer.js'), str(tmp_path / 'click.js')],
                           capture_output=True, text=True, timeout=60)
@@ -493,9 +490,9 @@ def _click(tmp_path, onclick):
 def test_the_button_asks_first_and_then_posts_the_file_name_and_the_token(server_port, auto_login, tmp_path):
     put(NAME, b'x')
     buttons = [attrs for tag, attrs in Dom(page_of(server_port, path='/miscellaneous')).tags
-               if tag == 'button' and '/backup/delete' in (attrs.get('onclick') or '')]
+               if tag == 'button' and '/backup/delete' in (call(attrs) or '')]
     assert len(buttons) == 1
-    log = _click(tmp_path, buttons[0]['onclick'])
+    log = _click(tmp_path, call(buttons[0]))
     assert log['question'] == f'Sicherung {NAME} wirklich löschen?' and log['dialog'] == 'flex'
     assert log['beforeOk'] == 0                                                 # bis zur Antwort wird nichts gesendet
     assert log['submitted'] == [{'action': '/backup/delete', 'method': 'post',

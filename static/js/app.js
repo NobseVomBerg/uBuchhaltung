@@ -60,6 +60,13 @@ function appPost(url, fields) {
 function appConfirmPost(url, text, fields) {
   appConfirm(text, function() { appPost(url, fields); });
 }
+/* Was Knöpfe und Felder in vielen Seiten tun (pages.on). appGo öffnet eine Seite; mit value – der Wahl des Nutzers – und after setzt sich ihre Adresse zusammen. */
+function appGo(url, value, after) { window.location.href = value === undefined ? url : url + encodeURIComponent(value) + (after || ''); }
+function appAsk(question) { return confirm(question); }                                   /* vor dem Abschicken eines Formulars: ohne Zustimmung geht es nicht hinaus */
+function appSend(field) { field.form.submit(); }
+function appClick(id) { document.getElementById(id).click(); }
+function appHide(id) { document.getElementById(id).style.display = 'none'; }
+function appToggle(id) { document.getElementById(id).style.display = document.getElementById(id).style.display === 'none' ? 'block' : 'none'; }
 /* Die Felder, wie der Browser sie mit dem Formular schickte: jeder Zeilenumbruch als CR LF (URLSearchParams allein ließe ihn, wie er im Feld steht) */
 function appFields(form) {
   var fields = new URLSearchParams();
@@ -124,7 +131,7 @@ window.addEventListener('popstate', function() {
   if (address !== appAddress) window.location.replace(address);
 });
 /* Der Stift einer Liste: url ist die Seite der Maske. Mit part=form schickt der Server nur ihren rechten Bereich (pages.form_part), und nur der wird getauscht. Seine Knoten kommen mit
-   importNode herüber (ohne das wirkten ihre Ereignis-Attribute nicht), seine Skripte laufen neu. Bis sie gelaufen sind, gelten noch die Daten der vorigen Maske: So lange nimmt der Bereich
+   importNode herüber, seine Skripte laufen neu. Bis sie gelaufen sind, gelten noch die Daten der vorigen Maske: So lange nimmt der Bereich
    keine Eingabe an (inert), und die nächste Maske wartet. Kommt etwas anderes (ein Fehler, die Anmeldung) oder fehlt ein Skript, öffnet der Browser die Seite selbst. Nach zwei schnellen
    Klicks gilt der letzte, gleich welche Antwort zuerst da ist. */
 var appEditing = null, appMask = Promise.resolve();
@@ -290,7 +297,8 @@ window.addEventListener('unhandledrejection', function(event) {
 
 /* CSRF: Token aus dem Meta-Tag automatisch an alle POSTs anhängen.
    - Formulare: hidden-Feld 'csrf' beim Submit ergänzen (Capture-Phase,
-     erfasst auch dynamisch nachgeladene Formulare)
+     erfasst auch dynamisch nachgeladene Formulare). Ohne events.js geht keines
+     hinaus: Niemand hätte gefragt, bevor es etwas löscht
    - fetch: X-CSRF-Token-Header für alle nicht-GET-Requests
    Ist der Token leer (Ersteinrichtung), passiert nichts.
    Außerdem sagt fetch, was los ist, statt technisch zu scheitern: Anmeldung abgelaufen (der Server leitet zur Anmeldeseite), Server nicht erreichbar,
@@ -303,7 +311,8 @@ window.addEventListener('unhandledrejection', function(event) {
   var changed = 'Die Seite passt nicht mehr zur Anmeldung oder zur Version der App. Bitte in einem neuen Tab öffnen – die Eingaben stehen noch hier.';
   document.addEventListener('submit', function(e) {
     var f = e.target;
-    if (!f || (f.method || '').toLowerCase() !== 'post') return;
+    if (e.defaultPrevented || !f || (f.method || '').toLowerCase() !== 'post') return;
+    if (!window.APP_ACTIONS) { e.preventDefault(); appMsg('Die Seite ist nicht vollständig geladen. Bitte neu laden.', 'error'); return; }
     var i = f.querySelector('input[name="csrf"]');
     if (!i) {
       i = document.createElement('input');

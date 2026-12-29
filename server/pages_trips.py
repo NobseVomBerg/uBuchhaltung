@@ -14,7 +14,7 @@ import html as _html
 from urllib.parse import quote
 from db import Database
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, message, script
+from .pages import THIS, Header1, Header2, Header3, Footer, message, on, script
 from .period import period_filter_widget
 from .pages_worktime import _persons, page_query, person_and_period, person_select, saved_note, zeiten_submenu
 
@@ -116,9 +116,9 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
             f'<td style="text-align:right;">{attr(km)}</td>'
             f'<td>'
             f'<a href="#" class="action-icon" title="Bearbeiten" '
-            f'onclick="trEditFromRow(this); return false;">&#9998;</a> '
-            f'<a href="javascript:void(0);" class="action-icon delete-icon" title="Löschen" '
-            f"onclick=\"appConfirmPost('/trips/delete{here}&id={e[0]}', 'Fahrt wirklich löschen?')\">"
+            f'{on("click", "trEditFromRow", THIS)}>&#9998;</a> '
+            f'<a href="#" class="action-icon delete-icon" title="Löschen" '
+            f'{on("click", "appConfirmPost", f"/trips/delete{here}&id={e[0]}", "Fahrt wirklich löschen?")}>'
             f'&#128465;</a>'
             f'</td></tr>'
         )
@@ -294,24 +294,24 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
         {hint}
         <div class="rowWithObjects" id="trEditButtons" style="display:none;">
             <input type="submit" id="trSubmit" value="💾 Speichern" class="coloredButton btn-sm bg-green">
-            <button type="button" id="trCopyBtn" class="coloredButton btn-sm bg-gray" onclick="trCopyAsNew()" style="display:none;" title="Diese Fahrt als Vorlage für eine neue nehmen – gespeichert wird erst mit „Speichern“">📋 Als neu kopieren</button>
-            <button type="button" class="coloredButton btn-sm bg-gray" onclick="trCancel()">✖ Abbrechen</button>
+            <button type="button" id="trCopyBtn" class="coloredButton btn-sm bg-gray" {on('click', 'trCopyAsNew')} style="display:none;" title="Diese Fahrt als Vorlage für eine neue nehmen – gespeichert wird erst mit „Speichern“">📋 Als neu kopieren</button>
+            <button type="button" class="coloredButton btn-sm bg-gray" {on('click', 'trCancel')}>✖ Abbrechen</button>
         </div>
     </div>
 
     <div class="rectRounded">
         <table class="form-table">
-            <tr><td>Start-Datum:</td><td><input type="date" name="start_date" id="trStartDate" onchange="trOnStartDateChange()"></td></tr>
+            <tr><td>Start-Datum:</td><td><input type="date" name="start_date" id="trStartDate" {on('change', 'trOnStartDateChange')}></td></tr>
             <tr><td>Start-Uhrzeit:</td><td><input type="time" name="start_time" id="trStartTime"></td></tr>
-            <tr><td>End-Datum:</td><td><input type="date" name="end_date" id="trEndDate" onchange="trOnEndDateChange()"></td></tr>
+            <tr><td>End-Datum:</td><td><input type="date" name="end_date" id="trEndDate" {on('change', 'trOnEndDateChange')}></td></tr>
             <tr><td>End-Uhrzeit:</td><td><input type="time" name="end_time" id="trEndTime"></td></tr>
-            <tr><td>Startpunkt:</td><td><input type="text" name="start_point" id="trStartPoint" maxlength="500" placeholder="{ph}" onchange="trOnRouteChange()"></td></tr>
-            <tr><td>Ziel:</td><td><input type="text" name="destination" id="trDestination" maxlength="500" placeholder="Zieladresse/-ort" onchange="trOnRouteChange()"></td></tr>
+            <tr><td>Startpunkt:</td><td><input type="text" name="start_point" id="trStartPoint" maxlength="500" placeholder="{ph}" {on('change', 'trOnRouteChange')}></td></tr>
+            <tr><td>Ziel:</td><td><input type="text" name="destination" id="trDestination" maxlength="500" placeholder="Zieladresse/-ort" {on('change', 'trOnRouteChange')}></td></tr>
             <tr><td>Fahrzeug:</td><td><input type="text" name="vehicle" id="trVehicle" maxlength="500" list="trVehicleList" placeholder="z.B. Kennzeichen"><datalist id="trVehicleList">{datalist}</datalist></td></tr>
             <tr><td>Grund:</td><td><input type="text" name="reason" id="trReason" maxlength="500" placeholder="Anlass der Fahrt"></td></tr>
-            <tr><td>Tacho Start (km):</td><td><input type="number" name="start_km" id="trStartKm" min="0" step="1" placeholder="optional" onchange="trComputeKm()"></td></tr>
-            <tr><td>Tacho Ende (km):</td><td><input type="number" name="end_km" id="trEndKm" min="0" step="1" placeholder="optional" onchange="trComputeKm()"></td></tr>
-            <tr><td>gefahrene km:</td><td><input type="number" name="distance_km" id="trDistance" min="0" step="1" onchange="trOnKmEdit()"></td></tr>
+            <tr><td>Tacho Start (km):</td><td><input type="number" name="start_km" id="trStartKm" min="0" step="1" placeholder="optional" {on('change', 'trComputeKm')}></td></tr>
+            <tr><td>Tacho Ende (km):</td><td><input type="number" name="end_km" id="trEndKm" min="0" step="1" placeholder="optional" {on('change', 'trComputeKm')}></td></tr>
+            <tr><td>gefahrene km:</td><td><input type="number" name="distance_km" id="trDistance" min="0" step="1" {on('change', 'trOnKmEdit')}></td></tr>
             <tr><td>Beleg:</td><td><select name="document_id" id="trDocument">{doc_opts}</select></td></tr>
         </table>
     </div>

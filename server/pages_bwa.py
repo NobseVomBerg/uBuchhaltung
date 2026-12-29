@@ -28,7 +28,7 @@ from db import Database
 from db.bwa import (DEFAULT_VARIANT, HINT_TEXT, OUTSIDE_HEADING, PERCENT_TEXT, SIGN_TEXT, TITLE, UNASSIGNED_TEXT, VARIANT_LABELS,
                     VARIANTS, BwaLine, BwaReport, block_headers, cells, column_labels, month_label, visible, visible_accounts)
 from db.ustva import USTVA_MENU_LABEL
-from .pages import Footer, Header1, Header2, Header3, script, esc as _esc
+from .pages import THIS, Footer, Header1, Header2, Header3, on, script, esc as _esc
 from .period import MONTHS_ALWAYS, period_filter_widget
 
 MIN_YEAR, MAX_YEAR = 1900, 2999
@@ -141,16 +141,16 @@ def choice_form(path: str, date_from: str, date_to: str, label: str, name: str, 
     options = ''.join(f'<option value="{_esc(key)}"{" selected" if key == chosen else ""}>{_esc(text)}</option>' for key, text in labels.items())
     return (f'<form method="get" action="{_esc(path)}" class="rowWithObjects">'
             f'<input type="hidden" name="from" value="{_esc(date_from)}"><input type="hidden" name="to" value="{_esc(date_to)}">'
-            f'<label>{_esc(label)} <select name="{_esc(name)}" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
+            f'<label>{_esc(label)} <select name="{_esc(name)}" {on("change", "appSend", THIS)} data-shown>{options}</select></label></form>')
 
 
 ACCOUNTS_BOX = '<label><input type="checkbox" id="reportAccounts" checked> mit Kontennachweis</label>'
-TOGGLE_ALL_BUTTON = '<button type="button" class="coloredButton bg-gray btn-sm" onclick="reportToggleAll()">Alle Konten auf-/zuklappen</button>'
+TOGGLE_ALL_BUTTON = f'<button type="button" class="coloredButton bg-gray btn-sm" {on("click", "reportToggleAll")}>Alle Konten auf-/zuklappen</button>'
 
 
 def file_buttons(*kinds: str) -> str:
     """Die Download-Knöpfe einer Auswertung (``pdf``, ``csv``)."""
-    return ''.join(f'<button type="button" class="coloredButton bg-blue btn-sm" onclick="reportFile(\'{kind}\')">{kind.upper()}</button>' for kind in kinds)
+    return ''.join(f'<button type="button" class="coloredButton bg-blue btn-sm" {on("click", "reportFile", kind)}>{kind.upper()}</button>' for kind in kinds)
 
 
 def report_script(**addresses: str) -> str:
@@ -163,16 +163,16 @@ def numbers(texts) -> str:
 
 
 def group_row(key: str, label: str, values: str, has_accounts: bool, first_cells: str = '', row_class: str = '') -> str:
-    """Eine Zeile mit dem Pfeil, der ihre Konten aufklappt; ohne Konten ein Pfeil, der nicht zu sehen ist (``bwaNoIcon``). ``key``: maskiert, wie an ``account_row``."""
+    """Eine Zeile mit dem Pfeil, der ihre Konten aufklappt; ohne Konten ein Pfeil, der nicht zu sehen ist (``bwaNoIcon``). ``key``: derselbe wie an ``account_row``."""
     if has_accounts:
-        return (f'<tr class="group-row" onclick="reportToggle(\'{key}\')">{first_cells}'
-                f'<td><span class="split-toggle-icon" id="report-icon-{key}">▶</span> {_esc(label)}</td>{values}</tr>')
+        return (f'<tr class="group-row" {on("click", "reportToggle", key)}>{first_cells}'
+                f'<td><span class="split-toggle-icon" id="report-icon-{_esc(key)}">▶</span> {_esc(label)}</td>{values}</tr>')
     return f'<tr{row_class}>{first_cells}<td><span class="split-toggle-icon bwaNoIcon">▶</span> {_esc(label)}</td>{values}</tr>'
 
 
 def account_row(key: str, cells: str) -> str:
     """Ein Konto unter der Zeile ``key``, zugeklappt."""
-    return f'<tr class="child-row" data-report-parent="{key}" hidden>{cells}</tr>'
+    return f'<tr class="child-row" data-report-parent="{_esc(key)}" hidden>{cells}</tr>'
 
 
 def block_heads(report, size: int, labels) -> str:
@@ -184,16 +184,15 @@ def block_heads(report, size: int, labels) -> str:
 
 def _line_rows(report: BwaReport, line: BwaLine) -> str:
     """Die Zeile und – hinter ihr, zugeklappt – ihre Konten."""
-    key = _esc(line.key)
     values = numbers(cells(report, line, line.values))
     if line.kind != 'group':
         css = 'bwaSum bwaResult' if line.kind == 'result' else 'bwaSum'
         return f'<tr class="{css}"><td>{_esc(line.label)}</td>{values}</tr>'
     accounts = visible_accounts(line)
-    row = group_row(key, line.label, values, bool(accounts))
+    row = group_row(line.key, line.label, values, bool(accounts))
     for account in accounts:
         label = f'{account.number} {account.name}' if account.name else account.number
-        row += account_row(key, f'<td>{_esc(label)}</td>{numbers(cells(report, line, account.values))}')
+        row += account_row(line.key, f'<td>{_esc(label)}</td>{numbers(cells(report, line, account.values))}')
     return row
 
 

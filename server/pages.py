@@ -40,9 +40,8 @@ def script_json(value) -> str:
     werden deshalb als ``\\uXXXX`` geschrieben; ``json.loads`` und ``JSON.parse`` lesen daraus
     wieder den ursprünglichen Wert. Unendlich und NaN kennt JSON nicht (``_readable``).
 
-    Nur für ``<script>``-Blöcke. In einem HTML-Attribut (``onclick="…"``) beendete schon
-    das ``"`` der JSON-Zeichenketten das Attribut: Dort das Ergebnis zusätzlich durch
-    ``html.escape(…, quote=True)`` schicken.
+    Nur für ``<script>``-Blöcke. In einem HTML-Attribut beendete schon das ``"`` der
+    JSON-Zeichenketten das Attribut: Was ein Element bei einem Ereignis tut, schreibt ``on``.
     """
     try:
         text = json.dumps(value, ensure_ascii=False, allow_nan=False)
@@ -61,6 +60,17 @@ def script(name: str, **data) -> str:
     from version import APP_VERSION
     block = f'<script type="application/json" id="{name}_data">{script_json(data)}</script>\n' if data else ''
     return f'{block}<script src="/js/{name}.js?v={APP_VERSION}"></script>'
+
+
+#: Was eine Funktion von einem Ereignis bekommt (``on``): das Element, seinen Wert, das Ereignis selbst
+THIS, VALUE, EVENT = {'$': 'this'}, {'$': 'value'}, {'$': 'event'}
+
+
+def on(event: str, function: str, *values) -> str:
+    """Was ein Element bei einem Ereignis tut, als Attribut: ``on('click', 'deleteQuote', 12)`` gibt ``data-click='["deleteQuote", 12]'`` – nie Code, nur der Name einer Funktion und
+    ihre Werte. Rufen lässt sich, was ``static/js/events.js`` aufzählt. Die Werte sind JSON und hier fertig maskiert, gleich woher sie kommen: vorher maskiert stünden sie falsch da."""
+    call = script_json([function, *values]).replace("'", '\\u0027')
+    return f"data-{event}='{call}'"
 
 
 def message(text, kind: str = 'error', stay: bool = False) -> str:
@@ -150,7 +160,7 @@ def Header1(active_page=None):
     # Revalidierung beim Seitenwechsel), Updates kommen per Versions-Bump an
     s+= f"  <link rel='stylesheet' href='/buch.css?v={APP_VERSION}'>\n"
     s+= "  <link rel='icon' sizes='32x32' href='/favicon.ico'>\n"
-    s+= " </head>\n <body>"
+    s+= f"  {script('events')}\n </head>\n <body>"
     import demo as _demo
     if _demo.is_active():
         s+= f"<div class='demoBanner'>{_html.escape(_demo.BANNER_TEXT)}</div>"
@@ -229,8 +239,7 @@ def Header1(active_page=None):
         if userctx.auto_login_active():
             s += f'&nbsp;&nbsp;&nbsp; 👤 {_html.escape(_user)}'
         else:
-            s += (f'&nbsp;&nbsp;&nbsp; 👤 {_html.escape(_user)} · '
-                  '<a href="javascript:void(0);" onclick="appPost(\'/logout\')">Abmelden</a>')
+            s += f'&nbsp;&nbsp;&nbsp; 👤 {_html.escape(_user)} · <a href="#" {on("click", "appPost", "/logout")}>Abmelden</a>'
     return s
 
 def Header2(content=""):
@@ -262,7 +271,7 @@ def Footer():
       <input type="date" id="app_confirm_date"></label><br><span id="app_confirm_date_error" class="errorColor"></span></p>
     <button id="app_confirm_ok" class="coloredButton bg-green">OK</button>
     <button class="coloredButton bg-gray" style="margin-left:10px;"
-            onclick="document.getElementById('app_confirm').style.display='none'">Abbrechen</button>
+            ''' + on('click', 'appHide', 'app_confirm') + '''>Abbrechen</button>
   </div>
 </div>
 <div id="app_msg" style="display:none;position:fixed;bottom:20px;right:20px;max-width:420px;padding:12px 18px;border-radius:5px;font-size:14px;box-shadow:0 2px 10px rgba(0,0,0,.2);z-index:10000;"></div>
@@ -356,7 +365,7 @@ def _about_sql_console():
         </div>
         <p class="hint">Ohne Haken läuft die Konsole nur lesend. Mit Haken laufen alle Befehle in einer Transaktion: Scheitert einer, wird nichts geändert.</p>
         <div>
-            <button type="button" onclick="executeSql()" class="coloredButton bg-orange">SQL ausführen</button>
+            <button type="button" ''' + on('click', 'executeSql') + ''' class="coloredButton bg-orange">SQL ausführen</button>
             <span style="color: red; margin-left: 20px;">⚠️ Achtung: SQL-Befehle werden direkt ausgeführt!</span>
         </div>
         <br><br>
@@ -366,7 +375,7 @@ def _about_sql_console():
         <div>
             <label>Von:&nbsp;<input type="date" id="range_del_from"></label>
             <label>Bis:&nbsp;<input type="date" id="range_del_to"></label>
-            <button type="button" onclick="buildRangeDeleteSql()" class="coloredButton bg-blue">SQL erzeugen</button>
+            <button type="button" ''' + on('click', 'buildRangeDeleteSql') + ''' class="coloredButton bg-blue">SQL erzeugen</button>
         </div>
         <div id="sql_status" style="margin-top: 10px;"></div>
         <textarea id="sql_output" rows="20" cols="100" readonly class="textareaSql" style="display: none;"></textarea>

@@ -35,7 +35,7 @@ import userctx
 from server import app as server_app
 from server import connections
 from tests import installation
-from tests.conftest import PROJECT_ROOT
+from tests.conftest import PROJECT_ROOT, _serve, _stop
 from tests.http_client import get
 
 WAIT = 20                   # Sekunden, die ein Test auf ein Ereignis wartet, bevor er scheitert
@@ -53,9 +53,7 @@ def small(monkeypatch):
     try:
         yield SimpleNamespace(port=httpd.server_address[1], httpd=httpd)
     finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(WAIT)
+        _stop(httpd, thread)
 
 
 class Client:
@@ -375,6 +373,26 @@ def test_without_a_running_request_the_end_comes_at_once(small, auto_login):
     started = time.monotonic()
     assert small.httpd.finish_requests(WAIT) is True
     assert client.closed() and time.monotonic() - started < 5
+
+
+def test_no_request_outlives_the_test_server(monkeypatch):
+    """Der Client ist weg, bevor die Anfrage am Türsteher vorbei ist: Der Abbau wartet trotzdem auf sie, sonst griffe sie nach dem Test auf das echte ``data/`` zu."""
+    gate, started, roots = server_app.SimpleWebServer._gate, threading.Event(), []
+
+    def slow(self, *args, **kwargs):
+        started.set()
+        time.sleep(0.2)
+        roots.append(userctx.DATA_ROOT)
+        return gate(self, *args, **kwargs)
+    monkeypatch.setattr(server_app.SimpleWebServer, '_gate', slow)
+    httpd, thread = _serve(monkeypatch, tls=False)
+    with socket.create_connection(httpd.server_address) as client:
+        client.sendall(REQUEST)
+        assert started.wait(WAIT)
+
+    _stop(httpd, thread)
+
+    assert roots == [userctx.DATA_ROOT] and not httpd._connections
 
 
 # ── Das Signal ───────────────────────────────────────────────────────────────

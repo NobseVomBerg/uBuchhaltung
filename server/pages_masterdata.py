@@ -15,7 +15,7 @@ from money import fmt_eur
 from tax_groups import pct_text
 from . import masks
 from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number, is_iban
-from .pages import Footer, Header1, Header2, Header3, message, script
+from .pages import Footer, Header1, Header2, Header3, message, on, script
 
 BUSINESS_ONLY_HINT = ('Auf einem reinen Geschäftskonto werden Kontoauszüge vollständig importiert; einzelne private Umsätze '
                       'bucht man als Privatentnahme oder -einlage. Ohne den Haken (gemischt genutztes Konto) lassen sich '
@@ -171,11 +171,11 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
         <div class="rowWithObjects">
             <div>
                 <label>🔍 Suche:</label>
-                <input type="text" id="articleSearch" oninput="filterArticles()" placeholder="Bezeichnung / Beschreibung" style="width: 200px;">
+                <input type="text" id="articleSearch" {on('input', 'filterArticles')} placeholder="Bezeichnung / Beschreibung" style="width: 200px;">
             </div>
             <div>
                 <label>Status:</label>
-                <select id="activeFilter" onchange="filterArticles()">
+                <select id="activeFilter" {on('change', 'filterArticles')}>
                     <option value="">Alle</option>
                     <option value="1">Nur aktive</option>
                     <option value="0">Nur inaktive</option>
@@ -183,16 +183,16 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
             </div>
             <div>
                 <label>MwSt:</label>
-                <select id="taxFilter" onchange="filterArticles()">
+                <select id="taxFilter" {on('change', 'filterArticles')}>
                     <option value="">Alle</option>
                     {filter_options}
                 </select>
             </div>
             <div>
                 <label>Min. Preis:</label>
-                <input type="number" step="0.01" class="noButtons" id="minPrice" oninput="filterArticles()" style="width: 80px;">
+                <input type="number" step="0.01" class="noButtons" id="minPrice" {on('input', 'filterArticles')} style="width: 80px;">
                 <label>Max. Preis:</label>
-                <input type="number" step="0.01" class="noButtons" id="maxPrice" oninput="filterArticles()" style="width: 80px;">
+                <input type="number" step="0.01" class="noButtons" id="maxPrice" {on('input', 'filterArticles')} style="width: 80px;">
             </div>
         </div>
     '''
@@ -239,7 +239,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
         action_buttons = (
             '<input type="submit" value="💾 Aktualisieren" class="coloredButton btn-sm bg-green">'
             '<input type="submit" value="💾 Als neu anlegen" formaction="/masterdata/articles/add" class="coloredButton btn-sm bg-blue">'
-            '<button type="button" onclick="window.location.href=\'/masterdata/articles\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
+            f'<button type="button" {on("click", "appGo", "/masterdata/articles")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
         )
     else:
         action_buttons = '<input type="submit" value="💾 Artikel hinzufügen" formaction="/masterdata/articles/add" class="coloredButton btn-sm bg-green">'
@@ -292,9 +292,9 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
         s += f"<td>{pct_text(tax_rate)}%</td>"
         s += f"<td>{description[:50]}</td>"
         s += (f"<td>{active_badge}"
-              f" <a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/articles/edit?id={article_id}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-              f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen'"
-              f" onclick='appConfirmPost(\"/masterdata/articles/delete?id={article_id}\", \"Artikel wirklich löschen?\")'>&#128465;</a></td>")
+              f" <a href='#' {on('click', 'openEditForm', f'/masterdata/articles/edit?id={article_id}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
+              f" <a href='#' class='action-icon delete-icon' title='Löschen'"
+              f" {on('click', 'appConfirmPost', f'/masterdata/articles/delete?id={article_id}', 'Artikel wirklich löschen?')}>&#128465;</a></td>")
         s += f"</tr>"
 
     s += "</table>"
@@ -351,7 +351,7 @@ def _missing_standard_box(missing):
     return ('<div class="rectRounded">'
             f'<p>{lead}{names}.</p>'
             '<button type="button" class="coloredButton btn-sm bg-blue" '
-            f"onclick=\"appConfirmPost('/masterdata/skr/add_standard', '{_html.escape(question, quote=True)}')\">"
+            f'{on("click", "appConfirmPost", "/masterdata/skr/add_standard", question)}>'
             'Standardkonten ergänzen</button>'
             '</div>')
 
@@ -456,13 +456,13 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     if is_existing:
         action_buttons = (
             '<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
-            f'<button type="button" onclick="window.location.href=\'/masterdata/skr/copy?id={edit_skr[0]}\'" class="coloredButton btn-sm bg-blue">Kopieren</button>'
-            '<button type="button" onclick="window.location.href=\'/masterdata/skr\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
+            f'<button type="button" {on("click", "appGo", f"/masterdata/skr/copy?id={edit_skr[0]}")} class="coloredButton btn-sm bg-blue">Kopieren</button>'
+            f'<button type="button" {on("click", "appGo", "/masterdata/skr")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
         )
     else:
         action_buttons = (
             '<input type="submit" value="SKR-Konto hinzufügen" formaction="/masterdata/skr/add" class="coloredButton btn-sm bg-green">'
-            + ('<button type="button" onclick="window.location.href=\'/masterdata/skr\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
+            + (f'<button type="button" {on("click", "appGo", "/masterdata/skr")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>'
                if src is not None else '')
         )
 
@@ -502,16 +502,16 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         show_in_menu = row[7] if len(row) > 7 else 1
         eye_glyph = '&#128065;' if show_in_menu else '&#128683;'  # \ud83d\udc41 sichtbar / \ud83d\udeab ausgeblendet
         eye_title = 'Im Men\u00fc sichtbar \u2013 ausblenden' if show_in_menu else 'Ausgeblendet \u2013 einblenden'
-        eye_icon = (f"<a href='javascript:void(0)' onclick='toggleSkrMenu({row[0]}, {0 if show_in_menu else 1})' class='action-icon' "
+        eye_icon = (f"<a href='#' {on('click', 'toggleSkrMenu', row[0], 0 if show_in_menu else 1)} class='action-icon' "
                     f"title='{eye_title}'>{eye_glyph}</a>")
         del_icon = ''
         if not is_standard:
-            del_icon = (f" <a href='javascript:void(0);' class='action-icon delete-icon' title='L\u00f6schen'"
-                        f" onclick='appConfirmPost(\"/masterdata/skr/delete?id={row[0]}\", \"Konto wirklich l\u00f6schen?\")'>&#128465;</a>")
+            del_icon = (f" <a href='#' class='action-icon delete-icon' title='L\u00f6schen'"
+                        f" {on('click', 'appConfirmPost', f'/masterdata/skr/delete?id={row[0]}', 'Konto wirklich löschen?')}>&#128465;</a>")
         s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1]), quote=True)}</td><td>{_html.escape(str(row[2]), quote=True)}</td>"
               f"<td>{_html.escape(str(row[3] or ''))}</td><td>{_html.escape(str(row[4] or ''))}</td>"
               f"<td>{psp_display}</td><td>{standard_text}</td>"
-              f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/skr/edit?id={row[0]}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
+              f"<td><a href='#' {on('click', 'openEditForm', f'/masterdata/skr/edit?id={row[0]}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
               f" {eye_icon}{del_icon}</td></tr>")
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
@@ -579,7 +579,7 @@ def _account_kind(row):
     return 'Verrechnungskonto' if (row[7] if len(row) > 7 else None) == CLEARING_ACCOUNT_NUMBER else 'Kasse'
 
 
-#: Die Rückfrage vor dem Löschen eines Zahlungskontos ohne Bank (fester Text ohne Anführungszeichen: Er steht im ``onclick`` der Liste)
+#: Die Rückfrage vor dem Löschen eines Zahlungskontos ohne Bank
 CASH_DELETE_QUESTION = 'Konto wirklich löschen? Gibt es danach keine Kasse mehr, legt die App eine neue an.'
 #: Dasselbe für ein Verrechnungskonto (Konto ohne Bank auf 1460): Die Stammdaten können keines anlegen; nur der Import aus der Datenbank
 #: legt es an (``db.wiso_fdb_import.CLEARING_ACCOUNT_NUMBERS``), und nur, solange kein Satz 1460 führt
@@ -629,7 +629,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
 
     if edit_acc:
         action_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
-                          '<button type="button" onclick="window.location.href=\'/masterdata/bankaccounts\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
+                          f'<button type="button" {on("click", "appGo", "/masterdata/bankaccounts")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:
         action_buttons = ('<input type="submit" value="Konto hinzufügen" '
                           'formaction="/masterdata/bankaccounts/add" class="coloredButton btn-sm bg-green">')
@@ -693,11 +693,11 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             iban_display += f'<br><span class="warnColor">⚠ {_html.escape(IBAN_LIST_HINT)}</span>'
         s += (f"<tr><td>{row[0]}</td><td>{_html.escape(str(row[1] or ''))}</td><td>{_html.escape(str(row[2] or ''))}</td><td>{iban_display}</td>"
               f"<td>{_html.escape(str(row[4] or ''))}</td><td>{_html.escape(str(row[5] or ''))}</td><td>{account_type}</td><td>{skr_display}</td>")
-        actions = f"<a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/bankaccounts/edit?id={row[0]}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
+        actions = f"<a href='#' {on('click', 'openEditForm', f'/masterdata/bankaccounts/edit?id={row[0]}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
         # Die Rückfrage ist ein fester Text; ob sich das Konto löschen lässt, entscheidet ``delete_account`` (Verweise, Sätze auf seiner Nummer)
         question = {'Bank': 'Konto wirklich löschen?', 'Kasse': CASH_DELETE_QUESTION}.get(account_type, CLEARING_DELETE_QUESTION)
-        actions += (" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' "
-                    f"onclick=\"appConfirmPost('/masterdata/bankaccounts/delete?id={row[0]}', '{question}')\">&#128465;</a>")
+        actions += (" <a href='#' class='action-icon delete-icon' title='Löschen' "
+                    f"{on('click', 'appConfirmPost', f'/masterdata/bankaccounts/delete?id={row[0]}', question)}>&#128465;</a>")
         s += f"<td>{actions}</td></tr>"
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
@@ -774,7 +774,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         id_row = (f'<input type="hidden" name="id" value="{edit_nr[0]}">'
                   f'<input type="hidden" name="loaded_number" value="{_html.escape(str(nr_curnum))}">')
         action_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
-                          '<button type="button" onclick="window.location.href=\'/masterdata/numberranges\'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
+                          f'<button type="button" {on("click", "appGo", "/masterdata/numberranges")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:
         form_title = "Neuer Nummernkreis"
         nr_year    = current_year
@@ -849,9 +849,9 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
             s += (f"<tr><td>{range_id}</td><td>{h(str(year))}</td><td>{h(str(letter))}</td><td>{h(str(suffix))}</td>"
                   f"<td><code>{h(str(number_format))}</code></td><td style='text-align:right;'>{h(str(current_num))}</td>"
                   f"<td>{upcoming}</td><td>{h(str(description))}</td>"
-                  f"<td><a href='javascript:void(0)' onclick='openEditForm(\"/masterdata/numberranges/edit?id={range_id}\")' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                  f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen'"
-                  f" onclick=\"appConfirmPost('/masterdata/numberranges/delete?id={range_id}', 'Nummernkreis wirklich löschen?')\">&#128465;</a></td></tr>")
+                  f"<td><a href='#' {on('click', 'openEditForm', f'/masterdata/numberranges/edit?id={range_id}')} class='action-icon' title='Bearbeiten'>&#9998;</a>"
+                  f" <a href='#' class='action-icon delete-icon' title='Löschen'"
+                  f" {on('click', 'appConfirmPost', f'/masterdata/numberranges/delete?id={range_id}', 'Nummernkreis wirklich löschen?')}>&#128465;</a></td></tr>")
         s += "</table>"
 
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'

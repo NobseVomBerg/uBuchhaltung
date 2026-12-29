@@ -34,13 +34,13 @@ from db.bwa import (COST_KEYS, GROUPS, LAYOUT, OPTIONAL_KEYS, PERCENT_TEXT, SIGN
 from db.reporting import (NEUTRAL_ACCOUNT_NUMBERS, OTHER_EXPENSE_ACCOUNTS, bank_skr_numbers, euer_section,
                           is_income_account, is_payroll_account)
 from money import from_minor, to_minor
-from server.pages import Header1
+from server.pages import Header1, on
 from server.pages_bwa import (INVALID_VARIANT_ERROR, BwaQuery, PageBwa, parse_month, parse_variant, parse_year,
                               read_pdf_query, read_variant)
 from server.pages_dashboard import PageDashboard
 from tests import entry_form_world
 from tests.bwa_helpers import account_numbers, book, report_from, some_books, values_of
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, call, Dom
 from tests.http_client import get
 from tests.installation import dump, tree
 
@@ -704,7 +704,7 @@ def test_the_page_shows_the_variant_form_the_lines_and_the_accounts(tmp_db):
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'))
     dom = Dom(page)
     assert dom.one('form', action='/bwa')['method'] == 'get'
-    assert [attrs['name'] for attrs in dom.all('select')] == ['variant'] and dom.one('select', name='variant')['onchange'] == 'this.form.submit()'
+    assert [attrs['name'] for attrs in dom.all('select')] == ['variant'] and call(dom.one('select', name='variant'), 'change') == 'appSend(this)'
     assert dom.one('input', type='hidden', name='from')['value'] == '2026-03-01' and dom.one('input', type='hidden', name='to')['value'] == '2026-03-31'
     assert not [attrs for attrs in dom.all('input') if attrs.get('name') == 'year'] and 'Anzeigen' not in page         # kein Monat, kein Jahr, kein Knopf
     options = [attrs for tag, attrs in dom.tags if tag == 'option']
@@ -730,7 +730,7 @@ def test_the_accounts_are_closed_at_first_and_belong_to_their_line(tmp_db):
     children = [attrs for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '')]
     assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
     parents = {attrs['data-report-parent'] for attrs in children}
-    heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
+    heads = {call(attrs) for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
     assert heads == {f"reportToggle('{key}')" for key in parents}
     icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
     assert icons == {f'report-icon-{key}' for key in parents}
@@ -742,7 +742,7 @@ def test_the_variant_stays_in_the_row_of_the_pdf_button_and_not_in_the_menu_row(
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'), '2026-01-01', '2026-12-31', datetime.date(2026, 11, 21))
     menu_row = page[page.index("<div class='header3'>"):page.index('<div class="rectRounded">')]
     assert '<select' not in menu_row and '<form' not in menu_row and 'coloredButton' not in menu_row
-    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" onclick="reportFile(\'pdf\')">'):
+    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" ' + on('click', 'reportFile', 'pdf') + '>'):
                page.index('<div class="splitScroll">')]
     assert row.count('<form') == 1 and row.count('<select') == 1 and row.index('>PDF</button>') < row.index('<form')
     dom = Dom(row)

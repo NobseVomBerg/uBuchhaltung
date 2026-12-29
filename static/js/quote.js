@@ -18,6 +18,7 @@ function updateOwnCompany() {
     if (!id) { logo.src=''; logo.style.display='none'; sender.textContent='Eigene Adresse in Kontakte anlegen (Typ: own)'; return; }
     const c = ownCompaniesData[id];
     if (!c) return;
+    logo.onerror = function() { logo.style.display = 'none'; };
     if (c.logo) { logo.src=c.logo; logo.style.display=''; } else { logo.src=''; logo.style.display='none'; }
     const dn = c.company || c.name;
     sender.textContent = dn + ' · ' + c.street + ' · ' + c.postal + ' ' + c.city;
@@ -36,6 +37,10 @@ function updateCustomerAddress() {
     if (c.postal || c.city) a += (c.postal + ' ' + c.city).trim();
     disp.textContent = a; num.value = c.customer_number;
 }
+
+// Fett und kursiv in den Texten; richKeep hält beim Druck auf den Knopf den Text im Fokus, sonst wäre die Markierung weg
+function richStyle(name) { document.execCommand(name); }
+function richKeep() { return false; }
 
 document.getElementById('tax_rate').addEventListener('input', calculateTotals);
 document.querySelectorAll('.invoice-item-row').forEach(attachCalculationListeners);

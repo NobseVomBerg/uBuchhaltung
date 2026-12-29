@@ -24,7 +24,7 @@ import pytest
 
 from server.handlers import link_booking_to_invoice_capped
 from server.pages_transactions import PageTransactions
-from tests.dom_helpers import Dom
+from tests.dom_helpers import call, Dom
 from tests.entry_form_helpers import (
     bank_account, coa, datev_rows, euer, execute, query, wiso_database, wiso_row,
 )
@@ -298,7 +298,7 @@ def test_the_remove_link_says_whether_the_booking_is_kept_or_deleted(db, tmp_pat
     for tag, attrs in Dom(PageTransactions(db, edit_transaction_id=bank)).tags:
         if tag == 'input' and attrs.get('name') == 'split_id':
             current = attrs.get('value')
-        elif tag == 'a' and attrs.get('onclick') == 'splitRemove(this)':
+        elif tag == 'a' and call(attrs) == 'splitRemove(this)':
             titles[current] = attrs['title']
 
     assert 'lösen' in titles[str(imported)] and 'bleibt bestehen' in titles[str(imported)]

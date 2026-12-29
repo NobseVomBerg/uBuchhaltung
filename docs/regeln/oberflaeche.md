@@ -29,6 +29,9 @@
 
 - **Eine Datei je Seite oder gemeinsamem Baustein in `static/js`**, eingebunden nur über `pages.script` (Daten: `sicherheit.md`) und an ihrer Stelle in der Seite, ohne `defer`: Was ein Skript beim
   Laden anfasst, steht davor. `app.js` steht am Ende jeder Seite für den PC und trägt, was alle brauchen: `fetch` mit lesbaren Fehlern, Meldung, Rückfrage, Abschicken, Stift.
+- **Knöpfe und Felder nennen ihre Funktion mit `pages.on`** (`sicherheit.md`). `events.js` steht im Kopf und ruft sie, vor jedem Hörer eines Skripts und auch an Zeilen, die erst später dazukommen. Eine neue
+  Funktion kommt in die Liste `APP_ACTIONS` dort. Ein Link, der etwas tut, zeigt auf `#`. Ein Hörer im Skript (`addEventListener`) bleibt für `focus` und `blur` und für das, was kein einzelnes Element der Seite betrifft.
+- Fehlt ein Skript oder eine Funktion, sagt die Seite es (`appIncomplete`), statt still nichts zu tun.
 - Ausgeliefert wie `buch.css`: `?v=<Version>`, ein Jahr `immutable`, ohne Anmeldung lesbar – in einer Datei steht darum nie ein Wert aus dem Bestand. **Änderung an einem Skript = Versionssprung.**
   Welche Dateien es gibt, liest der Server beim Start aus dem Ordner (`app._SCRIPT_FILES`).
 

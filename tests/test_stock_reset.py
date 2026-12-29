@@ -39,7 +39,7 @@ from server import backup as backup_mod
 from server import dirlock, handlers, stock_reset
 from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
-from tests.dom_helpers import script_file
+from tests.dom_helpers import calls, script_file
 from tests.entry_form_helpers import bank_account, execute, query, wiso_database, wiso_row
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import backup_names, link_payment
@@ -756,7 +756,7 @@ def test_the_message_reaches_the_page_only_as_json(tmp_db):
     page = PageMiscellaneous(tmp_db, msg='</script><b>x</b>')
     assert '</script><b>x</b>' not in page
     assert "(ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg" in script_file('data_page', 'Bestand leeren: Ergebnis')
-    assert re.search(r'onsubmit="return confirm\(&quot;Bestand wirklich leeren\?', page)
+    assert any(text.startswith("appAsk('Bestand wirklich leeren?") for text in calls(page, 'submit'))
 
 
 # ── Zusammenspiel mit dem Import aus der WISO-Datenbank ──────────────────────

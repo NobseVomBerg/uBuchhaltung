@@ -49,7 +49,7 @@ from server.handlers import REBUILD_FAILED, rebuild_plan_payload
 from server.pages_invoice import REBUILD_CONFIRM_QUESTION, PageInvoice
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.document_helpers import post_json
-from tests.dom_helpers import data_block, Dom, script_file
+from tests.dom_helpers import call, data_block, Dom, script_file
 from tests.http_client import FOREIGN_ORIGIN, get, send
 from tests.shortcuts import link_payment, receivable_booking, remove_split_row
 from tests.test_invoice_payment_assignment import (RANGE, _account, _adopt, _assign, _balance, _bank, _children, _coa, _delete_past_the_app, _euer,
@@ -1681,7 +1681,7 @@ def test_the_plan_payload_names_the_status_and_never_a_raw_key(db, acct):
 # ── Die Seite ────────────────────────────────────────────────────────────────
 
 def buttons(html):
-    return [attrs.get('onclick') for tag, attrs in Dom(html).tags if tag == 'button']
+    return [call(attrs) for tag, attrs in Dom(html).tags if tag == 'button']
 
 
 def test_the_button_appears_only_with_a_finding(db, acct):
@@ -1695,7 +1695,7 @@ def test_the_button_appears_only_with_a_finding(db, acct):
     assert 'rebuildPayments' not in good_page and 'rebuildPreview' not in good_page
     dom = Dom(bad_page)
     assert dom.one('div', id='rebuildPreview')['class'] == 'no-pdf'
-    assert [a['class'] for t, a in dom.tags if t == 'button' and a.get('onclick') == f'rebuildPayments({broken}, false)'] == [
+    assert [a['class'] for t, a in dom.tags if t == 'button' and call(a) == f'rebuildPayments({broken}, false)'] == [
         'coloredButton btn-sm bg-blue']
     assert 'Zuordnung prüfen und neu aufbauen' in bad_page
 

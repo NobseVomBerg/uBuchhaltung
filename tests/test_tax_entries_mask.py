@@ -37,7 +37,7 @@ from server import pages_invoice
 from server.handlers import TAX_CHOICE_GONE, TAX_CHOICE_HEAD_GONE
 from server.pages_invoice import (GONE_VALUE, PageInvoice, entry_choices, mixed_tax_script)
 from tax_groups import EXEMPT, STANDARD, group_tax
-from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, script_names
+from tests.dom_helpers import assert_same_structure, call, data_block, Dom, script_file, script_names
 from tests.http_client import get
 from tests.invoice_world import build_world, columns, force_status, query_rows, run_sql
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, ONE_RATE, SAVE_FUNCTION, expected_payload, item, make_doc, page_of, page_script, run_mask, sent_payload
@@ -223,7 +223,7 @@ def test_the_rate_field_keeps_its_id_as_a_hidden_field_and_the_choice_replaces_t
     assert 'id="tax_rate" value="19"' in html                                                  # die Schreibweise, die andere Tests festhalten
     assert not [a for a in Dom(html).all('input') if a.get('type') == 'number' and a.get('id') == 'tax_rate']
     head = Dom(html).one('select', id='tax_choice')
-    assert head['class'] == 'taxChoice' and head['onchange'] == 'mixHeadChange()' and 'disabled' not in head
+    assert head['class'] == 'taxChoice' and call(head, 'change') == 'mixHeadChange()' and 'disabled' not in head
     # in der Steuerzeile, vor „auf … netto“
     assert html.index('id="tax_row"') < html.index('id="tax_choice"') < html.index('id="tax_rate"') < html.index('id="tax_base"')
 

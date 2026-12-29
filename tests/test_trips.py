@@ -8,6 +8,7 @@ import pytest
 
 from server.pages_trips import PageTrips
 from server import handlers
+from server.pages import on
 from tests.dom_helpers import data_block, Dom
 
 
@@ -160,5 +161,5 @@ def test_save_as_new_creates_copy(tmp_db):
     # Button im Formular vorhanden
     html = PageTrips(tmp_db, person_id=drv, date_from="2026-06-01",
                      date_to="2026-06-30", edit_id=orig)
-    assert 'onclick="trCopyAsNew()"' in html and "Als neu kopieren" in html
+    assert on('click', 'trCopyAsNew') in html and "Als neu kopieren" in html
     assert 'formaction=' not in html and "Als neu speichern" not in html

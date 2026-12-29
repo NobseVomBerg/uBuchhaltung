@@ -46,13 +46,13 @@ from export.pdf_euer import NAME_WIDTH, NAME_X, SHEET, generate_euer_pdf
 from export.pdf_table import FOOTER_LINE
 from export.pdf_worktime import info_width
 from money import fmt_eur, from_minor, to_minor
-from server.pages import Header1
+from server.pages import Header1, on
 from server.pages_bwa import REPORT_PAGES, reports_submenu
 from server.pages_dashboard import PageDashboard
 from server.pages_euer import EUER_PDF_FAILED_TEXT, INVALID_PERIOD_ERROR, EuerQuery, PageEuer, read_euer_pdf_query
 from server.period import resolve_period
 from tests.bwa_helpers import book, some_books
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, calls, Dom
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt und der Demobestand)
@@ -463,10 +463,10 @@ def test_the_page_shows_the_submenu_the_menu_row_and_the_table(tmp_db):
     assert not dom.all('form') and not dom.all('select')                      # kein eigenes Formular: die Menüzeile ist die der anderen Seiten
     assert dom.one('input', id='dateFrom')['value'] == '2026-01-01' and dom.one('input', id='dateFrom')['type'] == 'date'
     assert dom.one('input', id='dateTo')['value'] == '2026-12-31' and dom.one('input', id='dateTo')['type'] == 'date'
-    years = re.findall(r"onclick=\"window\.location\.href='(/euer\?[^']*)'\">(\d{4})</button>", page)
-    assert years == [(f'/euer?from={year}-01-01&to={year}-12-31', str(year)) for year in (2026, 2025, 2024, 2023, 2022)]
+    years = [text for text in calls(page) if text.startswith('appGo(') and '-01-01&to=' in text and '-12-31' in text]
+    assert years == [f"appGo('/euer?from={year}-01-01&to={year}-12-31')" for year in (2026, 2025, 2024, 2023, 2022)]
     assert f'{EUER_TITLE} – 2026</h3>' in page and EUER_HINT_TEXT in page and EUER_OTHER_TEXT in page and 'warnColor' not in page
-    assert 'onclick="reportFile(\'pdf\')"' in page
+    assert on('click', 'reportFile', 'pdf') in page
     rows = table_rows(page)
     assert rows[0] == f'{COLUMN_ACCOUNT} | {COLUMN_NAME} | {COLUMN_AMOUNT}' == 'Konto | Bezeichnung | Saldo €'
     assert rows[1:6] == ['Einnahmen', '3806 | Umsatzsteuer 19% | 40,00', '3806 | Umsatzsteuer 19% | 19,00',
@@ -500,7 +500,7 @@ def test_the_page_of_an_empty_book_shows_every_section_with_zero(tmp_db):
 
 def test_the_year_buttons_count_from_the_day_the_route_passes_in(tmp_db):
     page = _page(tmp_db, EuerQuery('2031-01-01', '2031-12-31'), today=datetime.date(2031, 6, 30))
-    assert re.findall(r"'\">(\d{4})</button>", page) == ['2031', '2030', '2029', '2028', '2027']
+    assert re.findall(r"<button[^>]*>(\d{4})</button>", page) == ['2031', '2030', '2029', '2028', '2027']
     assert re.findall(r"<button class='active'[^>]*>(\d{4})</button>", page) == ['2031']
 
 

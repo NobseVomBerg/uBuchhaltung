@@ -170,4 +170,4 @@ def test_every_page_keeps_its_choice(use, path, extra):
 def test_the_script_stands_in_the_row_only():
     """Von/Bis bedient EINE Stelle: das Skript der Zeile, einmal je Seite."""
     row = period.period_filter_widget('2026-01-01', '2026-12-31', '/euer')
-    assert script_names(row) == ['period'] and 'onchange' not in row
+    assert script_names(row) == ['period'] and 'data-change' not in row

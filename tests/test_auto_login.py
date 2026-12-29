@@ -24,6 +24,7 @@ import userctx
 from server import handlers
 from server.pages_users import PageUsers
 from tests import installation
+from tests.dom_helpers import calls, markup_problems
 from tests.installation import PASSWORD, read_config, write_config
 from tests.shortcuts import password_ok
 
@@ -464,16 +465,18 @@ def test_users_page_offers_to_switch_it_off_and_set_a_password_when_on():
 
 
 @pytest.mark.parametrize("auto_login_user", [None, "admin"], ids=["aus", "ein"])
-def test_users_page_switch_forms_carry_the_csrf_token(auto_login_user):
+def test_only_the_switch_form_that_asks_first_leaves_the_csrf_token_to_the_script(auto_login_user):
+    """Einschalten fragt erst: Lädt kein Skript, fragt niemand, und ohne Token lehnt der Server das Formular ab (``markup_problems``)."""
     html = _page(auto_login_user=auto_login_user)
     form = html[html.index('action="/users/auto-login"'):]
     form = form[:form.index("</form>")]
-    assert 'name="csrf" value="tok123"' in form
+    assert ('data-submit=' in form, 'name="csrf" value="tok123"' in form) == ((True, False) if auto_login_user is None else (False, True))
+    assert markup_problems(html) == []
 
 
 def test_users_page_warns_before_enabling():
     html = _page()
-    assert "confirm(" in html[html.index('action="/users/auto-login"'):]
+    assert any(text.startswith("appAsk('Automatische Anmeldung für ") for text in calls(html, 'submit'))
     assert "Nur im eigenen Netz" in html
 
 

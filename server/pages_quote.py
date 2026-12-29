@@ -19,7 +19,7 @@ from money import fmt_eur
 from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, logo_url, message, script
+from .pages import THIS, Header1, Header2, Header3, Footer, logo_url, message, on, script
 from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, add_rows_html, article_json,
                             description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
                             outdated_parts, outdated_text, saved_state_texts)
@@ -64,7 +64,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
 
     # Submenü + Such-/Statusfilter gemeinsam einzeilig in Header2
     status_options = {'all': 'Alle', **QUOTE_STATUS_LABELS}
-    status_dropdown = '<select id="statusFilter" onchange="applyQuoteFilters()" data-shown>'
+    status_dropdown = f'<select id="statusFilter" {on("change", "applyQuoteFilters")} data-shown>'
     for value, label in status_options.items():
         sel = 'selected' if status_filter == value or (not status_filter and value == 'all') else ''
         status_dropdown += f'<option value="{value}" {sel}>{label}</option>'
@@ -74,7 +74,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
         f'<div>{document_submenu("quote")}</div>'
         f'<div><label>🔍 Suche:</label> <input type="text" id="searchQuery" '
         f'value="{_html.escape(search_query)}" placeholder="A-Nr. oder Kunde" '
-        'onchange="applyQuoteFilters()" data-shown style="width: 200px;"></div>'
+        f'{on("change", "applyQuoteFilters")} data-shown style="width: 200px;"></div>'
         f'<div><label>Status:</label> {status_dropdown}</div>'
         '</div>'
     )
@@ -115,7 +115,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             color = QUOTE_STATUS_COLORS.get(status, '#888')
             label = _html.escape(str(QUOTE_STATUS_LABELS.get(status, status)))
             # dieselbe Frage wie beim Download: geprüfter Pfad mit Fallback auf das Namensschema
-            pdf_exists = "true" if stored_invoice_path(db, qid, 'pdf', q)[0] else "false"
+            pdf_exists = bool(stored_invoice_path(db, qid, 'pdf', q)[0])
             s += "<tr>"
             s += f'<td>{q_number}</td><td>{q_date}</td><td class="docName" title="{buyer_title}">{buyer}</td>'
             s += f'<td class="num docWide">{fmt_eur(sum_net)}</td>'
@@ -123,13 +123,13 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             s += f'<td class="docStatus" style="color:{color};"><strong>{label}</strong></td>'
             s += f'<td class="docWide">{valid_until or "–"}</td>'
             s += "<td>"
-            s += (f'<a href="javascript:void(0);" onclick="handleQuotePDF({qid}, {pdf_exists})" '
+            s += (f'<a href="#" {on("click", "handleQuotePDF", qid, pdf_exists)} '
                   'class="action-icon" title="PDF">&#128196;</a> ')
             s += f"<a href='/quote?id={qid}' class='action-icon' title='Bearbeiten'>&#9998;</a> "
             if (status or 'draft') in QUOTE_CONVERTIBLE_STATUSES:
-                s += (f'<a href="javascript:void(0);" onclick="convertQuote({qid})" '
+                s += (f'<a href="#" {on("click", "convertQuote", qid)} '
                       'class="action-icon" title="In Rechnung umwandeln">&#10138;</a> ')
-            s += (f'<a href="javascript:void(0);" onclick="deleteQuote({qid})" '
+            s += (f'<a href="#" {on("click", "deleteQuote", qid)} '
                   'class="action-icon" title="Löschen" style="color:#c00;">&#128465;</a>')
             s += "</td></tr>"
         s += "</table>"
@@ -142,6 +142,16 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
     s += message(err)
     s += Footer()
     return s
+
+
+def _style_buttons(label):
+    """Die Knöpfe für fett und kursiv über einem Text des Angebots; der Druck darauf nimmt dem Text die Markierung nicht weg (``richKeep``)."""
+    keep = on('mousedown', 'richKeep')
+    return f'''<div class="invoice-richtext-toolbar no-pdf">
+            <button type="button" {keep} {on('click', 'richStyle', 'bold')}><b>F</b></button>
+            <button type="button" {keep} {on('click', 'richStyle', 'italic')}><i>K</i></button>
+            <span class="rt-label">{label}</span>
+        </div>'''
 
 
 def _quote_form_html(db: Database, quote_id=None):
@@ -246,7 +256,7 @@ def _quote_form_html(db: Database, quote_id=None):
         status_opts = ''.join(
             f'<option value="{k}"{" selected" if k == quote_status else ""}>{v}</option>'
             for k, v in QUOTE_STATUS_LABELS.items() if k != 'converted' or quote_status == 'converted')     # „Umgewandelt“ wird ein Angebot nur durch eine Rechnung
-        convert_button = (f'<button onclick="convertQuote({quote_id})" class="coloredButton btn-sm bg-orange">➔ In Rechnung umwandeln</button>'
+        convert_button = (f'<button {on("click", "convertQuote", int(quote_id))} class="coloredButton btn-sm bg-orange">➔ In Rechnung umwandeln</button>'
                           if (quote_status or 'draft') in QUOTE_CONVERTIBLE_STATUSES else '')
         s += f'''
         <table width="100%">
@@ -255,23 +265,23 @@ def _quote_form_html(db: Database, quote_id=None):
             </td></tr>
             <tr><td>Neuer Status:</td><td><div class="rowWithObjects">
                 <select id="statusChangeSelect">{status_opts}</select>
-                <button onclick="setQuoteStatus({quote_id})" class="coloredButton btn-sm bg-blue">Status setzen</button>
+                <button {on('click', 'setQuoteStatus', int(quote_id))} class="coloredButton btn-sm bg-blue">Status setzen</button>
             </div></td></tr>
             {outdated_row}
             <tr><td>Angebot:</td><td><div class="rowWithObjects">
-                <button onclick="saveQuote()" class="coloredButton btn-sm bg-green">💾 Speichern</button>
-                <button onclick="window.location.href='/quote'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
-                <button onclick="generateQuotePDF()" class="coloredButton btn-sm bg-blue">📄 PDF</button>
+                <button {on('click', 'saveQuote')} class="coloredButton btn-sm bg-green">💾 Speichern</button>
+                <button {on('click', 'appGo', '/quote')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
+                <button {on('click', 'generateQuotePDF')} class="coloredButton btn-sm bg-blue">📄 PDF</button>
                 {convert_button}
-                <button onclick="appConfirmPost('/quote/delete?id={quote_id}', 'Angebot wirklich löschen?')" class="coloredButton btn-sm bg-red">🗑 Löschen</button>
+                <button {on('click', 'appConfirmPost', f'/quote/delete?id={quote_id}', 'Angebot wirklich löschen?')} class="coloredButton btn-sm bg-red">🗑 Löschen</button>
             </div></td></tr>
         </table>'''
     else:
-        s += '''
+        s += f'''
         <table width="100%">
             <tr><td>Angebot:</td><td><div class="rowWithObjects">
-                <button onclick="saveQuote()" class="coloredButton btn-sm bg-green">💾 Speichern</button>
-                <button onclick="window.location.href='/quote'" class="coloredButton btn-sm bg-gray">← Abbrechen</button>
+                <button {on('click', 'saveQuote')} class="coloredButton btn-sm bg-green">💾 Speichern</button>
+                <button {on('click', 'appGo', '/quote')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
             </div></td></tr>
         </table>'''
     s += '</div>'
@@ -281,7 +291,7 @@ def _quote_form_html(db: Database, quote_id=None):
     s += '''
         <div class="invoice-header">
             <div class="invoice-logo">
-                <img id="company_logo" src="" alt="Firmenlogo" style="max-width:150px; max-height:80px;" onerror="this.style.display='none';">
+                <img id="company_logo" src="" alt="Firmenlogo" style="max-width:150px; max-height:80px; display:none;">
             </div>
             <div class="invoice-meta">
                 <table class="invoice-meta-table">'''
@@ -301,7 +311,7 @@ def _quote_form_html(db: Database, quote_id=None):
         </div>
         <div class="invoice-address-block">
             <div class="invoice-customer-address">
-                <select id="own_company_select" onchange="updateOwnCompany()" style="margin-bottom:10px; width:100%;" class="no-pdf">
+                <select id="own_company_select" ''' + on('change', 'updateOwnCompany') + ''' style="margin-bottom:10px; width:100%;" class="no-pdf">
                     <option value="">-- Eigene Firma auswählen --</option>'''
     for own in own_contacts:
         nm = _html.escape(str(own[3])) if own[3] else f"ID {own[0]}"
@@ -312,7 +322,7 @@ def _quote_form_html(db: Database, quote_id=None):
         s += (f'{_html.escape(str(own_contact[3] or ""))} · {_html.escape(str(own_contact[5] or ""))} · '
               f'{_html.escape(str(own_contact[6] or ""))} {_html.escape(str(own_contact[7] or ""))}')
     s += '''</div>
-                <select id="customer_select" onchange="updateCustomerAddress()" style="margin-bottom:10px; width:100%;" class="no-pdf">
+                <select id="customer_select" ''' + on('change', 'updateCustomerAddress') + ''' style="margin-bottom:10px; width:100%;" class="no-pdf">
                     <option value="">-- Kunde auswählen --</option>'''
     for c in customers:
         nm = _html.escape(str(c[3])) if c[3] else f"ID {c[0]}"
@@ -326,11 +336,7 @@ def _quote_form_html(db: Database, quote_id=None):
         <h1 class="invoice-title">Angebot</h1>
 
         <!-- Einleitungstext -->
-        <div class="invoice-richtext-toolbar no-pdf">
-            <button type="button" onmousedown="event.preventDefault()" onclick="document.execCommand('bold')"><b>F</b></button>
-            <button type="button" onmousedown="event.preventDefault()" onclick="document.execCommand('italic')"><i>K</i></button>
-            <span class="rt-label">Einleitungstext</span>
-        </div>'''
+        ''' + _style_buttons('Einleitungstext')
     s += f'<div class="invoice-richtext" id="intro_text_editor" contenteditable="true">{intro_text or ""}</div>'
     s += '''
         <table class="invoice-items''' + (' mixedTaxOn' if mixed_on else '') + '''" id="quote_table">
@@ -360,7 +366,7 @@ def _quote_form_html(db: Database, quote_id=None):
                     {mixed_cell_html(item[ITEM_TAX_RATE], '', choices, item_snapshot(item))}
                     <td><input type="number" class="item-price" value="{price}" min="0" step="0.01" style="width:80px;"> €</td>
                     <td class="item-total" style="text-align:right;">{fmt_eur(total)}</td>
-                    <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color:red;">✕</button></td>
+                    <td class="no-pdf"><button type="button" {on('click', 'removeRow', THIS)} style="color:red;">✕</button></td>
                 </tr>'''
     else:
         s += '''
@@ -372,7 +378,7 @@ def _quote_form_html(db: Database, quote_id=None):
                     ''' + mixed_cell_html(head.row_state[0], '', choices, head.row_state[1]) + '''
                     <td><input type="number" class="item-price" value="0" min="0" step="0.01" style="width:80px;"> €</td>
                     <td class="item-total" style="text-align:right;">0,00 €</td>
-                    <td class="no-pdf"><button type="button" onclick="removeRow(this)" style="color:red;">✕</button></td>
+                    <td class="no-pdf"><button type="button" ''' + on('click', 'removeRow', THIS) + ''' style="color:red;">✕</button></td>
                 </tr>'''
     s += '''
             </tbody>
@@ -385,7 +391,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 </tr>
                 <tr class="no-pdf">
                     <td colspan="7" style="text-align:right; border:none;">
-                        <label><input type="checkbox" id="show_tax" ''' + ('checked' if show_tax else '') + ''' onchange="calculateTotals()"> Umsatzsteuer ausweisen</label>
+                        <label><input type="checkbox" id="show_tax" ''' + ('checked' if show_tax else '') + f''' {on('change', 'calculateTotals')}> Umsatzsteuer ausweisen</label>
                         <small style="color:#888;">(aus = Kleinunternehmer §&nbsp;19 UStG; der Hinweis darauf wird automatisch gedruckt)</small>
                         ''' + mixed_checkbox_html(mixed_on, mixed_attr) + ' ' + TAX_LINK_HTML + '''
                         ''' + tax_prefill_note + '''
@@ -409,11 +415,7 @@ def _quote_form_html(db: Database, quote_id=None):
         ''' + add_rows_html() + '''
 
         <!-- Schlusstext -->
-        <div class="invoice-richtext-toolbar no-pdf">
-            <button type="button" onmousedown="event.preventDefault()" onclick="document.execCommand('bold')"><b>F</b></button>
-            <button type="button" onmousedown="event.preventDefault()" onclick="document.execCommand('italic')"><i>K</i></button>
-            <span class="rt-label">Schlusstext</span>
-        </div>'''
+        ''' + _style_buttons('Schlusstext')
     s += f'<div class="invoice-richtext" id="closing_text_editor" contenteditable="true">{closing_text or ""}</div>'
 
     s += '''    </div><!-- Ende invoice-container -->'''

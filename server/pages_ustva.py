@@ -85,11 +85,10 @@ def input_tax_address(query: UstvaQuery) -> str:
 def _figure_rows(figure: Figure, with_base: bool) -> str:
     """Eine Kennzahl und – hinter ihr, zugeklappt – ihre Konten. In der Zeile der Kennzahl steht die Steuer des Vordrucks (``form_tax``), in den Zeilen der Konten
     die gebuchte Steuer. ``with_base`` false (Kz 66): nur die Steuer."""
-    key = _esc(figure.key)
     base = [format_amount(figure.base), format_whole(figure.base)] if with_base else ['', '']
-    row = group_row(key, figure.label, numbers([*base, format_amount(figure.form_tax)]), bool(figure.accounts), f'<td>{_esc(figure.kz)}</td>')
+    row = group_row(figure.key, figure.label, numbers([*base, format_amount(figure.form_tax)]), bool(figure.accounts), f'<td>{_esc(figure.kz)}</td>')
     for line in figure.accounts:
-        row += account_row(key, f'<td></td><td>{_esc(account_label(line))}</td>' + numbers([format_amount(line.base) if with_base else '', '', format_amount(line.tax)]))
+        row += account_row(figure.key, f'<td></td><td>{_esc(account_label(line))}</td>' + numbers([format_amount(line.base) if with_base else '', '', format_amount(line.tax)]))
     return row
 
 
@@ -127,7 +126,7 @@ def _unassigned_table(report: UstvaReport) -> str:
     s = f'<table class="bwaTable"><thead><tr><th colspan="4">{_esc(UNASSIGNED_HEADING)}</th></tr><tr><th>{_esc(UNASSIGNED_COLUMNS[0])}</th>'
     s += ''.join(f'<th class="num">{_esc(label)}</th>' for label in UNASSIGNED_COLUMNS[1:]) + '</tr></thead><tbody>'
     for group in report.unassigned:
-        key = _esc(f'n-{group.key}')
+        key = f'n-{group.key}'
         s += group_row(key, group.label, numbers([group.count, format_amount(group.net), format_amount(group.tax)]), bool(group.accounts))
         for line in group.accounts:
             s += account_row(key, f'<td>{_esc(account_label(line))}</td>' + numbers([line.count, format_amount(line.base), format_amount(line.tax)]))

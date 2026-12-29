@@ -15,7 +15,6 @@
 
 Alle Namen und Inhalte sind erfundene Testwerte.
 """
-import html
 import json
 import os
 import re
@@ -33,6 +32,7 @@ import auth
 import userctx
 from server import app as server_app
 from server import receipt_files
+from server.pages import on
 from tests import installation
 from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, TIMEOUT, get, own_origin, post
@@ -544,12 +544,13 @@ def test_a_receipt_with_an_overlong_stored_path_has_no_file_and_the_list_says_so
 
 # ── Die Liste ────────────────────────────────────────────────────────────────
 def list_rows(page):
-    """Die Zeilen der Belegliste je ID: (Zelle „Datei“, onclick des Löschens)."""
+    """Die Zeilen der Belegliste je ID: (Zelle „Datei“, Aufruf des Löschens)."""
     found = {}
     for chunk in re.findall(r'<tr class="receipt-row"(.*?)</tr>', page, re.S):
         receipt_id = int(re.search(r'data-id="(\d+)"', chunk).group(1))
         cells = re.findall(r'<td>(.*?)</td>', chunk, re.S)
-        found[receipt_id] = SimpleNamespace(cell=cells[3], delete=re.search(r'delete-icon" title="[^"]*" onclick="(.*?)">&#128465;', chunk).group(1))
+        delete, = [json.loads(a['data-click']) for a in Dom(chunk).all('a') if 'delete-icon' in a.get('class', '')]
+        found[receipt_id] = SimpleNamespace(cell=cells[3], delete=delete)
     return found
 
 
@@ -565,8 +566,8 @@ def test_the_list_offers_view_and_download_where_they_work_and_says_so_in_text_w
     page = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text
     rows = list_rows(page)
     assert (f'<a href="/receipts/file?id={pdf}&amp;inline=1" target="_blank" rel="noopener">Ansehen</a>' in rows[pdf].cell
-            and f"onclick=\"appDownload('/receipts/file?id={pdf}')\">Herunterladen</a>" in rows[pdf].cell)
-    assert 'Ansehen' not in rows[text].cell and f"appDownload('/receipts/file?id={text}')" in rows[text].cell   # nur, was angezeigt werden darf
+            and f"{on('click', 'appDownload', f'/receipts/file?id={pdf}')}>Herunterladen</a>" in rows[pdf].cell)
+    assert 'Ansehen' not in rows[text].cell and on('click', 'appDownload', f'/receipts/file?id={text}') in rows[text].cell   # nur, was angezeigt werden darf
     assert rows[paper].cell == '–'
     for receipt in (stale, gone):
         assert rows[receipt].cell == '<span class="muted">Datei nicht im Belegordner</span>'
@@ -582,21 +583,18 @@ def test_the_question_before_deleting_a_receipt_with_a_file_says_so(server_port,
     auto_login.db.insert_receipt('P-1', DAY, 'papier.pdf', '', '')
     paper = auto_login.db.fetch_receipts()[-1][0]
     rows = list_rows(get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text)
-    assert html.unescape(rows[with_file].delete) == (
-        f"appConfirmPost('/receipts/delete?id={with_file}', \"Beleg 26B001 und seine Datei wirklich löschen?\")")
+    assert rows[with_file].delete == ['appConfirmPost', f'/receipts/delete?id={with_file}', 'Beleg 26B001 und seine Datei wirklich löschen?']
     # ohne Datei – und bei Bestand in Documents/, den das Löschen nicht anfasst – bleibt die Frage, wie sie war
     for receipt in (legacy, paper):
-        assert rows[receipt].delete == f"appConfirmPost('/receipts/delete?id={receipt}', 'Beleg wirklich löschen?')"
+        assert rows[receipt].delete == ['appConfirmPost', f'/receipts/delete?id={receipt}', 'Beleg wirklich löschen?']
 
 
 @pytest.mark.parametrize('number', ["X', alert(1), '", '"><img src=x onerror=alert(1)>', '</script><b>', 'a&b\\c', "O'Brien \u2028"])
 def test_a_hostile_number_stays_data_in_the_question_with_a_file(server_port, auto_login, number):
     receipt = add(auto_login.db, 'Belege/2026/26B001_a.pdf', number=number)
     page = get(server_port, '/receipts?from=2026-01-01&to=2026-12-31').text
-    onclick = html.unescape(list_rows(page)[receipt].delete)
-    found = re.fullmatch(r"appConfirmPost\('([^']*)', (\".*\")\)", onclick)
-    assert found and found.group(1) == f'/receipts/delete?id={receipt}'
-    assert json.loads(found.group(2)) == f'Beleg {number.strip()} und seine Datei wirklich löschen?'   # eine Zeichenkette, nichts eingeschleust
+    question = f'Beleg {number.strip()} und seine Datei wirklich löschen?'
+    assert list_rows(page)[receipt].delete == ['appConfirmPost', f'/receipts/delete?id={receipt}', question]        # eine Zeichenkette, nichts eingeschleust
     assert Dom(page).all('img') == [] and number not in page
 
 

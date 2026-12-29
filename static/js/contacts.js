@@ -47,7 +47,7 @@ function updateLogoPath(input, inputId, previewId) {
         .finally(() => { if (saveBtn) saveBtn.disabled = false; _logoUploadPromise = null; });
 }
 
-// Datei-Input verdrahten (robuster als Inline-onchange) + Submit-Guard.
+// Datei-Input verdrahten + Submit-Guard.
 (function() {
     const fi = document.getElementById('logo_file_input');
     if (fi) fi.addEventListener('change', function() {

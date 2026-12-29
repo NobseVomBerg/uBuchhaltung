@@ -33,10 +33,11 @@ import pytest
 from db import dates
 from server import handlers, period
 from server.app import SimpleWebServer, _header_safe, _int_param
+from server.pages import on
 from server.pages_dashboard import PageDashboard
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
-from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, without_mask_fields
+from tests.dom_helpers import assert_same_structure, call, calls, data_block, Dom, script_file, without_mask_fields
 from tests.http_client import TIMEOUT, get, post
 
 SCRIPT = '<script>alert(1)</script>'
@@ -381,7 +382,7 @@ def test_widget_for_valid_dates_keeps_its_exact_markup():
     data = data_block(Dom(html), 'PERIOD_DATA')
     assert (data['path'], data['extra']) == ('/transactions', '')
     assert "window.location.href = PERIOD_DATA.path + '?from=' + f + '&to=' + t + PERIOD_DATA.extra;" in script_file('period')
-    assert "onclick=\"window.location.href='/transactions?from=2026-01-01&to=2026-12-31'\">Jun</button>" in html
+    assert f"{on('click', 'appGo', '/transactions?from=2026-01-01&to=2026-12-31')}>Jun</button>" in html
 
 
 def test_widget_keeps_a_plain_base_path_unchanged():
@@ -389,7 +390,7 @@ def test_widget_keeps_a_plain_base_path_unchanged():
         html = WIDGET('2026-01-01', '2026-12-31', base, extra_params={'person': 3})
         data = data_block(Dom(html), 'PERIOD_DATA')
         assert (data['path'], data['extra']) == (base, '&person=3')
-        assert f"href='{base}?from=2026-02-01&to=2026-02-28&person=3'" in html
+        assert f"appGo('{base}?from=2026-02-01&to=2026-02-28&person=3')" in calls(html)
 
 
 def test_widget_keeps_dates_inside_their_attributes():
@@ -415,11 +416,11 @@ def test_widget_encodes_a_hostile_base_path(base):
     dom = Dom(html)
     assert len(dom.scripts) == 1
     assert data_block(dom, 'PERIOD_DATA')['path'] == encoded
-    clicks = [a['onclick'] for a in dom.all('button')]
+    clicks = [call(a) for a in dom.all('button')]
     assert len(clicks) == 5 + 12                                             # fünf Jahres- und zwölf Monatsknöpfe
     for click in clicks:
-        assert re.fullmatch(r"window\.location\.href='[^'\"<>\\ ]*'", click), click
-        assert click.startswith(f"window.location.href='{encoded}?from=")
+        assert re.fullmatch(r"appGo\('[^'\"<>\\ ]*'\)", click), click
+        assert click.startswith(f"appGo('{encoded}?from=")
 
 
 def test_widget_encodes_hostile_extra_parameters():
@@ -465,10 +466,10 @@ def test_trips_page_with_hostile_dates_has_the_same_elements_as_with_valid_dates
     assert dom.one('input', type='hidden', name='to')['value'] == HOSTILE_TO
     quoted_from = urllib.parse.quote(HOSTILE_FROM, safe='')
     quoted_to = urllib.parse.quote(HOSTILE_TO, safe='')
-    delete = [a['onclick'] for t, a in dom.tags if t == 'a' and 'delete-icon' in a.get('class', '')]
+    delete = [call(a) for t, a in dom.tags if t == 'a' and 'delete-icon' in a.get('class', '')]
     assert delete == [f"appConfirmPost('/trips/delete?person={driver}&from={quoted_from}"
                       f"&to={quoted_to}&id={trip}', 'Fahrt wirklich löschen?')"]
-    select = dom.all('select')[0]['onchange']
+    select = call(dom.all('select')[0], 'change')
     assert f"'&from={quoted_from}&to={quoted_to}'" in select
 
 
@@ -479,8 +480,8 @@ def test_trips_page_keeps_valid_dates_in_their_old_form(tmp_db):
     assert '<input type="hidden" name="from" value="2026-06-01">' in html
     assert '<input type="hidden" name="to" value="2026-06-30">' in html
     assert (f"appConfirmPost('/trips/delete?person={driver}&from=2026-06-01&to=2026-06-30"
-            f"&id={trip}', 'Fahrt wirklich löschen?')") in html
-    assert "+ '&from=2026-06-01&to=2026-06-30'" in html
+            f"&id={trip}', 'Fahrt wirklich löschen?')") in calls(html)
+    assert calls(html, 'change')[0] == "appGo('/trips?person=', this.value, '&from=2026-06-01&to=2026-06-30')"
 
 
 @pytest.mark.parametrize('date_from, date_to', [
@@ -533,8 +534,8 @@ def test_period_is_encoded_wherever_a_page_puts_it_into_an_address_or_attribute(
     assert_same_structure(sneaky, benign)
     a, b = Dom(without_mask_fields(sneaky)), Dom(without_mask_fields(benign))
     for kind in ('a', 'select'):                         # Löschlinks, Personenauswahl
-        assert [t.get('onclick') or t.get('onchange') for t in a.all(kind)] == \
-            [t.get('onclick') or t.get('onchange') for t in b.all(kind)], kind
+        assert [call(t) or call(t, 'change') for t in a.all(kind)] == \
+            [call(t) or call(t, 'change') for t in b.all(kind)], kind
     assert [i.get('value') for i in a.all('input') if i.get('type') == 'hidden'] == \
         [i.get('value') for i in b.all('input') if i.get('type') == 'hidden']
     if page is PageWorkTimes:
@@ -548,7 +549,7 @@ def test_worktime_page_keeps_valid_dates_in_their_old_form(tmp_db):
     assert '<input type="hidden" name="from" value="2026-06-01">' in html
     assert '<input type="hidden" name="to" value="2026-06-30">' in html
     assert (f"appConfirmPost('/worktime/delete?person={driver}&from=2026-06-01&to=2026-06-30"
-            f"&id={entry}', 'Eintrag wirklich löschen?')") in html
+            f"&id={entry}', 'Eintrag wirklich löschen?')") in calls(html)
     data = data_block(Dom(html), 'WT_DATA')
     assert data['pdfBase'] == f'/worktime/pdf?person={driver}&from=2026-06-01&to=2026-06-30'
 

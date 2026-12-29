@@ -33,6 +33,9 @@ function txReceiptsRender(docs) {
             return linkRow([d.number, d.date, d.filename, d.relationLabel, linkActions(actions)]);
         }), 'Keine verknüpften Belege.');
 }
+function txReceiptKey(event) {
+    if (event.key === 'Enter') { event.preventDefault(); txReceiptSearch(); }
+}
 function txReceiptSearch() {
     var bookingId = TX_LINK_BOOKING_ID;
     linkSearch('/receipts/search', document.getElementById('txReceiptQuery').value,

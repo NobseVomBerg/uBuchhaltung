@@ -52,6 +52,9 @@ function receiptBookingRow(b) {
         receiptLinkedIds().indexOf(b.id) >= 0 ? linkEl('span', 'zugeordnet', 'muted')
             : linkButton('Zuordnen', 'bg-green', function () { receiptAttach(b.id); })]);
 }
+function receiptBookingKey(event) {
+    if (event.key === 'Enter') { event.preventDefault(); receiptBookingSearch(); }
+}
 function receiptBookingSearch() {
     linkSearch('/transactions/search', document.getElementById('receiptBookingQuery').value,
         document.getElementById('receiptBookingResults'), ['Datum', 'Empfänger / Text', 'Betrag', 'Beleg-Nr.', 'Art', ''],

@@ -36,7 +36,7 @@ import db.seed as seed_module
 from db import Database, _CoreMixin, coa_id
 from server.pages_masterdata import ADDED_MAX, MISSING_NAMES_SHOWN, PageSkr, _added_flash
 from tests import installation
-from tests.dom_helpers import Dom, shown_message
+from tests.dom_helpers import call, Dom, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
 
 SEED_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'seed_data')
@@ -206,7 +206,7 @@ def box_text(page):
 
 def the_button(page):
     """Attribute des einen Knopfes „Standardkonten ergänzen“."""
-    found = [a for a in Dom(page).all('button') if 'add_standard' in (a.get('onclick') or '')]
+    found = [a for a in Dom(page).all('button') if 'add_standard' in (call(a) or '')]
     assert len(found) == 1, found
     return found[0]
 
@@ -543,7 +543,7 @@ def test_one_missing_account_is_named_in_the_singular_with_a_button_that_asks_fi
     assert box_text(page) == LEAD_ONE + '4400 Erlöse 19% USt.'
     button = the_button(page)
     assert button['type'] == 'button' and 'coloredButton' in button['class']
-    assert button['onclick'] == CONFIRM_ONE
+    assert call(button) == CONFIRM_ONE
     assert '>Standardkonten ergänzen</button>' in page
 
 
@@ -552,7 +552,7 @@ def test_several_missing_accounts_are_counted_and_named_in_ascending_order(path)
     delete_standard(db, 6805, 1600, 4400)
     page = PageSkr(db)
     assert box_text(page) == LEAD_MANY.format(n=3) + '1600 Kasse, 4400 Erlöse 19% USt, 6805 Telefon.'
-    assert the_button(page)['onclick'] == CONFIRM_MANY.format(n=3)
+    assert call(the_button(page)) == CONFIRM_MANY.format(n=3)
 
 
 @pytest.mark.parametrize('count', [19, 20, 21, 25])
@@ -564,7 +564,7 @@ def test_at_most_twenty_names_are_shown_and_the_rest_is_counted(path, seed_file,
     page = PageSkr(db)
     assert box_text(page) == paragraph(entries)
     assert (' weitere' in box_text(page)) == (count > 20)
-    assert the_button(page)['onclick'] == CONFIRM_MANY.format(n=count)
+    assert call(the_button(page)) == CONFIRM_MANY.format(n=count)
 
 
 def test_the_names_are_escaped_and_only_the_count_goes_into_the_confirmation(path, seed_tree):
@@ -577,7 +577,7 @@ def test_the_names_are_escaped_and_only_the_count_goes_into_the_confirmation(pat
     page = PageSkr(db)
     assert box_text(page) == LEAD_ONE + html.escape(f'4400 {HOSTILE}') + '.'
     assert HOSTILE not in page and '<script>alert(1)</script>' not in page
-    assert the_button(page)['onclick'] == CONFIRM_ONE           # kein Name in der Rückfrage
+    assert call(the_button(page)) == CONFIRM_ONE           # kein Name in der Rückfrage
 
 
 def test_the_box_has_no_form_and_no_link_to_the_route(path):
@@ -586,9 +586,9 @@ def test_the_box_has_no_form_and_no_link_to_the_route(path):
     page = PageSkr(db)
     dom = Dom(page)
     assert not [f for f in dom.all('form') if 'add_standard' in (f.get('action') or '')]
-    assert not [a for a in dom.all('a') if 'add_standard' in (a.get('href') or '') or 'add_standard' in (a.get('onclick') or '')]
+    assert not [a for a in dom.all('a') if 'add_standard' in (a.get('href') or '') or 'add_standard' in (call(a) or '')]
     assert 'formaction="/masterdata/skr/add_standard"' not in page
-    assert the_button(page)['onclick'].startswith('appConfirmPost(')           # nie ohne Rückfrage
+    assert call(the_button(page)).startswith('appConfirmPost(')           # nie ohne Rückfrage
 
 
 def test_viewing_the_page_writes_nothing(path):
@@ -647,7 +647,7 @@ def test_the_page_names_what_is_missing_over_http(web):
     page = get(web.port, '/masterdata/skr')
     assert page.status == 200
     assert box_text(page.text) == paragraph(web.entries)
-    assert the_button(page.text)['onclick'] == CONFIRM_MANY.format(n=3)
+    assert call(the_button(page.text)) == CONFIRM_MANY.format(n=3)
     assert shown_message(page.text) is None
 
 

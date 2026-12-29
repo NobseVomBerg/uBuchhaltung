@@ -30,7 +30,7 @@ from server.pages_masterdata import PageArticles
 from server.pages_receipts import PageReceiptEdit
 from server.pages_transactions import PageTransactions
 from tests import installation
-from tests.dom_helpers import Dom, script_file, script_names
+from tests.dom_helpers import calls, Dom, script_file, script_names
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post, send
 
 
@@ -559,7 +559,7 @@ def _calls(html, function):
 
 
 def _has_post_action(html, url):
-    return re.search(r"appConfirmPost\(\s*[\"']" + re.escape(url) + r"[\"']", html) is not None
+    return any(text.startswith(f"appConfirmPost('{url}', ") for text in calls(html))
 
 
 def test_article_list_deletes_via_post(tmp_db):
@@ -624,4 +624,4 @@ def test_header_logs_out_with_a_post_action_not_with_a_link(multi_user_mode):
     userctx.set_user("alice")
     header = Header1("dashboard")
     assert re.search(r"""href=['"]/logout""", header) is None
-    assert "appPost('/logout')" in header and "Abmelden" in header
+    assert "appPost('/logout')" in calls(header) and "Abmelden" in header

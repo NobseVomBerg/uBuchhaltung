@@ -21,7 +21,7 @@ from db.invoices import InvoiceNotDeletable
 from server import handlers
 from server.pages_contacts import PageContacts
 from server.pages_invoice import MOVEMENTS_SHOWN, PAYOUT_CONFIRM_QUESTION, PageInvoice
-from tests.dom_helpers import Dom, footer_function
+from tests.dom_helpers import calls, Dom, footer_function
 from tests.http_client import get
 from tests.invoice_world import build_world, columns, make_invoice, query_rows, run_sql, set_invoice_status
 from tests.test_invoice_refund import (CUSTOMER_TEXT, FORM_LIQUID, FORM_PURPOSE, FORM_TRANSFER, NO_NODE, REFUND_RUNNER, _node, coa, comparable, euer_on, outgoing, paid_and_cancelled,
@@ -276,7 +276,7 @@ def box(html):
 
 
 def offered(html):
-    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', html)]
+    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', ' '.join(calls(html)))]
 
 
 def test_the_page_offers_the_outgoing_movements_and_then_lists_the_payout(world):
@@ -288,7 +288,7 @@ def test_the_page_offers_the_outgoing_movements_and_then_lists_the_payout(world)
     pay_out(world, invoice, exact)
     html = PageInvoice(db, {}, invoice)
     (payment,) = db.get_invoice_payments(invoice)
-    assert offered(html) == [] and f'deletePayment({payment[0]})' in box(html) and '-119,00 €' in box(html) and 'Vollständig ausgezahlt.' in box(html)
+    assert offered(html) == [] and f'deletePayment({payment[0]})' in calls(box(html)) and '-119,00 €' in box(html) and 'Vollständig ausgezahlt.' in box(html)
     assert json.dumps(PAYOUT_CONFIRM_QUESTION)[1:20] in html
 
 

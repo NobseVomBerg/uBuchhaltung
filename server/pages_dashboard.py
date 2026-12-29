@@ -29,7 +29,7 @@ from db.euer import EUER_FILTER_SUFFIX, EUER_LINK_TEXT, euer_statement
 from db.reporting import bank_skr_numbers
 from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
 from money import fmt_eur, from_minor, round_minor, to_minor
-from .pages import Header1, Header2, Header3, Footer, script, esc as _esc
+from .pages import Header1, Header2, Header3, Footer, on, script, esc as _esc
 from .period import MONTHS_NONE, period_filter_widget
 
 # Nummer -> (Name in den Stammdaten, Beschreibung in einem Satz)
@@ -1128,11 +1128,11 @@ def _accounts_header(accounts, account_ids) -> str:
     all_selected = account_ids is None
     selected = set(account_ids or ())
     out = ('<input type="checkbox" id="account_all"' + (' checked' if all_selected else '')
-           + ' onchange="toggleAllDashAccounts()" data-shown> <label for="account_all"><strong>Alle</strong></label> &nbsp;|&nbsp; ')
+           + f' {on("change", "toggleAllDashAccounts")} data-shown> <label for="account_all"><strong>Alle</strong></label> &nbsp;|&nbsp; ')
     for account in accounts:
         account_id = int(account[0])
         checked = ' checked' if all_selected or account_id in selected else ''
-        out += (f'<input type="checkbox" id="dacct_{account_id}" value="{account_id}"{checked} onchange="syncDashAccounts()" data-shown> '
+        out += (f'<input type="checkbox" id="dacct_{account_id}" value="{account_id}"{checked} {on("change", "syncDashAccounts")} data-shown> '
                 f'<label for="dacct_{account_id}">{_esc(account[1])}</label> &nbsp; ')
     return out
 

@@ -94,6 +94,7 @@ function splitAdd() {
     splitNumbers(row);
     splitRecalc();
 }
+function splitTitle(select) { select.title = select.selectedOptions[0].text; }              // der volle Kontoname: Die schmale Spalte schneidet ihn ab
 function splitRemove(link) {
     const row = link.closest('tr');
     const drop = () => { row.remove(); splitRecalc(); };

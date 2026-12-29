@@ -27,7 +27,7 @@ import server.handlers as handlers
 import userctx
 from server.pages_invoice import CORRECT_QUESTION, PageInvoice
 from tests.document_helpers import table_rows, write_file
-from tests.dom_helpers import Dom, data_block
+from tests.dom_helpers import data_block, Dom
 from tests.invoice_world import (archived_versions, build_world, columns, make_invoice, make_payload, run_sql,
                                  save, save_open, set_invoice_status)
 
@@ -70,15 +70,14 @@ def rows_of(section, title):
 
 def download_queries(section):
     """Was die Download-Links aufrufen, als Abfrage (``{'id': [...], 'file': [...], 'year': [...]}``). Die Adresse
-    steht als JavaScript-Zeichenkette im ``onclick`` (``&`` darin als ``\\u0026``); sie wird gelesen, wie der Browser
-    sie läse."""
+    steht als JSON am Link (``&`` darin als ``\\u0026``); sie wird gelesen wie im Skript der Seite."""
     found = []
     for a in Dom(section).all('a'):
-        call = a.get('onclick', '')
-        if not call.startswith('appDownload('):
+        name, *values = json.loads(a.get('data-click', '[null]'))
+        if name != 'appDownload':
             continue
-        assert call.endswith(')') and a['href'] == 'javascript:void(0);'
-        address = json.loads(call[len('appDownload('):-1])
+        assert a['href'] == '#'
+        (address,) = values
         assert address.isascii() and "'" not in address and ' ' not in address       # alles kodiert
         assert urlsplit(address).path == '/invoice/version_download'
         found.append(parse_qs(urlsplit(address).query))

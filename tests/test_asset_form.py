@@ -23,6 +23,7 @@ import pytest
 from db import Database
 from money import to_minor
 from server import handlers
+from server.pages import on
 from server.pages_assets import plan_rows, rate_note
 from tests.document_helpers import table_rows
 from tests.dom_helpers import Dom, form_fields
@@ -614,7 +615,7 @@ def test_an_asset_can_be_deleted_from_the_list_and_an_extension_from_its_main_as
     db = site.db
     main = machine(db)
     extension = db.insert_asset('Zubehör', '2026-03-01', 500.0, 1, parent_id=main)
-    icon = "<a href='javascript:void(0)' onclick='appConfirmPost(\"/assets/delete?id={}\", \"Anlage wirklich löschen?\")' class='action-icon delete-icon' title='Löschen'>&#128465;</a>"
+    icon = f"<a href='#' {on('click', 'appConfirmPost', '/assets/delete?id=ID', 'Anlage wirklich löschen?')} class='action-icon delete-icon' title='Löschen'>&#128465;</a>".replace('ID', '{}').replace('{"', '{{"')
     assert icon.format(main) in site.page('/assets') and icon.format(extension) in site.page(f'/assets/edit?id={main}')
 
     assert refusal(site.send(f'/assets/delete?id={main}', {})) == 'Die Anlage hat Erweiterungen (Unteranlagen) – erst diese löschen.'
