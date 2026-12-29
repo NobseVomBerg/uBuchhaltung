@@ -19,7 +19,6 @@ bisherigen Zettel über alles. Auf einem Kundenzettel stehen der ganze Monat sam
 Alle Namen und Werte sind erfunden; die Einträge liegen an festen Tagen im März 2026.
 """
 import io
-import json
 import os
 import re
 import time
@@ -35,13 +34,15 @@ import userctx
 from export.pdf_worktime import (COL_X, CUSTOMER_LINE_CHARS, CUSTOMER_LINE_SIZE, CUSTOMER_LINE_WIDTH, CUSTOMER_LINE_Y,
                                  ROW_H, TABLE_TOP, customer_line, generate_worktime_pdf, info_width)
 from server import handlers
-from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, _WORKTIME_JS, customer_filter,
+from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, customer_filter,
                                    customer_query, entry_matches_customer)
-from tests.dom_helpers import Dom, data_block
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get, post
 from tests.test_copy_as_new import function_body
 from tests.test_worktime_pdf_info import _info_cells
 from tests.test_worktime_pdf_pages import (MARCH, YEAR, _cells, _data_rows, _signed, _streams, _sum_cells, _texts, _world)
+
+_WORKTIME_JS = script_file('worktime')
 
 INT64_MAX = 2 ** 63 - 1
 
@@ -318,8 +319,7 @@ def test_without_a_filter_no_address_of_the_page_names_a_customer(tmp_db):
     assert not [a for t, a in dom.tags if t == 'a' and 'customer=' in (a.get('onclick') or '')]
     buttons = [a['onclick'] for t, a in dom.tags if t == 'button' and '/worktime?from=' in (a.get('onclick') or '')]
     assert len(buttons) == 17 and not [onclick for onclick in buttons if 'customer' in onclick]     # 5 Jahre, 12 Monate
-    [script] = [script for script in dom.scripts if 'function gotoPeriod()' in script]
-    assert 'customer' not in script
+    assert 'customer' not in data_block(dom, 'PERIOD_DATA')['extra']
 
 
 def test_the_period_filter_and_the_selection_keep_the_filter_the_person_selection_drops_it(tmp_db):
@@ -328,8 +328,7 @@ def test_the_period_filter_and_the_selection_keep_the_filter_the_person_selectio
     buttons = [a['onclick'] for t, a in dom.tags if t == 'button' and '/worktime?from=' in (a.get('onclick') or '')]
     assert len(buttons) == 17                                                                        # 5 Jahre, 12 Monate
     assert all(onclick.endswith(f"&person={s.person}&customer={s.x}'") for onclick in buttons)
-    [script] = [script for script in dom.scripts if 'function gotoPeriod()' in script]          # die Von/Bis-Felder
-    assert f"+ t + '&person={s.person}&customer={s.x}';" in script
+    assert data_block(dom, 'PERIOD_DATA')['extra'] == f'&person={s.person}&customer={s.x}'          # die Von/Bis-Felder
     selects = [a['onchange'] for t, a in dom.tags if t == 'select' and a.get('onchange')]
     person_select = [onchange for onchange in selects if "this.value + '&from=" in onchange]
     assert person_select == [f"window.location.href='/worktime?person=' + this.value + '&from={MARCH[0]}&to={MARCH[1]}'"]
@@ -458,8 +457,7 @@ def test_the_edit_route_keeps_the_filter_and_preloads_the_entry_as_before(server
     response = get(server_port, f'/worktime/edit?id={s.y_work}&' + _address(s, customer=s.x))
     assert response.status == 200
     assert _listed(response.text) == [s.x_work, s.vacation]                       # die Liste folgt dem Filter …
-    preload = re.search(r'wtLoadEntry\((\{.*?\})\);', response.text)
-    entry = json.loads(preload.group(1))
+    entry = data_block(Dom(response.text), 'WT_DATA')['preload']
     assert entry['id'] == s.y_work and entry['customer'] == str(s.y)               # … der geladene Eintrag nicht
 
 

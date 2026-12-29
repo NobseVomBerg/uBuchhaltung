@@ -21,6 +21,7 @@ Anschrift. Jetzt:
 Alle Namen, Adressen und Nummern sind erfundene Testwerte.
 """
 import contextlib
+import json
 import sqlite3
 from html import unescape
 
@@ -281,12 +282,11 @@ def test_the_script_sends_only_what_the_user_changed(world):
 
 def test_the_script_sends_the_loaded_version_and_asks_before_correcting(world):
     from server.pages_invoice import CORRECT_QUESTION
-    from server.pages import script_json
     script = script_of(world)
     changes = script.split('const changes')[1].split('sendInvoice(changes')[0]
     assert "documentVersion: parseInt(document.getElementById('document_version').value)" in changes
     assert "if (Object.keys(changes).length === 2)" in changes and "'Es wurde nichts geändert.'" in changes
-    assert f"showConfirm({script_json(CORRECT_QUESTION)}, function() {{ sendInvoice(changes" in script
+    assert 'showConfirm(INVOICE_DATA.correctQuestion, function() { sendInvoice(changes' in script and json.dumps(CORRECT_QUESTION, ensure_ascii=False) in script
     assert "if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;" \
         in script
     assert 'Berichtigt: Fassung' in script                                  # die Maske sagt, dass es eine neue gibt

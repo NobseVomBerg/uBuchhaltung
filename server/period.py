@@ -23,12 +23,12 @@ Knöpfe sind höher, die Querlinie unter den Menüzeilen spränge. Es gibt drei 
 """
 import calendar
 import html
-import json
 from datetime import datetime, date
 from urllib.parse import quote
 from http.cookies import SimpleCookie
 
 from db.dates import iso_day
+from .pages import script
 
 # Monats-Kurzlabels (wie in pages_worktime.py)
 _MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
@@ -183,38 +183,6 @@ def period_month(date_from, date_to, today: date) -> tuple[int, int]:
     return year, month
 
 
-# Das Skript der Felder Von und Bis (``gotoPeriod`` mit der Adresse der Seite steht im Widget). Ein Tag aus dem Kalender lädt gleich; beim Tippen meldet der Browser
-# nach jeder Ziffer ein anderes gültiges Datum, geladen wird dann erst mit Enter oder wenn beide Felder verlassen sind. Verlassen durch einen Druck auf einen Knopf oder
-# Link: Der gilt, die Seite lädt nicht – sonst ginge der Klick ins Leere, oder eine Maske, die er abschickt, verlöre ihre Antwort. Die Felder zeigen immer
-# den Zeitraum der Seite, solange niemand in ihnen steht.
-_FIELDS_JS = f'''
-        var periodTyped = false, periodPressed = null;
-        function periodFields() {{ return [document.getElementById('dateFrom'), document.getElementById('dateTo')]; }}
-        function periodWrong() {{ return periodFields().find(function (field) {{ return !field.checkValidity(); }}); }}
-        function periodLeft(event) {{
-            var fields = periodFields(), wrong = periodWrong();
-            if (fields.includes(event.relatedTarget) || document.activeElement === event.target) return;      /* noch in der Zeile, oder nur das Fenster gewechselt */
-            if (!wrong && !periodPressed) {{ gotoPeriod(); return; }}
-            if (fields.some(function (field) {{ return field.value !== field.defaultValue; }})) appMsg(wrong ? {json.dumps(WRONG_DATE, ensure_ascii=False)} : {json.dumps(NOT_TAKEN, ensure_ascii=False)}, 'warn');
-            fields.forEach(function (field) {{ field.value = field.defaultValue; }});
-        }}
-        document.addEventListener('pointerdown', function (event) {{
-            periodTyped = false;
-            periodPressed = event.target.closest('a, button, input[type="submit"], input[type="button"], [onclick], .split-row, #transactionsTable .split-toggle-icon');
-        }}, true);
-        periodFields().forEach(function (field) {{
-            field.addEventListener('keydown', function (event) {{
-                if (event.key !== 'Enter') {{ periodTyped = true; periodPressed = null; }}
-                else if (periodWrong()) periodWrong().reportValidity();
-                else gotoPeriod();
-            }});
-            field.addEventListener('change', function () {{                 /* liegt Von nach Bis, fehlt noch das andere Feld */
-                if (!periodTyped && !periodWrong() && periodFields()[0].value <= periodFields()[1].value) gotoPeriod();
-            }});
-            field.addEventListener('blur', periodLeft);
-        }});'''
-
-
 def period_filter_widget(date_from: str, date_to: str, base_path: str,
                          num_years: int = YEAR_BUTTONS, extra_params: dict | None = None,
                          months: str = MONTHS_TOGGLE, today: date | None = None) -> str:
@@ -224,7 +192,7 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
     Invoice, WorkTimes, Trips und die Auswertungen BWA, EÜR, Summen- und Saldenliste,
     Liquidität, Umsatzsteuer-Voranmeldung). Datums-/Jahres-/Monatswechsel lösen einen Server-Reload aus
     (``base_path?from=..&to=..``), sodass nur der gewählte Zeitraum geladen/gerendert wird; ein getipptes Datum
-    erst mit Enter oder beim Verlassen der beiden Felder (``_FIELDS_JS``).
+    erst mit Enter oder beim Verlassen der beiden Felder (``static/js/period.js``).
     Die Zeile steht so auf jeder Seite in derselben Höhe – deshalb nie ein eigenes Formular
     mit Auswahlfeldern oder farbigen Knöpfen an ihrer Stelle.
 
@@ -260,8 +228,8 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
                             der Jahres-Buttons und bei ``months='always'`` den Monat
 
     Returns:
-        HTML-Fragment (rowWithObjects mit Inputs/Buttons) inkl. einmaligem
-        Helper-JS. Wird von der Seite in Header3(...) eingebettet.
+        HTML-Fragment (rowWithObjects mit Inputs/Buttons) samt seinem Skript.
+        Wird von der Seite in Header3(...) eingebettet.
     """
     if months not in (MONTHS_TOGGLE, MONTHS_ALWAYS, MONTHS_NONE):
         raise ValueError(f'Unbekannte Art der Monats-Buttons: {months!r}')
@@ -329,9 +297,4 @@ def period_filter_widget(date_from: str, date_to: str, base_path: str,
         </div>
         <div>{year_buttons}</div>{month_div}
     </div>
-    <script>
-        function gotoPeriod() {{
-            const [from, to] = periodFields(), f = from.value, t = to.value;
-            if (f !== from.defaultValue || t !== to.defaultValue) window.location.href = '{url_base}?from=' + f + '&to=' + t + '{extra_qs}';
-        }}{_FIELDS_JS}
-    </script>'''
+''' + script('period', path=url_base, extra=extra_qs, wrongDate=WRONG_DATE, notTaken=NOT_TAKEN)

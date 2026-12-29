@@ -43,7 +43,7 @@ from db.contacts import ContactRefused
 from server import handlers, receipt_files, upload_handler
 from server.pages_masterdata import PageArticleEdit, PageArticles
 from tests.document_helpers import make_books
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import get, own_origin, post
 
 DAY = '2026-03-04'
@@ -96,19 +96,6 @@ def assert_no_leak(text):
     """Kein Python-/SQLite-Fehlertext, kein Ablauf (Traceback) und kein Dateipfad in einer Antwort."""
     for leak in LEAKS:
         assert leak not in text, (leak, text)
-
-
-def shown_message(text):
-    """Meldung und Art aus dem ``appMsg(…)``-Aufruf einer Seite. Die Meldung steht als JSON im Skriptblock, die Art je nach
-    Seite in einfachen oder doppelten Anführungszeichen."""
-    for script in Dom(text).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            message, end = json.JSONDecoder().raw_decode(script, found.end())
-            kind = re.match(r""",['"](\w+)['"]\);""", script[end:])
-            assert kind, script[end:end + 40]
-            return [message, kind.group(1)]
-    raise AssertionError('kein appMsg-Aufruf in der Seite')
 
 
 def q(message, safe=''):

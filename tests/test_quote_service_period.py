@@ -32,7 +32,7 @@ from export.pdf_quote import generate_quote_pdf
 from server.pages import script_json
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document, set_column
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, data_line, Dom
 from tests.invoice_world import build_world, columns, snapshot
 from tests.test_invoice_save_due_date import MISSING, UNUSABLE_DAYS
 from tests.test_mixed_tax_mask import NO_NODE, run_mask, sent_payload
@@ -313,7 +313,7 @@ def test_the_script_names_both_values_in_the_payload_and_checks_the_period_with_
     assert "const deliveryDate = document.getElementById('delivery_date').value;" in script
     assert "const serviceDateEnd = document.getElementById('service_date_end').value;" in script
     assert 'deliveryDate: deliveryDate || null,' in script and 'serviceDateEnd: serviceDateEnd || null,' in script
-    assert script_json(SERVICE_PERIOD_MESSAGE) in script and '__SERVICE_PERIOD_MESSAGE__' not in script
+    assert 'showMessage(QUOTE_DATA.servicePeriodMessage' in script and script_json(SERVICE_PERIOD_MESSAGE) in data_line(script)
 
 
 @NO_NODE

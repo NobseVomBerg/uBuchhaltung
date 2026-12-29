@@ -18,8 +18,13 @@ import re
 import pytest
 
 from server import handlers
-from server.pages_trips import PageTrips, _TRIPS_JS
-from server.pages_worktime import PageWorkTimes, _WORKTIME_JS
+from server.pages_trips import PageTrips
+from server.pages_worktime import PageWorkTimes
+from tests.dom_helpers import script_file
+
+_WORKTIME_JS = script_file('worktime')
+
+_TRIPS_JS = script_file('trips')
 
 PERIOD = {'date_from': '2026-03-01', 'date_to': '2026-03-31'}
 
@@ -32,7 +37,7 @@ def person(tmp_db):
 
 def function_body(script, name):
     """Der Rumpf einer Funktion des Skripts (bis zur nächsten Zeile, die mit ``}`` beginnt)."""
-    found = re.search(r'(?ms)^function ' + re.escape(name) + r'\(\) \{\n(.*?)^\}', script)
+    found = re.search(r'(?ms)^function ' + re.escape(name) + r'\([\w, ]*\) \{\n(.*?)^\}', script)
     assert found, f'{name} fehlt'
     return found.group(1)
 
@@ -62,9 +67,10 @@ def test_the_trips_page_no_longer_saves_a_copy_at_once(tmp_db, person):
 
 @pytest.mark.parametrize('script, prefix', [(_WORKTIME_JS, 'wt'), (_TRIPS_JS, 'tr')])
 def test_the_copy_button_shows_only_while_an_entry_is_loaded(script, prefix):
-    body = function_body(script, f'{prefix}CheckDirty')
-    assert f"const editing = !!document.getElementById('{prefix}Id').value;" in body
-    assert f"document.getElementById('{prefix}CopyBtn').style.display = editing ? '' : 'none';" in body
+    assert f"function {prefix}CheckDirty() {{ entryButtons('{prefix}', " in script
+    body = function_body(script_file('entry_mask'), 'entryButtons')
+    assert "const editing = !!document.getElementById(prefix + 'Id').value;" in body
+    assert "document.getElementById(prefix + 'CopyBtn').style.display = editing ? '' : 'none';" in body
 
 
 def test_copying_a_worktime_entry_only_turns_the_form_into_a_new_entry_of_today():

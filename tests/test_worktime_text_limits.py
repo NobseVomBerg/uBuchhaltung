@@ -26,7 +26,7 @@ import pytest
 
 from server import handlers, pages_worktime
 from server.pages_worktime import LOCATION_MAX_LENGTH, PAUSE_TEXT_MAX_LENGTH, PageWorkTimes
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, shown_message
 from tests.entry_form_helpers import bank_account
 from tests.http_client import get, post
 
@@ -297,7 +297,7 @@ def test_the_server_refuses_over_both_routes_and_shows_the_sentence(server_port,
     page = get(server_port, refused.headers['Location'])
     assert page.status == 200
     if route.startswith('/worktime'):
-        assert app_msg_arguments(Dom(page.text)) == [sentence, 'error']
+        assert shown_message(page.text) == [sentence, 'error']
     else:
         assert sentence in page.text.replace('&#x27;', "'")
     accepted = post(server_port, route, form={**form, field: 'x' * (300 if field == 'pause_text' else 200)})

@@ -28,7 +28,7 @@ from server.pages_masterdata import PageSkr
 from server.pages_receipts import PageReceipts
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure, data_block
+from tests.dom_helpers import assert_same_structure, data_block, Dom, shown_message
 from tests.http_client import get, post
 
 PAYLOAD = '</script><img src=x onerror=alert(1)>'
@@ -87,7 +87,7 @@ def test_the_error_parameter_cannot_close_the_script_block(server_port, person, 
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text
     # Die Meldung kommt trotzdem unverändert beim Nutzer an
-    assert app_msg_arguments(Dom(hostile.text)) == [PAYLOAD, 'error']
+    assert shown_message(hostile.text) == [PAYLOAD, 'error']
 
 
 @pytest.mark.parametrize('page', ['/trips', '/worktime'])
@@ -95,7 +95,7 @@ def test_the_error_parameter_survives_exotic_characters(server_port, person, pag
     message = 'Fehler: <b>fett</b> & "zitiert" \'einfach\' \u2028 Umlaut äöü 日本\nzweite Zeile'
     resp = get(server_port, f'{page}?{encode(error=message)}')
     assert resp.status == 200
-    assert app_msg_arguments(Dom(resp.text)) == [message, 'error']
+    assert shown_message(resp.text) == [message, 'error']
 
 
 def _pages(db, person, trip, worktime):
@@ -166,30 +166,29 @@ def test_skr_message_with_a_script_end_tag_cannot_close_the_block(tmp_db):
     benign = PageSkr(tmp_db, msg='Normale Meldung', msg_type='info')
     assert_same_structure(hostile, benign)
     assert '</script><img' not in hostile and '<img src=x onerror=alert(1)>' not in hostile
-    assert app_msg_arguments(Dom(hostile)) == [PAYLOAD, 'info']
+    assert shown_message(hostile) == [PAYLOAD, 'info']
 
 
 def test_skr_message_type_cannot_close_the_block_either(tmp_db):
     hostile = PageSkr(tmp_db, msg='Meldung', msg_type="');</script><img src=x onerror=alert(1)>")
     assert_same_structure(hostile, PageSkr(tmp_db, msg='Meldung', msg_type='error'))
     assert '</script><img' not in hostile
-    assert app_msg_arguments(Dom(hostile)) == ['Meldung', "');</script><img src=x onerror=alert(1)>"]
+    assert shown_message(hostile) == ['Meldung', "');</script><img src=x onerror=alert(1)>"]
 
 
 @pytest.mark.parametrize('msg_type', ['info', 'error', 'warn'])
 def test_skr_message_reaches_the_page_unchanged(tmp_db, msg_type):
     """Umlaute, Hochkomma, Rückstrich und Zeilenumbruch kommen so an, wie sie gespeichert sind."""
     html = PageSkr(tmp_db, msg=NORMAL_MESSAGE, msg_type=msg_type)
-    assert app_msg_arguments(Dom(html)) == [NORMAL_MESSAGE, msg_type]
-    assert "DOMContentLoaded" in html
+    assert shown_message(html) == [NORMAL_MESSAGE, msg_type]
 
 
 def test_skr_without_a_message_has_no_message_call(tmp_db):
-    assert not [s for s in Dom(PageSkr(tmp_db)).scripts if 'function(){appMsg(' in s]
+    assert shown_message(PageSkr(tmp_db)) is None
 
 
 def test_skr_message_defaults_to_the_info_type(tmp_db):
-    assert app_msg_arguments(Dom(PageSkr(tmp_db, msg='Hinweis', msg_type=None))) == ['Hinweis', 'info']
+    assert shown_message(PageSkr(tmp_db, msg='Hinweis', msg_type=None)) == ['Hinweis', 'info']
 
 
 def test_skr_message_over_http(server_port, auto_login):
@@ -198,16 +197,16 @@ def test_skr_message_over_http(server_port, auto_login):
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == [PAYLOAD, 'info']
+    assert shown_message(hostile.text) == [PAYLOAD, 'info']
 
 
 def test_skr_message_with_type_over_http(server_port, auto_login):
     resp = get(server_port, f'/masterdata/skr?{encode(msg=NORMAL_MESSAGE, type="error")}')
     assert resp.status == 200
-    assert app_msg_arguments(Dom(resp.text)) == [NORMAL_MESSAGE, 'error']
+    assert shown_message(resp.text) == [NORMAL_MESSAGE, 'error']
     hostile = get(server_port, f'/masterdata/skr?{encode(msg="x", type=PAYLOAD)}')
     assert hostile.status == 200 and '</script><img' not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == ['x', PAYLOAD]
+    assert shown_message(hostile.text) == ['x', PAYLOAD]
 
 
 def test_skr_literal_payload_in_the_address(server_port, auto_login):
@@ -215,7 +214,7 @@ def test_skr_literal_payload_in_the_address(server_port, auto_login):
     resp = get(server_port, '/masterdata/skr?msg=</script><img%20src=x%20onerror=alert(1)>')
     assert resp.status == 200
     assert '</script><img' not in resp.text
-    assert app_msg_arguments(Dom(resp.text)) == [PAYLOAD, 'info']
+    assert shown_message(resp.text) == [PAYLOAD, 'info']
 
 
 # ── „Löschen“-Link der Belegliste ────────────────────────────────────────────

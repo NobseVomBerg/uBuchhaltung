@@ -17,7 +17,7 @@ from db import Database
 from db.tax_rates import FIXED_TAX_BPS
 from tax_groups import EXEMPT, MAX_LABEL_LENGTH, MAX_REASON_LENGTH, MIXED_TAX_RATES, STANDARD, bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
+from .pages import Header1, Header2, Header3, Footer, message, esc as _esc
 
 
 def _percent_list(percents):
@@ -187,8 +187,6 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
     </div><!-- Ende gridRightCol -->
     </div><!-- Ende grid2Cols -->
     '''
-    if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+    s += message(err)
     s += Footer()
     return s

@@ -43,7 +43,7 @@ from db.invoice_lock import (CANCEL_VIA_STORNO_MESSAGE, CHANGED_MESSAGE, CLOSED_
 from export.invoice_files import generate_invoice_documents
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import post_json, row, stored_documents
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, inlined
 from tests.invoice_world import (GROSS, add_payment, booking_count, build_world, columns, finance,
                                  force_status, make_invoice, make_payload, run_sql, save, save_raw,
                                  set_invoice_status, snapshot)
@@ -1019,7 +1019,7 @@ def test_the_status_select_offers_only_the_allowed_targets(world, status, paymen
 
 
 def test_the_form_script_sends_only_the_open_fields_of_a_locked_invoice(world):
-    html = PageInvoice(world.db, {}, make_invoice(world, 'sent'))
+    html = inlined(PageInvoice(world.db, {}, make_invoice(world, 'sent')))
     script = html.split('function saveInvoice()')[1].split('function generatePDF')[0]
     reduced = script.split("document.getElementById('invoice_locked').value === 'true'")[1].split('return;')[0]
     for key in ('invoiceId', 'paymentTerms', 'orderNumber', 'buyerReference', 'deliveryDate'):

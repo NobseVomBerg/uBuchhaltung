@@ -4,7 +4,7 @@
 """Eine ausgelieferte Seite bedienen, ohne Browser: ihr HTML als kleines DOM (``tests/js_dom.py``) in Node, ihre Skripte unverändert, ihre Anfragen
 an den echten Server.
 
-``use_page(tmp_path, port, path, program)`` holt die Seite, führt alle ihre Skripte aus, meldet ``DOMContentLoaded`` und lässt dann ``program`` laufen – den
+``use_page(tmp_path, port, path, program)`` holt die Seite, holt ihre Skripte und führt sie aus, meldet ``DOMContentLoaded`` und lässt dann ``program`` laufen – den
 Rumpf einer ``async``-Funktion, die die Seite bedient und in ``out`` ablegt, was geprüft wird. Zurück kommt ``out``. Das Programm kennt neben allem, was die
 Skripte der Seite global anlegen:
 
@@ -21,11 +21,13 @@ Skripte der Seite global anlegen:
   Seite, steht das Ziel in ``out.went``; lädt es sie neu, zählt ``out.reloaded``;
 * ``asked()`` – der Text der offenen Rückfrage, ``null`` ohne eine; ``agree()`` – ihr „OK“;
 * ``message()`` – der Text der Meldung am Seitenrand; ``out.posts`` – die abgeschickten Anfragen (Adresse, Felder);
+* ``beforeScript`` – eine Funktion, die das Programm setzen kann: Sie läuft vor jedem Skript, das ein Skript nachlädt, mit dessen Adresse. Wirft sie, ließ es sich nicht laden;
 * ``click(ziel, tasten)`` – ein Klick auf dieses Element (etwa mit ``{ctrlKey: true}``); ``fetched()`` – die Adressen, die ihre Skripte bis dahin geholt haben; ``out.sent`` –
   wohin ein Formular ging, das ein Skript selbst gebaut hat (``appPost``).
 
 Markup setzt ein Skript nie direkt ein (``innerHTML = …`` wirft, ``tests/js_dom.py``). Fertiges HTML des Servers – eine Antwort oder ein Datenblock der Seite (``<script type="text/html">``)
-– liest es mit ``DOMParser`` und holt die Knoten mit ``document.importNode`` herüber. Skripte darin laufen nicht; eines, das mit ``createElement`` entsteht und eingesetzt wird, läuft.
+– liest es mit ``DOMParser`` und holt die Knoten mit ``document.importNode`` herüber. Skripte darin laufen nicht; eines, das mit ``createElement`` entsteht und eingesetzt wird, läuft,
+sobald es geladen ist. Skript im Quelltext der Seite ist ein Fehler: Es steht in Dateien (``static/js``).
 
 Ein Feld gehört wie im Browser dem Formular, das beim Lesen offen war – auch außerhalb seines Teilbaums. Zahl-, Datums- und Uhrzeitfelder verwerfen, was sie
 nicht lesen; eine Auswahl ohne passenden Eintrag ist leer und wird nicht mitgeschickt. Ohne Node überspringt ``NO_NODE`` den Test.
@@ -107,17 +109,18 @@ function asControl(element) {
   }});
 }
 
+['focus', 'blur', 'scrollIntoView'].forEach(name => { MiniElement.prototype[name] = () => {}; });
 function grow(parent, node) {
   if (typeof node === 'string') { parent.append(document.createTextNode(node)); return; }
   const element = document.createElement(node.tag);
   for (const [name, value] of node.attrs) element.setAttribute(name, value === null ? '' : value);
-  element.focus = element.blur = element.scrollIntoView = () => {};
   element.cloneNode = () => { const holder = document.createElement('div'); grow(holder, node); const copy = holder.children[0]; copy.remove(); return copy; };
   Object.defineProperty(element, 'hidden', {get: () => element.hasAttribute('hidden'), set: on => (on ? element.setAttribute('hidden', '') : element.removeAttribute('hidden'))});
   parent.append(element);
   if (node.tag === 'script') {
     element.append(...node.children);
-    if (!element.getAttribute('type')) scripts.push(element.textContent);         // sonst ein Datenblock
+    if (element.hasAttribute('src')) scripts.push(element.getAttribute('src'));
+    else if (!element.getAttribute('type')) throw new Error('Skript im Quelltext der Seite: ' + element.textContent.slice(0, 80));         // sonst Daten
     return;
   }
   if (node.tag === 'meta') attribute(element, 'content');
@@ -205,8 +208,18 @@ document.createElement = tag => {                              // ein Formular, 
 MiniElement.prototype.replaceWith = function (node) {
   this.parentNode.insertBefore(node, this);
   this.remove();
-  if (node.localName === 'script' && !node.getAttribute('type')) vm.runInContext(node.textContent, context);
+  if (node.localName === 'script' && node.async !== false) throw new Error('Skript ohne async = false: In welcher Reihenfolge es läuft, wäre Zufall');
+  if (node.localName !== 'script') return;
+  const run = loading.then(() => { if (sandbox.beforeScript) sandbox.beforeScript(node.src); return execute(node.src); }).then(() => node.onload && node.onload(), error => { if (!node.onerror) throw error; node.onerror(error); });
+  loading = run; open.add(run); run.finally(() => open.delete(run));
 };
+// Skripte kommen vom Server und laufen nacheinander – auch die der Maske, die der Stift einsetzt: erst nach dem Code, der sie einsetzt
+let loading = Promise.resolve();
+async function execute(src) {
+  const answer = await fetch(new URL(src, scenario.base), {headers: scenario.headers});
+  if (!answer.ok) throw new Error(src + ': ' + answer.status);
+  vm.runInContext(await answer.text(), context, src);
+}
 Object.defineProperty(MiniElement.prototype, 'nextElementSibling', {get() { const all = this.parentNode.children; return all[all.indexOf(this) + 1] || null; }});
 Object.defineProperty(MiniElement.prototype, 'cellIndex', {get() { return this.parentNode.children.indexOf(this); }});
 Object.defineProperty(MiniElement.prototype, 'title', {get() { return this.getAttribute('title') || ''; }, set(text) { this.setAttribute('title', text); }});
@@ -292,7 +305,7 @@ sandbox.window = sandbox;
 const context = vm.createContext(sandbox);
 scenario.tree.forEach(node => grow(document.body, node));
 (async () => {
-  scripts.forEach(script => vm.runInContext(script, context));
+  for (const src of scripts) await execute(src);
   (document.listeners.DOMContentLoaded || []).forEach(listener => listener({type: 'DOMContentLoaded'}));
   if (scenario.restored) {
     Object.entries(scenario.restored).forEach(([id, value]) => { document.getElementById(id)[typeof value === 'boolean' ? 'checked' : 'value'] = value; });

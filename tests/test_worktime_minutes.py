@@ -29,7 +29,7 @@ import pytest
 from server.handlers import handle_add_worktime, handle_update_worktime
 from server.pages_worktime import (PageWorkTimes, clock_minutes, compute_hours, compute_minutes,
                                    crosses_midnight, format_hours)
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import get, post
 
 TIME_ERROR = 'Bitte die Uhrzeit als HH:MM angeben.'
@@ -278,7 +278,7 @@ def test_the_refusal_reaches_the_page_as_a_message_and_saves_nothing(server_port
     assert resp.status == 303
     page = get(server_port, resp.headers['Location'])
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == [TIME_ERROR, 'error']
+    assert shown_message(page.text) == [TIME_ERROR, 'error']
     assert db.fetch_worktimes(person) == []
     # Gegenprobe: dieselbe Anfrage mit gültiger Zeit speichert und zeigt keine Meldung
     resp = post(server_port, '/worktime/add', form={**form, 'end_time': '16:00'})

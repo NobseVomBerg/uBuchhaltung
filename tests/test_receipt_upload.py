@@ -46,11 +46,10 @@ from server import receipt_files
 from server.app import MAX_UPLOAD_BODY
 from server.handlers import (RECEIPT_FILE_STAYS, RECEIPT_KEPT_IN_USE, RECEIPT_KEPT_NO_COUNTER, RECEIPT_KEPT_NOT_LAST, RECEIPT_NUMBER_GIVEN, RECEIPT_NUMBER_NEXT,
                              RECEIPT_NUMBER_OF_YEAR, RECEIPT_RENUMBERED, receipt_update_message)
-from server.pages import script_json
 from server.upload_handler import (MAX_RECEIPT_FILES, RECEIPT_EMPTY_FILE, RECEIPT_NO_NUMBER_HINT, RECEIPT_STATEMENT_HINT,
                                    RECEIPT_TOO_MANY_FILES, RECEIPT_UPLOAD_FAILED, RECEIPTS_DEMO_REFUSED)
 from tests import installation
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, inlined, script_file, script_names, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post, send
 from tests.test_backup_download import make_symlink
 from tests.test_body_limits import assert_closed, exchange
@@ -880,13 +879,14 @@ def test_in_demo_mode_the_page_shows_the_sentence_instead_of_the_drop_zone(serve
     page = get(server_port, '/receipts').text
     assert RECEIPTS_DEMO_REFUSED in page
     assert 'id="dropZone"' not in page and 'id="fileInput"' not in page and '/receipts/upload' not in page
-    assert 'uploadFiles' not in page
+    assert 'receipt_upload' not in script_names(page)
     assert 'id="receiptForm"' in page                                       # das Formular für Papierbelege bleibt
 
 
 def test_outside_the_demo_the_page_posts_to_the_new_route_and_takes_every_kind_of_file(server_port, auto_login):
     page = get(server_port, '/receipts').text
-    assert RECEIPTS_DEMO_REFUSED not in page and "fetch('/receipts/upload'" in page and '/upload_receipts' not in page
+    assert RECEIPTS_DEMO_REFUSED not in page and 'receipt_upload' in script_names(page)
+    assert "fetch('/receipts/upload'" in script_file('receipt_upload') and '/upload_receipts' not in inlined(page)
     field = Dom(page).one('input', id='fileInput')
     assert 'accept' not in field and 'multiple' in field                      # jede Datei, mehrere auf einmal
 
@@ -944,7 +944,7 @@ def test_a_receipt_of_last_year_says_which_number_it_got_instead_of_the_one_show
     response = add_receipt(server_port, circle, number=number, number_suggestion=suggestion, date='2025-12-28')
     note = RECEIPT_NUMBER_OF_YEAR.format(new='25B001', shown='26B001')
     assert response.headers['Location'] == '/receipts?msg=' + quote(note, safe='')
-    assert f'appMsg({script_json(note)},"info",true)' in get(server_port, response.headers['Location']).text
+    assert shown_message(get(server_port, response.headers['Location']).text) == [note, 'info', True]
     assert [row[1] for row in circle.db.fetch_receipts()] == ['25B001'] and counters(circle.db) == {2025: 1, 2026: 0}
 
 
@@ -991,16 +991,16 @@ def test_a_new_receipt_that_the_list_does_not_show_is_named_with_its_day(server_
     note = RECEIPT_NUMBER_OF_YEAR.format(new='25B001', shown='26B001')
     assert response.headers['Location'] == f'/receipts?msg={quote(note, safe="")}&saved=2025-12-28'
     list_2026 = response.headers['Location'] + '&from=2026-01-01&to=2026-12-31'
-    assert app_msg_arguments(Dom(get(server_port, list_2026).text)) == [note + ' ' + OUTSIDE.format(day='28.12.2025'), 'info', True]     # EINE Meldung
+    assert shown_message(get(server_port, list_2026).text) == [note + ' ' + OUTSIDE.format(day='28.12.2025'), 'info', True]     # EINE Meldung
     list_2025 = response.headers['Location'] + '&from=2025-01-01&to=2025-12-31'
-    assert app_msg_arguments(Dom(get(server_port, list_2025).text)) == [note, 'info', True]              # dort steht er: der zweite Satz entfällt
+    assert shown_message(get(server_port, list_2025).text) == [note, 'info', True]              # dort steht er: der zweite Satz entfällt
 
 
 def test_the_note_about_the_day_stands_alone_when_the_number_is_the_one_shown(server_port, circle):
     response = add_receipt(server_port, circle, number='26B001', number_suggestion='26B001', **{'from': '2026-05-01', 'to': '2026-05-31'})
     assert response.headers['Location'] == f'/receipts?saved={DAY}'
     page = Dom(get(server_port, response.headers['Location'] + '&from=2026-05-01&to=2026-05-31').text)
-    assert app_msg_arguments(page) == [OUTSIDE.format(day='04.03.2026'), 'info', True]
+    assert shown_message(page) == [OUTSIDE.format(day='04.03.2026'), 'info', True]
     inside = add_receipt(server_port, circle, number='26B002', number_suggestion='26B002', **YEAR_2026)
     assert inside.headers['Location'] == '/receipts'
 
@@ -1151,7 +1151,7 @@ def test_the_route_sends_the_note_about_the_new_number_and_the_page_shows_it_as_
     assert response.status == 303 and response.headers['Location'] == '/receipts?msg=' + quote(note, safe='')
     assert circle.db.fetch_receipts()[0][1:] == ('25B001', '2025-12-31', 'rechnung.pdf', 'Belege/2025/25B001_rechnung.pdf', '')
     assert files_in(belege()) == ['2025/25B001_rechnung.pdf'] and counters(circle.db) == {2025: 1, 2026: 0}
-    assert f'appMsg({script_json(note)},"info",true)' in get(server_port, response.headers['Location']).text            # ohne Zeitgeber
+    assert shown_message(get(server_port, response.headers['Location']).text) == [note, 'info', True]
     assert note not in get(server_port, '/receipts').text                                                # ohne ``msg`` keine Meldung
 
 
@@ -1498,8 +1498,8 @@ def test_the_message_of_the_list_page_is_escaped_cut_to_500_characters_and_stays
     text = hostile + 'x' * 600
     page = get(server_port, '/receipts?msg=' + quote(text, safe='')).text
     assert hostile not in page and '<img src=x' not in page and Dom(page).all('img') == []
-    assert app_msg_arguments(Dom(page)) == [text[:500], 'info', True]                                    # maskiert, gekürzt, ohne Zeitgeber
-    assert not [s for s in Dom(get(server_port, '/receipts').text).scripts if 'function(){appMsg(' in s]       # ohne ``msg`` keine Meldung
+    assert shown_message(page) == [text[:500], 'info', True]                                    # maskiert, gekürzt, ohne Zeitgeber
+    assert shown_message(get(server_port, '/receipts').text) is None       # ohne ``msg`` keine Meldung
 
 
 READ_SENTENCE = 'Beleg hochgeladen. Das Datum stammt aus der Datei – bitte Datum und Nummer prüfen.'

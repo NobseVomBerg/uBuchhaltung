@@ -644,7 +644,7 @@ def test_a_sent_invoice_offers_both_ways_of_cancelling(world):
     assert json.dumps(reissue_question('T-100'), ensure_ascii=False) in script
     assert json.dumps(cancel_question('T-100'), ensure_ascii=False) in script
     assert 'invoiceId: invId, date: day' in script and 'reissue: true' in script
-    assert 'function reissueInvoice(' not in html
+    assert 'reissueInvoice(' not in html                     # kein Knopf dafür
     # ein Entwurf und eine Stornorechnung bieten weder das eine noch das andere an
     credit = cancel(world, sent(world, number='T-401')).storno_id
     for page in (PageInvoice(world.db, {}, make_invoice(world, 'draft', number='T-400')),
@@ -707,24 +707,6 @@ def test_the_pages_escape_numbers_and_never_offer_actions_for_the_wrong_document
     sent_page = PageInvoice(world.db, {}, sent(world, number='T-<u>z'))
     script = next(s for s in Dom(sent_page).scripts if 'function cancelInvoice(' in s)
     assert '<u>' not in script and 'T-\\u003cu\\u003ez' in script
-
-
-@NO_NODE
-def test_every_new_script_block_parses(world, monkeypatch, tmp_path):
-    import subprocess
-    from tests.test_invoice_storno import NODE
-    r1 = sent(world)
-    s1 = cancel(world, r1, '2026-07-02')
-    draft = reissue(world.db, r1, monkeypatch)
-    alt = sent(world, number='T-101')
-    world.db.update_invoice_status(alt, 'cancelled')
-    pages = [PageInvoice(world.db, {}, i) for i in (r1, s1.storno_id, draft, alt, sent(world, number='T-102'))]
-    for number, html in enumerate(pages):
-        for index, block in enumerate(Dom(html).scripts):
-            source = tmp_path / f'page{number}_{index}.js'
-            source.write_text(block.split('</script>')[0], encoding='utf-8')
-            done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-            assert done.returncode == 0, f'Seite {number}, Block {index}: {done.stderr}'
 
 
 SCRIPT_RUNNER = r"""

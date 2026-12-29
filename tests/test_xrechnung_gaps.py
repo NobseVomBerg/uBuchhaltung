@@ -40,6 +40,7 @@ from export.invoice_files import generate_invoice_documents, stored_invoice_path
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import (CUSTOMER, INVOICE_NUMBER, add_contacts, add_document, make_books, post_action, row,
                                     set_column, write_file, XML_PATH)
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get
 from tests.invoice_world import save_open
 from tests.shortcuts import generate_cii, generate_xrechnung
@@ -51,6 +52,11 @@ UBL = {'cac': 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateCompo
        'cbc': 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'}
 XRECHNUNG_SENTENCE = 'XRechnung (XML) nicht erstellt – es fehlt: '
 PDF_SENTENCE = 'Die E-Rechnung im PDF ist unvollständig – es fehlt: '
+
+
+def send_question(page):
+    """Was die Seite einer Rechnung vor dem Versenden fragt, oder ``None``."""
+    return data_block(Dom(page), 'INVOICE_ACTIONS')['sendQuestion']
 
 
 @pytest.fixture
@@ -238,8 +244,7 @@ def test_the_page_names_the_hash_in_the_row_and_in_the_question(world):
     html = PageInvoice(world.db, {}, invoice_id)
 
     assert f'<tr><td>E-Rechnung:</td><td>Für die XRechnung fehlt: {HASH_IN_PAYMENT_TERMS_GAP}.</td></tr>' in html
-    assert (f'const einvoiceSendQuestion = "Die XRechnung wird nicht erstellt – es fehlt: {HASH_IN_PAYMENT_TERMS_GAP}. '
-            'Trotzdem versenden?";') in html
+    assert send_question(html) == f'Die XRechnung wird nicht erstellt – es fehlt: {HASH_IN_PAYMENT_TERMS_GAP}. Trotzdem versenden?'
 
 
 def test_several_gaps_are_named_together_in_a_fixed_order_each_in_one_sentence(world):
@@ -482,7 +487,7 @@ def test_the_page_shows_the_row_and_asks_only_while_the_invoice_can_still_be_cha
 
     assert ('E-Rechnung:' in html) is shown
     assert ('Telefon der eigenen Firma' in html) is shown
-    assert ('const einvoiceSendQuestion = null;' in html) is not shown
+    assert (send_question(html) is not None) is shown
 
 
 def test_the_page_has_no_row_for_a_complete_invoice_a_new_one_and_a_credit_note(world):
@@ -513,10 +518,9 @@ def test_a_draft_with_a_gap_asks_before_sending_and_a_complete_one_does_not(worl
     complete = _invoice(world, '26R002')
 
     gapped_page = PageInvoice(world.db, {}, gapped)
-    assert ('const einvoiceSendQuestion = "Die XRechnung wird nicht erstellt – es fehlt: Telefon der eigenen Firma. '
-            'Trotzdem versenden?";') in gapped_page
-    assert 'if (ns === \'sent\' && einvoiceSendQuestion)' in gapped_page
-    assert 'const einvoiceSendQuestion = null;' in PageInvoice(world.db, {}, complete)
+    assert send_question(gapped_page) == 'Die XRechnung wird nicht erstellt – es fehlt: Telefon der eigenen Firma. Trotzdem versenden?'
+    assert "if (ns === 'sent' && einvoiceSendQuestion)" in script_file('invoice_actions')
+    assert send_question(PageInvoice(world.db, {}, complete)) is None
 
 
 def test_the_question_names_the_pdf_when_only_the_embedded_invoice_lacks_something(world):
@@ -524,8 +528,8 @@ def test_the_question_names_the_pdf_when_only_the_embedded_invoice_lacks_somethi
 
     html = PageInvoice(world.db, {}, invoice_id)
 
-    assert ('const einvoiceSendQuestion = "Die E-Rechnung im PDF ist unvollständig – es fehlt: Steuernummer oder '
-            'USt-IdNr. der eigenen Firma. Trotzdem versenden?";') in html
+    assert send_question(html) == ('Die E-Rechnung im PDF ist unvollständig – es fehlt: Steuernummer oder USt-IdNr. der eigenen Firma. '
+                                   'Trotzdem versenden?')
 
 
 def test_the_question_has_both_sentences_without_naming_a_gap_twice(world):
@@ -533,9 +537,9 @@ def test_the_question_has_both_sentences_without_naming_a_gap_twice(world):
 
     html = PageInvoice(world.db, {}, invoice_id)
 
-    assert ('const einvoiceSendQuestion = "Die XRechnung wird nicht erstellt – es fehlt: Telefon der eigenen Firma. '
-            'Die E-Rechnung im PDF ist unvollständig – es fehlt: Steuernummer oder USt-IdNr. der eigenen Firma. '
-            'Trotzdem versenden?";') in html
+    assert send_question(html) == ('Die XRechnung wird nicht erstellt – es fehlt: Telefon der eigenen Firma. '
+                                   'Die E-Rechnung im PDF ist unvollständig – es fehlt: Steuernummer oder USt-IdNr. der eigenen Firma. '
+                                   'Trotzdem versenden?')
 
 
 # ── Steuernummer und USt-IdNr.: je an ihrer Stelle ────────────────────────────

@@ -38,13 +38,15 @@ from db.document_readings import READING_COLUMNS
 from server import app as server_app
 from server import handlers, receipt_files, receipt_links
 from server.pages_receipts import (
-    LINKED_TEXT, NO_AMOUNT_TEXT, NO_SUGGESTIONS_TEXT, RECEIPT_LINK_JS, SUGGESTIONS_HINT, PageReceiptEdit, suggestions_empty_text)
+    LINKED_TEXT, NO_AMOUNT_TEXT, NO_SUGGESTIONS_TEXT, SUGGESTIONS_HINT, PageReceiptEdit, suggestions_empty_text)
 from tests import installation
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin
-from tests.test_receipt_links import NO_NODE, answer, rows_of, run_page_script, script_data, script_of, walk
+from tests.test_receipt_links import NO_NODE, answer, rows_of, run_page_script, script_of, walk
 from tests.test_receipt_upload import demo_site
+
+RECEIPT_LINK_JS = script_file('receipt', 'Verknüpfte Buchungen und Vorschläge')
 
 DAY = '2026-03-04'                          # das Belegdatum der Tests
 GROSS = 1190000                             # 119,00 EUR in Minor Units (money.SCALE = 4)
@@ -272,7 +274,7 @@ def test_the_sentence_for_the_empty_list_is_the_one_of_the_page_in_every_state(s
     expected = {plain: NO_SUGGESTIONS_TEXT, no_amount: NO_AMOUNT_TEXT, linked: LINKED_TEXT, linked_no_amount: LINKED_TEXT}
     for receipt, text in expected.items():
         assert sentence(ask(server_port, receipt)) == text, receipt
-        assert script_data(edit_page(server_port, receipt), 'RECEIPT_SUGGEST') == {'list': [], 'empty': text}, receipt
+        assert data_block(Dom(edit_page(server_port, receipt)), 'RECEIPT_SUGGEST') == {'list': [], 'empty': text}, receipt
 
 
 @pytest.mark.parametrize('linked, reading_row, text', [
@@ -419,7 +421,7 @@ def test_without_a_reading_with_status_ok_there_is_no_area_at_all(tmp_db, over):
     html = PageReceiptEdit(tmp_db, receipt)
     assert [tag for tag in Dom(html).all('div') if tag.get('id') in ('receiptSuggestions', 'receiptSuggestionList')] == []
     assert '<h3>Vorschläge</h3>' not in html and SUGGESTIONS_HINT not in html and NO_SUGGESTIONS_TEXT not in html
-    assert script_data(html, 'RECEIPT_SUGGEST') is None                         # das Skript weiß es: nichts zu zeichnen, nichts zu holen
+    assert data_block(Dom(html), 'RECEIPT_SUGGEST') is None                         # das Skript weiß es: nichts zu zeichnen, nichts zu holen
 
 
 def test_with_a_reading_ok_the_area_sits_between_the_linked_bookings_and_the_search(tmp_db):
@@ -433,15 +435,15 @@ def test_with_a_reading_ok_the_area_sits_between_the_linked_bookings_and_the_sea
     markup = html[start:html.index('<h3>Buchung suchen</h3>', start)]
     assert '<h3>Vorschläge</h3>' in markup and 'id="receiptSuggestionList"' in markup
     assert markup.index('<h3>Vorschläge</h3>') < markup.index('id="receiptSuggestionList"') < markup.index(f'<p class="hint">{SUGGESTIONS_HINT}</p>')
-    data = script_data(html, 'RECEIPT_SUGGEST')
+    data = data_block(Dom(html), 'RECEIPT_SUGGEST')
     assert set(data) == {'list', 'empty'} and ids(data['list']) == [bank, entry, edge] and data['empty'] == NO_SUGGESTIONS_TEXT
 
 
 def test_the_data_of_the_page_have_the_form_of_the_route(server_port, auto_login):
     receipt, _expected = a_world(auto_login.db)
     page = edit_page(server_port, receipt)
-    assert script_data(page, 'RECEIPT_SUGGEST')['list'] == listed(ask(server_port, receipt))
-    assert script_data(page, 'RECEIPT_LINK_ID') == receipt
+    assert data_block(Dom(page), 'RECEIPT_SUGGEST')['list'] == listed(ask(server_port, receipt))
+    assert data_block(Dom(page), 'RECEIPT_LINK_ID') == receipt
 
 
 def test_a_failing_suggestion_query_leaves_the_page_of_the_receipt_standing(server_port, auto_login, monkeypatch, capsys):
@@ -460,12 +462,12 @@ def test_a_failing_suggestion_query_leaves_the_page_of_the_receipt_standing(serv
     assert Dom(html).one('div', id='receiptSuggestions') == {'id': 'receiptSuggestions'}
     assert Dom(html).one('div', id='receiptSuggestionList') == {'id': 'receiptSuggestionList'}
     assert '<h3>Vorschläge</h3>' in html
-    assert script_data(html, 'RECEIPT_SUGGEST') == {'list': [], 'empty': NO_SUGGESTIONS_TEXT}
+    assert data_block(Dom(html), 'RECEIPT_SUGGEST') == {'list': [], 'empty': NO_SUGGESTIONS_TEXT}
     for text in ('geheim', '/srv', 'sqlite3', 'RuntimeError', 'Traceback'):
         assert text not in html, text
     assert SECRET in capsys.readouterr().err                                   # der volle Fehler steht im Server-Log
     monkeypatch.setattr(Database, 'suggest_bookings_for_receipt', real)
-    assert ids(script_data(edit_page(server_port, receipt), 'RECEIPT_SUGGEST')['list']) == [bank, entry, edge]       # der Server antwortet weiter
+    assert ids(data_block(Dom(edit_page(server_port, receipt)), 'RECEIPT_SUGGEST')['list']) == [bank, entry, edge]       # der Server antwortet weiter
 
 
 @pytest.mark.parametrize('over, sentence', [
@@ -477,7 +479,7 @@ def test_without_suggestions_the_page_hands_the_script_the_fixed_sentence(tmp_db
     save_reading(tmp_db, receipt, **over)
     add_booking(tmp_db, amount='-5.00')                                         # ein Satz mit anderem Betrag ist kein Vorschlag
     html = PageReceiptEdit(tmp_db, receipt)
-    assert script_data(html, 'RECEIPT_SUGGEST') == {'list': [], 'empty': sentence}
+    assert data_block(Dom(html), 'RECEIPT_SUGGEST') == {'list': [], 'empty': sentence}
     assert f'<p class="hint">{SUGGESTIONS_HINT}</p>' in html                    # der Hinweis steht immer da – auch ohne Vorschläge
 
 
@@ -488,7 +490,7 @@ def test_hostile_values_of_a_suggested_booking_stay_data_in_the_script_block(tmp
     html = PageReceiptEdit(tmp_db, receipt)
     assert HOSTILE not in html and IMG not in html and '"><b>x</b>' not in html          # roh steht nichts davon im HTML
     assert Dom(html).all('img') == []
-    (item,) = script_data(html, 'RECEIPT_SUGGEST')['list']
+    (item,) = data_block(Dom(html), 'RECEIPT_SUGGEST')['list']
     assert (item['booking']['recipient'], item['booking']['text'], item['booking']['documentNumber']) == (HOSTILE, IMG, '"><b>x</b>')
     connection = sqlite3.connect(tmp_db.db_name)
     try:
@@ -516,7 +518,7 @@ def test_the_box_shows_the_sum_proof_and_the_rate_proof_as_fixed_sentences(tmp_d
     receipt = add_receipt(tmp_db)
     save_reading(tmp_db, receipt, Raw=json.dumps({'checks': checks}))
     html = PageReceiptEdit(tmp_db, receipt)
-    box = html[html.index('id="receiptReading"'):html.index('<script>', html.index('id="receiptReading"'))]
+    box = html[html.index('id="receiptReading"'):html.index('<script', html.index('id="receiptReading"'))]
     proofs = re.findall(r'<p( class="warnColor")?>((?:Netto \+ Steuer|Steuer passt)[^<]*)</p>', box)
     assert proofs == [(' class="warnColor"' if text in warned else '', text) for text in shown]
 

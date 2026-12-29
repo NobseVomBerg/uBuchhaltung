@@ -49,14 +49,15 @@ from db.payment_suggestions import _OPEN_INVOICES, _UNBOOKED_MOVEMENTS, MAX_INVO
 from money import fmt_eur, from_minor, to_minor
 from server import handlers
 from server.handlers import PAYMENT_NOT_ASSIGNED, handle_add_transaction
-from server.pages import script_json
 from server.pages_invoice import PageInvoice
-from server.pages_transactions import PAY_BADGE_LIMIT, PAY_FAILED, PAY_SUGGEST_JS, PAY_SUGGEST_LIMIT, PageTransactions
+from server.pages_transactions import PAY_BADGE_LIMIT, PAY_FAILED, PAY_SUGGEST_LIMIT, PageTransactions
 from tests.document_helpers import post_json, state, table_rows
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure, footer_function
+from tests.dom_helpers import assert_same_structure, data_block, Dom, footer_function, script_file, shown_message
 from tests.entry_form_roundtrip import differences, open_form, snapshot
 from tests.http_client import get, own_origin
 from tax_groups import rate_groups
+
+PAY_SUGGEST_JS = script_file('pay_suggest', failed=PAY_FAILED)
 
 NODE = shutil.which('node')
 NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – nur die Läufe des Skripts entfallen')
@@ -130,7 +131,7 @@ def box_of(page):
     """Der Inhalt des Kastens „Zahlungseingänge zu offenen Rechnungen“ (``#paySuggest``) einer Seite *Buchungen*."""
     _head, _, rest = page.partition('<div id="paySuggest">')
     assert rest, 'kein Container #paySuggest'
-    return rest.split('</div><script>var PAY_FAILED', 1)[0]
+    return rest.split('</div><script type="application/json" id="pay_suggest_data">', 1)[0]
 
 
 def box_rows(page):
@@ -785,9 +786,8 @@ def test_every_value_in_the_box_is_masked(tmp_db):
     assert f'<a href="/invoice/edit?id={invoice_id}">R26001</a>' in hostile_page
 
 
-def test_the_box_refreshes_with_the_table_after_an_import(tmp_db):
-    page = period_page(tmp_db)
-    refresh = page[page.index('function refreshTable()'):].split('</script>')[0]
+def test_the_box_refreshes_with_the_table_after_an_import():
+    refresh = script_file('statement_upload').partition('function refreshTable()')[2]
     assert "doc.getElementById('paySuggest')" in refresh and "document.getElementById('paySuggest')" in refresh
     assert 'curSuggest.innerHTML = freshSuggest.innerHTML' in refresh and 'if (freshSuggest && curSuggest)' in refresh      # nur, wenn beide da sind
 
@@ -799,7 +799,7 @@ def test_the_script_of_the_box_has_only_var_and_function_and_nothing_that_sets_m
     """Wie bei den übrigen Skripten der Seiten nur ``var`` und ``function`` (kein ``let``/``const``) und außerhalb der Funktionen nichts Globales; in den Funktionen gibt es
     lokale ``var`` (die Adresse für das Neuladen ohne ``err``, die Knöpfe, die Zeilen) und keine verschachtelte benannte Funktion."""
     declarations = re.findall(r'^[ \t]*(var|let|const|function)\s+(\w+)', PAY_SUGGEST_JS, re.M)
-    assert re.findall(r'^(var|let|const|function)\s+(\w+)', PAY_SUGGEST_JS, re.M) == [('function', name) for name in FUNCTIONS]       # nichts steht außerhalb der Funktionen
+    assert re.findall(r'^(var|let|const|function)\s+(\w+)', PAY_SUGGEST_JS, re.M) == [('var', 'PAY_DATA'), *(('function', name) for name in FUNCTIONS)]       # außerhalb der Funktionen nur die Daten
     assert [name for kind, name in declarations if kind == 'function'] == FUNCTIONS                  # innen nur ``var``: keine verschachtelte benannte Funktion …
     assert {kind for kind, _name in declarations} <= {'var', 'function'}                            # … und nie ``let`` oder ``const``
     assert 'innerHTML' not in PAY_SUGGEST_JS and 'insertAdjacentHTML' not in PAY_SUGGEST_JS and 'document.write' not in PAY_SUGGEST_JS
@@ -807,9 +807,9 @@ def test_the_script_of_the_box_has_only_var_and_function_and_nothing_that_sets_m
 
 
 def test_the_page_carries_the_failure_sentence_only_as_json_in_its_own_script_block(tmp_db):
-    page = period_page(tmp_db)
-    assert f'var PAY_FAILED = {script_json(PAY_FAILED)};' in page and PAY_FAILED == 'Die Zahlung konnte nicht zugeordnet werden.'
-    scripts = Dom(page).scripts
+    dom = Dom(period_page(tmp_db))
+    assert data_block(dom, 'PAY_DATA') == {'failed': PAY_FAILED} and PAY_FAILED == 'Die Zahlung konnte nicht zugeordnet werden.'
+    scripts = dom.scripts
     assert len([text for text in scripts if 'function renderCard(' in text]) == 1        # das Skript der Ablage bleibt eines
     assert len([text for text in scripts if 'function payAssign(' in text]) == 1 and 'function renderCard(' not in [t for t in scripts if 'payAssign' in t][0]
 
@@ -847,7 +847,7 @@ PAGE = {'pathname': '/transactions', 'search': '?from=2026-01-01&to=2026-12-31'}
 
 
 def run_script(scenario):
-    source = f'{footer_function("appErrorText")}var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
+    source = footer_function('appErrorText') + PAY_SUGGEST_JS
     result = subprocess.run([NODE, '-e', HARNESS], input=json.dumps({'source': source, 'scenario': {**PAGE, **scenario}}), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -903,14 +903,6 @@ def test_assign_names_a_failure_without_an_answer_with_the_fixed_sentence(scenar
     """Den Text eines Fehlers zeigt der Kasten nur, wenn die Seite selbst ihn für den Nutzer geschrieben hat (``appReadable``)."""
     calls = run_script(scenario)
     assert calls['msg'] == [[sentence, 'error']] and calls['navigations'] == [] and calls['reload'] == 0 and calls['disabledAtEnd'] is False
-
-
-@NO_NODE
-def test_the_script_of_the_box_parses_in_node(tmp_path):
-    source = tmp_path / 'pay_assign.js'
-    source.write_text(PAY_SUGGEST_JS, encoding='utf-8')
-    done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1113,7 +1105,7 @@ THREE = [[11, 21, '116.62'], [12, 22, '238.00'], [13, 23, '1190.50']]           
 
 
 def run_all(rows, answers, **scenario):
-    source = f'{footer_function("appErrorText")}var PAY_FAILED = {script_json(PAY_FAILED)};\n{PAY_SUGGEST_JS}'
+    source = footer_function('appErrorText') + PAY_SUGGEST_JS
     scenario = {**PAGE, 'rows': rows, 'answers': answers, 'label': f'Alle eindeutigen zuordnen ({len(rows)})', **scenario}
     result = subprocess.run([NODE, '-e', ALL_HARNESS], input=json.dumps({'source': source, 'scenario': scenario}), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -1197,14 +1189,6 @@ def test_assign_all_takes_the_button_away_when_fewer_than_two_rows_are_left():
 def test_assign_all_with_nothing_assigned_says_so_and_keeps_every_row():
     calls = run_all(THREE[:2], [{'success': False, 'error': 'Erster Grund'}, {'success': False, 'error': 'Zweiter Grund'}])
     assert calls['msg'] == [['0 zugeordnet, 2 nicht: Erster Grund', 'error']] and calls['removed'] == [] and calls['disabledAtEnd'] == [False] * 3
-
-
-@NO_NODE
-def test_the_script_of_the_box_still_parses_in_node_with_the_new_functions(tmp_path):
-    source = tmp_path / 'pay_all.js'
-    source.write_text(PAY_SUGGEST_JS, encoding='utf-8')
-    done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
 
 
 # ── Das Abzeichen „Rechnung?“ an einer offenen Bankbewegung der Liste ────────
@@ -1292,7 +1276,7 @@ def test_the_badge_stands_in_the_table_that_refresh_table_copies_after_an_import
     page = period_page(tmp_db)
     table = page.split("<table id='transactionsTable'>", 1)[1].split('</table>', 1)[0]
     assert len(BADGE.findall(table)) == 2 and len(BADGE.findall(page)) == 2                         # nur in der Tabelle, die der Weg ``refreshTable()`` austauscht
-    refresh = page[page.index('function refreshTable()'):].split('</script>')[0]
+    refresh = script_file('statement_upload').partition('function refreshTable()')[2]
     assert "doc.getElementById('transactionsTable')" in refresh and 'cur.innerHTML = fresh.innerHTML' in refresh
 
 
@@ -1460,7 +1444,7 @@ def test_the_mask_page_shows_the_reason_over_http(server_port, auto_login):
     page = get(server_port, location)
     assert (status, page.status) == (303, 200)
     text = urllib.parse.unquote(location.split('&err=', 1)[1])
-    assert app_msg_arguments(Dom(page.text)) == [text, 'error']
+    assert shown_message(page.text) == [text, 'error']
     assert f'name="transaction_id" value="{w["first"]}"' in page.text and 'Geänderter Text' in page.text      # die Maske der Buchung, nicht die Rechnungsseite
 
 
@@ -1471,13 +1455,12 @@ def test_a_hostile_reason_in_the_address_stays_text_and_the_page_keeps_its_struc
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == [HOSTILE, 'error']
-    with pytest.raises(AssertionError):                                                    # ohne err keine Meldung beim Laden
-        app_msg_arguments(Dom(get(server_port, f'/transactions/edit?id={w["first"]}').text))
+    assert shown_message(hostile.text) == [HOSTILE, 'error']
+    assert shown_message(get(server_port, f'/transactions/edit?id={w["first"]}').text) is None          # ohne err keine Meldung beim Laden
 
 
 def test_the_error_way_of_the_list_page_still_works(server_port, auto_login):
-    assert app_msg_arguments(Dom(get(server_port, '/transactions?err=Normale+Meldung').text)) == ['Normale Meldung', 'error']
+    assert shown_message(get(server_port, '/transactions?err=Normale+Meldung').text) == ['Normale Meldung', 'error']
 
 
 # ── Die Rechnungsseite ───────────────────────────────────────────────────────

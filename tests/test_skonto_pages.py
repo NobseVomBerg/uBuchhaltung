@@ -41,18 +41,19 @@ from db.invoice_payments import (MIXED_GROUPS_MISMATCH, SKONTO_GROUP_RATE, SKONT
                                  SKONTO_TOO_LARGE)
 from money import fmt_eur
 from server.handlers import INVALID_REQUEST, PAYMENT_NOT_ASSIGNED, SKONTO_TAKEN_BACK_HINT, handle_add_transaction, handle_link_invoice_payment
-from server.pages import script_json
-from server.pages_invoice import PageInvoice, SKONTO_CHECK_TITLE, SKONTO_EXPIRED, SKONTO_INVOICE_JS, SKONTO_JS, skonto_check_html
-from server.pages_transactions import (PAY_SKONTO_BUTTON, PAY_SKONTO_HINT, PAY_SKONTO_TITLE, PAY_SUGGEST_JS, PageTransactions, SKONTO_MASK_JS)
+from server.pages_invoice import PageInvoice, SKONTO_CHECK_TITLE, SKONTO_EXPIRED, skonto_check_html
+from server.pages_transactions import (PAY_SKONTO_BUTTON, PAY_SKONTO_HINT, PAY_SKONTO_TITLE, PageTransactions)
 from tests import installation
 from tests.document_helpers import post_json, state
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, data_line, Dom, script_file, script_names
 from tests.entry_form_roundtrip import differences, open_form, snapshot, submit
 from tests.http_client import own_origin, post
 from tests.test_invoice_storno import at, sent as world_sent, world  # noqa: F401  (world: Fixture mit den Routen der Oberfläche)
 from tests.test_mixed_tax_mask import HARNESS, extract_function
 from tests.test_payment_suggestions import (TERMS, _coa_of, _snapshot, add_invoice, add_payment, bank_account, box_rows, customer, discount_world, mixed_discount_world, period_page,
                                             run_sql)
+
+PAY_SUGGEST_JS = script_file('pay_suggest', failed='Die Zahlung konnte nicht zugeordnet werden.')
 
 NODE = shutil.which('node')
 NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – die Läufe der Skripte entfallen, das HTML und die Aufbauprüfungen decken das Wichtigste ab')
@@ -461,7 +462,7 @@ def test_without_a_discount_anywhere_the_mask_has_no_tick_and_no_script(tmp_db):
 
     page = PageTransactions(tmp_db, edit_transaction_id=payment)
 
-    assert 'skontoRow' not in page and 'skontoBox' not in page and 'skoMask' not in page and 'name="skonto"' not in page
+    assert 'skontoRow' not in page and 'skontoBox' not in page and not {'skonto', 'skonto_mask'} & set(script_names(page)) and 'name="skonto"' not in page
 
 
 def test_a_booking_that_cannot_be_assigned_has_no_tick(tmp_db):
@@ -569,7 +570,7 @@ def test_without_discount_terms_the_page_names_nothing_and_has_no_tick(tmp_db):
 
     page = PageInvoice(tmp_db, {}, invoice_id)
 
-    assert info_of(page) is None and 'id="paySkonto' not in page and 'skoInvoiceInit' not in page            # (das Formular oben hat sein eigenes Feld „Skonto:“)
+    assert info_of(page) is None and 'id="paySkonto' not in page and 'skonto' not in script_names(page)            # (das Formular oben hat sein eigenes Feld „Skonto:“)
     assert 'Vorhandene Buchung verknüpfen' in page                                                    # die Liste selbst bleibt
 
 
@@ -588,7 +589,7 @@ def test_without_discount_terms_the_page_says_nothing_about_rates_or_discount_ac
 
     page = PageInvoice(tmp_db, {}, invoice_id)
 
-    assert info_of(page) is None and 'id="paySkonto' not in page and 'skoInvoiceInit' not in page
+    assert info_of(page) is None and 'id="paySkonto' not in page and 'skonto' not in script_names(page)
     for sentence in (SKONTO_RATE, MIXED_GROUPS_MISMATCH, SKONTO_REVENUE_DISCOUNT, SKONTO_GROUP_RATE.format(rate='5,5')):
         assert sentence not in page
     assert 'Vorhandene Buchung verknüpfen' in page
@@ -604,7 +605,7 @@ def test_an_invoice_with_terms_but_without_a_discount_account_names_the_fixed_se
     page = PageInvoice(tmp_db, {}, invoice_id)
 
     assert f'<p class="hint">{sentence}</p>' in page
-    assert 'id="paySkonto' not in page and 'skoInvoiceInit' not in page
+    assert 'id="paySkonto' not in page and 'skonto' not in script_names(page)
 
 
 def test_an_invoice_whose_revenue_account_from_the_master_data_is_a_discount_account_names_its_sentence(tmp_db):
@@ -648,7 +649,7 @@ def test_a_group_without_a_discount_account_names_its_rate_on_the_page_and_has_n
     page = PageInvoice(tmp_db, {}, invoice_id)
 
     assert f'<p class="hint">{SKONTO_GROUP_RATE.format(rate="5,5")}</p>' in page and 'Skonto lässt sich für 5,5 % dieser Rechnung noch nicht ausbuchen.' in page
-    assert 'id="paySkonto' not in page and 'skoInvoiceInit' not in page
+    assert 'id="paySkonto' not in page and 'skonto' not in script_names(page)
 
 
 def test_each_candidate_has_a_hidden_tick_that_is_never_ticked(tmp_db):
@@ -666,8 +667,7 @@ def test_each_candidate_has_a_hidden_tick_that_is_never_ticked(tmp_db):
         assert Dom(page).one('input', id=f'payAmount_{payment}')['oninput'] == f'skoInvoiceRow({payment})'
         assert f'Rest <span id="paySkontoRest_{payment}"></span> als Skonto ausbuchen</label>' in page
     assert sorted(int(n) for n in re.findall(r'onclick="linkPayment\((\d+), this\)"', page)) == sorted([one, two])                 # die Knöpfe bleiben, wie sie waren
-    (rows,) = re.findall(r'var SKO_ROWS = (\[[^\]]*\]);', page)
-    assert sorted(json.loads(rows)) == sorted([one, two]) and page.count('skoInvoiceInit();') == 1
+    assert sorted(data_block(Dom(page), 'PAYMENTS_DATA')['skontoRows']) == sorted([one, two])
 
 
 def test_the_part_payment_of_a_discount_shows_under_its_amount_and_in_the_totals(tmp_db):
@@ -788,7 +788,7 @@ def test_the_script_of_the_box_has_only_functions_at_the_top_and_only_var_inside
     Globales, innen nur ``var`` – steht ausführlich in ``tests/test_payment_suggestions.py``."""
     declarations = re.findall(r'^[ \t]*(var|let|const|function)\s+(\w+)', PAY_SUGGEST_JS, re.M)
     top_level = re.findall(r'^(var|let|const|function)\s+(\w+)', PAY_SUGGEST_JS, re.M)
-    assert ('function', 'payAssign') in top_level and {kind for kind, _name in top_level} == {'function'}                      # außerhalb der Funktionen steht nichts
+    assert top_level.pop(0) == ('var', 'PAY_DATA') and ('function', 'payAssign') in top_level and {kind for kind, _name in top_level} == {'function'}
     assert [name for kind, name in declarations if kind == 'function'] == [name for _kind, name in top_level]               # keine verschachtelte benannte Funktion
     assert {kind for kind, _name in declarations} <= {'var', 'function'}                                                    # kein let, const
     assert 'innerHTML' not in PAY_SUGGEST_JS and 'eval(' not in PAY_SUGGEST_JS and 'outerHTML' not in PAY_SUGGEST_JS
@@ -822,8 +822,7 @@ setTimeout(() => { calls.disabledAtEnd = buttons.map(b => b.disabled); console.l
 
 
 def run_box(**scenario):
-    source = f'var PAY_FAILED = {script_json("Die Zahlung konnte nicht zugeordnet werden.")};\n{PAY_SUGGEST_JS}'
-    result = subprocess.run([NODE, '-e', BOX_HARNESS], input=json.dumps({'source': source, 'scenario': {'data': {'success': True}, 'which': 0, **scenario}}),
+    result = subprocess.run([NODE, '-e', BOX_HARNESS], input=json.dumps({'source': PAY_SUGGEST_JS, 'scenario': {'data': {'success': True}, 'which': 0, **scenario}}),
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -909,7 +908,7 @@ def test_the_invoice_page_shows_the_tick_only_where_the_rest_fits_and_takes_the_
     invoice_id, one, two, three = invoice_world(tmp_db)
     page = PageInvoice(tmp_db, {}, invoice_id)
 
-    out = run_page(tmp_path, page, [SKONTO_JS + SKONTO_INVOICE_JS, f'var SKO_ROWS = [{one}, {two}, {three}]; var ONE = {one}, TWO = {two}, THREE = {three};'],
+    out = run_page(tmp_path, page, [f'var ONE = {one}, TWO = {two}, THREE = {three};', script_file('skonto'), script_file('payments', skontoRows=[one, two, three])],
                    'skoInvoiceInit();', INVOICE_PROGRAM)
 
     hidden, shown = {'hidden': True, 'ticked': False, 'rest': ''}, lambda rest: {'hidden': False, 'ticked': False, 'rest': rest}
@@ -933,7 +932,7 @@ def test_the_amount_is_capped_by_the_free_rest_of_the_movement(tmp_db, tmp_path)
 type($('payAmount_' + ONE), '130.00');
 emit('typed', {hidden: $('paySkontoRow_' + ONE).hidden, rest: $('paySkontoRest_' + ONE).textContent});
 """
-    out = run_page(tmp_path, PageInvoice(tmp_db, {}, invoice_id), [SKONTO_JS + SKONTO_INVOICE_JS, f'var SKO_ROWS = [{one}, {two}, {three}]; var ONE = {one};'], 'skoInvoiceInit();', program)
+    out = run_page(tmp_path, PageInvoice(tmp_db, {}, invoice_id), [f'var ONE = {one};', script_file('skonto'), script_file('payments', skontoRows=[one, two, three])], '', program)
     assert out['typed'] == {'hidden': False, 'rest': '2,38 €'}
 
 
@@ -944,7 +943,7 @@ def test_a_part_paid_invoice_counts_with_its_open_amount(tmp_db, tmp_path):
     rest = add_payment(tmp_db, account, 66.62, '2026-03-10', 'Käufer AG', 'Rest')
     program = "emit('initial', {hidden: $('paySkontoRow_' + ID).hidden, rest: $('paySkontoRest_' + ID).textContent});"
 
-    out = run_page(tmp_path, PageInvoice(tmp_db, {}, invoice_id), [SKONTO_JS + SKONTO_INVOICE_JS, f'var SKO_ROWS = [{rest}]; var ID = {rest};'], 'skoInvoiceInit();', program)
+    out = run_page(tmp_path, PageInvoice(tmp_db, {}, invoice_id), [f'var ID = {rest};', script_file('skonto'), script_file('payments', skontoRows=[rest])], '', program)
 
     assert out['initial'] == {'hidden': False, 'rest': '2,38 €'}                                       # offen 69,00 − 66,62
 
@@ -952,7 +951,7 @@ def test_a_part_paid_invoice_counts_with_its_open_amount(tmp_db, tmp_path):
 def link_payment_payload(tmp_path, page, booking_id, ticked):
     """Was ``linkPayment`` der Seite abschickt: die echte Funktion, aus dem Skript der Seite geschnitten."""
     (main,) = [script for script in Dom(page).scripts if 'function linkPayment(' in script]
-    sources = [extract_function(main, 'revenueCoaChoice'), extract_function(main, 'linkPayment')]
+    sources = [data_line(main), extract_function(main, 'revenueCoaChoice'), extract_function(main, 'linkPayment')]
     program = f"""
 {'$("paySkonto_' + str(booking_id) + '").checked = true;' if ticked else ''}
 linkPayment({booking_id}, {{disabled: false}});
@@ -1003,7 +1002,7 @@ def test_the_mask_shows_the_tick_for_a_chosen_invoice_with_a_discount_and_a_fitt
     payment = add_payment(tmp_db, account, 116.62, '2026-03-10', 'Käufer AG', 'Danke')
     page = PageTransactions(tmp_db, edit_transaction_id=payment)
 
-    out = run_page(tmp_path, page, [SKONTO_JS, SKONTO_MASK_JS, f'var INVOICE = {invoice_id}, PLAIN = {plain};'], 'skoMaskInit();', MASK_PROGRAM)
+    out = run_page(tmp_path, page, [f'var INVOICE = {invoice_id}, PLAIN = {plain};', script_file('skonto'), script_file('skonto_mask')], '', MASK_PROGRAM)
 
     assert out['initial'] == {'hidden': True, 'ticked': False, 'rest': ''}                             # beim Laden: keine Rechnung gewählt, nichts vorgewählt
     assert out['chosen'] == {'hidden': False, 'ticked': False, 'rest': '2,38 €'}                       # 119,00 − 116,62; der Haken erscheint, aber nicht angehakt
@@ -1029,7 +1028,7 @@ type($('amount'), '400.00');
 emit('smaller', {hidden: $('skontoRow').hidden});
 """
 
-    out = run_page(tmp_path, PageTransactions(tmp_db, edit_transaction_id=payment), [SKONTO_JS, SKONTO_MASK_JS, f'var INVOICE = {invoice_id};'], 'skoMaskInit();', program)
+    out = run_page(tmp_path, PageTransactions(tmp_db, edit_transaction_id=payment), [f'var INVOICE = {invoice_id};', script_file('skonto'), script_file('skonto_mask')], '', program)
 
     assert out['chosen'] == {'hidden': False, 'rest': '2,38 €'}                                         # 500,00 − 383,38 = 116,62 frei: der Rest ist 2,38 €
     assert out['smaller'] == {'hidden': True}                                                           # 400,00 − 383,38 = 16,62 frei: der Rest wäre 102,38 €
@@ -1046,7 +1045,7 @@ type($('amount'), '116.62');
 emit('lowered', {hidden: $('skontoRow').hidden, ticked: $('skontoBox').checked, rest: $('skontoRest').textContent});
 """
 
-    out = run_page(tmp_path, page, [SKONTO_JS, SKONTO_MASK_JS], 'skoMaskInit();', program)
+    out = run_page(tmp_path, page, [script_file('skonto'), script_file('skonto_mask')], '', program)
 
     assert out['initial'] == {'hidden': True, 'ticked': False, 'selected': str(invoice_id)}
     assert out['lowered'] == {'hidden': False, 'ticked': False, 'rest': '2,38 €'}
@@ -1069,7 +1068,7 @@ new Function(take.getAttribute('onclick')).call(take);
 emit('taken', {value: select.value, state: state()});
 """
 
-    out = run_page(tmp_path, page, [SKONTO_JS, SKONTO_MASK_JS], 'skoMaskInit();', program)
+    out = run_page(tmp_path, page, [script_file('skonto'), script_file('skonto_mask')], '', program)
 
     assert out['initial'] == {'value': '', 'state': {'hidden': True, 'ticked': False, 'rest': ''}}
     assert out['taken'] == {'value': str(invoice_id), 'state': {'hidden': False, 'ticked': False, 'rest': '2,38 €'}}
@@ -1082,7 +1081,7 @@ emit('format', [skoEuro(238), skoEuro(5), skoEuro(100), skoEuro(123456), skoEuro
 emit('cents', [skoCents('2.38'), skoCents('116.62'), skoCents('0.1'), skoCents('19'), skoCents(''), skoCents(null), skoCents('abc'), skoCents('1e2')]);
 emit('rest', [skoRest(11900, 238, 11662), skoRest(11900, 238, 11900), skoRest(11900, 238, 12000), skoRest(11900, 238, 0), skoRest(11900, 238, -5), skoRest(11900, 0, 11900)]);
 """
-    out = run_page(tmp_path, '<div></div>', [SKONTO_JS], '', program)
+    out = run_page(tmp_path, '<div></div>', [script_file('skonto')], '', program)
     assert out['format'] == ['2,38 €', '0,05 €', '1,00 €', '1.234,56 €', '1.000.000,00 €', '-0,05 €', '0,00 €']
     assert out['cents'] == [238, 11662, 10, 1900, 0, 0, 0, 10000]
     assert out['rest'] == [238, 0, 0, 0, 0, 0]
@@ -1090,7 +1089,7 @@ emit('rest', [skoRest(11900, 238, 11662), skoRest(11900, 238, 11900), skoRest(11
 
 # ── statisch ─────────────────────────────────────────────────────────────────
 
-SCRIPTS = {'SKONTO_JS': SKONTO_JS, 'SKONTO_INVOICE_JS': SKONTO_INVOICE_JS, 'SKONTO_MASK_JS': SKONTO_MASK_JS}
+SCRIPTS = {'skonto': script_file('skonto'), 'payments': script_file('payments', 'Skonto'), 'skonto_mask': script_file('skonto_mask')}
 
 
 @pytest.mark.parametrize('name', sorted(SCRIPTS))
@@ -1102,15 +1101,6 @@ def test_the_scripts_declare_only_var_and_function_with_the_prefix_sko_and_set_n
     for forbidden in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function'):
         assert forbidden not in source, forbidden
     assert re.findall(r'^(var|let|const)\s+', source, re.M) == []                                      # nichts Globales außerhalb der Funktionen
-
-
-@NO_NODE
-@pytest.mark.parametrize('name', sorted(SCRIPTS))
-def test_the_scripts_parse_in_node(tmp_path, name):
-    source = tmp_path / f'{name}.js'
-    source.write_text(SKONTO_JS + SCRIPTS[name] if name != 'SKONTO_JS' else SKONTO_JS, encoding='utf-8')
-    done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
 
 
 def test_the_tick_html_carries_no_value_of_the_database_and_hides_itself():

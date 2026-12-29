@@ -12,7 +12,6 @@ Reine Funktionen mit erfundenen COA-IDs (Konto der Bewegung 1, andere eigene Kon
 Seiten mit einer Datenbank: Giro auf 1800, Verrechnungskonto ohne Bank auf 1460 als eigenes Konto, dazu die Kasse 1600.
 Alle Namen und Beträge sind erfunden, die Seiten werden nur gelesen.
 """
-import re
 from contextlib import closing
 from decimal import Decimal
 
@@ -22,6 +21,7 @@ from money import to_minor
 from db.matching import bank_effect, settled_transit_coa_ids, transit_coa_ids
 from server.pages_dashboard import PageDashboard
 from server.pages_transactions import PageTransactions
+from tests.dom_helpers import data_block, Dom
 from tests.entry_form_helpers import bank_account, coa, execute
 from tests.entry_form_roundtrip import editor_rest, editor_rows
 from tests.shortcuts import dashboard
@@ -498,8 +498,7 @@ def test_the_free_amount_without_a_mirror_stays_as_before(db):
 # ── der Editor: Wirkung der ausgeblendeten Spiegel ───────────────────────────
 
 def _hidden_effect(db, bank):
-    page = PageTransactions(db, edit_transaction_id=bank)
-    return float(re.search(r'SPLIT_HIDDEN_EFFECT = (-?[\d.]+);', page).group(1))
+    return data_block(Dom(PageTransactions(db, edit_transaction_id=bank)), 'SPLIT_DATA')['hiddenEffect']
 
 
 def test_the_page_carries_the_effect_of_the_hidden_mirror(db):

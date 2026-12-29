@@ -30,6 +30,7 @@ from server import handlers, pages_mobile
 from server.pages_mobile import (WORKTIME, WORKTIME_ADD, WORKTIME_NO_PERSON, PageMobileWorktime, read_message)
 from server.pages_worktime import KIND_LABELS, KINDS
 from tests import installation
+from tests.dom_helpers import script_file, script_names
 from tests.entry_form_helpers import bank_account
 from tests.http_client import get, own_origin, post
 from version import APP_VERSION
@@ -119,10 +120,6 @@ def css_classes(css):
 def read_css():
     with open(os.path.join(PROJECT_ROOT, 'static', 'mobil.css'), encoding='utf-8') as handle:
         return handle.read()
-
-
-def page_script(text):
-    return re.findall(r'<script>.*?</script>', text, re.S)[-1]
 
 
 @pytest.fixture
@@ -415,24 +412,21 @@ def test_the_page_without_a_person_uses_only_known_classes(tmp_db):
 
 @pytest.mark.parametrize('word', ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', '=>', 'let ', 'const '])
 def test_the_scripts_of_the_page_have_none_of_the_forbidden_words(word):
-    assert word not in pages_mobile._SUBMIT_ONCE_JS
-    assert word not in pages_mobile._WORKTIME_KIND_JS
+    assert word not in script_file('mobile_submit')
+    assert word not in script_file('mobile_worktime')
 
 
-def test_the_served_page_carries_its_two_fixed_scripts_after_the_shell_script(server_port, site):
-    text = get(server_port, WORKTIME, site.headers).text
-    scripts = re.findall(r'<script>.*?</script>', text, re.S)
-    assert scripts[1:] == [pages_mobile._SUBMIT_ONCE_JS, pages_mobile._WORKTIME_KIND_JS]
-    assert page_script(text) == pages_mobile._WORKTIME_KIND_JS
+def test_the_served_page_takes_its_two_scripts_after_the_one_of_the_shell(server_port, site):
+    assert script_names(get(server_port, WORKTIME, site.headers).text) == ['mobile', 'mobile_submit', 'mobile_worktime']
 
 
 def test_times_pause_and_place_belong_to_work_only_the_script_locks_exactly_these_five_fields():
     """Wie am PC: Bei jeder Art außer Arbeit sind Beginn, Ende, Pause und Arbeitsort gesperrt und werden nicht mitgeschickt. Das Skript nennt
     genau diese fünf Felder und richtet sich nach dem Wert ``work`` der Auswahl ``kind`` (die Abläufe: ``tests/test_mobile_form_script.py``)."""
-    script = pages_mobile._WORKTIME_KIND_JS
+    script = script_file('mobile_worktime')
     assert re.findall(r"\[((?:'[a-z_]+'(?:, )?)+)\]", script) == ["'start_time', 'end_time', 'pause_minutes', 'location_mode', 'location_city'"]
     assert "wasWork = kind.value === 'work'" in script and '.disabled = !wasWork' in script
-    assert "kind.addEventListener('change'" in script and script.rstrip().endswith('</script>')
+    assert "kind.addEventListener('change'" in script
     assert re.search(r'\n  lock\(\);\n', script)                    # gilt auch gleich beim Laden der Seite
 
 

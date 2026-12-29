@@ -27,6 +27,7 @@ from db.invoice_lock import (REOPEN_ATTACHED_MESSAGE, REOPEN_EXPORTED_QUESTION, 
 from server.pages_invoice import PageInvoice
 from tests.datev_helpers import confirmed_export
 from tests.document_helpers import read_file, state
+from tests.dom_helpers import inlined
 from tests.invoice_world import build_world, columns, make_invoice
 from tests.test_invoice_status_receivable import attach_to_bank, hand_booked, mark_imported, receivables, sql
 
@@ -236,7 +237,7 @@ def test_the_other_status_changes_never_ask(world):
 
 def _status_script(db, invoice_id):
     html = PageInvoice(db, {}, invoice_id)
-    (script,) = [s for s in re.findall(r'<script>(.*?)</script>', html, re.S) if 'function setInvoiceStatus(' in s]
+    (script,) = [s for s in re.findall(r'<script>(.*?)</script>', inlined(html), re.S) if 'function setInvoiceStatus(' in s]
     return script
 
 

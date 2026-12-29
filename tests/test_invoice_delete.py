@@ -28,7 +28,7 @@ from export.invoice_files import generate_invoice_documents
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import (document_files, post_action, post_json, read_file, row, state,
                                     stored_documents, user_dir, write_file)
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
 from tests.invoice_world import (add_payment, build_world, columns, force_status, make_invoice, make_payload,
                                  snapshot)
@@ -166,9 +166,9 @@ def test_the_refusal_is_a_plain_message_on_the_invoice_page(world):
     invoice_id = make_invoice(world, 'sent')
     location = delete(world, invoice_id)[1]
     html = PageInvoice(world.db, {}, invoice_id, err=err_of(location))
-    assert app_msg_arguments(Dom(html)) == [err_of(location), 'error']
+    assert shown_message(html) == [err_of(location), 'error']
     hostile = PageInvoice(world.db, {}, invoice_id, err='</script><img src=x onerror=alert(1)>')
-    assert '</script><img' not in hostile and app_msg_arguments(Dom(hostile))[0] == '</script><img src=x onerror=alert(1)>'
+    assert '</script><img' not in hostile and shown_message(hostile)[0] == '</script><img src=x onerror=alert(1)>'
 
 
 # ── Angebot: zurück auf „angenommen“ ─────────────────────────────────────────
@@ -238,7 +238,7 @@ def test_post_on_a_sent_invoice_redirects_back_with_the_reason(server_port, book
     assert resp.status == 303 and resp.headers['Location'].startswith(f'/invoice?id={invoice_id}&err=')
     assert state(books.db) == before
     page = get(server_port, resp.headers['Location'])
-    assert page.status == 200 and app_msg_arguments(Dom(page.text)) == [err_of(resp.headers['Location']), 'error']
+    assert page.status == 200 and shown_message(page.text) == [err_of(resp.headers['Location']), 'error']
 
 
 def test_get_is_405_and_deletes_nothing(server_port, books):
@@ -296,7 +296,7 @@ def test_the_list_shows_the_trash_icon_for_drafts_only(world):
     shown = {int(i) for i in re.findall(r'onclick="deleteInvoiceDraft\((\d+), false\)"', list_part)}
     assert shown == {ids['draft']}
     assert 'class="action-icon delete-icon" title="Entwurf löschen"' in list_part
-    assert "appConfirmPost('/invoice/delete?id=' + invoiceId" in list_part         # POST nach Rückfrage, kein Link
+    assert "appConfirmPost('/invoice/delete?id=' + invoiceId" in script_file('invoices')         # POST nach Rückfrage, kein Link
     assert 'href="/invoice/delete' not in html and "href='/invoice/delete" not in html
 
 

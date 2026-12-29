@@ -37,7 +37,7 @@ from server.pages_transactions import PageTransactions
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes, _persons
 from server.period import MONTHS_ALWAYS, MONTHS_NONE, period_filter_widget as widget
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file, script_names
 from tests.http_client import get
 from tests.test_period_filter import MONTH_LABELS, _active_months, _active_years, _buttons, _months, _years
 
@@ -52,7 +52,7 @@ ROW_WITHOUT_MONTHS = ['div', 'div', 'label', 'input', 'label', 'input', 'div', *
 def header3(page):
     """Der Inhalt der dritten Menüzeile (``.header3``): vom öffnenden Tag bis zum Skript des Widgets; dahinter darf nichts mehr in der Zeile stehen."""
     start = page.index(H3_OPEN) + len(H3_OPEN)
-    script_end = page.index('</script>', start) + len('</script>')
+    script_end = page.index('</script>', page.index('<script src="/js/period.js', start)) + len('</script>')
     assert page[script_end:script_end + len('</div>')] == '</div>', 'hinter dem Widget steht noch etwas in der Menüzeile'
     return page[start:script_end]
 
@@ -130,11 +130,10 @@ def test_a_report_shows_no_form_or_select_above_its_content(db_with_coa, name):
 
 def test_the_dashboard_has_neither_of_its_old_year_scripts_nor_an_inline_style_in_its_row(db_with_coa):
     page = PageDashboard(db_with_coa, '2026-03-01', '2026-03-31')
-    assert 'setDashYear' not in page and 'applyDashFilter' not in page
-    assert 'style=' not in header3(page) and 'function gotoPeriod()' in header3(page)
-    for kept in ('_buildDashURL', 'toggleAllDashAccounts', 'syncDashAccounts'):                 # die Kontenauswahl liest weiter #dateFrom/#dateTo
-        assert kept in page
-    assert "document.getElementById('dateFrom')" in page and 'id="dateFrom"' in header3(page)
+    assert 'style=' not in header3(page) and script_names(header3(page)) == ['period'] and script_names(page) == ['period', 'dashboard', 'app']
+    for kept in ('toggleAllDashAccounts()', 'syncDashAccounts()'):
+        assert f'onchange="{kept}"' in page and f'function {kept}' in script_file('dashboard')
+    assert "document.getElementById('dateFrom')" in script_file('dashboard') and 'id="dateFrom"' in header3(page)          # die Kontenauswahl liest weiter #dateFrom/#dateTo
 
 
 def test_the_year_buttons_of_the_dashboard_stand_in_their_own_block_and_lead_to_whole_years(db_with_coa):
@@ -158,7 +157,7 @@ def test_the_chosen_accounts_stand_in_the_addresses_of_the_year_buttons_and_of_t
     row = header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31', [2, 3]))
     hrefs = [href for _label, href, _active in _years(row)]
     assert len(hrefs) == 5 and all(href.endswith('&acct=2&acct=3') for href in hrefs)
-    assert "'&to=' + t + '&acct=2&acct=3';" in row                                   # die Von/Bis-Felder (gotoPeriod)
+    assert data_block(Dom(row), 'PERIOD_DATA')['extra'] == '&acct=2&acct=3'          # die Von/Bis-Felder (gotoPeriod)
     assert '&acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31'))          # alle Konten: nichts mitzuführen
     assert '&acct=' not in header3(PageDashboard(db_with_coa, '2026-01-01', '2026-12-31', []))
 
@@ -173,7 +172,7 @@ def test_the_variant_stays_over_a_change_of_the_period_and_the_period_over_a_cha
     chosen = page_of(db_with_coa, 'jahr')
     buttons = _buttons(header3(chosen))
     assert len(buttons) == 5 + 12 and all(href.endswith('&variant=jahr') for _label, href, _active in buttons)
-    assert "'&to=' + t + '&variant=jahr';" in header3(chosen)                       # auch die Von/Bis-Felder
+    assert data_block(Dom(header3(chosen)), 'PERIOD_DATA')['extra'] == '&variant=jahr'          # auch die Von/Bis-Felder
     assert all(href.startswith(f'{path}?from=') for _label, href, _active in buttons)
     default = page_of(db_with_coa, 'vorjahr')
     assert all('variant' not in href for _label, href, _active in _buttons(header3(default))) and 'variant' not in header3(default)

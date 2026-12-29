@@ -37,6 +37,7 @@ from server import app as server_app
 from server import handlers, wiso_upload
 from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.entry_form_helpers import bank_account, execute, query, wiso_database, wiso_row
 from tests.http_client import FOREIGN_ORIGIN, KeepAlive, get, own_origin, post, send
 from tests.installation import PASSWORD
@@ -1001,14 +1002,12 @@ def test_the_page_stays_inside_the_existing_classes(db):
     assert 'style=' not in form                                     # keine Inline-Styles im Formular
 
 
-def _upload_script(page):
-    (script,) = [s for s in re.findall(r'<script>(.*?)</script>', page, re.S) if 'wisoFdbForm' in s]
-    return script
+UPLOAD = script_file('data_page', 'WISO-Datenbank: hochladen')
 
 
-def test_the_script_carries_the_limit_from_python_and_no_html_from_data(db):
-    script = _upload_script(PageMiscellaneous(db))
-    assert f'const MAX_BYTES = {wiso_upload.MAX_WISO_DB_BODY};' in script and '__MAX_BYTES__' not in script
+def test_the_script_gets_the_limit_from_python_and_no_html_from_data(db):
+    script = UPLOAD
+    assert data_block(Dom(PageMiscellaneous(db)), 'DATA_PAGE')['maxDatabaseBytes'] == wiso_upload.MAX_WISO_DB_BODY and 'const MAX_BYTES = DATA_PAGE.maxDatabaseBytes;' in script
     assert 'innerHTML' not in script and 'outerHTML' not in script and 'insertAdjacentHTML' not in script
     assert 'onerror' not in script          # test_datev_unbooked.py sucht dieses Wort als Beleg für einen eingeschleusten Wert
     assert 'textContent' in script and "p.get('wiso_fdb')" not in script        # die Meldungsskripte bleiben die einzigen mit der Adresse
@@ -1111,12 +1110,12 @@ def attempt_of(url, slot='client', token=None):
     return found.group(1)
 
 
-def run_script(tmp_path, page, **scenario):
+def run_script(tmp_path, **scenario):
     """Das Upload-Skript der Seite in Node, mit einem gespielten Browser (Elemente, ``XMLHttpRequest``): liefert, was es
     getan hat – die gesendeten Anfragen, die Meldungen und ob das Formular abgeschickt wurde."""
     scenario = {'client': 1000, 'standard': None, 'csrf': 'tok', 'responses': [], **scenario}
     source, runner = tmp_path / 'upload.js', tmp_path / 'run_upload.js'
-    source.write_text(_upload_script(page), encoding='utf-8')
+    source.write_text(f'var DATA_PAGE = {{maxDatabaseBytes: {wiso_upload.MAX_WISO_DB_BODY}}};\n{UPLOAD}', encoding='utf-8')
     runner.write_text(RUNNER, encoding='utf-8')
     done = subprocess.run([NODE, str(runner), str(source), json.dumps(scenario)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
@@ -1134,7 +1133,7 @@ needs_node = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert 
 
 @needs_node
 def test_the_script_uploads_the_client_file_and_then_submits_the_form(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[ok(progress=[[45, 100]])])
+    log = run_script(tmp_path, responses=[ok(progress=[[45, 100]])])
     (xhr,) = log['xhrs']
     assert xhr['method'] == 'POST' and attempt_of(xhr['url'])
     assert xhr['headers'] == {'Content-Type': 'application/octet-stream', 'X-CSRF-Token': 'tok'}
@@ -1151,7 +1150,7 @@ def test_the_script_uploads_the_client_file_and_then_submits_the_form(db, tmp_pa
 
 @needs_node
 def test_the_script_uploads_the_standard_file_with_the_token_of_the_first(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), standard=2000,
+    log = run_script(tmp_path, standard=2000,
                      responses=[ok(), ok(progress=[[1, 4]])])
     first, second = log['xhrs']
     assert attempt_of(first['url'])
@@ -1165,7 +1164,7 @@ def test_the_script_uploads_the_standard_file_with_the_token_of_the_first(db, tm
 def test_the_script_does_not_submit_a_form_that_became_invalid_during_the_upload(db, tmp_path):
     """Das Pflicht-Kästchen während des Uploads entfernt: ``requestSubmit`` schickte nichts ab und die Seite bliebe bei
     „Import läuft …“ mit gesperrtem Knopf stehen – stattdessen eine Meldung, und der Knopf ist wieder frei."""
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[ok()], invalidAfterUpload=True)
+    log = run_script(tmp_path, responses=[ok()], invalidAfterUpload=True)
     assert log['requestSubmitCalls'] == 0 and log['reportValidityCalls'] == 1
     assert log['final']['text'] == 'Bitte die Angaben im Formular prüfen und erneut absenden.'
     assert log['final']['className'] == 'errorColor' and log['final']['buttonDisabled'] is False
@@ -1174,7 +1173,7 @@ def test_the_script_does_not_submit_a_form_that_became_invalid_during_the_upload
 @needs_node
 def test_the_script_does_not_submit_when_the_server_refuses_and_frees_the_button(db, tmp_path):
     body = json.dumps({'success': False, 'error': 'Die Anfrage ist zu groß (höchstens 2 GB).'})
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'status': 413, 'body': body}])
+    log = run_script(tmp_path, responses=[{'status': 413, 'body': body}])
     assert log['final']['text'] == 'Die Anfrage ist zu groß (höchstens 2 GB).'
     assert log['final']['className'] == 'errorColor' and log['final']['buttonDisabled'] is False
     assert log['requestSubmitCalls'] == 0 and log['final']['uploadValue'] == ''
@@ -1188,7 +1187,7 @@ def test_the_script_does_not_submit_when_the_server_refuses_and_frees_the_button
                                     {'status': 200, 'body': json.dumps({'success': False, 'error': ''})}],
                          ids=['HTML', 'leer', 'kein-JSON', 'ohne-Kennung', 'ohne-Text'])
 def test_the_script_names_the_status_when_the_answer_has_no_message(db, tmp_path, answer):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[answer])
+    log = run_script(tmp_path, responses=[answer])
     assert log['final']['text'] == f"Der Upload ist fehlgeschlagen (Status {answer['status']})."
     assert log['final']['buttonDisabled'] is False and log['requestSubmitCalls'] == 0
 
@@ -1200,7 +1199,7 @@ def reason_answer(reason, status=200):
 @needs_node
 def test_after_an_abort_the_script_asks_the_server_and_shows_its_sentence(db, tmp_path):
     sentence = 'Nicht genug freier Speicherplatz für den Upload.'
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'network': True}, reason_answer(sentence)])
+    log = run_script(tmp_path, responses=[{'network': True}, reason_answer(sentence)])
     upload, ask = log['xhrs']
     assert len(log['xhrs']) == 2
     assert ask['method'] == 'POST' and ask['url'] == ASK
@@ -1214,7 +1213,7 @@ def test_after_an_abort_the_script_asks_the_server_and_shows_its_sentence(db, tm
 
 @needs_node
 def test_an_abort_event_of_the_upload_asks_too(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'abort': True}, reason_answer('Die Datei ist leer.')])
+    log = run_script(tmp_path, responses=[{'abort': True}, reason_answer('Die Datei ist leer.')])
     assert len(log['xhrs']) == 2 and log['xhrs'][1]['url'] == ASK
     assert log['final']['text'] == 'Die Datei ist leer.' and log['final']['buttonDisabled'] is False
 
@@ -1234,7 +1233,7 @@ UNKNOWN_REASON = [pytest.param(reason_answer(''), id='leerer-Grund'),
 @needs_node
 @pytest.mark.parametrize('answer', UNKNOWN_REASON)
 def test_without_a_usable_reason_the_script_shows_the_fixed_sentence(db, tmp_path, answer):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[{'network': True}, answer])
+    log = run_script(tmp_path, responses=[{'network': True}, answer])
     assert len(log['xhrs']) == 2                                                   # die Nachfrage wird nicht wiederholt
     assert log['final']['text'] == LOST
     assert log['final']['className'] == 'errorColor' and log['final']['buttonDisabled'] is False
@@ -1245,7 +1244,7 @@ def test_without_a_usable_reason_the_script_shows_the_fixed_sentence(db, tmp_pat
 @needs_node
 def test_an_abort_of_the_standard_upload_asks_with_the_attempt_of_that_upload(db, tmp_path):
     sentence = 'Im Zwischenordner ist nichts abgelegt.'
-    log = run_script(tmp_path, PageMiscellaneous(db), standard=2000,
+    log = run_script(tmp_path, standard=2000,
                      responses=[ok(), {'network': True}, reason_answer(sentence)])
     first, second, ask = log['xhrs']
     assert len(log['xhrs']) == 3 and ask['url'] == ASK
@@ -1257,7 +1256,7 @@ def test_an_abort_of_the_standard_upload_asks_with_the_attempt_of_that_upload(db
 
 @needs_node
 def test_without_a_token_on_the_page_the_question_carries_no_token_header_either(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), csrf=None, responses=[{'network': True}, reason_answer('Die Datei ist leer.')])
+    log = run_script(tmp_path, csrf=None, responses=[{'network': True}, reason_answer('Die Datei ist leer.')])
     _, ask = log['xhrs']
     assert ask['headers'] == {'Content-Type': 'application/json'} and 'X-CSRF-Token' not in ask['headers']
     assert log['final']['text'] == 'Die Datei ist leer.'
@@ -1265,13 +1264,13 @@ def test_without_a_token_on_the_page_the_question_carries_no_token_header_either
 
 @needs_node
 def test_two_uploads_of_one_page_carry_different_attempts(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), standard=2000, responses=[ok(), ok()])
+    log = run_script(tmp_path, standard=2000, responses=[ok(), ok()])
     first, second = log['xhrs']
     assert attempt_of(first['url']) != attempt_of(second['url'], 'standard', TOKEN)
 
 
-def test_the_script_asks_on_its_own_connection_and_keeps_the_old_sentence_out(db):
-    script = _upload_script(PageMiscellaneous(db))
+def test_the_script_asks_on_its_own_connection_and_keeps_the_old_sentence_out():
+    script = UPLOAD
     assert '/wiso/fdb-upload-result' in script and '&attempt=' in script and 'timeout = 5000' in script
     assert 'Der Upload wurde abgebrochen' not in script and 'Proxy erlaubt' not in script
     assert 'Die Verbindung zum Server brach beim Upload ab. Einzelheiten stehen im Server-Log; ' in script
@@ -1281,7 +1280,7 @@ def test_the_script_asks_on_its_own_connection_and_keeps_the_old_sentence_out(db
 @needs_node
 def test_a_failing_standard_upload_stops_before_the_import(db, tmp_path):
     body = json.dumps({'success': False, 'error': 'Ungültige Anfrage.'})
-    log = run_script(tmp_path, PageMiscellaneous(db), standard=10, responses=[ok(), {'status': 400, 'body': body}])
+    log = run_script(tmp_path, standard=10, responses=[ok(), {'status': 400, 'body': body}])
     assert len(log['xhrs']) == 2 and log['final']['text'] == 'Ungültige Anfrage.'
     assert log['requestSubmitCalls'] == 0 and log['final']['buttonDisabled'] is False
 
@@ -1290,7 +1289,7 @@ def test_a_failing_standard_upload_stops_before_the_import(db, tmp_path):
 @pytest.mark.parametrize('client, standard, name', [(2 ** 31 + 1, None, 'DB1.FDB'), (10, 2 ** 31 + 1, 'DB0.FDB'),
                                                     (2 ** 40, 2 ** 40, 'DB1.FDB')])
 def test_the_script_refuses_a_file_over_the_limit_without_uploading(db, tmp_path, client, standard, name):
-    log = run_script(tmp_path, PageMiscellaneous(db), client=client, standard=standard)
+    log = run_script(tmp_path, client=client, standard=standard)
     assert log['xhrs'] == [] and log['requestSubmitCalls'] == 0
     assert log['final']['text'] == f'{name} ist größer als 2 GB und lässt sich nicht hochladen.'
     assert log['final']['buttonDisabled'] is False and log['final']['className'] == 'errorColor'
@@ -1298,40 +1297,40 @@ def test_the_script_refuses_a_file_over_the_limit_without_uploading(db, tmp_path
 
 @needs_node
 def test_a_file_of_exactly_the_limit_is_uploaded(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), client=wiso_upload.MAX_WISO_DB_BODY, responses=[ok()])
+    log = run_script(tmp_path, client=wiso_upload.MAX_WISO_DB_BODY, responses=[ok()])
     assert len(log['xhrs']) == 1 and log['requestSubmitCalls'] == 1
 
 
 @needs_node
 def test_the_script_asks_for_the_client_file(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), client=None)
+    log = run_script(tmp_path, client=None)
     assert log['xhrs'] == [] and log['final']['text'] == 'Bitte die Mandantendatei DB1.FDB wählen.'
     assert log['submits'] == [{'pass': 'first', 'prevented': True}]
 
 
 @needs_node
 def test_a_second_submit_while_uploading_starts_nothing_new(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), doubleSubmit=True, responses=[ok()])
+    log = run_script(tmp_path, doubleSubmit=True, responses=[ok()])
     assert len(log['xhrs']) == 1 and log['requestSubmitCalls'] == 1
     assert [s['prevented'] for s in log['submits'] if s['pass'] == 'first'] == [True, True]
 
 
 @needs_node
 def test_the_csrf_field_is_set_by_the_script_even_without_the_footer_script(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), responses=[ok()])
+    log = run_script(tmp_path, responses=[ok()])
     assert log['createdInputs'] == ['csrf'] and log['submits'][-1]['csrf'] == 'tok'
 
 
 @needs_node
 def test_the_script_falls_back_to_submit_in_a_browser_without_request_submit(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), noRequestSubmit=True, responses=[ok()])
+    log = run_script(tmp_path, noRequestSubmit=True, responses=[ok()])
     assert log['requestSubmitCalls'] == 0
     assert log['submits'] == [{'pass': 'first', 'prevented': True}, {'pass': 'submit()', 'csrf': 'tok'}]   # das Feld setzt das Skript selbst
 
 
 @needs_node
 def test_the_script_sends_no_token_header_when_the_page_has_none(db, tmp_path):
-    log = run_script(tmp_path, PageMiscellaneous(db), csrf=None, responses=[ok()])
+    log = run_script(tmp_path, csrf=None, responses=[ok()])
     assert 'X-CSRF-Token' not in log['xhrs'][0]['headers'] and log['createdInputs'] == []
 
 

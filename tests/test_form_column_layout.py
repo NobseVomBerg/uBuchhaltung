@@ -18,7 +18,7 @@ from server.pages import Header1
 from server.pages_assets import PageAssets, PageAssetView
 from server.pages_contacts import PageContacts
 from server.pages_masterdata import PageSkr
-from tests.dom_helpers import Dom, form_fields
+from tests.dom_helpers import Dom, form_fields, script_file
 from tests.test_depreciation_booking import _coa, this_year
 from tests.test_document_page_layout import css, rule
 
@@ -104,7 +104,7 @@ def test_extensions_and_preview_use_the_same_table(tmp_db):
     assert '<div class="tableScroll"><table class="reportTable planTable">' in extensions and '<td class="num">600,00 €</td>' in extensions
     preview = html[html.index('id="afa_preview"'):html.index('id="afa_table"')]
     assert '<div class="tableScroll"><table class="reportTable planTable">' in preview and '<th class="num planWide">AK/Buchwert</th>' in preview
-    assert "cell.className = column === 1 ? 'num planWide' : 'num';" in html              # die Zeilen legt das Skript an
+    assert "cell.className = column === 1 ? 'num planWide' : 'num';" in script_file('assets')              # die Zeilen legt das Skript an
     for block in (extensions, preview):
         assert 'border="1"' not in block and 'border-collapse' not in block
 

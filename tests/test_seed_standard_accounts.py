@@ -36,7 +36,7 @@ import db.seed as seed_module
 from db import Database, _CoreMixin, coa_id
 from server.pages_masterdata import ADDED_MAX, MISSING_NAMES_SHOWN, PageSkr, _added_flash
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
 
 SEED_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'seed_data')
@@ -209,19 +209,6 @@ def the_button(page):
     found = [a for a in Dom(page).all('button') if 'add_standard' in (a.get('onclick') or '')]
     assert len(found) == 1, found
     return found[0]
-
-
-def flash(page):
-    """Meldung und Art aus dem ``appMsg(…)``-Aufruf der Seite – ``None``, wenn es keinen gibt (die Funktionsdefinition
-    im Fuß zählt nicht). Die Meldung steht als JSON im Skriptblock, die Art in Anführungszeichen dahinter."""
-    for script in Dom(page).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            message, end = json.JSONDecoder().raw_decode(script, found.end())
-            kind = re.match(r""",['"](\w+)['"]\);""", script[end:])
-            assert kind, script[end:end + 40]
-            return [message, kind.group(1)]
-    return None
 
 
 def outside_scripts(page):
@@ -624,7 +611,7 @@ def test_viewing_the_page_writes_nothing(path):
 ])
 def test_the_page_reports_the_number_added_with_a_fixed_text(path, added, text):
     page = PageSkr(Database(db_name=path), added=added)
-    assert flash(page) == [text, 'success']
+    assert shown_message(page) == [text, 'success']
     assert text not in outside_scripts(page)                    # nur als JSON im Skriptblock, nie als Markup
 
 
@@ -632,12 +619,12 @@ def test_the_page_reports_the_number_added_with_a_fixed_text(path, added, text):
                          ids=lambda value: repr(value))
 def test_anything_but_a_whole_number_in_range_shows_no_report(path, added):
     assert _added_flash(added) == (None, 'info')
-    assert flash(PageSkr(Database(db_name=path), added=added)) is None
+    assert shown_message(PageSkr(Database(db_name=path), added=added)) is None
 
 
 def test_a_message_of_the_address_wins_over_the_number(path):
     page = PageSkr(Database(db_name=path), msg='Das Konto wurde gelöscht.', msg_type='error', added=3)
-    assert flash(page) == ['Das Konto wurde gelöscht.', 'error']
+    assert shown_message(page) == ['Das Konto wurde gelöscht.', 'error']
 
 
 # ── über HTTP ────────────────────────────────────────────────────────────────
@@ -661,7 +648,7 @@ def test_the_page_names_what_is_missing_over_http(web):
     assert page.status == 200
     assert box_text(page.text) == paragraph(web.entries)
     assert the_button(page.text)['onclick'] == CONFIRM_MANY.format(n=3)
-    assert flash(page.text) is None
+    assert shown_message(page.text) is None
 
 
 def test_the_route_adds_the_missing_accounts_and_the_page_reports_the_number(web, seed_file):
@@ -671,7 +658,7 @@ def test_the_route_adds_the_missing_accounts_and_the_page_reports_the_number(web
         assert row(web.db, number) == seeded(seed_file, number)
     page = get(web.port, resp.headers['Location'])
     assert page.status == 200
-    assert flash(page.text) == ['3 Standardkonten ergänzt.', 'success']
+    assert shown_message(page.text) == ['3 Standardkonten ergänzt.', 'success']
     assert box_text(page.text) is None and 'add_standard' not in page.text
     assert web.db.missing_standard_accounts() == []
 
@@ -682,7 +669,7 @@ def test_a_second_call_adds_nothing(web):
     resp = add_over_http(web)
     assert resp.status == 303 and resp.headers['Location'] == '/masterdata/skr?added=0'
     assert installation.dump(web.db.db_name) == after_first
-    assert flash(get(web.port, resp.headers['Location']).text) == ['Es fehlte kein Standardkonto.', 'success']
+    assert shown_message(get(web.port, resp.headers['Location']).text) == ['Es fehlte kein Standardkonto.', 'success']
 
 
 def test_one_account_is_reported_in_the_singular(web):
@@ -690,7 +677,7 @@ def test_one_account_is_reported_in_the_singular(web):
     delete_standard(web.db, 4400)
     resp = add_over_http(web)
     assert resp.status == 303 and resp.headers['Location'] == '/masterdata/skr?added=1'
-    assert flash(get(web.port, resp.headers['Location']).text) == ['1 Standardkonto ergänzt.', 'success']
+    assert shown_message(get(web.port, resp.headers['Location']).text) == ['1 Standardkonto ergänzt.', 'success']
 
 
 def test_get_on_the_route_is_405_and_creates_nothing(web):
@@ -728,7 +715,7 @@ def test_viewing_the_page_writes_nothing_over_http(web):
 def test_an_address_value_that_is_no_whole_number_in_range_shows_no_report(web, value):
     page = get(web.port, '/masterdata/skr?' + urllib.parse.urlencode({'added': value}))
     assert page.status == 200
-    assert flash(page.text) is None and 'Standardkonten ergänzt' not in page.text
+    assert shown_message(page.text) is None and 'Standardkonten ergänzt' not in page.text
     if re.search(r'[<>"\']', value):
         assert value not in page.text                           # aus der Adresse kommt nie Text auf die Seite
 
@@ -742,11 +729,11 @@ def test_an_address_value_that_is_no_whole_number_in_range_shows_no_report(web, 
 ])
 def test_a_whole_number_in_range_shows_only_the_fixed_text(web, value, text):
     page = get(web.port, '/masterdata/skr?' + urllib.parse.urlencode({'added': value}))
-    assert page.status == 200 and flash(page.text) == [text, 'success']
+    assert page.status == 200 and shown_message(page.text) == [text, 'success']
     assert text not in outside_scripts(page.text)
 
 
 def test_a_message_of_the_address_wins_over_the_number_over_http(web):
     query = urllib.parse.urlencode({'msg': 'Das Konto wurde gelöscht.', 'type': 'error', 'added': 3})
     page = get(web.port, '/masterdata/skr?' + query)
-    assert page.status == 200 and flash(page.text) == ['Das Konto wurde gelöscht.', 'error']
+    assert page.status == 200 and shown_message(page.text) == ['Das Konto wurde gelöscht.', 'error']

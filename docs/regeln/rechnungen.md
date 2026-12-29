@@ -85,7 +85,7 @@
 
 Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit dem alten Stand hinaus. `tests/test_document_mask_saved.py`
 
-- **Ungespeicherte Änderungen** (`SAVED_STATE_JS` in `pages_invoice.py`, für Rechnung und Angebot): PDF erzeugen, Herunterladen, Status setzen, Kopieren, Umwandeln
+- **Ungespeicherte Änderungen** (`docRemember` in `static/js/documents.js`, für Rechnung und Angebot): PDF erzeugen, Herunterladen, Status setzen, Kopieren, Umwandeln
   und Stornieren fragen zuerst `docBlocked` – weicht ein Feld vom geladenen Stand ab, kommt eine Meldung und keine Anfrage. Ein neuer Knopf, der den gespeicherten
   Beleg ausgibt oder weiterverarbeitet, fragt ebenso – ein Symbol der Liste für den Beleg in der Maske (`docOpenBlocked`). Verglichen wird, was in den Feldern
   steht (Zahlen als Zahl); was ein Browser beim Neuladen wieder einsetzt, zählt als Änderung (`docRefilled`).
@@ -102,10 +102,10 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 - **Positionen:** Eine Zeile mit Preis, aber ohne Bezeichnung hält das Speichern mit Meldung an; leere Zeilen verschwinden vor dem Senden, die Nummern rücken
   sichtbar nach (`docRowsReady`). Eine mehrzeilige Bezeichnung zeigt das Feld in einer Zeile (`one_line`) und schickt sie unverändert zurück, solange niemand sie ändert
   (`data-text`, `rowText`).
-- **Die Maske rechnet wie der Server** – auf den Cent, in ganzen Zahlen (`BigInt`) und mit denselben Rundungen (`rowCents`, `mixTax` in `pages_invoice.py` gegen
+- **Die Maske rechnet wie der Server** – auf den Cent, in ganzen Zahlen (`BigInt`) und mit denselben Rundungen (`rowCents`, `mixTax` in `documents.js` gegen
   `recompute_invoice_totals` und `tax_groups.group_tax`): Preis auf vier Stellen, Zeile auf vier und dann auf den Cent, Steuer ohne Eintrag der Stammdaten zweistufig, mit
   Eintrag einmal gerundet (erst ab rund 70 Billionen € zeigt sie einen Cent daneben, gespeichert ist richtig). Wer eine Seite ändert, ändert beide. Zeilen, Summen und
-  Artikelsuche stehen EINMAL für Rechnung und Angebot (`ROWS_JS`, nur `var`/`function`; neue Zeilen und Treffer entstehen mit `createElement`). Die Suche geht auch mit Pfeiltasten, Eingabe und Esc; beim bloßen Hineinklicken ist kein Treffer vorgewählt.
+  Artikelsuche stehen EINMAL für Rechnung und Angebot (`documents.js`, nur `var`/`function`; neue Zeilen und Treffer entstehen mit `createElement`). Die Suche geht auch mit Pfeiltasten, Eingabe und Esc; beim bloßen Hineinklicken ist kein Treffer vorgewählt.
   `tests/test_document_rows_mask.py`
 - **Fälligkeit:** Rechnungsdatum plus Zahlungsziel. Von Hand eingetragen bleibt sie stehen, und das Zahlungsziel folgt ihr; wer ein Zahlungsziel einträgt, lässt wieder rechnen.
   Liegt sie vor dem Rechnungsdatum, sagt es die Maske unter dem Zahlungshinweis und fragt vor dem Speichern; der Server nimmt sie an.
@@ -207,11 +207,11 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   `einvoice_model.per_item_rates`; weicht eine vom Cent der E-Rechnung/den Summen ab, druckt das PDF trotzdem, das Server-Log nennt es.
   Beispiele `zugferd-mischsatz.pdf`, `xrechnung-mischsatz.xml`.
 - **Maske:** Häkchen `#mixed_tax` (nur mit Steuerausweis, in gesperrter Rechnung gesperrt, vorbelegt aus `has_mixed_rates`) schaltet
-  Spalte „USt“ (`mixedTaxOn`, `buch.css`) und Satzzeilen ein (nur Anzeige, der Server rechnet). Auswahl vom Server über
-  `script_json` aus den Stammdaten (`entry_choices(db)`, sonst `MIXED_TAX_RATES`), im Skript steht kein Satz. Ohne Häkchen der
+  Spalte „USt“ (`mixedTaxOn`, `buch.css`) und Satzzeilen ein (nur Anzeige, der Server rechnet). Auswahl vom Server als Daten
+  aus den Stammdaten (`entry_choices(db)`, sonst `MIXED_TAX_RATES`), im Skript steht kein Satz. Ohne Häkchen der
   Standard-Payload, mit Häkchen `taxMode: 'mixed'` und Satz je Position. Ein gespeicherter Satz außerhalb der Liste erscheint als
-  eigene gewählte Option (nichts still umgedeutet, der Server lehnt ab). EIN Skriptblock für beide Masken (`MIXED_TAX_JS` in
-  `server/pages_invoice.py`, nur `var`/`function`, Präfix `mix`).
+  eigene gewählte Option (nichts still umgedeutet, der Server lehnt ab). EIN Skript für beide Masken (`documents.js`,
+  nur `var`/`function`, Präfix `mix`).
 - Tests: `tests/test_mixed_tax_save.py`, `tests/test_mixed_tax_locks.py`, `tests/test_mixed_tax_bookings.py`, `tests/test_mixed_tax_reports.py`, `tests/test_mixed_tax_storno.py`, `tests/test_mixed_tax_documents.py`, `tests/test_mixed_tax_mask.py`,
   `tests/test_tax_groups_split.py`.
 
@@ -249,7 +249,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     (`_refuse_gone_revenue_accounts`, `Database.missing_revenue_coas`): fehlt es `TAX_CHOICE_CHANGED`, nichts gespeichert.
 - **Maske:** `#tax_choice` (`taxChoice`) wählt den Eintrag im Kopf, mit „Steuersatz je Position“ je Zeile; `#tax_rate` bleibt verstecktes
   Feld (bei gesperrter Rechnung `disabled`), `#tax_choice` schreibt bei `change` hinein und ruft `calculateTotals()`. Liste =
-  `entry_choices(db)` als `MIX_RATES` über `script_json` (im Skript kein Satz, keine ID, keine Bezeichnung).
+  `entry_choices(db)` als Daten (`MIX_RATES`; im Skript kein Satz, keine ID, keine Bezeichnung).
   - Ein `legacy_expressible`-Eintrag hat als Optionswert den Satz, keine ID: **der Payload für 19/7 % bleibt Zeichen für Zeichen gleich**
     (`tests/test_mixed_tax_mask.py`); jeder andere `e<ID>`, `taxRateId` als letzter Schlüssel.
   - **Ein geladener Beleg wählt den Eintrag nach seiner Momentaufnahme** (`entry_snapshot` gleich Art, Satz, Grund, Erlöskonto; auch bei
@@ -258,9 +258,9 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   - **Eine Zeile aus dem Artikelfeld** (`mixArticleRate`) wählt die Option, die den Satz des Artikels trägt, wenn es GENAU EINE gibt – mit oder ohne ID (ein Artikel mit 5,5 % oder 0 % startet auf seinem
     Eintrag, nicht auf 19 %). Bei keiner oder mehreren gilt die Option, die nur den Satz trägt (die Vorbelegung), sonst wie bei einer neuen Zeile der Satz des Kopfs. Ohne das Häkchen „Steuersatz je Position“
     geht die Wahl nie in den Payload (`tests/test_tax_entries_mask.py`).
-  - Zwei Skriptkonstanten in EINEM Block (`MIXED_ENTRY_JS` vor `MIXED_TAX_JS`); Befreiungsgrund `#tax_note` über `textContent`.
+  - Befreiungsgrund `#tax_note` über `textContent`.
     `buch.css`: `.invoice-items .item-tax` ≤ 130px, `.taxChoice` ≤ 260px.
-  - **Platzhalter (`__…__`) nur in konstanten Skriptblöcken ersetzen, nie per `s.replace` über eine Seite mit Datenbankwerten**
+  - **Werte bekommt ein Skript als Daten (`pages.script`), nie über Platzhalter (`__…__`) und nie per `s.replace` über eine Seite mit Datenbankwerten**
     (`tests/test_mask_placeholder_values.py`).
 - **Rundung – zwei Regeln, eine Stelle** (`tax_groups.group_tax(net, pct, exact)`): Eine Gruppe, deren Positionen ALLE eine
   Momentaufnahme tragen, rechnet einstufig (Netto × Satz, EINMAL auf den Cent, halb weg von null); jede andere zweistufig wie ohne
@@ -301,8 +301,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 ## Abweichung vom Artikel (Maske von Rechnung und Angebot)
 
 - **Reine Anzeige:** Eine Position, die vom gespeicherten Artikel abweicht, fällt in der Maske auf; Speichern, Payload, Sperre und Summen bleiben, wie sie waren (`tests/test_mixed_tax_mask.py`,
-  `tests/test_tax_entries_mask.py`). EIN Skriptblock für beide Masken (`ARTICLE_MARK_JS` in `server/pages_invoice.py`, im Block von `MIXED_TAX_JS`, nur `var`/`function`, Präfix `art`, Texte
-  `ARTICLE_TEXTS` über `script_json`). Das Zeilen-Markup des Servers bleibt unverändert: Klassen, Tooltips und das „+“ setzt allein das Skript. `artMark()` läuft nach dem Laden, nach dem Hinzufügen und Entfernen
+  `tests/test_tax_entries_mask.py`). EIN Skript für beide Masken (`documents.js`, nur `var`/`function`, Präfix `art`, Texte
+  `ARTICLE_TEXTS` als Daten). Das Zeilen-Markup des Servers bleibt unverändert: Klassen, Tooltips und das „+“ setzt allein das Skript. `artMark()` läuft nach dem Laden, nach dem Hinzufügen und Entfernen
   einer Zeile und bei jedem `input`/`change` der Tabelle (Zeilen, „Steuersatz je Position“, „Umsatzsteuer ausweisen“, Feld „Mehrwertsteuer“ im Kopf).
 - **Welcher Artikel (`artFind`, rein):** Die `data-article-id` der Zeile (aus der Artikelsuche) gilt nur, **solange die Beschreibung noch mit dem Namen DIESES Artikels beginnt** (`artStarts`: normalisiert – außen
   ohne Leerraum, Leerraum zusammengefasst, `toLowerCase()` –, danach das Ende oder ein Zeichen, das weder Buchstabe noch Ziffer ist); wer die Beschreibung auf einen anderen Artikel umschreibt, vergleicht mit diesem.

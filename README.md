@@ -440,7 +440,7 @@ Python-Standardbibliothek (`http.server`, kein Framework), SQLite, serverseitig 
 |---|---|
 | `main.py`, `server/` | Einstieg, Routen (`app.py`), POST-Handler (`handlers.py`), Seiten (`pages_*.py`) |
 | `auth.py`, `userctx.py`, `money.py`, `tax_groups.py`, `childproc.py`, `version.py` | Gemeinsame Grundlagen aller Pakete: Anmeldung, Benutzer und Datenordner, Geldrechnung, Steuer je Satzgruppe, Kindprozesse, Version |
-| `static/` | Feste Dateien, die der Server ausliefert: Stylesheets (`buch.css`, `mobil.css`), Symbole, Manifest |
+| `static/` | Feste Dateien, die der Server ausliefert: Stylesheets (`buch.css`, `mobil.css`), Skripte (`js/`), Symbole, Manifest |
 | `db/` | Datenbank-Package aus Domänen-Mixins, Schema in `db/schema.py` |
 | `export/` | PDF, E-Rechnung (XRechnung, ZUGFeRD), DATEV, CSV |
 | `importers/`, `receipt_reading/` | Kontoauszug- und WISO-Import; Belegerkennung |

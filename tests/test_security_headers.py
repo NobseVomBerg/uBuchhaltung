@@ -35,7 +35,7 @@ def test_every_page_locks_everything_foreign_out(server_port, auto_login, path):
     resp = get(server_port, path)
     assert resp.headers['Content-Type'].startswith('text/html')
     assert policy(resp) == {
-        'default-src': ["'none'"], 'script-src': ["'unsafe-inline'"], 'style-src': ["'self'", "'unsafe-inline'"], 'img-src': ["'self'", 'data:'],
+        'default-src': ["'none'"], 'script-src': ["'self'", "'unsafe-inline'"], 'style-src': ["'self'", "'unsafe-inline'"], 'img-src': ["'self'", 'data:'],
         'connect-src': ["'self'"], 'manifest-src': ["'self'"], 'form-action': ["'self'"], 'base-uri': ["'none'"], 'frame-ancestors': ["'none'"]}
     assert resp.headers.get_all('Referrer-Policy') == ['same-origin']
     assert resp.headers.get_all('X-Frame-Options') == ['DENY'] and resp.headers.get_all('X-Content-Type-Options') == ['nosniff']
@@ -55,7 +55,7 @@ def test_a_broken_request_line_gets_them_as_well(server_port, auto_login):
     assert resp.status == 501 and 'default-src' in policy(resp) and resp.headers['Referrer-Policy'] == 'same-origin'
 
 
-@pytest.mark.parametrize('path, kind', [('/buch.css', 'text/css'), ('/favicon.ico', 'image/'), ('/transactions/search?q=x', 'application/json')])
+@pytest.mark.parametrize('path, kind', [('/buch.css', 'text/css'), ('/js/app.js', 'text/javascript'), ('/favicon.ico', 'image/'), ('/transactions/search?q=x', 'application/json')])
 def test_an_answer_that_is_no_page_carries_no_policy_for_pages(server_port, auto_login, path, kind):
     resp = get(server_port, path)
     assert 'Content-Security-Policy' not in resp.headers and resp.headers['Referrer-Policy'] == 'same-origin'
@@ -86,13 +86,13 @@ def _sources():
             if name.endswith('.py'):
                 with open(os.path.join(PROJECT_ROOT, folder, name), encoding='utf-8') as file:
                     yield f'{folder}/{name}', file.read()
-    for name in ('buch.css', 'mobil.css'):
+    for name in ('buch.css', 'mobil.css', *(f'js/{name}' for name in sorted(os.listdir(os.path.join(PROJECT_ROOT, 'static', 'js'))))):
         with open(os.path.join(PROJECT_ROOT, 'static', name), encoding='utf-8') as file:
             yield f'static/{name}', file.read()
 
 
 FORBIDDEN = {
-    'eine Skript-Datei': r'<script[^>]*\ssrc\s*=',
+    'ein Skript, das nicht zur App gehört': r'<script[^>]*\ssrc\s*=(?!"/js/\{name\}\.js\?v=\{APP_VERSION\}">)',
     'ein Rahmen oder ein eingebettetes Objekt': r'<(?:iframe|frame|embed|object|base)\b',
     'Inhalt von einem fremden Server': r'''(?:\ssrc|\saction|formaction)\s*=\s*\\?["']?(?:https?:)?//''',
     'ein Stylesheet oder Bild von einem fremden Server': r'''(?:@import|url\()\s*["']?(?:https?:)?//''',
@@ -108,7 +108,7 @@ def test_no_page_uses_what_the_policy_forbids(what):
 
 
 @pytest.mark.parametrize('what, text', [
-    ('eine Skript-Datei', '<script defer src="/x.js">'), ('ein Rahmen oder ein eingebettetes Objekt', '<iframe src="/x">'),
+    ('ein Skript, das nicht zur App gehört', '<script defer src="/x.js">'), ('ein Rahmen oder ein eingebettetes Objekt', '<iframe src="/x">'),
     ('Inhalt von einem fremden Server', "<img src='https://bild.example/x.png'>"), ('Inhalt von einem fremden Server', '<form method="post" action="//fremd.example/">'),
     ('ein Stylesheet oder Bild von einem fremden Server', 'background: url("https://bild.example/x.png")'), ('Code aus Text', "setTimeout('weiter()', 5)"),
     ('ein Worker', "new Worker('/w.js')")])

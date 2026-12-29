@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -26,7 +25,6 @@ import pytest
 
 import server.handlers as handlers
 import userctx
-from server.pages import script_json
 from server.pages_invoice import CORRECT_QUESTION, PageInvoice
 from tests.document_helpers import table_rows, write_file
 from tests.dom_helpers import Dom, data_block
@@ -353,10 +351,8 @@ def test_a_customer_named_like_the_placeholder_is_shown_unchanged(world):
     Bestellnummer namens ``__CORRECT_QUESTION__`` bekam den Fragetext samt Anführungszeichen und zerstörte das Skript."""
     invoice_id, html = _placeholder_page(world)
     dom = Dom(html)
-    question = script_json(CORRECT_QUESTION)
 
-    assert html.count(question) == 1                                    # nur dort, wo die Rückfrage gebraucht wird
-    assert f'showConfirm({question}, function() {{ sendInvoice(changes, isEdit, invoiceId); }});' in html
+    assert data_block(dom, 'INVOICE_DATA')['correctQuestion'] == CORRECT_QUESTION
     assert data_block(dom, 'customersData')[str(world.cust)]['name'] == PLACEHOLDER
     assert dom.one('input', id='order_number')['value'] == PLACEHOLDER
     address = re.search(r'<div id="customer_address_display"[^>]*>(.*?)</div>', html, re.S).group(1)
@@ -365,19 +361,6 @@ def test_a_customer_named_like_the_placeholder_is_shown_unchanged(world):
     assert html.split('<textarea id="payment_terms"')[1].split('</textarea>')[0].endswith(f'>{PLACEHOLDER} sofort')
     protocol_rows = rows_of(html[html.index('id="invoice_versions"'):], 'Protokoll')
     assert protocol_rows[-1][2:] == ['Zahlungshinweis', f'Zahlbar in 14 Tagen → {PLACEHOLDER} sofort']
-
-
-@pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – der statische Test '
-                                         '(test_a_customer_named_like_the_placeholder_is_shown_unchanged) deckt es ab')
-def test_every_script_block_of_such_a_page_still_parses(world, tmp_path):
-    _invoice_id, html = _placeholder_page(world)
-    blocks = Dom(html).scripts
-    assert any('function saveInvoice()' in block for block in blocks)
-    for index, block in enumerate(blocks):
-        source = tmp_path / f'block{index}.js'
-        source.write_text(block, encoding='utf-8')
-        done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-        assert done.returncode == 0, f'Block {index}: {done.stderr}'
 
 
 def test_the_box_is_not_touched_by_the_replacements_of_the_form(world):

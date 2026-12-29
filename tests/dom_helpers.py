@@ -6,12 +6,48 @@
 ``Dom`` zerlegt HTML in Starttags mit Attributen (HTML-Entitäten aufgelöst) und den Text der
 <script>-Elemente – ein ``</script>`` im Text beendet dort das Element, genau wie im Browser.
 So lässt sich prüfen, ob ein Wert aus Adresse oder Datenbank den Aufbau einer Seite verändert
-(zusätzliche Elemente, ein vorzeitig geschlossener Skriptblock), statt nur nach Zeichenketten zu
-suchen. Verwendet von test_period_validation.py und test_script_context_pages.py.
+(zusätzliche Elemente, ein vorzeitig geschlossener Datenblock), statt nur nach Zeichenketten zu
+suchen.
+
+Die Skripte einer Seite stehen in Dateien (``static/js``), ihre Daten in einem JSON-Block davor (``pages.script``). ``inlined`` setzt beides so zusammen, wie der Browser es ausführt:
+Danach lässt sich ein Skript samt Daten lesen oder in Node starten. ``script_file`` ist der Text einer Datei.
 """
 import json
+import pathlib
 import re
 from html.parser import HTMLParser
+
+from server.pages import script_json
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / 'static' / 'js'
+
+
+def script_file(name, section=None, **data):
+    """Der Text eines Skripts der App: ``static/js/<name>.js``. ``data`` steht dort, wo das Skript seine Daten liest; mit ``section`` nur der Abschnitt unter ``// ── <section> ──``."""
+    code = _with_data(name, script_json(data) if data else None)
+    return code if section is None else re.split(r'(?m)^// ── ', code[code.index(f'// ── {section} ──'):], maxsplit=2)[1].split('\n', 1)[1]
+
+
+def _with_data(name, data):
+    code, reader = (SCRIPTS / f'{name}.js').read_text(encoding='utf-8'), f"JSON.parse(document.getElementById('{name}_data').textContent)"
+    if data is None:
+        return code
+    assert code.count(reader) == 1, f'{name} liest keine Daten'
+    return code.replace(reader, data)
+
+
+def script_names(page):
+    """Die Skriptdateien, die eine Seite einbindet, in ihrer Reihenfolge."""
+    return re.findall(r'<script src="/js/(\w+)\.js\?v=[^"]*"></script>', page)
+
+
+def inlined(page):
+    """Die Seite mit dem Text ihrer Skripte an der Stelle, an der sie eingebunden sind; die Daten aus dem Block davor stehen dort, wo das Skript sie liest."""
+    def text(found):
+        block, data, name = found.groups()
+        assert block in (None, name), f'{name}: Daten für {block}'
+        return '<script>\n' + _with_data(name, data) + '</script>'
+    return re.sub(r'(?:<script type="application/json" id="(\w+)_data">([^<]*)</script>\n)?<script src="/js/(\w+)\.js\?v=[^"]*"></script>', text, page)
 
 
 def expanded(page):
@@ -30,12 +66,12 @@ def expanded(page):
 
 
 class Dom(HTMLParser):
-    """Starttags mit Attributen und der Text der <script>-Elemente einer Seite (die Zeilen der Buchungsliste aufgeklappt, ``expanded``)."""
+    """Starttags mit Attributen und der Text der <script>-Elemente einer Seite (die Zeilen der Buchungsliste aufgeklappt, ``expanded``, die Skripte an ihrer Stelle, ``inlined``)."""
 
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
         self.tags, self.scripts, self._in_script = [], [], False
-        self.feed(expanded(text))
+        self.feed(expanded(inlined(text)))
         self.close()
 
     def handle_starttag(self, tag, attrs):
@@ -139,8 +175,9 @@ def torn_forms(page):
 
 
 class _Markup(HTMLParser):
-    """Was am Aufbau einer Seite nicht stimmt (``problems``): ein Endtag ohne Anfang, eines, das ein noch offenes Element mitschließt, ein Element, das niemand schließt, und eine
-    ``id``, die zweimal vorkommt. Wo HTML das Endtag freistellt (``OPTIONAL``) und bei Elementen ohne Inhalt (``VOID``) fehlt nichts."""
+    """Was am Aufbau einer Seite nicht stimmt (``problems``): ein Endtag ohne Anfang, eines, das ein noch offenes Element mitschließt, ein Element, das niemand schließt, eine
+    ``id``, die zweimal vorkommt, und Skript im Quelltext statt in einer Datei der App (``pages.script``; Daten stehen als JSON in der Seite). Wo HTML das Endtag freistellt
+    (``OPTIONAL``) und bei Elementen ohne Inhalt (``VOID``) fehlt nichts."""
 
     VOID = ('area', 'base', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr')
     OPTIONAL = ('html', 'head', 'body', 'li', 'p', 'option', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'dt', 'dd', 'colgroup', 'optgroup')
@@ -157,8 +194,18 @@ class _Markup(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self._note_id(attrs)
+        if tag == 'script':
+            self._note_script(dict(attrs))
         if tag not in self.VOID:
             self._open.append(tag)
+
+    def _note_script(self, attrs):
+        if 'src' in attrs:
+            name = re.fullmatch(r'/js/(\w+)\.js\?v=[\d.]+', attrs['src'])
+            if not (name and (SCRIPTS / f'{name[1]}.js').is_file()):
+                self.problems.append(f'Skript {attrs["src"]} gehört nicht zur App')
+        elif attrs.get('type') != 'application/json':
+            self.problems.append('Skript im Quelltext')
 
     def _note_id(self, attrs):
         name = dict(attrs).get('id')
@@ -181,42 +228,46 @@ def markup_problems(page):
 
 
 def footer_function(name):
-    """Der Quelltext einer Funktion aus dem Fuß jeder Seite (``server.pages.Footer``) – für Prüfstände, die nur das Skript eines Bereichs ausführen."""
-    from server.pages import Footer
-    script = Footer()
+    """Der Quelltext einer Funktion aus dem Grundskript jeder Seite (``app.js``) – für Prüfstände, die nur das Skript eines Bereichs ausführen."""
+    script = script_file('app')
     start = script.index(f'function {name}(')
     return script[start:script.index('\n}\n', start) + 3]
 
 
 def data_block(dom, name):
-    """Der JSON-Block ``const <name> = {…};`` (oder ``var``) einer Seite als Python-Objekt."""
+    """Die Daten eines Skripts (``const <name> = {…};``, ``inlined``) oder ein Wert daraus (``const {<name>, …} = …``, ``var <name> = WT_DATA.<Schlüssel>``) als Python-Wert."""
     for script in dom.scripts:
-        found = re.search(rf'(?:const|var) {name} = (.*?);\n', script, re.S)
-        if found:
-            return json.loads(found.group(1))
-    raise AssertionError(f'kein Datenblock {name}')
+        blocks = {title: json.loads(data) for title, data in re.findall(r'^(?:const|var) (\w+) = (\{.*\});$', script, re.M) if data.startswith('{"')}
+        if name in blocks:
+            return blocks[name]
+        for title, data in blocks.items():
+            if re.search(rf'^const \{{[^}}]*\b{name}\b[^}}]*\}} = {title};$', script, re.M):
+                return data[name]
+            if found := re.search(rf'^var (?:.*, )?{name} = {title}\.(\w+)[,;]', script, re.M):
+                return data[found[1]]
+    raise AssertionError(f'keine Daten {name}')
 
 
-def app_msg_arguments(dom):
-    """Die Argumente des Meldungsaufrufs ``appMsg(…)`` (nach DOMContentLoaded) als Python-Werte.
+def data_line(script):
+    """Die Zeile eines Skripts, die seine Daten liest (``const INVOICE_DATA = {…};``, ``inlined``) – vor einzelnen Funktionen, die ein Prüfstand herauslöst."""
+    return re.search(r'^(?:const|var) \w+_DATA = .*\n', script, re.M)[0]
 
-    Die Argumente stehen als JSON im Skriptblock; sie werden Wert für Wert gelesen, so wie
-    JavaScript sie läse. Die Funktionsdefinition ``function appMsg(`` im Fuß der Seite zählt nicht."""
-    decoder = json.JSONDecoder()
-    for script in dom.scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if not found:
-            continue
-        position, values = found.end(), []
-        while True:
-            value, position = decoder.raw_decode(script, position)
-            values.append(value)
-            if script[position] != ',':
-                break
-            position += 1
-        assert script[position] == ')', script[position:position + 40]
-        return values
-    raise AssertionError('kein appMsg-Aufruf in der Seite')
+
+def shown_message(page):
+    """Die Meldung, die der Server der Seite mitgibt (``pages.message``): ``[Text, Art]``, dahinter ``True``, wenn sie stehen bleibt; ohne Meldung ``None``."""
+    dom = page if isinstance(page, Dom) else Dom(page)
+    notes = [script for (_tag, attrs), script in zip([tag for tag in dom.tags if tag[0] == 'script'], dom.scripts) if 'data-message' in attrs]
+    assert len(notes) <= 1, f'{len(notes)} Meldungen in der Seite'
+    if not notes:
+        return None
+    text, kind, stay = json.loads(notes[0])
+    return [text, kind, *[True] * stay]
+
+
+def shown_hint(page):
+    """Der Hinweis, den der Server der Seite mitgibt und der stehen bleibt, oder ``None``."""
+    text, *rest = shown_message(page) or [None]
+    return text if rest == ['info', True] else None
 
 
 def without_mask_fields(page):

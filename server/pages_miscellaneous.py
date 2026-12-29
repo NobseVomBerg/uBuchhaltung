@@ -24,7 +24,7 @@ from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
 from .handlers import LEFTOVERS_CONFIRM_WORD, MAX_UPLOAD_BODY, WISO_TEXT_DEMO_REFUSED
-from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, script_json
+from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, script, script_json
 from .period import parse_iso_date
 
 
@@ -696,9 +696,11 @@ def _notice_groups(items):
     return s
 
 
-def _message_script(msg):
-    """Der Skriptblock mit der Meldung einer Weiterleitung (``?msg=``): Die Skripte der Kästen zeigen ``miscMsg`` nur als Text."""
-    return '<script>var miscMsg = ' + script_json(msg[:MSG_MAX_LENGTH] if isinstance(msg, str) else '') + ';</script>'
+def _page_script(msg, results):
+    """Das Skript der Seite (``static/js/data_page.js``) mit der Meldung einer Weiterleitung (``?msg=``), die es nur als Text zeigt, und den festen Grenzen und Sätzen.
+    ``results``: die Aktionen, deren Ergebnis (``?backup=ok`` …) es melden darf – nur die, deren Kasten diese Sitzung hat."""
+    return script('data_page', message=msg[:MSG_MAX_LENGTH] if isinstance(msg, str) else '', results=results, datevFailed=DATEV_FETCH_FAILED, datevDenied=DATEV_FETCH_REFUSED,
+                  maxTextBytes=MAX_UPLOAD_BODY, textTooBig=WISO_TEXT_TOO_BIG, maxDatabaseBytes=_wiso_upload.MAX_WISO_DB_BODY)
 
 
 def _backup_table(can_delete):
@@ -735,7 +737,7 @@ def _backup_table(can_delete):
 
 
 def _restore_form():
-    """Der Inhalt des Kastens „Wiederherstellung“: das Formular und das Skript, das sein Ergebnis meldet; in einer Sitzung mit „Angemeldet bleiben“ der feste Satz."""
+    """Der Inhalt des Kastens „Wiederherstellung“: das Formular; in einer Sitzung mit „Angemeldet bleiben“ der feste Satz."""
     from server.backup import restorable_backups
     s = '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
     if _auth.remembered_request():
@@ -760,37 +762,19 @@ def _restore_form():
         '''
     else:
         s += '<p class="muted">Noch keine Backups vorhanden.</p>'
-    return s + '''
-        <script>
-        (function() {
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('restore');
-            if (!status) return;
-            // files: Das Archiv enthielt keine Datenbank. Steht ein Hinweis dabei, bleibt die Meldung stehen
-            const types = {ok: 'success', files: 'warn'};
-            const text = types[status] ? 'Backup wiederhergestellt: ' + p.get('file') + (miscMsg ? '. ' + miscMsg : '') : 'Wiederherstellung fehlgeschlagen: ' + miscMsg;
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, types[status] || 'error', !!(types[status] && miscMsg)));
-        })();
-        (function() {
-            // Entfernen der Reste (Kasten darunter): Die Meldung steht hier, weil der Kasten nach dem Entfernen fehlen kann
-            const status = new URLSearchParams(window.location.search).get('leftovers');
-            if (!status || !miscMsg) return;
-            document.addEventListener('DOMContentLoaded', () => appMsg(miscMsg, status === 'ok' ? 'success' : 'error'));
-        })();
-        </script>
-        '''
+    return s
 
 
 def PageDatabaseUnusable(title, text, msg=None):
     """Statt jeder Seite, wenn die Datenbank beschädigt oder neuer als das Programm ist: der Grund und der Weg zurück – die Wiederherstellung und die vorhandenen
     Sicherungen zum Herunterladen. Gelesen wird nur ``backup/``, nie die Datenbank. ``title`` und ``text`` sind feste Sätze, ``msg`` wie bei ``PageMiscellaneous``."""
-    s = Header1() + Header2() + Header3() + _message_script(msg)
+    s = Header1() + Header2() + Header3()
     # Untereinander: Die Seite erscheint auch statt einer mobilen
     s += f'<div class="grid1Col gridMain"><div class="rectRounded"><h1>{_html.escape(title)}</h1><p>{_html.escape(text)}</p></div>'
     s += '<div class="rectRounded">' + _restore_form() + '</div>'
     if not _auth.remembered_request():
         s += '<div class="rectRounded">' + _backup_table(can_delete=False) + '</div>'             # auch das Löschen ginge über die Datenbank
-    return s + '</div>' + Footer()
+    return s + '</div>' + _page_script(msg, [] if _auth.remembered_request() else ['restore', 'leftovers']) + Footer()
 
 
 def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm: bool = False,
@@ -807,12 +791,11 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     (Pflicht-Kästchen); sonst bleibt es bei der Vorgabe des laufenden Jahres und ohne Kästchen. Die Seite schreibt dabei nichts.
 
     ``msg``: die Meldung einer Weiterleitung (``?msg=``, vom Server schon einmal dekodiert; höchstens ``MSG_MAX_LENGTH`` Zeichen).
-    Sie steht nur als JSON im Skriptblock ``miscMsg`` (``script_json``), die Skripte der Kästen zeigen sie über ``textContent``
+    Sie steht nur in den Daten des Skripts (``_page_script``), es zeigt sie über ``textContent``
     bzw. ``appMsg`` – nie als HTML."""
     s = Header1('miscellaneous')
     s += Header2()
     s += Header3()
-    s += _message_script(msg)
 
     s += '<div class="grid3Cols gridMain">'
     # Zwei Kästen in einem DIV: DATEV-Export und Zahlungszuordnungen (die Datenbank-Übersicht, die SQL-Konsole und der
@@ -868,68 +851,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         {datev_hint}
         {vat_hint}
         {rate_hint}
-        <script>
-        /* Der Stapel wird geholt und gespeichert, damit die Seite die Hinweise zum Stapel zeigen kann, die keine Rückfrage auslösen
-           (Kopf X-Datev-Hint). Eine Weiterleitung (Ablehnung, Rückfrage, Anmeldung) wird befolgt. Ohne Skript sendet das Formular wie immer. */
-        (function() {{
-            const form = document.querySelector('form[action="/datev/export"]');
-            const note = document.getElementById('datevStackHint');
-            if (!form || !note || !window.fetch) return;
-            const failed = {script_json(DATEV_FETCH_FAILED)};
-            const denied = {script_json(DATEV_FETCH_REFUSED)};
-            /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
-            function plain(value) {{
-                try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
-            }}
-            form.addEventListener('submit', function(e) {{
-                e.preventDefault();
-                const button = form.querySelector('button[type="submit"]');
-                button.disabled = true;
-                note.hidden = true;
-                note.textContent = '';
-                fetch(form.action, {{method: 'POST', body: new URLSearchParams(new FormData(form))}}).then(function(r) {{
-                    if (r.redirected) {{ window.location.href = r.url; return null; }}
-                    if (r.status === 403) {{ appMsg(denied, 'error'); return null; }}
-                    if (!r.ok) throw new Error('status');
-                    const hint = plain(r.headers.get('X-Datev-Hint'));
-                    const name = plain(r.headers.get('X-Filename'));
-                    return r.blob().then(function(blob) {{
-                        const objUrl = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = objUrl;
-                        a.download = name || 'EXTF_Buchungsstapel.csv';
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        setTimeout(function() {{ URL.revokeObjectURL(objUrl); }}, 60000);
-                        if (hint) {{
-                            note.textContent = hint;
-                            note.hidden = false;
-                        }}
-                    }});
-                }}).catch(function(error) {{
-                    appMsg(appErrorText(error, failed), 'error');
-                }}).then(function() {{
-                    button.disabled = false;
-                }});
-            }});
-        }})();
-        (function() {{
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('datev_export');
-            if (status === 'error') {{
-                const div = document.createElement('div');
-                div.style = 'margin-top:10px; padding:8px 14px; background:#f8d7da; color:#721c24; border-radius:4px; display:inline-block;';
-                div.textContent = '❌ DATEV-Export Fehler: ' + miscMsg;
-                document.currentScript.parentNode.insertBefore(div, document.currentScript);
-            }} else if (status === 'confirm') {{
-                const div = document.createElement('div');
-                div.style = 'margin-top:10px; padding:8px 14px; background:#fff3cd; color:#856404; border-radius:4px; display:inline-block;';
-                div.textContent = '⚠️ DATEV-Export: ' + miscMsg;
-                document.currentScript.parentNode.insertBefore(div, document.currentScript);
-            }}
-        }})();
-        </script>
+        <div id="datevResult"></div>
         '''
     s += '\t\t</div>'
     # ── Zahlungszuordnungen prüfen (nur Anzeige) ──────────────────────────────
@@ -1002,67 +924,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             <button type="submit" class="coloredButton bg-green">&#x1F4C2; WISO Import starten</button>
         </form>
 '''
-        # Eine Datei über der Grenze lehnt der Server ab, ohne den Body zu lesen – die Antwort käme im Browser nicht an. Darum prüft die
-        # Seite die Größe vor dem Absenden; das Formular bleibt ein gewöhnliches Formular (kein Skript sendet es)
-        s += '''        <script>
-        (function() {
-            const MAX_BYTES = __MAX_BYTES__;
-            const TOO_BIG = __TOO_BIG__;
-            const form = document.querySelector('form[action="/wiso/import"]');
-            const picker = form ? form.querySelector('input[name="csvfile"]') : null;
-            if (!form || !picker) return;
-            form.addEventListener('submit', function(event) {
-                const file = picker.files && picker.files[0];
-                if (!file || file.size <= MAX_BYTES) return;
-                event.preventDefault();
-                appMsg(TOO_BIG, 'error');
-            });
-        })();
-        </script>
-'''.replace('__MAX_BYTES__', script_json(MAX_UPLOAD_BODY)).replace('__TOO_BIG__', script_json(WISO_TEXT_TOO_BIG))
-    s += '''        <script>
-        (function() {
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('wiso_import');
-            if (!status) return;
-            const file = p.get('file');
-            const div = document.createElement('div');
-            div.style = 'margin-top:10px; padding:8px 14px; border-radius:4px; display:inline-block;';
-            let msg;
-            if (status === 'ok') {
-                let warn = false;
-                msg = '\u2705 Import abgeschlossen: '
-                        + p.get('imported') + ' importiert, '
-                        + p.get('updated')  + ' aktualisiert, '
-                        + p.get('skipped')  + ' \u00fcbersprungen';
-                const lk = parseInt(p.get('linked') || '0');
-                const rv = parseInt(p.get('resolved') || '0');
-                if (lk > 0) msg += ', ' + lk + ' verkn\u00fcpft';
-                if (rv > 0) msg += ', ' + rv + ' Debitoren aufgel\u00f6st';
-                for (const [name, text, one] of [['not_found', ' nicht zugeordnet'], ['missing', ' Konten fehlen im Kontenrahmen', ' Konto fehlt im Kontenrahmen'],
-                                                 ['unclear', ' ohne sicheres Konto'], ['held', ' noch nicht gebucht'], ['possible', ' m\u00f6glicherweise doppelt'],
-                                                 ['conflicts', ' in abweichender Form'], ['err_count', ' nicht gelesen']]) {
-                    const count = parseInt(p.get(name) || '0');
-                    if (count > 0) { msg += ', ' + count + (count === 1 && one || text); warn = true; }
-                }
-                msg += '. Siehe Details unten.';
-                div.style.background = warn ? '#fff3cd' : '#d4edda';
-                div.style.color      = warn ? '#856404' : '#155724';
-            } else {
-                div.style.background = '#f8d7da';
-                div.style.color = '#721c24';
-                msg = '\u274c Fehler: ' + miscMsg;
-            }
-            // Dateiname als erste Zeile in derselben Box (append = Textknoten, kein HTML)
-            if (file) {
-                div.append('\U0001F4C4 Verarbeitete Datei: ' + file);
-                div.appendChild(document.createElement('br'));
-            }
-            div.append(msg);
-            document.currentScript.parentNode.insertBefore(div, document.currentScript);
-        })();
-        </script>
-        '''
+    s += '        <div id="wisoTextResult"></div>\n'
 
     # Detail-Tabellen aus letztem Ergebnis rendern (Dateiname steht in der
     # Import-abgeschlossen-Box; hier nicht erneut anzeigen)
@@ -1132,140 +994,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             <button type="submit" id="wisoFdbButton" class="coloredButton bg-green">&#x1F5C4;&#xFE0F; Aus WISO-Datenbank importieren</button>
             <p id="wisoFdbStatus" role="status" hidden></p>
         </form>
-        <script>
-        (function() {
-            // Erst die Dateien hochladen (roh, je eine Anfrage; die Antwort nennt die Kennung des Zwischenordners), dann
-            // das Formular mit dieser Kennung absenden. Der Dateiname des Browsers geht nie an den Server.
-            const MAX_BYTES = __MAX_BYTES__;
-            const form = document.getElementById('wisoFdbForm');
-            const client = document.getElementById('wisoFdbClient');
-            const standard = document.getElementById('wisoFdbStandard');
-            const hidden = document.getElementById('wisoFdbUpload');
-            const button = document.getElementById('wisoFdbButton');
-            const status = document.getElementById('wisoFdbStatus');
-            const meta = document.querySelector('meta[name="csrf-token"]');
-            let busy = false;        // ein Upload läuft
-            let sending = false;     // zweiter submit-Durchlauf: Das Formular geht jetzt wirklich ab
-
-            function show(text, isError) {
-                status.hidden = false;
-                status.className = isError ? 'errorColor' : 'hint';
-                status.textContent = text;
-            }
-            function fail(text) {
-                busy = false;
-                button.disabled = false;
-                show(text, true);
-            }
-            // Lehnt der Server ab, während der Browser noch sendet, schließt er die Verbindung – seine Antwort kommt hier dann nicht an,
-            // nur der Abbruch. Jede Anfrage trägt darum eine gewürfelte Kennung (kein Geheimnis), unter der der Server den Satz
-            // seiner Ablehnung merkt; nach einem Abbruch fragt die Seite ihn auf einer eigenen Verbindung ab.
-            const LOST = 'Die Verbindung zum Server brach beim Upload ab. Einzelheiten stehen im Server-Log; '
-                         + 'hinter einem Proxy kann auch dessen Größengrenze der Grund sein.';
-            function newAttempt() {
-                let id = '';
-                for (let i = 0; i < 32; i++) id += Math.floor(Math.random() * 16).toString(16);
-                return id;
-            }
-            function explain(attempt) {
-                const ask = new XMLHttpRequest();
-                let told = false;
-                function tell(text) {
-                    if (told) return;
-                    told = true;
-                    fail(text || LOST);
-                }
-                function unknown() { tell(''); }
-                ask.open('POST', '/wiso/fdb-upload-result');
-                ask.setRequestHeader('Content-Type', 'application/json');
-                if (meta && meta.content) ask.setRequestHeader('X-CSRF-Token', meta.content);
-                ask.timeout = 5000;
-                ask.addEventListener('load', function() {
-                    let answer = null;
-                    try { answer = JSON.parse(ask.responseText); } catch (e) { answer = null; }
-                    tell(ask.status === 200 && answer && typeof answer.reason === 'string' ? answer.reason : '');
-                });
-                ask.addEventListener('error', unknown);
-                ask.addEventListener('abort', unknown);
-                ask.addEventListener('timeout', unknown);
-                ask.send(JSON.stringify({attempt: attempt}));
-            }
-            function upload(file, slot, token, onDone) {
-                const name = slot === 'client' ? 'DB1.FDB' : 'DB0.FDB';
-                const attempt = newAttempt();
-                const xhr = new XMLHttpRequest();
-                xhr.open('POST', '/wiso/fdb-upload?slot=' + slot + (token ? '&upload=' + encodeURIComponent(token) : '')
-                                 + '&attempt=' + attempt);
-                xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-                if (meta && meta.content) xhr.setRequestHeader('X-CSRF-Token', meta.content);
-                xhr.upload.addEventListener('progress', function(event) {
-                    if (event.lengthComputable && event.total > 0) {
-                        show(name + ' wird hochgeladen … ' + Math.floor(100 * event.loaded / event.total) + ' %', false);
-                    }
-                });
-                function cancelled() { explain(attempt); }
-                xhr.addEventListener('error', cancelled);
-                xhr.addEventListener('abort', cancelled);
-                xhr.addEventListener('load', function() {
-                    let answer = null;
-                    try { answer = JSON.parse(xhr.responseText); } catch (e) { answer = null; }
-                    if (xhr.status === 200 && answer && answer.success === true && typeof answer.upload === 'string') {
-                        onDone(answer.upload);
-                    } else {
-                        fail(answer && typeof answer.error === 'string' && answer.error
-                             ? answer.error : 'Der Upload ist fehlgeschlagen (Status ' + xhr.status + ').');
-                    }
-                });
-                xhr.send(file);
-            }
-            function send(token) {
-                hidden.value = token;
-                show('Import läuft …', false);
-                if (meta && meta.content) {
-                    let field = form.querySelector('input[name="csrf"]');
-                    if (!field) {
-                        field = document.createElement('input');
-                        field.type = 'hidden';
-                        field.name = 'csrf';
-                        form.appendChild(field);
-                    }
-                    field.value = meta.content;
-                }
-                if (form.checkValidity && !form.checkValidity()) {
-                    // Während des Uploads geändert (z. B. das Pflicht-Kästchen): nichts absenden, neu versuchen lassen
-                    fail('Bitte die Angaben im Formular prüfen und erneut absenden.');
-                    if (form.reportValidity) form.reportValidity();
-                    return;
-                }
-                sending = true;
-                if (form.requestSubmit) form.requestSubmit(); else form.submit();
-            }
-            form.addEventListener('submit', function(event) {
-                if (sending) return;
-                event.preventDefault();
-                if (busy) return;
-                const first = client.files && client.files[0];
-                const second = standard.files && standard.files[0];
-                if (!first) {
-                    show('Bitte die Mandantendatei DB1.FDB wählen.', true);
-                    return;
-                }
-                const limit = Math.floor(MAX_BYTES / 1073741824) + ' GB';
-                if (first.size > MAX_BYTES || (second && second.size > MAX_BYTES)) {
-                    show((first.size > MAX_BYTES ? 'DB1.FDB' : 'DB0.FDB') + ' ist größer als ' + limit
-                         + ' und lässt sich nicht hochladen.', true);
-                    return;
-                }
-                busy = true;
-                button.disabled = true;
-                upload(first, 'client', '', function(token) {
-                    if (second) upload(second, 'standard', token, function() { send(token); });
-                    else send(token);
-                });
-            });
-        })();
-        </script>
-        '''.replace('__MAX_BYTES__', script_json(_wiso_upload.MAX_WISO_DB_BODY))
+'''
     s += '''
         <p class="hint">Der Import ist auf den Stand abgestimmt, den WISO Mein Büro
         derzeit schreibt (Firebird ODS&nbsp;12). Weicht Ihre Version davon ab, meldet
@@ -1273,59 +1002,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         wird dann <strong>nichts</strong> importiert. In dem Fall lässt sich das
         Importmodul unter <code>importers/wiso_fdb/</code> mit KI-Unterstützung an
         Ihre Version anpassen; die Meldung nennt genau die betroffenen Stellen.</p>
-        <script>
-        (function() {
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('wiso_fdb');
-            if (!status) return;
-            const div = document.createElement('div');
-            div.style = 'margin-top:10px; padding:8px 14px; border-radius:4px; display:inline-block;';
-            let msg;
-            if (status === 'ok') {
-                const missing = parseInt(p.get('missing_coa') || '0');
-                const hints   = parseInt(p.get('hints') || '0');
-                msg = '\\u2705 Import abgeschlossen: ' + p.get('imported')
-                    + ' Buchungss\\u00e4tze, ' + p.get('skipped') + ' \\u00fcbersprungen, '
-                    + p.get('assets') + ' Anlagen mit ' + p.get('afa') + ' AfA-Zeilen';
-                const lk = parseInt(p.get('linked') || '0');
-                const cc = parseInt(p.get('created_coa') || '0');
-                const rn = parseInt(p.get('invoices') || '0');
-                const kd = parseInt(p.get('customers') || '0');
-                const zl = parseInt(p.get('payments') || '0');
-                const ad = parseInt(p.get('adopted') || '0');
-                const pd = parseInt(p.get('possible') || '0');
-                const rg = parseInt(p.get('regrouped') || '0');
-                const op = parseInt(p.get('orphans') || '0');
-                const nr = parseInt(p.get('refused') || '0');
-                if (ad > 0) msg += ', ' + ad + ' aus dem CSV-Import wiedererkannt';
-                if (pd > 0) msg += ', ' + pd + ' vorhandene Buchungen m\\u00f6glicherweise doppelt \\u2013 siehe Liste unten';
-                if (rg > 0) msg += ', ' + rg + ' neu angelegte Buchungen wiedererkannt';
-                if (op > 0) msg += ', ' + op + ' Buchungen nicht mehr in WISO vorhanden \\u2013 siehe Liste unten';
-                if (rn > 0) msg += ', ' + rn + ' Rechnungen mit '
-                    + p.get('items') + ' Positionen';
-                if (kd > 0) msg += ', ' + kd + ' Kunden';
-                if (zl > 0) msg += ', ' + zl + ' Zahlungen zugeordnet';
-                if (lk > 0) msg += ', ' + lk + ' Bankbewegungen verkn\\u00fcpft';
-                if (cc > 0) msg += ', ' + cc + ' SKR-Konten angelegt';
-                if (missing > 0) msg += ', ' + missing + ' Konten ohne Zuordnung';
-                if (nr > 0) msg += ', ' + nr + (nr === 1 ? ' Punkt' : ' Punkte') + ' nicht \\u00fcbernommen \\u2013 siehe unten';
-                div.style.background = (missing || hints || op || nr) ? '#fff3cd' : '#d4edda';
-                div.style.color      = (missing || hints || op || nr) ? '#856404' : '#155724';
-            } else if (status === 'incompatible') {
-                div.style.background = '#fff3cd';
-                div.style.color = '#856404';
-                msg = '\\u26a0\\ufe0f Diese WISO-Datenbank passt nicht zum Importmodul: '
-                    + miscMsg
-                    + '. Es wurde nichts importiert.';
-            } else {
-                div.style.background = '#f8d7da';
-                div.style.color = '#721c24';
-                msg = '\\u274c Fehler: ' + miscMsg;
-            }
-            div.append(msg);
-            document.currentScript.parentNode.insertBefore(div, document.currentScript);
-        })();
-        </script>
+        <div id="wisoDatabaseResult"></div>
         '''
 
     if _fdb:
@@ -1459,32 +1136,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
         </form>
         '''
         s += _backup_table(can_delete=not _demo.is_active())
-        s += '''
-        <script>
-        (function() {
-            const p = new URLSearchParams(window.location.search);
-            const status = p.get('backup');
-            if (!status) return;
-            // Beschädigte Datenbank oder fehlende Datei: Die Sicherung liegt da, die Meldung sagt, was an ihr fehlt, und bleibt stehen
-            const types = {ok: 'success', incomplete: 'warn', refused: 'error'};
-            const type = types[status] || 'error', stay = status === 'incomplete' || status === 'refused';
-            let text = 'Backup fehlgeschlagen: ' + miscMsg;
-            if (types[status]) {
-                const kb = Math.round(parseInt(p.get('size') || '0') / 1024);
-                text = 'Backup erstellt: ' + p.get('file') + ' (' + kb + ' KB)' + (stay && miscMsg ? '. ' + miscMsg : '');
-            }
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, type, stay));
-        })();
-        (function() {
-            // Löschen einer Sicherung: Der Vorspann steht fest, vom Server kommt nur der Name bzw. der Grund der Ablehnung
-            const status = new URLSearchParams(window.location.search).get('backup_delete');
-            if (!status || !miscMsg) return;
-            const ok = status === 'ok';
-            const text = (ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg;
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, ok ? 'success' : 'error'));
-        })();
-        </script>
-        '''
     s += '\t</div>'
 
     # ── Wiederherstellung und Bestand leeren (gestapelt in der letzten Zelle des Rasters) ─────────────────────
@@ -1497,7 +1148,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s += '\t</div>'
     s += '</div>'
 
-    s += Footer()
+    s += _page_script(msg, [] if _remembered else ['backup', 'backup_delete', 'restore', 'leftovers', *(['reset'] if _may_reset() else [])]) + Footer()
     return s
 
 
@@ -1685,19 +1336,20 @@ RESET_NEXT = ('Danach neu aufbauen: oben aus der WISO-Datenbank importieren – 
 RESET_QUESTION = 'Bestand wirklich leeren? Vorher entsteht eine Datensicherung, danach ist alles außer der Einrichtung gelöscht.'
 
 
+def _may_reset():
+    """Ob diese Sitzung den Bestand leeren darf: ein Administrator (``auth.admin_tools_allowed``), nie im Demo-Modus."""
+    return _auth.admin_tools_allowed() and not _demo.is_active()
+
+
 def _reset_box(db):
-    """Der Kasten „Bestand leeren“ (``POST /data/reset``, ``server/stock_reset.py``): nur für Administratoren
-    (``auth.admin_tools_allowed``) und nie im Demo-Modus – sonst nichts, auch kein Hinweis und kein Skript. Nennt, was geht (Zahlen
-    aus ``Database.reset_stock_preview``, maskiert) und was bleibt; Bestätigungswort Pflicht, Rückfrage vor dem Absenden. Die Meldung
-    der Weiterleitung (``?reset=ok|error``) kommt nur über ``miscMsg`` und ``appMsg``.
+    """Der Kasten „Bestand leeren“ (``POST /data/reset``, ``server/stock_reset.py``): nur, wo ``_may_reset`` – sonst nichts, auch kein
+    Hinweis und keine Meldung. Nennt, was geht (Zahlen aus ``Database.reset_stock_preview``, maskiert) und was bleibt; Bestätigungswort
+    Pflicht, Rückfrage vor dem Absenden. Das Ergebnis (``?reset=ok|error``) meldet das Skript der Seite (``_page_script``).
 
     Einzige Ausnahme: Ein Administrator in einer Sitzung mit „Angemeldet bleiben“ (``auth.admin_tools_remembered``) sieht statt des Formulars den Titel
-    und den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT`` als Hinweis – ohne Formular, Feld, Knopf und Skript."""
-    import auth
-    if _demo.is_active():
-        return ''
-    if not auth.admin_tools_allowed():
-        if not auth.admin_tools_remembered():
+    und den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT`` als Hinweis – ohne Formular, Feld, Knopf und Meldung."""
+    if not _may_reset():
+        if _demo.is_active() or not _auth.admin_tools_remembered():
             return ''
         return ('\n    <div class="rectRounded">\n        <h2>&#x1F9F9; Bestand leeren</h2>\n'
                 f'        <p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>\n    </div>\n    ')
@@ -1718,15 +1370,5 @@ def _reset_box(db):
             <button type="submit" class="coloredButton bg-red">&#x1F9F9; Bestand leeren</button>
         </form>
         <p class="hint">{_html.escape(RESET_NEXT)}</p>
-        <script>
-        (function() {{
-            // Die Meldung kommt vom Server nur als JSON im Skriptblock oben; der Vorspann steht fest im Skript
-            const status = new URLSearchParams(window.location.search).get('reset');
-            if (!status || !miscMsg) return;
-            const ok = status === 'ok';
-            const text = (ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg;
-            document.addEventListener('DOMContentLoaded', () => appMsg(text, ok ? 'success' : 'error'));
-        }})();
-        </script>
     </div>
     '''

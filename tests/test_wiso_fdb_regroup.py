@@ -49,7 +49,7 @@ from server.pages_miscellaneous import (
 from tests.entry_form_helpers import bank_account, csv_export, execute, query, wiso_database, wiso_row
 from tests.http_client import get, own_origin, post
 from tests.wiso_upload_helpers import upload_over_http, uploaded
-from tests.test_wiso_adoption_report import NODE, _fdb_script, _shown_messages
+from tests.test_wiso_adoption_report import NODE, FDB_MESSAGE, _shown_messages
 from tests.test_wiso_fdb_subaccounts_afa import CAR, JUNE, _afa_bookings, _afa_records, _fdb, _plan, _statuses
 from tests.test_wiso_fdb_subaccounts_afa import run as run_with_assets
 
@@ -1040,7 +1040,7 @@ def test_the_redirect_names_the_regrouped_and_the_orphaned_rows(db, tmp_path):
 
 
 def test_the_message_script_reads_the_new_counters_as_numbers_and_names_them_only_above_zero(db):
-    script = _fdb_script(PageMiscellaneous(db))
+    script = FDB_MESSAGE
     assert "parseInt(p.get('regrouped') || '0')" in script and "parseInt(p.get('orphans') || '0')" in script
     assert "if (rg > 0) msg += ', ' + rg + ' neu angelegte Buchungen wiedererkannt'" in script
     assert "if (op > 0) msg += ', ' + op + ' Buchungen nicht mehr in WISO vorhanden" in script
@@ -1049,7 +1049,7 @@ def test_the_message_script_reads_the_new_counters_as_numbers_and_names_them_onl
 
 @pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – der statische Test deckt es ab')
 def test_the_message_names_the_regrouped_and_the_orphaned_rows(db, tmp_path):
-    script = _fdb_script(PageMiscellaneous(db))
+    script = FDB_MESSAGE
     base = '?wiso_fdb=ok&imported=0&skipped=5&assets=0&afa=0'
     (message,) = _shown_messages(script, base + '&regrouped=5&orphans=2', tmp_path)
     assert '0 Buchungssätze, 5 übersprungen' in message
@@ -1065,7 +1065,7 @@ def test_the_message_names_the_regrouped_and_the_orphaned_rows(db, tmp_path):
 @pytest.mark.parametrize('value', ['<script>alert(1)</script>', '5<img src=x onerror=alert(1)>', '"><b>x</b>', '-3', ''])
 def test_the_message_takes_no_raw_value_for_the_new_counters(db, tmp_path, name, value):
     """Nur eine Zahl größer 0 wird genannt; alles andere aus der Adresse erscheint nicht in der Meldung."""
-    script = _fdb_script(PageMiscellaneous(db))
+    script = FDB_MESSAGE
     (message,) = _shown_messages(
         script, f'?wiso_fdb=ok&imported=0&skipped=0&assets=0&afa=0&{name}=' + quote(value), tmp_path)
     for fragment in ('<script>', '<img', '<b>', 'onerror', 'alert'):

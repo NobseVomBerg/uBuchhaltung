@@ -28,6 +28,7 @@ import userctx
 from server import handlers, pages_mobile
 from server.pages_mobile import TRIP, TRIP_ADD, TRIPS_SHOWN, PageMobileTrip, _german_day
 from tests import installation
+from tests.dom_helpers import script_names
 from tests.entry_form_helpers import bank_account
 from tests.http_client import get, own_origin, post
 from version import APP_VERSION
@@ -137,10 +138,6 @@ def css_classes(css):
 def read_css():
     with open(os.path.join(PROJECT_ROOT, 'static', 'mobil.css'), encoding='utf-8') as handle:
         return handle.read()
-
-
-def page_script(text):
-    return re.findall(r'<script>.*?</script>', text, re.S)[-1]
 
 
 def form_of(site, **over):
@@ -391,10 +388,8 @@ def test_the_page_without_a_person_uses_only_known_classes(tmp_db):
     assert used and used - css_classes(read_css()) == set()
 
 
-def test_the_served_page_carries_the_fixed_script_after_the_shell_script(server_port, site):
-    text = get(server_port, TRIP, site.headers).text
-    assert page_script(text) == pages_mobile._SUBMIT_ONCE_JS
-    assert text.count('<script>') == 2
+def test_the_served_page_takes_its_script_after_the_one_of_the_shell(server_port, site):
+    assert script_names(get(server_port, TRIP, site.headers).text) == ['mobile', 'mobile_submit']
 
 
 # ── 8. _german_day ───────────────────────────────────────────────────────────

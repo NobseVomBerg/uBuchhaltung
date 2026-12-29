@@ -18,7 +18,7 @@ from version import APP_VERSION
 
 from . import masks
 from . import upload_handler
-from .pages import esc as _esc
+from .pages import esc as _esc, script
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data, stored_basis
 from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
 from .pages_worktime import _persons as worktime_persons
@@ -40,28 +40,6 @@ TRIP_ADD = TRIP + '/add'            # die Aktion der Seite (nur POST)
 NAV = ((HOME, 'Kennzahlen'), (RECEIPT, 'Beleg'), (WORKTIME, 'Arbeitszeit'), (TRIP, 'Fahrt'))
 
 _YEAR = re.compile(r'[0-9]{4}')     # nur ASCII-Ziffern (``\d`` nähme auch andere Ziffernzeichen an)
-
-# Token aus dem Meta-Tag an schreibende ``fetch``-Aufrufe hängen (wie der Fuß der Seiten für den PC). Formulare tragen das Token
-# als verstecktes Feld vom Server (``csrf_field``) und brauchen dafür kein Skript.
-_SCRIPT = '''<script>
-(function() {
-  var meta = document.querySelector('meta[name="csrf-token"]');
-  var token = meta ? meta.content : '';
-  if (!token) return;
-  var plainFetch = window.fetch;
-  window.fetch = function(input, init) {
-    init = init || {};
-    var method = (init.method || 'GET').toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD') {
-      var headers = new Headers(init.headers || {});
-      if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
-      init.headers = headers;
-    }
-    return plainFetch(input, init);
-  };
-})();
-</script>'''
-
 
 def is_mobile_path(path: str) -> bool:
     """Gehört die Adresse (ohne Query) zu den mobilen Seiten? Genau ``/m`` oder alles unter ``/m/`` – nie ein bloßer
@@ -86,11 +64,11 @@ def csrf_field() -> str:
     return f"<input type='hidden' name='csrf' value='{_esc(userctx.get_csrf_token())}'>"
 
 
-def shell(title: str, body: str, signed_in: bool = True, script: str = '') -> str:
+def shell(title: str, body: str, signed_in: bool = True, scripts: tuple[str, ...] = ()) -> str:
     """Das Gerüst jeder mobilen Seite: Viewport, nur ``mobil.css``, Kopfzeile (Name der App, angemeldeter Benutzer), Inhalt,
     Knopfleiste und der Link zur großen Ansicht. Ohne Anmeldung (``signed_in=False``, die Anmeldeseite) gibt es weder Token
-    noch Benutzer, Knopfleiste oder Link. ``body`` ist fertiges HTML, ``script`` das fertige Skript einer Seite (ein fester
-    Text ohne Werte) – es steht nach dem Skript des Gerüsts."""
+    noch Benutzer, Knopfleiste oder Link. ``body`` ist fertiges HTML, ``scripts`` nennt die Skripte der Seite (``static/js``) –
+    sie stehen nach dem des Gerüsts (``mobile.js``)."""
     user = userctx.get_user() if signed_in else None
     token = userctx.get_csrf_token() if signed_in else ''
     out = ("<!DOCTYPE html>\n<html lang='de'>\n <head>\n  <meta charset='UTF-8'>\n"
@@ -114,7 +92,7 @@ def shell(title: str, body: str, signed_in: bool = True, script: str = '') -> st
                     + ''.join(f"<a class='mButton mPrimary' href='{_esc(href)}'>{_esc(label)}</a>" for href, label in NAV)
                     + "</nav>\n")
         out += "  <footer class='mFoot'><a href='/'>Gro&szlig;e Ansicht</a></footer>\n"
-    return out + _SCRIPT + ("\n" + script if script else '') + "\n </body>\n</html>"
+    return out + "\n".join([script('mobile'), *map(script, scripts)]) + "\n </body>\n</html>"
 
 
 def PageMobileLogin(error_msg=None, username="", remember=True) -> str:
@@ -192,221 +170,6 @@ RECEIPT_LIMITS = (
     'Anhang aus einer Mail oder einer anderen App: erst im Handy speichern, dann „Datei wählen“.',
 )
 
-# Das Skript der Seite: lädt jede gewählte Datei einzeln über ``POST /receipts/upload`` hoch (wie die Belege-Seite am PC) und lässt
-# den angelegten Beleg danach über ``POST /receipts/read`` lesen. Bricht die Verbindung beim Hochladen ab, fragt es über
-# ``POST /wiso/fdb-upload-result`` nach dem Satz, den der Server zur Kennung im Kopf ``X-Upload-Attempt`` gemerkt hat (nur lesend; das
-# Skript der PC-Seiten mit denselben Helfern lädt diese Seite nicht). Es enthält keinen Wert vom Server; was auf der Seite erscheint
-# (Dateiname, Sätze der Antwort), geht nur über ``textContent``/``createElement``. Nur ``var`` und ``function``.
-_NEW_ID_JS = '''  // Eine Kennung (32 Hex-Zeichen, kein Geheimnis): eines Uploads – der Server merkt den Satz seiner Ablehnung unter ihr – oder einer Maske (server/masks.py)
-  function newAttempt() {
-    var bytes = (window.crypto && window.crypto.getRandomValues) ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
-    var id = '';
-    for (var i = 0; i < 16; i++) {
-      var value = bytes ? bytes[i] : Math.floor(Math.random() * 256);
-      id += (value < 16 ? '0' : '') + value.toString(16);
-    }
-    return id;
-  }
-'''
-
-_RECEIPT_JS = r'''<script>
-(function () {
-  var BUSY_WAIT = 2000;        // Millisekunden, bis derselbe Beleg erneut angefragt wird, wenn der Server noch einen anderen liest
-  var MAX_ATTEMPTS = 30;       // so oft wird derselbe Beleg höchstens angefragt
-  var HEIC = 'Dieses Fotoformat (HEIC) lässt sich nicht anzeigen und nicht lesen – nicht hochgeladen. Bitte als JPG aufnehmen.';
-  var camera = document.getElementById('mCamera');
-  var picker = document.getElementById('mFiles');
-  var status = document.getElementById('mUploadStatus');
-  var statusText = document.getElementById('mUploadText');
-  var bar = document.getElementById('mUploadBar');
-  var results = document.getElementById('mUploadResults');
-  var meta = document.querySelector('meta[name="csrf-token"]');
-  var token = meta ? meta.content : '';
-  var running = false;
-
-  function line(parent, text, cssClass) {
-    var p = document.createElement('p');
-    p.textContent = text;
-    if (cssClass) p.className = cssClass;
-    parent.appendChild(p);
-  }
-
-  function parse(text) {
-    var data = null;
-    try { data = JSON.parse(text); } catch (e) { data = null; }
-    return (data && typeof data === 'object') ? data : null;
-  }
-
-  // Das Datum eines angelegten Belegs als TT.MM.JJJJ – nur, wenn die Antwort ein ISO-Datum nennt, sonst null.
-  function germanDate(iso) {
-    if (typeof iso !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso)) return null;
-    return iso.slice(8) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
-  }
-
-  // HEIC nach Endung ODER Typ: Die Datei ließe sich weder anzeigen noch lesen, sie wird gar nicht erst hochgeladen.
-  function isHeic(file) {
-    var name = String(file.name || '').toLowerCase();
-    var type = String(file.type || '').toLowerCase();
-    return /\.(heic|heif)$/.test(name) || /^image\/(heic|heif)/.test(type);
-  }
-
-  function setBusy(busy) {
-    running = busy;
-    [camera, picker].forEach(function (input) {
-      input.disabled = busy;
-      input.parentNode.classList.toggle('mBusy', busy);
-    });
-  }
-
-  function progress(text, loaded, total) {
-    status.hidden = false;
-    statusText.textContent = text;
-    bar.hidden = !(total > 0);
-    if (total > 0) { bar.max = total; bar.value = loaded; }
-  }
-
-''' + _NEW_ID_JS + r'''
-  // Der Satz, den der Server zu einem abgebrochenen Upload gemerkt hat. done(Satz oder '') – genau einmal, nie ein Fehler nach außen,
-  // nach höchstens 5 Sekunden: Die Frist gilt für die Antwort selbst, ein AbortController (wo es ihn gibt) bricht die Anfrage zusätzlich ab.
-  function askReason(attempt, done) {
-    var finished = false;
-    var timer = null;
-    var controller = (typeof AbortController === 'function') ? new AbortController() : null;
-    function finish(reason) {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      done(reason);
-    }
-    timer = setTimeout(function () {
-      finish('');
-      if (controller) controller.abort();
-    }, 5000);
-    Promise.resolve()
-      .then(function () {
-        var init = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({attempt: attempt})};
-        if (controller) init.signal = controller.signal;
-        return fetch('/wiso/fdb-upload-result', init);
-      })
-      .then(function (response) { return response.status === 200 ? response.text() : ''; })
-      .then(parse)
-      .catch(function () { return null; })
-      .then(function (data) { finish((data && typeof data.reason === 'string') ? data.reason : ''); });
-  }
-
-  // Eine Datei hochladen. done(Status, Antwort als Objekt oder null, Adresse der Antwort, Satz des Servers zum Abbruch);
-  // Status 0 = keine Verbindung – dann nennt der vierte Wert den Satz, den der Server zur Ablehnung gemerkt hat, oder ''.
-  function upload(file, onProgress, done) {
-    var xhr = new XMLHttpRequest();
-    var form = new FormData();
-    var attempt = newAttempt();
-    form.append('files', file, file.name);
-    xhr.open('POST', '/receipts/upload');
-    if (token) xhr.setRequestHeader('X-CSRF-Token', token);
-    xhr.setRequestHeader('X-Upload-Attempt', attempt);
-    xhr.upload.onprogress = function (event) { if (event.lengthComputable) onProgress(event.loaded, event.total); };
-    xhr.onload = function () { done(xhr.status, parse(xhr.responseText), String(xhr.responseURL || ''), ''); };
-    xhr.onerror = function () { askReason(attempt, function (reason) { done(0, null, '', reason); }); };
-    xhr.send(form);
-  }
-
-  // Einen Beleg lesen lassen. done(Antwort als Objekt oder null) – nie ein Fehler nach außen.
-  function readOne(id, attempt, done) {
-    fetch('/receipts/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({documentId: id})})
-      .then(function (response) { return response.text(); })
-      .then(parse)
-      .catch(function () { return null; })
-      .then(function (data) {
-        if (data && data.busy && attempt < MAX_ATTEMPTS) {
-          setTimeout(function () { readOne(id, attempt + 1, done); }, BUSY_WAIT);
-          return;
-        }
-        done(data);
-      });
-  }
-
-  function showReading(box, data) {
-    if (data && data.success === true && data.reading && typeof data.reading.statusLabel === 'string') {
-      var text = 'Lesung: ' + data.reading.statusLabel;
-      if (data.reading.sourceLabel) text += ' (' + data.reading.sourceLabel + ')';
-      line(box, text, data.reading.status === 'ok' ? '' : 'mMuted');
-    } else {
-      line(box, (data && typeof data.error === 'string' && data.error) ? data.error
-        : 'Der Beleg ist abgelegt, ließ sich aber nicht lesen.', 'mWarn');
-    }
-  }
-
-  // Die Antwort des Uploads für EINE Datei zeigen; liefert die ID des angelegten Belegs oder null.
-  function showUpload(box, code, data, url, reason) {
-    var entry = (data && data.success === true && Array.isArray(data.files)) ? data.files[0] : null;
-    if (code === 0) {
-      line(box, reason || 'Keine Verbindung zum Server – nicht hochgeladen.', 'mError');
-    } else if (!data && url.indexOf('/login') !== -1) {
-      line(box, 'Die Anmeldung ist abgelaufen – nicht hochgeladen. Bitte die Seite neu laden und anmelden.', 'mError');
-    } else if (!entry) {
-      line(box, (data && typeof data.error === 'string' && data.error) ? data.error
-        : 'Der Server hat die Anfrage abgelehnt (Status ' + code + ').', 'mError');
-    } else if (entry.status !== 'created') {
-      line(box, (typeof entry.error === 'string' && entry.error) ? entry.error : 'Die Datei wurde nicht abgelegt.', 'mError');
-    } else {
-      line(box, 'Beleg ' + (entry.number ? entry.number + ' ' : '') + 'angelegt.', 'mOk');
-      var day = germanDate(entry.date);
-      if (day && entry.dateRead) line(box, 'Datum aus der Datei (' + day + ').');
-      else if (day) line(box, 'Datum nicht erkannt – Tag des Uploads eingesetzt (' + day + '). Bitte am PC prüfen.', 'mWarn');
-      if (typeof entry.hint === 'string' && entry.hint) line(box, entry.hint, 'mWarn');
-      return typeof entry.id === 'number' ? entry.id : null;
-    }
-    return null;
-  }
-
-  function run(files) {
-    if (running || !files.length) return;
-    setBusy(true);
-    results.textContent = '';
-    var position = 0;
-    var created = 0;
-
-    function finish() {
-      progress(created + ' von ' + files.length + (files.length === 1 ? ' Datei' : ' Dateien') + ' als Beleg angelegt.', 0, 0);
-      camera.value = '';
-      picker.value = '';
-      setBusy(false);
-    }
-
-    function next() {
-      if (position >= files.length) { finish(); return; }
-      var file = files[position];
-      var label = 'Datei ' + (position + 1) + ' von ' + files.length;
-      var box = document.createElement('div');
-      box.className = 'mBox mResult';
-      line(box, String(file.name || 'Datei'), 'mResultName');
-      results.appendChild(box);
-      position += 1;
-      if (isHeic(file)) {
-        line(box, HEIC, 'mError');
-        next();
-        return;
-      }
-      progress(label + ' wird hochgeladen …', 0, file.size || 0);
-      upload(file, function (loaded, total) { progress(label + ' wird hochgeladen …', loaded, total); },
-        function (code, data, url, reason) {
-          var id = showUpload(box, code, data, url, reason);
-          if (id === null) { next(); return; }
-          created += 1;
-          progress(label + ' wird gelesen …', 0, 0);
-          readOne(id, 1, function (reading) { showReading(box, reading); next(); });
-        });
-    }
-    next();
-  }
-
-  function chosen(event) { run(Array.prototype.slice.call(event.target.files || [])); }
-  camera.addEventListener('change', chosen);
-  picker.addEventListener('change', chosen);
-})();
-</script>'''
-
-
 def PageMobileReceipt() -> str:
     """Die Seite ``/m/receipt``: ein Foto aufnehmen oder Dateien wählen und als Belege ablegen. Kein eigener Schreibweg – das
     Skript nutzt ``POST /receipts/upload`` und ``POST /receipts/read`` der Belege-Seite. Im Demo-Modus steht der feste Satz statt
@@ -426,107 +189,13 @@ def PageMobileReceipt() -> str:
              "<progress id='mUploadBar' class='mProgress' max='1' value='0' hidden></progress></div>\n"
              "   <div id='mUploadResults'></div>\n"
              f"   <ul class='mMuted mList'>{limits}</ul>\n")
-    return shell("uBuchhaltung – Beleg", body, script=_RECEIPT_JS)
+    return shell("uBuchhaltung – Beleg", body, scripts=('mobile_receipt',))
 
 
 # ── Arbeitszeit (/m/worktime) ─────────────────────────────────────────────────────────────
 MESSAGE_MAX = 300                    # so viele Zeichen einer Meldung aus der Adresse (``error=``) zeigt eine Seite höchstens
 WORKTIME_NO_PERSON = 'Bitte eine Person wählen.'
 _LOCATION_LABELS = {'own': 'eigener Ort', 'customer': 'Ort des Kunden'}
-
-# „Speichern“ schickt das Formular ab, ohne die Seite zu verlassen: Lehnt der Server ab, steht sein Satz über dem Knopf, und die Eingaben bleiben. Solange die
-# Antwort aussteht, schickt ein zweiter Tipp nichts (der Server prüft trotzdem selbst). Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder
-# das Token veraltet (403), hat der Server noch nichts getan: Dann geht das Formular den gewöhnlichen Weg, und der Browser zeigt, was los ist. Nach jeder anderen
-# Antwort kann der Eintrag schon gespeichert sein – ein zweites Abschicken legte ihn doppelt an. Hat diese Maske schon gespeichert („Zurück“ im Browser), sagt es
-# der Server (409, ``server/masks.py``), und der Nutzer entscheidet, ob aus ihr noch ein Eintrag entstehen soll.
-_SUBMIT_ONCE_JS = '''<script>
-(function () {
-''' + _NEW_ID_JS + '''
-  var CHECK = ' – die Eingaben stehen noch hier. Vor dem nächsten Versuch bitte prüfen, ob sie schon angekommen sind.';
-  Array.prototype.forEach.call(document.querySelectorAll('form[data-once]'), function (form) {
-    var button = form.querySelector('button[type="submit"]');
-    var sent = false;
-    function lock(on) { sent = button.disabled = on; }
-    function refused(text) {
-      var note = document.createElement('p');
-      note.className = 'mError';
-      note.setAttribute('role', 'alert');
-      note.textContent = text;
-      form.insertBefore(note, button);
-      lock(false);
-    }
-    function again(text) {
-      lock(false);
-      if (!window.confirm(text + ' Noch einen Eintrag daraus anlegen?')) return;
-      form.elements['mask_id'].value = newAttempt();
-      send();
-    }
-    function send() {
-      if (sent) return;
-      lock(true);
-      Array.prototype.forEach.call(document.querySelectorAll('[role="status"], [role="alert"]'), function (note) { note.remove(); });
-      fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function (response) {
-        var address = new URL(response.url);
-        var refusal = address.searchParams.get('error');
-        if (response.status === 409) response.text().then(again);
-        else if (response.status === 403 || (response.redirected && address.pathname !== window.location.pathname)) form.submit();
-        else if (!response.redirected) refused('Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + CHECK);
-        else if (refusal) refused(refusal);
-        else window.location.href = response.url;
-      }, function () { refused('Keine Antwort vom Server' + CHECK); });
-    }
-    form.addEventListener('submit', function (event) { event.preventDefault(); send(); });
-    /* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted) – am Ende des Ladens dagegen kann schon eine Antwort ausstehen */
-    window.addEventListener('pageshow', function (event) { lock(sent && !event.persisted); });
-  });
-})();
-</script>'''
-
-
-# Wie am PC (``wtOnKindChange``, ``wtOnKindChosen``): Beginn, Ende, Pause und Arbeitsort gehören nur zur Art „Arbeit“. Bei jeder anderen Art sind die Felder
-# gesperrt und werden nicht mitgeschickt – sonst stünden die Angaben des letzten Arbeitstags in einem Urlaubstag. Auch sein Kunde fällt weg, wenn der Nutzer ihn
-# nicht selbst gewählt hat: Ein Urlaubstag mit einem Kunden stünde nur auf dessen Stundenzettel. Zurück zur Arbeit ist er wieder da. Ein frei eingetragener
-# Arbeitsort gehört zum Kunden des letzten Eintrags: Für einen anderen gilt dessen Ort, und der Text darunter sagt es.
-_WORKTIME_KIND_JS = '''<script>
-(function () {
-  var kind = document.querySelector('select[name="kind"]');
-  if (!kind) return;
-  var customer = document.querySelector('select[name="customer_id"]');
-  var place = document.getElementById('mPlace');
-  var shown = place.textContent;
-  var chosen = false;
-  var left = '';
-  var wasWork = true;
-  function where() {
-    var foreign = place.dataset.mode === 'other' && customer.value !== place.dataset.customer;
-    document.querySelector('[name="location_mode"]').value = foreign ? 'customer' : place.dataset.mode;
-    place.textContent = foreign ? 'Arbeitsort: Ort des Kunden. Ändern am PC.' : shown;
-  }
-  function lock() {
-    wasWork = kind.value === 'work';
-    ['start_time', 'end_time', 'pause_minutes', 'location_mode', 'location_city'].forEach(function (name) {
-      document.querySelector('[name="' + name + '"]').disabled = !wasWork;
-    });
-    place.hidden = !wasWork;
-    where();
-  }
-  customer.addEventListener('change', function () { chosen = true; where(); });
-  kind.addEventListener('change', function () {
-    var work = kind.value === 'work';
-    if (wasWork && !work && !chosen) { left = customer.value; customer.value = ''; }
-    if (!wasWork && work && !chosen && !customer.value) customer.value = left;
-    lock();
-  });
-  window.addEventListener('pageshow', function () {         /* „Zurück“ setzt die Felder wieder ein, ohne dass jemand sie ändert */
-    var work = kind.value === 'work';
-    if (customer.value !== (work ? place.dataset.customer : '')) chosen = true;
-    if (!work && !chosen) left = place.dataset.customer;
-    lock();
-  });
-  lock();
-})();
-</script>'''
-
 
 def read_message(query):
     """Die Meldung einer Seite aus der Adresse (``error=``, von der Aktion der Seite gesetzt): genau EIN Wert, höchstens
@@ -617,7 +286,7 @@ def PageMobileWorktime(db: Database, person_id, today: date, saved: bool = False
     body += (f"   <ul class='mBox mRows'>{_worktime_rows(todays, customer_names)}</ul>\n" if todays
              else "   <p class='mMuted'>Noch kein Eintrag.</p>\n")
     body += f"   <p class='mSum'><span>Diese Woche</span><span>{_esc(format_hours(minutes))} h</span></p>\n"
-    return shell("uBuchhaltung – Arbeitszeit", body, script=_SUBMIT_ONCE_JS + "\n" + _WORKTIME_KIND_JS)
+    return shell("uBuchhaltung – Arbeitszeit", body, scripts=('mobile_submit', 'mobile_worktime'))
 
 
 # ── Fahrt (/m/trip) ───────────────────────────────────────────────────────────────────────
@@ -703,4 +372,4 @@ def PageMobileTrip(db: Database, person_id, today: date, saved: bool = False, er
     body += "   <h2>Letzte Fahrten</h2>\n"
     body += (f"   <ul class='mBox mRows'>{_trip_rows(recent, own_address)}</ul>\n" if recent
              else "   <p class='mMuted'>Noch keine Fahrt.</p>\n")
-    return shell("uBuchhaltung – Fahrt", body, script=_SUBMIT_ONCE_JS)
+    return shell("uBuchhaltung – Fahrt", body, scripts=('mobile_submit',))

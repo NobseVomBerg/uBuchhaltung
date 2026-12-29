@@ -26,7 +26,7 @@ from db.assets import METHOD_BOOKED, _continue
 from money import fmt_eur, to_minor
 from server.handlers import handle_add_asset, handle_asset_sale, handle_book_depreciation, handle_update_asset
 from server.pages_assets import EXTENSION_FORM_HINT, EXTENSION_HINT, PageAssetEdit, PageAssets, PageAssetView
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import shown_message
 from tests.http_client import get, own_origin, post
 
 OLD_KEYS = ('year', 'book_value_start', 'depreciation', 'book_value_end', 'method')
@@ -1113,7 +1113,7 @@ def test_the_route_shows_the_refusal_on_the_page(web, parent, message):
     assert response.status == 303 and f'/assets/view?id={parent_id}&err=' in response.headers['Location']
     page = get(web.port, response.headers['Location'])
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == [message, 'error']
+    assert shown_message(page.text) == [message, 'error']
     assert 'Neue Erweiterung' not in _names(web.db)
 
 
@@ -1134,7 +1134,7 @@ def test_the_route_shows_the_refusal_to_delete_an_extension_on_its_page(web):
     assert response.status == 303 and response.headers['Location'].startswith(f'/assets/view?id={web.extension}&err=')
     page = get(web.port, response.headers['Location'])
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == [DELETE_REFUSAL.format(years='2026'), 'error']
+    assert shown_message(page.text) == [DELETE_REFUSAL.format(years='2026'), 'error']
     assert web.db.get_asset_by_id(web.extension) is not None
 
 
@@ -1155,6 +1155,6 @@ def test_the_route_shows_the_refusal_of_a_disposal_or_status_of_an_extension_on_
 
     assert response.status == 303 and response.headers['Location'].startswith(f'/assets/view?id={web.extension}&err=')
     page = get(web.port, response.headers['Location'])
-    assert page.status == 200 and app_msg_arguments(Dom(page.text)) == [message, 'error']
+    assert page.status == 200 and shown_message(page.text) == [message, 'error']
     row = web.db.get_asset_by_id(web.extension)
     assert (row[15], row[17]) == (None, 'active')

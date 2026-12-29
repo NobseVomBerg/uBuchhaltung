@@ -32,7 +32,7 @@ from server.handlers import handle_add_transaction, link_booking_to_invoice_capp
 from server.pages_invoice import PageInvoice
 from tests import installation
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import shown_message
 from tests.entry_form_roundtrip import drop_row, open_form
 from tests.http_client import get, post
 from tests.shortcuts import remove_split_row
@@ -378,7 +378,7 @@ def test_over_http_the_list_route_redirects_with_the_sentence_and_the_list_shows
         assert unquote(resp.headers['Location']) == f'/transactions?err={sentence}'
         assert book_tables(db) == before
         page = get(server_port, resp.headers['Location'])
-        assert page.status == 200 and app_msg_arguments(Dom(page.text)) == [sentence, 'error']
+        assert page.status == 200 and shown_message(page.text) == [sentence, 'error']
     assert len(payments(db, invoice_id)) == 2
 
 

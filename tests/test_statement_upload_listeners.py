@@ -26,6 +26,7 @@ import pytest
 import demo
 import userctx
 from server.pages_transactions import PageTransactions
+from tests.dom_helpers import inlined
 
 NODE = shutil.which('node')
 NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – der Text-Wächter derselben Datei deckt das Wichtigste ab')
@@ -35,7 +36,7 @@ BUSY_MESSAGE = ['Upload läuft bereits – bitte warten.', 'warn']
 # ── Hilfen ───────────────────────────────────────────────────────────────────
 def page_script(page):
     """Das Skript der Seite, das Vorschau und Import steuert (wie ``test_statement_upload_demo.page_script``)."""
-    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', page, re.S) if 'function renderCard(' in text]
+    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', inlined(page), re.S) if 'function renderCard(' in text]
     return script
 
 

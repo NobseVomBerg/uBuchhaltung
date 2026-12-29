@@ -22,7 +22,6 @@ seine ID und trägt den Satz.
 Alle Namen, Gründe, Konten und Beträge sind erfunden.
 """
 import datetime
-import inspect
 import json
 import pathlib
 import re
@@ -36,12 +35,14 @@ import server.handlers as handlers
 from db.invoice_payments import has_mixed_rates
 from server import pages_invoice
 from server.handlers import TAX_CHOICE_GONE, TAX_CHOICE_HEAD_GONE
-from server.pages_invoice import (GONE_VALUE, MIXED_ENTRY_JS, MIXED_TAX_JS, PageInvoice, entry_choices, mixed_tax_script)
+from server.pages_invoice import (GONE_VALUE, PageInvoice, entry_choices, mixed_tax_script)
 from tax_groups import EXEMPT, STANDARD, group_tax
-from tests.dom_helpers import Dom, assert_same_structure, data_block
+from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, script_names
 from tests.http_client import get
 from tests.invoice_world import build_world, columns, force_status, query_rows, run_sql
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, ONE_RATE, SAVE_FUNCTION, expected_payload, item, make_doc, page_of, page_script, run_mask, sent_payload
+
+MIXED_ENTRY_JS, MIXED_TAX_JS = script_file('documents', 'Steuersatz aus den Stammdaten'), script_file('documents', 'Steuersatz je Position')
 
 REASON = 'Steuerfrei nach dem Testgesetz Paragraf 4 (erfundener Grund)'
 OTHER_REASON = 'Steuerfrei nach dem zweiten Testgesetz Paragraf 5 (erfundener Grund)'
@@ -144,9 +145,8 @@ def labels(select):
 
 
 def mask_list(html):
-    """Die Liste ``MIX_RATES`` im Skriptblock der Maske als Python-Objekt."""
-    mix = next(s for s in Dom(html).scripts if 'function mixOn(' in s)
-    return json.loads(re.search(r'var MIX_RATES = (.*?);\n', mix, re.S).group(1))
+    """Die Liste ``MIX_RATES`` der Maske als Python-Objekt."""
+    return data_block(Dom(html), 'MIX_RATES')
 
 
 def hidden_rate(html):
@@ -289,7 +289,6 @@ def test_the_list_reaches_the_script_only_through_script_json_and_the_labels_are
     assert not re.search(r'(?<![\d.])(19|7|5\.5)(?![\d.])', code), 'ein Satz steht im Quelltext des Skripts'
     assert not re.search(r'MIX_RATES\[[1-9]\]|MIX_RATES\.length\s*(===?|[<>]=?)\s*\d', code)
     assert '"1"' not in code and "'e" not in code                                              # keine ID und kein Optionswert eines Eintrags
-    assert 'script_json(' in inspect.getsource(mixed_tax_script)
     assert Dom(html).scripts.count(mix) == 1
 
 
@@ -314,9 +313,10 @@ def test_both_masks_share_one_script_block_with_the_entry_part_in_front(world, e
 
     blocks = [s for s in Dom(html).scripts if 'function mixOn(' in s]
     assert len(blocks) == 1
-    assert blocks[0].strip() == mixed_tax_script(entry_choices(world.db)).replace('<script>', '').replace('</script>', '').strip()
+    assert blocks == Dom(mixed_tax_script(entry_choices(world.db))).scripts
     assert blocks[0].index('function mixOptionRate(') < blocks[0].index('function mixOn(')
-    assert html.index('function mixOn(') < html.index(f'function {SAVE_FUNCTION[kind]}(')
+    names = script_names(html)
+    assert names.index('documents') + 1 == names.index(kind)
 
 
 def test_the_stylesheet_has_a_rule_for_the_head_choice_and_the_new_markup_has_no_inline_style(world, entries):

@@ -26,7 +26,6 @@ Alle Namen, Nummern und Beträge sind erfundene Testwerte.
 """
 import contextlib
 import html
-import json
 import os
 import re
 import sqlite3
@@ -40,7 +39,7 @@ from db.core import reference_texts
 from server import receipt_files
 from server.pages_masterdata import CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTION, PageArticles, PageBankAccounts
 from tests.document_helpers import add_contacts, add_document, make_books
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, Dom, shown_message
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import dashboard
 from tests.test_backup_download import make_symlink
@@ -91,19 +90,6 @@ def refused(delete, *args):
     with pytest.raises(DeleteRefused) as info:
         delete(*args)
     return str(info.value)
-
-
-def shown_message(text):
-    """Meldung und Art aus dem ``appMsg(…)``-Aufruf einer Seite. Die Meldung steht als JSON im Skriptblock, die Art je
-    nach Seite in einfachen oder doppelten Anführungszeichen."""
-    for script in Dom(text).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            message, end = json.JSONDecoder().raw_decode(script, found.end())
-            kind = re.match(r""",['"](\w+)['"]\);""", script[end:])
-            assert kind, script[end:end + 40]
-            return [message, kind.group(1)]
-    raise AssertionError('kein appMsg-Aufruf in der Seite')
 
 
 def company(db, name='Probefirma'):
@@ -1009,7 +995,7 @@ def test_the_message_of_a_list_page_is_data_in_the_script_block_never_markup(ser
 def test_a_list_page_without_a_message_shows_none(server_port, auto_login, path):
     resp = get(server_port, path)
     assert resp.status == 200
-    assert not [s for s in Dom(resp.text).scripts if 'function(){appMsg(' in s]
+    assert shown_message(resp.text) is None
 
 
 def test_the_contact_list_keeps_its_filters_next_to_the_message(server_port, auto_login):

@@ -22,7 +22,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = [path for path in sorted(ROOT.rglob('*.py')) if (top := path.relative_to(ROOT).parts[0]) not in ('tests', 'tools', 'data') and not top.startswith('.')]
 SOURCE = {path.relative_to(ROOT).as_posix(): path.read_text(encoding='utf-8') for path in APP}
 TREE = {name: ast.parse(source) for name, source in SOURCE.items()}
-STATIC = {path.name: path.read_text(encoding='utf-8') for path in sorted((ROOT / 'static').iterdir()) if path.suffix in ('.css', '.js')}
+STATIC = {path.name: path.read_text(encoding='utf-8') for path in sorted((ROOT / 'static').iterdir()) if path.suffix == '.css'}
+#: Die Skripte ohne Kommentare: Was nur ein Kommentar nennt, benutzt niemand
+SCRIPTS = {path.name: re.sub(r'(?m)^\s*//.*$|\s//\s.*$|/\*(?s:.*?)\*/', '', path.read_text(encoding='utf-8')) for path in sorted((ROOT / 'static' / 'js').glob('*.js'))}
 
 #: Namen, die der Code der App nie nennt und die trotzdem bleiben, mit dem Grund
 KEPT = {
@@ -149,27 +151,36 @@ helper(), Mask().shown
 
 
 def test_every_browser_function_is_called():
-    """Eine Funktion im Seitenquelltext ruft jemand auf – ein Knopf, eine andere Funktion –, oder sie ruft sich gleich selbst: ``(function name() {…})()``."""
-    code = '\n'.join([*SOURCE.values(), *STATIC.values()])
+    """Eine Funktion eines Skripts ruft jemand auf – ein Knopf, eine andere Funktion –, oder sie ruft sich gleich selbst: ``(function name() {…})()``."""
+    code = '\n'.join([*SOURCE.values(), *SCRIPTS.values()])
     functions, words = collections.Counter(re.findall(r'(?<!\()\bfunction\s+([A-Za-z_$][\w$]*)\s*\(', code)), collections.Counter(re.findall(r'[A-Za-z_$][\w$]*', code))
     assert len(functions) > 100
     assert [name for name, count in sorted(functions.items()) if words[name] <= count] == []
 
 
+def test_every_script_belongs_to_a_page():
+    """Jede Datei in ``static/js`` bindet eine Seite ein (``script('name', …)``; am Handy ``shell(…, scripts=('name',))``) – und keine Seite eine, die es nicht gibt."""
+    taken = {node.args[0].value for tree in TREE.values() for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and getattr(node.func, 'id', getattr(node.func, 'attr', '')) == 'script' and node.args and isinstance(node.args[0], ast.Constant)}
+    taken |= {item.value for tree in TREE.values() for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == 'scripts' for item in ast.walk(node.value)
+              if isinstance(item, ast.Constant)}
+    assert {f'{name}.js' for name in taken} == set(SCRIPTS)
+
+
 def test_every_css_class_is_used():
     composed = {'dashKey-line', 'dashKey-thin', 'dashPrivPrev', 'dashView4'}          # server/pages_dashboard.py setzt sie zusammen: ``dashKey-{shape}``, ``{css}Prev``, ``dashView{view}``
-    words = {word for source in SOURCE.values() for word in re.findall(r'[A-Za-z_][\w-]*', source)}
+    words = {word for source in [*SOURCE.values(), *SCRIPTS.values()] for word in re.findall(r'[A-Za-z_][\w-]*', source)}
     for name, css in STATIC.items():
         selectors = ' '.join(re.findall(r'([^{}]+)\{', re.sub(r'/\*.*?\*/', '', css, flags=re.DOTALL)))
-        classes = set(re.findall(r'\.([A-Za-z_][\w-]*)', selectors)) if name.endswith('.css') else set()
+        classes = set(re.findall(r'\.([A-Za-z_][\w-]*)', selectors))
         assert sorted(classes - composed - words) == [], name
 
 
 def test_every_posted_address_has_a_sender():
-    """Jede Adresse, die ``do_POST`` einzeln vergleicht, nennt auch eine Seite."""
+    """Jede Adresse, die ``do_POST`` einzeln vergleicht, nennt auch eine Seite oder ein Skript."""
     without = {'/setup-admin': 'das Formular schickt an die eigene Adresse', '/invoice/send-email': 'ohne Knopf (docs/aufgaben.md)'}
     server = SOURCE['server/app.py']
     addresses = set(re.findall(r'self\.path == "(/[\w/-]+)"', server[server.index('def do_POST'):]))
-    named = {address for name, source in SOURCE.items() if name != 'server/app.py' for address in re.findall(r'(?<![\w/])/[\w/-]+', source)}
+    named = {address for name, source in [*SOURCE.items(), *SCRIPTS.items()] if name != 'server/app.py' for address in re.findall(r'(?<![\w/])/[\w/-]+', source)}
     assert len(addresses) > 40
     assert sorted(addresses - named - set(without)) == []

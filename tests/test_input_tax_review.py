@@ -44,12 +44,12 @@ from server import app as server_app
 from server.handlers import INPUT_TAX_DATE_FAILED
 from server.pages import Footer, Header1, Header2, Header3
 from server.pages_bwa import reports_submenu
-from server.pages_input_tax import (INPUT_TAX_ALL_LABEL, INPUT_TAX_BACK_LABEL, INPUT_TAX_COLUMNS, INPUT_TAX_INTRO, INPUT_TAX_JS, INPUT_TAX_NONE_ALL_TEXT,
+from server.pages_input_tax import (INPUT_TAX_ALL_LABEL, INPUT_TAX_BACK_LABEL, INPUT_TAX_COLUMNS, INPUT_TAX_INTRO, INPUT_TAX_NONE_ALL_TEXT,
                                     INPUT_TAX_NONE_REVIEW_TEXT, INPUT_TAX_REFUSED_NOTES, INPUT_TAX_REVIEW_LABEL, INPUT_TAX_SET_PATH, INPUT_TAX_SHOWN_TEXT, INPUT_TAX_UNREADABLE_DATE, SET_ROWS_COLUMNS,
                                     SET_ROWS_HEADING, SET_ROWS_MORE_TEXT, SET_ROWS_REASONS, SET_ROWS_TEXT, TEXT_MAX, InputTaxQuery, PageInputTax, read_input_tax_query, review_address)
 from server.pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR
 from tests import installation
-from tests.dom_helpers import Dom, assert_same_structure, footer_function
+from tests.dom_helpers import assert_same_structure, Dom, footer_function, script_file, script_names
 from tests.entry_form_helpers import query
 from tests.entry_form_roundtrip import add_row, drop_row, open_form, submit
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
@@ -736,7 +736,7 @@ def test_the_section_for_dates_without_effect_names_the_entries_the_reason_and_o
     reason = SET_ROWS_REASONS[IDLE_NOT_INPUT_TAX]
     assert rows == [f'15.03.2026 | Probe ohne Steuer |  | 6815 Bürobedarf | -119,00 | 01.03.2026 | {reason} | Zurücksetzen',
                     f'20.03.2026 | Probe Erlös |  | 4400 Erlöse 19% USt | 119,00 | 05.03.2026 | {reason} | Zurücksetzen']
-    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script>')]
+    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script')]
     assert 'type="date"' not in section and 'ustvaInputSet(this, false)' not in section and section.count('ustvaInputSet(this, true)') == 2
 
 
@@ -750,7 +750,7 @@ def test_the_section_names_every_reason_in_its_own_words_and_a_bank_movement_has
     assert set(by_reason) == {SET_ROWS_REASONS[reason] for reason in IDLE_REASONS.values()}
     assert {by_reason[SET_ROWS_REASONS[reason]] for reason in (IDLE_NOT_INPUT_TAX, IDLE_RESOLVED, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_STANDALONE)} == {'Zurücksetzen'}
     assert by_reason[SET_ROWS_REASONS[IDLE_NOT_AN_ENTRY]] == ''                                           # ein Datum an einer Bankbewegung lässt sich nicht zurücksetzen: kein Knopf
-    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script>')]
+    section = page[page.index(f'<h4>{SET_ROWS_HEADING}</h4>'):page.index('<script')]
     assert section.count('ustvaInputSet(this, true)') == 6 and section.count('<tr data-ustva-id=') == 7
     for text in SET_ROWS_REASONS.values():
         assert not [brand for brand in BRANDS if brand.lower() in text.lower()] and 'Steuerberat' not in text
@@ -849,7 +849,7 @@ def test_the_script_has_only_var_and_function_with_the_prefix_ustva_and_sets_the
     page = review_page(db, 2026, 3, 'monat')
     scripts = Dom(page).scripts
     script = scripts[0]                                                                         # die Seite hat keine Menüzeile mit Skript
-    assert script.startswith('\nvar USTVA_INPUT_DATA = ') and len(scripts) == 2 and 'ustvaInputSet' not in scripts[1]
+    assert script_names(page) == ['input_tax', 'app'] and len(scripts) == 2 and 'ustvaInputSet' not in scripts[1]
     assert json.loads(re.search(r'var USTVA_INPUT_DATA = (.*?);\n', script, re.S).group(1)) == {'set': ROUTE}
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'outerHTML', 'insertAdjacentHTML', 'eval(', 'document.write', 'XMLHttpRequest'):
         assert forbidden not in script, forbidden
@@ -858,7 +858,7 @@ def test_the_script_has_only_var_and_function_with_the_prefix_ustva_and_sets_the
     assert "method: 'POST'" in script and 'fetch(USTVA_INPUT_DATA.set,' in script and 'location.reload()' in script and 'JSON.stringify({bookingId: Number(row.dataset.ustvaId), date: date})' in script
     assert "closest('tr')" in script and "appMsg(" in script and 'textContent' not in script.replace('appMsg', '')
     own = page[page.index('<div class="rectRounded">'):page.index('<div id="app_confirm"')]
-    assert ' style=' not in own and ROUTE not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)       # die Adresse der Route steht nur im Skriptblock
+    assert ' style=' not in own and ROUTE not in re.sub(r'<script\b.*?</script>', '', page, flags=re.S)       # die Adresse der Route steht nur im Skriptblock
     assert not [brand for brand in BRANDS if brand.lower() in visible_text(page).lower()]
 
 
@@ -883,7 +883,7 @@ const save = make('button', {type: 'button'}), reset = make('button', {type: 'bu
 row.append(...(scenario.no_field ? [save, reset] : [field, save, reset]));
 document.body.append(row);
 const sandbox = {
-  document, USTVA_INPUT_DATA: {set: '/ustva/input-tax/set'}, save, reset, console,
+  document, save, reset, console,
   location: {reload() { out.reloads += 1; }},
   appMsg: (text, kind) => messages.push([text, kind]),
   fetch: (url, init) => {
@@ -912,7 +912,7 @@ def run_script(tmp_path, **scenario):
     ``reloads``, ``busy`` (die Knöpfe, während die Anfrage lief) und ``disabled`` (danach)."""
     harness, script, data = (tmp_path / name for name in ('harness.js', 'page.js', 'scenario.json'))
     harness.write_text(MINI_DOM_JS + HARNESS, encoding='utf-8')
-    script.write_text(footer_function('appErrorText') + INPUT_TAX_JS, encoding='utf-8')
+    script.write_text(footer_function('appErrorText') + script_file('input_tax', set='/ustva/input-tax/set'), encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')
     done = subprocess.run([NODE, str(harness), str(script), str(data)], capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert done.returncode == 0, done.stderr
@@ -969,8 +969,9 @@ def test_a_lost_connection_is_a_message_and_frees_the_buttons_again(tmp_path):
 
 def test_the_message_at_the_edge_is_shown_as_text_never_as_markup():
     """Die Meldung des Servers geht an ``appMsg`` der Fußzeile: Sie setzt den Text über ``textContent`` (der Test oben zeigt, dass das Skript der Seite sie unverändert übergibt)."""
-    assert 'bar.textContent = text;' in Footer() and 'innerHTML' not in Footer().split('function appMsg')[1].split('function appDownload')[0]
-    assert "if (!date) { appMsg('Bitte ein Datum eintragen.', 'error'); return; }" in INPUT_TAX_JS and 'var date = null;' in INPUT_TAX_JS
+    assert 'bar.textContent = text;' in footer_function('appMsg') and 'innerHTML' not in footer_function('appMsg')
+    script = script_file('input_tax')
+    assert "if (!date) { appMsg('Bitte ein Datum eintragen.', 'error'); return; }" in script and 'var date = null;' in script
 
 
 def test_the_page_changes_nothing_and_reads_the_period_from_the_address_only(db):

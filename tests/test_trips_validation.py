@@ -21,9 +21,11 @@ import urllib.parse
 import pytest
 
 from server import handlers
-from server.pages_trips import PageTrips, _TRIPS_JS
-from tests.dom_helpers import Dom, app_msg_arguments
+from server.pages_trips import PageTrips
+from tests.dom_helpers import script_file, shown_message
 from tests.http_client import get, own_origin, post
+
+_TRIPS_JS = script_file('trips')
 
 PERIOD = {'from': '2026-03-01', 'to': '2026-03-31'}
 
@@ -352,8 +354,8 @@ def test_the_page_shows_the_message_of_a_refusal_only_as_script_data(server_port
     page = get(server_port, location)
 
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == [END_BEFORE_START, 'error']
-    assert END_BEFORE_START not in re.sub(r'<script\b.*?</script>', '', page.text, flags=re.S)   # nur im Skriptblock
+    assert shown_message(page.text) == [END_BEFORE_START, 'error']
+    assert END_BEFORE_START not in re.sub(r'<script\b.*?</script>', '', page.text, flags=re.S)   # nur als Daten
     assert auto_login.db.fetch_trips(person) == []
 
 
@@ -369,7 +371,7 @@ def test_every_refusal_over_http_redirects_with_its_message_and_saves_nothing(se
     for message, location in shown.items():                      # und jede Seite zeigt ihn nur als Skriptdaten
         page = get(server_port, location)
         assert page.status == 200
-        assert app_msg_arguments(Dom(page.text)) == [message, 'error']
+        assert shown_message(page.text) == [message, 'error']
         assert message not in re.sub(r'<script\b.*?</script>', '', page.text, flags=re.S)
 
 
@@ -412,8 +414,8 @@ def test_a_changed_period_in_the_form_is_kept_in_the_error_redirect(server_port,
 
 def test_the_form_checks_the_same_rules_before_it_is_sent(tmp_db, driver):
     html = PageTrips(tmp_db, person_id=driver, date_from='2026-03-01', date_to='2026-03-31')
-    assert "addEventListener('submit'" in html and 'e.preventDefault()' in html
-    assert "appMsg(err, 'error')" in html
+    assert "addEventListener('submit'" in _TRIPS_JS and 'e.preventDefault()' in _TRIPS_JS
+    assert "appMsg(err, 'error')" in _TRIPS_JS
     for message in (REQUIRED, END_BEFORE_START, KM, TACHO):
         assert message in _TRIPS_JS, message                     # derselbe Wortlaut wie auf dem Server
     assert html.count('maxlength="500"') == 4                    # Startpunkt, Ziel, Fahrzeug, Grund

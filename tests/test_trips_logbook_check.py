@@ -21,7 +21,7 @@ import pytest
 
 from db.trips import LOGBOOK_MAX_GAPS, logbook_gaps
 from server.pages_trips import PageTrips
-from tests.dom_helpers import Dom, assert_same_structure, without_mask_fields
+from tests.dom_helpers import assert_same_structure, data_block, Dom, without_mask_fields
 from tests.http_client import get
 from tests.installation import dump
 
@@ -544,7 +544,7 @@ def test_over_http_the_edit_link_of_a_gap_opens_that_trip(server_port, auto_logi
 
     edit = get(server_port, link)
 
-    assert edit.status == 200 and 'trLoadEntry(' in edit.text and f'"id": {later}' in edit.text
+    assert edit.status == 200 and data_block(Dom(edit.text), 'TRIPS_DATA')['preload']['id'] == later
 
 
 def test_over_http_the_check_form_keeps_person_and_period(server_port, auto_login, books):

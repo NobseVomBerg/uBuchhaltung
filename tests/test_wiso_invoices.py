@@ -23,6 +23,7 @@ from importers.wiso_fdb.rtf import rtf_to_text
 from server import handlers
 from server.pages_miscellaneous import PageMiscellaneous, _fdb_list_items, _import_notice_items
 from tests.entry_form_helpers import bank_account, execute, query
+from tests.test_wiso_adoption_report import FDB_MESSAGE
 from tests.test_wiso_fdb_completeness import stock
 from tests.test_wiso_fdb_limits import query_of, stored_result
 from tests.wiso_file_helpers import NO_GROUP, WisoFile
@@ -448,7 +449,7 @@ def test_the_answer_counts_what_was_left_out(db, tmp_path):
     page = PageMiscellaneous(db)
     for text in ('Nicht übernommene Rechnungen &ndash; 2', 'Nicht übernommene Kunden &ndash; 1', 'Ohne Nummer GmbH: ohne Kundennummer'):
         assert text in page
-    assert "+ nr + (nr === 1 ? ' Punkt' : ' Punkte') + ' nicht \\u00fcbernommen \\u2013 siehe unten'" in page and "parseInt(p.get('refused') || '0')" in page
+    assert "+ nr + (nr === 1 ? ' Punkt' : ' Punkte') + ' nicht \\u00fcbernommen \\u2013 siehe unten'" in FDB_MESSAGE and "parseInt(p.get('refused') || '0')" in FDB_MESSAGE
     before = stock(db)
     assert import_over_page(db, file.write(tmp_path / 'w.fdb'))['refused'] == '3' and stock(db) == before
 

@@ -21,7 +21,7 @@ import pytest
 from export.pdf_worktime import MAX_INFO_LINES, generate_worktime_pdf, info_lines
 from server import handlers, pages_worktime
 from server.pages_worktime import NOTE_MAX_LENGTH, PageWorkTimes
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import get, post
 from tests.test_worktime_pdf_info import _info_cells
 from tests.test_worktime_pdf_pages import MARCH, _streams, _world
@@ -258,7 +258,7 @@ def test_the_server_refuses_a_long_note_and_the_page_shows_the_sentence(server_p
     assert _query(location)['error'] == [MESSAGE] and _query(location)['customer'] == [str(world.customer)]
     assert _rows(auto_login.db, world.person) == []
     page = get(server_port, location)
-    assert page.status == 200 and app_msg_arguments(Dom(page.text)) == [MESSAGE, 'error']
+    assert page.status == 200 and shown_message(page.text) == [MESSAGE, 'error']
     accepted = post(server_port, '/worktime/add', form={**form, 'note': 'x' * 300})
     assert accepted.status == 303 and 'error' not in _query(accepted.headers['Location'])
     assert [row[10] for row in _rows(auto_login.db, world.person)] == ['x' * 300]

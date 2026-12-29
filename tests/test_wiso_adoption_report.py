@@ -22,6 +22,7 @@ import pytest
 import userctx
 from server import handlers
 from server.pages_miscellaneous import PageMiscellaneous
+from tests.dom_helpers import script_file
 from tests.http_client import get, own_origin, post, send
 from tests.wiso_upload_helpers import upload_over_http, uploaded
 from tests.test_wiso_csv_then_database import (CSV_ROWS, VERKAUF, _account_id, _candidate,  # noqa: F401
@@ -437,16 +438,13 @@ def test_kaputte_eintraege_werden_uebergangen_die_heilen_bleiben(db_with_coa, ke
     assert sorted(cells[2] for cells in shown) == ['auch gültig', 'gültig']
 
 
-def _fdb_script(page):
-    """Der Skriptblock der Seite, der die Meldung nach dem Datenbank-Import baut."""
-    scripts = re.findall(r'<script>(.*?)</script>', page, re.S)
-    (script,) = [s for s in scripts if "p.get('wiso_fdb')" in s]
-    return script
+#: Der Teil des Skripts, der die Meldung nach dem Datenbank-Import baut
+FDB_MESSAGE = script_file('data_page', 'WISO-Datenbank: Ergebnis')
 
 
 def test_meldungsskript_liest_adopted_als_zahl(db_with_coa):
     """Statisch: ``adopted`` und ``possible`` werden als Zahl gelesen und nur bei > 0 genannt."""
-    script = _fdb_script(PageMiscellaneous(db_with_coa))
+    script = FDB_MESSAGE
     assert "parseInt(p.get('adopted') || '0')" in script
     assert "parseInt(p.get('possible') || '0')" in script
     assert "if (pd > 0) msg += ', ' + pd + ' vorhandene Buchungen m" in script
@@ -465,7 +463,7 @@ def _shown_messages(script, search, tmp_path):
         "const div = {_style: {}, set style(v) { this._css = v; }, get style() { return this._style; },\n"
         "             append(text) { shown.push(String(text)); }};\n"
         "const sandbox = {window: {location: {search: process.argv[3]}},\n"
-        "  document: {createElement: () => div, currentScript: {parentNode: {insertBefore() {}}}},\n"
+        "  document: {createElement: () => div, getElementById: () => ({append() {}})},\n"
         "  URLSearchParams, decodeURIComponent, parseInt};\n"
         "vm.runInNewContext(require('fs').readFileSync(process.argv[2], 'utf8'), sandbox);\n"
         "console.log(JSON.stringify(shown));\n", encoding='utf-8')
@@ -480,7 +478,7 @@ def _shown_messages(script, search, tmp_path):
 @pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – der statische Test '
                                          '(test_meldungsskript_liest_adopted_als_zahl) deckt es ab')
 def test_meldung_nennt_wiedererkannte_buchungen(db_with_coa, tmp_path):
-    script = _fdb_script(PageMiscellaneous(db_with_coa))
+    script = FDB_MESSAGE
     base = '?wiso_fdb=ok&imported=1&skipped=0&assets=0&afa=0'
     (message,) = _shown_messages(script, base + '&adopted=5', tmp_path)
     assert '1 Buchungssätze, 0 übersprungen' in message
@@ -500,7 +498,7 @@ def test_meldung_nennt_wiedererkannte_buchungen(db_with_coa, tmp_path):
 @pytest.mark.parametrize('value', ['<script>alert(1)</script>', '2<img src=x onerror=alert(1)>',
                                    '-3', ''])
 def test_meldung_uebernimmt_keinen_rohen_wert_fuer_moegliche_dubletten(db_with_coa, tmp_path, value):
-    script = _fdb_script(PageMiscellaneous(db_with_coa))
+    script = FDB_MESSAGE
     (message,) = _shown_messages(
         script, '?wiso_fdb=ok&imported=1&skipped=0&assets=0&afa=0&possible=' + quote(value), tmp_path)
     for fragment in ('<script>', '<img', 'onerror', 'alert'):
@@ -515,7 +513,7 @@ def test_meldung_uebernimmt_keinen_rohen_wert_fuer_moegliche_dubletten(db_with_c
                                    '"><b>x</b>', '-3', '1e9', ''])
 def test_meldung_uebernimmt_keinen_rohen_wert_aus_der_adresse(db_with_coa, tmp_path, value):
     """Nur eine Zahl > 0 wird genannt; alles andere erscheint nicht in der Meldung."""
-    script = _fdb_script(PageMiscellaneous(db_with_coa))
+    script = FDB_MESSAGE
     (message,) = _shown_messages(
         script, '?wiso_fdb=ok&imported=1&skipped=0&assets=0&afa=0&adopted=' + quote(value),
         tmp_path)

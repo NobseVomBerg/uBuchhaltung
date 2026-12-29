@@ -29,7 +29,7 @@ from db.euer import EUER_FILTER_SUFFIX, EUER_LINK_TEXT, euer_statement
 from db.reporting import bank_skr_numbers
 from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
 from money import fmt_eur, from_minor, round_minor, to_minor
-from .pages import Header1, Header2, Header3, Footer, esc as _esc
+from .pages import Header1, Header2, Header3, Footer, script, esc as _esc
 from .period import MONTHS_NONE, period_filter_widget
 
 # Nummer -> (Name in den Stammdaten, Beschreibung in einem Satz)
@@ -1219,45 +1219,6 @@ def _euer_box_classic(data: DashboardData) -> str:
     return s
 
 
-def _accounts_script() -> str:
-    """Das Skript der Kontenauswahl in der zweiten Menüzeile. Ohne ein Konto lädt es nicht: Die Adresse hieße „alle“."""
-    s = ''
-    s += '''
-    <script>
-        function _buildDashURL() {
-            const f = document.getElementById('dateFrom').value;
-            const t = document.getElementById('dateTo').value;
-            let url = '/dashboard?from=' + f + '&to=' + t;
-            const allCb = document.getElementById('account_all');
-            if (!allCb.checked) {
-                document.querySelectorAll(
-                    'input[type="checkbox"][id^="dacct_"]:checked'
-                ).forEach(cb => { url += '&acct=' + cb.value; });
-            }
-            return url;
-        }
-        function loadDashAccounts() {
-            if (document.querySelector('input[type="checkbox"][id^="dacct_"]:checked')) window.location.href = _buildDashURL();
-            else appMsg('Bitte mindestens ein Konto wählen.', 'info');
-        }
-        function toggleAllDashAccounts() {
-            const allCb = document.getElementById('account_all');
-            document.querySelectorAll('input[type="checkbox"][id^="dacct_"]')
-                .forEach(cb => { cb.checked = allCb.checked; });
-            loadDashAccounts();
-        }
-        function syncDashAccounts() {
-            const cbs = document.querySelectorAll(
-                'input[type="checkbox"][id^="dacct_"]');
-            const allCb = document.getElementById('account_all');
-            allCb.checked = Array.from(cbs).every(cb => cb.checked);
-            loadDashAccounts();
-        }
-    </script>
-    '''
-    return s
-
-
 def PageDashboard(db: Database, date_from: str = '', date_to: str = '', account_ids: list | None = None,
                   view: int | None = None, today: date | None = None, basis=None) -> str:
     """Das Dashboard in der Ansicht ``view`` (``VIEWS``; ohne Angabe oder mit einem ungültigen Wert ``DEFAULT_VIEW``) auf der
@@ -1289,7 +1250,7 @@ def PageDashboard(db: Database, date_from: str = '', date_to: str = '', account_
     # Das Raster schließt erst hinter dem Skript: Der EÜR-Kasten der Ansicht „Linien“ reicht im Schnappschuss bis dorthin
     s += f'<div class="grid4Cols gridMain dashView{view}">'
     s += _RENDERERS[view](data)
-    s += _accounts_script()
+    s += '\n    ' + script('dashboard')
     s += '</div>'
     s += Footer()
     return s

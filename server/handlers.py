@@ -101,7 +101,7 @@ def handle_add_receipt(db, post_data):
 
 
 def _receipts_location(message, post_data):
-    """Die Adresse der Belegliste nach dem Speichern. ``message`` steht als ``msg=`` darin – die Seite zeigt es nur über ``script_json`` und ``appMsg``. Liegt der
+    """Die Adresse der Belegliste nach dem Speichern. ``message`` steht als ``msg=`` darin – die Seite zeigt es nur über ``pages.message``. Liegt der
     Beleg nicht im Zeitraum, den die Liste zeigte (Felder ``from``/``to``), steht dort auch sein Tag (``saved=``), und die Seite sagt, warum er fehlt
     (``pages_worktime.saved_note``)."""
     period = valid_period(_form_text(post_data, "from"), _form_text(post_data, "to"))

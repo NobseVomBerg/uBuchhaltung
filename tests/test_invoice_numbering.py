@@ -18,6 +18,7 @@ import threading
 import pytest
 
 import server.handlers as handlers
+from tests.dom_helpers import Dom, shown_message
 from tests.invoice_world import run_sql
 from tests.test_invoice_recompute import _make_contacts
 
@@ -358,7 +359,6 @@ def test_the_invoice_page_stays_usable_with_a_template_without_a_counter(world):
     """Früher war nach der ersten Rechnung mit dieser Vorlage (Nummer „26R“) jede neue belegt: das Ansehen
     des Vorschlags lief 10 000 Nummern lang und warf – die Rechnungsseite kam nicht mehr."""
     from server.pages_invoice import PageInvoice
-    from tests.dom_helpers import Dom
     db, own, cust = world
     _break_the_template(db, '{yy}{l}')
     assert _save(_payload(own, cust, invoiceNumber='26R'))['success'] is True       # eigene Nummer
@@ -414,10 +414,9 @@ def test_the_masterdata_form_refuses_a_template_without_a_counter(tmp_db):
 
 def test_the_number_range_page_shows_the_refusal(tmp_db):
     from server.pages_masterdata import PageNumberRanges
-    from tests.dom_helpers import app_msg_arguments, Dom
     html = PageNumberRanges(tmp_db, err='Die Formatvorlage braucht genau einen Zähler: {n}.')
-    assert app_msg_arguments(Dom(html)) == ['Die Formatvorlage braucht genau einen Zähler: {n}.', 'error']
-    assert 'function(){appMsg(' not in PageNumberRanges(tmp_db)             # ohne Fehler keine Meldung
+    assert shown_message(html) == ['Die Formatvorlage braucht genau einen Zähler: {n}.', 'error']
+    assert shown_message(PageNumberRanges(tmp_db)) is None
 
 
 # ── Ein veralteter Vorschlag zählt nicht als eigene Nummer ──────────────────────

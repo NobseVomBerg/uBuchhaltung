@@ -17,9 +17,8 @@ from contextlib import closing
 import pytest
 
 from server import handlers
-from server.pages import script_json
 from server.pages_invoice import PAYMENT_CONFIRM_QUESTION, PageInvoice
-from tests.dom_helpers import Dom, footer_function
+from tests.dom_helpers import data_block, Dom, footer_function
 from tests.entry_form_roundtrip import drop_row, open_form, submit
 from tests.invoice_world import query_rows, run_sql, set_invoice_status
 from tests.shortcuts import link_payment
@@ -27,7 +26,6 @@ from tests.test_invoice_refund import NO_NODE, REFUND_RUNNER, _node, coa, outgoi
 from tests.test_invoice_storno import cancel, sent, world                          # noqa: F401 – ``world`` ist eine Fixture
 from tests.test_invoice_reissue import reissue
 from tests.test_mixed_tax_bookings import mixed_sent
-from tests.test_mixed_tax_mask import extract_function
 
 TRACES = ('Contact_ID', 'DocumentNumber', 'COA_ID', 'TaxRate', 'TaxAmount')
 GONE = 'Diese Zuordnung gibt es nicht mehr – bitte die Seite neu laden.'
@@ -351,19 +349,19 @@ def test_a_payment_that_is_gone_already_says_so(world):
 
 
 @NO_NODE
-@pytest.mark.parametrize('name, message', [('deletePayment', 'Die Zahlungsverknüpfung wurde nicht entfernt.'), ('deleteRefund', 'Die Erstattung wurde nicht entfernt.')])
-def test_a_removal_that_does_not_reach_the_server_says_so(world, tmp_path, name, message):
+@pytest.mark.parametrize('kind, message', [('payment', 'Die Zahlungsverknüpfung wurde nicht entfernt.'), ('refund', 'Die Erstattung wurde nicht entfernt.')])
+def test_a_removal_that_does_not_reach_the_server_says_so(world, tmp_path, kind, message):
     db, invoice, booking = world.db, sent(world), movement(world, 50.0)
     link(invoice, booking)
-    if name == 'deleteRefund':
+    if kind == 'refund':
         invoice, booking = cancel(world, invoice, '2026-07-02').storno_id, outgoing(world, 50.0)
         refund(world, invoice, booking)
-    script = next(block for block in Dom(PageInvoice(db, {}, invoice)).scripts if f'function {name}(' in block)
-    log = _node(tmp_path, footer_function('appErrorText') + extract_function(script, name), REFUND_RUNNER, {'call': f'{name}(5)', 'fields': {}, 'answer': None, 'fail': True})
+    script = next(block for block in Dom(PageInvoice(db, {}, invoice)).scripts if 'function deletePayment(' in block)
+    log = _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': 'deletePayment(5)', 'fields': {}, 'answer': None, 'fail': True})
     assert log['messages'] == [[f'Fehler: {message}', 'error']] and log['reloads'] == 0
 
 
 def test_the_question_before_the_removal_says_what_goes_with_it(world):
     db, invoice, booking = world.db, sent(world), movement(world, 50.0)
     link(invoice, booking)
-    assert script_json(PAYMENT_CONFIRM_QUESTION) in PageInvoice(db, {}, invoice) and 'Beleg-Nr.' in PAYMENT_CONFIRM_QUESTION
+    assert data_block(Dom(PageInvoice(db, {}, invoice)), 'PAYMENTS_DATA')['question'] == PAYMENT_CONFIRM_QUESTION and 'Beleg-Nr.' in PAYMENT_CONFIRM_QUESTION

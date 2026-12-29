@@ -16,6 +16,7 @@ from html.parser import HTMLParser
 
 from server.handlers import handle_add_transaction
 from server.pages_transactions import PageTransactions
+from tests.dom_helpers import data_block, Dom
 
 ACTION = '/transactions/add'
 
@@ -217,12 +218,10 @@ class _Rows(HTMLParser):
 
 def editor_rows(db, bank_id):
     """(Zeilen des Editors, Betrag der Bankbewegung) – ohne die Vorlagenzeile."""
-    import re
     page = PageTransactions(db, edit_transaction_id=bank_id)
     parser = _Rows()
     parser.feed(page)
-    amount = float(re.search(r'SPLIT_BANK_AMOUNT = (-?[\d.]+);', page).group(1))
-    return parser.rows, amount
+    return parser.rows, data_block(Dom(page), 'SPLIT_DATA')['bankAmount']
 
 
 def editor_rest(db, bank_id):

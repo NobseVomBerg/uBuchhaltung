@@ -24,7 +24,7 @@ def movements(w, sign, count=MOVEMENTS_SHOWN + 5):
 
 
 def offered(html):
-    return [int(number) for number in re.findall(r'(?:linkPayment|linkRefund)\((\d+), this\)', html)]
+    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', html)]
 
 
 def open_invoice(w, kind):

@@ -1,10 +1,10 @@
 # uBuchhaltung – Hinweise für Claude Code
 
 Buchhaltung und Rechnungen mit Web-Oberfläche: Python-Standardbibliothek (`http.server`, kein Framework), SQLite,
-serverseitig erzeugtes HTML + JS, `static/buch.css`. `server/` (Routen in `app.py`, Handler in `handlers.py`, Seiten als
+serverseitig erzeugtes HTML, `static/buch.css`, `static/js/`. `server/` (Routen in `app.py`, Handler in `handlers.py`, Seiten als
 `pages_*.py`), `db/` (Datenbank-Package aus Domänen-Mixins, Schema in `db/schema.py`; Landkarte: db-navigate-Skill),
-`export/` (PDF, E-Rechnung, DATEV), `importers/`, `receipt_reading/`, `demo/` (Demo-Modus), `static/` (Stylesheets, Symbole,
-Manifest). Im Hauptverzeichnis liegen nur der Einstieg (`main.py`) und die Grundlagen aller Pakete (`auth.py`, `userctx.py`,
+`export/` (PDF, E-Rechnung, DATEV), `importers/`, `receipt_reading/`, `demo/` (Demo-Modus), `static/` (Stylesheets, Skripte,
+Symbole, Manifest). Im Hauptverzeichnis liegen nur der Einstieg (`main.py`) und die Grundlagen aller Pakete (`auth.py`, `userctx.py`,
 `money.py`, `tax_groups.py`, `childproc.py`, `version.py`) – ein neues Modul gehört in sein Paket. Datenmodell und Datenfluss:
 `docs/DB_MODEL.md`.
 Offene Aufgaben: `docs/aufgaben.md` (Erledigtes löschen, Historie = `git log`). Entwicklungsserver: `python main.py`
@@ -84,7 +84,7 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
   `_UPLOAD_PATHS`; im Frontend `appPost`/`appConfirmPost`/`fetch(…, {method: 'POST'})`).
 - Bodys nur über `_read_body(limit)`/`_check_body_size`; IDs aus der Adresse über `_int_param`/`_id_param`, aus
   Formularen über `_form_id`/`_form_int`, aus JSON über `_json_positive_id`.
-- Jeder Wert wird beim Einsetzen maskiert: HTML mit `html.escape(…, quote=True)`, im `<script>` nur `pages.script_json`,
+- Jeder Wert wird beim Einsetzen maskiert: HTML mit `html.escape(…, quote=True)`, Daten für ein Skript nur über `pages.script`,
   in Adressen im Inline-JS `quote(…, safe='')`; im Browser `textContent`/`createElement`, nie `innerHTML` mit Daten.
 - Nie Ausnahmetext, Serverpfad oder Dateiinhalt in einer Antwort: feste Sätze, der volle Fehler ins Server-Log.
 - Dateipfade bestimmt der Server, nie der Client; gespeicherte Pfade nur über die Prüfstellen (`stored_receipt_path`,
@@ -93,7 +93,8 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
 
 **Oberfläche**
 - Styles nur in `static/buch.css`, vorhandene Klassen wiederverwenden; die mobilen Seiten unter `/m` laden nur `static/mobil.css`.
-  Beide Dateien werden lange gecacht: **CSS-Änderung = Versionssprung.**
+- Skripte nur in `static/js/*.js`, eingebunden über `pages.script`, nie im Quelltext einer Seite (`docs/regeln/oberflaeche.md`).
+- Stylesheets und Skripte werden lange gecacht: **Änderung an CSS oder Skript = Versionssprung.**
 - Texte kurz, keine Steuerberatung, keine GoBD-Zusicherung, keine Marken- oder Produktnamen in Seiten-, PDF- und Testtexten.
 
 **Öffentliches Repo**

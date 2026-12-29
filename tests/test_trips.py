@@ -8,6 +8,7 @@ import pytest
 
 from server.pages_trips import PageTrips
 from server import handlers
+from tests.dom_helpers import data_block, Dom
 
 
 def _driver(db, name="Fahrer"):
@@ -102,8 +103,8 @@ def test_page_edit_preloads_entry(tmp_db):
     tid = tmp_db.insert_trip(drv, "2026-06-03", destination="Hamburg", distance_km=290)
     html = PageTrips(tmp_db, person_id=drv, date_from="2026-06-01",
                      date_to="2026-06-30", edit_id=tid)
-    assert "trLoadEntry(" in html
-    assert '"destination": "Hamburg"' in html
+    preload = data_block(Dom(html), 'TRIPS_DATA')['preload']
+    assert (preload['id'], preload['destination']) == (tid, 'Hamburg')
 
 
 def test_odometer_difference_computes_distance(tmp_db):

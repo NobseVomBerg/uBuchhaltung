@@ -9,7 +9,7 @@ mitersetzt; beim Hinweis zur Vorbelegung (festes HTML mit Anführungszeichen) br
 unbenutzbar. Jetzt stehen die drei Werte beim Aufbau an ihrer Stelle im Formular, und über die fertige Seite läuft keine Ersetzung mehr.
 
 Geprüft wird je Seite – Rechnung und Angebot; neuer Beleg, neuer Beleg nach einer Rechnung ohne Steuerausweis (die Maske sagt, dass sie ohne Umsatzsteuer vorbelegt ist), geladener Beleg
-mit und ohne Steuerausweis –, in einer Welt, in der Steuersatz-Eintrag, Kunde, Artikel, eigene Firma, Positionen und Texte JEDEN Platzhalter der beiden Seiten enthalten:
+mit und ohne Steuerausweis –, in einer Welt, in der Steuersatz-Eintrag, Kunde, Artikel, eigene Firma, Positionen und Texte alle drei enthalten:
 
 * **Gegen eine Seite mit harmlosen Texten:** Dieselbe Welt noch einmal, mit denselben Texten, in denen die Unterstriche eines Platzhalters durch Bindestriche ersetzt sind. Ersetzt man in
   der ersten Seite die feindlichen Texte durch die harmlosen, ist sie Zeichen für Zeichen die zweite: Kein Wert wurde angefasst, und nichts anderes hat sich verschoben. (Das Gegenstück
@@ -37,17 +37,10 @@ from tax_groups import EXEMPT, MAX_LABEL_LENGTH, MAX_REASON_LENGTH, STANDARD
 from tests.dom_helpers import Dom, assert_same_structure, data_block, without_mask_fields
 from tests.test_tax_entries_mask import mask_list
 
-# Die drei, die ``str.replace`` bis 2.8.1 über die ganze Seite ersetzte (ihre Namen stehen im Quelltext nicht mehr) – dazu jeder Platzhalter, der heute noch in den Quelltexten der
-# beiden Seiten steht: Sie werden dort in Skripte eingesetzt, und kein Wert aus der Datenbank soll sie je treffen
-REPLACED_UNTIL_2_8_1 = ('__TAX_PCT__', '__SHOW_TAX_CHECKED__', '__TAX_PREFILL_NOTE__')
+# So sahen die Platzhalter aus, die einmal ein ``str.replace`` über die ganze Seite ersetzte. Im Quelltext der beiden Seiten steht keiner mehr: Ein Skript bekommt seine Werte
+# als Daten (``pages.script``)
+REPLACED = ('__TAX_PCT__', '__SHOW_TAX_CHECKED__', '__TAX_PREFILL_NOTE__')
 PLACEHOLDER = re.compile(r'__[A-Z][A-Z0-9_]*__')
-
-
-def placeholders():
-    found = set(REPLACED_UNTIL_2_8_1)
-    for module in (pages_invoice, pages_quote):
-        found.update(PLACEHOLDER.findall(pathlib.Path(module.__file__).read_text(encoding='utf-8')))
-    return sorted(found)
 
 
 def harmless(text):
@@ -55,29 +48,25 @@ def harmless(text):
     return text.replace('__', '--')
 
 
-# Je Feld ein eigener Anfang, damit ein Fund in der Seite zu genau einem Feld gehört; Bezeichnung (60 Zeichen) und Grund (300 Zeichen) sind begrenzt, darum tragen sie nur die drei Platzhalter,
-# die bis 2.8.1 über die ganze Seite ersetzt wurden
-ALL = 'ALLE ' + ' '.join(placeholders())
-LABEL_A = 'EINS ' + ' '.join(REPLACED_UNTIL_2_8_1)
-LABEL_B = 'ZWEI ' + ' '.join(reversed(REPLACED_UNTIL_2_8_1))
-REASON = 'GRUND ' + ' '.join(REPLACED_UNTIL_2_8_1)
+# Je Feld ein eigener Anfang, damit ein Fund in der Seite zu genau einem Feld gehört
+ALL = 'ALLE ' + ' '.join(REPLACED)
+LABEL_A = 'EINS ' + ' '.join(REPLACED)
+LABEL_B = 'ZWEI ' + ' '.join(reversed(REPLACED))
+REASON = 'GRUND ' + ' '.join(REPLACED)
 HOSTILE_TEXTS = (ALL, LABEL_A, LABEL_B, REASON)
 
 
 def test_no_page_builder_replaces_text_over_its_finished_page():
     """Die Bauart des Fehlers, statisch: Ein Aufbau, der die Seite fertig zusammensetzt (``s``) und dann einen Text darin ersetzt (``s = s.replace(…)``, ``s = re.sub(…)``), trifft auch jeden Wert
-    aus der Datenbank, der so aussieht. Platzhalter gibt es nur noch in den Skriptblöcken, die ohne Daten gebaut sind (die Konstanten ``…_SCRIPT``, ``MIXED_TAX_JS``) – ersetzt wird dort, bevor
-    ein Wert aus der Datenbank dazukommt."""
+    aus der Datenbank, der so aussieht. Darum gibt es dort auch keinen Platzhalter."""
     for module in (pages_invoice, pages_quote):
         source = pathlib.Path(module.__file__).read_text(encoding='utf-8')
         assert not re.search(r'^\s*s\s*=\s*(s\.replace|re\.sub)\(', source, re.M), module.__name__
+        assert PLACEHOLDER.findall(source) == [], module.__name__
 
 
-def test_the_hostile_texts_fit_their_fields_and_hold_every_placeholder_of_the_two_pages():
+def test_the_hostile_texts_fit_their_fields_and_differ():
     assert len(LABEL_A) <= MAX_LABEL_LENGTH and len(LABEL_B) <= MAX_LABEL_LENGTH and len(REASON) <= MAX_REASON_LENGTH
-    assert set(REPLACED_UNTIL_2_8_1) <= set(placeholders())
-    for placeholder in ('__MIX_RATES__', '__QUESTION__', '__DATE_FIELD__', '__CONFIRM__', '__INVOICE_ID__'):             # die Platzhalter der Skripte, die heute noch im Quelltext stehen
-        assert placeholder in ALL
     assert not [text for text in HOSTILE_TEXTS if any(text != other and text in other for other in HOSTILE_TEXTS)]
     assert all(harmless(text) != text and '__' not in harmless(text) for text in HOSTILE_TEXTS)
 

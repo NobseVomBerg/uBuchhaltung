@@ -20,6 +20,7 @@ import server.handlers as handlers
 from db.core import ForeignKeyError, explain_fk_violation, fk_explained
 from server.handlers import handle_invoice_save
 from server.pages_invoice import PageInvoice
+from tests.dom_helpers import inlined
 from tests.test_invoice_recompute import _make_contacts
 
 
@@ -149,7 +150,7 @@ def test_form_puts_delivery_date_right_below_invoice_date(db_with_coa):
 
 def test_form_loads_logo_for_new_invoices_too(db_with_coa):
     """Die Vorschau holte Logo und Absender nur im Bearbeiten-Modus."""
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     assert 'if (isEditMode)' not in html
     assert 'updateOwnCompany();' in html
 
@@ -457,5 +458,5 @@ def test_a_failed_save_does_not_use_the_number(tmp_db, monkeypatch):
 
 
 def test_invoice_form_shows_the_warning_before_it_leaves_the_page(db_with_coa):
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     assert "if (data.warning)" in html and "docDone(target, data.warning, 'warn', 4000)" in html

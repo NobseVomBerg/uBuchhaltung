@@ -43,16 +43,18 @@ from export import pdf_worktime, pdfa
 from export.pdf_worktime import (COL_X, CUSTOMER_LINE_Y, WorktimeZipRefused, generate_worktime_pdf, generate_worktime_zip,
                                  worktime_filename)
 from server import handlers
-from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, _WORKTIME_JS, compute_minutes,
+from server.pages_worktime import (CUSTOMER_ALL, CUSTOMER_NONE, PageWorkTimes, compute_minutes,
                                    entry_matches_customer)
 from tests import installation
 from tests.document_helpers import document_files, user_dir
-from tests.dom_helpers import Dom, data_block
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get
 from tests.test_copy_as_new import function_body
 from tests.test_demo_http import _add_demo
 from tests.test_worktime_pdf_info import _info_cells
 from tests.test_worktime_pdf_pages import MARCH, YEAR, _cells, _data_rows, _streams, _sum_cells, _world
+
+_WORKTIME_JS = script_file('worktime')
 
 Y_PDF = 'Stundenzettel_Erika_Probe_albrecht_Bau_2026-03.pdf'
 X_PDF = 'Stundenzettel_Erika_Probe_Kunde_GmbH_2026-03.pdf'

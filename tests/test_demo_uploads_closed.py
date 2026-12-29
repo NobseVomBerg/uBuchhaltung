@@ -42,6 +42,7 @@ from server.handlers import LOGO_DEMO_REFUSED, MAX_LOGO_BYTES, WISO_TEXT_DEMO_RE
 from server.pages_contacts import PageContacts
 from server.upload_handler import RECEIPTS_DEMO_REFUSED, STATEMENTS_DEMO_REFUSED
 from tests import installation
+from tests.dom_helpers import inlined
 from tests.http_client import get, own_origin, send
 from tests.test_body_limits import assert_closed, exchange
 
@@ -293,7 +294,7 @@ def test_outside_the_demo_the_miscellaneous_page_offers_the_text_import_form_and
 # ── Das Skript des Kontaktformulars ──────────────────────────────────────────
 def contact_script(page):
     """Das Skript des Kontaktformulars (Logo-Auswahl, Anzeigename, Kürzel)."""
-    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', page, re.S) if 'function updateLogoPath(' in text]
+    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', inlined(page), re.S) if 'function updateLogoPath(' in text]
     return script
 
 

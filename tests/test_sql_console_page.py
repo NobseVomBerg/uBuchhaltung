@@ -35,7 +35,7 @@ from server import handlers
 from server.pages import PageAbout
 from tests import installation
 from tests.document_helpers import add_contacts, add_document
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, script_file, script_names
 from tests.test_depreciation_booking import _range_delete_script
 from tests.test_sql_console import _query, _run, probe_db  # noqa: F401 (probe_db: Fixture)
 
@@ -47,12 +47,7 @@ NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js nicht installiert – die statischen Tests decken nur die Form ab")
 
 
-def _scripts(page):
-    return re.findall(r"<script>(.*?)</script>", page, re.S)
-
-
-def _console_scripts(page):
-    return [script for script in _scripts(page) if "sqlStatus" in script or "buildRangeDeleteSql" in script]
+CONSOLE = script_file('sql_console')
 
 
 # ── Teil 1: die Seite ────────────────────────────────────────────────────────
@@ -80,13 +75,11 @@ def test_the_write_box_needs_no_new_css_class(probe_db):
 def test_the_range_delete_template_names_the_box(probe_db):
     page = PageAbout(probe_db)
     assert "Zum Ausführen „Schreiben erlauben“ ankreuzen und obigen Button klicken." in page
-    assert "bitte prüfen, „Schreiben erlauben“ ankreuzen und „SQL ausführen“ klicken." in page
+    assert "bitte prüfen, „Schreiben erlauben“ ankreuzen und „SQL ausführen“ klicken." in CONSOLE and "sql_console" in script_names(page)
 
 
-def test_the_script_sets_messages_only_through_text_content_and_asks_before_writing(probe_db):
-    scripts = _console_scripts(PageAbout(probe_db))
-    assert len(scripts) == 2
-    text = "\n".join(scripts)
+def test_the_script_sets_messages_only_through_text_content_and_asks_before_writing():
+    text = CONSOLE
     for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert forbidden not in text, forbidden
     assert "textContent" in text and "createElement" in text
@@ -149,11 +142,11 @@ function statusParts() {
 """
 
 
-def _run_script(tmp_path, page, **scenario):
-    """Die Skripte der Konsole in Node, mit einem gespielten Browser (Elemente, ``fetch``, ``appConfirm``): liefert, was sie
-    getan haben – gesendete Anfragen, Rückfragen, Meldungen und den Zustand des Kästchens."""
+def _run_script(tmp_path, **scenario):
+    """Das Skript der Konsole in Node, mit einem gespielten Browser (Elemente, ``fetch``, ``appConfirm``): liefert, was es
+    getan hat – gesendete Anfragen, Rückfragen, Meldungen und den Zustand des Kästchens."""
     source, runner = tmp_path / "console.js", tmp_path / "run_console.js"
-    source.write_text("\n".join(_console_scripts(page)), encoding="utf-8")
+    source.write_text(CONSOLE, encoding="utf-8")
     runner.write_text(RUNNER, encoding="utf-8")
     done = subprocess.run([NODE, str(runner), str(source), json.dumps(scenario)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
@@ -164,8 +157,8 @@ READ_ANSWER = {"success_count": 1, "total": 1, "errors": [], "output": "1\n1"}
 
 
 @needs_node
-def test_without_the_tick_the_script_sends_no_write_field_and_asks_nothing(probe_db, tmp_path):
-    log = _run_script(tmp_path, PageAbout(probe_db), input="SELECT 1", checked=False, response=READ_ANSWER)
+def test_without_the_tick_the_script_sends_no_write_field_and_asks_nothing(tmp_path):
+    log = _run_script(tmp_path, input="SELECT 1", checked=False, response=READ_ANSWER)
     assert log["confirms"] == []
     (fetch,) = log["fetches"]
     assert (fetch["url"], fetch["method"]) == ("/execute_sql", "POST")
@@ -177,8 +170,8 @@ def test_without_the_tick_the_script_sends_no_write_field_and_asks_nothing(probe
 
 
 @needs_node
-def test_with_the_tick_the_script_asks_first_and_sends_write_1_only_after_the_answer_yes(probe_db, tmp_path):
-    log = _run_script(tmp_path, PageAbout(probe_db), input="INSERT INTO T VALUES (1)", checked=True, confirm="ok",
+def test_with_the_tick_the_script_asks_first_and_sends_write_1_only_after_the_answer_yes(tmp_path):
+    log = _run_script(tmp_path, input="INSERT INTO T VALUES (1)", checked=True, confirm="ok",
                       response={"success_count": 1, "total": 1, "errors": [], "output": "", "rolled_back": False})
     assert log["confirms"] == [CONFIRM_TEXT]
     assert log["fetchesBeforeConfirm"] == 0 and log["checkedBeforeConfirm"] is True      # bis zur Antwort nichts gesendet
@@ -189,19 +182,19 @@ def test_with_the_tick_the_script_asks_first_and_sends_write_1_only_after_the_an
 
 
 @needs_node
-def test_cancelling_the_question_sends_nothing_and_keeps_the_tick(probe_db, tmp_path):
-    log = _run_script(tmp_path, PageAbout(probe_db), input="DELETE FROM T", checked=True, confirm="cancel")
+def test_cancelling_the_question_sends_nothing_and_keeps_the_tick(tmp_path):
+    log = _run_script(tmp_path, input="DELETE FROM T", checked=True, confirm="cancel")
     assert log["confirms"] == [CONFIRM_TEXT] and log["fetches"] == []
     assert log["checked"] is True and log["status"] == []
 
 
 @needs_node
-def test_the_script_shows_errors_the_rolled_back_sentence_and_warnings_as_text(probe_db, tmp_path):
+def test_the_script_shows_errors_the_rolled_back_sentence_and_warnings_as_text(tmp_path):
     answer = {"success_count": 0, "total": 3, "output": "", "rolled_back": True,
               "errors": ["Befehl 2: <img src=x onerror=alert(1)>", "Nichts wurde geändert – im Schreibmodus laufen alle "
                          "Befehle einer Anfrage in einer Transaktion."],
               "warnings": ["Die Änderungen sind gespeichert, ließen sich aber nicht ins SQL-Protokoll schreiben."]}
-    log = _run_script(tmp_path, PageAbout(probe_db), input="X", checked=True, confirm="ok", response=answer)
+    log = _run_script(tmp_path, input="X", checked=True, confirm="ok", response=answer)
     assert log["status"] == [
         {"className": "errorColor", "text": "Befehl 2: <img src=x onerror=alert(1)>; Nichts wurde geändert – im "
                                             "Schreibmodus laufen alle Befehle einer Anfrage in einer Transaktion."},
@@ -211,26 +204,25 @@ def test_the_script_shows_errors_the_rolled_back_sentence_and_warnings_as_text(p
 
 
 @needs_node
-def test_a_failed_request_is_reported_and_the_tick_is_gone(probe_db, tmp_path):
-    log = _run_script(tmp_path, PageAbout(probe_db), input="X", checked=True, confirm="ok", fetchError="Netz weg")
+def test_a_failed_request_is_reported_and_the_tick_is_gone(tmp_path):
+    log = _run_script(tmp_path, input="X", checked=True, confirm="ok", fetchError="Netz weg")
     assert log["status"] == [{"className": "errorColor", "text": "Fehler: Netz weg"}]
     assert log["checked"] is False
 
 
 @needs_node
 @pytest.mark.parametrize("checked", [False, True])
-def test_an_empty_field_sends_and_asks_nothing(probe_db, tmp_path, checked):
-    log = _run_script(tmp_path, PageAbout(probe_db), input="  \n ", checked=checked, confirm="ok")
+def test_an_empty_field_sends_and_asks_nothing(tmp_path, checked):
+    log = _run_script(tmp_path, input="  \n ", checked=checked, confirm="ok")
     assert log["confirms"] == [] and log["fetches"] == []
     assert log["status"] == [{"className": "errorColor", "text": "Keine SQL-Befehle eingegeben."}]
     assert log["checked"] is checked
 
 
 @needs_node
-def test_the_template_fills_the_field_with_the_script_the_tests_evaluate_and_leaves_the_tick_alone(probe_db, tmp_path):
-    page = PageAbout(probe_db)
-    log = _run_script(tmp_path, page, action="build", **{"from": "2026-01-01", "to": "2026-12-31"})
-    assert log["input"] == _range_delete_script(probe_db, "2026-01-01", "2026-12-31")
+def test_the_template_fills_the_field_with_the_script_the_tests_evaluate_and_leaves_the_tick_alone(tmp_path):
+    log = _run_script(tmp_path, action="build", **{"from": "2026-01-01", "to": "2026-12-31"})
+    assert log["input"] == _range_delete_script("2026-01-01", "2026-12-31")
     assert log["input"].startswith("-- Zeitbereich löschen: 2026-01-01 bis 2026-12-31\n")
     assert log["status"] == [{"className": "", "text": "Lösch-Skript eingefügt — bitte prüfen, „Schreiben erlauben“ ankreuzen "
                                                        "und „SQL ausführen“ klicken."}]
@@ -243,8 +235,8 @@ def test_the_template_fills_the_field_with_the_script_the_tests_evaluate_and_lea
     pytest.param({"from": "2026-01-01", "to": ""}, "Bitte Von- und Bis-Datum angeben.", id="Bis-fehlt"),
     pytest.param({"from": "2026-12-31", "to": "2026-01-01"}, "Von-Datum liegt nach dem Bis-Datum.", id="verdreht"),
 ])
-def test_the_template_asks_for_both_dates_in_order(probe_db, tmp_path, dates, message):
-    log = _run_script(tmp_path, PageAbout(probe_db), action="build", **dates)
+def test_the_template_asks_for_both_dates_in_order(tmp_path, dates, message):
+    log = _run_script(tmp_path, action="build", **dates)
     assert log["status"] == [{"className": "errorColor", "text": message}] and log["input"] == ""
 
 
@@ -253,7 +245,7 @@ PERIOD = ("2026-01-01", "2026-12-31")
 
 
 def _script(db):
-    return _range_delete_script(db, *PERIOD)
+    return _range_delete_script(*PERIOD)
 
 
 def _commands(db):

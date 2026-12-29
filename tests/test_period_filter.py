@@ -21,7 +21,7 @@ import pytest
 
 from server.period import (MONTHS_ALWAYS, MONTHS_NONE, MONTHS_TOGGLE, YEAR_BUTTONS, period_filter_widget,
                            period_month)
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_names
 
 TODAY = datetime.date(2026, 11, 21)             # ein festes „heute“ – die Tests hängen nicht an der Uhr
 MONTH_LABELS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez']
@@ -64,8 +64,8 @@ def test_widget_extra_params_are_carried_and_encoded():
                              extra_params={'status': 'paid', 'search': 'a b', 'id': 3})
     # an Buttons angehängt
     assert '&status=paid&search=a%20b&id=3' in h
-    # auch im gotoPeriod-JS für die Von/Bis-Felder
-    assert "+ t + '&status=paid&search=a%20b&id=3'" in h
+    # auch für das Skript der Felder Von und Bis
+    assert data_block(Dom(h), 'PERIOD_DATA')['extra'] == '&status=paid&search=a%20b&id=3'
 
 
 def test_widget_empty_extra_params_are_skipped():
@@ -187,7 +187,7 @@ def test_always_has_exactly_one_active_month_for_every_period_and_day():
 def test_always_carries_the_extra_parameters_in_every_address():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/liquiditaet', extra_params={'variant': 'jahr'}, **ALWAYS)
     assert all(href.endswith('&variant=jahr') for _label, href, _active in _buttons(h)) and len(_buttons(h)) == 5 + 12
-    assert "+ t + '&variant=jahr'" in h
+    assert data_block(Dom(h), 'PERIOD_DATA')['extra'] == '&variant=jahr'
 
 
 def test_none_has_no_month_buttons_and_only_two_blocks_in_the_row():
@@ -220,8 +220,9 @@ def test_an_unknown_kind_of_month_buttons_is_refused(months):
 def test_a_list_in_extra_params_repeats_the_key():
     h = period_filter_widget('2026-06-01', '2026-06-30', '/dashboard', extra_params={'acct': [1, 2]}, months=MONTHS_NONE, today=TODAY)
     assert all(href.endswith('&acct=1&acct=2') for _label, href, _active in _buttons(h)) and len(_buttons(h)) == 5
-    assert "+ t + '&acct=1&acct=2'" in h
-    assert period_filter_widget('2026-06-01', '2026-06-30', '/dashboard', extra_params={'acct': (7,)}, today=TODAY).count('&acct=7') == 17 + 1
+    assert data_block(Dom(h), 'PERIOD_DATA')['extra'] == '&acct=1&acct=2'
+    single = period_filter_widget('2026-06-01', '2026-06-30', '/dashboard', extra_params={'acct': (7,)}, today=TODAY)
+    assert single.count('&acct=7') == 17 and data_block(Dom(single), 'PERIOD_DATA')['extra'] == '&acct=7'
 
 
 def test_empty_items_and_empty_lists_in_extra_params_are_left_out():
@@ -270,7 +271,7 @@ def test_transactions_account_dropdown_and_filters(db_with_coa):
     assert 'position:absolute' in h          # Overlay statt 2. Header-Zeile
     assert 'id="account_all"' in h          # Checkbox-Logik bleibt erhalten
     assert 'id="txSearch"' in h
-    assert 'function toggleAcctMenu' in h
+    assert 'onclick="toggleAcctMenu(event)"' in h and 'transactions' in script_names(h)
     assert '>Jun<' in h
 
 

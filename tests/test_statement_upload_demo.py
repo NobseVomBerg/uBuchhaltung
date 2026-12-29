@@ -32,6 +32,7 @@ from server.app import MAX_UPLOAD_BODY
 from server.pages_transactions import PageTransactions
 from server.upload_handler import STATEMENTS_DEMO_REFUSED
 from tests import installation
+from tests.dom_helpers import inlined
 from tests.http_client import get, own_origin, post, send
 from tests.test_body_limits import assert_closed, exchange
 from tests.test_dkb_csv_import import NEW_ROWS, OWN_IBAN, new_format
@@ -209,7 +210,7 @@ def test_outside_the_demo_the_page_offers_the_drop_zone_and_not_the_sentence(ser
 
 def page_script(page):
     """Das Skript der Seite, das Vorschau und Import steuert (wie ``test_import_upload_http._page_script``)."""
-    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', page, re.S) if 'function renderCard(' in text]
+    (script,) = [text for text in re.findall(r'<script>(.*?)</script>', inlined(page), re.S) if 'function renderCard(' in text]
     return script
 
 

@@ -29,9 +29,7 @@ Alle Namen und Werte sind erfunden.
 """
 import csv
 import datetime
-import json
 import os
-import re
 from contextlib import closing
 from decimal import Decimal
 from urllib.parse import parse_qs, quote, urlsplit
@@ -46,7 +44,7 @@ from server.handlers import handle_add_transaction, handle_datev_export, handle_
 from server.pages_masterdata import PageBankAccounts
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.fdb_builder import FdbBuilder, INT64, LONG, SHORT, TEXT, TIMESTAMP, Column
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import assert_same_structure, shown_message
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import dashboard
 
@@ -293,17 +291,6 @@ def _skr_of(db, account_id):
     return db.get_account_by_id(account_id)[7]
 
 
-def _error_message(html):
-    """Die Meldung des ``appMsg``-Aufrufs der Bankkonten-Seite (JSON-Text, Art ``'error'``)."""
-    for script in Dom(html).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            value, position = json.JSONDecoder().raw_decode(script, found.end())
-            assert script[position:].startswith(",'error');})"), script[position:position + 30]
-            return value
-    raise AssertionError('kein appMsg-Aufruf in der Seite')
-
-
 @pytest.mark.parametrize('new_number', [None, 1610], ids=['leer', '1610'])
 def test_cash_number_is_not_changed_while_entries_hang_on_the_old_number(tmp_db, new_number):
     """Zwei Importsätze führen 1600 – als Gegenkonto („6815 an 1600“) und als Konto („1600 an 4400“)."""
@@ -488,9 +475,8 @@ def test_bank_account_page_shows_the_message(tmp_db):
     kasse = _cash_id(db)
     message = 'SKR-Konto nicht geändert: 1 Buchungssätze führen das bisherige oder das neue Konto.'
 
-    assert _error_message(PageBankAccounts(db, edit_id=kasse, error=message)) == message
-    assert not [script for script in Dom(PageBankAccounts(db, edit_id=kasse)).scripts
-                if 'function(){appMsg(' in script]
+    assert shown_message(PageBankAccounts(db, edit_id=kasse, error=message)) == [message, 'error']
+    assert shown_message(PageBankAccounts(db, edit_id=kasse)) is None
 
 
 def test_bank_account_page_message_cannot_close_the_script_block(auto_login, server_port):
@@ -503,8 +489,8 @@ def test_bank_account_page_message_cannot_close_the_script_block(auto_login, ser
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text and '<img src=x onerror=alert(1)>' not in hostile.text
-    assert _error_message(hostile.text) == PAYLOAD
-    assert _error_message(benign.text) == 'Normale Meldung'
+    assert shown_message(hostile.text) == [PAYLOAD, 'error']
+    assert shown_message(benign.text) == ['Normale Meldung', 'error']
 
 
 def test_update_route_sends_a_refusal_to_the_edit_page_and_a_change_to_the_list(auto_login, server_port):
@@ -524,7 +510,7 @@ def test_update_route_sends_a_refusal_to_the_edit_page_and_a_change_to_the_list(
     message = _refusal(refused.headers['Location'], kasse)
     assert message is not None and message.startswith('SKR-Konto nicht geändert: 1 Buchungssätze führen')
     assert _skr_of(db, kasse) == 1600
-    assert _error_message(get(server_port, refused.headers['Location']).text) == message
+    assert shown_message(get(server_port, refused.headers['Location']).text) == [message, 'error']
     assert (saved.status, saved.headers['Location']) == (303, '/masterdata/bankaccounts')
     assert _skr_of(db, giro) == 1810
 
