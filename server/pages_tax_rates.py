@@ -192,27 +192,6 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
         </div>
     </div><!-- Ende gridRightCol -->
     </div><!-- Ende grid2Cols -->
-    <script>
-        function openEditForm(url) {{
-            fetch(url)
-                .then(r => {{
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                }})
-                .then(html => {{
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {{
-                        curForm.innerHTML = newForm.innerHTML;
-                        appOpened(url);
-                    }} else {{
-                        window.location.href = url;
-                    }}
-                }})
-                .catch(() => {{ window.location.href = url; }});
-        }}
-    </script>
     '''
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'

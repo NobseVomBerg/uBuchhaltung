@@ -33,7 +33,7 @@ from db import Database
 from server import pages_transactions
 from server.handlers import link_booking_to_invoice_capped
 from server.pages_transactions import RECEIVABLE_HINT, REVERSAL_HINT, PageTransactions
-from tests.dom_helpers import Dom, assert_same_structure
+from tests.dom_helpers import Dom, assert_same_structure, expanded
 from tests.invoice_world import query_rows
 from tests.test_invoice_storno import USER, world   # noqa: F401  (``world`` ist die Fixture)
 from tests.test_mixed_tax_locks import mixed_draft
@@ -162,7 +162,7 @@ class Table(HTMLParser):
         self.rows = []
         self._on = False
         self._row = self._cell = self._badge = None
-        self.feed(page)
+        self.feed(expanded(page))
         self.close()
 
     def handle_starttag(self, tag, attrs):
@@ -244,8 +244,8 @@ def _table_html(page):
 
 
 def _row_html(page):
-    """Die Datenzeilen der Buchungstabelle im Wortlaut (ohne Kopfzeile), in der Reihenfolge der Seite."""
-    return re.findall(r'<tr.*?</tr>', _table_html(page), re.S)[1:]
+    """Die Datenzeilen der Buchungstabelle im Wortlaut (ohne Kopfzeile), jede Teilbuchung unter ihrer Zeile."""
+    return re.findall(r'<tr.*?</tr>', _table_html(expanded(page)), re.S)[1:]
 
 
 CHECKED = ('badge bg-green', CHECKED_TITLE, CHECK_MARK)
@@ -545,21 +545,46 @@ def _without_sides_title(row):
     return re.sub(r"<td title='[^']* an [^']*'>(\d+)</td>", r'<td>\1</td>', row)
 
 
-def _without_what_the_bin_says(row):
-    """Die Zeile ohne den Papierkorb einer Bewegung mit mehreren Sätzen und ohne den Satz über die Zahlung in seiner Rückfrage: Auch sie kamen nach den Schnappschüssen dazu,
-    ``tests/test_bookings_list.py`` prüft sie."""
-    row = re.sub(r" <a href='javascript:void\(0\);' class='action-icon delete-icon' title='Löschen' onclick='event\.stopPropagation\(\); [^']*'>&#128465;</a>", '', row)
-    return re.sub(r'&quot;(Buchung #\d+ wirklich löschen\?) Die ganze Zuordnung zur Rechnung [^&]* entfällt\.&quot;', r'"\1"', row)
+def _in_the_old_words(row):
+    """Eine Zeile der Liste in den Worten der Schnappschüsse. Damals trug jede Zeile ihr Skript selbst (Aufklappen, Stift, Papierkorb) und sagte manches doppelt: den Text einer Zelle noch
+    einmal als Hinweistext und für die Suche, Tag und Währung als Attribut. Heute steht das einmal da (``pages_transactions._row_start``, ``_cells``). Hier entsteht es wieder,
+    allein aus dem, was die Zeile zeigt – ginge dabei eine Angabe verloren, stimmte die Prüfsumme nicht. Ohne den Papierkorb einer Bewegung mit mehreren Sätzen und ohne den Satz
+    über die Zahlung in seiner Rückfrage: Beides kam nach den Schnappschüssen dazu (``tests/test_bookings_list.py``)."""
+    head, cells = row.split('>', 1)
+    texts = re.findall(r'<td[^>]*>(.*?)</td>', cells)
+    whole = ' split-row' in head                                                                     # ein Klick irgendwo auf die Zeile klappt sie auf
+    if head.startswith("<tr class='child-row'"):
+        head += " style='display:none'"
+    else:
+        given = dict(re.findall(r" (data-[a-z-]+|title)='([^']*)'", head))
+        group = given.get('data-group-id')
+        head = (re.match(r"<tr class='[^']*", head).group(0).replace(' split-row', '') + "'" + (f" data-group-id='{group}'" if group else '')
+                + f" data-account-id='{given['data-account-id']}' data-date='{texts[0]}' data-contact-id='' data-currency='{texts[4]}' data-amount='{given['data-amount']}'"
+                + f" data-recipient='{given.get('data-recipient', texts[1])}' data-text='{given.get('data-text', texts[2])}'"
+                + (f""" onclick='toggleGroup("{group}")' title='{given['title']}'""" if whole else ''))
+        sign = f"<span class='split-toggle-icon' id='toggle-icon-{group}'"
+        cells = cells.replace("<span class='split-toggle-icon' title='Buchungssatz ein-/ausblenden'>▶",
+                              sign + f""" onclick='toggleGroup("{group}")' title='Buchungssatz ein-/ausblenden'>&#9654;""").replace("<span class='split-toggle-icon'", sign)
+    parts = re.split(r'(?=<td)', cells)[1:]
+    for index in (1, 2, 6, *([8] if whole else [])):
+        parts[index] = f"<td title='{texts[index]}'>{texts[index]}</td>"
+    cells = ''.join(parts)
+    if whole:
+        cells = re.sub(r" <a href='#' class='action-icon delete-icon' [^>]*>&#128465;</a>", '', cells)
+        cells = re.sub(r"<a href='/transactions/edit\?id=(\d+)' (class='action-icon' title='[^']*')>", r"<a href='javascript:void(0)' \2 onclick='event.stopPropagation(); openEditForm(\1)'>", cells)
+    cells = re.sub(r"<a href='/transactions/edit\?id=(\d+)' ", r"<a href='javascript:void(0)' onclick='openEditForm(\1)' ", cells)
+    cells = re.sub(r"<a href='#' class='action-icon delete-icon' title='Löschen' data-id='(\d+)' data-ask='(Buchung #\d+ wirklich löschen\?)(?: Die ganze Zuordnung [^']*)?'>",
+                   r"""<a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen' onclick='appConfirmPost("/transactions/delete?id=\1", "\2")'>""", cells)
+    return head + '>' + cells
 
 
 def test_rows_of_a_world_with_one_rate_are_character_for_character_what_they_were(tmp_db):
     """Forderungen mit EINEM Satz, die Bankbewegung der bezahlten Rechnung mit ihren Sätzen, gewöhnliche Einzelzeilen und eine Gruppe aus Aufwand: Jede Zeile
-    der Liste ist dieselbe wie vor dem Abzeichen für Gruppen – die Einzelzeile der Forderung im Wortlaut, die übrigen als SHA-256. Verglichen wird ohne den
-    Hinweistext der Zelle „SKR“ (``_without_sides_title``) und ohne die Zusätze am Papierkorb (``_without_what_the_bin_says``); weicht sonst ein Zeichen ab, ist der Code zu
-    ändern, nie der Schnappschuss."""
+    der Liste sagt dasselbe wie vor dem Abzeichen für Gruppen – die Einzelzeile der Forderung im Wortlaut, die übrigen als SHA-256. Verglichen wird in den Worten von damals
+    (``_in_the_old_words``) und ohne den Hinweistext der Zelle „SKR“ (``_without_sides_title``); weicht sonst ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss."""
     _world(tmp_db)
 
-    rows = [_without_what_the_bin_says(_without_sides_title(row)) for row in _row_html(_page(tmp_db))]
+    rows = [_in_the_old_words(_without_sides_title(row)) for row in _row_html(_page(tmp_db))]
     assert any(" an " in row for row in _row_html(_page(tmp_db)))           # der Hinweis steht wirklich da und wurde hier nur ausgeblendet
 
     assert len(rows) == len(WORLD_ROW_DIGESTS)
@@ -617,8 +642,7 @@ def test_group_of_receivables_shows_badge_and_plain_amount(world):
     assert group.cells[AMOUNT].attrs == {}                                 # kein style: nicht grün, nicht rot
     assert group.cells[AMOUNT].text == '172,50'                            # die Summe bleibt
     assert group.cells[SKR].badges[0].text == 'Split 2×'
-    assert group.classes == ['transaction-row', 'group-row']               # kein ``row-ok``: Das grüne Hinterlegen hieße „vollständig gebucht“
-    assert group.attrs['onclick'] == f'toggleGroup("{group.attrs["data-group-id"]}")'          # aufklappbar bleibt sie
+    assert group.classes == ['transaction-row', 'group-row', 'split-row']               # aufklappbar, aber kein ``row-ok``: Das grüne Hinterlegen hieße „vollständig gebucht“
     assert '▶' in group.cells[ACTIONS].text
     assert [group.cells[column].text for column in (DATE, RECIPIENT, TEXT, CURRENCY, DOCNR)] == \
         [MIXED_DAY, 'Malermeister Pinsel', MIXED_TEXT, 'EUR', MIXED_NUMBER]
@@ -699,7 +723,7 @@ def test_group_with_a_member_that_is_no_receivable_keeps_its_header(tmp_db, book
     (group,) = _groups(table)
     assert group.cells[SKR].badges[0].text == 'Split 2×'
     assert _badges(group) == ([CHECKED] if booked else [])
-    assert group.classes == (['transaction-row', 'group-row', 'row-ok'] if booked else ['transaction-row', 'group-row'])
+    assert group.classes == (['transaction-row', 'group-row', 'split-row', 'row-ok'] if booked else ['transaction-row', 'group-row', 'split-row'])
     assert group.cells[AMOUNT].attrs == {'style': 'color:green'}           # 119,00 − 35,70 bzw. − 5,00: positiv
     members = _members(table, group)
     assert len(members) == 2
@@ -881,7 +905,7 @@ def test_group_of_reversals_shows_storno_badge_and_minus_sums(tmp_db):
     (group,) = [row for row in _groups(table) if row.cells[DOCNR].text == number]
 
     assert _badges(group) == [REVERSAL_BADGE]
-    assert group.classes == ['transaction-row', 'group-row']              # kein ``row-ok``
+    assert group.classes == ['transaction-row', 'group-row', 'split-row']              # kein ``row-ok``
     assert group.cells[AMOUNT].attrs == {}
     assert group.cells[AMOUNT].text == '-59,50'
     assert group.cells[SKR].badges[0].text == 'Split 2×'

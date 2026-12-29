@@ -8,7 +8,6 @@ Der Browser setzt nach „Zurück“ die zuletzt gewählten Felder wieder ein �
 filtert, filtert sie wieder. Und der Stift schreibt die Adresse der Maske in den Verlauf, ohne die Seite zu laden: „Zurück“ lädt, was dort steht. Alle Namen sind erfunden.
 """
 import pathlib
-import re
 
 import pytest
 
@@ -129,5 +128,4 @@ def test_the_same_address_is_not_loaded_again(site):
 def test_only_one_place_writes_the_history():
     pages = {path.name: path.read_text(encoding='utf-8') for path in pathlib.Path(server.__file__).parent.glob('*.py')}
     assert [name for name, text in pages.items() if 'pushState' in text] == ['pages.py']
-    openers = sorted(name for name, text in pages.items() if re.search(r"curForm\.innerHTML = newForm\.innerHTML", text))
-    assert openers == sorted(name for name, text in pages.items() if 'appOpened(' in text and name != 'pages.py') and len(openers) == 5
+    assert [name for name, text in pages.items() if 'appOpened(' in text or 'function openEditForm(' in text] == ['pages.py']          # der Stift: eine Funktion für alle Seiten

@@ -237,34 +237,6 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
         s += "</table>"
     s += _gwg_year_end_box(db)
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    s += '''
-    <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-    </script>
-    '''
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')
@@ -777,7 +749,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
             </table>
         </form>
         </div>
-    </div>
+    </div><!-- Ende gridRightCol -->
     <div class="gridLeftCol" style="order:1">
         <table>
             <tr><th>ID</th><th>Bezeichnung</th><th>Jahre</th><th>Methode</th><th>SKR-Konto</th><th>Notizen</th><th>Aktionen</th></tr>
@@ -803,34 +775,6 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
 
     s += '</table>'
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    s += '''
-    <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-    </script>
-    '''
     if err:
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')

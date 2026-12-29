@@ -280,7 +280,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
             </table>
         </div>
         </form>
-    </div>
+    </div><!-- Ende gridRightCol -->
     <div class="gridLeftCol" style="order:1">
         <table>
             <tr><th>Bezeichnung</th><th>Einheit</th><th>Preis (netto)</th><th>MwSt</th><th>Beschreibung</th><th>Aktionen</th></tr>
@@ -341,31 +341,6 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
             });
         }
         window.addEventListener('pageshow', () => filterArticles());             // nach „Zurück“ stehen Suchtext und Auswahl noch da
-
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
     </script>
     '''
 
@@ -566,7 +541,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
             </table>
         </div>
         </form>
-    </div>
+    </div><!-- Ende gridRightCol -->
     <div class="gridLeftCol" style="order:1">
         {missing_box}
         <table class="compactList">
@@ -595,31 +570,6 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     s += '''
     <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-
         function toggleSkrMenu(id, on) {
             fetch('/masterdata/skr/togglemenu?id=' + id + '&on=' + on, {method: 'POST'})
                 .then(r => r.text())
@@ -791,7 +741,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
             </table>
         </form>
         </div>
-    </div>
+    </div><!-- Ende gridRightCol -->
     <div class="gridLeftCol" style="order:1">
         <table>
             <tr><th>ID</th><th>Bezeichnung</th><th>Inhaber</th><th>IBAN</th><th>BIC</th><th>Bank</th><th>Typ</th><th>SKR-Konto</th><th>Aktionen</th></tr>
@@ -818,34 +768,6 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
         s += f"<td>{actions}</td></tr>"
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    s += '''
-    <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-    </script>
-    '''
     if error:
         from server.pages import script_json
         # error kommt aus der Adresse: nur als JSON in den Skriptblock
@@ -964,7 +886,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
             </table>
         </form>
         </div>
-    </div>
+    </div><!-- Ende gridRightCol -->
     <div class="gridLeftCol" style="order:1">
     '''
 
@@ -1008,34 +930,6 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         from server.pages import script_json
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')
-    s += '''
-    <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-    </script>
-    '''
     s += Footer()
     return s
 

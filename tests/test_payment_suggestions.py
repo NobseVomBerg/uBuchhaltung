@@ -787,7 +787,7 @@ def test_every_value_in_the_box_is_masked(tmp_db):
 
 def test_the_box_refreshes_with_the_table_after_an_import(tmp_db):
     page = period_page(tmp_db)
-    refresh = page[page.index('function refreshTable()'):page.index('function openEditForm(')]
+    refresh = page[page.index('function refreshTable()'):].split('</script>')[0]
     assert "doc.getElementById('paySuggest')" in refresh and "document.getElementById('paySuggest')" in refresh
     assert 'curSuggest.innerHTML = freshSuggest.innerHTML' in refresh and 'if (freshSuggest && curSuggest)' in refresh      # nur, wenn beide da sind
 
@@ -929,11 +929,11 @@ def box_row_tags(page):
 
 
 def list_rows(page):
-    """Die Zeilen der Liste (``#transactionsTable``) als ``{ID der Bankbewegung: HTML der Zeile}`` – die ID steht im Aufruf ``openEditForm(<ID>)``."""
+    """Die Zeilen der Liste (``#transactionsTable``) als ``{ID der Bankbewegung: HTML der Zeile}`` – die ID steht am Stift."""
     table = page.split("<table id='transactionsTable'>", 1)[1].split('</table>', 1)[0]
     rows = {}
     for chunk in re.findall(r"<tr class='transaction-row.*?</tr>", table, re.S):
-        found = re.search(r'openEditForm\((\d+)\)', chunk)
+        found = re.search(r"href='/transactions/edit\?id=(\d+)'", chunk)
         if found:
             rows[int(found.group(1))] = chunk
     return rows
@@ -1292,7 +1292,7 @@ def test_the_badge_stands_in_the_table_that_refresh_table_copies_after_an_import
     page = period_page(tmp_db)
     table = page.split("<table id='transactionsTable'>", 1)[1].split('</table>', 1)[0]
     assert len(BADGE.findall(table)) == 2 and len(BADGE.findall(page)) == 2                         # nur in der Tabelle, die der Weg ``refreshTable()`` austauscht
-    refresh = page[page.index('function refreshTable()'):page.index('function openEditForm(')]
+    refresh = page[page.index('function refreshTable()'):].split('</script>')[0]
     assert "doc.getElementById('transactionsTable')" in refresh and 'cur.innerHTML = fresh.innerHTML' in refresh
 
 

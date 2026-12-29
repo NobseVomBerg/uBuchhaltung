@@ -208,7 +208,7 @@ _FIELDS_JS = f'''
         }}
         document.addEventListener('pointerdown', function (event) {{
             periodTyped = false;
-            periodPressed = event.target.closest('a, button, input[type="submit"], input[type="button"], [onclick]');
+            periodPressed = event.target.closest('a, button, input[type="submit"], input[type="button"], [onclick], .split-row, #transactionsTable .split-toggle-icon');
         }}, true);
         periodFields().forEach(function (field) {{
             field.addEventListener('keydown', function (event) {{

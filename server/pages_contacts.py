@@ -840,34 +840,6 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
 
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    s += '''
-    <script>
-        function openEditForm(url) {
-            fetch(url)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened(url);
-                    } else {
-                        window.location.href = url;
-                    }
-                })
-                .catch(() => { window.location.href = url; });
-        }
-    </script>
-    '''
     s += Footer()
     return s
 

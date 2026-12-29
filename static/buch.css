@@ -119,6 +119,7 @@ button.active			{ background-color: #4facfe; color: #FFF; }	/* aktiver Jahres-/M
 
 /* Splitbuchungen (Gruppenansicht in PageTransactions) */
 .group-row				{ cursor: pointer; }
+.split-row, #transactionsTable .split-toggle-icon { cursor: pointer; }	/* Buchungsliste: klappt mit einem Klick auf */
 .split-toggle-icon		{ font-size: 0.8em; color: #2196F3; user-select: none; }
 .child-row td.child-indent { padding-left: 6px; }
 .child-row td			{ border-left: 3px solid #2196F3; font-size: 0.95em; }

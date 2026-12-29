@@ -242,7 +242,7 @@ vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), sandbox);
 console.log(JSON.stringify({
   listeners,
   importBusy: vm.runInContext('importBusy', sandbox),     // ein let hinter dem Block: bräche das Skript früher ab, wäre es nicht gesetzt
-  functions: ['renderPreview', 'importBeleg', 'importAll', 'openEditForm', 'uploadFiles'].map(name => vm.runInContext('typeof ' + name, sandbox)),
+  functions: ['renderPreview', 'importBeleg', 'importAll', 'refreshTable', 'uploadFiles'].map(name => vm.runInContext('typeof ' + name, sandbox)),
 }));
 """
 

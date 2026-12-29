@@ -15,8 +15,6 @@ einem Fehler: Eine Warnung war nie zu lesen, ein Fehler sah aus wie ein Erfolg.
 * ``server/pages_receipts.py``: Die Seite liest die Antwort als Text, zeigt je Datei eine Zeile (nur über ``textContent``), einen
   Fehler in Fehlerfarbe und lädt nur ohne Warnung, Fehler und erkannten Kontoauszug neu – sonst bleibt die Meldung stehen, mit dem
   Knopf „Liste aktualisieren“. Das Skript läuft in Node (``vm``, ohne Browser); ohne Node entfallen nur diese Läufe.
-* ``openEditForm`` der Listenseiten: Ein Fehlerstatus oder eine Antwort ohne Formular (Anmeldeseite nach abgelaufener Sitzung)
-  öffnet die Adresse, statt still nichts zu tun.
 * ``server/backup.py``: ``_next_archive_path`` vergleicht Archivnamen ohne Groß-/Kleinschreibung.
 
 Seit 2.5.11 postet die Belege-Seite an ``/receipts/upload`` (jede Datei wird ein Beleg, Antwort ``{"success", "files": [{"filename",
@@ -550,26 +548,6 @@ def test_a_message_with_the_third_argument_stays_until_it_is_clicked_away_and_th
     assert json.loads(done.stdout) == {
         'info': {'text': 'A', 'delays': [5000]}, 'success': {'text': 'D', 'delays': [5000]},
         'stay': {'text': 'B', 'delays': []}, 'error': {'text': 'C', 'delays': []}, 'afterClick': 'none'}
-
-
-# ── openEditForm der Listenseiten ────────────────────────────────────────────
-@pytest.mark.parametrize('path', [
-    pytest.param('/transactions', id='Buchungen'),
-    pytest.param('/assets', id='Anlagen'),
-    pytest.param('/asset_categories', id='AfA-Kategorien'),
-    pytest.param('/masterdata/contacts', id='Kontakte'),
-    pytest.param('/masterdata/articles', id='Artikel'),
-    pytest.param('/masterdata/skr', id='Kontenrahmen'),
-    pytest.param('/masterdata/bankaccounts', id='Bankkonten'),
-    pytest.param('/masterdata/numberranges', id='Nummernkreise'),
-])
-def test_open_edit_form_opens_the_address_on_an_error_status_and_on_an_answer_without_a_form(server_port, auto_login, path):
-    page = get(server_port, path)
-    assert page.status == 200
-    (script,) = [text for text in Dom(page.text).scripts if 'function openEditForm(' in text]
-    assert "if (!r.ok) throw new Error('status ' + r.status);" in script           # der Fehlerstatus geht in den .catch
-    assert re.search(r'if \(newForm && curForm\) \{.*?\} else \{\s*window\.location\.href = ', script, re.S)
-    assert re.search(r'\.catch\(\(\) => \{ window\.location\.href = ', script)     # … der die Adresse öffnet
 
 
 # ── Archivname ───────────────────────────────────────────────────────────────

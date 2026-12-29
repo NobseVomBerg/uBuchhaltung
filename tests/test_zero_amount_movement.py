@@ -39,7 +39,7 @@ def acct(db):
 
 def row_of(page, text):
     """Die Tabellenzeile der Buchungsliste, die ``text`` als Verwendungszweck trägt."""
-    start = page.index(f"<td title='{text}'>")
+    start = page.index(f"<td>{text}</td>")
     return page[page.rindex('<tr', 0, start):page.index('</tr>', start)]
 
 
@@ -59,7 +59,7 @@ def test_the_list_shows_a_zero_movement_without_the_open_badge(db, acct):
     assert ZERO_BADGE in zero and OPEN_BADGE not in zero
     assert "class='transaction-row' " in zero and 'row-open' not in zero and "style='color:inherit'>0,00<" in zero
     assert OPEN_BADGE in other and "class='transaction-row row-open' " in other
-    assert 'openEditForm(' in zero and '/transactions/delete?id=' in zero            # bearbeiten und löschen wie jede Bewegung
+    assert "href='/transactions/edit?id=" in zero and 'delete-icon' in zero         # bearbeiten und löschen wie jede Bewegung
 
 
 @pytest.mark.parametrize('amount', [0.01, -0.01, 119.00, -0.50])
