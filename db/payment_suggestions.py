@@ -18,7 +18,7 @@ geschrieben und nichts zugeordnet – zugeordnet wird allein auf Klick, über ``
   positives Brutto und Vorzahlungen, die sich nicht auf die Sätze aufteilen lassen, sieht erst das Zuordnen (``SKONTO_MIXED_SPLIT``, ``TAX_ENTRY_CONTRADICTION`` …): Häkchen und Vorschlag erscheinen
   dann trotzdem, der Klick lehnt mit einem festen Satz ab.
 * **Bewegungen mit freiem Rest.** Für EINE Bankbewegung (die Maske, ``suggest_invoices_for_booking``) gilt der freie Rest nach derselben Formel
-  wie überall (``_free_minor_sql``: Betrag − MAX(Σ Zuordnungen, Σ bankwirksame Sätze darunter), wie ``get_unallocated_bank_bookings``). Für die
+  wie überall (``_booking_free_minor``, wie ``get_unallocated_bank_bookings``). Für die
   Listen (die Übersicht der Seite *Buchungen*, die Rechnungsseite) wäre diese Formel für JEDEN Zahlungseingang des Bestands zu lesen: Gemessen an
   einem Bestand mit 200 000 Buchungen (60 000 Bankbewegungen, 3 700 Zuordnungen) kostete das gut 4 Sekunden je Aufruf – ``InvoicePayments`` hat
   keinen Index auf ``BookingID``, jede Bewegung liest die ganze Tabelle. Die Listen nehmen deshalb die billigere Auswahl
@@ -162,18 +162,15 @@ class PaymentSuggestionsMixin:
         return _movement_dicts(conn.execute(_UNBOOKED_MOVEMENTS, (limit,)).fetchall())
 
     def _free_movement(self, conn, booking_id):
-        """Die Bankbewegung ``booking_id`` mit ihrem freien Rest nach ``_free_minor_sql`` – ``[dict]`` wie bei ``_unbooked_movements`` (``amount_minor``
+        """Die Bankbewegung ``booking_id`` mit ihrem freien Rest (``_booking_free_minor``) – ``[dict]`` wie bei ``_unbooked_movements`` (``amount_minor``
         ist der freie Rest), oder ``[]``, wenn sie keine Bankbewegung mit Betrag und freiem Rest größer 0 ist."""
-        free_sql, free_params = self._free_minor_sql(self._get_bank_coa_ids(conn.cursor()))
-        rows = conn.execute(f'''
-            SELECT * FROM (
-                SELECT b.ID, b.DateBooking, b.RecipientClient, b.Text, b.DocumentNumber, b.Contact_ID, b.Amount, {free_sql} AS FreeMinor
-                FROM Bookings b
-                WHERE b.ID = ? AND b.BookingType = 'bank' AND typeof(b.Amount) = 'integer' AND b.Amount > 0
-                  AND UPPER(TRIM(COALESCE(b.Currency, ''))) IN ('', 'EUR')
-            )
-            WHERE FreeMinor > 0''', free_params + [booking_id]).fetchall()
-        return _movement_dicts(rows)
+        rows = conn.execute('''
+            SELECT b.ID, b.DateBooking, b.RecipientClient, b.Text, b.DocumentNumber, b.Contact_ID, b.Amount
+            FROM Bookings b
+            WHERE b.ID = ? AND b.BookingType = 'bank' AND typeof(b.Amount) = 'integer' AND b.Amount > 0
+              AND UPPER(TRIM(COALESCE(b.Currency, ''))) IN ('', 'EUR')''', (booking_id,)).fetchall()
+        free = self._booking_free_minor(conn, booking_id, self._get_bank_coa_ids(conn.cursor())) if rows else 0
+        return _movement_dicts([(*row, free) for row in rows]) if free > 0 else []
 
     @staticmethod
     def _linked_pairs(conn, invoice_ids):
@@ -211,7 +208,7 @@ class PaymentSuggestionsMixin:
         """Die offenen Rechnungen, die zu EINER Bankbewegung passen – für die Maske der Bewegung. Rein lesend. Returns ``[(PaymentSuggestion,
         Rechnung), …]`` in der Rangfolge von ``payment_matching.rank_invoices`` (höchstens ``MAX_SUGGESTIONS``); leer, wenn die Buchung keine
         Bankbewegung mit Betrag und freiem Rest größer 0 ist (nur ein Zahlungseingang lässt sich einer Rechnung zuordnen). Der freie Rest
-        gilt hier nach ``_free_minor_sql`` (auch eine teilweise zugeordnete Bewegung); eine Rechnung, der diese Bewegung schon zugeordnet ist,
+        gilt hier nach ``_booking_free_minor`` (auch eine teilweise zugeordnete Bewegung); eine Rechnung, der diese Bewegung schon zugeordnet ist,
         kommt nie vor."""
         conn = self._get_connection()
         try:

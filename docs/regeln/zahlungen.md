@@ -36,8 +36,18 @@
 - **Angebotene Bewegungen** (Rechnungsseite; Zahlung, Erstattung, Auszahlung): Vorschläge, dann freier Rest = offener Betrag, dann die des Kunden, dann die jüngsten;
   `MOVEMENTS_SHOWN` (20), und die Seite sagt, wenn es weitere gibt (`&movements=all`). Der Kontakt-Saldo zählt alle, ohne Grenze.
   `tests/test_payment_movements_list.py`
-- Freier Rest eines Eingangs: `Betrag − MAX(Zuordnungen, bankwirksame Sätze)` (`_free_minor_sql`, überall dieselbe Formel; Spiegel roh
-  gerechnet, die Split-Summe dagegen über `bank_effect` – bewusst nicht dasselbe).
+- Freier Rest eines Eingangs: höchstens `Betrag − MAX(Zuordnungen, bankwirksame Sätze)` (`_free_minor_sql`; Spiegel roh
+  gerechnet, die Split-Summe dagegen über `bank_effect` – bewusst nicht dasselbe). Jede Stelle nimmt ihn aus `_booking_free_minor` bzw. `get_unallocated_bank_bookings`.
+- **Eine Zuordnung, zu der unter der Bewegung kein Satz passt, zählt zu den Sätzen dazu** (`rows_missing`, gelesen mit `_movement_rests`; Eingang und Ausgang): Löst oder löscht der Nutzer den
+  importierten Satz einer Zahlung, bleibt die Zuordnung an der Bewegung, bis er sie auf der Rechnungsseite entfernt. Sonst bezahlte dasselbe Geld eine zweite Rechnung. Zu einer Zuordnung der
+  App gehören ihre markierten Sätze, sie wird nicht gefragt.
+  - Welcher Satz zu welcher Zuordnung gehört, sagt der Betrag: Ein Import ordnet genau zu, was die Sätze einer Rechnung zusammen ergeben. Zuerst alle mit ihrer Rechnungsnummer, dann ein
+    einzelner, dann möglichst wenige mit derselben Beleg-Nr.; ein Satz mit eigener Zuordnung nur für deren Rechnung. Eine Zahlung aus Sätzen mit verschiedenen Beleg-Nummern gilt als
+    ungebucht: Aus runden Beträgen ergäbe sich sonst fast jede gelöschte Zahlung wieder.
+  - Zur Wahl stehen auch die **gelösten** Sätze (`_detached_rows`: aus einer Quelle, allein stehend, auf dem Konto der Bewegung, aus demselben Vorgang wie ein Satz unter ihr oder mit der
+    Rechnungsnummer). Kommt ein gelöster ebenso in Frage wie einer, der noch da ist: **Im Zweifel ist Geld nicht frei, aber auch kein Befund.**
+  - Umzug auf die Ersatzrechnung und „Zuordnung neu aufbauen“ schreiben eine Zuordnung nur neu und rechnen allein nach `_free_minor_sql` (`_assign_in_tx`, `again`).
+    `tests/test_movement_free_rest.py`
 - **Freier Rest eines Ausgangs rechnet über `bank_effect`** (`_outgoing_free_minor`): `|Betrag| − MAX(−Σ Zuordnungen, −Σ Wirkung der Sätze auf
   das Konto der Bewegung)`; ein Import-Spiegel (`mirror_coa`) unter dem Ausgang verbraucht ihn. Wenige gesammelte Abfragen
   (`get_unallocated_outgoing_bookings` linear).
@@ -124,6 +134,9 @@
   ganzen Prüfliste, und nie ohne diesen Text: Ein Textexport bringt Forderungen zu Rechnungen mit, die nie in der App waren.
 - `amount_due_mismatch`: Der offene Betrag passt nicht zu den Zuordnungen, oder sie überzahlen die Rechnung oder gehen in die Gegenrichtung (je ein
   eigener Satz; bei einer Gutschrift gilt dasselbe mit umgekehrtem Vorzeichen). Eine offene Gutschrift ist kein Befund.
+- `movement_overbooked`: Von der Bewegung ist mehr vergeben, als sie hat, weil zu einer Zuordnung kein Satz passt (genannt an deren Rechnung, auf der Rechnungsseite an jeder der Bewegung).
+  Nur an einer Bewegung mit importierten Sätzen, der die App etwas zugeordnet hat, und nur, was sicher fehlt (`at_least`). Kein Befund: Sätze, die allein zu viel buchen (`find_unbalanced_splits`),
+  was allein der Import so führt (er nennt es selbst), und von Hand gebuchte Bewegungen: Dort kann ein Satz die Zuordnung enthalten, ohne ihren Betrag zu tragen.
 - `refund_exceeds_credit`: Σ Zuordnungen beider Belege < 0 (kein Weg der Oberfläche; Eingriffe daran vorbei, `link_invoice_to_transaction`
   prüft es nicht).
 - **Sätze eines Belegs** (`_rate_findings`, je Art eine Abfrage für alle Belege):

@@ -1661,7 +1661,7 @@ class InvoicesMixin:
 
         Nur ein Zahlungseingang (Bankbewegung mit Betrag > 0) lässt sich einer Rechnung
         zuordnen; für alles andere ist der Rest 0. Frei ist, was weder zugeordnet noch bereits
-        bankwirksam kontiert ist (``_free_minor_sql``) – eine schon als Erlös gebuchte
+        bankwirksam kontiert ist (``_booking_free_minor``) – eine schon als Erlös gebuchte
         Bewegung ist keine Rechnungszahlung mehr."""
         conn = self._get_connection()
         try:
@@ -1677,7 +1677,7 @@ class InvoicesMixin:
 
     def get_unallocated_bank_bookings(self, contact_id=None, contact_only=False,
                                       limit=20, amount=None):
-        """Bank-Zahlungseingänge mit freiem Rest (``_free_minor_sql``).
+        """Bank-Zahlungseingänge mit freiem Rest (``_free_minor_sql``; weniger, wo zu einer Zuordnung kein Satz passt: ``_movement_rests``).
 
         Kandidaten für die Verknüpfung mit offenen Rechnungen (Import-Fall,
         Über-/Sammelzahlungen). Bewegungen, deren freier Rest genau ``amount`` (Euro) ist, stehen
@@ -1691,7 +1691,8 @@ class InvoicesMixin:
         params = [contact_id] if contact_filter else []
         conn = self._get_connection()
         cursor = conn.cursor()
-        free_sql, free_params = self._free_minor_sql(self._get_bank_coa_ids(cursor))
+        bank_coa_ids = self._get_bank_coa_ids(cursor)
+        free_sql, free_params = self._free_minor_sql(bank_coa_ids)
         cursor.execute(f'''
             SELECT * FROM (
                 SELECT b.ID, b.DateBooking, b.RecipientClient, b.Contact_ID,
@@ -1700,14 +1701,16 @@ class InvoicesMixin:
                 WHERE b.BookingType = 'bank' AND b.Amount > 0 {contact_filter}
             )
             WHERE FreeMinor > 0
-            ORDER BY FreeMinor IS NOT ?,
-                     CASE WHEN ? IS NOT NULL AND Contact_ID = ? THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN ? IS NOT NULL AND Contact_ID = ? THEN 0 ELSE 1 END,
                      DateBooking DESC, ID DESC
-            LIMIT ?
-        ''', free_params + params + [self._minor_opt(amount), contact_id, contact_id, -1 if limit is None else limit])
-        rows = cursor.fetchall()
+        ''', free_params + params + [contact_id, contact_id])
+        rows, rests = cursor.fetchall(), self._movement_rests(conn, bank_coa_ids)
         conn.close()
-        return [self._euro_row(r, 4, 5) for r in rows]
+        rows = [(*row[:5], min(row[5], rests[row[0]].free) if row[0] in rests else row[5]) for row in rows]
+        rows = [row for row in rows if row[5] > 0]
+        if amount is not None:
+            rows.sort(key=lambda row: row[5] != to_minor(amount))                   # davor die mit genau diesem Betrag (stabil)
+        return [self._euro_row(row, 4, 5) for row in rows[:limit]]
 
     def get_unallocated_outgoing_bookings(self, contact_id=None, contact_only=False,
                                           limit=20, amount=None):

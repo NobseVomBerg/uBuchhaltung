@@ -366,7 +366,7 @@ class InvoiceRepairMixin:
                            'bank_coa_ids': ctx['bank_coa_ids']}
                 if ctx['revenue_by_number'] is not None:
                     context['revenue_date_number'] = small_business_revenue_number(cand.bank_date)
-                result = self._assign_in_tx(tx, invoice_id, cand.booking_id, cand.amount, context)
+                result = self._assign_in_tx(tx, invoice_id, cand.booking_id, cand.amount, context, again=True)
                 stored = (conn.execute('SELECT Amount FROM InvoicePayments WHERE ID = ?', (result.payment_id,)).fetchone()
                           if result.ok else None)
                 if stored is None or stored[0] != cand.amount:
