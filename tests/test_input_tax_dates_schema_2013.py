@@ -34,7 +34,7 @@ from db.reset import TABLES
 from db.schema import INPUT_TAX_DATES_SCHEMA
 from tests import installation
 from tests.entry_form_helpers import bank_account, coa, execute, query
-from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
+from tests.entry_form_world import (INDEXES_2017, to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010, to_state_2011, to_state_2012)
 
 NEW_TABLE = 'BookingTaxDates'
@@ -256,7 +256,7 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
         assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
     assert after == columns
     assert len(_info(stock, 'Bookings')) == 24
-    assert _indexes(stock) - indexes == {('idx_yearendbookings_kind_year', 'YearEndBookings')}      # die Tabelle bringt keinen Index mit (der Schlüssel ist der Primärschlüssel); neu ist nur der Index der Tabelle von 2.14.0
+    assert _indexes(stock) - indexes == {('idx_yearendbookings_kind_year', 'YearEndBookings')} | INDEXES_2017      # die Tabelle bringt keinen Index mit (der Schlüssel ist der Primärschlüssel); neu sind nur die von 2.14.0 und 2.17.0
 
 
 # ── Der Bestand bleibt ───────────────────────────────────────────────────────

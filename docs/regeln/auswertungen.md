@@ -181,6 +181,8 @@
 
 ## Gemeinsames der Auswertungen (BWA, EÜR, SuSa, Liquidität, Umsatzsteuer-Voranmeldung)
 
+- **Abfrage mit Zeitraum** (`DateBooking BETWEEN` in `db/reporting.py`): `+BookingType` und `+ParentBooking_ID IS NULL` schreiben, damit SQLite die Buchungen über das Datum findet statt den halben Bestand zu lesen; wo die Zeilen eine
+  Liste bilden, die Reihenfolge nennen (`ORDER BY … ID`) – `_euer_totals` addiert auch `float`. `tests/test_lookup_indexes_schema_2017.py`
 - Seiten nehmen den gemeinsamen Zeitraum (`from`/`to`, sonst Cookie, sonst laufendes Jahr – `resolve_period`; das Cookie setzt die Route);
   ungültiger Wert wird ohne Hinweis verworfen. Monatsauswertungen leiten den Monat ab (`period.period_month`, siehe `oberflaeche.md`);
   `year`/`month` liest die Seite nicht.

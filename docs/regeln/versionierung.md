@@ -58,3 +58,6 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
 - 2016 (`DEGRESSIVE_RATE_SCHEMA`): `Assets.DegressiveRateBp` (Satz der degressiven AfA in Basispunkten) als letzte Spalte, Index 21; die Namen von Kategorie und Lieferant aus der Abfrage stehen dahinter (`db.assets.ASSET_RATE`,
   `ASSET_CATEGORY_NAME`). **Der Bestand behält NULL = 25 %**, den Satz, mit dem jede degressive Anlage davor rechnete – nie nachträglich den Höchstsatz eintragen.
   `tests/test_degressive_rate_schema_2016.py`, `tests/entry_form_world.to_state_2015` – jeder ältere Stand beginnt damit.
+- 2017 (`LOOKUP_INDEX_SCHEMA`): zwei Indizes (`db.schema.LOOKUP_INDEXES`), `InvoicePayments(BookingID)` und `AssetDepreciations(Booking_ID)`; keine Tabelle und keine Zeile ändert sich. Vor einem weiteren Index prüfen, ob eine
+  Abfrage durch ihn einen besseren verliert (`EXPLAIN QUERY PLAN`; SQLite kennt die Mengen nicht) und ob eine ohne `ORDER BY` an der bisherigen Reihenfolge hängt (`PRAGMA reverse_unordered_selects`).
+  `tests/test_lookup_indexes_schema_2017.py`, `tests/entry_form_world.to_state_2016` – jeder ältere Stand beginnt damit.

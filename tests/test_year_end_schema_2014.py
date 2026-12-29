@@ -28,7 +28,7 @@ from db.reset import TABLES
 from db.schema import YEAR_END_SCHEMA
 from tests import installation
 from tests.entry_form_helpers import bank_account, coa, query
-from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
+from tests.entry_form_world import (INDEXES_2017, to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010, to_state_2011, to_state_2012, to_state_2013)
 
 NEW_TABLE = 'YearEndBookings'
@@ -227,7 +227,7 @@ def test_no_existing_table_changes_and_bookings_keeps_its_24_columns(stock):
         assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
     assert after == columns
     assert len(_info(stock, 'Bookings')) == 24
-    assert _indexes(stock) == indexes | {(NEW_INDEX, NEW_TABLE)}                              # neu ist nur der Index der neuen Tabelle
+    assert _indexes(stock) == indexes | {(NEW_INDEX, NEW_TABLE)} | INDEXES_2017                # neu ist nur der Index der neuen Tabelle, dazu die von 2.17.0
 
 
 # ── Der Bestand bleibt ───────────────────────────────────────────────────────

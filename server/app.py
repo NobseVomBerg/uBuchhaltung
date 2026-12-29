@@ -542,6 +542,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
+        with contextlib.suppress(OSError):          # schon getrennt: Dann gibt es nichts zu senden
+            # Der Inhalt einer Antwort folgt dem Kopf sofort, statt auf dessen Bestätigung zu warten (sonst 40 ms und mehr je weiterer Anfrage auf derselben Verbindung)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, True)
         # Bei eigenem TLS (``build_server``) ist die Verbindung hier noch nicht verhandelt: Der Handshake läuft in diesem Thread, nie in
         # ``accept()`` – dort hielte ein Client, der nur verbindet und schweigt, die Annahme aller neuen Verbindungen auf.
         self._tls_failed = False

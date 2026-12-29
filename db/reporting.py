@@ -419,7 +419,7 @@ def _read_for_input_date(cash: EuerCashScope, coa_id, counter_coa_id, account_id
 # Die Sätze, die ``_ustva_read`` auf ein Vorsteuer-Datum hin ansieht (``cand``): Buchungssätze mit Steuer ≠ 0, die nicht ``resolved`` sind und mit ihrem Datum, dem Datum ihrer Bankbewegung,
 # ihrem gesetzten Vorsteuer-Datum oder dem Datum eines ihrer Belege oder der Belege ihrer Bankbewegung (``db.ustva.DOCUMENT_RELATIONS``) im Zeitraum (``:first`` bis ``:last``)
 # liegen – verglichen als Text, ein Obermengen-Filter; was als Datum gilt, entscheidet ``db.ustva.input_tax_date``.
-_USTVA_ENTRY = "e.BookingType = 'entry' AND (e.Status IS NULL OR e.Status != 'resolved') AND COALESCE(e.TaxAmount, 0) <> 0"
+_USTVA_ENTRY = "+e.BookingType = 'entry' AND (e.Status IS NULL OR e.Status != 'resolved') AND COALESCE(e.TaxAmount, 0) <> 0"
 _USTVA_CANDIDATES = f"""
 WITH cand(id) AS (
     SELECT e.ID FROM Bookings e WHERE {_USTVA_ENTRY} AND e.DateBooking BETWEEN :first AND :last
@@ -454,6 +454,9 @@ FROM cand JOIN Bookings e ON e.ID = cand.id LEFT JOIN Bookings p ON p.ID = e.Par
 WHERE NOT (e.DateBooking BETWEEN :first AND :last) AND NOT COALESCE(p.DateBooking BETWEEN :first AND :last, 0)"""
 
 
+# Die Abfragen mit einem Zeitraum schreiben ``+BookingType`` und ``+ParentBooking_ID IS NULL``: Das Plus nimmt SQLite den Index dieser Spalte – darüber läse es für einen Monat die Hälfte
+# des ganzen Bestands – und lässt ihm ``idx_bookings_date``. ``ORDER BY … ID`` steht, wo die Zeilen eine Liste bilden: ``_euer_totals`` addiert auch ``float``, da hängt das letzte Bit an
+# der Reihenfolge.
 class ReportingMixin:
     def _get_neutral_coa_ids(self, cursor):
         """COA-IDs der auswertungsneutralen Bestandskonten.
@@ -527,7 +530,7 @@ class ReportingMixin:
         acct_marks = ','.join('?' * len(acct_ids))
         cursor.execute(
             f"SELECT b.ID, strftime('%Y-%m', b.DateBooking), b.Amount, b.Account_ID FROM Bookings b "
-            f"WHERE b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({acct_marks})",
+            f"WHERE +b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({acct_marks}) ORDER BY b.ID",
             [date_from, date_to, *acct_ids])
         banks = cursor.fetchall()
 
@@ -535,7 +538,7 @@ class ReportingMixin:
         cursor.execute(
             f"SELECT c.ParentBooking_ID, c.Amount, c.COA_ID, c.CounterCOA_ID, c.EntryForm FROM Bookings c "
             f"JOIN Bookings b ON b.ID = c.ParentBooking_ID "
-            f"WHERE b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({acct_marks})",
+            f"WHERE +b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({acct_marks})",
             [date_from, date_to, *acct_ids])
         children = {}
         for parent_id, *child in cursor.fetchall():
@@ -576,8 +579,8 @@ class ReportingMixin:
             cash_sql, cash_params = _cash_amount_sql(cash_coa_ids)
             cursor.execute(
                 f"SELECT strftime('%Y-%m', b.DateBooking), {cash_sql}, b.COA_ID, b.CounterCOA_ID, b.EntryForm "
-                f"FROM Bookings b WHERE b.BookingType = 'entry' AND b.ParentBooking_ID IS NULL "
-                f"AND b.DateBooking BETWEEN ? AND ? AND ({' OR '.join(branches)})",
+                f"FROM Bookings b WHERE +b.BookingType = 'entry' AND +b.ParentBooking_ID IS NULL "
+                f"AND b.DateBooking BETWEEN ? AND ? AND ({' OR '.join(branches)}) ORDER BY b.ID",
                 [*cash_params, date_from, date_to, *branch_params])
             for month, cash_amount, coa, counter, stored in cursor.fetchall():
                 rows.append((month, *split_cash_entry(
@@ -640,7 +643,7 @@ class ReportingMixin:
                 # Offen = Bankbewegungen ohne Buchungssatz; eine Bewegung über 0,00 € zählt nicht (nichts zu verbuchen)
                 unlinked = cursor.execute(f'''
                     SELECT COUNT(*) FROM Bookings b
-                    WHERE b.BookingType = 'bank' AND b.Amount IS NOT 0
+                    WHERE +b.BookingType = 'bank' AND b.Amount IS NOT 0
                       AND b.DateBooking BETWEEN ? AND ? AND b.Account_ID IN ({','.join('?' * len(acct_ids))})
                       AND NOT EXISTS (
                           SELECT 1 FROM Bookings e
@@ -776,10 +779,11 @@ class ReportingMixin:
                   COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), {REVENUE_FORM.format('e.')}, p.DateBooking, e.DateBooking
                 FROM Bookings e
                 JOIN Bookings p ON p.ID = e.ParentBooking_ID
-                WHERE e.BookingType = 'entry'
+                WHERE +e.BookingType = 'entry'
                   AND p.Account_ID IN ({ph})
                   AND e.DateBooking BETWEEN ? AND ?
                   AND (e.Status IS NULL OR e.Status != 'resolved')
+                ORDER BY e.ID
             """, acct_ids + [date_from, date_to])
             children = cursor.fetchall()
             _collect(children, 1)
@@ -804,11 +808,12 @@ class ReportingMixin:
               SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID,
                   COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, NULL, e.DateBooking
                 FROM Bookings e
-                WHERE e.BookingType = 'entry'
-                  AND e.ParentBooking_ID IS NULL
+                WHERE +e.BookingType = 'entry'
+                  AND +e.ParentBooking_ID IS NULL
                   AND (e.COA_ID IN ({ph}) OR e.CounterCOA_ID IN ({ph}))
                   AND e.DateBooking BETWEEN ? AND ?
                   AND (e.Status IS NULL OR e.Status != 'resolved')
+                ORDER BY e.ID
             """, coa_list + coa_list + [date_from, date_to])
             _collect(cursor.fetchall(), 2)
 
@@ -838,14 +843,15 @@ class ReportingMixin:
               SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID,
                   COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, NULL, e.DateBooking
                 FROM Bookings e
-                WHERE e.BookingType = 'entry'
-                  AND e.ParentBooking_ID IS NULL
+                WHERE +e.BookingType = 'entry'
+                  AND +e.ParentBooking_ID IS NULL
                   AND e.Account_ID IN ({ph2})
                   {not_in_s2}
                   AND NOT EXISTS (SELECT 1 FROM AssetDepreciations d
                                   WHERE d.Booking_ID = e.ID)
                   AND e.DateBooking BETWEEN ? AND ?
                   AND (e.Status IS NULL OR e.Status != 'resolved')
+                ORDER BY e.ID
             """, cash_acct_ids + excl_params + [date_from, date_to])
             _collect((row for row in cursor.fetchall()
                       if not is_asset_transfer(
@@ -873,12 +879,13 @@ class ReportingMixin:
                   EXISTS (SELECT 1 FROM AssetDepreciations d WHERE d.Booking_ID = e.ID),
                   e.EntryForm, e.DateBooking, COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0)
                 FROM Bookings e
-                WHERE e.BookingType = 'entry'
-                  AND e.ParentBooking_ID IS NULL
+                WHERE +e.BookingType = 'entry'
+                  AND +e.ParentBooking_ID IS NULL
                   AND e.DateBooking BETWEEN ? AND ?
                   AND (e.Status IS NULL OR e.Status != 'resolved')
                   AND (EXISTS (SELECT 1 FROM AssetDepreciations d
                                WHERE d.Booking_ID = e.ID){asset_cond})
+                ORDER BY e.ID
             """, [date_from, date_to] + asset_params)
             for (booking_id, amount, coa_id, counter_coa_id, depreciation_linked,
                  stored_form, entry_date, booked_tax, booked_rate) in cursor.fetchall():
@@ -1184,7 +1191,7 @@ class ReportingMixin:
         gedeckten IDs liefert – so rechnet ein Aufruf über mehrere Zeiträume die Übertragsrechnung (sie liest den ganzen Bestand) nur einmal."""
         marks = ','.join('?' * len(acct_ids))
         cursor.execute(
-            f"SELECT b.ID, b.Amount FROM Bookings b WHERE b.BookingType = 'bank' AND b.Amount IS NOT 0 AND b.DateBooking BETWEEN ? AND ? "
+            f"SELECT b.ID, b.Amount FROM Bookings b WHERE +b.BookingType = 'bank' AND b.Amount IS NOT 0 AND b.DateBooking BETWEEN ? AND ? "
             f"AND b.Account_ID IN ({marks}) AND NOT EXISTS (SELECT 1 FROM Bookings e WHERE e.ParentBooking_ID = b.ID)",
             [date_from, date_to, *acct_ids])
         movements = cursor.fetchall()
@@ -1238,7 +1245,7 @@ class ReportingMixin:
                     if scope is None:
                         figures[span] = CashFigures(0, 0, 0, 0)
                     else:
-                        movements = self._dashboard_movements(cursor, span[0], span[1], scope)
+                        movements = self._dashboard_movements(cursor, span[0], span[1], scope, covered)
                         income, private, expense, transfers = (sum(row[column] for row in movements) for column in range(1, 5))
                         unbooked, count = self._liquidity_unbooked(cursor, span[0], span[1], scope[0], covered)
                         figures[span] = CashFigures(income + private + expense, transfers, unbooked, count)
@@ -1303,15 +1310,15 @@ class ReportingMixin:
         # (a) Kinder einer Bankbewegung im Zeitraum mit eigenem Datum außerhalb: dieselbe Auswahl wie Sektion 1 der EÜR, nur mit getauschten Daten
         for booking_id, *values in cursor.execute(
                 f"SELECT {columns.format(parent='p.DateBooking')} FROM Bookings e JOIN Bookings p ON p.ID = e.ParentBooking_ID "
-                "WHERE e.BookingType = 'entry' AND p.Account_ID IN (SELECT ID FROM Accounts) AND p.DateBooking BETWEEN ? AND ? "
-                "AND NOT (e.DateBooking BETWEEN ? AND ?) AND (e.Status IS NULL OR e.Status != 'resolved')",
+                "WHERE +e.BookingType = 'entry' AND p.Account_ID IN (SELECT ID FROM Accounts) AND p.DateBooking BETWEEN ? AND ? "
+                "AND NOT (e.DateBooking BETWEEN ? AND ?) AND (e.Status IS NULL OR e.Status != 'resolved') ORDER BY e.ID",
                 [date_from, date_to, date_from, date_to]).fetchall():
             entries.append(entry_of(booking_id, EuerEntry(*values, 0), SOURCE_OTHER_DATE))
         # (b) eigenständige Sätze im Zeitraum, die die EÜR nicht liest
         for booking_id, *values in cursor.execute(
                 f"SELECT {columns.format(parent='NULL')} FROM Bookings e "
-                "WHERE e.BookingType = 'entry' AND e.ParentBooking_ID IS NULL AND e.DateBooking BETWEEN ? AND ? "
-                "AND (e.Status IS NULL OR e.Status != 'resolved')", [date_from, date_to]).fetchall():
+                "WHERE +e.BookingType = 'entry' AND +e.ParentBooking_ID IS NULL AND e.DateBooking BETWEEN ? AND ? "
+                "AND (e.Status IS NULL OR e.Status != 'resolved') ORDER BY e.ID", [date_from, date_to]).fetchall():
             if booking_id in scan.entries:
                 continue
             entry = _ustva_entry(booking_id, EuerEntry(*values, 0), SOURCE_STANDALONE, scan, coa_numbers)
@@ -1431,7 +1438,7 @@ class ReportingMixin:
             JOIN Bookings e ON e.ParentBooking_ID = p.ID
             WHERE p.BookingType = 'bank'
               AND p.ID IN (
-                  SELECT b.ID FROM Bookings b WHERE b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ?
+                  SELECT b.ID FROM Bookings b WHERE +b.BookingType = 'bank' AND b.DateBooking BETWEEN ? AND ?
                   UNION
                   SELECT c.ParentBooking_ID FROM Bookings c WHERE c.ParentBooking_ID IS NOT NULL AND c.DateBooking BETWEEN ? AND ?
               )

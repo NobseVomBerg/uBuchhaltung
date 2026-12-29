@@ -666,3 +666,26 @@ def drain_after(sock, pause):
     """Erst ``pause`` Sekunden nichts abholen (die Puffer laufen voll, der Server läuft in seine Zeitgrenze), dann alles lesen."""
     time.sleep(pause)
     return drain(sock)
+
+
+# ── Eine Antwort wartet nicht auf den Client ─────────────────────────────────
+
+def test_the_body_does_not_wait_until_the_client_has_confirmed_the_head(server_port, monkeypatch):
+    """Eine Antwort geht in zwei Stücken hinaus, Kopf und Inhalt. Ohne ``TCP_NODELAY`` hält das System das zweite zurück, bis der Client das erste bestätigt hat –
+    und der lässt sich damit Zeit: Jede weitere Anfrage auf derselben Verbindung (die Suche beim Tippen) dauerte so 40 ms und mehr."""
+    seen, handle = [], server_app.SimpleWebServer.handle
+    monkeypatch.setattr(server_app.SimpleWebServer, 'handle', lambda self: seen.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)) or handle(self))
+    assert get(server_port, '/about').status in (200, 303)
+    assert seen and all(seen)
+
+
+def test_a_client_that_is_gone_already_is_no_error(monkeypatch):
+    """Manches System lehnt die Einstellung an einer Verbindung ab, die der Client schon getrennt hat. Es gibt dann nichts zu senden – und kein Traceback im Log."""
+    class Gone:
+        def settimeout(self, value): pass
+        def makefile(self, *args): return io.BytesIO()
+        def setsockopt(self, *args): raise OSError(22, 'Invalid argument')
+    handler = object.__new__(server_app.SimpleWebServer)
+    handler.request = Gone()
+    handler.setup()
+    assert handler._tls_failed is False

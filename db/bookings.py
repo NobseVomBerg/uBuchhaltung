@@ -1091,7 +1091,7 @@ class BookingsMixin:
         if blocker:
             raise PaymentRemovalRefused(blocker)
         affected_invoice_ids = [r[0] for r in conn.execute(
-            f'SELECT DISTINCT InvoiceID FROM InvoicePayments WHERE BookingID IN ({marks})',
+            f'SELECT DISTINCT InvoiceID FROM InvoicePayments WHERE BookingID IN ({marks}) ORDER BY InvoiceID',
             deleted_ids)]
 
         if kept_ids:
