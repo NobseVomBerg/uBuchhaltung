@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Eine Zeile im Buchungssatz-Editor der Bankbewegung entfernen (✕ und speichern).
 
-Was nachweislich nicht im Editor entstanden ist, wird **abgehängt statt gelöscht** (``Database.remove_split_row``):
+Was nachweislich nicht im Editor entstanden ist, wird **abgehängt statt gelöscht** (``Database._remove_split_row_in``):
 ein importierter Satz (``SourceGroup``) und eine AfA-Buchung. ``ParentBooking_ID`` wird leer, ein vom Abgleich
 gesetzter Status ``resolved`` zurückgesetzt, jede andere Spalte bleibt. Der Satz ist danach wieder eine
 eigenständige Buchung – in der Liste, in der EÜR und im DATEV-Export wie vor dem Zuordnen, der Importsatz auch als
@@ -31,6 +31,7 @@ from tests.entry_form_helpers import (
 from tests.entry_form_roundtrip import (
     add_row, adopt_row, differences, drop_row, editor_rest, open_form, snapshot, submit,
 )
+from tests.shortcuts import receivable_booking
 
 RANGE = ('2026-01-01', '2026-12-31')
 
@@ -229,7 +230,7 @@ def test_a_receivable_hanging_under_a_bank_movement_is_detached_not_deleted(db):
     changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
     names = [d[1] for d in query(db, 'PRAGMA table_info(Bookings)')]
     assert sorted(names[i] for i in changed) == ['ParentBooking_ID', 'Status']
-    assert db.get_receivable_booking(invoice) is not None                # die Rechnung findet sie weiter
+    assert receivable_booking(db, invoice) is not None                # die Rechnung findet sie weiter
 
 
 def test_removing_a_payment_row_removes_the_whole_assignment(db):

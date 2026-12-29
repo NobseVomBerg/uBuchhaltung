@@ -230,11 +230,6 @@ def tax_from_gross(gross_minor: int, rate) -> int:
     return int((g - net).quantize(_ONE, rounding=ROUND_HALF_UP))
 
 
-def gross_from_net(net_minor: int, rate) -> int:
-    """Brutto = Netto + Steuer (auf Netto)."""
-    return int(net_minor) + tax_from_net(net_minor, rate)
-
-
 # ── Ausgabe / Formatierung ────────────────────────────────────────────────────
 
 def _quantize_for_display(minor: int, dp: int) -> Decimal:

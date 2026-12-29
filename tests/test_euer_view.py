@@ -37,7 +37,7 @@ from pdfminer.pdfpage import PDFPage
 import userctx
 from db import Database
 from db.bwa import format_amount
-from db.euer import (COLUMN_ACCOUNT, COLUMN_AMOUNT, COLUMN_NAME, EUER_FILTER_SUFFIX, EUER_FOOTER, EUER_HINT_TEXT, EUER_INVALID_TEXT,
+from db.euer import (COLUMN_ACCOUNT, COLUMN_AMOUNT, COLUMN_NAME, EUER_FILTER_SUFFIX, EUER_FOOTER, EUER_HINT_TEXT,
                      EUER_LINK_TEXT, EUER_OTHER_TEXT, EUER_TITLE, OTHER_HEADING, euer_filename, euer_statement, german_date,
                      range_label)
 from db.reporting import bank_skr_numbers, euer_section
@@ -479,7 +479,7 @@ def test_the_page_names_a_month_by_its_days_and_counts_only_that_month(tmp_db):
 def test_the_page_has_no_note_about_an_invalid_period(tmp_db):
     """Ein ungültiger Zeitraum der Adresse wird wie auf jeder Seite verworfen (``resolve_period``); die Seite hat dafür keinen Hinweis mehr."""
     page = _page(tmp_db)
-    assert 'warnColor' not in page and EUER_INVALID_TEXT not in page and 'ungültig' not in page
+    assert 'warnColor' not in page and 'ungültig' not in page
 
 
 def test_the_page_of_an_empty_book_shows_every_section_with_zero(tmp_db):

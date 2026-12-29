@@ -14,7 +14,7 @@ from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
 from pdfminer.pdftypes import resolve1, stream_value
 
-from export.pdf_core import build_multi_page_pdf, build_single_page_pdf
+from export.pdf_core import build_multi_page_pdf
 
 OPS = ['BT', '/F1 10 Tf', '50 780 Td', '(Gr\\344\\337e \\200 und \\(Klammern\\)) Tj', 'ET',
        'BT', '/F2 12 Tf', '50 760 Td', '(Fett) Tj', 'ET',
@@ -37,7 +37,7 @@ def _xmp(pdf):
 
 @pytest.fixture(scope='module')
 def pdf_plain():
-    return build_single_page_pdf(OPS_UNICODE, title='Rechnung A&B <1>', author='Müller (Söhne)')
+    return build_multi_page_pdf([OPS_UNICODE], title='Rechnung A&B <1>', author='Müller (Söhne)')
 
 
 def test_header_and_trailer(pdf_plain):
@@ -66,7 +66,7 @@ def test_all_fonts_embedded_subset(pdf_plain):
 
 
 def test_only_used_fonts_are_embedded():
-    pdf = build_single_page_pdf(['BT', '/F1 10 Tf', '50 780 Td', '(nur Regular) Tj', 'ET'])
+    pdf = build_multi_page_pdf([['BT', '/F1 10 Tf', '50 780 Td', '(nur Regular) Tj', 'ET']])
     page = list(PDFPage.create_pages(_doc(pdf)))[0]
     assert set(resolve1(resolve1(page.resources)['Font'])) == {'F1'}
 

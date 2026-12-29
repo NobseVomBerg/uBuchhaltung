@@ -22,6 +22,7 @@ from server.pages_invoice import PAYMENT_CONFIRM_QUESTION, PageInvoice
 from tests.dom_helpers import Dom, footer_function
 from tests.entry_form_roundtrip import drop_row, open_form, submit
 from tests.invoice_world import query_rows, run_sql, set_invoice_status
+from tests.shortcuts import link_payment
 from tests.test_invoice_refund import NO_NODE, REFUND_RUNNER, _node, coa, outgoing, refund
 from tests.test_invoice_storno import cancel, sent, world                          # noqa: F401 – ``world`` ist eine Fixture
 from tests.test_invoice_reissue import reissue
@@ -211,7 +212,7 @@ def test_removing_the_second_payment_leaves_the_values_of_the_first(world):
 def test_the_customer_stays_while_another_invoice_of_him_hangs_there(world):
     """Auch wenn deren Zuordnung keine Sätze der App hat (Import, Altbestand) und ihre Werte darum nicht an die Stelle treten."""
     db, invoice, other, booking = world.db, sent(world), sent(world, 'T-200'), movement(world, 300.0, contact_id=world.cust)
-    db.link_invoice_to_transaction(other, booking, 119)
+    link_payment(db, other, booking, 119)
     link(invoice, booking)
     unlink(db, invoice, booking)
     assert traces(db, booking) == (world.cust, None, None, None, None)
@@ -267,7 +268,7 @@ def test_an_imported_movement_and_a_payment_without_rows_keep_their_values(world
     imported, bare = movement(world, 50.0, contact_id=world.cust, document_number='T-100'), movement(world, 20.0, contact_id=world.cust, document_number='T-100')
     run_sql(db, "UPDATE Bookings SET SourceGroup = 'G1' WHERE ID = ?", imported)
     link(invoice, imported)
-    db.link_invoice_to_transaction(invoice, bare, 20.0)                      # wie ein Import: eine Zuordnung ohne Buchungssätze
+    link_payment(db, invoice, bare, 20.0)                      # wie ein Import: eine Zuordnung ohne Buchungssätze
     for booking in (imported, bare):
         unlink(db, invoice, booking)
         assert traces(db, booking)[:2] == (world.cust, 'T-100')

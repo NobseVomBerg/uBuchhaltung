@@ -13,7 +13,6 @@ nur die rechnungsspezifischen Teile (Zahlungsbedingungen, Bankverbindung, Fußze
 """
 import datetime
 import html
-import os
 from db import Database
 from db.invoice_lock import STORNO_KIND
 from db.invoices import InvoiceCol, service_period

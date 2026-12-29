@@ -331,12 +331,6 @@ def header_year(text: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def statement_year(text: str) -> int:
-    """Auszugsjahr aus der Kopfzeile; Rückfall auf das laufende Jahr."""
-    year = header_year(text)
-    return year if year is not None else datetime.now().year
-
-
 class VbrImporter(StatementImporter):
     """Volksbank Rottweil, Kontoauszug als PDF."""
 

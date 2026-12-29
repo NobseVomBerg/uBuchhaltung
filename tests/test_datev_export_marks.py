@@ -120,13 +120,13 @@ class _DatetimeWithFixedClock:
 
 
 def test_the_stack_is_byte_for_byte_the_one_without_the_marks(world, tmp_path, monkeypatch):
-    """Dieselbe Datenbank, einmal mit dem Merkmal (``mark_datev_export``), einmal mit dem alten Weg (``update_bookings_date_tax_batch``): gleiche Bytes, gleiche Steuerdaten."""
+    """Dieselbe Datenbank, einmal mit dem Merkmal (``mark_datev_export``), einmal nur mit dem Steuerdatum: gleiche Bytes, gleiche Steuerdaten."""
     monkeypatch.setattr(datev_export, 'datetime', _DatetimeWithFixedClock())
     _transfer_and_a_row_outside(world)
     copy = str(tmp_path / 'ohne_merkmal.db')
     shutil.copyfile(world.db.db_name, copy)
     twin = Database(db_name=copy)
-    twin.mark_datev_export = lambda ids, date_tax: twin.update_bookings_date_tax_batch(ids, date_tax)
+    twin.mark_datev_export = lambda ids, date_tax: [_execute(twin, 'UPDATE Bookings SET DateTax = ? WHERE ID = ?', (date_tax, booking_id)) for booking_id in ids]
     new = confirmed_export(world.db, *PERIOD)
     old = confirmed_export(twin, *PERIOD)
     assert isinstance(new[0], bytes) and bytes(new[0]) == bytes(old[0]) and new[1] == old[1]

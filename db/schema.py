@@ -7,10 +7,7 @@ import datetime
 import filecmp
 import sqlite3
 import os
-import json
 import re
-from decimal import Decimal
-from money import to_minor, from_minor
 from tax_groups import MIXED_TAX_RATES, pct_text
 from .accounts import DEFAULT_CASH_ACCOUNT
 from .matching import read_entry_form
@@ -1259,7 +1256,7 @@ class SchemaMixin:
         Transaktion (nach den Schritten davor), bei einer frischen Datenbank gleich beim Anlegen.
 
         Die Zeile hängt mit ``ON DELETE CASCADE`` an ``Bookings`` und steht in ``BOOKING_REFERENCES``. Keine Zeile heißt: nicht gesetzt – der Bestand bekommt keine. Es gibt keine CHECK-Regeln und keinen
-        Index (die Tabelle bleibt klein, der Schlüssel ist der Primärschlüssel); was als Datum gilt, prüft die Anwendung, und gelesen wird streng (``get_input_tax_date``)."""
+        Index (die Tabelle bleibt klein, der Schlüssel ist der Primärschlüssel); was als Datum gilt, prüft die Anwendung, und gelesen wird streng (``read_input_tax_dates``)."""
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS BookingTaxDates (
                 Booking_ID INTEGER PRIMARY KEY,                -- der Buchungssatz (Bookings.ID), dem ein Vorsteuer-Datum gesetzt wurde

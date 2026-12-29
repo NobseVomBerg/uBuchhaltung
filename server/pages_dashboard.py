@@ -10,7 +10,7 @@ ihn zeigt – der Verlauf über alle Jahre, in EINEM Lauf) und ``db.euer.euer_st
 ihre Monate und Jahre über ``Database.get_euer_data_spans`` – dieselben Zeilen wie die Auswertungen selbst. Die Seite schreibt
 nichts. Ansicht und Grundlage stehen in den Stammdaten des Benutzers (``stored_view``, ``stored_basis``); die Route reicht sie herein.
 
-Gerechnet wird in Minor Units (``money.to_minor`` je Wert von ``get_dashboard``); Kommazahlen entstehen erst für die Lage der
+Gerechnet wird in Minor Units (``money.to_minor`` je Wert von ``get_dashboard_many``); Kommazahlen entstehen erst für die Lage der
 Diagrammpunkte. Diagramme sind servererzeugtes SVG ohne Bibliothek, alle Farben und Maße stehen in ``buch.css`` (Block
 „Dashboard“). Überall steht vor den Privatentnahmen die Zwischensumme ``OPERATING``, der Saldo danach – nie der Saldo allein.
 """
@@ -200,7 +200,7 @@ def _euros(minor: int) -> float:
 
 @dataclass(frozen=True)
 class Pots:
-    """Die vier Töpfe des Dashboards in Minor Units (Vorzeichen wie ``get_dashboard``: Ausgaben negativ)."""
+    """Die vier Töpfe des Dashboards in Minor Units (Vorzeichen wie ``get_dashboard_many``: Ausgaben negativ)."""
     income: int = 0
     expense: int = 0
     private: int = 0
@@ -261,7 +261,7 @@ class DashboardData:
     date_to: str
     account_ids: tuple
     range_label: str                  # maskiert
-    totals: dict                      # ``get_dashboard``: Summen des Zeitraums (Kennzahlen)
+    totals: dict                      # ``get_dashboard_many``: Summen des Zeitraums (Kennzahlen)
     months: tuple                     # ((Beschriftung, Pots), …) des Zeitraums
     prev_total: Pots | None           # Summen desselben Zeitraums im Vorjahr
     prev_months: tuple | None         # dieselben Monate im Vorjahr, gleich viele wie ``months``
@@ -302,7 +302,7 @@ def _range_label(date_from: str, date_to: str) -> str:
 
 
 def _month_spans(monthly, date_from: str, date_to: str) -> list:
-    """Je Monat der Liste von ``get_dashboard`` seine Spanne ``(von, bis)``, am Zeitraum beschnitten."""
+    """Je Monat der Liste von ``get_dashboard_many`` seine Spanne ``(von, bis)``, am Zeitraum beschnitten."""
     spans = []
     for entry in monthly:
         year, month = int(entry['year_month'][:4]), int(entry['year_month'][5:7])

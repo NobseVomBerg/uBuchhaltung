@@ -364,7 +364,6 @@ def PageArticleEdit(db: Database, article_id):
 # ══════════════════════════════════════════════════════════════════════
 
 # Contacts pages are implemented in pages_contacts.py
-from .pages_contacts import PageContacts, PageContactNew, PageContactEdit  # noqa: F401
 
 
 # ══════════════════════════════════════════════════════════════════════

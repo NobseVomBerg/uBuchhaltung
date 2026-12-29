@@ -3,10 +3,6 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: assets."""
 import datetime
-import sqlite3
-import os
-import json
-from decimal import Decimal
 from money import FACTOR, to_minor, from_minor, round_minor
 from .core import DeleteRefused, RecordChanged, reference_texts, row_state, state_rows
 from .matching import ASSET_ACCOUNT_RANGE, FORM_TRANSFER, PL_ACCOUNT_RANGE, depreciation_effect

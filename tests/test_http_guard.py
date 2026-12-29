@@ -500,7 +500,7 @@ def test_get_on_logout_is_405_and_keeps_the_session(server_port, alice_session):
     assert resp.status == 405
     assert resp.headers["Allow"] == "POST"
     assert "Set-Cookie" not in resp.headers
-    assert auth.get_session_user(alice_session.token) == "alice"
+    assert auth.use_session(alice_session.token)[0] == "alice"
 
 
 def test_get_on_logout_without_a_session_is_405_too(server_port, multi_user_mode):
@@ -513,7 +513,7 @@ def test_post_on_logout_with_token_ends_the_session_and_clears_the_cookie(server
                 csrf=alice_session.csrf)
     assert resp.status == 303 and resp.headers["Location"] == "/login"
     assert resp.headers["Set-Cookie"].startswith("session=;") and "Max-Age=0" in resp.headers["Set-Cookie"]
-    assert auth.get_session_user(alice_session.token) is None
+    assert auth.use_session(alice_session.token)[0] is None
 
 
 @pytest.mark.parametrize("token", [
@@ -525,7 +525,7 @@ def test_post_on_logout_without_a_valid_token_is_403_and_keeps_the_session(serve
     resp = post(server_port, "/logout", headers=alice_session.cookie, csrf=token)
     assert resp.status == 403
     assert "Set-Cookie" not in resp.headers
-    assert auth.get_session_user(alice_session.token) == "alice"
+    assert auth.use_session(alice_session.token)[0] == "alice"
 
 
 @pytest.mark.parametrize("headers", [
@@ -536,7 +536,7 @@ def test_post_on_logout_from_a_foreign_page_is_403_and_keeps_the_session(server_
     # Eine fremde Seite darf niemanden abmelden – auch nicht mit gültigem Token
     resp = post(server_port, "/logout", headers={**alice_session.cookie, **headers}, csrf=alice_session.csrf)
     assert resp.status == 403
-    assert auth.get_session_user(alice_session.token) == "alice"
+    assert auth.use_session(alice_session.token)[0] == "alice"
 
 
 def test_post_on_logout_without_a_session_just_goes_to_the_login_page(server_port, multi_user_mode):
@@ -567,7 +567,6 @@ def test_article_list_deletes_via_post(tmp_db):
     article_id = tmp_db.fetch_articles()[0][0]
     html = PageArticles(tmp_db)
     assert _has_post_action(html, f"/masterdata/articles/delete?id={article_id}")
-    assert _calls(html, "appConfirmHref") == []
 
 
 def test_contact_list_deletes_via_post(tmp_db):
@@ -577,7 +576,6 @@ def test_contact_list_deletes_via_post(tmp_db):
     contact_id = list(tmp_db.fetch_contacts(entity_type="company"))[0][0]
     html = PageContacts(tmp_db)
     assert _has_post_action(html, f"/masterdata/contacts/delete?id={contact_id}")
-    assert _calls(html, "appConfirmHref") == []
 
 
 def test_transaction_list_deletes_via_post(db_with_coa):
@@ -603,7 +601,6 @@ def test_transaction_list_deletes_via_post(db_with_coa):
         link.get("href", "") for link in Dom(html).all("a"))
     asked = {int(link["data-id"]): link["data-ask"] for link in Dom(html).all("a") if "data-ask" in link}
     assert set(asked) == {free, bank_only, bank_one, one_child, split, split_a, split_b} and all(question.endswith("löschen?") for question in asked.values())
-    assert _calls(html, "appConfirmHref") == []
 
 
 @pytest.mark.parametrize("render", [
@@ -628,4 +625,3 @@ def test_header_logs_out_with_a_post_action_not_with_a_link(multi_user_mode):
     header = Header1("dashboard")
     assert re.search(r"""href=['"]/logout""", header) is None
     assert "appPost('/logout')" in header and "Abmelden" in header
-    assert _calls(header, "appConfirmHref") == []

@@ -42,6 +42,7 @@ from server.pages_masterdata import CASH_DELETE_QUESTION, CLEARING_DELETE_QUESTI
 from tests.document_helpers import add_contacts, add_document, make_books
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import dashboard
 from tests.test_backup_download import make_symlink
 from tests.test_receipt_file import list_rows
 
@@ -471,10 +472,10 @@ def test_a_transfer_under_the_movement_of_another_bank_account_blocks_the_deleti
                     (DAY, -amount, tmp_db.get_coa_id_by_account_number(1810), tmp_db.get_coa_id_by_account_number(1800), parent))
         con.commit()
     span = ('2026-01-01', '2026-12-31')
-    before = tmp_db.get_dashboard(*span, [first])[0]
+    before = dashboard(tmp_db, *span, [first])[0]
     assert before['transfers'] != 0 and before['expense'] == 0
     assert refused(tmp_db.delete_account, second) == ACCOUNT_LEAD + '1 Buchungssatz auf Konto 1810.'
-    assert tmp_db.get_dashboard(*span, [first])[0] == before
+    assert dashboard(tmp_db, *span, [first])[0] == before
 
 
 def test_a_bank_account_without_a_number_is_deleted_whatever_the_entries_carry(tmp_db):
@@ -617,7 +618,7 @@ def test_reports_are_the_same_before_and_after_a_permitted_deletion(tmp_db):
     ids = [row[0] for row in tmp_db.fetch_accounts() if row[0] != extra]
 
     def reports():
-        return tmp_db.get_euer_data(*span), tmp_db.get_dashboard(*span, ids)[0]
+        return tmp_db.get_euer_data(*span), dashboard(tmp_db, *span, ids)[0]
 
     before = reports()
     tmp_db.delete_account(extra)

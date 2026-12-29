@@ -34,7 +34,7 @@ def test_generated_pdf_embeds_cii(inv_db):
 
 
 def test_embedded_xml_matches_standalone_cii(inv_db):
-    from export.cii_invoice import generate_cii
+    from tests.shortcuts import generate_cii
     iid = _make_invoice(inv_db)
     generate_invoice_documents(inv_db, iid)
     data, _, _ = stored_invoice_document(inv_db, iid, 'pdf')

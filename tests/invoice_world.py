@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import server.handlers as handlers
 from tests.document_helpers import state
+from tests.shortcuts import link_payment
 
 GROSS = 2981000        # Minor Units: 250,50 netto + 47,60 USt = 298,10
 
@@ -86,7 +87,7 @@ def make_invoice(w, status='draft', number='26R100', **over):
 def add_payment(w, invoice_id, amount=50.0):
     """Eine Zahlung zuordnen, ohne Buchungssätze (so ordnet der WISO-Import zu)."""
     booking = w.db.insert_booking('2026-07-01', amount, booking_type='bank', account_id=w.bank)
-    w.db.link_invoice_to_transaction(invoice_id, booking, amount)
+    link_payment(w.db, invoice_id, booking, amount)
     return booking
 
 

@@ -33,6 +33,7 @@ from db.matching import (
 )
 from tests import entry_form_world as world
 from tests import installation
+from tests.shortcuts import link_payment
 
 GOLDEN = json.loads((Path(__file__).parent / 'fixtures' / 'entry_form_golden_2_0_8.json')
                     .read_text(encoding='utf-8'))
@@ -700,11 +701,11 @@ def test_the_index_catches_a_second_insert_that_slipped_past_the_check(tmp_db, m
 def test_the_wiso_link_also_reports_a_pair_that_is_linked_already(tmp_db, monkeypatch):
     invoice, bank = _paid_pair(tmp_db)
     with pytest.raises(ValueError, match='already linked'):
-        tmp_db.link_invoice_to_transaction(invoice, bank, 10)
+        link_payment(tmp_db, invoice, bank, 10)
 
     real_connection = tmp_db._get_connection
     monkeypatch.setattr(tmp_db, '_get_connection', lambda: _Blind(real_connection()))
     with pytest.raises(ValueError, match='already linked'):         # der Index, nicht die Prüfung
-        tmp_db.link_invoice_to_transaction(invoice, bank, 10)
+        link_payment(tmp_db, invoice, bank, 10)
     monkeypatch.undo()
     assert len(tmp_db.get_invoice_payments(invoice)) == 1

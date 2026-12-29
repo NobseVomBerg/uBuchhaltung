@@ -3,7 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Die vier Ansichten des Dashboards (``server/pages_dashboard.py``, ``VIEWS``).
 
-* Jede Ansicht zeigt die Zahlen von ``get_dashboard``; der Saldo steht nie allein – davor steht „Übrig vor Entnahmen“ (Eingänge
+* Jede Ansicht zeigt die Zahlen von ``get_dashboard_many``; der Saldo steht nie allein – davor steht „Übrig vor Entnahmen“ (Eingänge
   abzüglich Betriebsausgaben), dann die Privatentnahmen.
 * Die Zeile „Überträge zwischen eigenen Konten“: nur bei Wert, als ``.dashTransfers``, ohne Balken – in jeder Ansicht.
 * Rein lesend: Nach dem Aufruf jeder Ansicht ist die Datenbank Zeile für Zeile dieselbe.
@@ -33,6 +33,7 @@ from server.pages_dashboard import (
 from tests.document_helpers import make_books
 from tests.entry_form_helpers import D1, D2, bank_account, cash_account_id, coa, execute
 from tests.http_client import get
+from tests.shortcuts import dashboard
 
 TODAY = date(2026, 6, 15)
 HOSTILE = '<img src=x onerror=alert(1)>'
@@ -177,7 +178,7 @@ def dump(db):
 @pytest.mark.parametrize('view', NUMBERS)
 def test_a_view_shows_the_figures_of_the_dashboard(w, view):
     fill(w)
-    totals, _ = w.db.get_dashboard(D1, D2)
+    totals, _ = dashboard(w.db, D1, D2)
 
     html = body(page(w.db, view))
 
@@ -202,7 +203,7 @@ def test_every_view_says_how_many_movements_are_still_open(w, view):
     """Die Zahl der Bankbuchungen und der offenen (ohne Buchungssatz) – genau einmal je Seite."""
     fill(w)
     w.db.insert_booking('2026-06-01', Decimal('12.00'), account_id=w.giro, booking_type='bank')      # ohne Satz: offen
-    totals, _ = w.db.get_dashboard(D1, D2)
+    totals, _ = dashboard(w.db, D1, D2)
 
     html = body(page(w.db, view))
 
@@ -287,7 +288,7 @@ def test_several_periods_in_one_run_are_what_single_runs_give(w):
                ('kein Datum', D2), (D2, D1)]
 
     for accounts in (None, [w.giro], [w.tages, w.kasse], [987654]):
-        assert w.db.get_dashboard_many(periods, accounts) == [w.db.get_dashboard(*period, accounts) for period in periods]
+        assert w.db.get_dashboard_many(periods, accounts) == [dashboard(w.db, *period, accounts) for period in periods]
     assert w.db.get_dashboard_many([], None) == []
 
 

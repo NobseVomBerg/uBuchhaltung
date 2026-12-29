@@ -13,7 +13,7 @@ import importers
 from importers.base import BankStatement, StatementTransaction
 from importers.dkb import DkbImporter
 from importers.plausibility import check_statement, check_transaction
-from importers.vbr import VbrImporter, statement_year
+from importers.vbr import VbrImporter
 
 
 def _txn(**kw):
@@ -70,12 +70,6 @@ def test_every_registered_module_is_complete():
     for mod in importers.IMPORTERS:
         assert mod.bank_code and mod.name
         assert mod.detect('', '') in (True, False)
-
-
-def test_statement_year_from_header():
-    assert statement_year('Kontoauszug Nr. 3/2024 Blatt 1') == 2024
-    assert statement_year('erstellt am 05.01.2023') == 2023
-    assert statement_year('ohne Jahr') == datetime.now().year
 
 
 # ── Plausibilität ────────────────────────────────────────────────────────────

@@ -35,7 +35,7 @@ import pytest
 import version
 from db import Database, DeleteRefused, MigrationBackupError, SchemaTooNewError, _CoreMixin, coa_id
 import db.invoice_payments
-from db.invoices import ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS
+from db.invoice_payments import ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS
 from db.schema import TAX_RATES_SCHEMA
 from server import handlers
 from tax_groups import MIXED_TAX_RATES, pct_text
@@ -43,6 +43,7 @@ from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005,
                                     to_state_2006, to_state_2007)
+from tests.shortcuts import link_payment
 
 NEW_COLUMNS = ['TaxRateBp', 'TaxExemptReason', 'RevenueCoaId']
 OLD_ITEM_COLUMNS = 11                       # Index 0 bis 10 (…, TaxCategory, TaxRate) bis 2.7.x
@@ -115,7 +116,7 @@ def stock(tmp_path):
                             'price_per_unit': 50.0, 'total_net': 50.0, 'tax_category': 'S', 'tax_rate': 7})
     add_document(db, '26A001', 'quote', own, customer, status='accepted')
     booking = db.insert_booking('2026-07-01', 119.0, booking_type='bank')
-    db.link_invoice_to_transaction(paid, booking, 119.0)
+    link_payment(db, paid, booking, 119.0)
     to_state_2007(path)
     _CoreMixin._initialized_dbs.discard(os.path.abspath(path))
     return path

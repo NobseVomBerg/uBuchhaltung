@@ -293,8 +293,8 @@ def test_after_the_reversal_nothing_teaches_a_discount_account_as_a_revenue_acco
     invoice_id, _bank = paid_with_discount(db, receivable)
     cancel(db, invoice_id)
 
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) == db.get_coa_id_by_account_number(4400)
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.07)) == db.get_coa_id_by_account_number(4300)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] == db.get_coa_id_by_account_number(4400)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.07))[0] == db.get_coa_id_by_account_number(4300)
     assert db.resolve_revenue_coa(0.19, create=False) == db.get_coa_id_by_account_number(4400) and db.resolve_revenue_coa(0.07, create=False) == db.get_coa_id_by_account_number(4300)
 
 

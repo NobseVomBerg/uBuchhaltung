@@ -27,6 +27,7 @@ from tests.entry_form_helpers import bank_account, cash_account_id, coa, execute
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006, to_state_2007, to_state_2008,
                                     to_state_2009, to_state_2010, to_state_2011, to_state_2012, to_state_2013, to_state_2014, to_state_2015, to_state_2016)
 from tests.http_client import get
+from tests.shortcuts import dashboard
 
 NEW = {name for name, _columns in LOOKUP_INDEXES}
 OLDER = [to_state_2015, to_state_2014, to_state_2013, to_state_2012, to_state_2011, to_state_2010, to_state_2009, to_state_2008, to_state_2007, to_state_2006, to_state_2005,
@@ -249,7 +250,7 @@ def busy_quarter(db):
 
 REPORTS = {
     'EÜR': lambda db: db.get_euer_data('2026-03-01', '2026-03-31'),
-    'Dashboard': lambda db: db.get_dashboard('2026-03-01', '2026-03-31'),
+    'Dashboard': lambda db: dashboard(db, '2026-03-01', '2026-03-31'),
     'BWA': lambda db: db.get_bwa(2026, 3, 'vorjahr'),
     'Liquidität': lambda db: db.get_liquidity(2026, 3, 'jahr'),
     'Voranmeldung': lambda db: db.get_ustva(2026, 3, 'monat'),

@@ -8,6 +8,7 @@ import pytest
 
 from export.einvoice_model import build_einvoice, unit_code, rate_to_pct
 from tests.golden_cases import make_case
+from tests.shortcuts import generate_xrechnung, link_payment
 
 
 def _model(db, case):
@@ -32,7 +33,6 @@ def test_tax_breakdown_is_list_per_rate(tmp_db):
 
 def test_kleinunternehmer_is_exempt_with_reason(tmp_db):
     m = _model(tmp_db, 'ku')
-    assert m.is_exempt
     b = m.tax_breakdown[0]
     assert (b.category, b.rate, b.amount) == ('E', Decimal('0'), 0)
     assert '§ 19 UStG' in b.exemption_reason
@@ -66,13 +66,11 @@ def test_unknown_unit_is_visible(tmp_db, capsys):
 
 def test_control_characters_do_not_break_ubl(tmp_db):
     import xml.etree.ElementTree as ET
-    from export.xrechnung_invoice import XRechnungGenerator
     iid = make_case(tmp_db, 'std7')
     with tmp_db._get_connection() as c:
         c.execute("UPDATE Invoices SET BuyerCompany=? WHERE ID=?", ('Muster\x07 AG\x00', iid))
         c.execute("UPDATE InvoiceItems SET Description=? WHERE InvoiceId=?", ('Buch\x1b', iid))
-    xml = XRechnungGenerator().generate_xml(
-        tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid), db=tmp_db)
+    xml = generate_xrechnung(tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid), db=tmp_db)
     assert ET.fromstring(xml.encode('utf-8')) is not None
     assert 'Muster AG' in xml and '>Buch<' in xml
 
@@ -92,7 +90,7 @@ def test_pdf_shows_readable_unit_but_xml_keeps_code(tmp_db, monkeypatch, tmp_pat
     import io
     import pdfplumber
     from export.pdf_invoice import generate_invoice_pdf
-    from export.cii_invoice import generate_cii
+    from tests.shortcuts import generate_cii
     monkeypatch.chdir(tmp_path)
     iid = make_case(tmp_db, 'std7')
     with tmp_db._get_connection() as c:
@@ -111,7 +109,7 @@ def _partly_paid(db, case='std19', paid=50.00):
     """Rechnung des Falls mit einer Teilzahlung: ``AmountDue`` ist kleiner als der Rechnungsbetrag."""
     iid = make_case(db, case)
     booking = db.insert_booking('2026-04-01', paid, booking_type='bank')
-    db.link_invoice_to_transaction(iid, booking, paid)
+    link_payment(db, iid, booking, paid)
     assert db.get_invoice_by_id(iid)[39] < db.get_invoice_by_id(iid)[38]
     return iid
 
@@ -125,12 +123,11 @@ def test_the_model_shows_the_invoice_amount_not_the_open_amount(tmp_db):
 
 
 def test_cii_and_ubl_of_a_partly_paid_invoice_state_no_prepaid_amount(tmp_db):
-    from export.cii_invoice import generate_cii
-    from export.xrechnung_invoice import XRechnungGenerator
+    from tests.shortcuts import generate_cii
     iid = _partly_paid(tmp_db)
     inv, items = tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid)
     cii = generate_cii(inv, items, db=tmp_db).decode('utf-8')
-    ubl = XRechnungGenerator().generate_xml(inv, items, db=tmp_db)
+    ubl = generate_xrechnung(inv, items, db=tmp_db)
     assert 'TotalPrepaidAmount' not in cii and 'PrepaidAmount' not in ubl
     assert '<ram:DuePayableAmount>177.91</ram:DuePayableAmount>' in cii
     assert '<cbc:PayableAmount currencyID="EUR">177.91</cbc:PayableAmount>' in ubl
@@ -138,15 +135,14 @@ def test_cii_and_ubl_of_a_partly_paid_invoice_state_no_prepaid_amount(tmp_db):
 
 def test_the_documents_do_not_change_with_the_payments(tmp_db):
     """Dasselbe Dokument vor und nach der Zahlung: Ein Dokument ist die Rechnung, die der Kunde bekam."""
-    from export.cii_invoice import generate_cii
-    from export.xrechnung_invoice import XRechnungGenerator
+    from tests.shortcuts import generate_cii
     iid = make_case(tmp_db, 'std19')
     inv, items = tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid)
-    before = (generate_cii(inv, items, db=tmp_db), XRechnungGenerator().generate_xml(inv, items, db=tmp_db))
+    before = (generate_cii(inv, items, db=tmp_db), generate_xrechnung(inv, items, db=tmp_db))
     booking = tmp_db.insert_booking('2026-04-01', 50.00, booking_type='bank')
-    tmp_db.link_invoice_to_transaction(iid, booking, 50.00)
+    link_payment(tmp_db, iid, booking, 50.00)
     inv = tmp_db.get_invoice_by_id(iid)
-    after = (generate_cii(inv, items, db=tmp_db), XRechnungGenerator().generate_xml(inv, items, db=tmp_db))
+    after = (generate_cii(inv, items, db=tmp_db), generate_xrechnung(inv, items, db=tmp_db))
     assert after == before
 
 

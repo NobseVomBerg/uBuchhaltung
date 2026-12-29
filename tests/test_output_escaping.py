@@ -429,9 +429,7 @@ def test_articles_page_error_parameter_over_http(server_port, auto_login):
 ARTICLE_ERROR = 'Preis und Steuersatz müssen endliche Zahlen sein.'
 ARTICLE_ROUTES = [
     pytest.param('/masterdata/articles/add', False, id='add'),
-    pytest.param('/articles/add', False, id='add-kurz'),
     pytest.param('/masterdata/articles/update', True, id='update'),
-    pytest.param('/articles/update', True, id='update-kurz'),
 ]
 BAD_NUMBERS = [('unit_price', 'nan'), ('unit_price', 'NaN'), ('unit_price', 'Infinity'), ('unit_price', '-inf'),
                ('unit_price', 'inf'), ('unit_price', '1e999'), ('unit_price', '1e12'), ('unit_price', 'abc'),

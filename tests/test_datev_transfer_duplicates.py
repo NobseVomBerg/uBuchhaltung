@@ -41,6 +41,7 @@ from export import datev
 from server import handlers
 from server.app import parse_form
 from tests.datev_helpers import confirmed_export, datev_post, is_confirm_redirect, message_of
+from tests.shortcuts import omitted_transfer_rows
 
 PERIOD = ('2026-03-01', '2026-03-31')
 _SPALTE_SH, _SPALTE_KONTO, _SPALTE_GEGENKONTO = 1, 6, 7
@@ -1070,7 +1071,7 @@ def test_a_transfer_booked_on_both_sides_has_a_mirror_under_each_bank_movement(w
     out_bank, out_row, in_bank, in_row = _book_transfer(world)
     forms = {row[0]: row[9] for bank in (out_bank, in_bank) for row in world.db.get_child_bookings_for_bank(bank)}
     assert forms == {out_row: 'mirror_counter', in_row: 'mirror_counter'}
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
 
 
 def test_both_sides_booked_with_insert_booking_give_one_row_of_the_outgoing_side(world):
@@ -1099,7 +1100,7 @@ def test_both_sides_booked_through_the_mask_give_one_row(world):
     assert out_children[0][3] == in_children[0][3] == 1                                  # AutoMirror, wie die Maske es schreibt
     assert out_children[0][9] == in_children[0][9] == 'mirror_counter'
 
-    assert world.db.duplicate_transfer_rows() == {in_children[0][0]}
+    assert omitted_transfer_rows(world.db) == {in_children[0][0]}
     assert _pairs(_export(world)) == [('1810', '1800', 'S')]
     assert _stamped(world.db) == {out_children[0][0]}
 
@@ -1135,7 +1136,7 @@ def test_both_sides_booked_through_the_bank_editor_give_one_row(world):
     assert len(out_children) == len(in_children) == 1
     assert out_children[0][9] == in_children[0][9] == 'mirror_counter'
 
-    assert world.db.duplicate_transfer_rows() == {in_children[0][0]}
+    assert omitted_transfer_rows(world.db) == {in_children[0][0]}
     assert _pairs(_export(world)) == [('1810', '1800', 'S')]
     assert _stamped(world.db) == {out_children[0][0]}
 
@@ -1148,7 +1149,7 @@ def test_the_kept_row_is_the_one_of_the_outgoing_side_whatever_the_order_of_book
     out_row = _mirror(world, out_bank, '2026-03-10', '-100.00', 1810, 1800)
     assert out_row > in_row
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
     assert _pairs(_export(world)) == [('1810', '1800', 'S')]
     assert _stamped(world.db) == {out_row}
 
@@ -1160,7 +1161,7 @@ def test_opposite_transfers_of_the_same_amount_are_separate_groups_each_with_one
     _out_bank, out_row, _in_bank, in_row = _book_transfer(world, day_out='2026-03-11', out_account=world.b, in_account=world.a,
                                                           out_number=1810, in_number=1800)
 
-    assert len(world.db.duplicate_transfer_rows()) == 2 and in_row in world.db.duplicate_transfer_rows()
+    assert len(omitted_transfer_rows(world.db)) == 2 and in_row in omitted_transfer_rows(world.db)
     assert sorted(_pairs(_export(world))) == [('1800', '1810', 'S'), ('1810', '1800', 'S')]
     assert out_row in _stamped(world.db) and in_row not in _stamped(world.db)
 
@@ -1171,7 +1172,7 @@ def test_two_equal_transfers_in_one_week_are_two_rows(world):
     _book_transfer(world, day_out='2026-03-10')
     _book_transfer(world, day_out='2026-03-12')
 
-    assert len(world.db.duplicate_transfer_rows()) == 2
+    assert len(omitted_transfer_rows(world.db)) == 2
     assert _pairs(_export(world)) == [('1810', '1800', 'S'), ('1810', '1800', 'S')]
 
 
@@ -1189,8 +1190,8 @@ def test_a_transfer_booked_on_one_side_only_stays_one_row_and_the_other_side_is_
         _mirror(world, bank, '2026-03-10', '100.00', 1800, 1810)
         _bank(world, world.a, '2026-03-10', '-100.00')
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert world.db.find_unbooked_bank_movements(*PERIOD) == []
+    assert omitted_transfer_rows(world.db) == set()
+    assert world.db.check_transfers(*PERIOD).unbooked == []
     assert len(_export(world)) == 1
 
 
@@ -1204,8 +1205,8 @@ def test_one_wiso_mirror_per_transfer_is_one_row_and_nothing_is_reported(world, 
     _bank(world, world.b, '2026-03-10', '100.00')
     _mirror(world, out_bank if linked else None, '2026-03-10', '100.00', 1810, 1800, form='mirror_coa', auto_mirror=False)
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert world.db.find_unbooked_bank_movements(*PERIOD) == []
+    assert omitted_transfer_rows(world.db) == set()
+    assert world.db.check_transfers(*PERIOD).unbooked == []
     assert _pairs(_export(world)) == [('1810', '1800', 'S')]
 
 
@@ -1218,8 +1219,8 @@ def test_a_standalone_mirror_and_a_booked_other_side_are_not_merged_but_named_as
     _mirror(world, in_bank, '2026-03-10', '100.00', 1800, 1810)
     _bank(world, world.a, '2026-03-10', '-100.00')
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert world.db.find_unbooked_bank_movements(*PERIOD) == []                      # der Ausgang ist durch beide gedeckt
+    assert omitted_transfer_rows(world.db) == set()
+    assert world.db.check_transfers(*PERIOD).unbooked == []                      # der Ausgang ist durch beide gedeckt
     assert world.db.check_transfers(*PERIOD).doubtful == [(mirror_row, '2026-03-10', Decimal('100.00'))]
     assert is_confirm_redirect(_handler(world, *PERIOD))
     assert sorted(_pairs(_export_confirmed(world))) == [('1800', '1810', 'H'), ('1810', '1800', 'S')]
@@ -1232,8 +1233,8 @@ def test_a_standalone_mirror_of_unknown_reading_covers_nothing_and_merges_nothin
     in_bank = _bank(world, world.b, '2026-03-10', '100.00')
     _mirror(world, None, '2026-03-10', '100.00', 1810, 1800, form='mirror_legacy', auto_mirror=False)
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert [row[0] for row in world.db.find_unbooked_bank_movements(*PERIOD)] == [out_bank, in_bank]
+    assert omitted_transfer_rows(world.db) == set()
+    assert [row[0] for row in world.db.check_transfers(*PERIOD).unbooked] == [out_bank, in_bank]
 
 
 # ── mirror_legacy unter den Bankbewegungen ───────────────────────────────────
@@ -1244,7 +1245,7 @@ def test_a_pair_of_legacy_mirrors_gives_one_row_with_the_marker_as_before(world)
     (Gegenkonto-Seite): bei Betrag < 0 steht das Gegenkonto im Haben, das Feld „Konto“ im Soll (S)."""
     _out_bank, out_row, _in_bank, in_row = _book_transfer(world, form='mirror_legacy')
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
     assert _pairs(_export(world)) == [('1810', '1800', 'S')]
     assert _stamped(world.db) == {out_row}
 
@@ -1257,21 +1258,21 @@ def test_the_count_does_not_read_the_sign_of_a_legacy_mirror(world, sign):
     in_bank = _bank(world, world.b, '2026-03-10', '100.00')
     in_row = _mirror(world, in_bank, '2026-03-10', f'{100 * sign}.00', 1800, 1810, form='mirror_legacy')
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
 
 
 def test_a_mirror_row_without_a_form_counts_like_any_mirror_between_two_own_accounts(world):
     """Eine per Roh-SQL angelegte Zeile ohne Form: ``is_mirror_row`` gilt für sie, die Beine folgen den Bankbewegungen."""
     _out_bank, out_row, _in_bank, in_row = _book_transfer(world)
     _execute(world.db, 'UPDATE Bookings SET EntryForm = NULL WHERE ID IN (?, ?)', (out_row, in_row))
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
 
 
 def test_the_count_does_not_touch_the_form_of_a_legacy_mirror(world):
     _out_bank, out_row, _in_bank, _in_row = _book_transfer(world, form='mirror_legacy')
     before = _dump(world.db)
 
-    assert len(world.db.duplicate_transfer_rows()) == 1
+    assert len(omitted_transfer_rows(world.db)) == 1
 
     assert _dump(world.db) == before
     assert world.db.get_booking_by_id(out_row)[22] == 'mirror_legacy'
@@ -1289,7 +1290,7 @@ def test_a_partial_mirror_in_a_split_is_counted_with_its_own_amount(world):
     in_bank = _bank(world, world.b, '2026-03-10', '100.00')
     in_row = _mirror(world, in_bank, '2026-03-10', '100.00', 1800, 1810)
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
     assert sorted(_pairs(_export(world))) == [('1810', '1800', 'S'), ('6815', '1800', 'S')]
     assert out_row in _stamped(world.db)
 
@@ -1301,7 +1302,7 @@ def test_a_transfer_between_a_bank_and_the_cash_account_is_one_row(world):
     einmal im Stapel."""
     _out_bank, _out_row, _in_bank, in_row = _book_transfer(world, amount='200.00', in_account=world.cash, in_number=1600)
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
     assert _pairs(_export(world)) == [('1600', '1800', 'S')]
 
 
@@ -1313,8 +1314,8 @@ def test_a_transfer_through_the_clearing_account_stays_two_rows_and_nothing_is_r
     in_bank = _bank(world, world.b, '2026-03-10', '100.00')
     _mirror(world, in_bank, '2026-03-10', '100.00', 1460, 1810)
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert world.db.find_unbooked_bank_movements(*PERIOD) == []
+    assert omitted_transfer_rows(world.db) == set()
+    assert world.db.check_transfers(*PERIOD).unbooked == []
     assert sorted(_pairs(_export(world))) == [('1460', '1800', 'S'), ('1460', '1810', 'H')]
 
 
@@ -1323,7 +1324,7 @@ def test_a_cash_account_that_still_carries_1460_behaves_like_any_own_account(wor
     _execute(world.db, 'UPDATE Accounts SET SKRAccount = 1460 WHERE ID = ?', (world.cash,))
     _out_bank, _out_row, _in_bank, in_row = _book_transfer(world, amount='50.00', in_account=world.cash, in_number=1460)
 
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
     assert _pairs(_export(world)) == [('1460', '1800', 'S')]
 
 
@@ -1335,8 +1336,8 @@ def test_two_accounts_with_the_same_number_take_no_part_and_their_movements_are_
     _book_transfer(world)
     lonely = _bank(world, third, '2026-03-11', '100.00')
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert [row[0] for row in world.db.find_unbooked_bank_movements(*PERIOD)] == [lonely]
+    assert omitted_transfer_rows(world.db) == set()
+    assert [row[0] for row in world.db.check_transfers(*PERIOD).unbooked] == [lonely]
     assert len(_export_confirmed(world)) == 2                                      # beide Sätze des Übertrags bleiben
 
 
@@ -1357,8 +1358,8 @@ def test_two_equal_transfers_each_booked_on_one_side_only_keep_both_entries_and_
     b2 = _bank(world, world.b, day_two, '500.00')
     d2 = _mirror(world, b2, day_two, '500.00', 1800, 1810)
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert sorted(row[0] for row in world.db.find_unbooked_bank_movements(*PERIOD)) == sorted([a2, b1])
+    assert omitted_transfer_rows(world.db) == set()
+    assert sorted(row[0] for row in world.db.check_transfers(*PERIOD).unbooked) == sorted([a2, b1])
     rows = _export_confirmed(world)
     assert len(rows) == 2 and {k1, d2} <= _stamped(world.db)
     assert _balances(rows) == {1800: -100_000, 1810: 100_000}                       # stimmt mit den Bankbewegungen überein
@@ -1376,8 +1377,8 @@ def test_two_equal_transfers_booked_on_one_side_only_beyond_the_window_name_the_
     b2 = _bank(world, world.b, '2026-03-10', '500.00')
     d2 = _mirror(world, b2, '2026-03-10', '500.00', 1800, 1810)
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert [row[0] for row in world.db.find_unbooked_bank_movements(*PERIOD)] == [b1, a2]
+    assert omitted_transfer_rows(world.db) == set()
+    assert [row[0] for row in world.db.check_transfers(*PERIOD).unbooked] == [b1, a2]
     assert world.db.check_transfers(*PERIOD).doubtful == [(d2, '2026-03-10', Decimal('500.00'))]
     rows = _export_confirmed(world)
     assert len(rows) == 2 and _balances(rows) == {1800: -100_000, 1810: 100_000}
@@ -1392,7 +1393,7 @@ def test_two_equal_transfers_booked_on_one_side_only_beyond_the_neighbourhood_ar
     b2 = _bank(world, world.b, '2026-03-17', '500.00')
     _mirror(world, b2, '2026-03-17', '500.00', 1800, 1810)
 
-    assert world.db.check_transfers(*PERIOD).doubtful == [] and world.db.find_unbooked_bank_movements(*PERIOD) == []
+    assert world.db.check_transfers(*PERIOD).doubtful == [] and world.db.check_transfers(*PERIOD).unbooked == []
     rows = _export(world)
     assert len(rows) == 2 and _balances(rows) == {1800: -100_000, 1810: 100_000}
 
@@ -1404,8 +1405,8 @@ def test_a_free_payment_next_to_a_transfer_booked_on_both_sides_blocks_the_merge
     _out_bank, _out_row, _in_bank, _in_row = _book_transfer(world, amount='500.00', day_out='2026-03-02')
     payment = _bank(world, world.a, '2026-03-04', '-500.00')
 
-    assert world.db.duplicate_transfer_rows() == set()
-    assert [row[0] for row in world.db.find_unbooked_bank_movements(*PERIOD)] == [payment]
+    assert omitted_transfer_rows(world.db) == set()
+    assert [row[0] for row in world.db.check_transfers(*PERIOD).unbooked] == [payment]
     assert len(_export_confirmed(world)) == 2                                       # beide Spiegel bleiben (eine Doppelung, die nicht verloren geht)
 
 
@@ -1431,7 +1432,7 @@ def test_the_same_payment_blocks_the_merge_only_within_fourteen_days_of_the_tran
     die am 17.3. nicht mehr – dann fällt der Eingangs-Satz weg."""
     _out_bank, _out_row, _in_bank, in_row = _book_transfer(world, amount='500.00', day_out='2026-03-02')
     _bank(world, world.a, payment_day, '-500.00')
-    assert world.db.duplicate_transfer_rows() == (set() if blocks else {in_row})
+    assert omitted_transfer_rows(world.db) == (set() if blocks else {in_row})
 
 
 def test_outgoing_1_and_4_march_incoming_3_and_8_march_are_one_section_and_both_incoming_entries_fall_away(world):
@@ -1440,7 +1441,7 @@ def test_outgoing_1_and_4_march_incoming_3_and_8_march_are_one_section_and_both_
     for out_day, in_day in (('2026-03-01', '2026-03-03'), ('2026-03-04', '2026-03-08')):
         _book_transfer(world, day_out=out_day, day_in=in_day)
 
-    assert len(world.db.duplicate_transfer_rows()) == 2
+    assert len(omitted_transfer_rows(world.db)) == 2
     rows = _export(world)
     assert _pairs(rows) == [('1810', '1800', 'S'), ('1810', '1800', 'S')]
     assert _balances(rows) == {1800: -20_000, 1810: 20_000}
@@ -1451,7 +1452,7 @@ def test_outgoing_1_and_4_march_incoming_3_and_11_march_are_still_one_section(wo
     for out_day, in_day in (('2026-03-01', '2026-03-03'), ('2026-03-04', '2026-03-11')):
         _book_transfer(world, day_out=out_day, day_in=in_day)
 
-    assert len(world.db.duplicate_transfer_rows()) == 2
+    assert len(omitted_transfer_rows(world.db)) == 2
     assert _balances(_export(world)) == {1800: -20_000, 1810: 20_000}
 
 
@@ -1464,7 +1465,7 @@ def test_an_incoming_entry_more_than_the_window_after_the_last_outgoing_one_stay
     _book_transfer(world, day_out='2026-03-01', day_in='2026-03-03')
     _out_bank, _out_row, _in_bank, late_in_row = _book_transfer(world, day_out='2026-03-04', day_in='2026-03-12')
 
-    omitted = world.db.duplicate_transfer_rows()
+    omitted = omitted_transfer_rows(world.db)
     assert len(omitted) == 1 and late_in_row not in omitted
     assert world.db.check_transfers(*PERIOD).doubtful == [(late_in_row, '2026-03-12', Decimal('100.00'))]
     rows = _export_confirmed(world)
@@ -1478,7 +1479,7 @@ def test_an_incoming_entry_beyond_the_neighbourhood_stays_in_the_stack_without_a
     _book_transfer(world, day_out='2026-03-01', day_in='2026-03-03')
     _out_bank, _out_row, _in_bank, late_in_row = _book_transfer(world, day_out='2026-03-04', day_in='2026-03-20')
 
-    assert late_in_row not in world.db.duplicate_transfer_rows()
+    assert late_in_row not in omitted_transfer_rows(world.db)
     assert world.db.check_transfers(*PERIOD).doubtful == []
     assert _balances(_export(world)) == {1800: -30_000, 1810: 30_000}
 
@@ -1489,14 +1490,14 @@ def test_an_incoming_entry_beyond_the_neighbourhood_stays_in_the_stack_without_a
 def test_dates_inside_the_window_form_one_section(world, offset):
     day_in = (date(2026, 3, 10) + timedelta(days=offset)).isoformat()
     _out_bank, _out_row, _in_bank, in_row = _book_transfer(world, day_in=day_in)
-    assert world.db.duplicate_transfer_rows() == {in_row}
+    assert omitted_transfer_rows(world.db) == {in_row}
 
 
 @pytest.mark.parametrize('offset', [TRANSFER_DAY_WINDOW + 1, -TRANSFER_DAY_WINDOW - 1, 20])
 def test_dates_outside_the_window_leave_both_rows(world, offset):
     day_in = (date(2026, 3, 10) + timedelta(days=offset)).isoformat()
     _book_transfer(world, day_in=day_in)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 # ── Nichts fällt weg, was nicht zusammengehört ───────────────────────────────
@@ -1506,7 +1507,7 @@ def test_another_amount_is_no_group(world):
     _mirror(world, out_bank, '2026-03-10', '-100.00', 1810, 1800)
     in_bank = _bank(world, world.b, '2026-03-10', '100.01')
     _mirror(world, in_bank, '2026-03-10', '100.01', 1800, 1810)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 @pytest.mark.parametrize('sign', ['-', ''], ids=['zwei-Ausgaenge', 'zwei-Eingaenge'])
@@ -1515,7 +1516,7 @@ def test_two_movements_in_the_same_direction_form_no_group(world, sign):
     _mirror(world, first, '2026-03-10', f'{sign}100.00', 1810, 1800)
     second = _bank(world, world.b, '2026-03-10', f'{sign}100.00')
     _mirror(world, second, '2026-03-10', f'{sign}100.00', 1800, 1810)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 def test_two_movements_of_the_same_account_form_no_group(world):
@@ -1523,7 +1524,7 @@ def test_two_movements_of_the_same_account_form_no_group(world):
     _mirror(world, out_bank, '2026-03-10', '-100.00', 1810, 1800)
     in_bank = _bank(world, world.a, '2026-03-10', '100.00')
     _mirror(world, in_bank, '2026-03-10', '100.00', 1800, 1810)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 def test_the_accounts_of_the_rows_must_be_the_accounts_of_the_movements(world):
@@ -1532,39 +1533,39 @@ def test_the_accounts_of_the_rows_must_be_the_accounts_of_the_movements(world):
     _mirror(world, out_bank, '2026-03-10', '-100.00', 1810, 1800)
     in_bank = _bank(world, world.b, '2026-03-10', '100.00')
     _mirror(world, in_bank, '2026-03-10', '100.00', 1600, 1810)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 @pytest.mark.parametrize('form', ['purpose_first', 'liquid_first', 'transfer'])
 def test_a_row_that_is_no_mirror_never_counts(world, form):
     _book_transfer(world, form=form)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 def test_a_bank_account_without_skr_number_takes_no_part(world):
     world.db.insert_account('Ohne-SKR', 'Owner', 'DE00TRANSFER', 'BIC', 'Bank', is_cash=0, skr_account=None)
     account = next(a[0] for a in world.db.fetch_accounts() if a[1] == 'Ohne-SKR')
     _book_transfer(world, out_account=account)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 def test_a_movement_of_zero_never_counts(world):
     _book_transfer(world, amount='0.00')
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
 
 
 def test_the_count_only_reads_and_gives_the_same_result_every_time(world):
     _book_transfer(world)
     before = _dump(world.db)
-    first = world.db.duplicate_transfer_rows()
-    assert len(first) == 1 and world.db.duplicate_transfer_rows() == first
+    first = omitted_transfer_rows(world.db)
+    assert len(first) == 1 and omitted_transfer_rows(world.db) == first
     assert _dump(world.db) == before
 
 
 def test_without_transfers_the_set_is_empty_and_the_export_is_as_before(world):
     bank = _bank(world, world.a, '2026-03-10', '-50.00')
     _mirror(world, bank, '2026-03-10', '-50.00', 6815, 1800)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
     assert _pairs(_export(world)) == [('6815', '1800', 'S')]
 
 
@@ -1644,7 +1645,7 @@ def test_booking_the_outgoing_side_late_moves_the_transfer_into_the_stack_of_its
     _mirror(world, in_bank, '2026-04-01', '700.00', 1800, 1810)
     _expense(world, '2026-03-15')
 
-    assert world.db.find_unbooked_bank_movements('2026-03-01', '2026-03-31') == []   # gedeckt
+    assert world.db.check_transfers('2026-03-01', '2026-03-31').unbooked == []   # gedeckt
     assert _pairs(_export(world, ('2026-03-01', '2026-03-31'))) == [('6815', '1800', 'S')]
     assert _pairs(_export(world, ('2026-04-01', '2026-04-30'))) == [('1800', '1810', 'H')]
 
@@ -1699,7 +1700,7 @@ def test_control_the_sum_per_bank_account_in_the_stack_is_the_sum_of_its_bank_mo
         i = bank(world.b, 1810, '2026-02-26', '25.00'); _mirror(world, i, '2026-02-26', '25.00', 1800, 1810)
 
     assert world.db.find_unbalanced_splits('2026-02-01', '2026-02-28') == []
-    assert world.db.find_unbooked_bank_movements('2026-02-01', '2026-02-28') == []
+    assert world.db.check_transfers('2026-02-01', '2026-02-28').unbooked == []
     rows = _export(world, ('2026-02-01', '2026-02-28'))
     assert _balances(rows) == movements
 
@@ -1770,8 +1771,8 @@ def test_twenty_thousand_transfers_per_side_are_counted_by_the_database_methods_
     elapsed = time.perf_counter() - started
     assert len(check.omitted) == 20_000 and check.unbooked == [] and check.elsewhere == []
     assert elapsed < 15, f'{elapsed:.1f} s für 80 000 Zeilen'
-    assert len(world.db.duplicate_transfer_rows()) == 20_000
-    assert world.db.find_unbooked_bank_movements('2026-01-01', '2026-12-31') == []
+    assert len(omitted_transfer_rows(world.db)) == 20_000
+    assert world.db.check_transfers('2026-01-01', '2026-12-31').unbooked == []
 
 
 def test_twenty_thousand_possibly_doubled_transfers_are_named_by_the_database_method_in_seconds(world):

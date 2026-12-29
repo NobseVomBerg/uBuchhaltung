@@ -133,9 +133,6 @@ LAYOUT: tuple[LineSpec, ...] = (
     LineSpec('memo_balance', MEMO, 'Nachrichtlich: Veränderung laut Kontobewegungen', optional=True),
 )
 
-# Die Zeilen, unter denen sich die Konten aufklappen lassen (die Konten von ``financing_in_result`` kommen aus der BWA)
-ACCOUNT_KEYS = ('depreciation', 'disposals', 'noncash_other', 'financing_in_result', 'assets', 'financing', 'withdrawals', 'deposits', 'outside_other')
-
 # Die Zeilen, die ihre Werte aus dem Bericht der betriebswirtschaftlichen Auswertung nehmen: Schlüssel hier → Zeile dort
 BWA_LINES = {'result': 'result', 'financing_in_result': 'liabilities'}
 

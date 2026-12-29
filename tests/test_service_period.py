@@ -33,16 +33,16 @@ from db.invoice_lock import CLOSED_MESSAGE
 from db.invoice_versions import PROTOCOL_LABELS
 from db.invoices import SERVICE_PERIOD_MESSAGE, SERVICE_PERIOD_START_MESSAGE
 from export import pdf_document
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import correction_note_text
 from export.pdf_invoice import generate_invoice_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages import script_json
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import set_column
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.invoice_world import (build_world, columns, document_version, make_invoice, make_payload, protocol, run_sql, save, save_open, save_raw,
                                  set_invoice_status, snapshot)
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_correction import NO_NODE, _run_save_invoice, embedded_xml
 from tests.test_pdf_header_block import header_rows
 
@@ -438,7 +438,7 @@ def test_the_form_does_not_send_an_end_before_the_start(world, tmp_path):
 
 def ubl(w, invoice_id):
     db = w.db
-    text = XRechnungGenerator().generate_xml(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db)
+    text = generate_xrechnung(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db)
     return ET.fromstring(text.encode('utf-8'))
 
 

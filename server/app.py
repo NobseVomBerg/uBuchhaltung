@@ -820,7 +820,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         except Exception:
             self.close_connection = True          # halb weggelesen: der Rest darf nie als nächste Anfrage gelten
 
-    # ── Authentifizierung (TODO #4) ──────────────────────────────────────────
+    # ── Authentifizierung ────────────────────────────────────────────────────
     def _maybe_db(self):
         """Database() nur erzeugen, wenn sie auch genutzt werden darf: ``None``, solange
         die Installation nicht eingerichtet ist oder kein Benutzer gesetzt ist (kein
@@ -1395,22 +1395,21 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             location = f"{list_path}?{error_param}={quote(str(exc), safe='')}"
         self.respond(303, "", headers={"Location": location})
 
-    def _respond_form_result(self, result, location=None):
+    def _respond_form_result(self, result):
         """Antwort auf das Ergebnis eines Formular-Handlers ``(Status, Text)``. Bei Erfolg und bei einer Meldung auf der Seite
-        (303) ist der Text die Adresse der Weiterleitung – ``location`` ersetzt sie, wo die Route sie festlegt. Eine Ablehnung
+        (303) ist der Text die Adresse der Weiterleitung. Eine Ablehnung
         (ab 400: ungültige Anfrage, nichts gespeichert; 500: Fehler ohne Fehlertext) ist der Klartext im Body – sonst stünde
         er im ``Location``-Kopf, und der Browser zeigte eine leere Seite.
 
         Ein Formular, das ``appSubmit`` ohne Verlassen der Seite geschickt hat (Kopf ``X-App-Submit``), bekommt dieselbe Antwort als JSON – ``{"location"}``
         bzw. ``{"error"}`` mit dem Status der Ablehnung: Einer Weiterleitung folgte das Skript selbst, und der Browser lüde die Seite danach noch einmal."""
         status_code, text = result
-        target = text if location is None else location
         if self.headers.get('X-App-Submit'):
-            self._respond_json(status_code if status_code >= 400 else 200, {'error': text} if status_code >= 400 else {'location': target})
+            self._respond_json(status_code if status_code >= 400 else 200, {'error' if status_code >= 400 else 'location': text})
         elif status_code >= 400:
             self.respond(status_code, text, content_type="text/plain; charset=utf-8")
         else:
-            self.respond(status_code, "", headers={"Location": target})
+            self.respond(status_code, "", headers={"Location": text})
 
     def _post_action_routes(self, db, post_data=None):
         """Aktionen mit Seiteneffekt (Löschen, Umschalten, Lösen). Parameter stehen
@@ -1803,7 +1802,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     or route in _UPLOAD_PATHS):
                 self._respond_post_only()
                 return
-            if route == "/" or self.path == "/dashboard" or self.path.startswith("/dashboard?"):
+            if route in ("/", "/dashboard"):
                 if db.is_first_run():
                     self.respond(303, "", headers={"Location": "/setup"})
                     return
@@ -2053,8 +2052,6 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._send_invoice_document(_id_param(qs), 'pdf', "application/pdf",
                                             disposition=disposition, doc_type='quote')
                 return
-            elif route == "/dashboard":
-                self.respond(200, PageDashboard(db, view=stored_view(db), basis=stored_basis(db)))
             # ── Master Data (Stammdaten) ──────────────────────────────────
             elif route == "/masterdata":
                 # Die Query trägt nur das Ergebnis des Kastens „Dashboard“ (ein fester Schlüssel, nie ein Text aus der Adresse)
@@ -2352,7 +2349,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     target = ''
                 if (logo_extension(fname) and logo_extension(target)
                         and (target == base or target.startswith(base + os.sep)) and os.path.isfile(target)):
-                    self.serve_static_file(target, self.guess_content_type(target))
+                    self.serve_static_file(target, LOGO_CONTENT_TYPES[os.path.splitext(target)[1].lower()])
                 else:
                     self.respond(404, "Datei nicht gefunden.")
             elif self.path.startswith("/seed_data/private/"):
@@ -2367,7 +2364,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     target = ''
                 if (logo_extension(rel_path) and logo_extension(target)
                         and (target == base or target.startswith(base + os.sep)) and os.path.isfile(target)):
-                    self.serve_static_file(target, self.guess_content_type(target))
+                    self.serve_static_file(target, LOGO_CONTENT_TYPES[os.path.splitext(target)[1].lower()])
                 else:
                     self.respond(404, "Datei nicht gefunden.")
             else:
@@ -2417,17 +2414,6 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         except FileNotFoundError:
             self.respond(404, "Datei nicht gefunden.")
     
-    def guess_content_type(self, filename):
-        """Guess content type based on file extension"""
-        extension = os.path.splitext(filename)[1].lower()
-        if extension in LOGO_CONTENT_TYPES:
-            return LOGO_CONTENT_TYPES[extension]
-        elif extension == '.css':
-            return 'text/css'
-        elif extension == '.js':
-            return 'application/javascript'
-        else:
-            return 'application/octet-stream'
 
     def do_POST(self):
         if not self._gate():
@@ -2663,20 +2649,6 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path == "/backup/restore":
                 self._respond_form_result(handlers.handle_backup_restore(db, post_data))
             # ─────────────────────────────────────────────────────────────
-            # ──────────────────────────────────────────────────────────────
-            # ── Legacy POST Redirects (Compatibility) ─────────────────────
-            elif self.path == "/add_skr":
-                self._respond_form_result(handlers.handle_add_skr(db, post_data), "/masterdata/skr")
-            elif self.path == "/update_skr":
-                self._respond_form_result(handlers.handle_update_skr(db, post_data), "/masterdata/skr")
-            elif self.path == "/add_contact":
-                self._respond_form_result(handlers.handle_add_contact(db, post_data), "/masterdata/contacts")
-            elif self.path == "/update_contact":
-                self._respond_form_result(handlers.handle_update_contact(db, post_data), "/masterdata/contacts")
-            elif self.path == "/articles/add":
-                self._respond_form_result(handlers.handle_add_article(db, post_data))
-            elif self.path == "/articles/update":
-                self._respond_form_result(handlers.handle_update_article(db, post_data))
             # ──────────────────────────────────────────────────────────────
             elif self.path == "/execute_sql":
                 if not auth.sql_console_allowed():

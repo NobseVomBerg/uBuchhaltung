@@ -26,6 +26,7 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from decimal import Decimal
+from tests.shortcuts import dashboard
 
 D1, D2 = '2026-01-01', '2026-12-31'
 CASH_NUMBERS = (1600, 1460, None)           # Kasse mit 1600, mit dem Verrechnungskonto, ohne Nummer
@@ -558,19 +559,19 @@ def evaluate(db_path, date_from=D1, date_to=D2):
         datev_rows.append([booking_id, fields[0], fields[1], fields[6], fields[7], fields[8],
                            fields[10]])
 
-    def dashboard(account_ids):
-        totals = db.get_dashboard_totals(date_from, date_to, account_ids)
+    def figures(account_ids):
+        totals = dashboard(db, date_from, date_to, account_ids)[0]
         monthly = [[m['year_month'], f"{m['income']:.2f}", f"{m['private']:.2f}",
                     f"{m['expense']:.2f}"] + ([f"{m['transfers']:.2f}"] if 'transfers' in m else [])
-                   for m in db.get_dashboard_monthly(date_from, date_to, account_ids)]
+                   for m in dashboard(db, date_from, date_to, account_ids)[1]]
         return {'totals': {key: str(value) for key, value in sorted(totals.items())},
                 'monthly': monthly}
 
     return {
         'euer': euer(None), 'euer_cash': euer(cash_ids), 'euer_bank': euer(bank_ids[:1]),
         'datev': datev_rows,
-        'dashboard': dashboard(None), 'dashboard_cash': dashboard(cash_ids),
-        'dashboard_bank': dashboard(bank_ids[:1]),
+        'dashboard': figures(None), 'dashboard_cash': figures(cash_ids),
+        'dashboard_bank': figures(bank_ids[:1]),
         'unbalanced': [[row[0], row[1], str(row[2]), str(row[3])]
                        for row in db.find_unbalanced_splits(date_from, date_to)],
     }

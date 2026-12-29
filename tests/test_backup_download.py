@@ -11,7 +11,7 @@ dafür in ``server/backup.py`` steht.
 * Die Datei geht in Stücken aus dem offenen Deskriptor hinaus, nie ganz durch den Speicher; eine laufende Sicherung oder
   Wiederherstellung hält das Öffnen auf (nach kurzem Warten 409), nicht aber das Senden. Je Stück gilt eine Zeitgrenze, und
   die Antwort trägt ``no-store``.
-* ``create_backup`` räumt ein Teilarchiv weg, ``list_backups`` nennt weder Ordner noch Links.
+* ``create_backup`` räumt ein Teilarchiv weg, ``restorable_backups`` nennt weder Ordner noch Links.
 
 Alle Namen und Inhalte sind erfundene Testwerte; 7-Zip ist abgeschaltet (Archive entstehen als .zip).
 """
@@ -38,6 +38,7 @@ from server import backup as backup_mod
 from tests import installation
 from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, TIMEOUT, KeepAlive, get, own_origin, post
+from tests.shortcuts import backup_names
 
 NAME = '20260105_Backup.zip'
 MIGRATION = '20261120_vor_2.5.0_buch.db'
@@ -233,7 +234,7 @@ def test_a_link_in_backup_is_never_followed(server_port, auto_login):
     assert secret
     resp = get(server_port, url('20261120_Backup_9.zip'))
     assert resp.status == 404 and resp.text == backup_mod.DOWNLOAD_NOT_FOUND and secret not in resp.body
-    assert backup_mod.downloadable_backups(admin_dir()) == [] and backup_mod.list_backups(admin_dir()) == []
+    assert backup_mod.downloadable_backups(admin_dir()) == [] and backup_names(admin_dir()) == []
     assert '20261120_Backup_9.zip' not in get(server_port, '/miscellaneous').text
 
 
@@ -578,7 +579,7 @@ def test_list_backups_names_neither_folders_nor_links(tmp_path):
     os.makedirs(os.path.join(folder, '20261120_Backup_3.zip', 'innen'))
     make_symlink(NAME, os.path.join(folder, '20261120_Backup_9.zip'))                  # zeigt auf eine echte Sicherung
     make_symlink(os.path.join('..', 'gibtsnicht'), os.path.join(folder, '20261120_Backup_8.zip'))
-    assert backup_mod.list_backups(user_dir) == [NAME]
+    assert backup_names(user_dir) == [NAME]
 
 
 def test_restore_refuses_a_link_as_the_archive(tmp_path):
@@ -634,7 +635,7 @@ def test_an_archive_that_cannot_be_listed_leaves_nothing(tmp_path, monkeypatch):
         backup_mod.create_backup(user_dir, os.path.join(user_dir, 'buch.db'), 'all')
     assert calls == ['a', 'l']
     assert tree(os.path.join(user_dir, 'backup')) == []
-    assert backup_mod.list_backups(user_dir) == [] and backup_mod.downloadable_backups(user_dir) == []
+    assert backup_names(user_dir) == [] and backup_mod.downloadable_backups(user_dir) == []
 
 
 def test_a_failed_zip_run_leaves_no_partial_archive_and_keeps_other_files(tmp_path, monkeypatch):
@@ -707,7 +708,7 @@ def test_a_name_that_is_not_utf8_is_not_offered_and_does_not_cost_the_page(serve
         pytest.skip(f'das Dateisystem nimmt den Namen nicht an ({exc})')
     put(NAME, b'inhalt')
     assert [entry.name for entry in backup_mod.downloadable_backups(admin_dir())] == [NAME]
-    assert backup_mod.list_backups(admin_dir()) == [NAME]
+    assert backup_names(admin_dir()) == [NAME]
     assert get(server_port, '/miscellaneous').status == 200
     with pytest.raises(backup_mod.BackupNotFound):
         backup_mod.open_download(admin_dir(), os.fsdecode(b'2026_Backup_\xff.zip'))

@@ -48,6 +48,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from tests.fdb_builder import FdbBuilder, INT64, LONG, SHORT, TEXT, TIMESTAMP, Column
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import dashboard
 
 D1, D2 = '2026-01-01', '2026-12-31'
 PAYLOAD = '</script><img src=x onerror=alert(1)>'
@@ -111,7 +112,6 @@ def _euer(db, date_from=D1, date_to=D2):
 
 def test_fresh_database_has_one_cash_account_with_1600(tmp_db):
     assert _cash_accounts(tmp_db) == [('Kasse', 1600)]
-    assert tmp_db.get_account_id_by_skr(1600) == _cash_id(tmp_db)
 
 
 def test_fresh_chart_of_accounts_has_the_cash_accounts_1600_and_1610(tmp_db):
@@ -459,7 +459,7 @@ def test_changing_the_cash_number_after_an_import_would_turn_an_expense_into_inc
     db.import_wiso_csv(_csv(('6815', '1600', '18,35', 'KS-001', '401')))
 
     def state():
-        totals = db.get_dashboard_totals(D1, D2)
+        totals = dashboard(db, D1, D2)[0]
         return _datev(db), _euer(db), (totals['income'], totals['expense'])
 
     before = state()
@@ -662,7 +662,7 @@ def test_csv_cash_bookings_on_1600_of_a_fresh_database_get_the_sign_of_the_money
                              'KS-002': (_minor('50.00'), _minor('7.98'))}
     assert _euer(db) == {1406: Decimal('-2.93'), 6815: Decimal('-15.42'),
                          3806: Decimal('7.98'), 4400: Decimal('42.02')}
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     assert (totals['income'], totals['expense'], totals['bank_count']) == (50.0, -18.35, 2)
     assert _datev(db) == [('18,35', 'S', '6815', '1600', '401'), ('50,00', 'S', '1600', '4400', '401')]
 
@@ -698,7 +698,7 @@ def test_csv_booking_on_1600_keeps_the_raw_amount_when_no_cash_account_carries_1
     assert _datev(db) == [('18,35', 'S', '6815', '1600', '401'), ('50,00', 'S', '1600', '4400', '401'),
                           ('10,00', 'S', '6815', '1050', '0'), ('10,00', 'S', '6815', '1650', '0')]
     assert _euer(db) == {}                                  # keine Kasse führt 1600: in keiner Sektion
-    assert db.get_dashboard_totals(D1, D2)['bank_count'] == 0
+    assert dashboard(db, D1, D2)[0]['bank_count'] == 0
 
     again = db.import_wiso_csv(OLD_CASH_CSV)
 
@@ -815,7 +815,7 @@ def test_wiso_database_cash_bookings_on_1600_of_a_fresh_database_get_the_sign_of
     assert rows == [(6850, 1600), (1600, 4400), (6850, 1050)]
     assert _euer(db) == {1406: Decimal('-2.93'), 6850: Decimal('-15.42'),
                          3806: Decimal('7.98'), 4400: Decimal('42.02')}
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     assert (totals['income'], totals['expense'], totals['bank_count']) == (50.0, -18.35, 2)
     assert _datev(db) == [('18,35', 'S', '6850', '1600', '401'), ('50,00', 'S', '1600', '4400', '101'),
                           ('10,00', 'S', '6850', '1050', '0')]
@@ -889,7 +889,7 @@ def test_test_data_cash_booking_lives_on_1610_in_the_demo(tmp_path):
     assert _query(db, CASH_BOOKING) == [('Portokasse', 6815, 1610, to_minor(Decimal('-18.35')))]
     # 2022 enthält nur diese Buchung (das Szenario reicht zwei Jahre zurück): einmal in der EÜR …
     assert _euer(db, '2022-01-01', '2022-12-31') == {1406: Decimal('-2.93'), 6815: Decimal('-15.42')}
-    totals = db.get_dashboard_totals('2022-01-01', '2022-12-31')
+    totals = dashboard(db, '2022-01-01', '2022-12-31')[0]
     assert (totals['expense'], totals['income'], totals['bank_count']) == (-18.35, 0, 1)
     # … und das Verrechnungskonto kommt in der ganzen Demo nicht mehr vor
     assert _query(db, 'SELECT COUNT(*) FROM Bookings b WHERE b.COA_ID = ? OR b.CounterCOA_ID = ?',

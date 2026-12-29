@@ -3,10 +3,6 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: worktimes."""
 import sqlite3
-import os
-import json
-from decimal import Decimal
-from money import to_minor, from_minor
 
 
 class WorkTimesMixin:

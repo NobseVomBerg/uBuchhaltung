@@ -18,7 +18,7 @@ import pytest
 
 from export.pdf_invoice import generate_invoice_pdf
 from export.pdf_core import escape_pdf_string as _escape_pdf_string
-from export.xrechnung_invoice import XRechnungGenerator
+from tests.shortcuts import generate_xrechnung
 
 # ─────────────────────────────────────────────────────────────────────────────
 # XML namespaces used by XRechnung / UBL
@@ -196,12 +196,12 @@ class TestEscapePdfString:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestXRechnungXML:
-    """Tests for XRechnungGenerator.generate_xml()."""
+    """Tests for XRechnungGenerator."""
 
     def _xml(self, db, invoice_id):
         invoice = db.get_invoice_by_id(invoice_id)
         items = db.get_invoice_items(invoice_id)
-        return XRechnungGenerator().generate_xml(invoice, items)
+        return generate_xrechnung(invoice, items)
 
     # ── structural tests ──────────────────────────────────────────────────
 

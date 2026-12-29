@@ -35,9 +35,7 @@ from db.invoice_payments import ALREADY_REFUNDED_MESSAGE, STORNO_PAYMENT_MESSAGE
 from db.invoice_storno import (NO_COUNTER_BOOKING_HINT, REISSUE_FAILED_MESSAGE, REISSUE_NO_STORNO_MESSAGE,
                                REISSUE_NOT_CANCELLED_MESSAGE, REISSUE_STORNO_MESSAGE, Reissue)
 from db.numbering import NumberRangeError
-from export.cii_invoice import generate_cii
 from export.einvoice_model import build_einvoice, replacement_note, replacement_note_text
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages_contacts import PageContacts
 from server.pages_invoice import (PageInvoice, cancel_question, late_cancel_question, new_draft_question,
                                   reissue_question)
@@ -46,6 +44,7 @@ from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, get
 from tests.invoice_world import (add_payment, columns, make_invoice, make_payload, protocol, query_rows, run_sql, save,
                                  save_open, set_invoice_status, snapshot)
+from tests.shortcuts import generate_cii, generate_xrechnung, link_payment
 from tests.test_invoice_storno import (DEBTORS, NO_NODE, NO_SKONTO, ONE_ITEM, USER, WAITING, _node, at, balance,  # noqa: F401
                                        bookings_of, books, cancel, euer, items_of, pay, sent, sent_over_http,
                                        tables, world)
@@ -986,7 +985,7 @@ NOT_AUTOMATIC = not_moved(REASON_IMPORT)
 
 
 def test_an_import_allocation_without_postings_stays(world, monkeypatch):
-    """Eine Zuordnung ohne Sätze (WISO-Import, ``link_invoice_to_transaction``) lässt sich nicht sauber entfernen."""
+    """Eine Zuordnung ohne Sätze (WISO-Import, ``_link_payment``) lässt sich nicht sauber entfernen."""
     r1 = sent(world)
     add_payment(world, r1, 50.0)
     cancel(world, r1, '2026-07-02')
@@ -1103,7 +1102,7 @@ def test_the_hint_names_each_reason_once_in_a_fixed_order_with_the_total_of_what
     run_sql(db, 'UPDATE Accounts SET SKRAccount = NULL WHERE ID = ?', world.bank2)   # dieses Bankkonto: keine SKR-Nummer mehr
     add_payment(world, r1, 20.0)                                              # Import: bleibt
     another = db.insert_booking('2026-07-02', 5.0, booking_type='bank', account_id=world.bank)
-    db.link_invoice_to_transaction(r1, another, 5.0)                          # noch ein Import: derselbe Grund, einmal genannt
+    link_payment(db, r1, another, 5.0)                          # noch ein Import: derselbe Grund, einmal genannt
     cancel(world, r1, '2026-07-10')
     r2 = reissue(db, r1, monkeypatch)
 
@@ -1412,9 +1411,9 @@ def test_a_payment_whose_postings_are_not_exactly_what_the_app_writes_stays_unto
 
 
 def _stamped_like_a_datev_export(db, s):
-    """Der DATEV-Export stempelt sein Datum als Steuerdatum auf die exportierten Sätze – nicht auf die Bankzeile."""
-    db.update_bookings_date_tax_batch(
-        [row['ID'] for row in query_rows(db, 'SELECT ID FROM Bookings WHERE ParentBooking_ID = ?', s.booking)], '2026-08-03')
+    """Ein DATEV-Export stempelt sein Datum als Steuerdatum auf die exportierten Sätze, nicht auf die Bankzeile – hier ohne den Vermerk ``BookingExports``, wie ein
+    Export vor Schema 2010 ihn hinterließ."""
+    run_sql(db, "UPDATE Bookings SET DateTax = '2026-08-03' WHERE ParentBooking_ID = ?", s.booking)
 
 
 @pytest.mark.parametrize('change', [
@@ -1690,7 +1689,7 @@ def test_a_mix_moves_what_it_can_and_names_the_rest(world, monkeypatch):
 
 
 def test_a_negative_allocation_stays_and_only_the_credit_that_is_left_moves(world, monkeypatch):
-    """Negative Zuordnungen kennt nur der WISO-Import (``link_invoice_to_transaction``): Sie bleiben liegen und mindern das
+    """Negative Zuordnungen kennt nur der WISO-Import (``_link_payment``): Sie bleiben liegen und mindern das
     Guthaben – von 30,00 € Zahlung ziehen 20,00 € um, 10,00 € bleiben und gleichen die −10,00 € aus (Guthaben 0, nie negativ)."""
     r1 = sent(world)
     app_booking = pay(world, r1, 30.0)
@@ -2154,7 +2153,7 @@ def test_the_notes_of_a_replacement_stand_where_the_schemas_want_them(world, mon
     root = ET.fromstring(generate_cii(*documents(world, r2), db=world.db))
     document = root.find('rsm:ExchangedDocument', CII)
     assert [child.tag.split('}')[1] for child in document] == ['ID', 'TypeCode', 'IssueDateTime', 'IncludedNote']
-    ubl = ET.fromstring(XRechnungGenerator().generate_xml(*documents(world, r2), db=world.db))
+    ubl = ET.fromstring(generate_xrechnung(*documents(world, r2), db=world.db))
     assert [n.text for n in ubl.findall('cbc:Note', {'cbc': UBL['cbc']})] == [NOTE]      # der Zahlungshinweis ist ein anderes Note
 
 
@@ -2619,7 +2618,7 @@ def test_a_payment_moves_beside_an_assignment_without_a_row(world, monkeypatch):
     booking = db.insert_booking('2026-07-01', 200.0, booking_type='bank', account_id=world.bank, recipient_client=CUSTOMER_TEXT)
     ok, error = handlers.link_booking_to_invoice_capped(db, r1, booking, 50.0)
     assert ok, error
-    db.link_invoice_to_transaction(sent(world, number='ALT'), booking, 81.0)
+    link_payment(db, sent(world, number='ALT'), booking, 81.0)
     db.insert_booking('2026-07-01', 150.0, coa_id=db.get_coa_id_by_account_number(1800), counter_coa_id=db.get_coa_id_by_account_number(4400), booking_type='entry', parent_booking_id=booking)
     cancel(world, r1, '2026-07-02')
     r2 = reissue(db, r1, monkeypatch)

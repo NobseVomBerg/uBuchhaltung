@@ -21,7 +21,6 @@ gelegt. Gruppen, die der Nutzer pflegt, gibt es nicht (das wäre eine Schemaänd
 """
 import bisect
 import calendar
-import datetime
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -137,7 +136,6 @@ SIGN_TEXT = 'Kosten und Betriebsausgaben stehen positiv da; Erstattungen mindern
 PERCENT_TEXT = ('Ein Anteil bleibt leer, wenn seine Bezugsgröße null oder negativ ist; die Veränderung in % bleibt leer, '
                 'wenn der Vorjahreswert null ist.')
 UNASSIGNED_TEXT = 'Konten ohne Gruppe stehen unter „Nicht zugeordnet“ und zählen im Ergebnis wie in der EÜR.'
-INVALID_PERIOD_TEXT = 'Der gewählte Zeitraum ist ungültig – angezeigt wird der Vormonat.'
 TITLE = 'Betriebswirtschaftliche Auswertung'
 OUTSIDE_HEADING = 'Nicht im Ergebnis'
 
@@ -173,13 +171,6 @@ def bwa_periods(year: int, month: int) -> dict[str, tuple[str, str]]:
         return f'{y:04d}-{first_month:02d}-01', f'{y:04d}-{last_month:02d}-{last_day:02d}'
     return {'month': span(year, month, month), 'ytd': span(year, 1, month),
             'prev_month': span(year - 1, month, month), 'prev_ytd': span(year - 1, 1, month)}
-
-
-def default_month(today: datetime.date) -> tuple[int, int]:
-    """(Jahr, Monat), den die Seite ohne Angabe zeigt: der Vormonat – im Januar der Dezember des Vorjahres."""
-    if today.month == 1:
-        return today.year - 1, 12
-    return today.year, today.month - 1
 
 
 def month_label(year: int, month: int) -> str:

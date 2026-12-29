@@ -49,11 +49,11 @@ from export import einvoice_model, pdf_document as D
 from export.einvoice_model import build_einvoice, log_unflagged_rates, per_item_rates
 from export.pdf_invoice import generate_invoice_pdf
 from export.pdf_quote import generate_quote_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from money import format_de, from_minor, to_minor
 from tax_groups import MIXED_TAX_RATES, RateGroup, item_groups, item_rate, rate_groups
 from tests.document_helpers import set_column
 from tests.invoice_world import build_world, columns, make_payload, query_rows, save
+from tests.shortcuts import generate_xrechnung
 from tests.single_rate_helpers import cii_facts, content_streams, embedded_xml, ubl_facts
 
 USER = 'anna'
@@ -1150,7 +1150,7 @@ def test_the_embedded_cii_of_a_mixed_invoice_has_two_tax_groups_and_follows_the_
 def test_the_ubl_of_a_mixed_invoice_has_two_tax_subtotals_and_follows_the_rules_of_the_norm(world):
     iid = mixed_invoice(world, many_positions())
     stored = columns(world.db, iid)
-    xml = XRechnungGenerator().generate_xml(world.db.get_invoice_by_id(iid), world.db.get_invoice_items(iid)).encode('utf-8')
+    xml = generate_xrechnung(world.db.get_invoice_by_id(iid), world.db.get_invoice_items(iid)).encode('utf-8')
     root = ET.fromstring(xml)
     facts = ubl_facts(xml)
 

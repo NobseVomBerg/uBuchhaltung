@@ -39,6 +39,7 @@ from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009)
+from tests.shortcuts import link_payment
 
 NEW_COLUMNS = ['ServiceDateEnd', 'PaymentMeans', 'QuoteStatusBefore']
 LATER_COLUMNS = ['SellerWebsite']                   # seit 2.15.0 dahinter (test_website_schema_2015.py)
@@ -109,7 +110,7 @@ def stock(tmp_path):
     quote = add_document(db, '26A001', 'quote', own, customer, status='sent')
     assert db.convert_quote_to_invoice(quote, today=DAY)
     bank = db.insert_booking('2026-07-01', 119.0, booking_type='bank')
-    db.link_invoice_to_transaction(paid, bank, 119.0)
+    link_payment(db, paid, bank, 119.0)
     entry = db.insert_booking('2026-07-02', -20.0, booking_type='entry', document_number='ER-1', text='Porto')
     with closing(sqlite3.connect(path)) as con:
         con.execute("UPDATE Bookings SET SourceGroup = 'sg-1' WHERE ID IN (?, ?)", (bank, entry))
@@ -595,9 +596,13 @@ def test_get_bank_details_reads_again_what_the_sql_console_may_have_written(tmp_
 
 # ── Der Bestand für die Duplikatprüfung ──────────────────────────────────────
 
+def _account_id(db, skr_account):
+    return next(row[0] for row in db.fetch_accounts() if row[7] == skr_account)
+
+
 def test_bank_stock_lists_each_booking_with_its_reference_in_id_order(tmp_db):
     tmp_db.insert_account('Giro', 'Eigene Firma', 'DE89370400440532013000', 'COBADEFFXXX', 'Testbank', skr_account=1800)
-    account = tmp_db.get_account_id_by_skr(1800)
+    account = _account_id(tmp_db, 1800)
     first = tmp_db.insert_booking('2026-07-02', -12.5, account_id=account, booking_type='bank', bank_details={'bank_ref': 'A-1'})
     second = tmp_db.insert_booking('2026-07-02', -12.5, account_id=account, booking_type='bank')
     third = tmp_db.insert_booking('2026-07-02', -12.5, account_id=account, booking_type='bank', bank_details={'bank_ref': 'C-3'})
@@ -610,11 +615,10 @@ def test_bank_stock_lists_each_booking_with_its_reference_in_id_order(tmp_db):
     assert tmp_db.bank_stock('2026-07-02', -12.5, account) == [(first, 'A-1'), (second, ''), (third, '')]
 
 
-def test_bank_stock_has_the_same_length_as_check_booking_exists(tmp_db):
-    """Dieselbe Bedingung (Datum, Betrag, Konto) – ``check_booking_exists`` bleibt die Zählung, die WISO-Import und Importvorschau kennen."""
+def test_bank_stock_counts_by_date_amount_and_account_only(tmp_db):
     tmp_db.insert_account('Giro', 'Eigene Firma', 'DE89370400440532013000', 'COBADEFFXXX', 'Testbank', skr_account=1800)
     tmp_db.insert_account('Zweitkonto', 'Eigene Firma', 'DE02200505501015871393', 'HASPDEHHXXX', 'Testbank', skr_account=1810)
-    giro, other = tmp_db.get_account_id_by_skr(1800), tmp_db.get_account_id_by_skr(1810)
+    giro, other = _account_id(tmp_db, 1800), _account_id(tmp_db, 1810)
     tmp_db.insert_booking('2026-07-02', -12.5, account_id=giro, booking_type='bank', bank_details={'bank_ref': 'A-1'})
     tmp_db.insert_booking('2026-07-02', -12.5, account_id=giro, booking_type='bank')
     tmp_db.insert_booking('2026-07-02', -12.5, account_id=giro, booking_type='entry')               # jede Buchungsart des Kontos zählt
@@ -623,10 +627,9 @@ def test_bank_stock_has_the_same_length_as_check_booking_exists(tmp_db):
     tmp_db.insert_booking('2026-07-03', -12.5, account_id=giro, booking_type='bank')
     tmp_db.insert_booking('2026-07-02', -12.5, booking_type='bank')                                 # ohne Konto
 
-    for key in [('2026-07-02', -12.5, giro), ('2026-07-02', -12.5, other), ('2026-07-02', 12.5, giro), ('2026-07-03', -12.5, giro),
-                ('2026-07-04', -12.5, giro), ('2026-07-02', -12.5, None), ('2026-07-02', 0, giro), ('2026-07-02', None, giro)]:
-        assert len(tmp_db.bank_stock(*key)) == tmp_db.check_booking_exists(*key), key
-    assert len(tmp_db.bank_stock('2026-07-02', -12.5, giro)) == 3
+    for key, count in [(('2026-07-02', -12.5, giro), 3), (('2026-07-02', -12.5, other), 1), (('2026-07-02', 12.5, giro), 1), (('2026-07-03', -12.5, giro), 1),
+                       (('2026-07-04', -12.5, giro), 0), (('2026-07-02', -12.5, None), 0), (('2026-07-02', 0, giro), 0), (('2026-07-02', None, giro), 0)]:
+        assert len(tmp_db.bank_stock(*key)) == count, key
 
 
 # ── „Exportiert“ ─────────────────────────────────────────────────────────────
@@ -662,15 +665,9 @@ def test_a_second_export_changes_the_tax_date_as_before_but_never_the_first_expo
 
     tmp_db.mark_datev_export([one, two], '2026-09-15')
 
-    assert _tax_dates(tmp_db) == {one: '2026-09-15', two: '2026-09-15'}                       # das Steuerdatum wie bei ``update_bookings_date_tax_batch``
+    assert _tax_dates(tmp_db) == {one: '2026-09-15', two: '2026-09-15'}                       # das Steuerdatum bei jedem Export
     exports = _exports(tmp_db)
     assert exports[one] == '2026-08-01 10:00:00' and two in exports and exports[two] != '2026-08-01 10:00:00'       # nur der erste Export zählt
-
-
-def test_update_bookings_date_tax_batch_stays_and_marks_nothing(tmp_db):
-    one, = _entries(tmp_db, 1)
-    tmp_db.update_bookings_date_tax_batch([one], '2026-08-01')
-    assert _tax_dates(tmp_db) == {one: '2026-08-01'} and _exports(tmp_db) == {}
 
 
 def test_mark_datev_export_with_nothing_to_mark_changes_nothing(tmp_db):
@@ -679,7 +676,7 @@ def test_mark_datev_export_with_nothing_to_mark_changes_nothing(tmp_db):
     assert _tax_dates(tmp_db) == {one: None} and _exports(tmp_db) == {}
 
 
-def test_mark_datev_export_ignores_an_id_without_a_booking_like_the_old_batch_did(tmp_db):
+def test_mark_datev_export_ignores_an_id_without_a_booking(tmp_db):
     one, = _entries(tmp_db, 1)
     tmp_db.mark_datev_export([one, 99999], '2026-08-01')
     assert _tax_dates(tmp_db) == {one: '2026-08-01'} and sorted(_exports(tmp_db)) == [one]

@@ -30,13 +30,13 @@ import pdfplumber
 import pytest
 
 import server.handlers as handlers
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import build_einvoice, einvoice_gaps, payment_terms_text
 from export.pdf_invoice import generate_invoice_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages_invoice import PageInvoice
 from tests.golden_cases import make_case
 from tests.invoice_world import columns, make_invoice, make_payload, run_sql, save, save_raw
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_storno import USER, at, cancel, sent, world  # noqa: F401  (world: Fixture)
 
 CBC = 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'
@@ -72,7 +72,7 @@ def _model(db, iid):
 
 
 def _ubl(db, iid):
-    xml = XRechnungGenerator().generate_xml(db.get_invoice_by_id(iid), db.get_invoice_items(iid), db=db)
+    xml = generate_xrechnung(db.get_invoice_by_id(iid), db.get_invoice_items(iid), db=db)
     return ET.fromstring(xml.encode('utf-8'))
 
 

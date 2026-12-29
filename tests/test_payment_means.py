@@ -28,17 +28,17 @@ import userctx
 from db import invoice_storno
 from db.invoice_lock import InvoiceLocked
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_INVALID
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import (CARD_XRECHNUNG_GAP, PAYMENT_MEANS_UNREADABLE_GAP, SCOPE_EN16931, SCOPE_XRECHNUNG, Gap, build_einvoice,
                                    einvoice_gaps, gap_texts)
 from export.invoice_files import generate_invoice_documents
 from export.pdf_invoice import generate_invoice_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import set_column
 from tests.dom_helpers import Dom
 from tests.golden_cases import CASES, make_case
 from tests.invoice_world import build_world, columns, make_invoice, make_payload, run_sql, save, save_raw, set_invoice_status, snapshot
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_golden_invoice_outputs import pdf_layout_text
 
 USER = 'anna'
@@ -84,7 +84,7 @@ def cii(w, invoice_id):
 
 def ubl(w, invoice_id):
     db = w.db
-    text = XRechnungGenerator().generate_xml(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db)
+    text = generate_xrechnung(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db)
     return ET.fromstring(text.encode('utf-8'))
 
 
@@ -443,7 +443,7 @@ def test_the_pdf_page_is_the_same_whatever_the_payment_means(world):
 
 def outputs(db, invoice_id):
     return (generate_cii(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db),
-            XRechnungGenerator().generate_xml(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db),
+            generate_xrechnung(db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id), db),
             pdf_layout_text(generate_invoice_pdf(db, invoice_id)[0]))
 
 

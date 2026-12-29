@@ -27,6 +27,7 @@ from db.invoice_payments import skonto_limit, skonto_moved_by_rate
 from tax_groups import item_groups
 from tests import liquidity_helpers as liq
 from tests import susa_helpers as helpers
+from tests.shortcuts import dashboard
 from tests.test_skonto_mixed_booking import FREE, NUMBER, PLAIN_19, PLAIN_7, REDUCED, account, entry, free, mixed_invoice
 from tests.test_skonto_reports import RANGE, check_every_probe, datev_rows, ending, findings, invoice_of, minor, pay, raw
 from tests.test_skonto_reports import db  # noqa: F401  (Fixture: Testdatenbank mit zwei Bankkonten)
@@ -258,7 +259,7 @@ def test_the_books_of_the_mixed_invoice_equal_those_of_two_invoices_with_one_rat
 def test_the_dashboard_counts_the_money_received_as_income(db, receivable):
     world(db, receivable=receivable)
 
-    totals, _monthly = db.get_dashboard('2025-04-01', '2025-04-30')
+    totals, _monthly = dashboard(db, '2025-04-01', '2025-04-30')
 
     assert (round(totals['income'], 2), totals['expense'], totals['private'], totals['transfers'], round(totals['balance'], 2), totals['unlinked_count']) == (
         169.05, 0, 0, 0, 169.05, 0)

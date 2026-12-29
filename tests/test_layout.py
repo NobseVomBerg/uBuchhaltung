@@ -30,6 +30,7 @@ from db import Database
 from server import app as server_app
 from tests import installation
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import password_ok
 from tests.test_backup_download import make_symlink
 from tests.installation import PASSWORD, forget_config_cache, read_config, tree, write_config
 
@@ -274,7 +275,7 @@ def test_migrate_creates_the_administrator_and_switches_the_automatic_login_on(l
 
 def test_the_administrator_password_is_unknown(legacy, logs):
     _migrate(logs)
-    assert not any(auth.authenticate("admin", guess) for guess in ("", "admin", PASSWORD, "geheim"))
+    assert not any(password_ok("admin", guess) for guess in ("", "admin", PASSWORD, "geheim"))
 
 
 def test_migrate_logs_the_move_the_path_count_and_the_automatic_login(legacy, logs):
@@ -482,7 +483,7 @@ def test_a_taken_user_name_gives_admin2(style, logs):
     assert os.path.isfile(_new("buch.db", user="admin2"))
     assert read_config()["auto_login"] == "admin2"
     assert auth.auto_login_user() == "admin2"
-    assert auth.authenticate("admin", PASSWORD) is True            # der vorhandene Benutzer bleibt
+    assert password_ok("admin", PASSWORD) is True            # der vorhandene Benutzer bleibt
 
 
 def test_a_taken_directory_gives_admin2_and_stays_untouched(style, logs):

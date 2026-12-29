@@ -32,6 +32,7 @@ import pytest
 
 from server import handlers
 from tests.datev_helpers import confirmed_export, datev_post, is_confirm_redirect, message_of
+from tests.shortcuts import omitted_transfer_rows
 
 PERIOD = ('2026-03-01', '2026-03-31')
 SUFFIX = ' Bitte bestätigen, um trotzdem zu exportieren.'
@@ -413,7 +414,7 @@ def test_a_far_gap_in_a_standing_order_blocks_the_whole_series_and_the_hint_name
         '2026-03-02 50,00 EUR; 2026-03-09 50,00 EUR; 2026-03-16 50,00 EUR; 2026-03-23 50,00 EUR; 2026-03-30 50,00 EUR'
         + END_MANY + TRIGGER.format('2025-02-10', '50,00') + SUFFIX)
     rows = _stack(world)
-    assert len(rows) == 11 and _balance(rows, 1810) == 50_000 and world.db.duplicate_transfer_rows() == set()      # die Grenze: doppelt, gemeldet
+    assert len(rows) == 11 and _balance(rows, 1810) == 50_000 and omitted_transfer_rows(world.db) == set()      # die Grenze: doppelt, gemeldet
 
 
 def test_the_series_merges_again_when_the_missing_entry_is_booked(world):
@@ -422,7 +423,7 @@ def test_the_series_merges_again_when_the_missing_entry_is_booked(world):
     _execute(world.db, 'DELETE FROM Bookings WHERE ID = ?', (chain[5][2],))
     assert is_confirm_redirect(_handler(world, *PERIOD))
     _book(world, chain[5][2] - 1, chain[5][0].isoformat(), '-50.00', 1810, 1800)                  # die Bankbewegung davor: ihr Satz wird neu gebucht
-    assert len(world.db.duplicate_transfer_rows()) == 100
+    assert len(omitted_transfer_rows(world.db)) == 100
     assert len(_rows_of(_handler(world, *PERIOD))) == 6
 
 
@@ -539,7 +540,7 @@ def test_an_entry_with_a_date_that_is_no_iso_day_takes_no_part_and_nothing_is_lo
     Eingangs-Satz fällt nicht weg, sondern wird (als möglicherweise doppelt) genannt. Läse die Rechnung das Datum nachsichtig, legte
     sie den Eingangs-Satz zusammen, obwohl der Ausgangs-Satz mit diesem Datum nicht im Stapel steht: Der ganze Übertrag fehlte."""
     in_row = _transfer_with_one_date(world, date_text)
-    assert world.db.duplicate_transfer_rows() == set()
+    assert omitted_transfer_rows(world.db) == set()
     check = world.db.check_transfers(*PERIOD)
     assert [entry[0] for entry in check.doubtful] == [in_row] and check.trigger == ('2026-03-05', Decimal('300'))
     assert check.unbooked == []
@@ -565,7 +566,7 @@ def test_a_border_date_does_not_make_the_export_fail(world, target, border):
         assert is_confirm_redirect(result), result
         assert 'Error' not in message_of(result) and 'datetime' not in message_of(result) and 'Traceback' not in message_of(result)
         rows = _stack(world)
-    assert rows and world.db.duplicate_transfer_rows() == set()
+    assert rows and omitted_transfer_rows(world.db) == set()
 
 
 def test_a_text_amount_outside_the_period_does_not_make_the_export_fail(world):
@@ -574,7 +575,7 @@ def test_a_text_amount_outside_the_period_does_not_make_the_export_fail(world):
     _execute(world.db, 'UPDATE Bookings SET Amount = ? WHERE ID = ?', ('abc', old))
     _expense(world, '2026-03-10')
     rows = _rows_of(_handler(world, *PERIOD))
-    assert len(rows) == 1 and world.db.duplicate_transfer_rows() == set()
+    assert len(rows) == 1 and omitted_transfer_rows(world.db) == set()
 
 
 def test_a_text_amount_with_a_child_outside_the_period_does_not_take_part_either(world):
@@ -584,7 +585,7 @@ def test_a_text_amount_with_a_child_outside_the_period_does_not_take_part_either
     _execute(world.db, 'UPDATE Bookings SET Amount = ? WHERE ID = ?', ('abc', old))
     _out_booked(world, '2026-03-05', '300.00')
     _in_booked(world, '2026-03-06', '300.00')
-    assert len(world.db.duplicate_transfer_rows()) == 1
+    assert len(omitted_transfer_rows(world.db)) == 1
     assert len(_rows_of(_handler(world, *PERIOD))) == 1
 
 
@@ -592,7 +593,7 @@ def test_a_text_amount_without_a_child_in_the_period_is_not_listed_and_does_not_
     bad = _bank(world, world.a, '2026-03-10', '-10.00')
     _execute(world.db, 'UPDATE Bookings SET Amount = ? WHERE ID = ?', ('abc', bad))
     _expense(world, '2026-03-11')
-    assert world.db.find_unbooked_bank_movements(*PERIOD) == []
+    assert world.db.check_transfers(*PERIOD).unbooked == []
     assert len(_rows_of(_handler(world, *PERIOD))) == 1
 
 

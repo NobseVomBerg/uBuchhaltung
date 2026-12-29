@@ -38,8 +38,6 @@ PAUSE_TEXT_MAX_LENGTH = 300
 LOCATION_MAX_LENGTH = 200
 
 WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
-MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
-          'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez']
 
 # Spaltenindizes WorkTimes-Row
 #   0 ID, 1 PersonID, 2 Date, 3 Kind, 4 CustomerID, 5 StartTime, 6 EndTime,
@@ -450,7 +448,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     s += '</table></div>'
 
     # RECHTS: Formular
-    s += _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qs(), filter_text)
+    s += _worktime_form(person_id, date_from, date_to, customers, filter_text)
 
     s += '</div><!-- Ende grid2Cols -->'
 
@@ -509,7 +507,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     return s
 
 
-def _worktime_form(db, person_id, date_from, date_to, customers, edit_id, qstr, filter_text=''):
+def _worktime_form(person_id, date_from, date_to, customers, filter_text=''):
     """Eingabeformular (rechte Spalte) mit Button-Leiste oben + PDF-Export. ``filter_text`` ist der Kundenfilter der Seite
     (leer = keiner); das versteckte Feld ``customer`` bringt ihn beim Speichern mit zurück."""
     customer_opts = '<option value="">– kein Kunde –</option>'

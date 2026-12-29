@@ -689,11 +689,6 @@ def _fdb_bank_items(result):
     return items
 
 
-def _fdb_bank_lines(result):
-    """Die Zeilen aus :func:`_fdb_bank_items` hintereinander als HTML."""
-    return ''.join(html for _kind, html in _fdb_bank_items(result))
-
-
 def _fdb_bank_summary(result):
     """Die eine Zeile zu den Bankbewegungen, die im Ergebnis des Imports immer zu sehen ist: nur die Zählungen; leer ohne neue Bewegungen."""
     movements = _result_count(result.get('bank_movements'))
@@ -833,8 +828,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     ``msg``: die Meldung einer Weiterleitung (``?msg=``, vom Server schon einmal dekodiert; höchstens ``MSG_MAX_LENGTH`` Zeichen).
     Sie steht nur als JSON im Skriptblock ``miscMsg`` (``script_json``), die Skripte der Kästen zeigen sie über ``textContent``
     bzw. ``appMsg`` – nie als HTML."""
-    import urllib.parse
-    from urllib.parse import parse_qs, urlparse
     from server.pages import script_json as _script_json
     s = Header1('miscellaneous')
     s += Header2()
@@ -994,7 +987,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s += '\t<div class="rectRounded">'
     # ── WISO Mein Büro Import ─────────────────────────────────────────────────
     import json as _json, os as _os
-    from urllib.parse import parse_qs as _parse_qs, urlparse as _urlparse
 
     # Letztes Import-Ergebnis einlesen (falls vorhanden)
     _result_path = _os.path.join(_userctx.user_data_dir(), 'wiso_import_result.json')

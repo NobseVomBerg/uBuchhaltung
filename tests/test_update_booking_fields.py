@@ -4,9 +4,8 @@
 """``Database.update_booking_fields``: nur die genannten Spalten einer Buchung ändern.
 
 Masken führen nicht jede Spalte einer Buchung (Gegenkonto, Kategorie und fremde
-Kontakte haben dort kein Feld). ``update_booking`` setzt ALLE Spalten und leerte beim
-Speichern, was die Maske nicht kennt; ``update_booking_fields`` schreibt nur, was
-übergeben wird. Feldnamen wie bei ``insert_booking``; ``amount``/``tax_amount`` in
+Kontakte haben dort kein Feld): ``update_booking_fields`` schreibt nur, was übergeben
+wird – was die Maske nicht kennt, leert das Speichern nie. Feldnamen wie bei ``insert_booking``; ``amount``/``tax_amount`` in
 Euro, gespeichert in Minor Units; ein ausdrückliches ``None`` setzt NULL, ein
 weggelassenes Feld bleibt. Feldnamen sind nie SQL: Unbekanntes ist ein ``TypeError``.
 
@@ -179,8 +178,7 @@ def test_other_bookings_are_not_touched(world):
 
 
 def test_none_sets_null_while_an_omitted_field_stays(world):
-    """Der Unterschied zu ``update_booking``: Was nicht genannt ist, bleibt – ein
-    ausdrückliches None leert die Spalte."""
+    """Was nicht genannt ist, bleibt – ein ausdrückliches None leert die Spalte."""
     bid = _full_booking(world)
     before = _row(world.db, bid)
 

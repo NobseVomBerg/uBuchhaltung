@@ -192,13 +192,13 @@ def test_an_invoice_with_one_rate_ignores_every_other_account_for_the_snapshot_e
 
 
 def test_a_section_19_invoice_still_gets_its_standard_account_because_the_tax_free_invoice_with_its_own_account_teaches_nothing(world):
-    """Ein ganz steuerfreier Beleg (Kopf 0) läge im Topf „0 und § 19“ und lehrte der nächsten Kleinunternehmer-Rechnung sein Konto – ``_learned_revenue_coa`` schließt ihn aus.
+    """Ein ganz steuerfreier Beleg (Kopf 0) läge im Topf „0 und § 19“ und lehrte der nächsten Kleinunternehmer-Rechnung sein Konto – ``_learned_revenue_row`` schließt ihn aus.
     Die § 19-Rechnung bucht auf das Standardkonto, das das Datum der Bankbewegung nennt (4185 bis 2025, 4184 ab 2026); der Satz 0 bleibt auf 4185."""
     invoice_id = free_invoice(world)
     send(world, invoice_id)
     pay_on(world, invoice_id, 100.0)
 
-    assert world.db._learned_revenue_coa(0.0) is None
+    assert world.db._learned_revenue_row(0.0)[0] is None
     assert world.db.resolve_revenue_coa(-1, on='2025-12-31') == world.db.get_coa_id_by_account_number(4185)      # § 19: Kopf −1
     assert world.db.resolve_revenue_coa(-1, on='2026-01-01') == world.db.get_coa_id_by_account_number(4184)
     assert world.db.resolve_revenue_coa(0, on='2026-01-01') == world.db.get_coa_id_by_account_number(4185)       # Satz 0 mit Steuerausweis: fest 4185
@@ -211,14 +211,14 @@ def test_a_paid_reduced_rate_invoice_with_its_own_account_teaches_nothing_but_th
     send(world, with_entry)
     pay_on(world, with_entry, 105.5)
 
-    assert world.db._learned_revenue_coa(5.5) is None                                                   # nichts gelernt
+    assert world.db._learned_revenue_row(5.5)[0] is None                                                   # nichts gelernt
 
     without = entry_invoice(world, 'R-2', [plain('5.5', '100.00')])
     send(world, without)
     booking = incoming(world, 105.5)
     assert world.db.assign_invoice_payment(without, booking, revenue_coa_id=reduced_account).ok         # die Wahl des Nutzers, wie heute
 
-    assert world.db._learned_revenue_coa(5.5) == reduced_account                                        # das lernt genau diese Rechnung
+    assert world.db._learned_revenue_row(5.5)[0] == reduced_account                                        # das lernt genau diese Rechnung
 
 
 def test_the_default_revenue_accounts_are_named_in_one_place_and_resolve_revenue_coa_uses_them(world, monkeypatch):

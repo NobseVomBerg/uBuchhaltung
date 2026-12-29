@@ -35,6 +35,7 @@ from server.handlers import link_booking_to_invoice_capped
 from server.pages_transactions import RECEIVABLE_HINT, REVERSAL_HINT, PageTransactions
 from tests.dom_helpers import Dom, assert_same_structure, expanded
 from tests.invoice_world import query_rows
+from tests.shortcuts import receivable_booking
 from tests.test_invoice_storno import USER, world   # noqa: F401  (``world`` ist die Fixture)
 from tests.test_mixed_tax_locks import mixed_draft
 
@@ -72,7 +73,7 @@ def _sent_invoice(db, number, gross=119.00, day='2026-03-02'):
         'sum_net': net, 'tax_amount': round(gross - net, 2), 'sum_gross': gross, 'amount_due': gross, 'status': 'finalized'})
     change = db.set_invoice_status(invoice_id, 'sent', 'tester')
     assert change.ok, change.message
-    receivable = db.get_receivable_booking(invoice_id)
+    receivable = receivable_booking(db, invoice_id)
     assert receivable is not None
     return invoice_id, receivable
 
@@ -285,7 +286,7 @@ def test_counter_booking_of_a_storno_invoice_is_a_receivable(tmp_db):
     invoice_id, receivable = _sent_invoice(tmp_db, 'R26-0001', gross=59.50, day='2026-04-01')
     storno = tmp_db.cancel_invoice(invoice_id, '2026-04-10', 'tester', today=storno_today())
     assert storno.ok and storno.counter_booked, storno.message
-    counter = tmp_db.get_receivable_booking(storno.storno_id)
+    counter = receivable_booking(tmp_db, storno.storno_id)
     assert counter is not None and counter != receivable
     assert tmp_db.get_booking_by_id(counter)[11] < 0
 
@@ -305,7 +306,7 @@ def _three_receivables(db):
     second_invoice, second = _sent_invoice(db, 'R26-0002', gross=59.50, day='2026-04-01')
     storno = db.cancel_invoice(second_invoice, '2026-04-10', 'tester', today=storno_today())
     assert storno.ok, storno.message
-    return first, second, db.get_receivable_booking(storno.storno_id), _expense(db)
+    return first, second, receivable_booking(db, storno.storno_id), _expense(db)
 
 
 class _SpyConnection:
@@ -815,7 +816,7 @@ def _storno_invoice(db):
     [row] = query_rows(db, 'SELECT SumGross FROM Invoices WHERE ID = ?', storno.storno_id)
     assert row['SumGross'] < 0
     assert storno.storno_number
-    return storno.storno_number, db.get_receivable_booking(storno.storno_id)
+    return storno.storno_number, receivable_booking(db, storno.storno_id)
 
 
 def _reversal(db, number, amount='59.50', day=REVERSAL_DAY, text='Storno Probe', **kwargs):

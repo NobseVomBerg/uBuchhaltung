@@ -797,7 +797,6 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
 
     # Determine form title and button text
     form_title  = "Transaktion bearbeiten" if edit_trans else "Neue Transaktion"
-    submit_text = "Transaktion aktualisieren" if edit_trans else "Transaktion hinzufügen"
     transaction_id = edit_trans[0] if edit_trans else 0
 
     # Ein Satz einer Rechnungszahlung (Marke) lässt sich in der Maske eines einzelnen Satzes nicht ändern (``handlers.PAYMENT_ROW_READONLY``, der Server lehnt ab): Die Seite zeigt den Satz als
@@ -1084,7 +1083,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             # kopierte Umbuchung ihr Ziel nicht mitbringen.
             hint = (f'<input type="hidden" autocomplete="off" name="split_counter_coa"'
                     f' value="{_attr(counter)}">') + hint
-            # Was das ✕ beim Speichern tut (Database.remove_split_row): Eine importierte Buchung und
+            # Was das ✕ beim Speichern tut (Database._remove_split_row_in): Eine importierte Buchung und
             # eine AfA-Buchung bleiben bestehen und werden nur gelöst, jede andere wird gelöscht.
             if template:
                 remove_title = 'Teilbuchung entfernen'

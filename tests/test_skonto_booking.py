@@ -338,12 +338,12 @@ def test_a_positive_discount_row_teaches_nothing_and_an_older_row_still_does(db,
     invoice = _sent(db, 'SK-14', 119.0)
     bank = _bank(db, acct, '116.62')
     _assign(db, invoice, bank)
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) == _coa(db, 4400)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] == _coa(db, 4400)
     marked = ("INSERT INTO Bookings (DateBooking, COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, DocumentNumber, BookingType, ParentBooking_ID, "
               "EntryForm, Status, Currency) VALUES ('2025-06-01', ?, ?, 23800, 0.19, 3800, 'SK-14', 'entry', ?, 'purpose_first', ?, 'EUR')")
     _exec(db, marked, _coa(db, 4736), _coa(db, 1800), bank, PAYMENT_MARK)                                                      # die jüngste Zeile: +2,38 auf 4736
 
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) == _coa(db, 4400)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] == _coa(db, 4400)
     assert db.resolve_revenue_coa(0.19, create=False) == _coa(db, 4400)
 
 
@@ -354,7 +354,7 @@ def test_no_discount_account_is_ever_learned(db, acct, number):
     _exec(db, "INSERT INTO Bookings (DateBooking, COA_ID, CounterCOA_ID, Amount, TaxRate, DocumentNumber, BookingType, ParentBooking_ID, EntryForm, Status, "
               "Currency) VALUES ('2025-06-01', ?, ?, 10000, 0.19, 'SK-15', 'entry', ?, 'purpose_first', ?, 'EUR')", _coa(db, number), _coa(db, 1800), bank, PAYMENT_MARK)
 
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) is None                                                         # nichts gelernt: es greift das Standardkonto
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] is None                                                         # nichts gelernt: es greift das Standardkonto
     assert db.resolve_revenue_coa(0.19, create=False) == _coa(db, 4400) and invoice
 
 

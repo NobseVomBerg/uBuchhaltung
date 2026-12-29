@@ -320,10 +320,6 @@ class EInvoice:
     payment_means: Optional[str] = '58'                # BT-81: '58' Überweisung (NULL in der Datenbank), '10', '48', '1'; ``None`` = nicht lesbar
     payment_means_unreadable: bool = False             # die gespeicherte Zahlungsart ist unbrauchbar: nichts wird geschrieben, dafür eine Lücke
 
-    @property
-    def is_exempt(self) -> bool:
-        return any(t.category == 'E' for t in self.tax_breakdown)
-
 
 def _german_date(day) -> str:
     return day.strftime('%d.%m.%Y')

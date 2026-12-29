@@ -47,6 +47,7 @@ from tests.dom_helpers import Dom
 from tests.invoice_world import (GROSS, add_payment, booking_count, build_world, columns, finance,
                                  force_status, make_invoice, make_payload, run_sql, save, save_raw,
                                  set_invoice_status, snapshot)
+from tests.shortcuts import receivable_booking
 
 LOCKED = ['sent', 'overdue', 'partial_payment', 'partial', 'paid']
 
@@ -673,10 +674,10 @@ def test_paid_without_any_payment_heals_to_sent_and_overdue_but_only_then(world)
 
 def test_sending_books_the_receivable_and_creates_the_document(world):
     invoice_id = make_invoice(world, 'finalized')
-    assert world.db.get_receivable_booking(invoice_id) is None and stored_documents(userctx.DATA_ROOT) == {}
+    assert receivable_booking(world.db, invoice_id) is None and stored_documents(userctx.DATA_ROOT) == {}
     code, answer = set_invoice_status(invoice_id, 'sent')
     assert code == 200 and 'warning' not in answer
-    assert world.db.get_receivable_booking(invoice_id) is not None
+    assert receivable_booking(world.db, invoice_id) is not None
     assert len(stored_documents(userctx.DATA_ROOT)) >= 1
     assert columns(world.db, invoice_id)['PDFPath']
 
@@ -684,12 +685,12 @@ def test_sending_books_the_receivable_and_creates_the_document(world):
 def test_sent_and_overdue_switch_without_booking_or_creating_anything(world):
     invoice_id = make_invoice(world, 'finalized')
     set_invoice_status(invoice_id, 'sent')
-    receivable = world.db.get_receivable_booking(invoice_id)
+    receivable = receivable_booking(world.db, invoice_id)
     documents, bookings = stored_documents(userctx.DATA_ROOT), booking_count(world.db)
     for status in ('overdue', 'sent', 'overdue', 'sent'):
         assert set_invoice_status(invoice_id, status)[0] == 200
         assert columns(world.db, invoice_id)['Status'] == status
-    assert world.db.get_receivable_booking(invoice_id) == receivable
+    assert receivable_booking(world.db, invoice_id) == receivable
     assert booking_count(world.db) == bookings and stored_documents(userctx.DATA_ROOT) == documents
 
 
@@ -698,11 +699,11 @@ def test_switching_an_imported_invoice_books_no_receivable_and_creates_no_docume
     """Ein Import (WISO) bringt seine Buchungen mit und hat weder Forderung der App noch Datei: Der
     Wechsel zwischen versendet und überfällig ändert daran nichts (früher entstand die Forderung erst dabei)."""
     invoice_id = make_invoice(world, 'sent')
-    assert world.db.get_receivable_booking(invoice_id) is None
+    assert receivable_booking(world.db, invoice_id) is None
     bookings = booking_count(world.db)
     for status in (first, 'sent' if first == 'overdue' else 'overdue', 'sent'):
         assert set_invoice_status(invoice_id, status)[0] == 200
-    assert world.db.get_receivable_booking(invoice_id) is None
+    assert receivable_booking(world.db, invoice_id) is None
     assert booking_count(world.db) == bookings and stored_documents(userctx.DATA_ROOT) == {}
 
 
@@ -722,10 +723,10 @@ def test_setting_sent_again_keeps_the_document_and_books_nothing(world):
 def test_taking_a_sent_invoice_back_removes_the_receivable_and_makes_it_editable_again(world):
     invoice_id = make_invoice(world, 'finalized')
     set_invoice_status(invoice_id, 'sent')
-    assert world.db.get_receivable_booking(invoice_id) is not None
+    assert receivable_booking(world.db, invoice_id) is not None
     assert save(make_payload(world, invoiceId=invoice_id, invoiceNumber='26R999'))['success'] is False
     assert set_invoice_status(invoice_id, 'draft')[0] == 200
-    assert world.db.get_receivable_booking(invoice_id) is None
+    assert receivable_booking(world.db, invoice_id) is None
     # ein Entwurf nimmt wieder jede Änderung – nur die Nummer nicht: Der Kunde kennt sie (war schon versendet)
     changed_date = save(make_payload(world, invoiceId=invoice_id, dueDate='2026-07-01', orderNumber='B-18'))
     assert changed_date['success'] is True and columns(world.db, invoice_id)['PaymentDueDate'] == '2026-07-01'
@@ -740,12 +741,12 @@ def test_with_a_payment_there_is_no_way_back_and_the_receivable_stays(world):
     booking = world.db.insert_booking('2026-07-01', 50.0, booking_type='bank', account_id=world.bank)
     ok, err = handlers.link_booking_to_invoice_capped(world.db, invoice_id, booking, 50.0)
     assert ok, err
-    receivable = world.db.get_receivable_booking(invoice_id)
+    receivable = receivable_booking(world.db, invoice_id)
     for target in ('draft', 'finalized'):
         code, answer = set_invoice_status(invoice_id, target)
         assert code == 409 and 'Zahlungen' in answer['error']
     assert columns(world.db, invoice_id)['Status'] == 'partial_payment'
-    assert world.db.get_receivable_booking(invoice_id) == receivable
+    assert receivable_booking(world.db, invoice_id) == receivable
 
 
 @pytest.mark.parametrize('status', ['sent', 'overdue', 'partial_payment', 'paid'])
@@ -774,9 +775,9 @@ def test_reviving_a_cancelled_invoice_books_the_receivable_but_keeps_its_documen
         f.write(b'%PDF-1.4 versendete Fassung')
     world.db.update_invoice_status(invoice_id, 'cancelled')               # wie ein Bestand: von Hand storniert,
     assert world.db.remove_receivable_booking(invoice_id) is True         # die Forderung ist weg
-    assert world.db.get_receivable_booking(invoice_id) is None
+    assert receivable_booking(world.db, invoice_id) is None
     assert set_invoice_status(invoice_id, 'sent')[0] == 200
-    assert world.db.get_receivable_booking(invoice_id) is not None
+    assert receivable_booking(world.db, invoice_id) is not None
     with open(pdf, 'rb') as f:
         assert f.read() == b'%PDF-1.4 versendete Fassung'                 # früher überschrieben
 
@@ -866,7 +867,7 @@ def test_two_sendings_racing_send_once(world):
     answers = _run_together(lambda: set_invoice_status(invoice_id, 'sent'),
                             lambda: set_invoice_status(invoice_id, 'sent'))
     assert [a[0] for a in answers] == [200, 200]
-    assert world.db.get_receivable_booking(invoice_id) is not None
+    assert receivable_booking(world.db, invoice_id) is not None
     assert columns(world.db, invoice_id)['Status'] == 'sent'
     with contextlib.closing(sqlite3.connect(world.db.db_name)) as con:
         assert con.execute("SELECT COUNT(*) FROM Bookings WHERE DocumentNumber = '26R100'").fetchone()[0] == 1

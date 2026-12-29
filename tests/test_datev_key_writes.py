@@ -7,7 +7,7 @@
   die AfA lassen ihn leer – der Export leitet ihn dann ab. Nur die Importe tragen ihn ein
   (``test_datev_key_imports.py``).
 * Er fällt (NULL), wenn sich Konto, Gegenkonto oder Steuersatz gegenüber dem gespeicherten Stand ändern, und das in
-  demselben UPDATE (``update_booking_fields`` und ``update_booking``, EINE Stelle: ``_datev_key_stale``); jede
+  demselben UPDATE (``update_booking_fields``, EINE Stelle: ``_datev_key_stale``); jede
   andere Änderung lässt ihn stehen, ebenso ein unverändert zurückgeschickter Wert – auch in anderer Schreibweise des
   Satzes (0.19 = 19, kein Satz = 0).
 * Nennt der Aufrufer ``datev_key`` selbst, gilt, was er nennt (nur eine ganze Zahl von 1 bis 9999 oder keiner).
@@ -220,59 +220,6 @@ def test_a_key_can_be_named_on_a_row_without_one(db):
     booking_id = _booking(db, key=None)
     db.update_booking_fields(booking_id, datev_key=490)
     assert _key(db, booking_id) == 490
-
-
-# ── update_booking (alle Spalten) ────────────────────────────────────────────
-
-def _update_all(db, booking_id, **over):
-    values = dict(date_booking=BOOKED, amount=Decimal('-119.00'), coa_id=coa(db, 6815), counter_coa_id=coa(db, 1800),
-                  tax_rate=0.19, tax_amount=Decimal('-19.00'), text='Bürobedarf', document_number='ER-1',
-                  booking_type='entry')
-    values.update(over)
-    db.update_booking(booking_id, **values)
-
-
-def test_update_booking_keeps_the_key_when_nothing_about_the_accounts_or_the_rate_changes(db):
-    booking_id = _booking(db)
-    _update_all(db, booking_id, text='Neuer Text', date_booking='2026-04-01', recipient_client='Neu',
-                tax_rate=19, amount=Decimal('-120.00'))
-    assert _key(db, booking_id) == 401
-
-
-@pytest.mark.parametrize('over', [{'coa_id': 'other_coa'}, {'counter_coa_id': 'other_counter'}, {'tax_rate': 0.07},
-                                  {'tax_rate': None}, {'coa_id': None}])
-def test_update_booking_drops_the_key_when_the_accounts_or_the_rate_change(db, over):
-    booking_id = _booking(db)
-    over = {name: (coa(db, 6850) if value == 'other_coa' else coa(db, 1810) if value == 'other_counter' else value)
-            for name, value in over.items()}
-
-    _update_all(db, booking_id, **over)
-
-    assert _key(db, booking_id) is None
-
-
-def test_update_booking_has_no_key_parameter_and_the_key_goes_with_the_reform(db):
-    import inspect
-    assert 'datev_key' not in inspect.signature(Database.update_booking).parameters
-    booking_id = _booking(db, coa_number=6815, counter_number=1800)
-    _update_all(db, booking_id, coa_id=coa(db, 4400), counter_coa_id=coa(db, 1800))      # Aufwand → Erlös: Form kippt nicht
-    assert _key(db, booking_id) is None
-
-
-def test_update_booking_without_a_key_stays_without_one(db):
-    booking_id = _booking(db, key=None)
-    _update_all(db, booking_id, coa_id=coa(db, 6850))
-    assert _key(db, booking_id) is None
-
-
-def test_update_booking_replays_the_key_statement(db):
-    booking_id = _booking(db)
-    _update_all(db, booking_id, coa_id=coa(db, 6850))
-    db.update_booking(booking_id, BOOKED, Decimal('-119.00'), coa_id=coa(db, 6815), counter_coa_id=coa(db, 1800),
-                      tax_rate=0.19, tax_amount=Decimal('-19.00'), booking_type='entry',
-                      log_description='Alle Spalten')
-    statement = _protocol('sql_operations.sql').strip().splitlines()[-1]
-    assert 'DatevKey=CASE WHEN' in statement and statement.endswith(f'WHERE ID={booking_id};')
 
 
 # ── Spalte 23 in der Zeile und die Maske für die Feldliste ───────────────────

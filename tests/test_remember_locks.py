@@ -33,6 +33,7 @@ from server import pages, pages_users
 from server import pages_miscellaneous as misc
 from tests import installation
 from tests.http_client import KeepAlive, get, post
+from tests.shortcuts import backup_names, password_ok
 from tests.test_remember_session import (FUNCTION_SENTENCE, SENTENCE, booking_count, console_auth, login, people, row_of,  # noqa: F401  (Fixtures)
                                          run_sql, session_cookies, user_dir)
 
@@ -140,7 +141,7 @@ USER_FORMS = {
 USER_EFFECTS = {
     '/users/create': lambda: auth.user_exists('carol') and auth.is_admin('carol'),
     '/users/delete': lambda: not auth.user_exists('bob'),
-    '/users/reset-password': lambda: auth.authenticate('bob', NEW_PASSWORD),
+    '/users/reset-password': lambda: password_ok('bob', NEW_PASSWORD),
     '/users/toggle-admin': lambda: auth.is_admin('bob'),
     '/users/auto-login': lambda: userctx.get_auto_login() == 'admin',
 }
@@ -205,7 +206,7 @@ def test_a_remembered_administrator_cannot_set_the_own_password_to_log_in_at_the
     assert auth_state() == before                                         # Passwort, Sitzungen und Einstellungen sind, wie sie waren
     unchanged = login(server_port, password=NEW_PASSWORD)
     assert unchanged.status != 303 and session_cookies(unchanged) == []   # das gewählte Passwort gilt nicht
-    assert auth.authenticate('admin', installation.PASSWORD) and not auth.authenticate('admin', NEW_PASSWORD)
+    assert password_ok('admin', installation.PASSWORD) and not password_ok('admin', NEW_PASSWORD)
     assert row_of(kept.token) is not None                                  # die Sitzung blieb, und sie ist weiter eine gemerkte
     refused = run_sql(server_port, kept, 'SELECT 1')
     assert refused.status == 403 and json.loads(refused.text)['errors'] == [SENTENCE]
@@ -282,10 +283,10 @@ def test_creating_a_backup_for_each_kind_of_session(server_port, people, name):
     kept, plain = sessions_of(people, name)
     folder = user_dir(plain)
     assert_refused_in_plain_text(post(server_port, '/backup/create', headers=kept.headers, csrf=kept.csrf, form={'scope': 'db'}))
-    assert backup_mod.list_backups(folder) == [] and not os.path.exists(os.path.join(folder, 'backup'))
+    assert backup_names(folder) == [] and not os.path.exists(os.path.join(folder, 'backup'))
     ordinary = post(server_port, '/backup/create', headers=plain.headers, csrf=plain.csrf, form={'scope': 'db'})
     assert ordinary.status == 303 and ordinary.headers['Location'].startswith('/miscellaneous?backup=ok&file=')
-    assert len(backup_mod.list_backups(folder)) == 1
+    assert len(backup_names(folder)) == 1
 
 
 @pytest.mark.parametrize('name', NAMES)

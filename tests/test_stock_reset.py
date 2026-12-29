@@ -41,6 +41,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
 from tests.entry_form_helpers import bank_account, execute, query, wiso_database, wiso_row
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import backup_names, link_payment
 from tests.wiso_upload_helpers import uploaded
 
 #: Was das Leeren vollständig leert
@@ -127,7 +128,7 @@ def build_stock(db, root):
 
     quote = _invoice(db, 'A24001', own, customer, document_type='quote', status='converted')
     invoice = _invoice(db, 'R24001', own, customer, source_quote_id=quote, quote_status_before='sent')
-    db.link_invoice_to_transaction(invoice, bank_row, Decimal('119.00'))
+    link_payment(db, invoice, bank_row, Decimal('119.00'))
     files.invoice_pdf = _file(root, 'invoices/2024/R24001_Kunde.pdf')
     files.version = _file(root, f'invoices/2024/Fassungen/{invoice}/R24001_Kunde – versendet bis 2024-03-05.pdf')
     files.quote_pdf = _file(root, 'quotes/2024/A24001_Kunde.pdf')
@@ -291,7 +292,7 @@ def test_the_preview_counts_what_would_go(stock):
 def test_reset_takes_a_full_backup_first_and_removes_the_files_but_keeps_the_logo(stock):
     outcome = stock_reset.reset(stock.db)
     files = stock.files
-    assert outcome.archive in backup_mod.list_backups(stock.root)
+    assert outcome.archive in backup_names(stock.root)
     assert not os.path.exists(files.receipt) and not os.path.exists(files.invoice_pdf) and not os.path.exists(files.quote_pdf)
     assert not os.path.exists(files.statement)                                     # Kontoauszug: geht mit
     assert not os.path.exists(files.version)                                       # Fassung: geht mit
@@ -427,7 +428,7 @@ def test_everything_else_in_the_data_folder_goes_too(stock):
     outcome = stock_reset.reset(stock.db)
     assert not any(os.path.lexists(path) for path in gone), [path for path in gone if os.path.lexists(path)]
     assert all(os.path.exists(path) for path in stays)
-    assert backup_mod.list_backups(root) == [outcome.archive]
+    assert backup_names(root) == [outcome.archive]
     assert os.path.exists(os.path.join(root, 'backup', outcome.archive))
     for folder in ('Belege', 'Documents', 'invoices', 'quotes', 'pending_imports'):
         assert not os.path.exists(os.path.join(root, folder)), folder              # leer gewordene Ordner sind weg
@@ -643,7 +644,7 @@ def test_a_running_request_of_the_user_keeps_the_reset_from_starting(stock, monk
         leave.set()
         worker.join()
     assert stock_reset.lock_text(busy.value).startswith('Das Leeren wurde nicht begonnen')
-    assert _unchanged(stock) and backup_mod.list_backups(stock.root) == []
+    assert _unchanged(stock) and backup_names(stock.root) == []
 
 
 # ── Route, Rechte, Seite ─────────────────────────────────────────────────────
@@ -682,14 +683,14 @@ def test_the_administrator_empties_only_his_own_stock(server_port, people):
     assert count(people.admin.db, 'Bookings') == 0 and count(people.admin.db, 'Contacts') == 2
     assert count(people.bob.db, 'Bookings') == 3 and count(people.bob.db, 'Contacts') == 5      # der andere Benutzer: unberührt
     assert os.path.exists(people.bob.stock.files.receipt)
-    assert backup_mod.list_backups(people.bob.dir) == []
+    assert backup_names(people.bob.dir) == []
 
 
 @pytest.mark.parametrize('word', ['', 'leeren', 'LEEREN!', 'JA'])
 def test_without_the_exact_word_nothing_changes(server_port, people, word):
     path, query_ = location_of(as_user(server_port, people.admin, {'confirm_word': word}))
     assert query_['reset'] == ['error'] and query_['msg'] == [handlers.RESET_WORD_MISSING]
-    assert count(people.admin.db, 'Bookings') == 3 and backup_mod.list_backups(people.admin.dir) == []
+    assert count(people.admin.db, 'Bookings') == 3 and backup_names(people.admin.dir) == []
 
 
 def test_the_word_may_have_blanks_around_it(server_port, people):
@@ -700,7 +701,7 @@ def test_the_word_may_have_blanks_around_it(server_port, people):
 def test_an_ordinary_user_may_not_empty_even_his_own_stock(server_port, people):
     resp = as_user(server_port, people.bob, FORM)
     assert resp.status == 403 and handlers.RESET_ADMIN_REFUSED in resp.text
-    assert count(people.bob.db, 'Bookings') == 3 and backup_mod.list_backups(people.bob.dir) == []
+    assert count(people.bob.db, 'Bookings') == 3 and backup_names(people.bob.dir) == []
 
 
 def test_without_the_token_nothing_changes(server_port, people):

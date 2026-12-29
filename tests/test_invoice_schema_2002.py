@@ -36,6 +36,7 @@ from server.pages import PageAbout
 from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import to_state_2000, to_state_2001
+from tests.shortcuts import link_payment
 
 NEW_COLUMNS = ['InvoiceKind', 'CancelsInvoiceId', 'ReplacesInvoiceId', 'SentAt', 'DocumentVersion']
 #: Wo die Spalten stehen: Index 50 bis 54. Seit Schema 2007 (2.7.0) hängt ``Invoices`` dahinter noch ``MixedTaxRates`` an (Index 55,
@@ -100,7 +101,7 @@ def stock(tmp_path):
     add_document(db, '26R004', 'invoice', own, customer, status='cancelled')
     add_document(db, '26A001', 'quote', own, customer, status='accepted')
     booking = db.insert_booking('2026-07-01', 119.0, booking_type='bank')
-    db.link_invoice_to_transaction(paid, booking, 119.0)
+    link_payment(db, paid, booking, 119.0)
     to_state_2001(path)
     _CoreMixin._initialized_dbs.discard(os.path.abspath(path))
     return path

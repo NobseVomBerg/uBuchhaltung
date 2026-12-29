@@ -37,7 +37,7 @@ import server.handlers as handlers
 import tax_groups
 from money import round_minor, tax_from_net
 from server import pages_invoice
-from server.pages_invoice import (MIXED_TAX_JS, ROWS_JS, PageInvoice, mixed_default_key, mixed_rate_choices, mixed_select_html,
+from server.pages_invoice import (MIXED_TAX_JS, ROWS_JS, PageInvoice, default_choice, legacy_choices, mixed_rate_choices, mixed_select_html,
                                   mixed_tax_script, rate_key)
 from server.pages_quote import PageQuote
 from tests.document_helpers import post_json
@@ -669,14 +669,14 @@ def test_the_choices_follow_tax_groups_in_order_with_a_decimal_comma(monkeypatch
 
 @pytest.mark.parametrize('head, expected', [(19, '19'), (7, '7'), (0.07, '7'), ('19', '19'), (16, '19'), (None, '19'), ('abc', '19'), (5.5, '19')])
 def test_a_new_row_takes_the_rate_of_the_document_if_the_list_knows_it_else_the_first(head, expected):
-    assert mixed_default_key(head) == expected
+    assert default_choice(legacy_choices(), head).value == expected
 
 
 def test_a_new_row_takes_the_first_rate_of_the_list_when_the_document_rate_is_not_in_it(monkeypatch):
     monkeypatch.setattr(tax_groups, 'MIXED_TAX_RATES', (Decimal('7'), Decimal('19')))
-    assert mixed_default_key(16) == '7' and mixed_default_key(19) == '19'
+    assert default_choice(legacy_choices(), 16).value == '7' and default_choice(legacy_choices(), 19).value == '19'
     monkeypatch.setattr(tax_groups, 'MIXED_TAX_RATES', ())
-    assert mixed_default_key(19) == '' and mixed_select_html(19).startswith('<select class="item-tax"><option value="19" selected>')
+    assert default_choice(legacy_choices(), 19) is None and mixed_select_html(19).startswith('<select class="item-tax"><option value="19" selected>')
 
 
 def test_no_rate_and_no_count_of_rates_is_named_in_the_source_of_the_mask_pieces():
@@ -684,7 +684,7 @@ def test_no_rate_and_no_count_of_rates_is_named_in_the_source_of_the_mask_pieces
     assert not re.search(r'(?<![\d.])(19|7|5\.5)(?![\d.])', code), 'ein Satz steht im Quelltext des Skripts'
     assert 'MIX_RATES.length' in code and 'MIX_RATES[0]' in code                      # nur „der erste der Liste“ und Schleifen über alle
     assert not re.search(r'MIX_RATES\[[1-9]\]|MIX_RATES\.length\s*(===?|[<>]=?)\s*\d', code)
-    source = ''.join(inspect.getsource(f) for f in (mixed_rate_choices, mixed_default_key, mixed_select_html, mixed_tax_script))
+    source = ''.join(inspect.getsource(f) for f in (mixed_rate_choices, default_choice, mixed_select_html, mixed_tax_script))
     assert not re.search(r'(?<![\w.])(19|7)(?![\w.])', re.sub(r'#[^\n]*|""".*?"""', '', source, flags=re.S)), 'ein Satz steht im Quelltext der Seite'
 
 

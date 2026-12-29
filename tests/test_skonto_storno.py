@@ -390,7 +390,7 @@ def test_after_the_reversal_nothing_teaches_the_discount_account_as_a_revenue_ac
 
     youngest = raw(db, 'SELECT Amount, COA_ID FROM Bookings WHERE Status = ? ORDER BY ID DESC LIMIT 1', PAYMENT_MARK)
     assert youngest == [(23800, db.get_coa_id_by_account_number(4736))]                                    # der jüngste Satz: +2,38 auf 4736 – er lehrt nichts
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) == db.get_coa_id_by_account_number(4400)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] == db.get_coa_id_by_account_number(4400)
     assert db.resolve_revenue_coa(0.19, create=False) == db.get_coa_id_by_account_number(4400)
     assert db.suggest_revenue_coa(0.19) in (None, db.get_coa_id_by_account_number(4400))
     pay(db, invoice_of(db, 'SK-200', 119.0, day='2025-03-05'), '119.00', '2025-06-10')                     # die nächste Zahlung bucht ihren Erlös auf 4400

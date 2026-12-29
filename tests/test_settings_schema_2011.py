@@ -32,6 +32,7 @@ from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import (INDEXES_2017, to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010)
+from tests.shortcuts import link_payment
 
 NEW_TABLE = 'Settings'
 COLUMNS = [('Name', 'TEXT', 0, None, 1), ('Value', 'TEXT', 1, None, 0)]       # Name, Typ, NOT NULL, Vorgabe, PK (ohne die laufende Nummer)
@@ -98,7 +99,7 @@ def stock(tmp_path):
     paid = add_document(db, '26R003', 'invoice', own, customer, status='paid')
     add_document(db, '26R004', 'invoice', own, customer, status='cancelled')
     bank = db.insert_booking('2026-07-01', 119.0, booking_type='bank', bank_details=DETAILS)
-    db.link_invoice_to_transaction(paid, bank, 119.0)
+    link_payment(db, paid, bank, 119.0)
     entry = db.insert_booking('2026-07-02', -20.0, booking_type='entry', document_number='ER-1', text='Porto')
     with closing(sqlite3.connect(path)) as con:
         con.execute("UPDATE Bookings SET SourceGroup = 'sg-1' WHERE ID IN (?, ?)", (bank, entry))

@@ -1263,7 +1263,7 @@ def test_page_refuses_login_and_logout_and_keeps_the_session(login_mode, path):
     text, is_error = call(login_mode.server, "page", path=path)
     assert is_error
     assert "Seite nicht freigegeben" in text
-    assert auth.get_session_user(token) == ADMIN                  # nicht abgemeldet
+    assert auth.use_session(token)[0] == ADMIN                  # nicht abgemeldet
 
 
 def test_page_percent_encodes_non_ascii_characters(login_mode):
@@ -1560,7 +1560,7 @@ def test_missing_credentials_point_to_the_setup(server_port):
 def test_an_expired_session_is_replaced_by_a_new_login(login_mode, name, arguments, expected):
     assert call(login_mode.server, "sql", query="SELECT 1 AS n")[1] is False
     old = login_mode.client.session_token
-    assert auth.get_session_user(old) == ADMIN
+    assert auth.use_session(old)[0] == ADMIN
     auth.delete_session(old)                                      # Sitzung serverseitig weg
     text, is_error = call(login_mode.server, name, **arguments)
     assert not is_error

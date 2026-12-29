@@ -7,15 +7,13 @@ Module tests for db.py – core database functionality.
 Coverage:
 - Schema: tables exist, UNIQUE constraints, FOREIGN KEY enforcement
 - Booking CRUD: insert, fetch, update, delete (cascade)
-- Duplicate detection: check_booking_exists
-- Bank↔Entry matching: find_unlinked_booking_by_date_amount (single + group)
-- TaxKeys: get_tax_rate_for_bu
 - fetch_bookings_grouped: bank/entry/normal rows
 - fetch_chart_of_accounts
 - NumberRanges: _apply_number_format, get_next_number, insert/update, format templates
 """
 import pytest
 from db import Database
+from tests.shortcuts import dashboard
 
 
 # ─────────────────────────────────────────────
@@ -158,12 +156,7 @@ class TestBookingCRUD:
 
     def test_update_booking(self, tmp_db):
         bid = tmp_db.insert_booking('2024-01-10', 50.0, text='Alt')
-        tmp_db.update_booking(
-            booking_id=bid,
-            date_booking='2024-01-10',
-            amount=75.0,
-            text='Neu',
-        )
+        tmp_db.update_booking_fields(bid, amount=75.0, text='Neu')
         row = tmp_db.get_booking_by_id(bid)
         assert row[11] == 75.0
         assert row[15] == 'Neu'
@@ -183,92 +176,6 @@ class TestBookingCRUD:
         tmp_db.delete_transaction(parent_id)
         assert tmp_db.get_booking_by_id(parent_id) is None
         assert tmp_db.get_booking_by_id(child_id) is None
-
-
-# ─────────────────────────────────────────────
-# Duplicate detection
-# ─────────────────────────────────────────────
-
-class TestDuplicateDetection:
-    def test_check_booking_exists_true(self, tmp_db):
-        tmp_db.insert_account('DupBank', 'Owner', 'DE999', 'DUPBDE1X', 'DupBank AG', skr_account=1200)
-        conn = tmp_db._get_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT ID FROM Accounts WHERE Name='DupBank'")
-        acct_id = cur.fetchone()[0]
-        conn.close()
-        tmp_db.insert_booking('2024-05-01', -42.0, account_id=acct_id,
-                               foreign_bank_account='DE001', text='Dup-Test')
-        assert tmp_db.check_booking_exists(
-            '2024-05-01', -42.0, account_id=acct_id,
-            foreign_bank_account='DE001', text='Dup-Test',
-        )
-
-    def test_check_booking_exists_false(self, tmp_db):
-        assert not tmp_db.check_booking_exists('2099-12-31', 999999.0)
-
-
-# ─────────────────────────────────────────────
-# Bank↔Entry matching
-# ─────────────────────────────────────────────
-
-class TestFindUnlinkedBooking:
-    def test_single_match(self, tmp_db):
-        tmp_db.insert_booking('2024-04-10', -100.0, booking_type='entry',
-                               document_number='INV-001', text='Einzelbuchung')
-        result = tmp_db.find_unlinked_booking_by_date_amount('2024-04-10', -100.0)
-        assert result is not None
-        assert result[0] == 'single'
-
-    def test_no_match_wrong_date(self, tmp_db):
-        tmp_db.insert_booking('2024-04-10', -100.0, booking_type='entry')
-        result = tmp_db.find_unlinked_booking_by_date_amount('2024-04-11', -100.0)
-        assert result is None
-
-    def test_no_match_already_linked(self, tmp_db):
-        """A booking that already has an Account_ID is considered linked."""
-        tmp_db.insert_account('LinkedBank', 'Owner', 'DE777', 'LNKDE1X', 'LinkedBank AG', skr_account=1200)
-        conn = tmp_db._get_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT ID FROM Accounts WHERE Name='LinkedBank'")
-        acct_id = cur.fetchone()[0]
-        conn.close()
-        tmp_db.insert_booking('2024-04-15', -55.0, account_id=acct_id,
-                               booking_type='entry', document_number='REF-002')
-        result = tmp_db.find_unlinked_booking_by_date_amount('2024-04-15', -55.0)
-        assert result is None
-
-    def test_group_match(self, tmp_db):
-        """Two entries with the same doc+date form a split group whose sum matches."""
-        # Splits klammern sich über die gemeinsame Beleg-Nr. (+ Datum)
-        tmp_db.insert_booking('2024-05-20', 200.0, booking_type='entry',
-                               document_number='SPLIT-1')
-        tmp_db.insert_booking('2024-05-20', 100.0, booking_type='entry',
-                               document_number='SPLIT-1')
-        result = tmp_db.find_unlinked_booking_by_date_amount('2024-05-20', 300.0)
-        assert result is not None
-        assert result[0] == 'docnr'
-        assert result[1] == ('SPLIT-1', '2024-05-20')
-
-
-# ─────────────────────────────────────────────
-# TaxKeys
-# ─────────────────────────────────────────────
-
-class TestTaxKeys:
-    def test_known_bu_key_401(self, tmp_db):
-        rate = tmp_db.get_tax_rate_for_bu('401')
-        assert rate == pytest.approx(0.19, abs=1e-4)
-
-    def test_known_bu_key_402(self, tmp_db):
-        rate = tmp_db.get_tax_rate_for_bu('402')
-        assert rate == pytest.approx(0.07, abs=1e-4)
-
-    def test_unknown_bu_key_returns_none(self, tmp_db):
-        assert tmp_db.get_tax_rate_for_bu('XXXXX') is None
-
-    def test_empty_bu_key_returns_none(self, tmp_db):
-        assert tmp_db.get_tax_rate_for_bu('') is None
 
 
 # ─────────────────────────────────────────────
@@ -505,7 +412,7 @@ class TestApplyNumberFormat:
 
 
 class TestNumberRangeOperations:
-    """Integration tests für get_next_number, insert/update und get_current_number_info."""
+    """Integration tests für get_next_number und insert/update."""
 
     def test_get_next_number_default_format(self, tmp_db):
         """Erster Aufruf ohne vorhandenen Nummernkreis liefert 001"""
@@ -557,24 +464,6 @@ class TestNumberRangeOperations:
         tmp_db.update_number_range(nr[0], 2026, 'U', number_format='{yyyy}-{l}-{nnn}')
         updated = tmp_db.get_number_range_by_id(nr[0])
         assert updated[7] == '{yyyy}-{l}-{nnn}'
-
-    def test_get_current_number_info_uses_stored_format(self, tmp_db):
-        """get_current_number_info wendet das gespeicherte Format an"""
-        tmp_db.insert_number_range(
-            'invoice', 2026, 'Z',
-            current_number=4,
-            number_format='{yyyy}{l}{nnn}',
-        )
-        info = tmp_db.get_current_number_info('invoice', 2026, 'Z')
-        assert info['current_number'] == 4
-        assert info['next_number'] == 5
-        assert info['formatted_next'] == '2026Z005'
-
-    def test_get_current_number_info_empty_range(self, tmp_db):
-        """Nicht vorhandener Nummernkreis liefert next=1 mit Standard-Format"""
-        info = tmp_db.get_current_number_info('invoice', 2099, 'Q')
-        assert info['next_number'] == 1
-        assert info['formatted_next'] == '99Q001'
 
     def test_user_preferred_examples(self, tmp_db):
         """Nutzerpräferenz: 26F001, 26F002_A, 26F002_B, 26V001"""
@@ -817,7 +706,7 @@ class TestHandleAddTransaction:
 # ─────────────────────────────────────────────
 
 class TestKasseDashboard:
-    """Tests für get_dashboard_totals / get_dashboard_monthly mit Kasse-Buchungen.
+    """Tests für get_dashboard_many mit Kasse-Buchungen.
 
     Testdaten: -18.35 EUR, 2025-01-02, BookingType='entry', Account_ID=Testkasse.
     """
@@ -843,22 +732,22 @@ class TestKasseDashboard:
         )
 
     def test_kasse_entry_in_dashboard_totals(self, db_with_coa):
-        """Kasse-entry erscheint in get_dashboard_totals als Ausgabe."""
+        """Kasse-entry erscheint in get_dashboard_many als Ausgabe."""
         self._insert_kasse_entry(db_with_coa)
-        totals = db_with_coa.get_dashboard_totals('2025-01-01', '2025-12-31')
+        totals = dashboard(db_with_coa, '2025-01-01', '2025-12-31')[0]
         # expense ist negativ (Ausgabe)
         assert totals['expense'] == pytest.approx(-18.35, abs=0.01)
 
     def test_kasse_entry_in_dashboard_monthly(self, db_with_coa):
-        """Kasse-entry erscheint in get_dashboard_monthly (2025-01)."""
+        """Kasse-entry erscheint in get_dashboard_many (2025-01)."""
         self._insert_kasse_entry(db_with_coa)
-        monthly = db_with_coa.get_dashboard_monthly('2025-01-01', '2025-12-31')
+        monthly = dashboard(db_with_coa, '2025-01-01', '2025-12-31')[1]
         jan = [m for m in monthly if m['year_month'] == '2025-01']
         assert len(jan) == 1
         assert jan[0]['expense'] == pytest.approx(-18.35, abs=0.01)
 
     def test_kasse_from_seed_data_in_dashboard(self, db_with_coa):
         """Die Kasse-Buchung aus test_bookings.json (KASSE-001) erscheint im Dashboard."""
-        totals = db_with_coa.get_dashboard_totals('2022-01-01', '2022-12-31')
+        totals = dashboard(db_with_coa, '2022-01-01', '2022-12-31')[0]
         # expense ist negativ (Ausgabe); KASSE-001 wurde via load_test_seed_data gesetzt
         assert totals['expense'] == pytest.approx(-18.35, abs=0.01)

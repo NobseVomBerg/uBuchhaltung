@@ -800,12 +800,9 @@ def test_any_other_integrity_error_of_the_link_is_not_swallowed(world):
 REFUSED_OVER_HTTP = [
     pytest.param('/update_receipt', dict(id='abc', number='B-1', date=DAY, filename='a', path='b', info='c'), INVALID),
     pytest.param('/masterdata/skr/update', dict(id='abc', name='X', group='G'), INVALID),
-    pytest.param('/update_skr', dict(id='abc', name='X', group='G'), INVALID),
     pytest.param('/masterdata/contacts/update', dict(contact_id='abc'), INVALID),
-    pytest.param('/update_contact', dict(contact_id='abc'), INVALID),
     pytest.param('/masterdata/contacts/add', dict(company_name='X GmbH', company_contact_id='abc'), INVALID),
     pytest.param('/masterdata/articles/update', dict(id='abc', name='X'), INVALID),
-    pytest.param('/articles/update', dict(id='abc', name='X'), INVALID),
     pytest.param('/masterdata/bankaccounts/update', dict(id='abc', name='X'), INVALID),
     pytest.param('/masterdata/numberranges/update', dict(id='abc'), INVALID),
     pytest.param('/assets/update', dict(asset_id='abc', name='X'), INVALID),

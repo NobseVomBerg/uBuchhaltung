@@ -51,6 +51,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from tests.document_helpers import post_json
 from tests.dom_helpers import Dom
 from tests.http_client import FOREIGN_ORIGIN, get, send
+from tests.shortcuts import link_payment, receivable_booking, remove_split_row
 from tests.test_invoice_payment_assignment import (RANGE, _account, _adopt, _assign, _balance, _bank, _children, _coa, _delete_past_the_app, _euer,
                                                    _exec, _invoice, _invoice_state, _raw, _revenue_account, _sent,
                                                    _synthetic_books, _wiso_like_books)
@@ -182,7 +183,7 @@ def linked_case(db, acct, number='R001', gross=119.00, bank_amount=None, date='2
     """Eine Rechnung, deren Zuordnung der alte Verknüpfungsweg angelegt hat: nur die Zeile, keine Buchungssätze."""
     inv = _sent(db, number, gross)
     bank = _bank(db, acct, gross if bank_amount is None else bank_amount, date=date)
-    db.link_invoice_to_transaction(inv, bank, gross)
+    link_payment(db, inv, bank, gross)
     return inv, bank
 
 
@@ -309,8 +310,8 @@ def test_collective_payment_second_invoice_is_rebuilt(db, acct, logged, marked):
         _assign(db, r1, bank)
     else:
         unmarked_pair(db, bank, 'R001')
-        db.link_invoice_to_transaction(r1, bank, 119.00)
-    db.link_invoice_to_transaction(r2, bank, 238.00)
+        link_payment(db, r1, bank, 119.00)
+    link_payment(db, r2, bank, 238.00)
     r1_rows = _raw(db, "SELECT * FROM Bookings WHERE DocumentNumber = 'R001' ORDER BY ID")
     r1_payment = _raw(db, 'SELECT * FROM InvoicePayments WHERE InvoiceID = ?', r1)
 
@@ -325,7 +326,7 @@ def test_collective_payment_second_invoice_is_rebuilt(db, acct, logged, marked):
 
 def test_attached_receivable_is_detached_and_the_payment_rebuilt(db, acct, logged):
     inv, bank = linked_case(db, acct)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _adopt(db, receivable, bank)                    # der alte Auto-Abgleich: die Forderung hängt als Kind an der Bewegung
     stored = _raw(db, 'SELECT * FROM Bookings WHERE ID = ?', receivable)[0]
     columns = [row[1] for row in _raw(db, 'PRAGMA table_info(Bookings)')]
@@ -337,13 +338,13 @@ def test_attached_receivable_is_detached_and_the_payment_rebuilt(db, acct, logge
     assert changed == {'ParentBooking_ID', 'Status'} and (now[columns.index('ParentBooking_ID')], now[columns.index('Status')]) == (None, None)
     assert plan.actions[0].text == (f'Die Forderung #{receivable} wird von der Bankbewegung #{bank} gelöst; Datum, Konten und '
                                     'Betrag bleiben.')
-    assert db.get_receivable_booking(inv) == receivable and len(_children(db, bank)) == 2
+    assert receivable_booking(db, inv) == receivable and len(_children(db, bank)) == 2
 
 
 def test_attached_receivable_without_assignment_is_only_detached(db, acct, logged):
     inv = _sent(db, 'R001', 119.00)
     bank = _bank(db, acct, 119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _adopt(db, receivable, bank)
     assert [f['category'] for f in db.find_payment_inconsistencies(inv)] == ['receivable_attached']
 
@@ -358,7 +359,7 @@ def test_an_attached_receivable_under_a_healthy_assignment_is_only_detached(db, 
     inv = _sent(db, 'R001', 119.00)
     bank = _bank(db, acct, 119.00)
     _assign(db, inv, bank)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _adopt(db, receivable, bank)
     rows = _raw(db, 'SELECT * FROM Bookings WHERE ParentBooking_ID = ? AND Status = ? ORDER BY ID', bank, PAYMENT_MARK)
 
@@ -422,7 +423,7 @@ def test_manual_paid_status_survives_a_rebuild(db, acct, logged):
     die Reparatur stellt ihn wieder her."""
     inv = _sent(db, 'R001', 119.00)
     bank = _bank(db, acct, 119.00)
-    db.link_invoice_to_transaction(inv, bank, 100.00)
+    link_payment(db, inv, bank, 100.00)
     _exec(db, "UPDATE Invoices SET Status = 'paid' WHERE ID = ?", inv)
     assert _invoice_state(db, inv) == ('paid', 19)
 
@@ -452,7 +453,7 @@ def test_two_assignments_of_one_invoice_are_rebuilt_one_after_the_other(db, acct
     inv = _sent(db, 'R-TP', 100.00)
     banks = [_bank(db, acct, amount, date=f'2026-02-0{n}') for n, amount in enumerate((33.33, 33.33, 33.34), start=1)]
     for bank, amount in zip(banks, (33.33, 33.33, 33.34)):
-        db.link_invoice_to_transaction(inv, bank, amount)
+        link_payment(db, inv, bank, amount)
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild', 'rebuild', 'rebuild'])
 
@@ -465,7 +466,7 @@ def test_two_assignments_of_one_invoice_are_rebuilt_one_after_the_other(db, acct
 def test_a_zero_percent_invoice_gets_its_rows_without_tax(db, acct, logged):
     inv = _sent(db, 'R-0', 100.00, rate=0)
     bank = _bank(db, acct, 100.00)
-    db.link_invoice_to_transaction(inv, bank, 100.00)
+    link_payment(db, inv, bank, 100.00)
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild'])
 
@@ -501,7 +502,7 @@ def test_every_rebuilt_assignment_carries_the_tax_of_assigning_one_after_the_oth
     inv = _sent(db, 'R-TP', gross)
     banks = [_bank(db, acct, amount, date=f'2026-02-0{n}') for n, amount in enumerate(parts, start=1)]
     for bank, amount in zip(banks, parts):
-        db.link_invoice_to_transaction(inv, bank, amount)
+        link_payment(db, inv, bank, amount)
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild'] * 3)
 
@@ -537,8 +538,8 @@ def test_movements_of_the_same_day_are_rebuilt_in_the_order_of_their_assignments
     den Rest der Steuer – gleich, in welcher Reihenfolge die Bewegungen angelegt wurden."""
     inv = _sent(db, 'R-DAY', 100.00)
     later, earlier = _bank(db, acct, 50.00, date='2026-02-01'), _bank(db, acct, 50.00, date='2026-02-01')
-    db.link_invoice_to_transaction(inv, earlier, 50.00)
-    db.link_invoice_to_transaction(inv, later, 50.00)
+    link_payment(db, inv, earlier, 50.00)
+    link_payment(db, inv, later, 50.00)
 
     plan = dry(db, inv).plan
     assert [action.booking_id for action in plan.actions] == [earlier, later]
@@ -555,7 +556,7 @@ def test_a_candidate_in_the_middle_that_does_not_fit_is_skipped_and_the_others_a
     inv = _sent(db, 'R-MID', 300.00)
     banks = [_bank(db, acct, bank_amount, date=f'2026-02-0{n}') for n, bank_amount in enumerate((100.00, 100.00, 81.00), start=1)]
     for bank, amount in zip(banks, (100.00, 119.00, 81.00)):
-        db.link_invoice_to_transaction(inv, bank, amount)
+        link_payment(db, inv, bank, amount)
     first, middle, last = _raw(db, 'SELECT * FROM InvoicePayments ORDER BY ID')
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild', 'rebuild'])
@@ -643,7 +644,7 @@ def test_a_storno_pair_with_a_refund_has_nothing_to_rebuild(world):
 def test_payment_on_an_entry_is_only_reported(db, acct):
     inv = _sent(db, 'R-D', 119.00)
     entry = db.insert_booking('2026-02-04', 119.00, coa_id=_coa(db, 4400), booking_type='entry')
-    db.link_invoice_to_transaction(inv, entry, 119.00)
+    link_payment(db, inv, entry, 119.00)
     payment = _raw(db, 'SELECT ID FROM InvoicePayments')[0][0]
 
     plan = nothing_happens(db, inv, [text_of('not_bank', payment=payment)])
@@ -653,7 +654,7 @@ def test_payment_on_an_entry_is_only_reported(db, acct):
 
 def test_an_assignment_on_an_outgoing_payment_is_only_reported(db, acct):
     inv = _sent(db, 'R-F', 119.00)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, -119.00, date='2026-02-06'), 119.00)
+    link_payment(db, inv, _bank(db, acct, -119.00, date='2026-02-06'), 119.00)
     payment = _raw(db, 'SELECT ID FROM InvoicePayments')[0][0]
 
     plan = nothing_happens(db, inv, [text_of('outgoing', payment=payment)])
@@ -701,7 +702,7 @@ def test_a_marked_row_without_an_assignment_is_left_alone(db, acct):
 def test_a_missing_receivable_is_only_reported(db, acct):
     inv = _sent(db, 'R-NOREC', 119.00)
     _assign(db, inv, _bank(db, acct, 119.00))
-    _delete_past_the_app(db, db.get_receivable_booking(inv))
+    _delete_past_the_app(db, receivable_booking(db, inv))
 
     plan = nothing_happens(db, inv, [])
 
@@ -724,7 +725,7 @@ def test_a_hand_made_row_without_a_number_under_the_movement_is_not_touched(db, 
     bank = _bank(db, acct, 119.00)
     db.insert_booking('2026-02-01', 119.00, coa_id=_coa(db, 4400), counter_coa_id=_coa(db, 1800), booking_type='entry',
                       parent_booking_id=bank, text='von Hand')
-    db.link_invoice_to_transaction(inv, bank, 119.00)
+    link_payment(db, inv, bank, 119.00)
 
     nothing_happens(db, inv, [text_of('foreign_rows', booking=bank)])
 
@@ -735,7 +736,7 @@ def test_rows_of_a_row_that_belongs_to_a_foreign_invoice_stop_the_rebuild(db, ac
     _sent(db, 'R-FREMD', 50.00)
     bank = _bank(db, acct, 119.00)
     unmarked_pair(db, bank, 'R-FREMD', 50.00, 7.98)
-    db.link_invoice_to_transaction(inv, bank, 119.00)
+    link_payment(db, inv, bank, 119.00)
 
     nothing_happens(db, inv, [text_of('foreign_rows', booking=bank)])
 
@@ -746,7 +747,7 @@ def test_rows_of_the_same_invoice_under_the_movement_are_never_rewritten(db, acc
     bank = _bank(db, acct, 119.00)
     db.insert_booking('2026-02-01', 119.00, coa_id=_coa(db, 4400), counter_coa_id=_coa(db, 1800), booking_type='entry',
                       parent_booking_id=bank, document_number='R001', text='Einzelsatz')
-    db.link_invoice_to_transaction(inv, bank, 119.00)
+    link_payment(db, inv, bank, 119.00)
     assert 'no_settlement' in {f['category'] for f in db.find_payment_inconsistencies(inv)}
 
     nothing_happens(db, inv, [text_of('own_rows', booking=bank)])
@@ -797,8 +798,8 @@ def test_a_candidate_that_does_not_fit_is_rolled_back_and_the_next_one_is_still_
     Einträge fehlen im Log; die zweite (19,00 €) wird trotzdem neu gebaut."""
     inv = _sent(db, 'R001', 238.00)
     small, large = _bank(db, acct, 100.00, date='2026-02-01'), _bank(db, acct, 19.00, date='2026-02-02')
-    db.link_invoice_to_transaction(inv, small, 119.00)
-    db.link_invoice_to_transaction(inv, large, 19.00)
+    link_payment(db, inv, small, 119.00)
+    link_payment(db, inv, large, 19.00)
     first, second = _raw(db, 'SELECT * FROM InvoicePayments ORDER BY ID')
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild'])
@@ -816,7 +817,7 @@ def test_marked_rows_of_another_assigned_invoice_do_not_block_the_rebuild(db, ac
     bank = _bank(db, acct, 200.00)
     first, second = _sent(db, 'R001', 119.00), _sent(db, 'R002', 81.00)
     _assign(db, first, bank)
-    db.link_invoice_to_transaction(second, bank, 81.00)
+    link_payment(db, second, bank, 81.00)
 
     plan = rebuild_and_verify(db, second, logged, ['rebuild'])
 
@@ -830,7 +831,7 @@ def test_rows_with_a_source_group_under_the_movement_stop_the_rebuild(db, acct):
     r1, r2 = _sent(db, 'R001', 119.00), _sent(db, 'R002', 238.00)
     _assign(db, r1, bank)
     _exec(db, "UPDATE Bookings SET SourceGroup = 'WISO-1' WHERE ParentBooking_ID = ?", bank)
-    db.link_invoice_to_transaction(r2, bank, 238.00)
+    link_payment(db, r2, bank, 238.00)
     assert db.find_payment_inconsistencies(r2) == []                       # die Prüfliste lässt Bewegungen mit Import-Sätzen aus
 
     nothing_happens(db, r2, [])
@@ -839,7 +840,7 @@ def test_rows_with_a_source_group_under_the_movement_stop_the_rebuild(db, acct):
 def test_an_attached_receivable_of_an_import_is_never_detached(db, acct):
     inv = _sent(db, 'R001', 119.00)
     bank = _bank(db, acct, 119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _exec(db, "UPDATE Bookings SET SourceGroup = 'WISO-1' WHERE ID = ?", receivable)
     _adopt(db, receivable, bank)
     assert [f['category'] for f in db.find_payment_inconsistencies(inv)] == ['receivable_attached']
@@ -851,7 +852,7 @@ def test_an_attached_receivable_of_an_import_is_never_detached(db, acct):
 
 def test_two_receivables_of_one_invoice_stop_the_rebuild(db, acct):
     inv, bank = linked_case(db, acct)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _exec(db, 'INSERT INTO Bookings (DateBooking, RecipientClient, COA_ID, CounterCOA_ID, Amount, Currency, TaxRate, TaxAmount, Text, '
               "DocumentNumber, BookingType, AutoMirror, EntryForm) SELECT DateBooking, RecipientClient, COA_ID, CounterCOA_ID, Amount, "
               "Currency, TaxRate, TaxAmount, Text, DocumentNumber, BookingType, AutoMirror, EntryForm FROM Bookings WHERE ID = ?", receivable)
@@ -862,8 +863,8 @@ def test_two_receivables_of_one_invoice_stop_the_rebuild(db, acct):
 def test_without_a_receivable_there_is_no_finding_and_nothing_to_rebuild(db, acct):
     """Ein Steuersatz ohne Wartekonto bucht beim Versenden keine Forderung – und die Reparatur braucht dafür kein Erlöskonto."""
     inv = _sent(db, 'R-5', 105.00, rate=0.05)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 105.00), 105.00)
-    assert db.find_payment_inconsistencies(inv) == [] and db.get_receivable_booking(inv) is None
+    link_payment(db, inv, _bank(db, acct, 105.00), 105.00)
+    assert db.find_payment_inconsistencies(inv) == [] and receivable_booking(db, inv) is None
     accounts = _raw(db, 'SELECT * FROM ChartOfAccounts ORDER BY ID')
 
     nothing_happens(db, inv, [])
@@ -896,7 +897,7 @@ def test_marked_rows_under_another_movement_stop_the_rebuild(db, acct):
     b1 = _bank(db, acct, 119.00, date='2026-03-01')
     _assign(db, inv, b1)
     _exec(db, 'DELETE FROM InvoicePayments')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert 'orphan_payment_rows' in {f['category'] for f in db.find_payment_inconsistencies(inv)}
     assert _euer(db)[4400] == 100.0                                              # der Erlös steht schon in der EÜR
 
@@ -909,7 +910,7 @@ def test_a_single_unmarked_revenue_row_under_another_movement_stops_the_rebuild(
     b1 = _bank(db, acct, 119.00, date='2026-03-01')
     db.insert_booking('2026-03-01', 119.00, coa_id=_coa(db, 4400), counter_coa_id=_coa(db, 1800), booking_type='entry',
                       parent_booking_id=b1, document_number='R-31', tax_rate=0.19, tax_amount=19.00, text='Erlös')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert _euer(db)[4400] == 100.0
 
     assert_elsewhere_stops_the_rebuild(db, inv)
@@ -920,7 +921,7 @@ def test_a_standalone_cash_row_with_the_number_stops_the_rebuild(db, acct):
     inv = _sent(db, 'R-32', 119.00)
     db.insert_booking('2026-03-01', 119.00, coa_id=_coa(db, 4400), counter_coa_id=_coa(db, 1600), booking_type='entry',
                       document_number='R-32', tax_rate=0.19, tax_amount=19.00, text='bar bezahlt')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert _euer(db)[4400] == 100.0
 
     assert_elsewhere_stops_the_rebuild(db, inv)
@@ -933,7 +934,7 @@ def test_standalone_rows_without_a_source_group_stop_the_rebuild(db, acct):
                       document_number='R-33', text='Zahlung R-33')
     db.insert_booking('2026-03-01', 119.00, coa_id=_coa(db, 4405), counter_coa_id=_coa(db, 4400), booking_type='entry',
                       document_number='R-33', tax_rate=0.19, tax_amount=19.00, text='Umb. R-33')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert _balance(db, 4400) == Decimal(-119)                                   # der Erlös steht schon auf dem Erlöskonto
 
     assert_elsewhere_stops_the_rebuild(db, inv)
@@ -951,9 +952,9 @@ def test_standalone_rows_with_a_source_group_stop_the_rebuild(db, acct):
                                  tax_amount=19.00)
     for row in (settlement, transfer):
         _exec(db, "UPDATE Bookings SET SourceGroup = 'WISO-8' WHERE ID = ?", row)
-    db.link_invoice_to_transaction(inv, bank, 119.00)
-    db.remove_split_row(settlement)
-    db.remove_split_row(transfer)
+    link_payment(db, inv, bank, 119.00)
+    remove_split_row(db, settlement)
+    remove_split_row(db, transfer)
     assert _raw(db, "SELECT ParentBooking_ID FROM Bookings WHERE SourceGroup = 'WISO-8' ORDER BY ID") == [(None,), (None,)]
     assert _children(db, bank) == []
 
@@ -967,7 +968,7 @@ def test_the_number_in_another_spelling_on_a_standalone_row_stops_the_rebuild(db
     inv = _sent(db, 'R-30', 119.00)
     db.insert_booking('2026-03-01', 119.00, coa_id=_coa(db, 4400), counter_coa_id=_coa(db, 1600), booking_type='entry',
                       document_number=spelling, tax_rate=0.19, tax_amount=19.00, text='Erlös')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert 'orphan_payment_rows' not in {f['category'] for f in db.find_payment_inconsistencies(inv)}
     assert _euer(db)[4400] == 100.0
 
@@ -998,7 +999,7 @@ def test_rows_under_a_movement_the_invoice_is_assigned_to_do_not_stop_the_rebuil
     inv = _sent(db, 'R-40', 119.00)
     b1, b2 = _bank(db, acct, 50.00, date='2026-03-01'), _bank(db, acct, 69.00, date='2026-03-02')
     _assign(db, inv, b1, 50.00)
-    db.link_invoice_to_transaction(inv, b2, 69.00)
+    link_payment(db, inv, b2, 69.00)
     healthy = (_raw(db, 'SELECT * FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID', b1),
                _raw(db, 'SELECT * FROM InvoicePayments WHERE BookingID = ?', b1))
 
@@ -1025,8 +1026,8 @@ def test_a_row_that_books_more_than_its_assignment_explains_stops_the_rebuild(db
     inv = _sent(db, 'R-50', 119.00)
     b1 = _bank(db, acct, 119.00, date='2026-03-01')
     revenue_row(db, b1, 'R-50', 119.00, 19.00)
-    db.link_invoice_to_transaction(inv, b1, 50.00)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 69.00, date='2026-03-02'), 69.00)
+    link_payment(db, inv, b1, 50.00)
+    link_payment(db, inv, _bank(db, acct, 69.00, date='2026-03-02'), 69.00)
     assert 'orphan_payment_rows' not in {f['category'] for f in db.find_payment_inconsistencies(inv)}
     euer = _euer(db)
     assert euer[4400] == 100.0                                                   # der Erlös steht schon in der EÜR
@@ -1045,7 +1046,7 @@ def test_duplicates_with_their_own_rows_are_merged_and_nothing_is_rebuilt_on_top
     inv = _sent(db, 'R-53', 119.00)
     b1, b2 = _bank(db, acct, 100.00, date='2026-03-01'), _bank(db, acct, 69.00, date='2026-03-02')
     _assign(db, inv, b1, 50.00)
-    db.link_invoice_to_transaction(inv, b2, 69.00)
+    link_payment(db, inv, b2, 69.00)
     drop_unique_index(db)
     columns = ', '.join(row[1] for row in _raw(db, 'PRAGMA table_info(Bookings)') if row[1] != 'ID')
     _exec(db, f'INSERT INTO Bookings ({columns}) SELECT {columns} FROM Bookings WHERE ParentBooking_ID = ?', b1)
@@ -1072,8 +1073,8 @@ def test_a_collective_row_that_covers_more_than_the_other_invoice_stops_the_rebu
     bank = _bank(db, acct, 238.00, date='2026-03-01')
     db.insert_booking('2026-03-01', 238.00, coa_id=_coa(db, 4405), counter_coa_id=_coa(db, 4400), booking_type='entry',
                       parent_booking_id=bank, document_number='R-61', tax_rate=0.19, tax_amount=38.00, text='Umb. R-61 und R-62')
-    db.link_invoice_to_transaction(r1, bank, 119.00)
-    db.link_invoice_to_transaction(r2, bank, 119.00)
+    link_payment(db, r1, bank, 119.00)
+    link_payment(db, r2, bank, 119.00)
     euer = _euer(db)
     assert euer[4400] == 200.0                                                   # R-61 trägt schon den Erlös beider Rechnungen
 
@@ -1089,9 +1090,9 @@ def test_a_row_that_books_what_its_assignment_explains_does_not_stop_the_rebuild
     inv = _sent(db, 'R-51', 119.00)
     b1 = _bank(db, acct, 119.00, date='2026-03-01')
     revenue_row(db, b1, 'R-51', 50.00, 7.98)
-    db.link_invoice_to_transaction(inv, b1, 50.00)
+    link_payment(db, inv, b1, 50.00)
     b2 = _bank(db, acct, 69.00, date='2026-03-02')
-    db.link_invoice_to_transaction(inv, b2, 69.00)
+    link_payment(db, inv, b2, 69.00)
     healthy = _raw(db, 'SELECT * FROM Bookings WHERE ParentBooking_ID = ? ORDER BY ID', b1)
 
     plan = rebuild_and_verify(db, inv, logged, ['rebuild'])
@@ -1107,8 +1108,8 @@ def test_a_row_with_an_amount_that_is_no_number_stops_the_rebuild(db, acct):
     inv = _sent(db, 'R-52', 119.00)
     b1 = _bank(db, acct, 119.00, date='2026-03-01')
     row = revenue_row(db, b1, 'R-52', 50.00, 7.98)
-    db.link_invoice_to_transaction(inv, b1, 50.00)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 69.00, date='2026-03-02'), 69.00)
+    link_payment(db, inv, b1, 50.00)
+    link_payment(db, inv, _bank(db, acct, 69.00, date='2026-03-02'), 69.00)
     _exec(db, "UPDATE Bookings SET Amount = 'abc' WHERE ID = ?", row)
     assert _raw(db, 'SELECT typeof(Amount) FROM Bookings WHERE ID = ?', row) == [('text',)]
 
@@ -1129,7 +1130,7 @@ def test_whitespace_at_the_edge_of_the_number_is_taken_as_str_strip_takes_it(db,
                       document_number='X', tax_rate=0.19, tax_amount=19.00, text='Erlös')
     _exec(db, "UPDATE Bookings SET DocumentNumber = ? WHERE DocumentNumber = 'X'", spelling)       # roh, so wie hier geschrieben
     assert _raw(db, "SELECT DocumentNumber FROM Bookings WHERE Text = 'Erlös'") == [(spelling,)]
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00, date='2026-03-02'), 119.00)
     assert 'orphan_payment_rows' not in {f['category'] for f in db.find_payment_inconsistencies(inv)}
     assert _euer(db)[4400] == 100.0
 
@@ -1299,7 +1300,7 @@ def test_the_probe_run_never_leaves_the_database_locked(db, acct, monkeypatch):
 
 def test_a_missing_revenue_account_is_refused_before_anything_is_written_and_none_is_created(db, acct):
     inv = _sent(db, 'R-0', 100.00, rate=0)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 100.00), 100.00)
+    link_payment(db, inv, _bank(db, acct, 100.00), 100.00)
     _exec(db, 'DELETE FROM ChartOfAccounts WHERE AccountNumber = 4185')
     accounts, before = _raw(db, 'SELECT * FROM ChartOfAccounts ORDER BY ID'), all_tables(db)
 
@@ -1339,7 +1340,7 @@ def test_a_resolved_receivable_that_is_not_covered_is_never_changed(db, acct):
     """``_unassign`` setzt eine aufgelöste, nicht ausgeglichene Forderung zurück – ein Eingriff in einen vorhandenen Satz. Die
     Reparatur nimmt alles zurück und sagt es (409)."""
     inv, bank = linked_case(db, acct)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     _exec(db, "UPDATE Bookings SET Status = 'resolved' WHERE ID = ?", receivable)
     before = all_tables(db)
 
@@ -1352,7 +1353,7 @@ def test_a_resolved_receivable_that_is_not_covered_is_never_changed(db, acct):
 
 def test_a_building_block_that_deletes_or_changes_a_row_is_rolled_back(db, acct, monkeypatch):
     inv, bank = linked_case(db, acct)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     before = all_tables(db)
     original = Database._assign_in_tx
 
@@ -1385,7 +1386,7 @@ def test_a_new_finding_after_the_writing_takes_everything_back(db, acct, logged,
     _assign(db, inv, b1)
     _exec(db, 'DELETE FROM InvoicePayments')                                     # die Sätze unter B1 bleiben, ohne Zuordnung
     b2 = _bank(db, acct, 119.00, date='2026-03-02')
-    db.link_invoice_to_transaction(inv, b2, 119.00)
+    link_payment(db, inv, b2, 119.00)
     assert 'transfer_mismatch' not in {f['category'] for f in db.find_payment_inconsistencies(inv)}
 
     def forced(self, conn, invoice_id, number, payments, *rest):
@@ -1620,7 +1621,7 @@ def test_a_missing_revenue_account_over_http(server_port, auto_login):
     db = auto_login.db
     acct = _account(db)
     inv = _sent(db, 'R-0', 100.00, rate=0)
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 100.00), 100.00)
+    link_payment(db, inv, _bank(db, acct, 100.00), 100.00)
     _exec(db, 'DELETE FROM ChartOfAccounts WHERE AccountNumber = 4185')
     before = all_tables(db)
 
@@ -1712,7 +1713,7 @@ def test_the_credit_note_page_has_no_button(world):
 
 def test_the_choice_of_the_revenue_account_appears_only_without_a_stored_one(db, acct):
     stored = _sent(db, 'R-19', 119.00)
-    db.link_invoice_to_transaction(stored, _bank(db, acct, -119.00), 119.00)         # ein Befund (Ausgang), 19 %: 4400 ist hinterlegt
+    link_payment(db, stored, _bank(db, acct, -119.00), 119.00)         # ein Befund (Ausgang), 19 %: 4400 ist hinterlegt
     unlisted = _sent(db, 'R-5', 105.00, rate=0.05)
     _exec(db, 'UPDATE Invoices SET AmountDue = 7 WHERE ID = ?', unlisted)           # ein Befund; 5 %: kein Erlöskonto hinterlegt
 
@@ -1856,7 +1857,7 @@ def script_world(db, acct):
     healthy = _sent(db, 'R-GUT', 119.00)
     nothing = rebuild_plan_payload(dry(db, healthy).plan)
     attached = _sent(db, 'R-LOESEN', 119.00)                                      # nur die angehängte Forderung wird gelöst
-    _adopt(db, db.get_receivable_booking(attached), _bank(db, acct, 119.00, date='2026-03-01'))
+    _adopt(db, receivable_booking(db, attached), _bank(db, acct, 119.00, date='2026-03-01'))
     detach_only = rebuild_plan_payload(dry(db, attached).plan)
     return SimpleNamespace(db=db, inv=inv, script=page_script(db, inv), payload=payload, nothing=nothing, plan=plan,
                            detach_only=detach_only)

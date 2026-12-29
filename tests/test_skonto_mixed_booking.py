@@ -741,7 +741,7 @@ def test_no_discount_account_is_learned_as_a_revenue_account_of_a_rate(db, acct)
     invoice = mixed_invoice(db)
     assign(db, invoice, _bank(db, acct, '169.05'))
 
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.19)) == _coa(db, 4400) and db._learned_revenue_coa(db._revenue_rate_key(0.07)) == _coa(db, 4300)
+    assert db._learned_revenue_row(db._revenue_rate_key(0.19))[0] == _coa(db, 4400) and db._learned_revenue_row(db._revenue_rate_key(0.07))[0] == _coa(db, 4300)
     assert db.resolve_revenue_coa(0.19, create=False) == _coa(db, 4400) and db.resolve_revenue_coa(0.07, create=False) == _coa(db, 4300)
 
 

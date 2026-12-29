@@ -351,7 +351,7 @@ def test_the_delete_script_runs_in_one_transaction_with_foreign_keys_on_and_clea
 
     assert _ids(db, "Documents") == [books.d_out]                                                # Beleg des Zeitraums weg
     assert _ids(db, "Bookings") == [books.child_out, books.entry_out]                            # nur, was außerhalb liegt
-    # abgehängt wie im Buchungssatz-Editor (``remove_split_row``): ohne Bankbewegung, ein Status ``resolved`` zurückgesetzt
+    # abgehängt wie im Buchungssatz-Editor (``_remove_split_row_in``): ohne Bankbewegung, ein Status ``resolved`` zurückgesetzt
     assert _query(db, f"SELECT ParentBooking_ID, Status, Amount FROM Bookings WHERE ID = {books.child_out}") == [(None, None, -190)]
     assert _query(db, "SELECT Booking_ID, Document_ID FROM BookingDocuments") == [(books.entry_out, books.d_out)]
     assert _ids(db, "Invoices") == [books.inv_out]                                               # Rechnung und Angebot weg

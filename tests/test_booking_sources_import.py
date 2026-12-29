@@ -26,6 +26,7 @@ from importers.wiso_fdb import WisoDatabase, _STAMP, _stack_text
 from server.pages_miscellaneous import _import_notices
 from tests.datev_helpers import confirmed_export
 from tests.entry_form_helpers import bank_account, coa, csv_export, execute, query, wiso_database, wiso_row
+from tests.shortcuts import backfill
 
 NOTE_SOURCE = 'WISO-Datenbank-Import: Angaben der Quelle zum Satz'
 NOTE_NO_KEY = 'WISO-Datenbank-Import: Satz ohne BU-Schlüssel der Quelle gekennzeichnet'
@@ -401,7 +402,7 @@ def test_backfilling_the_rate_drops_the_mark(db):
     booking = _marked(db, 0, 'B-1', with_rate=False)
     assert query(db, 'SELECT TaxRate FROM Bookings WHERE ID = ?', (booking,)) == [(None,)]
 
-    db.backfill_booking_fields(booking, tax_rate=0.19)
+    backfill(db, booking, tax_rate=0.19)
 
     assert _stored_key(db, booking) is None
     assert query(db, 'SELECT TaxRate FROM Bookings WHERE ID = ?', (booking,)) == [(0.19,)]
@@ -411,7 +412,7 @@ def test_backfilling_the_account_drops_the_mark(db):
     booking = _marked(db, 0, 'B-2', with_coa=False)
     assert query(db, 'SELECT COA_ID FROM Bookings WHERE ID = ?', (booking,)) == [(None,)]
 
-    db.backfill_booking_fields(booking, coa_id=coa(db, 6815))
+    backfill(db, booking, coa_id=coa(db, 6815))
 
     assert _stored_key(db, booking) is None
     assert query(db, 'SELECT COA_ID FROM Bookings WHERE ID = ?', (booking,)) == [(coa(db, 6815),)]
@@ -420,7 +421,7 @@ def test_backfilling_the_account_drops_the_mark(db):
 def test_the_mark_stays_when_the_booking_has_its_account_and_its_rate(db):
     booking = _marked(db, 0, 'B-3')
 
-    db.backfill_booking_fields(booking, coa_id=coa(db, 6300), tax_rate=0.07)
+    backfill(db, booking, coa_id=coa(db, 6300), tax_rate=0.07)
 
     assert _stored_key(db, booking) == 0
     assert query(db, 'SELECT COA_ID, TaxRate FROM Bookings WHERE ID = ?', (booking,)) == [(coa(db, 6815), 0.19)]      # vorhandene Werte bleiben
@@ -429,7 +430,7 @@ def test_the_mark_stays_when_the_booking_has_its_account_and_its_rate(db):
 def test_the_mark_stays_when_nothing_is_backfilled(db):
     booking = _marked(db, 0, 'B-4', with_coa=False, with_rate=False)
 
-    db.backfill_booking_fields(booking, document_number='B-4a')
+    backfill(db, booking, document_number='B-4a')
 
     assert _stored_key(db, booking) == 0
 
@@ -438,7 +439,7 @@ def test_the_mark_stays_when_nothing_is_backfilled(db):
 def test_a_real_key_stays_in_every_case(db, with_coa, with_rate):
     booking = _marked(db, 401, 'B-5', with_coa=with_coa, with_rate=with_rate)
 
-    db.backfill_booking_fields(booking, coa_id=coa(db, 6300), tax_rate=0.07)
+    backfill(db, booking, coa_id=coa(db, 6300), tax_rate=0.07)
 
     assert _stored_key(db, booking) == 401
 
@@ -465,7 +466,7 @@ def test_the_command_of_the_backfill_is_one_line_without_a_comment_and_replays_t
     assert start == _state(db, first_id) and start[0][0] is None and start[0][3] == 0       # beide im Ausgangszustand
     lines_before = _replay_lines()
 
-    db.backfill_booking_fields(first_id, coa_id=coa(db, 6815))
+    backfill(db, first_id, coa_id=coa(db, 6815))
 
     after = _state(db, first_id)
     assert after[0][0] == coa(db, 6815) and after[0][3] is None
@@ -483,7 +484,7 @@ def test_the_command_of_the_backfill_is_one_line_without_a_comment_and_replays_t
 def test_a_booking_without_a_key_stays_without_one(db):
     booking = _marked(db, None, 'B-6', with_rate=False)
 
-    db.backfill_booking_fields(booking, tax_rate=0.19)
+    backfill(db, booking, tax_rate=0.19)
 
     assert _stored_key(db, booking) is None
 

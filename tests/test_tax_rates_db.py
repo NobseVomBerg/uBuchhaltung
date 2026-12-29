@@ -27,7 +27,7 @@ import pytest
 
 import userctx
 from db import Database, DeleteRefused, TaxRateRefused, bwa, coa_id, susa
-from db.invoices import ITEM_SNAPSHOT_KEYS
+from db.invoice_payments import ITEM_SNAPSHOT_KEYS
 from db.tax_rates import (FIXED_TAX_BPS, INPUT_TAX_GROUPS, TAX_RATE_NOT_FOUND, VAT_GROUPS, TaxEntry, entry_snapshot, has_default_revenue,
                           legacy_expressible)
 from tax_groups import (EXEMPT, STANDARD, TAX_ENTRY_EXEMPT_RATE, TAX_ENTRY_INPUT_TAX_ACCOUNT, TAX_ENTRY_KIND, TAX_ENTRY_LABEL, TAX_ENTRY_LAST_ACTIVE,

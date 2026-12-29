@@ -85,7 +85,7 @@ def legacy_expressible(entry):
 
 
 def entry_snapshot(entry):
-    """Die Momentaufnahme eines Eintrags für eine Position (``InvoiceItems``, Schlüssel wie ``db.invoices.ITEM_SNAPSHOT_KEYS``): die Art (``'E'`` bei
+    """Die Momentaufnahme eines Eintrags für eine Position (``InvoiceItems``, Schlüssel wie ``db.invoice_payments.ITEM_SNAPSHOT_KEYS``): die Art (``'E'`` bei
     steuerfrei, sonst ``'S'``), der Satz in Hundertstel Prozent, der Grund der Befreiung (nur bei steuerfrei, sonst ``None``) und das Erlöskonto. Eine Position
     trägt nie die ID des Eintrags: Was später in den Stammdaten geschieht, ändert keinen Beleg."""
     exempt = entry.kind == EXEMPT

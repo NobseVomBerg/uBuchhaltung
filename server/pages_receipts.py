@@ -396,34 +396,29 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
             e.preventDefault();
             e.stopPropagation();
             dropZone.classList.add('hover');
-            console.log('dragenter');
         });
         
         dropZone.addEventListener('dragover', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            console.log('dragover');
         });
         
         dropZone.addEventListener('dragleave', (e) => {
             e.preventDefault();
             e.stopPropagation();
             dropZone.classList.remove('hover');
-            console.log('dragleave');
         });
         
         dropZone.addEventListener('drop', (e) => {
             e.preventDefault();
             e.stopPropagation();
             dropZone.classList.remove('hover');
-            console.log('drop', e.dataTransfer.files);
             const files = e.dataTransfer.files;
             uploadFiles(files);
         });
         
         // File Input Change
         fileInput.addEventListener('change', (e) => {
-            console.log('file input change', e.target.files);
             uploadFiles(e.target.files);
         });
         
@@ -508,7 +503,6 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
         }
 
         function uploadFiles(files) {
-            console.log('uploadFiles called with', files.length, 'files');
             if (files.length === 0) return;
             if (uploadBusy) { appMsg(UPLOAD_BUSY, 'warn'); return; }
             setUploadBusy(true);

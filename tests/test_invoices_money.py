@@ -9,6 +9,7 @@ InvoiceItems PricePerUnit=7, TotalNet=8.
 """
 import sqlite3
 from decimal import Decimal
+from tests.shortcuts import link_payment
 
 
 def _make_invoice(db, sum_net=100.00, tax_amount=19.00, sum_gross=119.00):
@@ -73,6 +74,6 @@ def test_payment_recalc_after_invoice_migration(tmp_db):
     # 1c-Bruecke entfernt: SumGross ist jetzt Minor Units; Recalc muss exakt bleiben
     inv_id = _make_invoice(tmp_db, sum_gross=119.00)
     bk_id = tmp_db.insert_booking('2026-01-15', 119.00, text='Zahlung')
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 50.00)
+    link_payment(tmp_db, inv_id, bk_id, 50.00)
     inv = tmp_db.get_invoice_by_id(inv_id)
     assert inv[39] == Decimal("69.0000")  # AmountDue = 119 - 50, exakt

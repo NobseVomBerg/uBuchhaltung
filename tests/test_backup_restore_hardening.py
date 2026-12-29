@@ -38,6 +38,7 @@ from tests.backup_helpers import (
     REAL_RUN, SIDECARS, STEM, Archives, Blocker, Call, MoveFault, WriteFault, archive_path,
     db_bytes, db_value, leftovers, make_archives, make_user_dir, rename_in_sevenzip_header,
     require_sevenzip, sevenzip_add, snapshot, standard_files, top_level, write_db)
+from tests.shortcuts import backup_names
 
 WIPE = pytest.mark.parametrize('wipe', [False, True], ids=['ueberschreiben', 'wipe'])
 
@@ -937,7 +938,7 @@ def test_a_second_backup_is_refused_while_a_backup_runs(user_dir, zip_only, monk
     finally:
         _finish(blocker, first)
     assert first.error is None
-    assert len(backup_mod.list_backups(user_dir)) == 1
+    assert len(backup_names(user_dir)) == 1
 
 
 def test_the_lock_is_free_again_after_an_error(user_dir, zip_only, tmp_path, monkeypatch):

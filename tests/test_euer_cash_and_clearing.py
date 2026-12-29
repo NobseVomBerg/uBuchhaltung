@@ -47,6 +47,7 @@ from server.handlers import (
 from server.pages_dashboard import PageDashboard
 from tests.datev_helpers import confirmed_export
 from tests.fdb_builder import FdbBuilder, INT64, LONG, SHORT, TEXT, TIMESTAMP, Column
+from tests.shortcuts import dashboard
 
 D1, D2 = '2026-01-01', '2026-12-31'
 
@@ -111,14 +112,14 @@ def _euer(db, account_ids=None, date_from=D1, date_to=D2):
 
 def _dash(db, account_ids=None, date_from=D1, date_to=D2):
     """Die Töpfe des Dashboards; ``transfers`` (seit 2.4.1) ist in jedem Fall ohne Übertrag 0."""
-    totals = db.get_dashboard_totals(date_from, date_to, account_ids)
+    totals = dashboard(db, date_from, date_to, account_ids)[0]
     return {'income': Decimal(str(totals['income'])), 'private': Decimal(str(totals['private'])),
             'expense': Decimal(str(totals['expense'])), 'transfers': Decimal(str(totals['transfers'])),
             'bank_count': totals['bank_count']}
 
 
 def _monthly(db, account_ids=None):
-    months = db.get_dashboard_monthly(D1, D2, account_ids)
+    months = dashboard(db, D1, D2, account_ids)[1]
     assert [m['year_month'] for m in months] == [f'2026-{n:02d}' for n in range(1, 13)]
     return months
 
@@ -334,7 +335,7 @@ def test_the_clearing_mirror_under_a_bank_movement_is_a_transfer_only_when_the_c
 
     assert (totals['expense'], totals['transfers'], totals['income'], totals['private']) == \
            (Decimal(expense), Decimal(transfers), 0, 0)
-    assert db.get_dashboard_totals(D1, D2)['balance'] == -119.0
+    assert dashboard(db, D1, D2)[0]['balance'] == -119.0
 
 
 def test_pair_f_counts_the_expense_once_and_the_bank_movement_as_a_transfer_when_the_cash_account_is_1460(tmp_path):
@@ -348,7 +349,7 @@ def test_pair_f_counts_the_expense_once_and_the_bank_movement_as_a_transfer_when
     totals = _dash(db)
     assert (totals['expense'], totals['transfers'], totals['bank_count']) == (Decimal('-119'), Decimal('-119'), 2)
     assert totals['income'] == totals['private'] == 0
-    assert db.get_dashboard_totals(D1, D2)['balance'] == -238.0
+    assert dashboard(db, D1, D2)[0]['balance'] == -238.0
 
 
 @pytest.mark.parametrize('kasse_skr', [None, 1600], ids=['kasse-ohne-skr', 'kasse-1600'])
@@ -522,7 +523,7 @@ def test_selection_without_an_existing_account_shows_nothing(tmp_path, kasse_skr
     _filter_data(db)
     assert db.get_euer_data(D1, D2, [9999]) == []
     assert _dash(db, [9999]) == {'income': 0, 'private': 0, 'expense': 0, 'transfers': 0, 'bank_count': 0}
-    assert db.get_dashboard_monthly(D1, D2, [9999]) == []
+    assert dashboard(db, D1, D2, [9999])[1] == []
 
 
 @pytest.mark.parametrize('kasse_skr', KASSEN_PARAMS)

@@ -29,6 +29,7 @@ from money import from_minor, to_minor
 from tax_groups import item_groups
 from tests import liquidity_helpers as liq
 from tests import susa_helpers as helpers
+from tests.shortcuts import dashboard
 from tests.test_bwa import check_invariants
 from tests.test_mixed_tax_reports import datev_rows, ending, is_settlement, minor, pay, shown, with_banks
 from tests.test_tax_entries_bookings import FREE, REASON, REDUCED, account, entry, free, plain
@@ -254,9 +255,9 @@ def test_the_liquidity_has_nothing_unassigned_in_any_month(db, month):
 def test_the_dashboard_counts_the_payments_as_income_and_the_balance_is_the_money_received(db):
     entry_world(db)
 
-    april, _ = db.get_dashboard('2025-04-01', '2025-04-30')
-    may, _ = db.get_dashboard('2025-05-01', '2025-05-31')
-    year, monthly = db.get_dashboard('2025-01-01', '2025-12-31')
+    april, _ = dashboard(db, '2025-04-01', '2025-04-30')
+    may, _ = dashboard(db, '2025-05-01', '2025-05-31')
+    year, monthly = dashboard(db, '2025-01-01', '2025-12-31')
 
     assert (april['income'], april['transfers'], april['balance']) == (300.00, 0, 300.00)           # F 100,00 + G 100,00 + H 100,00
     assert (may['income'], may['transfers'], may['balance']) == (329.00, 0, 329.00)                 # G 99,00 + H 230,00

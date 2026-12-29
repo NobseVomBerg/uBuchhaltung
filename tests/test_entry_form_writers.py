@@ -6,7 +6,7 @@
 Maske (neu, bearbeitet, Spiegel), Buchungssatz-Editor der Bankmaske (Zahlung, Umbuchung, Geldkonto
 vorne, Spiegel), Rechnung (Forderung, Zahlung mit und ohne Forderung), AfA und die Schreibfunktionen der
 Datenbank selbst (``insert_booking``, ``update_booking_fields``, ``sync_entry_child``,
-``backfill_booking_fields``). Die Importe prüft test_entry_form_imports.py.
+``_backfill_in``). Die Importe prüft test_entry_form_imports.py.
 
 Die Form steht beim Schreiben fest: Sie wird mit den Zahlungskonten von damals bestimmt und danach
 nicht mehr aus der Kontenliste von heute geraten. Alle Namen und Werte sind erfunden.
@@ -24,6 +24,7 @@ from tests.entry_form_helpers import (
     bank_account, cash_account_id, children, coa, datev_rows, euer, execute, form_of, minor,
     numbers, query,
 )
+from tests.shortcuts import backfill
 
 
 @pytest.fixture
@@ -376,11 +377,10 @@ def test_a_bank_row_gets_no_form_when_its_account_changes(db):
     assert form_of(db, bank) is None
 
 
-def test_update_booking_recomputes_the_form_like_update_booking_fields(db):
+def test_a_new_amount_together_with_new_accounts_is_taken_as_entered_and_the_form_follows(db):
     booking = _entry(db, 6815, 1800, '-50.00')
 
-    db.update_booking(booking, '2026-03-01', 50.0, coa_id=coa(db, 6815),
-                      counter_coa_id=coa(db, 4400))
+    db.update_booking_fields(booking, date_booking='2026-03-01', amount=50.0, coa_id=coa(db, 6815), counter_coa_id=coa(db, 4400))
 
     assert (numbers(db, booking), form_of(db, booking)) == ((6815, 4400, minor('50.00')),
                                                            FORM_TRANSFER)
@@ -403,7 +403,7 @@ def test_backfill_gives_an_entry_without_a_front_account_its_form(db):
                               booking_type='entry')
     assert form_of(db, entry) == FORM_PURPOSE_FIRST                 # nichts kontiert
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 6815))
+    backfill(db, entry, coa_id=coa(db, 6815))
 
     assert (numbers(db, entry), form_of(db, entry)) == ((6815, 1800, minor('-50.00')),
                                                        FORM_PURPOSE_FIRST)
@@ -419,7 +419,7 @@ def test_backfill_writes_the_account_the_form_and_the_negated_amount_into_the_sq
     log = os.path.join(userctx.user_data_dir(), 'sql_operations.sql')
     before = len(open(log, encoding='utf-8').read().splitlines()) if os.path.exists(log) else 0
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 6815))
+    backfill(db, entry, coa_id=coa(db, 6815))
 
     assert (numbers(db, entry), form_of(db, entry)) == ((6815, 1800, minor('-50.00')),
                                                        FORM_PURPOSE_FIRST)
@@ -439,7 +439,7 @@ def test_backfill_that_changes_no_account_writes_nothing_into_the_sql_log(db):
     log = os.path.join(userctx.user_data_dir(), 'sql_operations.sql')
     before = len(open(log, encoding='utf-8').read().splitlines()) if os.path.exists(log) else 0
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 4400), document_number='X-1')
+    backfill(db, entry, coa_id=coa(db, 4400), document_number='X-1')
 
     assert (numbers(db, entry), form_of(db, entry)) == ((6815, 1800, minor('-50.00')),
                                                        FORM_PURPOSE_FIRST)
@@ -462,7 +462,7 @@ def test_a_row_the_auto_match_turns_into_a_bank_row_loses_its_form(db):
 
 def test_backfill_on_a_bank_row_changes_no_form(db):
     bank = db.insert_booking('2026-03-01', 1, account_id=_account(db), booking_type='bank')
-    db.backfill_booking_fields(bank, coa_id=coa(db, 4400))
+    backfill(db, bank, coa_id=coa(db, 4400))
     assert form_of(db, bank) is None
 
 

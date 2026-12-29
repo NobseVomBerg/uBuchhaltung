@@ -10,7 +10,7 @@ einem Probelauf – in dieser Reihenfolge:
 
 A. **Doppelte Zuordnungen** desselben Paares (Rechnung, Bewegung) mit gleichem Betrag zusammenfassen: Die kleinste ID bleibt.
 B. **Die angehängte Forderung der App** (ohne ``SourceGroup``, Wartekonto als Gegenkonto) von der Bankbewegung lösen
-   (``ParentBooking_ID`` leer, ein Status ``resolved`` zurückgesetzt – wie ``Database.remove_split_row``).
+   (``ParentBooking_ID`` leer, ein Status ``resolved`` zurückgesetzt – wie ``Database._remove_split_row_in``).
 C. Eine **Zuordnung ohne eigene Sätze** mit den heutigen Bausteinen neu schreiben (``_unassign`` + ``_assign_in_tx``) – alle
    Zuordnungen der Rechnung **in zwei Phasen in EINEM Savepoint**: erst alle entfernen, dann in der Reihenfolge der Bankbewegungen
    (ihr Datum, dann die ID der Zuordnung) neu buchen. So rechnet jede die Steuer wie beim Zuordnen nacheinander (die späteren zählen noch nicht als bezahlt, die letzte

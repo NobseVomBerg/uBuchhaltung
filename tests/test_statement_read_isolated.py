@@ -1396,8 +1396,7 @@ def test_only_the_parser_packages_read_a_pdf_the_server_and_the_rest_of_the_app_
     Modul der Wurzel, die eine PDF selbst liest, macht diesen Test rot: Sie gehört in den Kindprozess."""
     sources = [path for pattern in ('*.py', 'server/*.py', 'db/*.py', 'export/*.py', 'demo/*.py') for path in ROOT.glob(pattern)]
     assert len(sources) > 50
-    reading_calls = {'parse_document', 'parse_statement', 'extract_text', 'extract_text_from_pdf', 'extract_words', 'parse_bank_statement_vbr',
-                     'parse_bank_statement_dkb'}
+    reading_calls = {'parse_document', 'parse_statement', 'extract_text', 'extract_words', 'parse_bank_statement_dkb'}
     found = []
     for path in sources:
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):

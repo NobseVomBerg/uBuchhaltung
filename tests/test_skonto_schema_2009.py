@@ -31,6 +31,7 @@ from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005,
                                     to_state_2006, to_state_2007, to_state_2008)
+from tests.shortcuts import link_payment
 
 NEW_COLUMN = 'SkontoAmount'
 OLD_COLUMNS = ['ID', 'InvoiceID', 'BookingID', 'Amount', 'PaymentDate', 'Notes', 'CreatedAt']      # bis 2.8.x
@@ -79,11 +80,11 @@ def stock(tmp_path):
     paid = add_document(db, '26R003', 'invoice', own, customer, status='paid')
     partial = add_document(db, '26R004', 'invoice', own, customer, status='partial_payment', amount_due=19.0)
     first = db.insert_booking('2026-07-01', 119.0, booking_type='bank')
-    db.link_invoice_to_transaction(paid, first, 119.0)
+    link_payment(db, paid, first, 119.0)
     second = db.insert_booking('2026-07-02', 60.0, booking_type='bank')
-    db.link_invoice_to_transaction(partial, second, 60.0)
+    link_payment(db, partial, second, 60.0)
     third = db.insert_booking('2026-07-03', 40.0, booking_type='bank')
-    db.link_invoice_to_transaction(partial, third, 40.0)
+    link_payment(db, partial, third, 40.0)
     to_state_2008(path)
     _CoreMixin._initialized_dbs.discard(os.path.abspath(path))
     return path
@@ -298,7 +299,7 @@ def _payment_rows(db):
     banks = [db.insert_booking('2026-07-01', 100.0, booking_type='bank') for _ in ids]
     payments = []
     for invoice_id, booking_id in zip(ids, banks):
-        db.link_invoice_to_transaction(invoice_id, booking_id, 100.0)
+        link_payment(db, invoice_id, booking_id, 100.0)
         with closing(sqlite3.connect(db.db_name)) as con:
             payments.append(con.execute('SELECT ID FROM InvoicePayments WHERE InvoiceID = ?', (invoice_id,)).fetchone()[0])
     return ids, payments

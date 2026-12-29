@@ -45,6 +45,7 @@ from tests.document_helpers import INVOICE_NUMBER, QUOTE_NUMBER, make_books, pos
 from tests.dom_helpers import Dom
 from tests.entry_form_helpers import bank_account, coa, query
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin
+from tests.shortcuts import dashboard
 
 DAY = '2026-03-04'
 IBAN = 'DE89370400440532013000'
@@ -496,7 +497,7 @@ def test_the_reports_stay_the_same_when_bookings_take_a_number(db_with_coa):
     assert number_of(db, bank) is None and number_of(db, child) is None
 
     def reports():
-        return db.get_euer_data('2026-01-01', '2026-12-31'), db.get_dashboard('2026-01-01', '2026-12-31')
+        return db.get_euer_data('2026-01-01', '2026-12-31'), dashboard(db, '2026-01-01', '2026-12-31')
 
     before = reports()
     assert before[0] and before[1][0]                                                 # es gibt etwas zu vergleichen

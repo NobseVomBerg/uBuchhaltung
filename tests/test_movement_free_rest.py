@@ -20,6 +20,7 @@ from money import to_minor
 from server.pages_transactions import PageTransactions
 from tests.entry_form_helpers import bank_account, coa, euer, execute, query
 from tests.entry_form_roundtrip import add_row, adopt_row, drop_row, open_form, submit
+from tests.shortcuts import link_payment
 from tests.wiso_bank_helpers import account, line
 from tests.wiso_file_helpers import BANK, DEBTORS, NO_GROUP, REVENUE, WisoFile, entry_id, movements, open_amount, parent_of, payments_of, run
 
@@ -302,7 +303,7 @@ def booked(db, amount, *rows, group='W-1', **paid):
         value, number = row if isinstance(row, tuple) else (row, None)
         _row(db, bank, value, number, group, *((1800, 4400) if amount > 0 else (OFFICE, 1800)))
     for number, value in paid.items():
-        db.link_invoice_to_transaction(_document(db, number, value), bank, value)
+        link_payment(db, _document(db, number, value), bank, value)
     return bank
 
 
@@ -345,7 +346,7 @@ def test_which_rows_count_as_detached_from_the_movement(db, group, number, own, 
     bank, other = booked(db, 381.0, (81.0, 'KA 12'), A=81.0), _document(db, 'B', 81.0)
     alone = _row(db, None, 81.0, number, group, account_number)
     if own:
-        db.link_invoice_to_transaction(other, alone, 81.0)
+        link_payment(db, other, alone, 81.0)
     assert free(db, bank) == rest
 
 
@@ -363,9 +364,9 @@ def test_a_row_with_its_own_assignment_is_the_money_of_its_invoice(db):
     bank, other = booked(db, 300.0, A=81.0), _document(db, 'B', 81.0)
     row = _row(db, bank, 81.0)
     assert free(db, bank) == 219
-    db.link_invoice_to_transaction(other, row, 81.0)
+    link_payment(db, other, row, 81.0)
     assert free(db, bank) == 138
-    db.link_invoice_to_transaction(other, bank, 81.0)
+    link_payment(db, other, bank, 81.0)
     assert free(db, bank) == 138
     assert assign_again(db, bank, _document(db, 'C', 219.0)).ok and [number for number, _text in overbooked(db)] == ['A']
 
@@ -430,7 +431,7 @@ def test_a_refund_takes_no_money_of_a_credit_note(db, storno, remove):
     storno_id, bank = storno
     _row(db, bank, -40.0, 'KA 1', front=OFFICE, back=1800)
     payout = _row(db, bank, -30.0, 'KA 2', front=DEBTOR, back=1800)
-    db.link_invoice_to_transaction(_document(db, 'G', -30.0), bank, -30.0)
+    link_payment(db, _document(db, 'G', -30.0), bank, -30.0)
     if remove:
         db.delete_transaction(payout)
     assert free(db, bank) == 10
@@ -544,7 +545,7 @@ def test_what_may_have_another_reason_is_no_finding(db, amount, rows, group, pai
 def test_an_outgoing_movement_is_named_with_its_sign(db, storno):
     storno_id, bank = storno
     _row(db, bank, -50.0, front=OFFICE, back=1800)
-    db.link_invoice_to_transaction(_document(db, 'G', -30.0), bank, -30.0)
+    link_payment(db, _document(db, 'G', -30.0), bank, -30.0)
     kept = query(db, 'SELECT ID FROM InvoicePayments WHERE BookingID = ?', (bank,))[0][0]
     execute(db, 'UPDATE InvoicePayments SET BookingID = ? WHERE ID = ?', (_movement(db, -1.0), kept))
     assert db.assign_storno_refund(storno_id, bank).ok
@@ -567,7 +568,7 @@ def test_a_double_assignment_can_still_be_repaired(db, booked_amount):
     """„Zuordnung neu aufbauen“ nimmt alles zurück, wenn danach ein neuer Befund dasteht: Der von Hand gebuchte Satz ist keiner."""
     bank = booked(db, booked_amount, booked_amount, group='')
     invoice = _document(db, 'A', 100.0)
-    db.link_invoice_to_transaction(invoice, bank, 100.0)
+    link_payment(db, invoice, bank, 100.0)
     execute(db, 'DROP INDEX ux_invoicepayments_invoice_booking')
     execute(db, 'INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate) SELECT InvoiceID, BookingID, Amount, PaymentDate FROM InvoicePayments')
     assert 'duplicate_payment' in [finding['category'] for finding in db.find_payment_inconsistencies(invoice)]

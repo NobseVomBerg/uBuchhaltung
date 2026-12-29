@@ -14,7 +14,7 @@ Bereitgestellt werden:
                                       – Positivliste der Logo-Dateien (Endung, Kennbytes)
   - resolve_logo_path(logo)           – gespeicherten Logo-Wert in eine ladbare Datei auflösen
   - load_image_xobject(path, ...)     – Bild (Logo) als komprimiertes RGB-XObject laden (Transparenz auf Weiß)
-  - build_single_page_pdf(ops, ...)   – einseitiges A4-PDF/A aus Content-Operatoren bauen
+  - build_multi_page_pdf(pages, ...)  – A4-PDF/A aus Content-Operatoren je Seite bauen
 
 Schriften im erzeugten PDF (eingebettet, PDF/A-3b):  /F1 Liberation Sans ·
 /F2 Liberation Sans Bold · /F3 Liberation Sans Italic (metrisch = Helvetica)
@@ -212,24 +212,6 @@ def load_image_xobject(path: str, max_width: int = 600, max_height: int = 320):
     except Exception as e:
         print(f"Error loading image '{path}': {e}")
         return None
-
-
-def build_single_page_pdf(content_ops, image=None, page_size=(595, 842), **doc) -> bytes:
-    """Einseitiges PDF/A-3b aus einer Liste von Content-Stream-Operatoren bauen.
-
-    Args:
-        content_ops: Liste von Strings (PDF-Content-Operatoren, inkl. ``BT``/``ET``).
-                     Schriften ``/F1`` (Regular), ``/F2`` (Bold), ``/F3`` (Italic)
-                     stehen zur Verfügung; ein optionales Bild ist als ``/Logo``
-                     zeichenbar.
-        image:       optionales dict aus :func:`load_image_xobject` (oder None).
-        page_size:   (Breite, Höhe) in PDF-Punkten – Default A4 hochkant (595×842).
-        **doc:       Dokument-Eigenschaften, siehe :func:`build_multi_page_pdf`.
-
-    Returns:
-        Vollständige PDF-Datei als ``bytes``.
-    """
-    return build_multi_page_pdf([content_ops], image=image, page_size=page_size, **doc)
 
 
 # Schriftwahl oder ein gezeigter Text in einem Content-Operator; der Text ist maskiert (``escape_pdf_string``)

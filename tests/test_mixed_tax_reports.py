@@ -33,6 +33,7 @@ from server.handlers import link_booking_to_invoice_capped
 from tax_groups import rate_groups
 from tests import liquidity_helpers as liq
 from tests import susa_helpers as helpers
+from tests.shortcuts import dashboard, omitted_transfer_rows
 from tests.susa_helpers import account_id
 
 D = Decimal
@@ -195,7 +196,7 @@ def test_every_probe_of_the_susa_holds_in_every_month(db, month):
 
 def datev_rows(db, *numbers, date_from='2025-01-01', date_to='2025-12-31'):
     """Die Zeilen des Stapels mit diesen Belegfeld-1-Nummern als Felder (Liste von Listen), in der Reihenfolge des Stapels."""
-    omitted = db.duplicate_transfer_rows()
+    omitted = omitted_transfer_rows(db)
     rows = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in omitted]
     consultant_no, client_no = db.get_datev_numbers()
     csv_bytes, _ids = datev.export_to_datev(rows, db.get_coa_id_to_number_map(), date_from, date_to, liquid_coa_ids=db.get_payment_coa_ids(),
@@ -263,9 +264,9 @@ def test_the_liquidity_has_nothing_unassigned_in_any_month(db, month):
 def test_the_dashboard_counts_the_two_payments_as_income_and_the_balance_is_the_money_received(db):
     mixed_world(db)
 
-    april, _ = db.get_dashboard('2025-04-01', '2025-04-30')
-    may, _ = db.get_dashboard('2025-05-01', '2025-05-31')
-    year, monthly = db.get_dashboard('2025-01-01', '2025-12-31')
+    april, _ = dashboard(db, '2025-04-01', '2025-04-30')
+    may, _ = dashboard(db, '2025-05-01', '2025-05-31')
+    year, monthly = dashboard(db, '2025-01-01', '2025-12-31')
 
     assert (april['income'], april['transfers'], april['balance']) == (100.00, 0, 100.00)
     assert (may['income'], may['transfers'], may['balance']) == (72.50, 0, 72.50)

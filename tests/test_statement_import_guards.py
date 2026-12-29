@@ -41,7 +41,7 @@ from importers.dkb import DkbImporter
 from importers.pdftext import find_balances
 from importers.plausibility import (MAX_DAYS_AFTER_DOCUMENT, check_balance, check_statement,
                                     check_transaction)
-from importers.vbr import VbrImporter, header_year, parse_text, statement_year
+from importers.vbr import VbrImporter, header_year, parse_text
 from money import to_minor
 from server import handlers, upload_handler
 from server.import_preview import build_import_preview
@@ -511,15 +511,12 @@ def test_other_lines_stay_in_the_reference(line):
     assert line in transaction["reference"]
 
 
-def test_header_year_and_statement_year():
+def test_header_year():
     assert header_year("Kontoauszug Nr. 3/2024 Blatt 1") == 2024
     assert header_year("erstellt am 05.01.2023") == 2023
     assert header_year("Kontoauszug Nr. 3/2024 erstellt am 05.01.2023") == 2024      # der Kopf geht vor
     assert header_year("ohne Jahr") is None
     assert header_year("") is None
-    assert statement_year("Kontoauszug Nr. 3/2024") == 2024
-    assert statement_year("erstellt am 05.01.2023") == 2023
-    assert statement_year("ohne Jahr") == datetime.now().year
 
 
 # ══ Volksbank-PDF: der ganze Weg (echte PDFs und Ersatz für pdfplumber) ═══════════════════════════════════════════
@@ -1103,13 +1100,3 @@ def test_an_upload_warning_for_an_empty_statement_is_shown_with_its_text(tmp_pat
     out = _node(tmp_path, _preview_source(tmp_db), {"preview": {"files": [], "other_files": [entry]}})
     assert "leer.pdf: Kontoauszug erkannt, aber keine Umsätze gelesen." in out["html"]
     assert "abgelegt" not in out["html"]
-
-
-# ══ Aufrufer: der alte Weg über DocumentParser bleibt lesbar ═════════════════════════════════════════════════════
-
-def test_the_old_parser_entry_point_still_returns_the_dict_shape(tmp_path):
-    pdf = statement_pdf(tmp_path, one_page(OPENING_LINE, *A_BOOKING, *B_BOOKING, CLOSING_LINE))
-    result = DocumentParser(data_dir=str(tmp_path / "Belege"), log_dir=str(tmp_path)).parse_bank_statement_vbr(pdf)
-    assert set(result) >= {"bank_code", "iban", "document_date", "transactions"}
-    assert "warnings" not in result
-    assert [t["date"] for t in result["transactions"]] == ["2024-12-30", "2025-01-02"]

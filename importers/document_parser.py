@@ -23,11 +23,8 @@ from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 try:
     import pdfplumber
-    PDFPLUMBER_AVAILABLE = True
 except ImportError:
     pdfplumber = None
-    PDFPLUMBER_AVAILABLE = False
-from pathlib import Path
 
 import childproc
 from importers import pdftext, wire
@@ -689,40 +686,6 @@ class DocumentParser:
             f"Bitte umbenennen oder vorhandene Datei prüfen."
         )
 
-    # Extraktions-Helfer liegen in importers/pdftext.py – sie werden von allen
-    # Importmodulen gebraucht und haben mit der Ablage-Logik hier nichts zu tun.
-    def extract_text_from_pdf(self, filepath: str) -> str:
-        """Gesamten Text eines PDFs lesen (siehe importers.pdftext)."""
-        return pdftext.extract_text(filepath)
-
-    def extract_iban(self, text: str) -> Optional[str]:
-        """IBAN des Kontoinhabers aus dem Belegkopf (siehe importers.pdftext)."""
-        return pdftext.extract_iban(text)
-
-    def extract_date_from_text(self, text: str,
-                               pattern: str = pdftext.DOCUMENT_DATE_PATTERN) -> Optional[datetime]:
-        """Datum per Muster aus dem Text (siehe importers.pdftext)."""
-        return pdftext.extract_date(text, pattern)
-
-    def parse_bank_statement_vbr(self, filepath: str) -> Dict:
-        """Volksbank-Rottweil-Auszug lesen (Abstraktionsschicht, todo #2).
-
-        Die Bankeigenheiten stecken in importers/vbr.py; hier bleibt nur der
-        alte Aufrufweg erhalten, damit bestehende Aufrufer nichts merken.
-        """
-        from importers.vbr import VbrImporter
-        statement = VbrImporter().parse(filepath)
-        result = statement.as_dict()
-        result.pop('warnings', None)
-        for row in result['transactions']:
-            row.pop('warnings', None)
-        return result
-
-    def _parse_vbr_text(self, text: str, year: int = None) -> List[Dict]:
-        """Delegiert an importers.vbr.parse_text (siehe dort)."""
-        from importers.vbr import parse_text
-        return parse_text(text, year)
-
     # ── DKB (Deutsche Kreditbank) parser ────────────────────────────
 
     def parse_bank_statement_dkb(self, filepath: str) -> Dict:
@@ -735,7 +698,7 @@ class DocumentParser:
         A file may hold several statements (months joined into one PDF, two accounts): each is read for itself, with the years and the
         account of its own pages (``_dkb_page_head``); the further ones stand in ``following`` of the first, a list of the same dicts.
 
-        Returns the same dict shape as ``parse_bank_statement_vbr``, plus ``text`` (the text of the statement's pages) and ``warnings`` (keys of ``importers.plausibility``):
+        Returns a dict like ``BankStatement.as_dict`` (without ``currency``), plus ``text`` (the text of the statement's pages). ``warnings`` holds keys of ``importers.plausibility``:
         ``no_year`` – the header names no statement period, so the bookings carry the current year and must be checked;
         ``parse_error`` – reading failed part-way, bookings may be missing; ``unparsed`` – a line that looks like a booking
         header carries no readable amount. Nothing is guessed silently: a booking day that does not exist stays ``None``

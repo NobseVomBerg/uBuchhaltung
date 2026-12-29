@@ -29,10 +29,10 @@ import auth
 import userctx
 from tests import installation
 from tests.entry_form_helpers import bank_account
-from server import backup as backup_mod
 from server import handlers, pages
 from server.pages import CONSOLE_REMEMBERED_TEXT
 from tests.http_client import KeepAlive, get, own_origin, post
+from tests.shortcuts import backup_names
 
 BASE = 1_700_000_000                    # ein fester Zeitpunkt (Sekunden), unabhängig von der echten Uhr
 DAY = 24 * 3600
@@ -751,7 +751,7 @@ def test_the_reset_for_each_kind_of_session(server_port, people):
         resp = post(server_port, '/data/reset', headers=who.headers, csrf=who.csrf, form=LEEREN)
         assert resp.status == 403 and resp.text == sentence, (who.name, resp.status, resp.text)
         assert resp.headers['Content-Type'] == 'text/plain; charset=utf-8' and 'Location' not in resp.headers
-        assert booking_count(who) == 1 and backup_mod.list_backups(user_dir(who)) == []                    # nichts geleert, keine Sicherung angelegt
+        assert booking_count(who) == 1 and backup_names(user_dir(who)) == []                    # nichts geleert, keine Sicherung angelegt
     ordinary = post(server_port, '/data/reset', headers=people.admin_plain.headers, csrf=people.admin_plain.csrf, form=LEEREN)
     assert ordinary.status == 303 and ordinary.headers['Location'].startswith('/miscellaneous?reset=ok&msg=')
     assert booking_count(people.admin_plain) == 0 and booking_count(people.bob_plain) == 1

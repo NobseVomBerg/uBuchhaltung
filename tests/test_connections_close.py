@@ -24,6 +24,7 @@ import pytest
 import auth
 from db import Database, SchemaTooNewError
 from tests.entry_form_helpers import CSV_HEADER, execute, query
+from tests.shortcuts import backfill
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -204,10 +205,10 @@ _NEW_ACCOUNT = SimpleNamespace(chart={}, assets=[], bookings=[SimpleNamespace(fu
 
 WRITERS = {
     'Buchung anlegen': lambda s: lambda: s.db.insert_booking('2026-03-02', -5),
-    'Buchung nachtragen': lambda s: lambda: s.db.backfill_booking_fields(s.booking, document_number='26F001'),
+    'Buchung nachtragen': lambda s: lambda: backfill(s.db, s.booking, document_number='26F001'),
     'Buchungstext': lambda s: lambda: s.db.update_booking_text(s.booking, 'neu'),
-    'Buchung ändern': lambda s: lambda: s.db.update_booking(s.booking, '2026-03-02', -11),
-    'Steuerdatum': lambda s: lambda: s.db.update_bookings_date_tax_batch([s.booking], '2026-03-31'),
+    'Buchung ändern': lambda s: lambda: s.db.update_booking_fields(s.booking, date_booking='2026-03-02', amount=-11),
+    'Steuerdatum': lambda s: lambda: s.db.mark_datev_export([s.booking], '2026-03-31'),
     'Kategorie anlegen': lambda s: lambda: s.db.insert_asset_category('Möbel', 13),
     'Kategorie ändern': lambda s: lambda: s.db.update_asset_category(s.category, 'Technik', 4, 'linear', None, ''),
     'Anlage anlegen': lambda s: lambda: s.db.insert_asset('Tisch', '2026-02-01', 300, 13),
@@ -238,7 +239,7 @@ def test_a_failed_write_leaves_no_connection_open(stock, recorded, writer, failu
     assert (query(stock.db, 'SELECT * FROM Bookings'), query(stock.db, 'SELECT * FROM Assets')) == before
 
 
-@pytest.mark.parametrize('writer, table', [('Buchung nachtragen', 'Bookings'), ('Buchungstext', 'Bookings'), ('Buchung ändern', 'Bookings'), ('Anlage anlegen', 'Assets'),
+@pytest.mark.parametrize('writer, table', [('Buchung nachtragen', 'Bookings'), ('Buchungstext', 'Bookings'), ('Anlage anlegen', 'Assets'),
                                            ('Textimport, Sätze', 'Bookings'), ('Textimport, Tabelle', 'Bookings')])
 def test_what_decides_about_the_writing_is_read_behind_the_lock(stock, recorded, writer, table):
     """Gelesen und geschrieben wird derselbe Stand: Dazwischen kommt kein anderer Schreiber. Derselbe Textimport zweimal zugleich legte sonst eine Zeile doppelt an."""
@@ -285,7 +286,7 @@ def test_a_database_of_a_newer_version_is_left_closed(tmp_path, recorded):
 @pytest.mark.parametrize('failure', ['statement', 'commit'])
 @pytest.mark.parametrize('call', [
     lambda path: auth.delete_user('berta', path), lambda path: auth.set_admin('berta', True, path), lambda path: auth.delete_session('t-neu', path),
-    lambda path: auth.get_session_user('t-alt', path), lambda path: auth.init_auth_db(path),
+    lambda path: auth.use_session('t-alt', path)[0], lambda path: auth.init_auth_db(path),
 ], ids=['Benutzer löschen', 'Rechte', 'Abmelden', 'abgelaufene Sitzung', 'Tabellen anlegen'])
 def test_a_failed_write_never_locks_the_users_out(tmp_path, recorded, call, failure):
     """Die Benutzer-Datenbank gehört allen: Bliebe sie gesperrt, könnte sich niemand mehr anmelden."""

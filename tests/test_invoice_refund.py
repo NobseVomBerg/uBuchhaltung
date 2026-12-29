@@ -48,6 +48,7 @@ from tests.dom_helpers import Dom, app_msg_arguments, footer_function
 from tests.entry_form_roundtrip import add_row, differences, drop_row, open_form, snapshot as bookings_snapshot, submit
 from tests.http_client import FOREIGN_ORIGIN, get, post
 from tests.invoice_world import add_payment, columns, make_invoice, query_rows, run_sql, set_invoice_status
+from tests.shortcuts import dashboard, link_payment, remove_split_row
 from tests.test_invoice_reissue import (CUSTOMER_TEXT, _list_cells, _plain, allocations, edit_draft, findings, ledger,
                                         paid_scenario, payment_rows, standing)
 from tests.test_invoice_storno import (DEBTORS, NO_NODE, NODE, ONE_ITEM, WAITING, _node, balance,  # noqa: F401
@@ -343,31 +344,31 @@ def test_a_payment_without_rows_gives_no_revenue_account_so_the_user_chooses_one
     assert result.revenue_coa_id == coa(db, 4300)
     assert refund_rows(db) == [(4300, 1800, -1160000, -160000, '2026-07-10', FORM_PURPOSE)]    # die Steuer 16,00 anteilig aus der Rechnung
     assert euer_on(db, '2026-07-10') == {4300: -100.0, 3806: -16.0}
-    assert db._learned_revenue_coa(db._revenue_rate_key(0.16)) is None                      # die Erstattung lehrt nichts
+    assert db._learned_revenue_row(db._revenue_rate_key(0.16))[0] is None                      # die Erstattung lehrt nichts
     assert db.revenue_coa_choice_needed(0.16) is True and db.resolve_revenue_coa(0.16, create=False) is None
 
 
 def test_a_refund_row_never_teaches_a_revenue_account_but_a_payment_row_still_does(world):
-    """``_learned_revenue_coa`` liest nur Sätze mit positivem Betrag: Für den Bestand ändert das nichts (markierte Sätze sind
+    """``_learned_revenue_row`` liest nur Sätze mit positivem Betrag: Für den Bestand ändert das nichts (markierte Sätze sind
     positiv); ein negativer markierter Satz – eine Erstattung – lehrt nichts, auch wenn er jünger ist."""
     db = world.db
     key = db._revenue_rate_key(0.16)
     r1 = sixteen_percent(world)
     booking = db.insert_booking('2026-07-01', 116.0, booking_type='bank', account_id=world.bank)
     assert handlers.link_booking_to_invoice_capped(db, r1, booking, 116.0, revenue_coa_id=coa(db, 4300)) == (True, None)
-    assert db._learned_revenue_coa(key) == coa(db, 4300)                                    # die Zahlung lehrt
+    assert db._learned_revenue_row(key)[0] == coa(db, 4300)                                    # die Zahlung lehrt
     second = sixteen_percent(world, 'T-202')
     other = db.insert_booking('2026-07-02', 116.0, booking_type='bank', account_id=world.bank)
     assert db.assign_invoice_payment(second, other).ok
-    assert db._learned_revenue_coa(key) == coa(db, 4300)
+    assert db._learned_revenue_row(key)[0] == coa(db, 4300)
     # ein jüngerer, negativer markierter Satz auf einem anderen Erlöskonto (4400)
     out = outgoing(world, 5.0, '2026-07-03')
     run_sql(db, "INSERT INTO Bookings (DateBooking, COA_ID, CounterCOA_ID, Amount, TaxRate, TaxAmount, DocumentNumber, "
                 "BookingType, ParentBooking_ID, Status, EntryForm) VALUES ('2026-07-03', ?, ?, -50000, 0.16, -6900, 'T-201', "
                 "'entry', ?, 'invoice_payment', 'purpose_first')", coa(db, 4400), coa(db, 1800), out)
-    assert db._learned_revenue_coa(key) == coa(db, 4300)
+    assert db._learned_revenue_row(key)[0] == coa(db, 4300)
     run_sql(db, 'UPDATE Bookings SET Amount = 50000, TaxAmount = 6900 WHERE ParentBooking_ID = ?', out)      # derselbe Satz, positiv
-    assert db._learned_revenue_coa(key) == coa(db, 4400)                                    # … lehrt sofort wieder
+    assert db._learned_revenue_row(key)[0] == coa(db, 4400)                                    # … lehrt sofort wieder
 
 
 # ── Zahlungen auf verschiedenen Erlöskonten ──────────────────────────────────
@@ -471,7 +472,7 @@ def test_the_credit_note_page_offers_the_revenue_account_when_the_payments_diffe
 
 
 def test_the_hint_of_the_box_does_not_promise_a_default_but_the_payment_form_still_does(world):
-    """Die Wahl einer Erstattung lehrt kein Erlöskonto (``_learned_revenue_coa`` liest nur positive Sätze) – der Kasten sagt
+    """Die Wahl einer Erstattung lehrt kein Erlöskonto (``_learned_revenue_row`` liest nur positive Sätze) – der Kasten sagt
     es nicht. Bei der Zahlung bleibt der Satz."""
     db = world.db
     hint = 'Die Wahl gilt künftig als Vorgabe für diesen Steuersatz.'
@@ -1237,8 +1238,8 @@ PAYMENT_WAYS = {
     'Editor-Satz-1': lambda c: _editor(c, c.kids[0]),
     'Editor-Satz-2': lambda c: _editor(c, c.kids[1]),
     'Editor-beide-Sätze': lambda c: _editor(c, *c.kids),
-    'remove_split_row-1': lambda c: _refusal(lambda: c.db.remove_split_row(c.kids[0])),
-    'remove_split_row-2': lambda c: _refusal(lambda: c.db.remove_split_row(c.kids[1])),
+    'remove_split_row-1': lambda c: _refusal(lambda: remove_split_row(c.db, c.kids[0])),
+    'remove_split_row-2': lambda c: _refusal(lambda: remove_split_row(c.db, c.kids[1])),
     'delete_transaction-Satz-1': lambda c: _refusal(lambda: c.db.delete_transaction(c.kids[0])),
     'delete_transaction-Satz-2': lambda c: _refusal(lambda: c.db.delete_transaction(c.kids[1])),
     'delete_transaction-Bankbewegung': lambda c: _refusal(lambda: c.db.delete_transaction(c.bank)),
@@ -1270,7 +1271,7 @@ REFUND_WAYS = {
     'unassign_invoice_payment': lambda c: _refusal(lambda: c.db.unassign_invoice_payment(c.refund_id)),
     'Editor-Satz-1': lambda c: _editor(c, c.refund_kids[0], bank=c.out),
     'Editor-Satz-2': lambda c: _editor(c, c.refund_kids[1], bank=c.out),
-    'remove_split_row': lambda c: _refusal(lambda: c.db.remove_split_row(c.refund_kids[1])),
+    'remove_split_row': lambda c: _refusal(lambda: remove_split_row(c.db, c.refund_kids[1])),
     'delete_transaction-Satz': lambda c: _refusal(lambda: c.db.delete_transaction(c.refund_kids[0])),
     'delete_transaction-Bankbewegung': lambda c: _refusal(lambda: c.db.delete_transaction(c.out)),
     'Löschroute-Satz': lambda c: _delete_route(c, c.refund_kids[0]),
@@ -1759,14 +1760,14 @@ def test_the_dashboard_counts_the_refund_once_as_an_outgoing_movement_and_the_eu
     refund(world, s1, outgoing(world, 50.0, '2026-07-10'))
 
     # seit 2.4.1 trägt das Dashboard einen vierten Topf „Überträge“; Zahlung und Erstattung sind keine Überträge (0.0)
-    assert db.get_dashboard_totals('2026-01-01', '2026-12-31') == {
+    assert dashboard(db, '2026-01-01', '2026-12-31')[0] == {
         'income': 50.0, 'private': 0.0, 'expense': -50.0, 'transfers': 0.0, 'balance': 0.0, 'bank_count': 2,
         'unlinked_count': 0}
-    assert [m for m in db.get_dashboard_monthly('2026-06-01', '2026-08-31') if m['income'] or m['expense']] == [
+    assert [m for m in dashboard(db, '2026-06-01', '2026-08-31')[1] if m['income'] or m['expense']] == [
         {'year_month': '2026-07', 'label': 'Jul', 'income': 50.0, 'private': 0.0, 'expense': -50.0,
          'transfers': 0.0}]
-    assert db.get_dashboard_totals('2026-07-10', '2026-07-10')['expense'] == -50.0
-    assert db.get_dashboard_totals('2026-07-10', '2026-07-10')['income'] == 0
+    assert dashboard(db, '2026-07-10', '2026-07-10')[0]['expense'] == -50.0
+    assert dashboard(db, '2026-07-10', '2026-07-10')[0]['income'] == 0
     assert euer_on(db, '2026-07-10') == {4400: -42.02, 3806: -7.98} and euer(db) == {}
 
     def plain(html):
@@ -1925,7 +1926,7 @@ def test_the_payment_ways_still_refuse_a_credit_note(world):
         assert handlers.link_booking_to_invoice_capped(db, s1, booking, 10.0) == (False, STORNO_PAYMENT_MESSAGE)
     assert db.payment_precheck(s1, world.bank) == STORNO_PAYMENT_MESSAGE
     with pytest.raises(ValueError, match='Stornorechnung'):
-        db.link_invoice_to_transaction(s1, out, -50.0)
+        link_payment(db, s1, out, -50.0)
     assert comparable(db) == before
     assert s1 not in [row[0] for row in db.get_open_invoices()]
 

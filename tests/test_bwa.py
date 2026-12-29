@@ -29,7 +29,7 @@ from demo import seed as demo_seed
 import userctx
 from db import Database, bwa
 from db.bwa import (COST_KEYS, GROUPS, LAYOUT, OPTIONAL_KEYS, PERCENT_TEXT, SIGN_TEXT, UNASSIGNED_TEXT,
-                    bwa_filename, bwa_periods, block_headers, cells, change_percent, column_labels, columns, default_month,
+                    bwa_filename, bwa_periods, block_headers, cells, change_percent, column_labels, columns,
                     format_amount, format_percent, group_of, percent, period_line, periods_for, visible, visible_accounts)
 from db.reporting import (NEUTRAL_ACCOUNT_NUMBERS, OTHER_EXPENSE_ACCOUNTS, bank_skr_numbers, euer_section,
                           is_income_account, is_payroll_account)
@@ -256,13 +256,6 @@ def test_each_variant_shows_its_periods_and_an_unknown_one_is_refused():
     assert periods_for('vorjahr') == ('month', 'ytd', 'prev_month', 'prev_ytd')
     with pytest.raises(ValueError):
         periods_for('x')
-
-
-def test_the_default_is_the_previous_month():
-    assert default_month(datetime.date(2026, 1, 15)) == (2025, 12)
-    assert default_month(datetime.date(2026, 11, 21)) == (2026, 10)
-    assert default_month(datetime.date(2026, 3, 1)) == (2026, 2)
-    assert default_month(datetime.date(2026, 12, 31)) == (2026, 11)
 
 
 def test_the_filename_names_the_month_and_the_variant():
@@ -759,7 +752,7 @@ def test_the_variant_stays_in_the_row_of_the_pdf_button_and_not_in_the_menu_row(
 def test_the_page_has_no_note_about_an_invalid_period(tmp_db):
     """Ein ungültiger Zeitraum der Adresse wird wie auf jeder Seite verworfen (``resolve_period``); die Seite hat dafür keinen Hinweis mehr."""
     page = PageBwa(tmp_db, BwaQuery(2026, 10, 'vorjahr'))
-    assert 'warnColor' not in page and bwa.INVALID_PERIOD_TEXT not in page and 'ungültig' not in page
+    assert 'warnColor' not in page and 'ungültig' not in page
 
 
 def test_the_page_of_an_empty_book_shows_every_line_with_zero_and_no_note_about_unassigned_accounts(tmp_db):

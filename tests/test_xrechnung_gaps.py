@@ -34,15 +34,15 @@ from pdfminer.pdftypes import resolve1, stream_value
 import server.handlers as handlers
 import server.pages_invoice as pages_invoice
 import userctx
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import HASH_IN_PAYMENT_TERMS_GAP, Gap, build_einvoice, einvoice_gaps
 from export.invoice_files import generate_invoice_documents, stored_invoice_path, wants_xrechnung
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import (CUSTOMER, INVOICE_NUMBER, add_contacts, add_document, make_books, post_action, row,
                                     set_column, write_file, XML_PATH)
 from tests.http_client import get
 from tests.invoice_world import save_open
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_storno import at, sent, world as storno_world       # noqa: F401  (Fixture)
 
 USER = 'anna'
@@ -554,7 +554,7 @@ def _ubl_registrations(xml, party):
 def _documents(w, invoice_id):
     inv, items = w.db.get_invoice_by_id(invoice_id), w.db.get_invoice_items(invoice_id)
     return (ET.fromstring(generate_cii(inv, items, db=w.db)),
-            XRechnungGenerator().generate_xml(inv, items, db=w.db))
+            generate_xrechnung(inv, items, db=w.db))
 
 
 @pytest.mark.parametrize('stored, scheme_cii, scheme_ubl, number', [

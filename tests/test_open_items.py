@@ -16,6 +16,7 @@ from server.handlers import (handle_add_transaction, handle_datev_export,
                              handle_update_invoice_status,
                              link_booking_to_invoice_capped)
 from server.pages_transactions import PageTransactions
+from tests.shortcuts import receivable_booking
 
 
 def _invoice(db, number='R-1', gross=119.00, rate=0.19, status='finalized', **kw):
@@ -79,7 +80,7 @@ def test_sent_invoice_books_open_item(tmp_db, monkeypatch):
     inv = _invoice(tmp_db, 'R-OP1', gross=119.00)
     _set_status(tmp_db, inv, 'sent', monkeypatch)
 
-    bid = tmp_db.get_receivable_booking(inv)
+    bid = receivable_booking(tmp_db, inv)
     assert bid
     b = tmp_db.get_booking_by_id(bid)
     assert b[8] == tmp_db.get_coa_id_by_account_number(10000)   # Debitoren
@@ -92,18 +93,18 @@ def test_sent_invoice_books_open_item(tmp_db, monkeypatch):
 def test_open_item_is_idempotent_and_removable(tmp_db, monkeypatch):
     inv = _invoice(tmp_db, 'R-OP2')
     _set_status(tmp_db, inv, 'sent', monkeypatch)
-    first = tmp_db.get_receivable_booking(inv)
+    first = receivable_booking(tmp_db, inv)
     _set_status(tmp_db, inv, 'overdue', monkeypatch)
-    assert tmp_db.get_receivable_booking(inv) == first   # keine zweite Buchung
+    assert receivable_booking(tmp_db, inv) == first   # keine zweite Buchung
 
     _set_status(tmp_db, inv, 'finalized', monkeypatch)
-    assert tmp_db.get_receivable_booking(inv) is None    # zurückgenommen
+    assert receivable_booking(tmp_db, inv) is None    # zurückgenommen
 
 
 def test_draft_invoice_has_no_open_item(tmp_db, monkeypatch):
     inv = _invoice(tmp_db, 'R-OP3', status='draft')
     _set_status(tmp_db, inv, 'finalized', monkeypatch)
-    assert tmp_db.get_receivable_booking(inv) is None
+    assert receivable_booking(tmp_db, inv) is None
 
 
 def test_open_item_survives_when_payment_exists(tmp_db, monkeypatch):
@@ -118,7 +119,7 @@ def test_open_item_survives_when_payment_exists(tmp_db, monkeypatch):
     assert ok, err
 
     assert tmp_db.cancel_invoice(inv, '2026-02-15').ok
-    assert tmp_db.get_receivable_booking(inv) is not None
+    assert receivable_booking(tmp_db, inv) is not None
 
 
 # ── Zahlung erzeugt Zahlungs- und Umbuchungssatz ─────────────────────────────
@@ -174,7 +175,7 @@ def test_deleting_the_payment_reopens_the_item(tmp_db, monkeypatch):
     wieder offen – der offene Posten selbst bleibt bestehen."""
     inv = _invoice(tmp_db, 'R-DEL', gross=119.00)
     _set_status(tmp_db, inv, 'sent', monkeypatch)
-    receivable = tmp_db.get_receivable_booking(inv)
+    receivable = receivable_booking(tmp_db, inv)
     acct = _bank_account(tmp_db)
     bk = tmp_db.insert_booking('2026-02-01', 119.00, account_id=acct,
                                booking_type='bank')
@@ -183,7 +184,7 @@ def test_deleting_the_payment_reopens_the_item(tmp_db, monkeypatch):
     tmp_db.delete_transaction(bk)
 
     assert tmp_db.get_child_bookings_for_bank(bk) == []
-    assert tmp_db.get_receivable_booking(inv) == receivable
+    assert receivable_booking(tmp_db, inv) == receivable
     assert tmp_db.get_invoice_by_id(inv)[39] == Decimal('119.0000')
     assert tmp_db.get_invoice_by_id(inv)[40] == 'sent'      # versendet bleibt versendet
 
@@ -309,7 +310,7 @@ def test_euer_kleinunternehmer_uses_4340_and_4184(tmp_db, monkeypatch):
     """Wartekonto 4340 und – für die Zahlung vom Februar 2026 – das Erlöskonto 4184 (bis 2025: 4185)."""
     inv = _invoice(tmp_db, 'R-19', gross=100.00, rate=-1)
     _set_status(tmp_db, inv, 'sent', monkeypatch)
-    assert tmp_db.get_booking_by_id(tmp_db.get_receivable_booking(inv))[9] == \
+    assert tmp_db.get_booking_by_id(receivable_booking(tmp_db, inv))[9] == \
         tmp_db.get_coa_id_by_account_number(4340)
 
     acct = _bank_account(tmp_db)

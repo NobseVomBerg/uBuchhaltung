@@ -84,7 +84,7 @@ def duplicate_rows(transactions, account_id, amounts):
     """Die Umsätze einer Datei, die die Duplikatprüfung betrifft, als ``[(index, key, ref)]`` in Dateireihenfolge: nur mit Konto (``account_id``) und mit Datum und Betrag.
 
     ``key`` = ``(Datum, Betrag auf zwei Stellen gerundet, Konto)``, ``ref`` = die Bankreferenz des Umsatzes (``''`` = keine; durch ``clean_bank_text``, wie im
-    Bestand). ``amounts`` merkt je Schlüssel den ROHEN Betrag des ersten Umsatzes: mit ihm liest ``bank_stock_for`` den Bestand (wie ``check_booking_exists``, dieselbe Bedingung)."""
+    Bestand). ``amounts`` merkt je Schlüssel den ROHEN Betrag des ersten Umsatzes: mit ihm liest ``bank_stock_for`` den Bestand."""
     from importers.base import clean_bank_text
     rows = []
     if account_id is None:

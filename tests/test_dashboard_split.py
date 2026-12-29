@@ -38,6 +38,7 @@ from server.handlers import handle_add_transaction, link_booking_to_invoice_capp
 from server.pages_dashboard import PageDashboard
 from tests import entry_form_world as world
 from tests.entry_form_helpers import D1, D2, bank_account, cash_account_id, coa, execute, query
+from tests.shortcuts import dashboard
 
 GOLDEN = json.loads((Path(__file__).parent / 'fixtures' / 'entry_form_golden_2_0_8.json')
                     .read_text(encoding='utf-8'))
@@ -224,7 +225,7 @@ def w(tmp_db):
 
 def pots(db, account_ids=None, date_from=D1, date_to=D2):
     """(Einnahme, Ausgabe, privat, Übertrag) der Karten – in der Reihenfolge der Regeltabelle."""
-    totals = db.get_dashboard_totals(date_from, date_to, account_ids)
+    totals = dashboard(db, date_from, date_to, account_ids)[0]
     return totals['income'], totals['expense'], totals['private'], totals['transfers']
 
 
@@ -245,13 +246,13 @@ def test_a_transfer_between_two_bank_accounts_booked_on_both_sides_is_neither_in
     mask(w, w.tages, 1800, '100.00', '2026-03-03')
 
     assert pots(w.db) == (0, 0, 0, 0)
-    totals = w.db.get_dashboard_totals(D1, D2)
+    totals = dashboard(w.db, D1, D2)[0]
     assert (totals['balance'], totals['bank_count'], totals['unlinked_count']) == (0, 2, 0)
     # Ein Übertrag auf ein nicht gewähltes Konto bleibt ein Übertrag und steht dann netto unter „Überträge“
     assert pots(w.db, [w.giro]) == (0, 0, 0, -100.0)
     assert pots(w.db, [w.tages]) == (0, 0, 0, 100.0)
-    assert w.db.get_dashboard_totals(D1, D2, [w.giro])['balance'] == -100.0
-    march = next(m for m in w.db.get_dashboard_monthly(D1, D2, [w.giro]) if m['year_month'] == '2026-03')
+    assert dashboard(w.db, D1, D2, [w.giro])[0]['balance'] == -100.0
+    march = next(m for m in dashboard(w.db, D1, D2, [w.giro])[1] if m['year_month'] == '2026-03')
     assert (march['income'], march['expense'], march['transfers']) == (0, 0, -100.0)
     assert pots(w.db, [w.kasse]) == (0, 0, 0, 0)                   # die Kasse hat hier keine Bewegung
 
@@ -266,9 +267,9 @@ def test_a_transfer_booked_on_one_side_only_counts_as_a_transfer_when_the_export
     assert pots(w.db) == (0, 0, 0, 0)
     assert pots(w.db, [w.giro]) == (0, 0, 0, -100.0)
     assert pots(w.db, [w.tages]) == (0, 0, 0, 100.0)
-    assert w.db.get_dashboard_totals(D1, D2)['unlinked_count'] == 1
-    assert w.db.get_dashboard_totals(D1, D2, [w.tages])['unlinked_count'] == 1
-    assert w.db.get_dashboard_totals(D1, D2, [w.giro])['unlinked_count'] == 0
+    assert dashboard(w.db, D1, D2)[0]['unlinked_count'] == 1
+    assert dashboard(w.db, D1, D2, [w.tages])[0]['unlinked_count'] == 1
+    assert dashboard(w.db, D1, D2, [w.giro])[0]['unlinked_count'] == 0
 
 
 def test_a_movement_without_a_record_that_nothing_covers_stays_income(w):
@@ -279,7 +280,7 @@ def test_a_movement_without_a_record_that_nothing_covers_stays_income(w):
 
     assert pots(w.db) == (200.0, 0, 0, -100.0)
     assert pots(w.db, [w.tages]) == (200.0, 0, 0, 0)
-    assert w.db.get_dashboard_totals(D1, D2, [w.tages])['unlinked_count'] == 2
+    assert dashboard(w.db, D1, D2, [w.tages])[0]['unlinked_count'] == 2
 
 
 def test_a_counter_movement_more_than_14_days_later_is_not_covered(w):
@@ -288,7 +289,7 @@ def test_a_counter_movement_more_than_14_days_later_is_not_covered(w):
 
     assert pots(w.db, [w.tages]) == (100.0, 0, 0, 0)
     assert pots(w.db) == (100.0, 0, 0, -100.0)
-    assert w.db.get_dashboard_totals(D1, D2)['unlinked_count'] == 1
+    assert dashboard(w.db, D1, D2)[0]['unlinked_count'] == 1
 
 
 def test_the_private_share_of_a_payment_is_split_off(w):
@@ -302,7 +303,7 @@ def test_the_private_share_of_a_payment_is_split_off(w):
                       booking_type='entry', parent_booking_id=bank_id)
 
     assert pots(db) == (0, -40.0, -10.0, 0)
-    assert db.get_dashboard_totals(D1, D2)['balance'] == -50.0
+    assert dashboard(db, D1, D2)[0]['balance'] == -50.0
     assert pots(db, [w.tages]) == (0, 0, 0, 0)
 
 
@@ -320,7 +321,7 @@ def test_a_private_share_booked_through_the_clearing_account_stays_private(w):
     execute(db, 'UPDATE Bookings SET EntryForm = ? WHERE ID = ?', (FORM_MIRROR_COA, leg))   # so schreibt ihn der Import
 
     assert pots(db) == (0, -80.0, -20.0, 0)
-    assert db.get_dashboard_totals(D1, D2)['balance'] == -100.0
+    assert dashboard(db, D1, D2)[0]['balance'] == -100.0
 
 
 def test_a_legacy_mirror_on_the_cash_account_does_not_cover_the_bank_movement_without_a_record(w):
@@ -335,7 +336,7 @@ def test_a_legacy_mirror_on_the_cash_account_does_not_cover_the_bank_movement_wi
     execute(db, 'UPDATE Bookings SET EntryForm = ? WHERE ID = ?', (FORM_MIRROR_LEGACY, mirror))
 
     assert pots(db) == (0, -100.0, 0, 100.0)
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     assert (totals['balance'], totals['unlinked_count']) == (0, 1)
 
 
@@ -349,7 +350,7 @@ def test_a_private_withdrawal_and_a_private_deposit_are_private(w):
                       booking_type='entry', parent_booking_id=inflow)
 
     assert pots(db) == (0, 0, 450.0, 0)                           # −50 Entnahme, +500 Einlage
-    april = next(m for m in db.get_dashboard_monthly(D1, D2) if m['year_month'] == '2026-04')
+    april = next(m for m in dashboard(db, D1, D2)[1] if m['year_month'] == '2026-04')
     assert (april['private'], april['income'], april['expense']) == (450.0, 0, 0)
 
 
@@ -361,7 +362,7 @@ def test_a_withdrawal_booked_in_the_mask_is_a_transfer_for_the_bank_and_missing_
     assert pots(w.db) == (0, 0, 0, -100.0)
     assert pots(w.db, [w.giro]) == (0, 0, 0, -100.0)
     assert pots(w.db, [w.kasse]) == (0, 0, 0, 0)
-    assert w.db.get_dashboard_totals(D1, D2, [w.kasse])['bank_count'] == 0
+    assert dashboard(w.db, D1, D2, [w.kasse])[0]['bank_count'] == 0
 
 
 def _invoice(db, number, gross):
@@ -382,7 +383,7 @@ def test_an_invoice_payment_stays_income(w):
     link_booking_to_invoice_capped(w.db, invoice, booking)
 
     assert pots(w.db) == (119.0, 0, 0, 0)
-    assert w.db.get_dashboard_totals(D1, D2)['bank_count'] == 1
+    assert dashboard(w.db, D1, D2)[0]['bank_count'] == 1
 
 
 def test_a_refund_stays_an_expense(w):
@@ -410,12 +411,12 @@ def test_the_clearing_account_and_the_depreciation_count_as_before(w):
                 "BookedAt) VALUES (?, 2026, 6000000, 12000000, ?, 'posted', CURRENT_TIMESTAMP)", (asset, old_form))
 
     assert pots(db) == (0, 0, 0, 0)
-    assert db.get_dashboard_totals(D1, D2)['bank_count'] == 0
+    assert dashboard(db, D1, D2)[0]['bank_count'] == 0
 
     db.insert_booking('2026-12-30', Decimal('-600'), account_id=w.kasse, coa_id=coa(db, 6220), booking_type='entry')
 
     assert pots(db, [w.kasse]) == (0, -600.0, 0, 0)
-    assert db.get_dashboard_totals(D1, D2, [w.kasse])['bank_count'] == 1
+    assert dashboard(db, D1, D2, [w.kasse])[0]['bank_count'] == 1
 
 
 # ── kaputte Werte ────────────────────────────────────────────────────────────
@@ -427,10 +428,10 @@ def test_an_amount_that_is_text_counts_as_a_row_but_lands_in_no_pot(w):
     movement(w, w.giro, '10.00', '2026-03-03')
     execute(db, "UPDATE Bookings SET Amount = 'abc' WHERE ID = ?", (broken,))
 
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
 
     assert (totals['income'], totals['expense'], totals['balance'], totals['bank_count']) == (10.0, 0, 10.0, 2)
-    assert sum(m['income'] for m in db.get_dashboard_monthly(D1, D2)) == 10.0
+    assert sum(m['income'] for m in dashboard(db, D1, D2)[1]) == 10.0
 
 
 def test_an_amount_that_is_text_on_a_child_does_not_raise(w):
@@ -441,14 +442,14 @@ def test_an_amount_that_is_text_on_a_child_does_not_raise(w):
     execute(db, "UPDATE Bookings SET Amount = 'abc' WHERE ID = ?", (child_id,))
 
     assert pots(db) == (0, -50.0, 0, 0)                        # die Bewegung bleibt Ausgabe: Der Satz erklärt nichts davon
-    assert db.get_dashboard_totals(D1, D2)['bank_count'] == 1
+    assert dashboard(db, D1, D2)[0]['bank_count'] == 1
 
 
 def test_an_amount_with_decimals_is_cut_like_before(w):
     broken = movement(w, w.giro, '1.00', '2026-03-02')
     execute(w.db, 'UPDATE Bookings SET Amount = 1234.5 WHERE ID = ?', (broken,))
 
-    assert w.db.get_dashboard_totals(D1, D2)['income'] == 0.1234     # 1234 Minor Units
+    assert dashboard(w.db, D1, D2)[0]['income'] == 0.1234     # 1234 Minor Units
 
 
 def test_a_date_that_is_not_a_date_counts_in_the_totals_and_in_no_month(w):
@@ -456,7 +457,7 @@ def test_a_date_that_is_not_a_date_counts_in_the_totals_and_in_no_month(w):
     movement(w, w.giro, '10.00', '2026-06-45')               # liegt im Zeitraum, SQLite liest kein Datum daraus
     movement(w, w.giro, '5.00', '2026-06-15')
 
-    totals, monthly = db.get_dashboard(D1, D2)
+    totals, monthly = dashboard(db, D1, D2)
 
     assert (totals['income'], totals['bank_count']) == (15.0, 2)
     assert sum(m['income'] for m in monthly) == 5.0
@@ -468,45 +469,31 @@ def test_a_period_that_is_not_a_period_never_raises(w):
     movement(w, w.giro, '10.00', '2026-13-45')
     movement(w, w.giro, '5.00', '2026-02-10')
 
-    totals, monthly = db.get_dashboard(D1, '2026-13-99')
+    totals, monthly = dashboard(db, D1, '2026-13-99')
     assert (totals['income'], totals['bank_count']) == (15.0, 2)
     assert [m['year_month'] for m in monthly] == [f'2026-{n:02d}' for n in range(1, 13)]
     assert sum(m['income'] for m in monthly) == 5.0                # die Zeile mit dem Datum 2026-13-45 steht in keinem Monat
 
     # Ein Anfang ohne Monat ergibt keine Monatsliste (früher ein Fehler); die Summen rechnen mit dem Text, wie er ist
     for date_from, date_to in (('abc', 'def'), ('', ''), ('2026', D2), ('2026-13-01', D2), (None, None)):
-        totals, monthly = db.get_dashboard(date_from, date_to)
+        totals, monthly = dashboard(db, date_from, date_to)
         assert monthly == [], (date_from, date_to)
         assert totals['bank_count'] == (1 if date_from == '2026' else 0), (date_from, date_to)
 
 
 def test_without_an_account_there_is_nothing_to_count(w):
-    totals, monthly = w.db.get_dashboard(D1, D2, [9999])
+    totals, monthly = dashboard(w.db, D1, D2, [9999])
 
     assert totals == {'income': 0, 'private': 0, 'expense': 0, 'transfers': 0, 'balance': 0,
                       'bank_count': 0, 'unlinked_count': 0}
     assert monthly == []
-    assert w.db.get_dashboard_monthly(D1, D2, [9999]) == []
-
-
-def test_the_totals_and_the_months_are_one_computation(w):
-    """``get_dashboard_totals`` und ``get_dashboard_monthly`` sind dünne Hüllen um ``get_dashboard``."""
-    mask(w, w.giro, 1810, '-100.00', '2026-03-02')
-    movement(w, w.tages, '100.00', '2026-03-03')
-
-    totals, monthly = w.db.get_dashboard(D1, D2, [w.giro])
-
-    assert w.db.get_dashboard_totals(D1, D2, [w.giro]) == totals
-    assert w.db.get_dashboard_monthly(D1, D2, [w.giro]) == monthly
-    assert set(totals) == {'income', 'private', 'expense', 'transfers', 'balance', 'bank_count', 'unlinked_count'}
-    assert set(monthly[0]) == {'year_month', 'label', 'income', 'private', 'expense', 'transfers'}
 
 
 # ── Kosten der Übertragsrechnung ─────────────────────────────────────────────
 
 def test_the_stock_is_read_only_when_a_movement_without_a_record_is_there(w, monkeypatch):
     """Die Übertragsrechnung liest den ganzen Bestand (``Database._settle_stock``): Das Dashboard ruft sie nur, wenn es eine
-    Bewegung ohne Satz gibt, und je Aufruf von ``get_dashboard`` einmal."""
+    Bewegung ohne Satz gibt, und je Aufruf von ``get_dashboard_many`` einmal."""
     calls = []
     settle = Database._settle_stock
 
@@ -516,11 +503,11 @@ def test_the_stock_is_read_only_when_a_movement_without_a_record_is_there(w, mon
     monkeypatch.setattr(Database, '_settle_stock', counting)
     mask(w, w.giro, 1810, '-100.00', '2026-03-02')
 
-    w.db.get_dashboard(D1, D2)
+    dashboard(w.db, D1, D2)
     assert calls == []                                              # alles kontiert: nichts zu decken
 
     movement(w, w.tages, '100.00', '2026-03-03')
-    w.db.get_dashboard(D1, D2)
+    dashboard(w.db, D1, D2)
     assert calls == [1]
     PageDashboard(w.db, D1, D2)                                     # die Seite ruft es für alle Karten und Monate einmal
     assert calls == [1, 1]
@@ -613,7 +600,7 @@ def test_the_four_pots_add_up_to_the_balance_of_the_counted_movements(any_world)
     db = any_world
 
     for label, account_ids in world_filters(db).items():
-        totals, monthly = db.get_dashboard(D1, D2, account_ids)
+        totals, monthly = dashboard(db, D1, D2, account_ids)
         moves = counted_movements(db, account_ids)
         balance = sum(amount for _month, amount in moves)
         minor = {pot: to_minor(totals[pot]) for pot in POTS}
@@ -643,7 +630,7 @@ def test_the_balance_is_the_one_from_before_the_change(migrated_world):
 
     for section, account_ids in (('dashboard', None), ('dashboard_cash', [a[0] for a in accounts if a[6] == 1]),
                                  ('dashboard_bank', banks[:1])):
-        totals = db.get_dashboard_totals(D1, D2, account_ids)
+        totals = dashboard(db, D1, D2, account_ids)[0]
         wanted = golden[section]['totals']
         assert totals['balance'] == float(wanted['balance']), section
         assert totals['bank_count'] == int(wanted['bank_count']), section

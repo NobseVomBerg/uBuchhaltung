@@ -35,6 +35,7 @@ from server.pages_transactions import INCOMPLETE_ENTRY_HINT, MISSING_ACCOUNT_HIN
 from tests.dom_helpers import expanded
 from tests.entry_form_helpers import cash_account_id, coa, csv_export, datev_rows, euer, execute, query
 from tests.entry_form_roundtrip import add_row, adopt_row, differences, editor_rest, open_form, snapshot, submit
+from tests.shortcuts import link_payment
 from tests.test_wiso_csv_amounts import _upload as upload_wiso_text
 
 DAY = '2026-03-10'
@@ -632,7 +633,7 @@ def test_an_assigned_invoice_payment_moves_with_its_entry(w):
                                    'seller_company': 'Verkäufer GmbH', 'buyer_name': 'Kim Käufer', 'buyer_company': 'Käufer AG', 'tax_rate': 0.19,
                                    'sum_net': 100.0, 'tax_amount': 19.0, 'sum_gross': 119.0, 'amount_due': 119.0, 'status': 'sent'})
     booking = _entry(w, 4400, 1600, '119.00')
-    w.db.link_invoice_to_transaction(invoice, booking, 119.0)                # so ordnet der Import zu
+    link_payment(w.db, invoice, booking, 119.0)                # so ordnet der Import zu
     before = query(w.db, 'SELECT * FROM InvoicePayments')
     assert len(before) == 1
     post, _options = open_form(w.db, booking)

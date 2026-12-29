@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from decimal import Decimal
 
 from money import format_plain
-from .einvoice_model import EInvoice, Party, build_einvoice, payment_terms_text
+from .einvoice_model import EInvoice, Party, payment_terms_text
 
 NS = {
     'rsm': 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100',
@@ -209,7 +209,3 @@ def build_cii(inv: EInvoice) -> bytes:
     ET.indent(root, space='  ')
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
-
-def generate_cii(invoice, items, db=None) -> bytes:
-    """CII-XML direkt aus Rechnungs- und Positionszeilen der Datenbank."""
-    return build_cii(build_einvoice(db, invoice, items))

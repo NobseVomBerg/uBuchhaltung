@@ -173,7 +173,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     `MIXED_RECEIVABLE_MISMATCH`).
   - **Erlöskonto je Satz:** `_group_revenue_coa` (`resolve_revenue_coa` über `booking_rate`; 0 % hat bewusst keines, nie 4184/4185).
     Der Nutzer wählt keines (`revenue_coa_choice(mixed=…)` leer, `MIXED_NO_REVENUE_COA`). Gelernt wird aus `Bookings.TaxRate` des
-    Satzes (`_learned_revenue_coa`), nie aus dem Kopf.
+    Satzes (`_learned_revenue_row`), nie aus dem Kopf.
   - Bankzeile bekommt nur Kunde und Beleg-Nr. (`_movement_traces`). Entfernen nimmt die ganze Zuordnung mit; Stufe 7 löst die
     Forderungszeilen gemeinsam (`zahlungen.md`).
   - **Skonto:** je Satz – ein Satz „Skonto-Konto an Bank“ je Gruppe, auf die Skonto entfällt (`tax_groups.split_skonto`, nur 19 %, 7 % und steuerfrei), siehe `zahlungen.md`.
@@ -197,7 +197,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 - Zuordnung neu aufbauen: nur offener Betrag (Grund `mixed`). Prüfliste: `rate_split_mismatch`, `rate_refund_mismatch`,
   `unflagged_rate_mix` (alle `zahlungen.md`).
 - **Ein Weg lehnt ab** (`MIXED_LINK_NOT_BOOKABLE`, vor dem ersten Schreiben, am frisch gelesenen Beleg):
-  `link_invoice_to_transaction` (WISO-Import). `update_invoice_status` (ungeprüfter Baustein) bleibt unverändert.
+  `_link_payment` (WISO-Import). `update_invoice_status` (ungeprüfter Baustein) bleibt unverändert.
 - **PDF:** nur mit dem Kennzeichen, nie nach den Positionssätzen; ohne Kennzeichen druckt es wie sonst (verschiedene Positionssätze:
   Server-Log `einvoice_model.log_unflagged_rates`). Spalte „USt“ (`pdf_document.COL_RATE_R`, `_rate_layout` einmal je Beleg),
   Summenblock je Satzgruppe „zzgl. 7 % MwSt. auf 50,00 EUR:“ (Seitenumbruch; ab 46 Gruppen Folgeseite, der Gesamtbetrag nie allein);
@@ -267,7 +267,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   **Jede Stelle, die Gruppen aus Positionen liest, liest `TaxRateBp` mit** – sonst laufen Summen, Dokument, Buchung auseinander. Sätze in
   Texten nur über `pct_text`/`group_label`.
 - **Buchen:** Das Erlöskonto der Momentaufnahme gilt bei Zahlung und Erstattung immer – nie 4184/4185, nie gelernt, keine Nutzerwahl
-  (`revenue_coa_choice(…, entry=…)`); ein Stammdaten-Erlöskonto lehrt keines (`_learned_revenue_coa`).
+  (`revenue_coa_choice(…, entry=…)`); ein Stammdaten-Erlöskonto lehrt keines (`_learned_revenue_row`).
   - Kein Erlöskonto (mehr): `TAX_PAYMENT_NO_REVENUE`. **Das Versenden prüft vorab** (`_entry_revenue_blocker`, 409
     `TAX_SEND_NO_REVENUE`, vor dem Anlegen von Konten und dem ersten Schreiben).
   - **Wartekonten bleiben fest:** 19 % → 4405, 7 % → 4345, 0 % (steuerfrei) → 4340, genau (`_group_waiting_entry`). Jeder andere Satz hat
@@ -563,7 +563,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 
 ### Stornorechnung: Sperre und Dokument
 
-- **Der Stornorechnung lässt sich keine Zahlung zuordnen** (`payment_blocker`, `assign_invoice_payment`, `link_invoice_to_transaction`;
+- **Der Stornorechnung lässt sich keine Zahlung zuordnen** (`payment_blocker`, `assign_invoice_payment`, `_link_payment`;
   nie Kandidat, nie offener/überfälliger Posten – ihre Zuordnung ist allein die Erstattung); die Zahlungslogik ändert ihren Status nie.
 - **Sie ist ganz gesperrt:** Status (409), Speichern, Berichtigen, Löschen, Kopieren – jede Abweichung: „Stornorechnung: Sie lässt sich
   nicht ändern.“, unverändertes Speichern ändert nichts. Seite schreibgeschützt, nennt die Ursprungsrechnung. Rechnungsliste: Status

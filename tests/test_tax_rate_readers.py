@@ -98,7 +98,7 @@ READERS = {
                                                'die Wartekonten seiner Satzgruppen, nie das des Kopfsatzes'),
     ('db/invoices.py', '_receivable_fields'): ('Forderung buchen und vergleichen: Satz und Steuer der Forderungszeile; bei einem Beleg mit Steuersatz je Position (MixedTaxRates) '
                                                'die der Satzgruppe (je Gruppe eine Zeile), nie der Kopfsatz'),
-    ('db/invoices.py', '_learned_revenue_row'): ('Erlöskonto lernen (``_learned_revenue_coa`` liest die ID daraus): Der Satz der Rechnung bestimmt den Schlüssel; bei '
+    ('db/invoices.py', '_learned_revenue_row'): ('Erlöskonto lernen (``_learned_revenue_row`` liest die ID daraus): Der Satz der Rechnung bestimmt den Schlüssel; bei '
                                                  'einem Beleg mit Steuersatz je Position (MixedTaxRates) der Satz des Buchungssatzes, nie der Kopf (nur ein '
                                                  'Platzhalter); Rechnungen mit einem Erlöskonto aus den Stammdaten (Momentaufnahme) lehren nichts'),
     ('db/invoices.py', 'convert_quote_to_invoice'): ('Angebot in eine Rechnung umwandeln: Kopfsatz des Angebots kopieren, dazu das Kennzeichen '
