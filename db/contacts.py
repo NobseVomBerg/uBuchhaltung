@@ -287,12 +287,18 @@ class ContactsMixin:
         return number
 
     @staticmethod
-    def _insert_details(cursor, contact_id, contact_type, entity_type, company, datev_numbers, person, type_keys, role_keys):
-        """Die Angaben einer Firma (``company``: Name, Rechtsform, Steuernummer, Leitweg-ID) bzw. einer Person (``person``: die Spalten von ``PersonDetails`` ab
+    def _insert_details(cursor, contact_id, contact_type, entity_type, address, company, datev_numbers, person, type_keys, role_keys):
+        """Die Anschrift (``address``: Zusatzzeile, Straße, PLZ, Ort, Land), die Angaben einer Firma (``company``: Name, Rechtsform, Steuernummer, Leitweg-ID) bzw. einer Person (``person``: die Spalten von ``PersonDetails`` ab
         ``Salutation``), Typen und Rollen eines Kontakts anlegen. Eine Person trägt in ``CompanyDetails`` nur, was sie als Unternehmer braucht – Steuernummer oder
         USt-IdNr. und die DATEV-Nummern; ohne eine davon hat sie dort keine Zeile."""
+        extra, *place, country = address
+        cursor.execute("INSERT INTO ContactAddresses (ContactID, AddressType, AddressLine1, Street, PostalCode, City, Country) VALUES (?, 'main', ?, ?, ?, ?, ?)",
+                       (contact_id, extra or None, *place, country or 'DE'))
         if entity_type == 'person':
             company = (None, None, company[2], None)
+            salutation, title, first_name, last_name, born, company_id, *work, primary = person
+            person = (salutation or None, title or None, first_name, last_name, born or None, int(company_id) if company_id else None,
+                      *(value or None for value in work), 1 if primary else 0)
             columns = 'Salutation, Title, FirstName, LastName, DateOfBirth, CompanyContactID, CompanyName_Free, JobTitle, Department, IsPrimaryContact'
             cursor.execute(f'INSERT INTO PersonDetails (ContactID, {columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (contact_id, *person))
         if entity_type == 'company' or any((*company, *datev_numbers)):
@@ -349,16 +355,10 @@ class ContactsMixin:
             )
             contact_id = cursor.lastrowid
 
-            cursor.execute(
-                'INSERT INTO ContactAddresses (ContactID, AddressType, AddressLine1, Street, PostalCode, City, Country) '
-                'VALUES (?, \'main\', ?, ?, ?, ?, ?)',
-                (contact_id, address_line1 or None, street, postal_code, city, country or 'DE')
-            )
-
             self._insert_details(
-                cursor, contact_id, contact_type, entity_type, (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
-                (salutation or None, title or None, first_name, last_name, date_of_birth or None, int(company_contact_id) if company_contact_id else None,
-                 company_name_free or None, job_title or None, department or None, 1 if is_primary_contact else 0),
+                cursor, contact_id, contact_type, entity_type, (address_line1, street, postal_code, city, country),
+                (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
+                (salutation, title, first_name, last_name, date_of_birth, company_contact_id, company_name_free, job_title, department, is_primary_contact),
                 type_keys, role_keys)
             if not tx:
                 conn.commit()
@@ -413,21 +413,14 @@ class ContactsMixin:
                 (contact_type, entity_type, display_name or None, customer_number,
                  abbreviation or None, email, phone, notes, logo, vat, site, contact_id)
             )
-            # Address: delete + re-insert
-            cursor.execute('DELETE FROM ContactAddresses WHERE ContactID=? AND AddressType=\'main\'',
-                           (contact_id,))
-            cursor.execute(
-                'INSERT INTO ContactAddresses (ContactID, AddressType, AddressLine1, Street, PostalCode, City, Country) '
-                'VALUES (?, \'main\', ?, ?, ?, ?, ?)',
-                (contact_id, address_line1 or None, street, postal_code, city, country or 'DE')
-            )
-            # Einzelangaben, Typen und Rollen: löschen und neu schreiben
+            # Anschrift, Einzelangaben, Typen und Rollen: löschen und neu schreiben
+            cursor.execute("DELETE FROM ContactAddresses WHERE ContactID=? AND AddressType='main'", (contact_id,))
             for table in ('CompanyDetails', 'PersonDetails', 'ContactTypeLinks', 'PersonRoles'):
                 cursor.execute(f'DELETE FROM {table} WHERE ContactID=?', (contact_id,))
             self._insert_details(
-                cursor, contact_id, contact_type, entity_type, (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
-                (salutation or None, title or None, first_name, last_name, date_of_birth or None, int(company_contact_id) if company_contact_id else None,
-                 company_name_free or None, job_title or None, department or None, 1 if is_primary_contact else 0),
+                cursor, contact_id, contact_type, entity_type, (address_line1, street, postal_code, city, country),
+                (company_name, legal_form, tax_id, buyer_route_id), datev_numbers,
+                (salutation, title, first_name, last_name, date_of_birth, company_contact_id, company_name_free, job_title, department, is_primary_contact),
                 type_keys, role_keys)
             conn.commit()
         except sqlite3.IntegrityError as e:

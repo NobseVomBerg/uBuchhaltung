@@ -52,7 +52,7 @@ def bwa_csv_rows(report: BwaReport, with_accounts: bool) -> list[list[str]]:
         kind = OUTSIDE_KIND if line is report.outside else LINE_KINDS[line.kind]
         rows.append([kind, '', csv_table.text_cell(line.label), *_values(report, line, line.values, kinds)])
         if with_accounts:
-            for account in visible_accounts(report, line):
+            for account in visible_accounts(line):
                 rows.append([ACCOUNT_KIND, csv_table.text_cell(account.number), csv_table.text_cell(account.name), *_values(report, line, account.values, kinds)])
     return rows
 

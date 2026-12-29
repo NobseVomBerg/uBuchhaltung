@@ -27,7 +27,7 @@ import pytest
 import childproc
 import receipt_reading
 from db.receipt_matching import REASON_NUMBER, rank_candidates
-from export.einvoice_model import _VAT_ID_RULES as MODEL_VAT_ID_RULES, tax_id_kind
+from export.einvoice_model import tax_id_kind
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
 from export.pdf_core import build_multi_page_pdf, escape_pdf_string
 from receipt_reading import Reading, isolated, pdf_text, read_document, text_rules, worker
@@ -800,8 +800,7 @@ def test_two_different_foreign_vat_ids_are_a_conflict_and_the_same_one_twice_is_
 
 
 def test_the_vat_rules_are_the_ones_of_the_einvoice_model():
-    """``text_rules`` kopiert die Tabelle, weil ``export.einvoice_model`` das ganze ``db``-Paket nachzieht – hier bleiben beide gleich."""
-    assert text_rules._VAT_ID_RULES == MODEL_VAT_ID_RULES
+    """Belegerkennung und E-Rechnung lesen eine USt-IdNr. mit derselben Regel (``export.vat_ids``)."""
     samples = ['DE123456789', 'DE 123 456 789', 'de-123.456.789', 'DE12345678', 'DE1234567890', 'ATU12345678', 'AT12345678', 'NL123456789B01',
                'NL123456789B1', 'CHE-123.456.789', 'CHE123456789MWST', 'CHE123456789XYZ', 'FR12345678901', 'FR1A345678901', 'IT12345678901',
                'EL123456789', 'GB123456789', 'GBGD123', 'NO123456789MVA', 'NO 123456789', 'XX123456789', 'HRB 12345', '12/345/67890', '',

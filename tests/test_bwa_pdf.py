@@ -25,13 +25,23 @@ from pdfminer.pdftypes import stream_value
 
 import userctx
 from db.bwa import HINT_TEXT, OUTSIDE_HEADING, TITLE, visible
-from export.pdf_bwa import (ACCOUNT_X, ACCOUNT_RESERVE, BOTTOM_Y, COLUMN_WIDTH, COMPANY_Y, FOOTER_Y, LABEL_RIGHT, LEFT_X,
-                            LINES_PER_PAGE, MAX_LABEL_CHARS, PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP, generate_bwa_pdf, page_layout)
+from export import pdf_table
+from export.pdf_bwa import ACCOUNT_RESERVE, ACCOUNT_X, COLUMN_WIDTH, LABEL_RIGHT, SHEET, generate_bwa_pdf
+from export.pdf_table import MAX_LABEL_CHARS
 from export.pdf_worktime import info_width
 from tests.bwa_helpers import report_from, some_books
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.test_pdfa import _doc
+
+# Die Maße des Blatts unter den Namen, mit denen die Tests rechnen
+BOTTOM_Y, COMPANY_Y, FOOTER_Y, LEFT_X, LINES_PER_PAGE = SHEET.bottom, SHEET.company_y, SHEET.footer_y, SHEET.left, SHEET.lines
+PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP = SHEET.size, SHEET.right, SHEET.row_height, SHEET.top
+
+
+def page_layout(heights):
+    return pdf_table.page_layout(heights, SHEET.lines)
+
 
 CREATED = datetime.date(2026, 11, 21)          # „Erstellt am“: ein fester Tag, nie die Uhr
 TM = re.compile(r'1 0 0 1 ([0-9.]+) (-?[0-9.]+) Tm \((.*)\) Tj')

@@ -52,6 +52,7 @@ sonst einen Nummernkreis 2062 an, und das ließe sich nicht umkehren. Eine Rechn
 import datetime
 import sqlite3
 from collections import namedtuple
+from contextlib import closing
 
 from money import from_minor
 from tax_groups import RateGroupsMismatch
@@ -212,19 +213,15 @@ class InvoiceStornoMixin:
                     raise _Refusal(str(exc), 409) from None
 
                 storno_id = self.insert_invoice(self._storno_head(row, number, storno_date), tx=tx)
-                self._execute_logged(conn, tx, 'Stornorechnung kennzeichnen',
-                                     'UPDATE Invoices SET InvoiceKind = ?, CancelsInvoiceId = ?, '
-                                     'SentAt = CURRENT_TIMESTAMP WHERE ID = ?',
-                                     (STORNO_KIND, invoice_id, storno_id))
+                tx.write('UPDATE Invoices SET InvoiceKind = ?, CancelsInvoiceId = ?, SentAt = CURRENT_TIMESTAMP WHERE ID = ?',
+                         (STORNO_KIND, invoice_id, storno_id), 'Stornorechnung kennzeichnen')
                 self._copy_items(conn, tx, invoice_id, storno_id, negate=True)
 
                 old = canonical_status(row['Status'])
                 if old != 'cancelled':
-                    if self._execute_logged(
-                            conn, tx, 'Rechnung stornieren',
-                            "UPDATE Invoices SET Status = 'cancelled', UpdatedAt = CURRENT_TIMESTAMP "
-                            "WHERE ID = ? AND COALESCE(Status, 'draft') = ?",
-                            (invoice_id, row['Status'] or 'draft')).rowcount != 1:
+                    if tx.write("UPDATE Invoices SET Status = 'cancelled', UpdatedAt = CURRENT_TIMESTAMP "
+                                "WHERE ID = ? AND COALESCE(Status, 'draft') = ?",
+                                (invoice_id, row['Status'] or 'draft'), 'Rechnung stornieren').rowcount != 1:
                         raise _Refusal(CHANGED_MESSAGE, 409)
                     self._log_invoice_change(conn, invoice_id, row['InvoiceNumber'], user_name, 'status', 'Status',
                                              old, 'cancelled', document_version(row))
@@ -298,8 +295,7 @@ class InvoiceStornoMixin:
                 except NumberRangeError as exc:
                     raise _Refusal(str(exc), 409) from None
                 new_id = self.insert_invoice(self._replacement_head(row, number, day), tx=tx)
-                self._execute_logged(conn, tx, 'Ersatzrechnung kennzeichnen',
-                                     'UPDATE Invoices SET ReplacesInvoiceId = ? WHERE ID = ?', (original_id, new_id))
+                tx.write('UPDATE Invoices SET ReplacesInvoiceId = ? WHERE ID = ?', (original_id, new_id), 'Ersatzrechnung kennzeichnen')
                 self._copy_items(conn, tx, original_id, new_id)
         except _Refusal as refusal:
             return Reissue(False, str(refusal), refusal.code)
@@ -329,14 +325,6 @@ class InvoiceStornoMixin:
         if existing:
             return _replacement_exists_message(existing[1]), 409
         return None
-
-    @staticmethod
-    def _execute_logged(conn, tx, description, sql, params):
-        """Eine Anweisung in der Transaktion ausführen und fürs Replay-Log vormerken (es schreibt erst nach dem
-        Commit). Returns den Cursor."""
-        cursor = conn.execute(sql, params)
-        tx.log.append((sql, params, description))
-        return cursor
 
     def _storno_blocker(self, conn, row, storno_date, today):
         """Warum lässt sich die gespeicherte Rechnung ``row`` (Spalte → Wert, ``None`` wenn es sie nicht gibt oder sie ein
@@ -484,25 +472,20 @@ class InvoiceStornoMixin:
         finally:
             conn.close()
 
+    def _storno_pair(self, invoice_id):
+        """Die Zeile (``_CREDIT_SQL``) des Storno-Paares, zu dem dieser Beleg gehört (die stornierte Rechnung oder ihre Stornorechnung), sonst ``None``."""
+        with closing(self._get_connection()) as conn:
+            return conn.execute(f'{_CREDIT_SQL} AND (s.ID = ? OR o.ID = ?)', (STORNO_KIND, invoice_id, invoice_id)).fetchone()
+
     def get_storno_credit(self, invoice_id):
-        """Das Guthaben des Storno-Paares, zu dem dieser Beleg gehört (die stornierte Rechnung oder ihre Stornorechnung),
-        in Euro (Decimal); ``None`` für jeden anderen Beleg."""
-        conn = self._get_connection()
-        try:
-            row = conn.execute(f'{_CREDIT_SQL} AND (s.ID = ? OR o.ID = ?)', (STORNO_KIND, invoice_id, invoice_id)).fetchone()
-        finally:
-            conn.close()
+        """Das Guthaben des Storno-Paares, zu dem dieser Beleg gehört, in Euro (Decimal); ``None`` für jeden anderen Beleg."""
+        row = self._storno_pair(invoice_id)
         return from_minor(row[5]) if row else None
 
     def get_storno_refunded(self, invoice_id):
-        """Die Summe der Erstattungen des Storno-Paares, zu dem dieser Beleg gehört (die stornierte Rechnung oder ihre
-        Stornorechnung), in Euro (Decimal, positiv): die Zuordnungen an der Stornorechnung (``assign_storno_refund``).
-        ``None`` für jeden anderen Beleg."""
-        conn = self._get_connection()
-        try:
-            row = conn.execute(f'{_CREDIT_SQL} AND (s.ID = ? OR o.ID = ?)', (STORNO_KIND, invoice_id, invoice_id)).fetchone()
-        finally:
-            conn.close()
+        """Die Summe der Erstattungen des Storno-Paares, zu dem dieser Beleg gehört, in Euro (Decimal, positiv): die Zuordnungen an der
+        Stornorechnung (``assign_storno_refund``). ``None`` für jeden anderen Beleg."""
+        row = self._storno_pair(invoice_id)
         return from_minor(row[6]) if row else None
 
     def get_storno_credits_for_contact(self, contact_id):

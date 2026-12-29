@@ -18,6 +18,7 @@ from version import APP_VERSION
 
 from . import masks
 from . import upload_handler
+from .pages import esc as _esc
 from .pages_dashboard import HISTORY_FIRST_YEAR, kpi_lines, load_dashboard_data, stored_basis
 from .pages_worktime import KIND_LABELS, KINDS, NOTE_MAX_LENGTH, compute_minutes, format_hours
 from .pages_worktime import _persons as worktime_persons
@@ -78,10 +79,6 @@ def wants_mobile(values) -> bool:
 def wants_remember(values) -> bool:
     """Ist im Formular der mobilen Anmeldung „Auf diesem Gerät angemeldet bleiben“ angehakt – genau EIN Wert ``remember=1``?"""
     return values.get('remember') == ['1']
-
-
-def _esc(value) -> str:
-    return _html.escape(str(value if value is not None else ''), quote=True)
 
 
 def csrf_field() -> str:

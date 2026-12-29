@@ -1800,7 +1800,7 @@ def test_the_page_shows_the_submenu_the_menu_row_the_title_and_the_two_header_ro
     assert re.findall(r"<button class='active' type=\"button\" onclick=\"window\.location\.href='([^']*)'\">(\D[^<]*)</button>", page) == [
         ('/susa?from=2026-03-01&to=2026-03-31', 'Mär')]                                               # der aktive Monat führt auf sich selbst
     assert f'{susa.TITLE} – März 2026</h3>' in page and susa.SUSA_HINT_TEXT in page and susa.SALDO_TEXT in page and 'warnColor' not in page
-    assert 'onclick="susaPdf()"' in page
+    assert 'onclick="reportFile(\'pdf\')"' in page
     rows = table_rows(page)
     assert rows[0] == ' | März 2026 | Januar bis März 2026 | '                                   # verbundene Zelle, Monat, aufgelaufen, Endsaldo leer
     assert re.search(r'<th colspan="3"></th><th class="bwaBlock" colspan="2">März 2026</th><th class="bwaBlock" colspan="2">Januar bis März 2026</th>'
@@ -1902,7 +1902,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(susa_world):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar SUSA_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -1910,7 +1910,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(susa_world):
 def test_the_pdf_address_stands_only_in_the_script_block(susa_world):
     page = page_of(susa_world.db, 2026, 3)
     assert '/susa/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    data = re.search(r'var SUSA_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/susa/pdf?year=2026&month=3', 'csv': '/susa/csv?year=2026&month=3'}       # seit 2.6.8 auch die CSV
 
 

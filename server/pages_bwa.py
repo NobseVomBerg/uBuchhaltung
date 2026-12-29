@@ -17,18 +17,18 @@ und leitet ihren Monat daraus ab (``period.period_month``); ihre Menüzeile ist 
 
 Das Untermenü der Auswertungen (``REPORT_PAGES``, ``reports_submenu``) steht hier und gilt für jede Seite darunter (BWA, EÜR, Summen- und
 Saldenliste, Liquidität, Umsatzsteuer-Voranmeldung): Sie rufen alle ``Header1('bwa')`` auf, damit der Menüpunkt „Auswertungen“ markiert bleibt. Hier stehen auch die
-Bausteine der Monatsauswertungen (``report_period``, ``reports_period_row``, ``variant_form``); die Seite der Liquiditätsrechnung
-(``pages_liquidity``) und die Summen- und Saldenliste (``pages_susa``) nutzen sie ebenso, die Voranmeldung (``pages_ustva``) die Lesehilfen und das Untermenü.
+Bausteine, die die anderen Auswertungen mitbenutzen: die Lesehilfen der Adresse (``read_month``), der Zeitraum und seine Menüzeile (``report_period``,
+``reports_period_row``), die Auswahl neben den Knöpfen (``choice_form``), die Knöpfe und das Skript (``file_buttons``, ``report_script``) und die Zeilen mit
+aufklappbaren Konten (``group_row``, ``account_row``).
 """
 import calendar
-import html as _html
 from dataclasses import dataclass
 
 from db import Database
 from db.bwa import (DEFAULT_VARIANT, HINT_TEXT, OUTSIDE_HEADING, PERCENT_TEXT, SIGN_TEXT, TITLE, UNASSIGNED_TEXT, VARIANT_LABELS,
                     VARIANTS, BwaLine, BwaReport, block_headers, cells, column_labels, month_label, visible, visible_accounts)
 from db.ustva import USTVA_MENU_LABEL
-from .pages import Footer, Header1, Header2, Header3, script_json
+from .pages import Footer, Header1, Header2, Header3, script_json, esc as _esc
 from .period import MONTHS_ALWAYS, period_filter_widget
 
 MIN_YEAR, MAX_YEAR = 1900, 2999
@@ -83,6 +83,12 @@ def _single(qs: dict, name: str) -> tuple[bool, str | None]:
     return True, values[0] if len(values) == 1 else None
 
 
+def read_month(qs: dict) -> tuple[int, int] | None:
+    """``(Jahr, Monat)`` aus der Adresse eines Downloads: beide Pflicht und streng gelesen – sonst ``None``."""
+    year, month = parse_year(_single(qs, 'year')[1]), parse_month(_single(qs, 'month')[1])
+    return None if year is None or month is None else (year, month)
+
+
 def read_variant(qs: dict) -> str:
     """Die Darstellung, die die Seite zeigt (BWA und Liquidität): ``jahr`` oder ``vorjahr``. Fehlt sie, kommt sie mehrfach vor oder ist sie
     unbekannt, gilt der Vorjahresvergleich – ohne Hinweis."""
@@ -93,23 +99,16 @@ def read_variant(qs: dict) -> str:
 def read_pdf_query(qs: dict) -> tuple[BwaQuery | None, str | None]:
     """Die Adresse des PDF lesen: ``(Abfrage, None)`` oder ``(None, Fehlertext)``. Jahr und Monat sind Pflicht; die Darstellung
     ist der Vorjahresvergleich, wenn sie fehlt, und ein Fehler, wenn sie ungültig ist."""
-    _, year_text = _single(qs, 'year')
-    _, month_text = _single(qs, 'month')
-    year, month = parse_year(year_text), parse_month(month_text)
-    if year is None or month is None:
+    month = read_month(qs)
+    if month is None:
         return None, INVALID_PERIOD_ERROR
     variant_given, variant_text = _single(qs, 'variant')
     if not variant_given:
-        return BwaQuery(year, month, DEFAULT_VARIANT), None
+        return BwaQuery(*month, DEFAULT_VARIANT), None
     variant = parse_variant(variant_text)
     if variant is None:
         return None, INVALID_VARIANT_ERROR
-    return BwaQuery(year, month, variant), None
-
-
-def _esc(value) -> str:
-    """Wert aus Datenbank oder Adresse für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
+    return BwaQuery(*month, variant), None
 
 
 def reports_submenu(active: str) -> str:
@@ -136,80 +135,97 @@ def reports_period_row(path: str, date_from: str, date_to: str, today, variant: 
     return period_filter_widget(date_from, date_to, path, extra_params=extra, months=MONTHS_ALWAYS, today=today)
 
 
-def variant_form(path: str, date_from: str, date_to: str, variant: str, labels: dict) -> str:
-    """Die Auswahl „Darstellung“ (BWA und Liquidität) als kleines GET-Formular für die Zeile mit dem PDF-Knopf im Inhalt – nicht in der
-    Menüzeile: Ein Auswahlfeld ist höher, die Querlinie unter den Menüzeilen spränge. Der Zeitraum geht in versteckten Feldern mit, ein
-    Wechsel lädt sofort neu (kein „Anzeigen“-Knopf)."""
-    options = ''.join(f'<option value="{_esc(key)}"{" selected" if key == variant else ""}>{_esc(labels[key])}</option>' for key in VARIANTS)
+def choice_form(path: str, date_from: str, date_to: str, label: str, name: str, labels: dict, chosen: str) -> str:
+    """Eine Auswahl (Darstellung, Anmeldezeitraum) als kleines GET-Formular für die Zeile mit dem PDF-Knopf im Inhalt – nicht in der Menüzeile: Ein Auswahlfeld
+    ist höher, die Querlinie unter den Menüzeilen spränge. Der Zeitraum geht in versteckten Feldern mit, ein Wechsel lädt sofort neu (kein „Anzeigen“-Knopf)."""
+    options = ''.join(f'<option value="{_esc(key)}"{" selected" if key == chosen else ""}>{_esc(text)}</option>' for key, text in labels.items())
     return (f'<form method="get" action="{_esc(path)}" class="rowWithObjects">'
             f'<input type="hidden" name="from" value="{_esc(date_from)}"><input type="hidden" name="to" value="{_esc(date_to)}">'
-            f'<label>Darstellung <select name="variant" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
+            f'<label>{_esc(label)} <select name="{_esc(name)}" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
 
 
-# Aufklappen der Konten unter einer Zeile: Die Konten sind Zeilen mit data-bwa-parent, das Symbol hat die ID bwa-icon-<Schlüssel>.
-# Nur var und function, Werte nur über textContent und Eigenschaften.
-BWA_JS = '''
-function bwaPdf() {
-  var box = document.getElementById('bwaAccounts');
-  appDownload(BWA_DATA.pdf + '&accounts=' + (box && box.checked ? '1' : '0'));
+# Das Skript jeder Auswertung: der Download (die Adressen stehen nur im Skriptblock, das Häkchen „mit Kontennachweis“ gilt für jede Datei) und das Aufklappen der
+# Konten – Zeilen mit data-report-parent, das Symbol davor hat die ID report-icon-<Schlüssel>. Nur var und function, Werte nur über textContent und Eigenschaften.
+REPORT_JS = '''
+function reportFile(kind) {
+  var box = document.getElementById('reportAccounts');
+  appDownload(REPORT_DATA[kind] + (box ? '&accounts=' + (box.checked ? '1' : '0') : ''));
 }
-function bwaCsv() {
-  var box = document.getElementById('bwaAccounts');
-  appDownload(BWA_DATA.csv + '&accounts=' + (box && box.checked ? '1' : '0'));
-}
-function bwaSetGroup(key, open) {
-  var rows = document.querySelectorAll('tr[data-bwa-parent="' + key + '"]');
+function reportSetGroup(key, open) {
+  var rows = document.querySelectorAll('tr[data-report-parent="' + key + '"]');
   for (var i = 0; i < rows.length; i++) { rows[i].hidden = !open; }
-  var icon = document.getElementById('bwa-icon-' + key);
+  var icon = document.getElementById('report-icon-' + key);
   if (icon) { icon.textContent = open ? '\\u25BC' : '\\u25B6'; }
 }
-function bwaToggle(key) {
-  var first = document.querySelector('tr[data-bwa-parent="' + key + '"]');
-  bwaSetGroup(key, !!first && first.hidden);
+function reportToggle(key) {
+  var first = document.querySelector('tr[data-report-parent="' + key + '"]');
+  reportSetGroup(key, !!first && first.hidden);
 }
-function bwaToggleAll() {
-  var icons = document.querySelectorAll('.split-toggle-icon[id^="bwa-icon-"]');
+function reportToggleAll() {
+  var icons = document.querySelectorAll('.split-toggle-icon[id^="report-icon-"]');
   var open = false;
   for (var i = 0; i < icons.length; i++) {
-    var first = document.querySelector('tr[data-bwa-parent="' + icons[i].id.substring(9) + '"]');
+    var first = document.querySelector('tr[data-report-parent="' + icons[i].id.substring(12) + '"]');
     if (first && first.hidden) { open = true; }
   }
-  for (var j = 0; j < icons.length; j++) { bwaSetGroup(icons[j].id.substring(9), open); }
+  for (var j = 0; j < icons.length; j++) { reportSetGroup(icons[j].id.substring(12), open); }
 }
 '''
+ACCOUNTS_BOX = '<label><input type="checkbox" id="reportAccounts" checked> mit Kontennachweis</label>'
+TOGGLE_ALL_BUTTON = '<button type="button" class="coloredButton bg-gray btn-sm" onclick="reportToggleAll()">Alle Konten auf-/zuklappen</button>'
 
 
-def _numbers(texts) -> str:
+def file_buttons(*kinds: str) -> str:
+    """Die Download-Knöpfe einer Auswertung (``pdf``, ``csv``)."""
+    return ''.join(f'<button type="button" class="coloredButton bg-blue btn-sm" onclick="reportFile(\'{kind}\')">{kind.upper()}</button>' for kind in kinds)
+
+
+def report_script(**addresses: str) -> str:
+    """Der Skriptblock einer Auswertung mit den Adressen ihrer Dateien (``pdf=…``, ``csv=…``)."""
+    return f'<script>\nvar REPORT_DATA = {script_json(addresses)};{REPORT_JS}</script>'
+
+
+def numbers(texts) -> str:
     return ''.join(f'<td class="num">{_esc(text)}</td>' for text in texts)
+
+
+def group_row(key: str, label: str, values: str, has_accounts: bool, first_cells: str = '', row_class: str = '') -> str:
+    """Eine Zeile mit dem Pfeil, der ihre Konten aufklappt; ohne Konten ein Pfeil, der nicht zu sehen ist (``bwaNoIcon``). ``key``: maskiert, wie an ``account_row``."""
+    if has_accounts:
+        return (f'<tr class="group-row" onclick="reportToggle(\'{key}\')">{first_cells}'
+                f'<td><span class="split-toggle-icon" id="report-icon-{key}">▶</span> {_esc(label)}</td>{values}</tr>')
+    return f'<tr{row_class}>{first_cells}<td><span class="split-toggle-icon bwaNoIcon">▶</span> {_esc(label)}</td>{values}</tr>'
+
+
+def account_row(key: str, cells: str) -> str:
+    """Ein Konto unter der Zeile ``key``, zugeklappt."""
+    return f'<tr class="child-row" data-report-parent="{key}" hidden>{cells}</tr>'
+
+
+def block_heads(report, size: int, labels) -> str:
+    """Der Tabellenkopf von BWA und Liquidität: die Überschriften der beiden Blöcke (Monat, aufgelaufen) über je ``size`` Wertspalten, darunter deren Köpfe."""
+    blocks = ''.join(f'<th class="bwaBlock" colspan="{size}">{_esc(heading)}</th>' for heading in block_headers(report))
+    return (f'<table class="bwaTable"><thead><tr><th></th>{blocks}</tr><tr><th>Position</th>'
+            + ''.join(f'<th class="num">{_esc(label)}</th>' for label in labels) + '</tr></thead><tbody>')
 
 
 def _line_rows(report: BwaReport, line: BwaLine) -> str:
     """Die Zeile und – hinter ihr, zugeklappt – ihre Konten."""
     key = _esc(line.key)
-    values = _numbers(cells(report, line, line.values))
+    values = numbers(cells(report, line, line.values))
     if line.kind != 'group':
         css = 'bwaSum bwaResult' if line.kind == 'result' else 'bwaSum'
         return f'<tr class="{css}"><td>{_esc(line.label)}</td>{values}</tr>'
-    accounts = visible_accounts(report, line)
-    if accounts:
-        row = (f'<tr class="group-row" onclick="bwaToggle(\'{key}\')"><td>'
-               f'<span class="split-toggle-icon" id="bwa-icon-{key}">▶</span> {_esc(line.label)}</td>{values}</tr>')
-    else:
-        row = (f'<tr><td><span class="split-toggle-icon bwaNoIcon">▶</span> {_esc(line.label)}</td>{values}</tr>')
+    accounts = visible_accounts(line)
+    row = group_row(key, line.label, values, bool(accounts))
     for account in accounts:
         label = f'{account.number} {account.name}' if account.name else account.number
-        row += (f'<tr class="child-row" data-bwa-parent="{key}" hidden><td>{_esc(label)}</td>'
-                f'{_numbers(cells(report, line, account.values))}</tr>')
+        row += account_row(key, f'<td>{_esc(label)}</td>{numbers(cells(report, line, account.values))}')
     return row
 
 
 def _table(report: BwaReport) -> str:
-    first_block, second_block = block_headers(report)
-    s = '<table class="bwaTable"><thead>'
-    s += (f'<tr><th></th><th class="bwaBlock" colspan="4">{_esc(first_block)}</th>'
-          f'<th class="bwaBlock" colspan="4">{_esc(second_block)}</th></tr>')
-    s += '<tr><th>Position</th>' + ''.join(f'<th class="num">{_esc(label)}</th>' for label in column_labels(report)) + '</tr>'
-    s += '</thead><tbody>'
+    s = block_heads(report, 4, column_labels(report))
     for line in report.lines:
         if visible(report, line):
             s += _line_rows(report, line)
@@ -231,17 +247,11 @@ def PageBwa(db: Database, query: BwaQuery, date_from: str | None = None, date_to
     s += f'<p class="hint">{_esc(HINT_TEXT)} {_esc(SIGN_TEXT)} {_esc(PERCENT_TEXT)}</p>'
     if visible(report, report.line('unassigned_income')) or visible(report, report.line('unassigned_expense')):
         s += f'<p class="hint">{_esc(UNASSIGNED_TEXT)}</p>'
-    s += ('<div class="rowWithObjects">'
-          '<button type="button" class="coloredButton bg-blue btn-sm" onclick="bwaPdf()">PDF</button>'
-          '<button type="button" class="coloredButton bg-blue btn-sm" onclick="bwaCsv()">CSV</button>'
-          '<label><input type="checkbox" id="bwaAccounts" checked> mit Kontennachweis</label>'
-          '<button type="button" class="coloredButton bg-gray btn-sm" onclick="bwaToggleAll()">Alle Konten auf-/zuklappen</button>'
-          + variant_form('/bwa', date_from, date_to, query.variant, VARIANT_LABELS) +
-          '</div>')
+    s += ('<div class="rowWithObjects">' + file_buttons('pdf', 'csv') + ACCOUNTS_BOX + TOGGLE_ALL_BUTTON
+          + choice_form('/bwa', date_from, date_to, 'Darstellung', 'variant', VARIANT_LABELS, query.variant) + '</div>')
     s += f'<div class="splitScroll">{_table(report)}</div>'          # in einem schmalen Fenster rollt die Tabelle in sich
     s += '</div>'
-    pdf_url = f'/bwa/pdf?year={query.year}&month={query.month}&variant={query.variant}'
-    csv_url = f'/bwa/csv?year={query.year}&month={query.month}&variant={query.variant}'
-    s += f'<script>\nvar BWA_DATA = {script_json({"pdf": pdf_url, "csv": csv_url})};{BWA_JS}</script>'
+    address = f'year={query.year}&month={query.month}&variant={query.variant}'
+    s += report_script(pdf=f'/bwa/pdf?{address}', csv=f'/bwa/csv?{address}')
     s += Footer()
     return s

@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: accounts."""
-import contextlib
 import sqlite3
 import traceback
 import re
@@ -239,9 +238,8 @@ class AccountsMixin:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'''
         params = (name, holder, number, bic, bank_name, is_cash, skr_account, business_only)
         try:
-            with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
-                tx.conn.execute(sql_template, params)
-                tx.log.append((sql_template, params, "Insert new account"))
+            with self._writing(tx) as tx:
+                tx.write(sql_template, params, "Insert new account")
             return True
         except sqlite3.IntegrityError as e:
             print("Error inserting account:", e)
@@ -431,8 +429,7 @@ class AccountsMixin:
                         (f'UPDATE Bookings SET DateTax=? WHERE ID IN ({marks})', (date_tax, *block), 'DATEV export: set tax date'),
                         ('INSERT OR IGNORE INTO BookingExports (Booking_ID, ExportedAt) SELECT ID, CURRENT_TIMESTAMP FROM Bookings '
                          f'WHERE ID IN ({marks})', tuple(block), 'DATEV export: mark as exported')):
-                    tx.conn.execute(sql, params)
-                    tx.log.append((sql, params, description))
+                    tx.write(sql, params, description)
                 # Eine Jahresbuchung der App, die seit ihrem Export geändert wurde (``db/year_end.py``), steht jetzt wieder in einem Stapel
                 sql = f'UPDATE YearEndBookings SET ChangedSinceExport = 0 WHERE ChangedSinceExport <> 0 AND Booking_ID IN ({marks})'
                 if tx.conn.execute(sql, tuple(block)).rowcount:

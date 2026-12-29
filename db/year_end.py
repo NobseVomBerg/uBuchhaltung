@@ -206,12 +206,6 @@ class YearEndMixin:
         written = removed = 0
         with self.transaction() as tx:                          # alles oder nichts; das SQL-Protokoll folgt nach dem Commit
             conn = tx.conn
-
-            def write(sql, params, description):
-                cursor = conn.execute(sql, params)
-                tx.log.append((sql, params, description))
-                return cursor
-
             conn.execute('BEGIN IMMEDIATE')
             found = self._gwg_read(conn.cursor(), waiting, last_year)
             stored = found.stored
@@ -220,23 +214,23 @@ class YearEndMixin:
                 # „6260 an 0670“ schreibt ab; ein negativer Betrag nimmt zurück: „0670 an 6260“ – der Satz trägt den Betrag immer positiv
                 coa_id, counter_id = (found.expense_id, found.gwg_id) if target > 0 else (found.gwg_id, found.expense_id)
                 if action == 'unlink':                          # eine Zeile ohne Satz
-                    write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: drop a row without booking')
+                    tx.write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: drop a row without booking')
                 elif action == 'delete':
-                    write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: unlink')
+                    tx.write(_UNLINK, (booking_id, KIND_GWG), 'GWG year end: unlink')
                     self._delete_booking_rows(conn, [booking_id])
                     tx.log.append(('DELETE FROM Bookings WHERE ID = ?', (booking_id,), 'GWG year end: delete booking'))
                     removed += 1
                 elif action == 'update':
-                    write(_UPDATE, (day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id), 'GWG year end: update booking')
+                    tx.write(_UPDATE, (day, coa_id, counter_id, abs(target), FORM_TRANSFER, booking_id), 'GWG year end: update booking')
                     if found.stored[year].exported:             # der Stapel führt einen anderen Stand
-                        write(_FLAG_CHANGED, (booking_id, KIND_GWG), 'GWG year end: changed since export')
+                        tx.write(_FLAG_CHANGED, (booking_id, KIND_GWG), 'GWG year end: changed since export')
                     written += 1
                 else:                                           # 'insert'
-                    cursor = write(_INSERT, (day, day, coa_id, counter_id, abs(target), gwg_entry_text(year), FORM_TRANSFER),
-                                   'GWG year end: insert booking')
-                    write(_LINK, (cursor.lastrowid, KIND_GWG, year), 'GWG year end: link')
+                    cursor = tx.write(_INSERT, (day, day, coa_id, counter_id, abs(target), gwg_entry_text(year), FORM_TRANSFER),
+                                      'GWG year end: insert booking')
+                    tx.write(_LINK, (cursor.lastrowid, KIND_GWG, year), 'GWG year end: link')
                     if conn.execute(_YEAR_EXPORTED, (f'{year:04d}-01-01', day)).fetchone()[0]:      # der Stapel des Jahres führt sie nicht
-                        write(_FLAG_CHANGED, (cursor.lastrowid, KIND_GWG), 'GWG year end: added after export')
+                        tx.write(_FLAG_CHANGED, (cursor.lastrowid, KIND_GWG), 'GWG year end: added after export')
                     written += 1
             if found.gwg_id is not None and found.expense_id is not None:
                 stored, _orphans, _unreadable = _read_stored(conn.cursor(), [found.gwg_id], [found.expense_id])

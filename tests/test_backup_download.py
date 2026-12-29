@@ -255,6 +255,20 @@ def test_a_link_that_replaces_the_file_after_the_list_is_not_followed(tmp_path, 
     assert str(raised.value) == backup_mod.DOWNLOAD_NOT_FOUND and str(tmp_path) not in str(raised.value)
 
 
+def test_a_file_outside_of_backup_is_refused_by_its_place_alone(tmp_path, monkeypatch):
+    """Die Prüfung des Ortes trägt auch allein: Wo das Betriebssystem ``O_NOFOLLOW`` nicht kennt und den Link nicht als solchen meldet
+    (Verzeichnis-Verknüpfung), wird eine Datei außerhalb von backup/ nicht geöffnet."""
+    user_dir = tmp_path / 'user'
+    (user_dir / 'backup').mkdir(parents=True)
+    (user_dir / 'buch.db').write_bytes(b'die Datenbank')
+    make_symlink(os.path.join('..', 'buch.db'), user_dir / 'backup' / NAME)
+    monkeypatch.setattr(backup_mod, 'downloadable_backups', lambda folder: [backup_mod.BackupEntry(NAME, 'archive', 13, 0.0, None)])
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    monkeypatch.setattr(os.path, 'islink', lambda path: False)
+    with pytest.raises(backup_mod.BackupNotFound):
+        backup_mod.open_download(str(user_dir), NAME)
+
+
 def test_backup_itself_may_be_a_link_to_another_place(server_port, auto_login, tmp_path):
     """Liegt backup/ auf einem anderen Laufwerk (Link auf einen Ordner), werden die Dateien darin trotzdem geliefert."""
     elsewhere = tmp_path / 'woanders'

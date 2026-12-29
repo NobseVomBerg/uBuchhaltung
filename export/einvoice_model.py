@@ -40,11 +40,12 @@ from db.countries import COUNTRIES
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from db.payment_terms import payment_text
-from money import SCALE, format_de, round_minor, to_minor
+from money import SCALE, format_de, format_plain, round_minor, to_minor
 from export.richtext import sanitize_richtext
 from tax_groups import (MAX_RATE_BP, MAX_REASON_LENGTH, MIN_RATE_BP, RateGroup, bp_pct, item_groups, item_rate_of, pct_text, rate_groups,
                         rate_pct)
 from .unit_codes import unit_code, unit_display      # noqa: F401  (``unit_display``: PDF, Masken und Sperre holen sie hier)
+from .vat_ids import vat_id_value
 
 # Spaltenindizes der Invoices-Zeile (``SELECT *``), siehe db/schema.py
 _INV = dict(
@@ -113,7 +114,7 @@ def small_business_note(tax_rate, *richtexts) -> Optional[str]:
     return EXEMPT_REASON_KLEINUNTERNEHMER
 
 
-_ILLEGAL_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]')
+ILLEGAL_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]')
 
 
 def _text(value) -> str:
@@ -121,7 +122,17 @@ def _text(value) -> str:
     zusammensetzen (NFC: „u“ mit einem eigenen Zeichen für die Punkte, wie ein Text vom Mac es trägt, ist dasselbe „ü“)."""
     if value in (None, ''):
         return ''
-    return ' '.join(unicodedata.normalize('NFC', _ILLEGAL_XML.sub('', str(value))).split())
+    return ' '.join(unicodedata.normalize('NFC', ILLEGAL_XML.sub('', str(value))).split())
+
+
+def price_text(minor) -> str:
+    """Der Einzelpreis beider Ausgabeformate (BT-146): mindestens 2, höchstens 4 Nachkommastellen."""
+    whole, _, frac = format_plain(minor, 4).rstrip('0').partition('.')
+    return f'{whole}.{frac.ljust(2, "0")}'
+
+
+def quantity_text(quantity: Decimal) -> str:
+    return f'{quantity:f}' if quantity != quantity.to_integral() else f'{int(quantity)}'
 
 
 def _iso_date(value) -> Optional[date]:
@@ -547,20 +558,6 @@ def _party(name, street, postal, city, country, vat_id='', email='', phone='',
                  identifier=_text(identifier), email=_text(email), phone=_text(phone), contact_name=_text(contact))
 
 
-# Die USt-IdNr. je Land: das Länderkürzel der E-Rechnung (BR-CO-09: ISO 3166-1, Griechenland ``EL``, Nordirland ``XI``) und der Rest als
-# Muster (``fullmatch``, ASCII). Gesucht wird nach dem Entfernen von Leerzeichen, Bindestrichen und Punkten, in Großschreibung.
-# ``CHE`` (Schweiz) und ``NO`` (Norwegen) tragen ihr Suffix (MWST/TVA/IVA, MVA) hinten.
-_VAT_ID_RULES = {
-    'AT': r'U\d{8}', 'BE': r'\d{9,10}', 'BG': r'\d{9,10}', 'CY': r'\d{8}[A-Z]', 'CZ': r'\d{8,10}', 'DE': r'\d{9}',
-    'DK': r'\d{8}', 'EE': r'\d{9}', 'EL': r'\d{9}', 'ES': r'[A-Z0-9]\d{7}[A-Z0-9]', 'FI': r'\d{8}',
-    'FR': r'[A-HJ-NP-Z0-9]{2}\d{9}', 'HR': r'\d{11}', 'HU': r'\d{8}', 'IE': r'\d{7}[A-Z]{1,2}|\d[A-Z0-9+*]\d{5}[A-Z]',
-    'IT': r'\d{11}', 'LT': r'\d{9}|\d{12}', 'LU': r'\d{8}', 'LV': r'\d{11}', 'MT': r'\d{8}', 'NL': r'\d{9}B\d{2}',
-    'PL': r'\d{10}', 'PT': r'\d{9}', 'RO': r'\d{2,10}', 'SE': r'\d{12}', 'SI': r'\d{8}', 'SK': r'\d{10}',
-    'XI': r'\d{9}|\d{12}|GD\d{3}|HA\d{3}', 'GB': r'\d{9}|\d{12}|GD\d{3}|HA\d{3}',
-    'CHE': r'\d{9}(?:MWST|TVA|IVA)?', 'NO': r'\d{9}(?:MVA)?',
-}
-_VAT_ID_PATTERNS = {prefix: re.compile(rest, re.ASCII) for prefix, rest in _VAT_ID_RULES.items()}
-
 # Eine Bezeichnung vor der Nummer („USt-IdNr. DE123456789“, „St.-Nr.: 12/345/67890“): ohne Groß-/Kleinschreibung, mit oder ohne
 # Punkte und Bindestriche, gefolgt von Doppelpunkt und Leerraum. „VAT No“ gilt nur, wenn danach kein Buchstabe und keine Ziffer
 # folgt – sonst wäre das „NO“ von „NO123456789MVA“ (Norwegen) eine Bezeichnung.
@@ -583,19 +580,23 @@ def tax_id_kind(text) -> Tuple[str, str]:
 
     Eine vorangestellte Bezeichnung („USt-IdNr.“, „VAT-ID“, „St.-Nr.“, „Steuernummer“ …) wird zuerst abgeschnitten. Eine
     USt-IdNr. ist die Angabe nur, wenn sie – ohne Leerzeichen, Bindestriche und Punkte, in Großschreibung – mit dem Länderkürzel
-    eines Landes beginnt und der Rest zu den Nummern dieses Landes passt (``DE`` und neun Ziffern, ``ATU`` und acht …; die Tabelle
-    ``_VAT_ID_RULES``); ihr Wert ist genau dieser bereinigte Text (``DE-123 456 789`` ergibt ``DE123456789``). Alles andere ist
+    eines Landes beginnt und der Rest zu den Nummern dieses Landes passt (``DE`` und neun Ziffern, ``ATU`` und acht …;
+    ``vat_ids.vat_id_value``); ihr Wert ist genau dieser bereinigte Text (``DE-123 456 789`` ergibt ``DE123456789``). Alles andere ist
     eine Steuernummer – auch ``BY 123 456 78901``, ``HRB 12345`` oder ein ``DE12345678`` mit zu wenigen Ziffern – und bleibt, wie
     sie eingegeben wurde: ohne die Bezeichnung, außen getrimmt, Leerraum in der Mitte auf ein Leerzeichen."""
     value = _LABEL.sub('', _text(text), count=1).strip()
     if not value:
         return '', ''
-    compact = re.sub(r'[\s.\-]', '', value).upper()
-    prefix = 'CHE' if compact.startswith('CHE') else compact[:2]
-    rule = _VAT_ID_PATTERNS.get(prefix)
-    if rule is not None and rule.fullmatch(compact[len(prefix):]):
-        return 'vat', compact
-    return 'tax', value
+    vat_id = vat_id_value(value)
+    return ('vat', vat_id) if vat_id else ('tax', value)
+
+
+def seller_tax_id(document, own) -> Tuple[str, str]:
+    """USt-IdNr. oder Steuernummer der eigenen Firma (``tax_id_kind``) aus der Momentaufnahme des Belegs; der Kontakt ``own`` nur, wenn sie leer ist (Import)."""
+    kind, number = tax_id_kind(document[_INV['seller_vat_id']])
+    if number or own is None:
+        return kind, number
+    return tax_id_kind(tax_id_under(own, document[_INV['seller_company']] or document[_INV['seller_name']]))
 
 
 MAX_UNIT_IN_TEXT = 40             # so viele Zeichen einer unbekannten Einheit nennt der Hinweis (das Feld ist Freitext ohne Grenze)
@@ -718,7 +719,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     # wie im Kontakt in EINER Spalte; je Art kommen sie an ihre Stelle (BT-31 / BT-32). Der Kontakt springt nur ein,
     # wenn die Momentaufnahme leer ist (Import)
     own_email = col('seller_email')
-    seller_kind, seller_number = tax_id_kind(col('seller_vat_id'))
+    seller_kind, seller_number = seller_tax_id(invoice, None)
     buyer_email = ''
     if db is not None:
         try:
@@ -726,8 +727,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
             own = db.get_contact_by_id(own_id) if own_id else None
             if own is not None:
                 own_email = own_email or own[9]
-                if not seller_number:
-                    seller_kind, seller_number = tax_id_kind(tax_id_under(own, col('seller_company') or col('seller_name')))
+                seller_kind, seller_number = seller_tax_id(invoice, own)
             cust_id = col('customer_id')
             cust = db.get_contact_by_id(cust_id) if cust_id else None
             if cust is not None:

@@ -60,6 +60,7 @@ from itertools import product, takewhile
 from typing import Optional
 
 import receipt_reading as package
+from export.vat_ids import SEPARATORS as VAT_ID_SEPARATORS, vat_id_value
 from money import SCALE, parse_amount, tax_from_gross, tax_from_net, to_minor
 
 from . import NAME_LIMIT, NUMBER_LIMIT, RAW_LIST_LIMIT, RAW_STRING_LIMIT, VAT_ID_LIMIT, Reading, clean_text
@@ -677,35 +678,12 @@ def _number_after(line: _Line, label) -> Optional[str]:
 
 # ── USt-IdNr. ────────────────────────────────────────────────────────────────
 
-# Die Tabelle von ``export.einvoice_model`` (``tax_id_kind``): Wer dieses Modul importiert, zieht das ganze ``db``-Paket nach
-# (sqlite3, Datenbank-Mixins) – für ein reines Lesepaket und einen Kindprozess zu schwer. ``tests/test_receipt_reading_text.py``
-# hält beide gleich.
-_VAT_ID_RULES = {
-    'AT': r'U\d{8}', 'BE': r'\d{9,10}', 'BG': r'\d{9,10}', 'CY': r'\d{8}[A-Z]', 'CZ': r'\d{8,10}', 'DE': r'\d{9}',
-    'DK': r'\d{8}', 'EE': r'\d{9}', 'EL': r'\d{9}', 'ES': r'[A-Z0-9]\d{7}[A-Z0-9]', 'FI': r'\d{8}',
-    'FR': r'[A-HJ-NP-Z0-9]{2}\d{9}', 'HR': r'\d{11}', 'HU': r'\d{8}', 'IE': r'\d{7}[A-Z]{1,2}|\d[A-Z0-9+*]\d{5}[A-Z]',
-    'IT': r'\d{11}', 'LT': r'\d{9}|\d{12}', 'LU': r'\d{8}', 'LV': r'\d{11}', 'MT': r'\d{8}', 'NL': r'\d{9}B\d{2}',
-    'PL': r'\d{10}', 'PT': r'\d{9}', 'RO': r'\d{2,10}', 'SE': r'\d{12}', 'SI': r'\d{8}', 'SK': r'\d{10}',
-    'XI': r'\d{9}|\d{12}|GD\d{3}|HA\d{3}', 'GB': r'\d{9}|\d{12}|GD\d{3}|HA\d{3}',
-    'CHE': r'\d{9}(?:MWST|TVA|IVA)?', 'NO': r'\d{9}(?:MVA)?',
-}
-_VAT_ID_PATTERNS = {prefix: re.compile(rest, re.ASCII) for prefix, rest in _VAT_ID_RULES.items()}
-_VAT_SEPARATORS = re.compile(r'[\s.\-]')
 _VAT_LABEL = _words(r'ust[ .\-]*id(?:[ .\-]*nr)?', r'uid(?:[ .\-]*nr)?', r'vat(?:[ .\-]*(?:id|no|number|nr))?',
                     r'umsatzsteuer[ .\-]*(?:identifikationsnummer|idnr|id)')
 _VAT_DE = re.compile(r'(?<![A-Za-z0-9])DE ?[0-9]{3} ?[0-9]{3} ?[0-9]{3}(?![A-Za-z0-9])')
 _VAT_PIECE = re.compile(r'[A-Za-z0-9.\-]+')
 _VAT_PIECES = 5                  # so viele Stücke hinter der Bezeichnung werden zu einer Nummer zusammengesetzt
 _VAT_REST = 80                   # so viel der Zeile hinter der Bezeichnung wird angesehen
-
-
-def vat_id_value(text) -> Optional[str]:
-    """Die USt-IdNr., die ``text`` ist – ohne Leerzeichen, Punkte und Bindestriche, in Großschreibung –, sonst ``None``: das
-    Länderkürzel eines Landes und der Rest nach dem Muster dieses Landes (wie ``export.einvoice_model.tax_id_kind``)."""
-    compact = _VAT_SEPARATORS.sub('', str(text)).upper()
-    prefix = 'CHE' if compact.startswith('CHE') else compact[:2]
-    rule = _VAT_ID_PATTERNS.get(prefix)
-    return compact if rule is not None and rule.fullmatch(compact[len(prefix):]) else None
 
 
 def _vat_after(line: _Line, label) -> Optional[str]:
@@ -822,7 +800,7 @@ def _own(own) -> tuple:
     try:
         names, vat_ids = own
         names = [_name_key(name) for name in names if isinstance(name, str)]
-        ids = {_VAT_SEPARATORS.sub('', value).upper() for value in vat_ids if isinstance(value, str)}
+        ids = {VAT_ID_SEPARATORS.sub('', value).upper() for value in vat_ids if isinstance(value, str)}
     except (TypeError, ValueError):
         names, ids = [], set()
     return [name for name in names if name], ids

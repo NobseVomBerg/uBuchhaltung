@@ -16,7 +16,6 @@ Die Seite nimmt den gemeinsamen Zeitraum (``from``/``to`` in der Adresse, sonst 
 ISO-Datum, ``from`` nicht nach ``to`` (kein stiller Tausch), ein Schlüssel, der mehrfach vorkommt, ist ungültig.
 """
 import datetime
-import html as _html
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -26,11 +25,10 @@ from db.euer import (COLUMN_ACCOUNT, COLUMN_AMOUNT, COLUMN_NAME, EUER_HINT_TEXT,
                      EXPENSE_SUM_LABEL, INCOME_HEADING, INCOME_SUM_LABEL, OTHER_HEADING, OTHER_SUM_LABEL, RESULT_LABEL, EuerLine,
                      EuerStatement, euer_statement, range_label)
 from db.reporting import bank_skr_numbers
-from .pages import Footer, Header1, Header2, Header3, script_json
-from .pages_bwa import _single, reports_submenu
+from .pages import Footer, Header1, Header2, Header3, esc as _esc
+from .pages_bwa import INVALID_PERIOD_ERROR, _single, file_buttons, report_script, reports_submenu
 from .period import parse_iso_date, period_filter_widget
 
-INVALID_PERIOD_ERROR = 'Ungültiger Zeitraum.'
 EUER_PDF_FAILED_TEXT = 'Die Einnahmenüberschussrechnung ließ sich nicht als PDF erstellen.'
 
 
@@ -58,17 +56,6 @@ def read_euer_pdf_query(qs: dict) -> tuple[EuerQuery | None, str | None]:
     if period is None:
         return None, INVALID_PERIOD_ERROR
     return EuerQuery(*period), None
-
-
-def _esc(value) -> str:
-    """Wert aus Datenbank oder Adresse für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
-
-
-# Der Download: Die Adresse steht nur im Skriptblock. Nur var und function.
-EUER_JS = '''
-function euerPdf() { appDownload(EUER_DATA.pdf); }
-'''
 
 
 def _line_row(line: EuerLine) -> str:
@@ -101,12 +88,9 @@ def PageEuer(db: Database, query: EuerQuery, today: datetime.date | None = None)
     s += '<div class="rectRounded">'
     s += f'<h3>{_esc(EUER_TITLE)} – {_esc(range_label(query.date_from, query.date_to))}</h3>'
     s += f'<p class="hint">{_esc(EUER_HINT_TEXT)} {_esc(EUER_OTHER_TEXT)}</p>'
-    s += ('<div class="rowWithObjects">'
-          '<button type="button" class="coloredButton bg-blue btn-sm" onclick="euerPdf()">PDF</button>'
-          '</div>')
+    s += '<div class="rowWithObjects">' + file_buttons('pdf') + '</div>'
     s += f'<div class="splitScroll">{_table(statement)}</div>'          # in einem schmalen Fenster rollt die Tabelle in sich
     s += '</div>'
-    pdf_url = f'/euer/pdf?from={quote(query.date_from, safe="")}&to={quote(query.date_to, safe="")}'
-    s += f'<script>\nvar EUER_DATA = {script_json({"pdf": pdf_url})};{EUER_JS}</script>'
+    s += report_script(pdf=f'/euer/pdf?from={quote(query.date_from, safe="")}&to={quote(query.date_to, safe="")}')
     s += Footer()
     return s

@@ -264,8 +264,7 @@ class TaxRatesMixin:
             sql = ('INSERT INTO TaxRates (Label, RateBp, Kind, ExemptReason, RevenueCoaId, VatCoaId, InputTaxCoaId, Active, SortOrder) '
                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
             params = (label, bp, kind, reason if kind == EXEMPT else None, revenue_coa_id, vat_coa_id, input_tax_coa_id, 1 if active else 0, sort_order)
-            entry_id = conn.execute(sql, params).lastrowid
-            tx.log.append((sql, params, 'Insert tax rate'))
+            entry_id = tx.write(sql, params, 'Insert tax rate').lastrowid
         return entry_id
 
     def update_tax_rate(self, entry_id, *, label, bp, kind, reason=None, revenue_coa_id=None, vat_coa_id=None, input_tax_coa_id=None, sort_order=None,
@@ -288,8 +287,7 @@ class TaxRatesMixin:
                    'Active = COALESCE(?, Active), SortOrder = COALESCE(?, SortOrder) WHERE ID = ?')
             params = (label, bp, kind, reason if kind == EXEMPT else None, revenue_coa_id, vat_coa_id, input_tax_coa_id,
                       None if active is None else (1 if active else 0), sort_order, entry_id)
-            conn.execute(sql, params)
-            tx.log.append((sql, params, 'Update tax rate'))
+            tx.write(sql, params, 'Update tax rate')
 
     def _refuse_last_selectable(self, conn, entry, accounts, refusal):
         """Wirft ``refusal(TAX_ENTRY_LAST_ACTIVE)`` (die Ablehnungsklasse des Aufrufers), wenn ``entry`` der letzte wählbare Eintrag ist. Gibt es einen anderen
@@ -310,8 +308,7 @@ class TaxRatesMixin:
             if not active:
                 self._refuse_last_selectable(conn, current[0], accounts, TaxRateRefused)
             sql, params = 'UPDATE TaxRates SET Active = ? WHERE ID = ?', (1 if active else 0, entry_id)
-            conn.execute(sql, params)
-            tx.log.append((sql, params, 'Set tax rate active'))
+            tx.write(sql, params, 'Set tax rate active')
 
     def delete_tax_rate(self, entry_id):
         """Einen Eintrag löschen. Immer erlaubt – kein Beleg verweist auf ihn, die Positionen tragen eine Momentaufnahme –, außer beim letzten wählbaren Eintrag
@@ -326,5 +323,4 @@ class TaxRatesMixin:
                 return
             self._refuse_last_selectable(conn, current[0], accounts, DeleteRefused)
             sql, params = 'DELETE FROM TaxRates WHERE ID = ?', (entry_id,)
-            conn.execute(sql, params)
-            tx.log.append((sql, params, 'Delete tax rate'))
+            tx.write(sql, params, 'Delete tax rate')

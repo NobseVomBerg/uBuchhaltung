@@ -14,7 +14,7 @@ In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) blei
 """
 import html as _html
 import auth
-from .pages import Header1, Header2, Header3, Footer
+from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3
 
 
 def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_login_user=None):
@@ -78,7 +78,6 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
     s += '</div>'
 
     if locked:
-        from .pages import FUNCTION_REMEMBERED_TEXT
         s += f'<div class="rectRounded"><p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p></div>'
         s += '</div>'
         s += Footer()

@@ -30,7 +30,6 @@ geflossen ist. Die Rücknahme sind drei weitere markierte Sätze unter derselben
 – die stornierte Rechnung sieht buchhalterisch aus wie eine Teilzahlung über das Geld. Die Erstattung (``assign_storno_refund``) braucht dafür keine eigene Regel.
 """
 import datetime
-import re
 import sqlite3
 from collections import defaultdict, namedtuple
 from decimal import ROUND_HALF_UP, Decimal
@@ -39,6 +38,7 @@ from itertools import chain, combinations, islice, takewhile
 from money import PAID_RESIDUE, SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered, tax_from_gross
 from tax_groups import (MAX_RATE_BP, MIN_RATE_BP, RateGroupsMismatch, booked_fault, booking_rate, bp_pct, group_label, item_rate_of, mixed_groups,
                         pct_text, rate_pct, refund_pool, split_payment, split_skonto)
+from .dates import iso_day
 from .matching import (FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, is_bank_effective, receivables_covered,
                        settled_transit_coa_ids)
 from .reporting import is_income_account
@@ -200,7 +200,15 @@ SMALL_BUSINESS_REVENUE_NAMES = {
 # Ein Tag je Konto, an dem die Datumsregel dieses Konto liefert (``small_business_day``)
 _SMALL_BUSINESS_DAYS = {SMALL_BUSINESS_REVENUE_BEFORE: SMALL_BUSINESS_SWITCH - datetime.timedelta(days=1),
                         SMALL_BUSINESS_REVENUE_FROM: SMALL_BUSINESS_SWITCH}
-_ISO_DAY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+
+
+def readable_pct(rate):
+    """Der Satz als Prozentzahl (``rate_pct``; NULL und leer heißen 0 %), ``None``, wenn er sich nicht lesen lässt."""
+    try:
+        pct = rate_pct(rate)
+    except (ArithmeticError, ValueError):
+        return None
+    return Decimal(0) if pct is None else pct
 
 
 def uses_small_business_rule(tax_rate):
@@ -216,20 +224,13 @@ def small_business_revenue_number(day):
     """Das Kleinunternehmer-Erlöskonto für das Datum einer Bankbewegung: 4185 vor ``SMALL_BUSINESS_SWITCH``, 4184 ab diesem Tag – oder ``None``, wenn ``day`` kein Datum ist.
 
     ``day``: ein ``datetime.date``/``datetime.datetime`` oder ein Text genau ``JJJJ-MM-TT`` (ein Kalendertag, Jahr 1900–2200, ohne Leerraum und ohne andere Schreibweise –
-    dieselbe Regel wie ``db.invoice_versions.is_iso_date``; dieses Modul darf es nicht importieren). Alles andere – ``None``, Leerraum, ``2026-1-1``, ``2026-02-30``, ein Datum mit
+    ``dates.iso_day``). Alles andere – ``None``, Leerraum, ``2026-1-1``, ``2026-02-30``, ein Datum mit
     Uhrzeit, eine Zahl, Bytes – ergibt ``None``: Ein Datum wird nie geraten, und davon hängt ein Konto ab."""
     if isinstance(day, datetime.datetime):
         day = day.date()
-    elif isinstance(day, str):
-        if not _ISO_DAY.fullmatch(day):
-            return None
-        try:
-            day = datetime.date.fromisoformat(day)
-        except ValueError:
-            return None
-        if not 1900 <= day.year <= 2200:
-            return None
     elif not isinstance(day, datetime.date):
+        day = iso_day(day)
+    if day is None:
         return None
     return SMALL_BUSINESS_REVENUE_FROM if day >= SMALL_BUSINESS_SWITCH else SMALL_BUSINESS_REVENUE_BEFORE
 
@@ -2123,16 +2124,12 @@ class InvoicePaymentsMixin:
             sql = 'INSERT INTO InvoicePayments (InvoiceID, BookingID, Amount, PaymentDate) VALUES (?, ?, ?, ?)'
             params = (invoice_id, booking_id, alloc, bank_date)
         try:
-            cursor = conn.execute(sql, params)
+            payment_id = tx.write(sql, params, description).lastrowid
         except sqlite3.IntegrityError:
             # der eindeutige Index auf (Rechnung, Bewegung) – dasselbe wie die Prüfung am Anfang von ``_assign_in_tx``
             return None
-        payment_id = cursor.lastrowid
-        tx.log.append((sql, params, description))
         for row in rows:
-            params = tuple(row.values[column] for column in PAYMENT_ROW_COLUMNS)
-            conn.execute(_PAYMENT_ROW_INSERT, params)
-            tx.log.append((_PAYMENT_ROW_INSERT, params, row.description))
+            tx.write(_PAYMENT_ROW_INSERT, tuple(row.values[column] for column in PAYMENT_ROW_COLUMNS), row.description)
         self._recalc_invoice(conn, invoice_id)
         return payment_id
 
@@ -2641,17 +2638,11 @@ class InvoicePaymentsMixin:
         found = [kid for kid in kids if kid.id in found_ids]
         others = [kid for kid in kids if kid.id not in found_ids]
 
-        def rate_of(kid):
-            try:
-                pct = rate_pct(kid.rate)
-            except (ArithmeticError, ValueError):
-                return None
-            return Decimal(0) if pct is None else pct
         if not found or not others:
             return None
         total, rates = 0, set()
         for kid in found:
-            rate = rate_of(kid)
+            rate = readable_pct(kid.rate)
             if (type(kid.amount) is not int or kid.amount >= 0 or not (kid.tax is None or type(kid.tax) is int) or rate is None or rate in rates):
                 return None
             rates.add(rate)
@@ -2669,7 +2660,7 @@ class InvoicePaymentsMixin:
             return None
         reversals = []
         for kid in found:
-            same = [row for row in matches if rate_of(row) == rate_of(kid)]
+            same = [row for row in matches if readable_pct(row.rate) == readable_pct(kid.rate)]
             if len(same) != 1:
                 return None
             row = same[0]
@@ -2706,16 +2697,11 @@ class InvoicePaymentsMixin:
             by_bank.setdefault(reversal.bank_id, []).append(reversal)
         for bank_id, taken_back in by_bank.items():
             for reversal in taken_back:
-                day = storno_date
-                if isinstance(reversal.bank_date, str) and _ISO_DAY.fullmatch(reversal.bank_date):
-                    day = max(storno_date, reversal.bank_date)
+                day = max(storno_date, reversal.bank_date) if iso_day(reversal.bank_date) else storno_date
                 for row in skonto_reversal_rows(number=number, customer_id=customer_id, day=day, reversal=reversal):
-                    params = tuple(row.values[column] for column in PAYMENT_ROW_COLUMNS)
-                    conn.execute(_PAYMENT_ROW_INSERT, params)
-                    tx.log.append((_PAYMENT_ROW_INSERT, params, row.description))
-            sql = 'UPDATE InvoicePayments SET SkontoAmount = NULL WHERE InvoiceID = ? AND BookingID = ?'
-            conn.execute(sql, (invoice_id, bank_id))
-            tx.log.append((sql, (invoice_id, bank_id), 'Cancel invoice: take back the discount of the payment'))
+                    tx.write(_PAYMENT_ROW_INSERT, tuple(row.values[column] for column in PAYMENT_ROW_COLUMNS), row.description)
+            tx.write('UPDATE InvoicePayments SET SkontoAmount = NULL WHERE InvoiceID = ? AND BookingID = ?', (invoice_id, bank_id),
+                     'Cancel invoice: take back the discount of the payment')
         self._reopen_uncovered_receivables(conn, number)
         return None
 
@@ -3989,14 +3975,6 @@ class InvoicePaymentsMixin:
             return '; '.join(f'{group_label(pct, pct in exempt)}: {euro(amount)} (Steuer {euro(tax)})'
                              for pct, amount, tax in sorted(entries, reverse=True)) or 'nichts'
 
-        def pct_of(rate):
-            """Der Satz als Prozentzahl (``rate_pct``; NULL und leer heißen 0 %), ``None``, wenn er sich nicht lesen lässt."""
-            try:
-                pct = rate_pct(rate)
-            except (ArithmeticError, ValueError):
-                return None
-            return Decimal(0) if pct is None else pct
-
         heads = conn.execute(
             f'SELECT i.ID, i.InvoiceNumber, i.SumNet, i.TaxAmount, i.SumGross FROM Invoices i WHERE {flagged} AND {is_invoice}{only} '
             'ORDER BY i.InvoiceNumber, i.ID', only_params).fetchall()
@@ -4027,7 +4005,7 @@ class InvoicePaymentsMixin:
                     "WHERE BookingType = 'entry' AND DocumentNumber IS NOT NULL AND typeof(Amount) = 'integer' "
                     f"AND typeof(COALESCE(TaxAmount, 0)) = 'integer' AND {receivable_sql}{by_number} ORDER BY ID",
                     [*receivable_params, *number_params]):
-                pct = pct_of(rate)
+                pct = readable_pct(rate)
                 if number in numbers and pct is not None and self._is_app_receivable(source_group, counter, waiting_ids):
                     receivables.setdefault(number, []).append((pct, amount, tax))
 
@@ -4041,7 +4019,7 @@ class InvoicePaymentsMixin:
                     f"AND ((k.EntryForm = ? AND k.COA_ID IN ({marks})) OR {REVENUE_FORM.format('k.')} = ?) "
                     f'AND k.DocumentNumber IN (SELECT i.InvoiceNumber FROM Invoices i WHERE {flagged} AND {is_invoice}{only}) ORDER BY k.ID',
                     [PAYMENT_MARK, FORM_TRANSFER, *sorted(waiting_ids), FORM_PURPOSE_FIRST, *only_params]):
-                pct = pct_of(rate)
+                pct = readable_pct(rate)
                 if pct is not None:
                     done_amount, done_tax = moved.setdefault(number, {}).get(pct, (0, 0))
                     moved[number][pct] = (done_amount + amount, done_tax + tax)
@@ -4128,7 +4106,7 @@ class InvoicePaymentsMixin:
                 'SELECT DISTINCT i.ID, i.InvoiceNumber, p.TaxRate, p.TaxRateBp FROM InvoiceItems p JOIN Invoices i ON i.ID = p.InvoiceId '
                 f"WHERE NOT ({flagged}) AND {is_invoice} AND COALESCE(i.TaxRate, 0) >= 0 AND p.TaxRate IS NOT NULL AND p.TaxRate <> ''{only} "
                 'ORDER BY i.InvoiceNumber, i.ID', only_params):
-            pct = pct_of(rate) if type(bp) is not int else item_rate_of(rate, bp)
+            pct = readable_pct(rate) if type(bp) is not int else item_rate_of(rate, bp)
             if pct is not None:
                 rates.setdefault((inv, number), set()).add(pct)
         for (inv, number), found in rates.items():
@@ -4137,15 +4115,15 @@ class InvoicePaymentsMixin:
                     'Die Positionen der Rechnung tragen verschiedene Steuersätze, die Rechnung wird aber mit einem Satz geführt – '
                     'ihre Buchungen rechnen mit dem Satz im Kopf.')
 
-        self._tax_entry_findings(conn, invoice_id, add, pct_of)
+        self._tax_entry_findings(conn, invoice_id, add)
         return findings
 
-    def _tax_entry_findings(self, conn, invoice_id, add, pct_of):
+    def _tax_entry_findings(self, conn, invoice_id, add):
         """Der Befund ``tax_entry_mismatch`` (siehe ``_rate_findings``): EINE Abfrage über die Positionen aller Rechnungen, die eine Momentaufnahme eines Steuersatzes
         aus den Stammdaten tragen (``TaxRateBp`` nicht NULL – das Merkmal; die Art ``'E'`` allein ist keines) oder Angaben aus den Stammdaten ohne den Satz dazu
         (Befreiungsgrund oder Erlöskonto: die halbe Momentaufnahme) – jede ihrer Positionen: ob eine Gruppe Positionen mit und ohne Momentaufnahme mischt, zeigt erst die ganze
         Rechnung –, dazu die Erlöskonten, die es gibt (``_income_coas``). Je Beleg, Art und Satz ein Befund, mit den festen Sätzen ``TAX_ENTRY_FINDINGS``.
-        ``add`` und ``pct_of`` gibt ``_rate_findings`` weiter, ``invoice_id`` grenzt auf einen Beleg ein.
+        ``add`` gibt ``_rate_findings`` weiter, ``invoice_id`` grenzt auf einen Beleg ein.
 
         Dieselben Regeln wie beim Buchen (``_read_snapshots``): Der Satz in Hundertstel Prozent ist eine ganze Zahl, die 0 ist oder von 100 bis 10000 reicht (``valid_rate_bp``)
         und der Satz der Position. Eine Position mit der Art ``'E'`` und sonst nichts – das Beispiel eines Belegs nach § 19, ohne Satz, Grund und Konto – ist kein Befund."""
@@ -4167,7 +4145,7 @@ class InvoicePaymentsMixin:
             problems = {}                 # (Art, Satz) → (steuerfrei?, Platzhalter des Satzes): je Art und Satz ein Befund, in der Reihenfolge ihres Auftretens
             shots, plain = {}, set()      # Satz → die Momentaufnahmen seiner Positionen (Art, Grund, Erlöskonto); die Sätze der Positionen ohne eine
             for rate, category, bp, reason, coa in positions:
-                position_pct = pct_of(rate)
+                position_pct = readable_pct(rate)
                 exempt = category == 'E'
                 has_reason = isinstance(reason, str) and bool(reason.strip())
                 if bp is None:

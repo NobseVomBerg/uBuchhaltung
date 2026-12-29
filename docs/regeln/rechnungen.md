@@ -40,6 +40,8 @@
   - Eine Webadresse, die nicht bis zur Bankspalte passt, verliert `https://`/`http://` und Schrägstriche am Ende, reicht das nicht, wird sie mit
     „…“ gekürzt (`shorten_link`) – sie läuft nie in die Bankverbindung. Die Vorschau der Maske zeigt die Webseite des Kontakts unter der E-Mail.
     `tests/test_contact_website.py`
+- **Rechnung und Angebot drucken gleich**, was sie gemeinsam haben: Kopf und Fuß (`pdf_document.letterhead`), Positionen und Summenblock
+  (`draw_positions`); beide Masken rechnen Summen und Positionen über `handlers._document_totals`.
 - **PDF-Satz** (`export/pdf_document.py`; Breiten und Umbruch für alle PDF in `export/pdf_text.py`): Kein Feld läuft in ein anderes, aus der Seite oder in den Fuß, so lang
   es ist – es wird erst kleiner, bricht dann um und endet zuletzt mit „…“ (`fitted_lines`), eine Zahl wird nur kleiner (`fitted_size`). Gewöhnliche Belege bleiben Byte für
   Byte gleich (Golden-Dateien). `tests/test_document_layout.py`

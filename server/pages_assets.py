@@ -15,15 +15,10 @@ from db.year_end import (GWG_AMBIGUOUS, GWG_EXPENSE_MISSING, GWG_NO_ACCOUNT, GWG
 from money import fmt_eur, from_minor, to_minor
 from tax_groups import bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, script_json
+from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
 
 
 # ─── Helper ──────────────────────────────────────────────────────────────────
-
-def _esc(value):
-    """Wert aus Datenbank oder Anfrage für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
-
 
 def _status_label(status):
     # ein unbekannter Wert kommt aus der Datenbank (SQL-Konsole, Sicherung) und wird maskiert
@@ -455,6 +450,16 @@ def _book_depr_form(asset_id, year, coa_rows, asset_coa=None, method=''):
 
 # ─── PageAssetEdit ────────────────────────────────────────────────────────────
 
+def _coa_options(rows, selected):
+    """Die Auswahl eines Kontos (``rows``: ``fetch_chart_of_accounts``): die aktiven Konten und das gewählte (``selected``: seine ID oder leer)."""
+    options = '<option value="">-- keines --</option>'
+    for c in rows:
+        sel = 'selected' if str(selected or '') == str(c[0]) else ''
+        if sel or c[7]:                                                            # 7 = aktiv
+            options += f'<option value="{_esc(c[0])}" {sel}>{_esc(c[2])} {_esc(c[3])}</option>'
+    return options
+
+
 def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
     """Render-Block: Anlage-Formular (Neu/Bearbeiten) für die rechte Spalte. ``state``: der Änderungsstand der Anlage (``Database.asset_state``), gelesen vor ihr."""
     categories = db.fetch_asset_categories()
@@ -518,12 +523,7 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
         sel = 'selected' if str(v['cat']) == str(c[0]) else ''
         cat_options += f'<option value="{_esc(c[0])}" {sel}>{_esc(c[1])} ({_esc(c[2])} J., {_method_label(c[3])})</option>'
 
-    coa_options = '<option value="">-- keines --</option>'
-    for c in coa_rows:
-        sel = 'selected' if str(v['coa']) == str(c[0]) else ''
-        if not (c[7] if len(c) > 7 else 1) and not sel:
-            continue
-        coa_options += f'<option value="{_esc(c[0])}" {sel}>{_esc(c[2])} {_esc(c[3])}</option>'
+    coa_options = _coa_options(coa_rows, v['coa'])
 
     supplier_options = '<option value="">-- keiner --</option>'
     for c in filter(None, suppliers.values()):
@@ -708,12 +708,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
         sel = 'selected' if ec_method == val else ''
         method_opts += f'<option value="{val}" {sel}>{label}</option>'
 
-    coa_options = '<option value="">-- keines --</option>'
-    for c in coa_rows:
-        sel = 'selected' if ec_coa and str(ec_coa) == str(c[0]) else ''
-        if not (c[7] if len(c) > 7 else 1) and not sel:
-            continue
-        coa_options += f'<option value="{_esc(c[0])}" {sel}>{_esc(c[2])} {_esc(c[3])}</option>'
+    coa_options = _coa_options(coa_rows, ec_coa)
 
     id_row = (f'<input type="hidden" name="category_id" value="{_esc(edit_cat[0])}">'
               if edit_cat else '')

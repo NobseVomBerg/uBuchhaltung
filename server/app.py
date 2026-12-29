@@ -5,7 +5,7 @@
 Main HTTP server class with routing
 """
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from http.cookies import SimpleCookie
 import collections
 import contextlib
@@ -120,6 +120,17 @@ def _int_param(qs, name):
     except (KeyError, IndexError, ValueError):
         return None
     return value if _INT64_MIN <= value <= _INT64_MAX else None
+
+
+def _switched_on(qs, name):
+    """Ein Schalter in der Adresse: an nur mit ``1``, ``true`` oder ``on``."""
+    return qs.get(name, ['0'])[0] in ('1', 'true', 'on')
+
+
+def _sheet_options(qs):
+    """Die Schalter eines Stundenzettels (PDF und ZIP): Notizen, Orte und – wenn nicht abgewählt – die Tage ohne Eintrag."""
+    return dict(with_notes=_switched_on(qs, 'notes'), with_location=_switched_on(qs, 'location'),
+                with_empty_days=qs.get('empty', ['1'])[0] not in ('0', 'false', 'off'))
 
 
 def _int_params(qs, name):
@@ -794,6 +805,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         """Query-String der Anfrage als ``{Name: [Werte]}`` – leer ohne ``?`` (und ohne ``#…``)."""
         return parse_qs(urlsplit(self.path).query)
 
+    def _shared_period(self, qs):
+        """Der gemeinsame Zeitraum der Seiten (Adresse > Cookie > laufendes Jahr): ``(von, bis, Kopfzeilen der Antwort)`` – das Cookie, wenn die Adresse ihn neu setzt, sonst ``None``."""
+        date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+        return date_from, date_to, {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
+
     def _form_only(self):
         """Fragt der Stift einer Liste (``openEditForm`` im Fuß jeder Seite)? Er tauscht nur die Maske."""
         return self._query().get('part') == ['form']
@@ -1216,6 +1232,29 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         content_type = 'application/xml' if (name or '').lower().endswith('.xml') else 'application/pdf'
         self._send_document(data, name, error, content_type, 'attachment')
 
+    def _send_logo(self, folder, path):
+        """Eine Logodatei ausliefern: nur eine Bilddatei der Positivliste (``LOGO_CONTENT_TYPES``), am Namen wie am Ziel geprüft, und nur eine, die nach ``realpath``
+        in ``folder`` liegt (kein ``../``, kein Link nach außen) – sonst 404."""
+        base = os.path.realpath(folder)
+        try:
+            target = os.path.realpath(path)
+        except ValueError:               # z. B. %00 im Namen: so eine Datei gibt es nicht (nicht: 500)
+            target = ''
+        if logo_extension(path) and logo_extension(target) and target.startswith(base + os.sep) and os.path.isfile(target):
+            self.serve_static_file(target, LOGO_CONTENT_TYPES[os.path.splitext(target)[1].lower()])
+        else:
+            self.respond(404, "Datei nicht gefunden.")
+
+    def _send_report(self, read, make, failed, content_type='application/pdf'):
+        """Eine Auswertung als Datei. ``read``: ``(Abfrage, Fehlertext)`` aus der streng gelesenen Adresse – mit Fehlertext 400. ``make(Abfrage)`` liefert
+        ``(Bytes, Dateiname)``; ohne Bytes 500 mit dem festen Satz ``failed``. Ein GET, der nur liest: nichts landet auf der Platte, kein Cookie."""
+        query, error = read
+        data, filename = make(query) if not error else (None, None)
+        if data is None:
+            self.respond(400 if error else 500, error or failed, content_type="text/plain; charset=utf-8")
+        else:
+            self._send_document(data, filename, None, content_type, 'attachment')
+
     def _send_document(self, data, filename, error, content_type, disposition):
         """Ein Dokument als Antwort: bei ``data is None`` 404 mit dem Klartext ``error``, sonst die Bytes
         mit dem Dateinamen im Kopf (``X-Filename``, prozentkodiert)."""
@@ -1473,7 +1512,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         elif path == "/worktime/delete":
             db.delete_worktime(item_id)
             person_id = qs['person'][0] if qs.get('person') else ''
-            date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
+            date_from, date_to, _ = self._shared_period(qs)
             customer = _customer_param(qs) or CUSTOMER_ALL      # ein gültiger Kundenfilter bleibt erhalten
             self.respond(303, "", headers={"Location":
                 f"/worktime?person={quote(str(person_id), safe='')}&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}"
@@ -1481,7 +1520,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         elif path == "/trips/delete":
             db.delete_trip(item_id)
             person_id = qs['person'][0] if qs.get('person') else ''
-            date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
+            date_from, date_to, _ = self._shared_period(qs)
             self.respond(303, "", headers={"Location":
                 f"/trips?person={quote(str(person_id), safe='')}&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}"})
         elif path == "/quote/delete":
@@ -1807,9 +1846,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     self.respond(303, "", headers={"Location": "/setup"})
                     return
                 qs = self._query()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 account_ids = _int_params(qs, 'acct') or None
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageDashboard(db, date_from, date_to, account_ids, view=stored_view(db),
                                                 basis=stored_basis(db)), headers=hdrs)
             elif route == pages_mobile.HOME:
@@ -1850,124 +1888,64 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # Cookie > laufendes Jahr, das Cookie wie überall), der Monat folgt daraus; nur die Darstellung kommt aus der Adresse
                 qs = self._query()
                 today = datetime.date.today()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 year, month = period_month(date_from, date_to, today)
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageBwa(db, BwaQuery(year, month, read_variant(qs)), date_from, date_to, today), headers=hdrs)
             elif route == "/bwa/pdf":
                 qs = self._query()
-                query, error = read_pdf_query(qs)
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    with_accounts = qs.get('accounts', ['0'])[0] in ('1', 'true', 'on')
-                    pdf_bytes, filename = handlers.handle_bwa_pdf(db, query, with_accounts, datetime.date.today())
-                    if pdf_bytes is None:
-                        self.respond(500, PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+                self._send_report(read_pdf_query(qs), lambda query: handlers.handle_bwa_pdf(db, query, _switched_on(qs, 'accounts'), datetime.date.today()),
+                                  PDF_FAILED_TEXT)
             elif route == "/bwa/csv":
-                # dieselbe Adresse wie das PDF, streng gelesen; liest nur, nichts landet auf der Platte, kein Cookie
                 qs = self._query()
-                query, error = read_pdf_query(qs)
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    with_accounts = qs.get('accounts', ['0'])[0] in ('1', 'true', 'on')
-                    csv_bytes, filename = handlers.handle_bwa_csv(db, query, with_accounts)
-                    if csv_bytes is None:
-                        self.respond(500, BWA_CSV_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(csv_bytes, filename, None, 'text/csv; charset=utf-8', 'attachment')
+                self._send_report(read_pdf_query(qs), lambda query: handlers.handle_bwa_csv(db, query, _switched_on(qs, 'accounts')), BWA_CSV_FAILED_TEXT,
+                                  'text/csv; charset=utf-8')
             elif route == "/euer":
                 # Einnahmenüberschussrechnung: schreibt nichts in den Bestand. Der Zeitraum ist der gemeinsame der Seiten (Adresse >
                 # Cookie > laufendes Jahr, das Cookie wie überall); das heutige Datum bestimmt nur die Jahresknöpfe
-                date_from, date_to, set_cookie = resolve_period(self._query(), self.headers.get('Cookie'))
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
+                date_from, date_to, hdrs = self._shared_period(self._query())
                 self.respond(200, PageEuer(db, EuerQuery(date_from, date_to), datetime.date.today()), headers=hdrs)
             elif route == "/euer/pdf":
-                query, error = read_euer_pdf_query(self._query())
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    pdf_bytes, filename = handlers.handle_euer_pdf(db, query, datetime.date.today())
-                    if pdf_bytes is None:
-                        self.respond(500, EUER_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+                self._send_report(read_euer_pdf_query(self._query()), lambda query: handlers.handle_euer_pdf(db, query, datetime.date.today()), EUER_PDF_FAILED_TEXT)
             elif route == "/susa":
                 # Summen- und Saldenliste: schreibt nichts in den Bestand (kein Steuerdatum). Der Zeitraum ist der gemeinsame der Seiten
                 # (Adresse > Cookie > laufendes Jahr, das Cookie wie überall), der Monat folgt daraus
                 today = datetime.date.today()
-                date_from, date_to, set_cookie = resolve_period(self._query(), self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(self._query())
                 year, month = period_month(date_from, date_to, today)
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageSusa(db, SusaQuery(year, month), date_from, date_to, today), headers=hdrs)
             elif route == "/susa/pdf":
-                query, error = read_susa_pdf_query(self._query())
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    pdf_bytes, filename = handlers.handle_susa_pdf(db, query, datetime.date.today())
-                    if pdf_bytes is None:
-                        self.respond(500, SUSA_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+                self._send_report(read_susa_pdf_query(self._query()), lambda query: handlers.handle_susa_pdf(db, query, datetime.date.today()), SUSA_PDF_FAILED_TEXT)
             elif route == "/susa/csv":
-                query, error = read_susa_pdf_query(self._query())
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    csv_bytes, filename = handlers.handle_susa_csv(db, query)
-                    if csv_bytes is None:
-                        self.respond(500, SUSA_CSV_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(csv_bytes, filename, None, 'text/csv; charset=utf-8', 'attachment')
+                self._send_report(read_susa_pdf_query(self._query()), lambda query: handlers.handle_susa_csv(db, query), SUSA_CSV_FAILED_TEXT,
+                                  'text/csv; charset=utf-8')
             elif route == "/liquiditaet":
                 # Liquiditätsrechnung: wie die BWA – gemeinsamer Zeitraum samt Cookie, der Monat folgt daraus, die Darstellung kommt aus der Adresse
                 qs = self._query()
                 today = datetime.date.today()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 year, month = period_month(date_from, date_to, today)
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageLiquidity(db, BwaQuery(year, month, read_variant(qs)), date_from, date_to, today), headers=hdrs)
             elif route == "/liquiditaet/pdf":
                 qs = self._query()
-                query, error = read_pdf_query(qs)
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                else:
-                    with_accounts = qs.get('accounts', ['0'])[0] in ('1', 'true', 'on')
-                    pdf_bytes, filename = handlers.handle_liquidity_pdf(db, query, with_accounts, datetime.date.today())
-                    if pdf_bytes is None:
-                        self.respond(500, LIQUIDITY_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+                self._send_report(read_pdf_query(qs), lambda query: handlers.handle_liquidity_pdf(db, query, _switched_on(qs, 'accounts'), datetime.date.today()),
+                                  LIQUIDITY_PDF_FAILED_TEXT)
             elif route == "/ustva":
                 # Umsatzsteuer-Voranmeldung: wie die Liquiditätsrechnung – gemeinsamer Zeitraum samt Cookie, der Monat folgt daraus (bei einem Quartal
                 # das Quartal dieses Monats), nur der Anmeldezeitraum kommt aus der Adresse; schreibt nichts in den Bestand
                 qs = self._query()
                 today = datetime.date.today()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 kind = read_kind(qs, date_from, date_to)
                 year, month = period_month(date_from, date_to, today)
                 if kind == KIND_QUARTER:
                     month = quarter_end_month(month)
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageUstva(db, UstvaQuery(year, month, kind), date_from, date_to, today), headers=hdrs)
             elif route == "/ustva/pdf":
-                # dieselbe Adresse wie die Seite, aber streng gelesen; nur bei Ist-Versteuerung; liest nur, nichts landet auf der Platte, kein Cookie
+                # dieselbe Adresse wie die Seite, aber streng gelesen; nur bei Ist-Versteuerung
                 query, error = read_ustva_pdf_query(self._query())
-                if error:
-                    self.respond(400, error, content_type="text/plain; charset=utf-8")
-                elif db.get_vat_method() != 'ist':
-                    self.respond(400, USTVA_PDF_NOT_IST_TEXT, content_type="text/plain; charset=utf-8")
-                else:
-                    pdf_bytes, filename = handlers.handle_ustva_pdf(db, query, datetime.date.today())
-                    if pdf_bytes is None:
-                        self.respond(500, USTVA_PDF_FAILED_TEXT, content_type="text/plain; charset=utf-8")
-                    else:
-                        self._send_document(pdf_bytes, filename, None, 'application/pdf', 'attachment')
+                if not error and db.get_vat_method() != 'ist':
+                    error = USTVA_PDF_NOT_IST_TEXT
+                self._send_report((query, error), lambda query: handlers.handle_ustva_pdf(db, query, datetime.date.today()), USTVA_PDF_FAILED_TEXT)
             elif route == "/ustva/input-tax":
                 # Seite für das Vorsteuer-Datum: ein GET, der nur liest (gesetzt wird über POST /ustva/input-tax/set). Der Zeitraum steht ausdrücklich in der Adresse, streng
                 # gelesen wie beim PDF (``year``, ``month``, ``art``, dazu ``alle``); kein Cookie des gemeinsamen Zeitraums
@@ -1991,7 +1969,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # Parse query parameters for filters
                 query_components = self._query()
                 # Zeitraum aus Query/Cookie/Default – gilt seitenübergreifend
-                date_from, date_to, set_cookie = resolve_period(query_components, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(query_components)
                 filters = {'date_from': date_from, 'date_to': date_to}
                 if 'search' in query_components:
                     filters['search'] = query_components['search'][0]
@@ -2001,7 +1979,6 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # "Als neu kopieren": Formular mit den Daten der Quellrechnung,
                 # aber als neue Rechnung (todo #4)
                 copy_from = _int_param(query_components, 'copy_from')
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageInvoice(db, filters, invoice_id, copy_from=copy_from,
                                               err=query_components.get('err', [None])[0]),
                              headers=hdrs)
@@ -2119,8 +2096,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     datev_check=qs.get("datev_check", [None])[0], msg=qs.get("msg", [None])[0]))
             elif self.path == "/receipts" or self.path.startswith("/receipts?"):
                 qs = self._query()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
+                date_from, date_to, hdrs = self._shared_period(qs)
                 self.respond(200, PageReceipts(db, date_from, date_to, err=qs.get("err", [None])[0],
                                                msg=qs.get("msg", [None])[0], saved=qs.get("saved", [None])[0]), headers=hdrs)
             elif route in _SEARCH_PATHS:
@@ -2150,12 +2126,11 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(status_code, body, content_type="application/json")
             elif self.path.startswith("/receipts/edit"):
                 qs = self._query()
-                date_from, date_to, _ = resolve_period({}, self.headers.get('Cookie'))
+                date_from, date_to, _ = self._shared_period({})
                 self.respond(200, PageReceiptEdit(db, _id_param(qs), uploaded=_uploaded_param(qs), period=(date_from, date_to)))
             elif self.path == "/transactions" or self.path.startswith("/transactions?"):
                 qs = self._query()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
+                date_from, date_to, hdrs = self._shared_period(qs)
                 self.respond(200, PageTransactions(db, date_from=date_from, date_to=date_to,
                                                    from_invoice=_int_param(qs, "from_invoice"),
                                                    revenue_coa_id=_int_param(qs, "revenue_coa_id"),
@@ -2164,7 +2139,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.startswith("/transactions/edit"):
                 query_components = self._query()
                 transaction_id = _id_param(query_components)
-                date_from, date_to, _ = resolve_period(query_components, self.headers.get('Cookie'))
+                date_from, date_to, _ = self._shared_period(query_components)
                 self._respond_mask(PageTransactions(db, edit_transaction_id=transaction_id,
                                                     date_from=date_from, date_to=date_to,
                                                     err=query_components.get("err", [None])[0], form_only=self._form_only()))
@@ -2202,10 +2177,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # ── Zeiten / Arbeitszeiten ────────────────────────────────────
             elif self.path == "/worktime" or self.path.startswith("/worktime?"):
                 qs = self._query()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 person_id = _int_param(qs, 'person')
                 error_msg = qs['error'][0] if qs.get('error') else None
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageWorkTimes(db, person_id=person_id,
                                                 date_from=date_from, date_to=date_to,
                                                 error_msg=error_msg,
@@ -2215,7 +2189,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 qs = self._query()
                 edit_id = _id_param(qs)
                 person_id = _int_param(qs, 'person')
-                date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, _ = self._shared_period(qs)
                 self.respond(200, PageWorkTimes(db, person_id=person_id, date_from=date_from,
                                                 date_to=date_to, edit_id=edit_id,
                                                 customer=_customer_param(qs) or CUSTOMER_ALL))
@@ -2231,16 +2205,9 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 if customer is None or (isinstance(customer, int) and db.get_contact_by_id(customer) is None):
                     self.respond(400, "Ungültiger Kunde.", content_type="text/plain; charset=utf-8")
                     return
-                date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
-                with_notes = qs.get('notes', ['0'])[0] in ('1', 'true', 'on')
-                with_location = qs.get('location', ['0'])[0] in ('1', 'true', 'on')
-                with_empty_days = qs.get('empty', ['1'])[0] not in ('0', 'false', 'off')     # Standard: an
+                date_from, date_to, _ = self._shared_period(qs)
                 disposition = 'inline' if qs.get('inline') else 'attachment'
-                pdf_bytes, filename = handlers.handle_worktime_pdf(db, person_id, date_from, date_to,
-                                                                   with_notes=with_notes,
-                                                                   with_location=with_location,
-                                                                   customer=customer,
-                                                                   with_empty_days=with_empty_days)
+                pdf_bytes, filename = handlers.handle_worktime_pdf(db, person_id, date_from, date_to, customer=customer, **_sheet_options(qs))
                 if pdf_bytes:
                     self._send_document(pdf_bytes, filename, None, "application/pdf", disposition)
                 else:
@@ -2255,14 +2222,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                     self.respond(400, "Ungültige oder fehlende Person.",
                                  content_type="text/plain; charset=utf-8")
                     return
-                date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
-                with_notes = qs.get('notes', ['0'])[0] in ('1', 'true', 'on')
-                with_location = qs.get('location', ['0'])[0] in ('1', 'true', 'on')
-                with_empty_days = qs.get('empty', ['1'])[0] not in ('0', 'false', 'off')     # Standard: an
-                status, body, filename = handlers.handle_worktime_zip(db, person_id, date_from, date_to,
-                                                                      with_notes=with_notes,
-                                                                      with_location=with_location,
-                                                                      with_empty_days=with_empty_days)
+                date_from, date_to, _ = self._shared_period(qs)
+                status, body, filename = handlers.handle_worktime_zip(db, person_id, date_from, date_to, **_sheet_options(qs))
                 if status == 200:
                     self._send_document(body, filename, None, 'application/zip', 'attachment')
                 else:
@@ -2282,11 +2243,10 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             # ── Zeiten / Fahrten ──────────────────────────────────────────
             elif self.path == "/trips" or self.path.startswith("/trips?"):
                 qs = self._query()
-                date_from, date_to, set_cookie = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, hdrs = self._shared_period(qs)
                 person_id = _int_param(qs, 'person')
                 error_msg = qs['error'][0] if qs.get('error') else None
                 check_vehicle, check_year = _trip_check_params(qs)
-                hdrs = {"Set-Cookie": period_cookie_header(date_from, date_to)} if set_cookie else None
                 self.respond(200, PageTrips(db, person_id=person_id,
                                             date_from=date_from, date_to=date_to,
                                             error_msg=error_msg, check_vehicle=check_vehicle,
@@ -2295,7 +2255,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 qs = self._query()
                 edit_id = _id_param(qs)
                 person_id = _int_param(qs, 'person')
-                date_from, date_to, _ = resolve_period(qs, self.headers.get('Cookie'))
+                date_from, date_to, _ = self._shared_period(qs)
                 self.respond(200, PageTrips(db, person_id=person_id, date_from=date_from,
                                             date_to=date_to, edit_id=edit_id))
             # ─────────────────────────────────────────────────────────────
@@ -2340,33 +2300,12 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 # gegen das Nutzerverzeichnis aufgeloest → kein Cross-User-Zugriff,
                 # kein Path-Traversal. Ausgeliefert werden nur Bilddateien
                 # (Positivliste LOGO_CONTENT_TYPES): kein SVG/HTML aus dem Ursprung der App.
-                from urllib.parse import unquote
-                fname = os.path.basename(unquote(self.path.split('?', 1)[0]))
-                base = os.path.realpath(userctx.user_subdir('logos', create=False))
-                try:
-                    target = os.path.realpath(os.path.join(base, fname))
-                except ValueError:               # z. B. %00 im Namen: so eine Datei gibt es nicht (nicht: 500)
-                    target = ''
-                if (logo_extension(fname) and logo_extension(target)
-                        and (target == base or target.startswith(base + os.sep)) and os.path.isfile(target)):
-                    self.serve_static_file(target, LOGO_CONTENT_TYPES[os.path.splitext(target)[1].lower()])
-                else:
-                    self.respond(404, "Datei nicht gefunden.")
+                logos = userctx.user_subdir('logos', create=False)
+                self._send_logo(logos, os.path.join(logos, os.path.basename(unquote(self.path.split('?', 1)[0]))))
             elif self.path.startswith("/seed_data/private/"):
                 # Geteilte Privat-Seed-Logos (nur Eigentümer-Setup) – global,
                 # mit Path-Traversal-Schutz und derselben Positivliste wie oben.
-                from urllib.parse import unquote
-                rel_path = unquote(self.path.split('?', 1)[0])[1:]
-                base = os.path.realpath("seed_data/private")
-                try:
-                    target = os.path.realpath(rel_path)
-                except ValueError:               # z. B. %00 im Pfad: so eine Datei gibt es nicht (nicht: 500)
-                    target = ''
-                if (logo_extension(rel_path) and logo_extension(target)
-                        and (target == base or target.startswith(base + os.sep)) and os.path.isfile(target)):
-                    self.serve_static_file(target, LOGO_CONTENT_TYPES[os.path.splitext(target)[1].lower()])
-                else:
-                    self.respond(404, "Datei nicht gefunden.")
+                self._send_logo("seed_data/private", unquote(self.path.split('?', 1)[0])[1:])
             else:
                 self.respond(404, "Seite nicht gefunden.")
         except Exception:

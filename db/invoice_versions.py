@@ -21,10 +21,10 @@ Ortszeit (``local_date``).
 import datetime
 import hashlib
 import os
-import re
 import sqlite3
 from collections import namedtuple
 
+from .dates import iso_day
 from .invoice_lock import (
     CHANGED_MESSAGE, CLOSED, COLUMN_OF, EDITABLE, FIELDS, FROZEN_STATUSES, LABEL_OF, OTHER_BUYER_MESSAGE,
     DocumentNotFound, InvoiceLocked, _Refusal, as_document_version, buyer_snapshot, changed_open_fields,
@@ -41,7 +41,6 @@ class CorrectionInvalid(ValueError):
     """Eine Berichtigung enthält eine ungültige Angabe (``str(exc)`` ist der Klartext): Nichts wurde geändert."""
 
 
-_ISO_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 
 #: Ergebnis von ``correct_invoice``: ob berichtigt wurde (sonst war nichts anders als gespeichert), die Nummer
 #: der jetzt aktuellen Fassung und wie viele Dokumente dabei nach „Fassungen“ wanderten
@@ -92,16 +91,9 @@ def local_datetime(timestamp):
 
 
 def is_iso_date(value):
-    """Ist ``value`` ein ISO-Datum ``JJJJ-MM-TT`` – ein Kalendertag, den es gibt, Jahr 1900–2200, ohne
-    Leerraum und ohne andere Schreibweise (dieselbe Regel wie ``server.period.parse_iso_date``; die
-    Datenbankschicht lädt das Server-Package nicht)? Gilt für das Leistungsdatum einer Berichtigung und das
+    """Ist ``value`` ein ISO-Datum ``JJJJ-MM-TT`` (``dates.iso_day``)? Gilt für das Leistungsdatum einer Berichtigung und das
     Stornodatum (``cancel_invoice``)."""
-    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
-        return False
-    try:
-        return 1900 <= datetime.date.fromisoformat(value).year <= 2200
-    except ValueError:
-        return False
+    return iso_day(value) is not None
 
 
 def local_date(timestamp):

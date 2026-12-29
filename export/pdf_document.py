@@ -20,9 +20,12 @@ import re
 import html as _htmlmod
 from collections import Counter
 from dataclasses import dataclass, replace
+from typing import NamedTuple, Optional
 from decimal import Decimal
-from .pdf_core import escape_pdf_string, logo_display_size
+from .einvoice_model import log_snapshot_findings, log_unflagged_rates, per_item_rates, seller_tax_id, snapshot_rate_text, unit_display
+from .pdf_core import escape_pdf_string, load_image_xobject, logo_display_size, resolve_logo_path
 from .pdf_text import char_width, fitted_lines, fitted_size, info_lines, laid_text, split_wide_word, text_width
+from db.invoices import InvoiceCol
 from money import fmt_eur, format_de, to_minor
 from tax_groups import group_label
 
@@ -101,6 +104,42 @@ def address_block(company, name, addr_extra, street, postal, city, country=None)
     if country and str(country).strip().upper() not in ('', 'DE', 'DEUTSCHLAND', 'GERMANY'):
         lines.append(str(country).strip())
     return [ln for ln in lines if ln]
+
+
+class Letterhead(NamedTuple):
+    """Kopf und Fuß, wie Rechnung und Angebot sie gleich drucken (``letterhead``)."""
+    image: Optional[dict]            # das Logo der eigenen Firma
+    sender: str                      # Firma oder Name der eigenen Firma
+    recipient: str                   # Firma oder Name des Kunden
+    sender_line: str                 # die Absenderzeile im Adressfeld
+    address_lines: list
+    customer_number: str
+    footer: list                     # die Fußspalten Anschrift und Kontakt
+
+
+def letterhead(db, document) -> Letterhead:
+    """Kopf und Fuß eines Belegs: aus seiner Zeile (der Momentaufnahme der Beteiligten), dazu Logo, Adress-Zusatzzeilen und Kunden-Nr. aus den Kontakten,
+    denn nur dort stehen sie."""
+    own, customer = (db.get_contact_by_id(document[i]) if document[i] else None for i in (InvoiceCol.OWN_COMPANY_ID, InvoiceCol.CUSTOMER_ID))
+    name, company, street, postal, city = (document[i] or '' for i in range(4, 9))
+    town = f'{postal} {city}'.strip()
+    # Die Fußspalten: Kontakt als (Bezeichnung, Wert), die Werte einer Spalte stehen bündig untereinander (``draw_footer_columns``)
+    address = [company or name]
+    if own and own[25]:
+        address.append(own[25])
+    address += [street, town]
+    website = str(document[InvoiceCol.SELLER_WEBSITE] or '').strip()
+    kind, number = seller_tax_id(document, own)
+    contact = [line for line in (("Tel:", document[12]), ("E-Mail:", document[11]), ("Web:", website, True),
+                                 ("USt-IdNr.:" if kind == 'vat' else "Steuer-Nr.:", number)) if line[1]]
+    buyer_name, buyer_company, buyer_street, buyer_postal, buyer_city = (document[i] or '' for i in range(14, 19))
+    return Letterhead(
+        image=load_image_xobject(resolve_logo_path(own[13])) if own and own[13] else None,
+        sender=company or name, recipient=buyer_company or buyer_name,
+        # ohne die Zusatzzeile (sonst zu lang); sie steht nur im Fuß
+        sender_line=" · ".join(part for part in (company or name, street, town) if part),
+        address_lines=address_block(buyer_company, buyer_name, (customer[25] if customer else '') or '', buyer_street, buyer_postal, buyer_city, document[19]),
+        customer_number=(customer[2] if customer else '') or '', footer=[address, contact])
 
 
 def draw_letterhead(ops, image, title, meta_rows, sender_line, address_lines, subtitle=None):
@@ -515,6 +554,36 @@ def draw_item_table(flow, items, *, tax_rate_pct, sum_net, tax_amount, sum_gross
         text(ops, LEFT, y - _NOTE_TOP - _NOTE_LEADING * number, line, size=_NOTE_SIZE)
     y -= note_drop
     flow.y = y - 16
+
+
+def head_rate(document):
+    """Der Satz im Kopf des Belegs: 0 bleibt 0, ohne Angabe 19 %; negativ (−1) = kein Umsatzsteuerausweis (§ 19 UStG)."""
+    return document[35] if document[35] is not None else 0.19
+
+
+def draw_positions(flow, document, item_rows, tax_note):
+    """Die Positionen und der Summenblock eines Belegs, wie Rechnung und Angebot sie gleich drucken; ``tax_note``: der Hinweis unter den Summen.
+
+    Steuersatz je Position (``Invoices.MixedTaxRates``): je Position ihr Satz, im Summenblock eine Zeile je Satzgruppe – nur mit dem Kennzeichen, nie nach
+    den Sätzen der Positionen. Der Satz im Kopf ist bei so einem Beleg nur ein Platzhalter und wird nicht gedruckt. Ein Beleg mit EINEM Satz und
+    Momentaufnahme (``snapshot_rate_text``) druckt ihn mit Dezimalkomma wie in jeder Satzgruppe."""
+    tax_rate = head_rate(document)
+    items = [{'pos': it[2], 'quantity': it[5], 'unit': unit_display(it[6]), 'description': it[4], 'price': it[7], 'total': it[8]} for it in item_rows]
+    per_item = per_item_rates(document, item_rows, tax_rate)
+    if per_item is not None:
+        for item, rate in zip(items, per_item.item_rates):
+            item['rate'] = rate
+    else:
+        log_unflagged_rates(document, item_rows, tax_rate)       # nur das Log; gedruckt wird wie immer
+    log_snapshot_findings(document, item_rows, tax_rate)         # ebenso: nur das Log
+    rate_text = snapshot_rate_text(item_rows, tax_rate)
+    if rate_text is None:                                        # die Datenbank speichert teils 0.19, teils 19
+        rate_text = tax_rate * 100 if tax_rate <= 1 else tax_rate
+    draw_item_table(flow, items, tax_rate_pct=rate_text, sum_net=document[36] or 0, tax_amount=document[37] or 0, sum_gross=document[38] or 0,
+                    show_tax=tax_rate >= 0, tax_note=tax_note,
+                    tax_groups=None if per_item is None else per_item.groups,
+                    exempt_rates=frozenset() if per_item is None else per_item.exempt,
+                    document_number='' if per_item is None else per_item.number)
 
 
 # ── Fließtext (Einleitungs-/Schlusstext, Zahlungshinweis): fett, kursiv, unterstrichen, Listen, Umbruch ──

@@ -24,24 +24,8 @@ from money import fmt_eur
 from . import stock_reset as _stock_reset
 from . import wiso_upload as _wiso_upload
 from .handlers import LEFTOVERS_CONFIRM_WORD, MAX_UPLOAD_BODY, WISO_TEXT_DEMO_REFUSED
+from .pages import FUNCTION_REMEMBERED_TEXT, Footer, Header1, Header2, Header3, script_json
 from .period import parse_iso_date
-
-
-def Header1(active_page=None):
-    from server.pages import Header1 as _H
-    return _H(active_page)
-
-def Header2(content=""):
-    from server.pages import Header2 as _H
-    return _H(content)
-
-def Header3(content=""):
-    from server.pages import Header3 as _H
-    return _H(content)
-
-def Footer():
-    from server.pages import Footer as _F
-    return _F()
 
 
 #: Längste Meldung (``?msg=``), die die Seite anzeigt – die längste Meldung des Programms (der Hinweis des DATEV-Exports mit allen
@@ -123,18 +107,22 @@ def _booking_link(row_id):
     return _html.escape(str(row_id or ''))
 
 
+def _row_amount(row):
+    """Der Betrag einer Zeile der Ergebnisdatei, maskiert – auch wenn die Datei von Hand verändert ist."""
+    try:
+        return _html.escape(fmt_eur(row.get('amount')))
+    except Exception:
+        return _html.escape(str(row.get('amount')))
+
+
 def _fdb_rows_table(rows, more=None, link=False):
     """Datum, Betrag, Text und Buchungs-ID (``link``: als Link zu ihr) der Zeilen aus :func:`_fdb_result_rows` als Tabelle, dazu die Spalten ``more``:
     Überschrift -> Funktion, die zur Zeile den Inhalt der Zelle liefert (fertiges HTML)."""
     more = more or {}
     s = '<table><tr><th>Datum</th><th>Betrag</th><th>Text</th><th>Buchungs-ID</th>' + ''.join(f'<th>{title}</th>' for title in more) + '</tr>'
     for row in rows:
-        try:
-            amount = fmt_eur(row.get('amount'))
-        except Exception:                       # Ergebnisdatei von Hand verändert
-            amount = str(row.get('amount'))
         s += (f'<tr><td>{_html.escape(str(row.get("date") or ""))}</td>'
-              f'<td>{_html.escape(amount)}</td>'
+              f'<td>{_row_amount(row)}</td>'
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
               f'<td>{_booking_link(row.get("id")) if link else _html.escape(str(row.get("id") or ""))}</td>'
               + ''.join(f'<td>{cell(row)}</td>' for cell in more.values()) + '</tr>')
@@ -275,12 +263,8 @@ def _entry_rows_table(rows, with_id=True):
     s = ('<table><tr><th>Datum</th><th>Betrag</th><th>Konto</th><th>Gegenkonto</th><th>Text</th>'
          f'{"<th>Buchungs-ID</th>" if with_id else ""}</tr>')
     for row in rows:
-        try:
-            amount = fmt_eur(row.get('amount'))
-        except Exception:                       # Ergebnisdatei von Hand verändert
-            amount = str(row.get('amount'))
         s += (f'<tr><td>{_html.escape(str(row.get("date") or ""))}</td>'
-              f'<td>{_html.escape(amount)}</td>'
+              f'<td>{_row_amount(row)}</td>'
               f'<td>{_html.escape(str(row.get("account") if row.get("account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("counter_account") if row.get("counter_account") is not None else ""))}</td>'
               f'<td>{_html.escape(str(row.get("text") or ""))}</td>'
@@ -714,7 +698,6 @@ def _notice_groups(items):
 
 def _message_script(msg):
     """Der Skriptblock mit der Meldung einer Weiterleitung (``?msg=``): Die Skripte der Kästen zeigen ``miscMsg`` nur als Text."""
-    from server.pages import script_json
     return '<script>var miscMsg = ' + script_json(msg[:MSG_MAX_LENGTH] if isinstance(msg, str) else '') + ';</script>'
 
 
@@ -724,7 +707,6 @@ def _backup_table(can_delete):
     prozentkodiert, der Knopf „Löschen“ den Namen als JSON (``appConfirmPost`` schickt ihn im Formularfeld ``file``). Im Demo-Modus teilen alle Besucher ein
     Verzeichnis: Dort gibt es den Knopf nicht (``POST /backup/delete`` ist 403)."""
     from server.backup import DAMAGED_MARK, downloadable_backups
-    from server.pages import script_json
     entries = downloadable_backups(_userctx.user_data_dir())
     if not entries:
         return '<p class="muted">Noch keine Sicherungen vorhanden.</p>'
@@ -755,7 +737,6 @@ def _backup_table(can_delete):
 def _restore_form():
     """Der Inhalt des Kastens „Wiederherstellung“: das Formular und das Skript, das sein Ergebnis meldet; in einer Sitzung mit „Angemeldet bleiben“ der feste Satz."""
     from server.backup import restorable_backups
-    from server.pages import FUNCTION_REMEMBERED_TEXT
     s = '<h2>&#x267B;&#xFE0F; Wiederherstellung</h2>'
     if _auth.remembered_request():
         return s + f'<p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>'
@@ -828,7 +809,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     ``msg``: die Meldung einer Weiterleitung (``?msg=``, vom Server schon einmal dekodiert; höchstens ``MSG_MAX_LENGTH`` Zeichen).
     Sie steht nur als JSON im Skriptblock ``miscMsg`` (``script_json``), die Skripte der Kästen zeigen sie über ``textContent``
     bzw. ``appMsg`` – nie als HTML."""
-    from server.pages import script_json as _script_json
     s = Header1('miscellaneous')
     s += Header2()
     s += Header3()
@@ -895,8 +875,8 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             const form = document.querySelector('form[action="/datev/export"]');
             const note = document.getElementById('datevStackHint');
             if (!form || !note || !window.fetch) return;
-            const failed = {_script_json(DATEV_FETCH_FAILED)};
-            const denied = {_script_json(DATEV_FETCH_REFUSED)};
+            const failed = {script_json(DATEV_FETCH_FAILED)};
+            const denied = {script_json(DATEV_FETCH_REFUSED)};
             /* Wert eines Antwortkopfs, den der Server prozentkodiert hat – leer, wenn er sich nicht lesen lässt */
             function plain(value) {{
                 try {{ return value ? decodeURIComponent(value) : ''; }} catch (e) {{ return ''; }}
@@ -1039,7 +1019,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             });
         })();
         </script>
-'''.replace('__MAX_BYTES__', _script_json(MAX_UPLOAD_BODY)).replace('__TOO_BIG__', _script_json(WISO_TEXT_TOO_BIG))
+'''.replace('__MAX_BYTES__', script_json(MAX_UPLOAD_BODY)).replace('__TOO_BIG__', script_json(WISO_TEXT_TOO_BIG))
     s += '''        <script>
         (function() {
             const p = new URLSearchParams(window.location.search);
@@ -1285,7 +1265,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
             });
         })();
         </script>
-        '''.replace('__MAX_BYTES__', _script_json(_wiso_upload.MAX_WISO_DB_BODY))
+        '''.replace('__MAX_BYTES__', script_json(_wiso_upload.MAX_WISO_DB_BODY))
     s += '''
         <p class="hint">Der Import ist auf den Stand abgestimmt, den WISO Mein Büro
         derzeit schreibt (Firebird ODS&nbsp;12). Weicht Ihre Version davon ab, meldet
@@ -1455,7 +1435,6 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     s += '\t</div>'
 
     # ── Datensicherung ────────────────────────────────────────────────────────
-    from server.pages import FUNCTION_REMEMBERED_TEXT as _REMEMBERED_TEXT
     # In einer Sitzung mit „Angemeldet bleiben“ sind die Wege der Sicherungen zu (``auth.remembered_request``: ``POST /backup/…`` und der Download): Statt der
     # Formulare, Verweise und Skripte der Kästen „Datensicherung“ und „Wiederherstellung“ steht dort der feste Satz; der Ordner ``backup/`` wird nicht gelesen
     _remembered = _auth.remembered_request()
@@ -1464,7 +1443,7 @@ def PageMiscellaneous(db: Database, check_payments: bool = False, datev_confirm:
     # jeden Dateinamen mitten im Wort um; mit der Wiederherstellung daneben ist die letzte Zeile des Rasters voll
     s += '\t<div class="rectRounded box2">'
     if _remembered:
-        s += f'<h2>&#x1F4BE; Datensicherung</h2><p class="hint">{_html.escape(_REMEMBERED_TEXT, quote=True)}</p>'
+        s += f'<h2>&#x1F4BE; Datensicherung</h2><p class="hint">{_html.escape(FUNCTION_REMEMBERED_TEXT, quote=True)}</p>'
     else:
         s += '''
         <h2>&#x1F4BE; Datensicherung</h2>
@@ -1636,7 +1615,6 @@ def _leftovers_box(user_dir, db):
     Einzige Ausnahme: In einer Sitzung mit „Angemeldet bleiben“ (``auth.remembered_request``) zeigt der Kasten, was da liegt (Ordner, Datum, Größe, die Zahl der
     Kopien), aber ohne Kästchen, Formular, Feld und Knopf – statt ihrer steht der feste Satz ``pages.FUNCTION_REMEMBERED_TEXT``; die Route ist zu."""
     from server import backup as _backup
-    from server.pages import FUNCTION_REMEMBERED_TEXT, script_json
     if _demo.is_active():
         return ''
     found = _backup.restore_leftovers(user_dir, lambda: _backup.referenced_paths(user_dir, db.stored_file_paths()))
@@ -1716,7 +1694,6 @@ def _reset_box(db):
     Einzige Ausnahme: Ein Administrator in einer Sitzung mit „Angemeldet bleiben“ (``auth.admin_tools_remembered``) sieht statt des Formulars den Titel
     und den festen Satz ``pages.FUNCTION_REMEMBERED_TEXT`` als Hinweis – ohne Formular, Feld, Knopf und Skript."""
     import auth
-    from server.pages import FUNCTION_REMEMBERED_TEXT, script_json
     if _demo.is_active():
         return ''
     if not auth.admin_tools_allowed():

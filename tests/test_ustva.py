@@ -2774,7 +2774,7 @@ def test_the_unassigned_table_lists_every_group_the_bank_line_and_the_sum(db):
     for text in (USTVA_UNASSIGNED_TEXT, USTVA_SMALL_BUSINESS_TEXT):
         assert html_lib.escape(text, quote=True) in page
     dom = Dom(page)
-    groups = {attrs['data-ustva-parent'] for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '') and attrs['data-ustva-parent'].startswith('n-')}
+    groups = {attrs['data-report-parent'] for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '') and attrs['data-report-parent'].startswith('n-')}
     assert groups == {f'n-{key}' for key in UNASSIGNED_REASONS}                                      # jeder Grund hat seine Konten zum Aufklappen
 
 
@@ -2807,7 +2807,7 @@ def test_the_page_shows_the_kind_form_with_the_chosen_value_and_the_pdf_button(d
         options = [attrs for tag, attrs in dom.tags if tag == 'option']
         assert [attrs['value'] for attrs in options] == ['monat', 'quartal'] and [attrs['value'] for attrs in options if 'selected' in attrs] == [kind]
         assert 'Monat</option>' in page and 'Quartal</option>' in page and 'Anmeldezeitraum' in page and 'Anzeigen' not in page
-        assert 'onclick="ustvaPdf()"' in page and 'onclick="ustvaToggleAll()"' in page
+        assert 'onclick="reportFile(\'pdf\')"' in page and 'onclick="reportToggleAll()"' in page
 
 
 def test_without_a_common_period_the_menu_row_holds_the_period_of_the_query(db):
@@ -2857,7 +2857,7 @@ def test_without_ist_taxation_the_page_shows_one_fixed_sentence_and_no_number(db
     page = page_of(db, 2026, 3, 'quartal')
     assert html_lib.escape(text, quote=True) in page and html_lib.escape(other, quote=True) not in page
     assert html_lib.escape(USTVA_SMALL_BUSINESS_TEXT, quote=True) in page and 'class="hint warnColor"' in page
-    for absent in ('bwaTable', 'reportTable', 'ustvaPdf', 'ustvaToggle', 'USTVA_DATA', '<script>\nvar', '19,00', '100,00', 'Nicht zugeordnet', 'input-tax', USTVA_INPUT_LINK_LABEL):
+    for absent in ('bwaTable', 'reportTable', 'reportFile', 'reportToggle', 'REPORT_DATA', '<script>\nvar', '19,00', '100,00', 'Nicht zugeordnet', 'input-tax', USTVA_INPUT_LINK_LABEL):
         assert absent not in page, absent
     assert 'Umsatzsteuer-Voranmeldung – 1. Quartal 2026 (01.01.2026 – 31.03.2026)' in page and reports_submenu('ustva') in page
 
@@ -2883,32 +2883,29 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(worlds):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar USTVA_DATA = ')
-    for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval(', 'BWA_DATA', 'LIQUIDITY_DATA'):
+    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
+    for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
-    assert re.findall(r'^function (\w+)\(', script, flags=re.M) == ['ustvaPdf', 'ustvaSetGroup', 'ustvaToggle', 'ustvaToggleAll']
-    assert 'data-ustva-parent' in script and 'ustva-icon-' in script and 'substring(11)' in script and len('ustva-icon-') == 11
 
 
 def test_the_pdf_address_stands_only_in_the_script_block(worlds):
     for kind, month in (('monat', 3), ('quartal', 3)):
         page = page_of(worlds['susa'], 2026, month, kind)
         assert '/ustva/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-        data = re.search(r'var USTVA_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+        data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
         assert json.loads(data) == {'pdf': f'/ustva/pdf?year=2026&month=3&art={kind}'}
 
 
 def test_the_accounts_are_closed_at_first_and_belong_to_their_line(worlds):
     dom = Dom(page_of(worlds['susa'], 2026, 3, 'quartal'))
     children = [attrs for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '')]
-    assert children and all('hidden' in attrs and attrs['data-ustva-parent'] for attrs in children)
-    parents = {attrs['data-ustva-parent'] for attrs in children}
+    assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
+    parents = {attrs['data-report-parent'] for attrs in children}
     assert parents == {'kz81', 'kz86', 'kz66'}
     heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
-    assert heads == {f"ustvaToggle('{key}')" for key in parents}
-    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('ustva-icon-')}
-    assert icons == {f'ustva-icon-{key}' for key in parents}
-    assert not [attrs for tag, attrs in dom.tags if tag == 'tr' and ('bwa-parent' in str(attrs) or 'liq-parent' in str(attrs))]
+    assert heads == {f"reportToggle('{key}')" for key in parents}
+    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
+    assert icons == {f'report-icon-{key}' for key in parents}
 
 
 def test_names_with_markup_are_escaped(tmp_path):
@@ -3059,7 +3056,7 @@ def test_the_pdf_of_a_firm_that_is_not_on_actual_taxation_is_refused(server_port
         assert response.status == 400 and response.text == USTVA_PDF_NOT_IST_TEXT == 'Die Umsatzsteuer-Voranmeldung gibt es nur bei Ist-Versteuerung.'
         assert response.headers['Content-Type'] == 'text/plain; charset=utf-8' and response.headers.get('Set-Cookie') is None
         page = get(server_port, '/ustva?from=2026-03-01&to=2026-03-31')
-        assert page.status == 200 and 'ustvaPdf' not in page.text
+        assert page.status == 200 and 'reportFile' not in page.text
     assert get(server_port, '/ustva/pdf?year=2026&month=13').text == 'Ungültiger Zeitraum.'                  # die Adresse wird zuerst gelesen
 
 

@@ -779,7 +779,7 @@ def test_the_reset_hint_is_masked_like_every_text_put_into_a_page(tmp_db, monkey
     installation.set_up(auto_login=False)
     userctx.set_user(installation.ADMIN)
     userctx.set_remembered_session(True)
-    monkeypatch.setattr(pages, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
+    monkeypatch.setattr(misc, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
     assert ' '.join(misc._reset_box(tmp_db).split()) == (f'<div class="rectRounded"> {RESET_TITLE} '
                                                          '<p class="hint">&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; &#x27;y&#x27;</p> </div>')
 

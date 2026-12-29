@@ -10,7 +10,7 @@ from money import fmt_eur, to_minor, from_minor
 from db import datev_keys
 from db.core import add_fold_function, fold_text, row_state, search_limit, state_rows
 from db.matching import (
-    ENTRY_FORMS, FORM_LIQUID_FIRST, SAME_MOVEMENT_DAYS, SIDE_COUNTER, derive_entry_form, is_bank_effective, is_mirror_row, money_side,
+    DETACH_ENTRY_SQL, ENTRY_FORMS, FORM_LIQUID_FIRST, SAME_MOVEMENT_DAYS, SIDE_COUNTER, derive_entry_form, is_bank_effective, is_mirror_row, money_side,
     purpose_in_counter, read_entry_form, reform,
 )
 from db.euer import german_date
@@ -438,7 +438,7 @@ class BookingsMixin:
         """
         if entry_form is not None and entry_form not in ENTRY_FORMS:
             raise ValueError(f"Unbekannte Form eines Buchungssatzes: {entry_form!r}")
-        with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
+        with self._writing(tx) as tx:
             cursor = tx.conn.cursor()
             if booking_type != 'entry':
                 entry_form = None
@@ -459,24 +459,16 @@ class BookingsMixin:
                       tax_rate, self._minor_opt(tax_amount), text, document_number, booking_type,
                       parent_booking_id, 1 if auto_mirror else 0, entry_form)
 
-            cursor.execute(sql_template, params)
-            last_id = cursor.lastrowid
-            details_sql = details_params = None
+            last_id = tx.write(sql_template, params, log_description).lastrowid
             if booking_type == 'bank' and bank_details:
                 from importers.base import clean_bank_text, clean_value_date
                 values = (clean_value_date(bank_details.get('value_date')), clean_bank_text(bank_details.get('end_to_end_id')),
                           clean_bank_text(bank_details.get('mandate_ref')), clean_bank_text(bank_details.get('creditor_id')),
                           clean_bank_text(bank_details.get('bank_ref')))
                 if any(values):
-                    details_sql = ('INSERT INTO BankTransactionDetails (Booking_ID, ValueDate, EndToEndId, MandateRef, CreditorId, BankRef) '
-                                   'VALUES (?, ?, ?, ?, ?, ?)')
-                    details_params = (last_id, *(value or None for value in values))
-                    cursor.execute(details_sql, details_params)
-            # Optional SQL logging
-            if log_description:
-                tx.log.append((sql_template, params, log_description))
-                if details_sql:
-                    tx.log.append((details_sql, details_params, 'Insert bank transaction details'))
+                    tx.write('INSERT INTO BankTransactionDetails (Booking_ID, ValueDate, EndToEndId, MandateRef, CreditorId, BankRef) '
+                             'VALUES (?, ?, ?, ?, ?, ?)', (last_id, *(value or None for value in values)),
+                             log_description and 'Insert bank transaction details')
         return last_id
     def _backfill_in(self, conn, booking_id, coa_id=None, tax_rate=None, tax_amount=None, contact_id=None, document_number=None):
         """Leere Felder einer Buchung nachtragen, in der laufenden Transaktion von ``conn`` – vorhandene Werte werden NIE überschrieben (COALESCE).
@@ -715,7 +707,7 @@ class BookingsMixin:
         Bank-Text entspricht, ziehen mit – Bank-Zeile und Buchungssatz
         bleiben so konsistent. Abweichende Kind-Texte bleiben unberührt.
         """
-        with (contextlib.nullcontext(tx) if tx else self.transaction()) as tx:
+        with self._writing(tx) as tx:
             if not tx.conn.in_transaction:
                 tx.conn.execute('BEGIN IMMEDIATE')
             cursor = tx.conn.cursor()
@@ -750,32 +742,20 @@ class BookingsMixin:
         ``tx``: optionale :class:`db.core.Transaction` – dann wird darin geschrieben, ohne Commit und ohne die Verbindung zu
         schließen, und der Eintrag im Replay-Log folgt erst nach ihrem Commit (wie bei ``update_booking_fields``).
         """
-        conn = tx.conn if tx else self._get_connection()
-        try:
+        with self._writing(tx) as tx:
             # Die Maske schreibt den Betrag der Bankbewegung, das Gegenkonto ist das Konto der Bank:
             # Zweckkonto vorne, bei zwei Geldkonten ein Spiegel mit Betrag auf dem Gegenkonto.
-            form = derive_entry_form(coa_id, counter_coa_id, self._get_payment_coa_ids(conn.cursor()),
+            form = derive_entry_form(coa_id, counter_coa_id, self._get_payment_coa_ids(tx.conn.cursor()),
                                      SIDE_COUNTER)
-            sql_template = '''UPDATE Bookings
+            tx.write('''UPDATE Bookings
                 SET DateBooking=?, DateTax=?, RecipientClient=?, COA_ID=?,
                     CounterCOA_ID=?, Amount=?, Currency=?, TaxRate=?, TaxAmount=?,
                     Text=?, DocumentNumber=?, EntryForm=?
-                WHERE ID=?'''
-            params = (date_booking, date_tax, recipient_client, coa_id,
+                WHERE ID=?''',
+                     (date_booking, date_tax, recipient_client, coa_id,
                       counter_coa_id, to_minor(amount or 0), currency,
                       tax_rate, self._minor_opt(tax_amount), text, document_number,
-                      form, child_id)
-            conn.execute(sql_template, params)
-            if not tx:
-                conn.commit()
-        finally:
-            if not tx:
-                conn.close()
-        if log_description:
-            if tx:
-                tx.log.append((sql_template, params, log_description))
-            else:
-                self._log_sql(sql_template, params, log_description)
+                      form, child_id), log_description)
 
     _BOOKING_FIELD_COLUMNS = {
         'date_booking': 'DateBooking', 'date_tax': 'DateTax', 'account_id': 'Account_ID',
@@ -881,11 +861,10 @@ class BookingsMixin:
             values['tax_amount'] = self._minor_opt(values['tax_amount'])
         if 'datev_key' in values:
             values['datev_key'] = datev_keys.checked_key(values['datev_key'])
-        conn = tx.conn if tx else self._get_connection()
-        try:
-            if not keep_datev_key and self._datev_key_stale(conn, booking_id, values):
+        with self._writing(tx) as tx:
+            if not keep_datev_key and self._datev_key_stale(tx.conn, booking_id, values):
                 values['datev_key'] = None
-            reformed = self._form_after_accounts_change(conn, booking_id, values)
+            reformed = self._form_after_accounts_change(tx.conn, booking_id, values)
             if reformed is not None:
                 values['entry_form'] = reformed[0]
                 if reformed[1] is not None:
@@ -893,19 +872,7 @@ class BookingsMixin:
                 if reformed[2] is not None:
                     values['tax_amount'] = reformed[2]
             assignments = ', '.join(f"{self._BOOKING_FIELD_COLUMNS[name]}=?" for name in values)
-            sql_template = f"UPDATE Bookings SET {assignments} WHERE ID=?"
-            params = tuple(values.values()) + (booking_id,)
-            conn.execute(sql_template, params)
-            if not tx:
-                conn.commit()
-        finally:
-            if not tx:
-                conn.close()
-        if log_description:
-            if tx:
-                tx.log.append((sql_template, params, log_description))
-            else:
-                self._log_sql(sql_template, params, log_description)
+            tx.write(f"UPDATE Bookings SET {assignments} WHERE ID=?", tuple(values.values()) + (booking_id,), log_description)
 
     @staticmethod
     def _delete_booking_rows(conn, booking_ids):
@@ -1125,10 +1092,7 @@ class BookingsMixin:
         if booking_id not in self._detachable_split_rows(tx.conn, [int(booking_id)]):
             self._delete_transaction_in(tx.conn, booking_id)
             return
-        sql = ("UPDATE Bookings SET ParentBooking_ID = NULL, "
-               "Status = CASE WHEN Status = 'resolved' THEN NULL ELSE Status END WHERE ID = ?")
-        tx.conn.execute(sql, (booking_id,))
-        tx.log.append((sql, (booking_id,), "Split row detach"))
+        tx.write(DETACH_ENTRY_SQL, (booking_id,), "Split row detach")
 
     def _split_rows_dropped(self, conn, bank_id, kept_ids):
         """IDs der Sätze unter der Bankbewegung, deren Zeile der Nutzer im Editor entfernt hat: alle außer ``kept_ids`` und den

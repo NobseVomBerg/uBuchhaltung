@@ -320,9 +320,6 @@ class InvoicesMixin:
         quote_status_before = invoice_data.get('quote_status_before')
         if quote_status_before is not None and not (isinstance(quote_status_before, str) and quote_status_before in QUOTE_CONVERTIBLE_STATUSES):
             raise ValueError('quote_status_before darf nur None oder der Status eines umwandelbaren Angebots sein')
-        conn = tx.conn if tx else self._get_connection()
-        cursor = conn.cursor()
-        
         sql_template = '''
             INSERT INTO Invoices (
                 InvoiceNumber, InvoiceDate,
@@ -401,23 +398,12 @@ class InvoicesMixin:
                 'BankAccountId': invoice_data.get('bank_account_id'),
                 'SourceQuoteId': invoice_data.get('source_quote_id')}
         try:
-            with fk_explained(conn, 'Invoices', refs):
-                cursor.execute(sql_template, params)
-            invoice_id = cursor.lastrowid
-            if tx:
-                tx.log.append((sql_template, params, "Insert invoice"))
-            else:
-                conn.commit()
-                self._log_sql(sql_template, params, "Insert invoice")
-            return invoice_id
+            with self._writing(tx) as tx, fk_explained(tx.conn, 'Invoices', refs):
+                return tx.write(sql_template, params, "Insert invoice").lastrowid
         except Exception as e:
             print(f"Error inserting invoice: {e}")
-            if not tx:
-                conn.rollback()
             raise
-        finally:
-            if not tx:
-                conn.close()
+
     def insert_invoice_item(self, item_data, tx=None):
         """Insert an invoice item
 
@@ -428,9 +414,6 @@ class InvoicesMixin:
                 Momentaufnahme, der Satz steht allein in ``tax_rate``. Geprüft wird hier nichts (das tut, wer sie setzt).
             tx: optionale :class:`db.core.Transaction` (siehe insert_invoice)
         """
-        conn = tx.conn if tx else self._get_connection()
-        cursor = conn.cursor()
-        
         sql_template = '''
             INSERT INTO InvoiceItems (
                 InvoiceId, Position, ArticleId, Description, Quantity, Unit, PricePerUnit, TotalNet, TaxCategory, TaxRate,
@@ -457,21 +440,12 @@ class InvoicesMixin:
         refs = {'InvoiceId': item_data.get('invoice_id'),
                 'ArticleId': item_data.get('article_id')}
         try:
-            with fk_explained(conn, 'InvoiceItems', refs):
-                cursor.execute(sql_template, params)
-            if tx:
-                tx.log.append((sql_template, params, "Insert invoice item"))
-            else:
-                conn.commit()
-                self._log_sql(sql_template, params, "Insert invoice item")
+            with self._writing(tx) as tx, fk_explained(tx.conn, 'InvoiceItems', refs):
+                tx.write(sql_template, params, "Insert invoice item")
         except Exception as e:
             print(f"Error inserting invoice item: {e}")
-            if not tx:
-                conn.rollback()
             raise
-        finally:
-            if not tx:
-                conn.close()
+
     def update_invoice_status(self, invoice_id, status):
         """Update invoice status. Der ungeprüfte Baustein für Seed und Tests (der Weg der Oberfläche ist
         ``set_invoice_status``): Wer auf „versendet“ setzt, bekommt wie dort den Versandzeitpunkt, falls
@@ -760,30 +734,22 @@ class InvoicesMixin:
             total[invoice_id] = total.get(invoice_id, 0) + minor
         return {invoice_id: from_minor(minor) for invoice_id, minor in total.items()}
 
-    def update_invoice_pdf_path(self, invoice_id, pdf_path):
-        """Update PDFPath field for an invoice
-        
-        Args:
-            invoice_id: ID of the invoice
-            pdf_path: Path to the PDF file
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
+    def _set_document_path(self, column, invoice_id, path):
         try:
-            cursor.execute('''
-                UPDATE Invoices 
-                SET PDFPath = ?,
-                    UpdatedAt = CURRENT_TIMESTAMP
-                WHERE ID = ?
-            ''', (pdf_path, invoice_id))
-            
-            conn.commit()
+            with self.transaction() as tx:
+                tx.write(f'UPDATE Invoices SET {column} = ?, UpdatedAt = CURRENT_TIMESTAMP WHERE ID = ?', (path, invoice_id), None)
         except Exception as e:
-            print(f"Error updating invoice PDF path: {e}")
-            conn.rollback()
+            print(f"Error updating {column} of invoice {invoice_id}: {e}")
             raise
-        finally:
-            conn.close()
+
+    def update_invoice_pdf_path(self, invoice_id, pdf_path):
+        """Den Pfad des abgelegten PDF eines Belegs speichern."""
+        self._set_document_path('PDFPath', invoice_id, pdf_path)
+
+    def update_invoice_xml_path(self, invoice_id, xml_path):
+        """Den Pfad der abgelegten XRechnung (XML) einer Rechnung speichern."""
+        self._set_document_path('XMLPath', invoice_id, xml_path)
+
     def document_path_in_use(self, path, exclude_id):
         """Verweist ein ANDERER Beleg auf diese Datei (PDFPath/XMLPath, nach Auflösen des Pfads)?
 
@@ -812,82 +778,30 @@ class InvoicesMixin:
                     continue
         return False
 
-    def update_invoice_xml_path(self, invoice_id, xml_path):
-        """Update XMLPath field for an invoice (XRechnung-Datei)
+    def _unpaid_invoices(self, condition, params):
+        """Die versendeten Rechnungen mit offenem Betrag, deren Fälligkeit ``condition`` erfüllt, die früheste zuerst. Eine Stornorechnung hat
+        keine Fälligkeit und einen negativen Rest; sie kommt hier ausdrücklich nicht vor."""
+        with closing(self._get_connection()) as conn:
+            invoices = conn.execute(f'''
+                SELECT * FROM Invoices
+                WHERE Status IN ('finalized', 'sent')
+                AND (DocumentType = 'invoice' OR DocumentType IS NULL)
+                AND InvoiceKind IS NOT 'storno'
+                AND PaymentDueDate {condition}
+                AND (AmountDue IS NULL OR AmountDue > 0)
+                ORDER BY PaymentDueDate ASC
+            ''', params).fetchall()
+        return [self._euro_row(r, 36, 37, 38, 39) for r in invoices]
 
-        Args:
-            invoice_id: ID of the invoice
-            xml_path: Path to the XRechnung XML file
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute('''
-                UPDATE Invoices
-                SET XMLPath = ?,
-                    UpdatedAt = CURRENT_TIMESTAMP
-                WHERE ID = ?
-            ''', (xml_path, invoice_id))
-
-            conn.commit()
-        except Exception as e:
-            print(f"Error updating invoice XML path: {e}")
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
     def get_overdue_invoices(self):
-        """Get all overdue invoices (sent status, past due date, amount due > 0). Eine Stornorechnung ist nie
-        überfällig (sie hat keine Fälligkeit, ihr Rest ist negativ) und kommt hier ausdrücklich nicht vor.
+        """Die überfälligen Rechnungen (Fälligkeit vor heute)."""
+        return self._unpaid_invoices('< ?', (datetime.date.today().isoformat(),))
 
-        Returns:
-            List of invoice tuples with overdue invoices
-        """
-        from datetime import date
-        today = date.today().isoformat()
-        
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT * FROM Invoices
-            WHERE Status IN ('finalized', 'sent')
-            AND (DocumentType = 'invoice' OR DocumentType IS NULL)
-            AND InvoiceKind IS NOT 'storno'
-            AND PaymentDueDate < ?
-            AND (AmountDue IS NULL OR AmountDue > 0)
-            ORDER BY PaymentDueDate ASC
-        ''', (today,))
-        invoices = cursor.fetchall()
-        conn.close()
-        return [self._euro_row(r, 36, 37, 38, 39) for r in invoices]
     def get_invoices_due_soon(self, days=7):
-        """Get invoices due within the next N days (ohne Stornorechnungen, wie ``get_overdue_invoices``)
+        """Die Rechnungen, die heute oder in den nächsten ``days`` Tagen fällig werden."""
+        today = datetime.date.today()
+        return self._unpaid_invoices('BETWEEN ? AND ?', (today.isoformat(), (today + datetime.timedelta(days=days)).isoformat()))
 
-        Args:
-            days: Number of days to look ahead
-            
-        Returns:
-            List of invoice tuples
-        """
-        from datetime import date, timedelta
-        today = date.today()
-        future_date = (today + timedelta(days=days)).isoformat()
-        today_str = today.isoformat()
-        
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT * FROM Invoices
-            WHERE Status IN ('finalized', 'sent')
-            AND (DocumentType = 'invoice' OR DocumentType IS NULL)
-            AND InvoiceKind IS NOT 'storno'
-            AND PaymentDueDate BETWEEN ? AND ?
-            AND (AmountDue IS NULL OR AmountDue > 0)
-            ORDER BY PaymentDueDate ASC
-        ''', (today_str, future_date))
-        invoices = cursor.fetchall()
-        conn.close()
-        return [self._euro_row(r, 36, 37, 38, 39) for r in invoices]
 
     # ── Zahlungs-Zuordnung (Rechnung ↔ Buchung, todo #2) ─────────────────────
 

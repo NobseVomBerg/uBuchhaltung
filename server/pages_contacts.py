@@ -18,23 +18,7 @@ from export.pdf_core import LOGO_CONTENT_TYPES
 from money import fmt_eur
 from . import masks
 from .handlers import LOGO_DEMO_REFUSED
-
-
-def Header1(active_page=None):
-    from server.pages import Header1 as _H
-    return _H(active_page)
-
-def Header2(content=""):
-    from server.pages import Header2 as _H
-    return _H(content)
-
-def Header3(content=""):
-    from server.pages import Header3 as _H
-    return _H(content)
-
-def Footer():
-    from server.pages import Footer as _F
-    return _F()
+from .pages import Footer, Header1, Header2, Header3, logo_on_server, logo_url, script_json
 
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -315,7 +299,6 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         sel = 'selected' if str(comp_id) == str(company_contact_id) else ''
         company_opts += f'<option value="{comp_id}" {sel}>{comp_name}</option>'
 
-    from server.pages import logo_url, logo_on_server
     if logo and logo_on_server(logo) is False:
         # Statt eines kaputten Bildes sagen, was los ist: der Pfad zeigt auf
         # keine Datei dieses Servers (typisch: Pfad vom eigenen PC eingetippt)
@@ -676,7 +659,6 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
 
     if error_msg:
         # error_msg kommt aus der Adresse (?error=): nur als JSON in den Skriptblock, nie roh in die Seite
-        from server.pages import script_json
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(error_msg) + ',"error");});</script>')
 

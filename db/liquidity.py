@@ -42,8 +42,7 @@ Gerechnet wird in Minor Units (``int``, ``money``), gerundet erst bei der Anzeig
 """
 from dataclasses import dataclass, field
 
-from money import to_minor
-from .bwa import (VARIANT_PREVIOUS, VARIANT_YEAR, Column, PREVIOUS_OF, change_percent, format_amount, format_percent, group_of, periods_for)
+from .bwa import VARIANT_PREVIOUS, VARIANT_YEAR, Column, account_totals, change_cell, format_amount, group_of, periods_for
 from .reporting import euer_section, is_payroll_account
 
 # ── Bereiche als Daten ────────────────────────────────────────────────────────
@@ -218,21 +217,9 @@ def build_liquidity(year: int, month: int, variant: str, periods: dict, euer_row
     Zwei Zeilen mit derselben Nummer (die echte und die virtuelle 3806, zwei Konten gleicher Nummer aus verschiedenen Kontenrahmen) werden je Zeitraum
     addiert und stehen im Kontennachweis als EINE Zeile unter dem zuerst gefundenen Namen."""
     shown = periods_for(variant)
-    sections: dict[int, str | None] = {}
-    names: dict[int, str] = {}
-    totals: dict[str, dict[int, int]] = {period: {} for period in shown}
-    for period in shown:                                         # Reihenfolge: Monat, aufgelaufen, Vorjahre – der erste Name zählt
-        for number, name, total in euer_rows.get(period, ()):
-            if number not in sections:
-                sections[number] = euer_section(number, bank_numbers)
-            names.setdefault(number, name)
-            totals[period][number] = totals[period].get(number, 0) + to_minor(total)
-    transfer_names: dict[int, str] = {}
-    transfer_totals: dict[str, dict[int, int]] = {period: {} for period in shown}
-    for period in shown:
-        for number, name, total in transfer_rows.get(period, ()):
-            transfer_names.setdefault(number, name)
-            transfer_totals[period][number] = transfer_totals[period].get(number, 0) + to_minor(total)
+    names, totals = account_totals(euer_rows, shown)
+    transfer_names, transfer_totals = account_totals(transfer_rows, shown)
+    sections = {number: euer_section(number, bank_numbers) for number in names}
 
     lines = {spec.key: LiquidityLine(spec.key, spec.label, spec.kind, spec.optional, dict.fromkeys(shown, 0)) for spec in LAYOUT}
     accounts: dict[str, dict[int, LiquidityAccount]] = {key: {} for key in lines}
@@ -326,20 +313,7 @@ def column_labels(report: LiquidityReport) -> list[str]:
 def cells(report: LiquidityReport, values: dict[str, int]) -> list[str]:
     """Die Zellen einer Zeile (``values``: ``line.values`` oder die Werte eines ihrer Konten). Fehlt ein Zeitraum in ``values`` (ein Konto, das dort
     nicht in dieser Zeile steht), bleibt der Betrag leer; für die Veränderung zählt ein fehlender Wert als 0, sind beide leer, bleibt sie leer."""
-    return [_cell(values, column) for column in columns(report)]
-
-
-def _cell(values: dict[str, int], column: Column) -> str:
-    kind, period = column.kind, column.period
-    if kind == 'amount':
-        return format_amount(values.get(period))
-    current, previous = values.get(period), values.get(PREVIOUS_OF[period])
-    if current is None and previous is None:
-        return ''
-    current, previous = current or 0, previous or 0
-    if kind == 'delta':
-        return format_amount(current - previous)
-    return format_percent(change_percent(current, previous))
+    return [format_amount(values.get(column.period)) if column.kind == 'amount' else change_cell(values, column) for column in columns(report)]
 
 
 def visible(report: LiquidityReport, line: LiquidityLine) -> bool:
@@ -347,11 +321,6 @@ def visible(report: LiquidityReport, line: LiquidityLine) -> bool:
     einem Wert ≠ 0 in einem angezeigten Zeitraum. Die Veränderung laut Kontobewegungen steht nur neben den Überträgen – ohne sie ist sie das Ist."""
     shown = report.line('memo_transfers') if line.key == 'memo_balance' else line
     return not shown.optional or any(shown.values.values())
-
-
-def visible_accounts(report: LiquidityReport, line: LiquidityLine) -> list[LiquidityAccount]:
-    """Die Konten einer Zeile mit einem Wert ≠ 0 in einem angezeigten Zeitraum."""
-    return [account for account in line.accounts if any(account.values.get(period) for period in line.values)]
 
 
 def line_label(report: LiquidityReport, line: LiquidityLine) -> str:

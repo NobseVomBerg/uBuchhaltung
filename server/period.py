@@ -24,10 +24,11 @@ Knöpfe sind höher, die Querlinie unter den Menüzeilen spränge. Es gibt drei 
 import calendar
 import html
 import json
-import re
 from datetime import datetime, date
 from urllib.parse import quote
 from http.cookies import SimpleCookie
+
+from db.dates import iso_day
 
 # Monats-Kurzlabels (wie in pages_worktime.py)
 _MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
@@ -45,9 +46,6 @@ FIRST_DAY, LAST_DAY = '1900-01-01', '2200-12-31'
 WRONG_DATE = 'Kein gültiges Datum – der Zeitraum bleibt, wie er ist.'
 NOT_TAKEN = 'Der eingetippte Zeitraum gilt noch nicht – bitte nach dem Datum Enter drücken.'
 
-# Nur ASCII-Ziffern: ``\d`` träfe in Python auch andere Ziffernschriften
-_ISO_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
-
 
 def parse_iso_date(value) -> str | None:
     """``value`` unverändert zurückgeben, wenn es ein ISO-Datum ``JJJJ-MM-TT`` ist
@@ -56,13 +54,7 @@ def parse_iso_date(value) -> str | None:
     Kein Trimmen und keine anderen Schreibweisen – was durchkommt, darf ohne weitere
     Prüfung in Adressen, Cookies und Dateinamen stehen.
     """
-    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
-        return None
-    try:
-        date.fromisoformat(value)
-    except ValueError:
-        return None
-    return value if FIRST_DAY <= value <= LAST_DAY else None
+    return value if iso_day(value) else None
 
 
 def valid_period(date_from, date_to) -> tuple[str, str] | None:

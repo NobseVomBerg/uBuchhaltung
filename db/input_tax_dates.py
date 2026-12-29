@@ -80,6 +80,5 @@ class InputTaxDatesMixin:
                 if stored is not None and stored[0]:
                     return False
                 sql, params, description = _WRITE, (booking_id, date), 'Set input tax date'
-            tx.conn.execute(sql, params)
-            tx.log.append((sql, params, description))
+            tx.write(sql, params, description)
         return True

@@ -195,7 +195,7 @@ def bwa_lines(report, with_accounts):
             continue
         lines.append(('Nicht im Ergebnis' if line is report.outside else kinds[line.kind], '', line.label, cells(report, line, line.values)))
         if with_accounts:
-            lines += [('Konto', str(account.number), account.name or '', cells(report, line, account.values)) for account in visible_accounts(report, line)]
+            lines += [('Konto', str(account.number), account.name or '', cells(report, line, account.values)) for account in visible_accounts(line)]
     return lines
 
 
@@ -214,7 +214,7 @@ def test_every_cell_of_the_bwa_csv_is_the_cell_of_the_page(fixture, year, month,
             head, body = rows[0], rows[1:]
             assert head[:3] == ['Art', 'Konto', 'Bezeichnung'] and len(set(head)) == 11                 # elf verschiedene Köpfe
             shown_lines = [line for line in [*report.lines, report.outside] if visible(report, line)]
-            count = len(shown_lines) + (sum(len(visible_accounts(report, line)) for line in shown_lines) if with_accounts else 0)
+            count = len(shown_lines) + (sum(len(visible_accounts(line)) for line in shown_lines) if with_accounts else 0)
             expected = bwa_lines(report, with_accounts)
             assert len(body) == len(expected) == count > 10, (fixture, year, month, variant, with_accounts)
             assert {row[0] for row in body} <= BWA_KINDS and [row[0] for row in body].count('Ergebnis') == 1
@@ -601,16 +601,15 @@ def test_the_bwa_page_has_a_csv_button_next_to_the_pdf_button(tmp_db, variant):
     some_books(tmp_db)
     page = PageBwa(tmp_db, BwaQuery(2026, 3, variant))
     buttons = buttons_of(page)
-    assert [(onclick, label) for _css, onclick, label in buttons] == [('bwaPdf()', 'PDF'), ('bwaCsv()', 'CSV'), ('bwaToggleAll()', 'Alle Konten auf-/zuklappen')]
+    assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV'), ('reportToggleAll()', 'Alle Konten auf-/zuklappen')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1       # dieselben Klassen, kein neues CSS
     assert ' style=' not in page[page.index('<div class="rectRounded">'):page.index('<div id="app_confirm"')]
     outside_script = re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    assert '/bwa/csv' not in outside_script and 'bwaCsv' in outside_script and outside_script.count('bwaCsv') == 1      # die Adresse steht nur im Skriptblock
+    assert '/bwa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1      # die Adresse steht nur im Skriptblock
     script = Dom(page).scripts[1]                                                                             # hinter dem Skript der Menüzeile (gotoPeriod)
-    data = re.search(r'var BWA_DATA = (.*?);\n', script, re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)
     assert json.loads(data) == {'pdf': f'/bwa/pdf?year=2026&month=3&variant={variant}', 'csv': f'/bwa/csv?year=2026&month=3&variant={variant}'}
-    csv_function = script[script.index('function bwaCsv()'):script.index('function bwaSetGroup')]
-    assert "BWA_DATA.csv + '&accounts='" in csv_function and 'bwaAccounts' in csv_function                  # das Häkchen „mit Kontennachweis“ gilt für beide
+    assert 'id="reportAccounts"' in outside_script                                                            # das Häkchen „mit Kontennachweis“ (``tests/test_report_script.py``)
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -618,14 +617,13 @@ def test_the_bwa_page_has_a_csv_button_next_to_the_pdf_button(tmp_db, variant):
 def test_the_susa_page_has_a_csv_button_next_to_the_pdf_button(susa_world):
     page = PageSusa(susa_world.db, SusaQuery(2026, 3))
     buttons = buttons_of(page)
-    assert [(onclick, label) for _css, onclick, label in buttons] == [('susaPdf()', 'PDF'), ('susaCsv()', 'CSV')]
+    assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1
     outside_script = re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    assert '/susa/csv' not in outside_script and outside_script.count('susaCsv') == 1
+    assert '/susa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1 and 'reportAccounts' not in outside_script
     script = Dom(page).scripts[1]
-    data = re.search(r'var SUSA_DATA = (.*?);\n', script, re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)
     assert json.loads(data) == {'pdf': '/susa/pdf?year=2026&month=3', 'csv': '/susa/csv?year=2026&month=3'}
-    assert 'function susaCsv() { appDownload(SUSA_DATA.csv); }' in script
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -633,15 +631,15 @@ def test_the_susa_page_has_a_csv_button_next_to_the_pdf_button(susa_world):
 def test_the_liquidity_page_has_no_csv_button(demo_db):
     page = PageLiquidity(demo_db, BwaQuery(2026, 3, 'vorjahr'))
     assert [label for _css, _onclick, label in buttons_of(page)] == ['PDF', 'Alle Konten auf-/zuklappen']
-    assert '>CSV<' not in page and '/csv' not in page and 'Csv(' not in page and 'bwaCsv' not in page
+    assert '>CSV<' not in page and '/csv' not in page and "reportFile('csv')" not in page
 
 
 def test_the_served_pages_carry_the_csv_address_of_the_month_they_show(server_port, auto_login):
     some_books(auto_login.db)
-    for path, name, expected in (('/bwa?from=2026-03-01&to=2026-03-31&variant=jahr', 'BWA', '/bwa/csv?year=2026&month=3&variant=jahr'),
-                                 ('/susa?from=2026-03-01&to=2026-03-31', 'SUSA', '/susa/csv?year=2026&month=3')):
+    for path, expected in (('/bwa?from=2026-03-01&to=2026-03-31&variant=jahr', '/bwa/csv?year=2026&month=3&variant=jahr'),
+                           ('/susa?from=2026-03-01&to=2026-03-31', '/susa/csv?year=2026&month=3')):
         page = get(server_port, path).text
-        data = re.search(rf'var {name}_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+        data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
         assert json.loads(data)['csv'] == expected
         download = get(server_port, json.loads(data)['csv'])                                                  # der Knopf führt auf einen Download
         assert download.status == 200 and download.headers['Content-Type'] == 'text/csv; charset=utf-8' and download.body.startswith(BOM)

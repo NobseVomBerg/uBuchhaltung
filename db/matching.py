@@ -10,6 +10,7 @@ from contextlib import closing
 from typing import NamedTuple, Optional
 from money import to_minor, from_minor, is_covered
 from .core import row_state
+from .dates import iso_day
 
 
 def is_bank_effective(coa_id, counter_coa_id, bank_coa_ids) -> bool:
@@ -340,6 +341,19 @@ def transit_coa_ids(rows, parent_coa_ids, bank_coa_ids) -> frozenset:
     return frozenset(found)
 
 
+def movement_sums(rows, account_coas, bank_coa_ids) -> dict:
+    """Was die Buchungssätze je Bankbewegung auf ihrem Konto bewegen: ``{ID der Bewegung: Summe}`` (``bank_effect``, samt Geldtransit). ``rows``: je Satz
+    ``(ID der Bewegung, ihr Konto, Betrag, COA_ID, CounterCOA_ID, EntryForm)``, ``account_coas``: ``_account_coa_sets``."""
+    children = {}
+    for bank_id, account_id, amount, coa, counter, form in rows:
+        children.setdefault(bank_id, (account_coas.get(account_id), []))[1].append((form, amount, coa, counter))
+    sums = {}
+    for bank_id, (parent_coas, entries) in children.items():
+        transit = settled_transit_coa_ids(entries, parent_coas, bank_coa_ids)
+        sums[bank_id] = sum(bank_effect(form, amount, coa, counter, parent_coas, bank_coa_ids, transit) for form, amount, coa, counter in entries)
+    return sums
+
+
 def settled_transit_coa_ids(entries, parent_coa_ids, bank_coa_ids, known_reading=False):
     """Die Zwischenkonten einer Bankbewegung, über die das Geld GENAU weitergereicht ist: von ``transit_coa_ids`` nur die Konten, bei
     denen die Zahlungen darüber zusammen ergeben, was die Spiegel auf dem Konto der Bewegung bewegt haben („1460 an Bank“ −100 und
@@ -622,21 +636,9 @@ TRANSFER_DAY_WINDOW = 7
 #: letzten Element liegen. Gilt für ``settle_transfers``.
 TRANSFER_NEIGHBOUR_DAYS = 14
 
-_ISO_DAY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
-
-
-def _iso_day(value):
-    """Das Datum einer Zeile der Übertrags-Rechnung: nur ``JJJJ-MM-TT`` – ein Kalendertag, Jahr 1900–2200, ohne Zeitanteil und
-    ohne andere Schreibweise (dieselbe Regel wie ``server.period.parse_iso_date``; die Datenbankschicht lädt das Server-Package
-    nicht, und ``db.invoice_versions`` lädt diese Datei). Alles andere ist ``None``: Die Zeile nimmt nicht teil – im Stapel
-    steht sie nach ihrem Text, nicht nach einem Kalendertag, und das Umfeld (± Tage) läuft nie über das Datumsende hinaus."""
-    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value):
-        return None
-    try:
-        day = datetime.date.fromisoformat(value)
-    except ValueError:
-        return None
-    return day if 1900 <= day.year <= 2200 else None
+#: Einen Satz von seiner Bankbewegung lösen: Er bleibt stehen und ist – war er es unter ihr – nicht mehr erledigt
+DETACH_ENTRY_SQL = ("UPDATE Bookings SET ParentBooking_ID = NULL, "
+                    "Status = CASE WHEN Status = 'resolved' THEN NULL ELSE Status END WHERE ID = ?")
 
 
 def _whole(value):
@@ -769,13 +771,13 @@ def transfer_legs(bank_rows, with_children, entry_rows, account_coas, bank_coa_i
     (``mirror_coa``/``mirror_counter``) nimmt an den Gruppen teil – welches Konto verliert, sagt ``bank_effect`` –; mit
     ``mirror_legacy`` oder ohne Form legt er nichts zusammen und deckt nichts (``known=False``).
 
-    Eine Zeile nimmt nur teil, wenn ihr Datum ein ISO-Datum (``_iso_day``) und ihr Betrag eine ganze Zahl ist (``_whole``): Ein
+    Eine Zeile nimmt nur teil, wenn ihr Datum ein ISO-Datum (``dates.iso_day``) und ihr Betrag eine ganze Zahl ist (``_whole``): Ein
     Satz mit unlesbarem Datum oder Betrag ist kein Bein, seine Bankbewegung also anders kontiert."""
     own = own_transfer_accounts(account_coas)
     owner = {coa_id: account_id for account_id, coa_ids in own.items() for coa_id in coa_ids}
     banks = {}
     for bank_id, date, amount, account_id in bank_rows:
-        day, minor = _iso_day(date), _whole(amount)
+        day, minor = iso_day(date), _whole(amount)
         if account_id in own and minor and day is not None:
             banks[bank_id] = (account_id, minor, day)
 
@@ -783,7 +785,7 @@ def transfer_legs(bank_rows, with_children, entry_rows, account_coas, bank_coa_i
             for bank_id, (account_id, amount, day) in banks.items() if bank_id not in with_children]
     mirrors, legged = [], set()
     for entry_id, parent_id, date, amount, coa_id, counter_coa_id, form in entry_rows:
-        day, minor = _iso_day(date), _whole(amount)
+        day, minor = iso_day(date), _whole(amount)
         side_a, side_b = owner.get(coa_id), owner.get(counter_coa_id)
         if (not minor or day is None or side_a is None or side_b is None or side_a == side_b
                 or not is_mirror_row(form, coa_id, counter_coa_id, bank_coa_ids)):
@@ -1069,16 +1071,21 @@ class _Cand(NamedTuple):
 
 class MatchingMixin:
     @staticmethod
-    def _account_coa_sets(cursor):
-        """{Accounts.ID: COA-IDs seines SKR-Kontos} – Konten ohne SKR-Nummer fehlen. Daran
-        erkennt ``bank_effect`` die Seite der Bankbewegung in einem Spiegel."""
+    def _account_coa_rows(cursor):
+        """``[(Accounts.ID, COA-ID)]``: das SKR-Konto jedes Zahlungskontos – Konten ohne SKR-Nummer fehlen."""
         cursor.execute('''
             SELECT a.ID, c.ID FROM Accounts a
             JOIN ChartOfAccounts c ON c.AccountNumber = a.SKRAccount
             WHERE a.SKRAccount IS NOT NULL
         ''')
+        return cursor.fetchall()
+
+    @classmethod
+    def _account_coa_sets(cls, cursor):
+        """{Accounts.ID: COA-IDs seines SKR-Kontos} (``_account_coa_rows``). Daran
+        erkennt ``bank_effect`` die Seite der Bankbewegung in einem Spiegel."""
         sets = {}
-        for account_id, coa_id in cursor.fetchall():
+        for account_id, coa_id in cls._account_coa_rows(cursor):
             sets.setdefault(account_id, set()).add(coa_id)
         return sets
 
@@ -1297,6 +1304,21 @@ class MatchingMixin:
         conn.close()
         return [self._euro_row(r, 2, 10) for r in rows]   # Amount, TaxAmount
 
+    def _booking_ids_where(self, ids, condition):
+        """Welche dieser Buchungen erfüllen eine Bedingung? Returns die IDs als ``set``, rein lesend. ``condition(cursor)`` liefert sie als ``(SQL auf Bookings
+        ohne Alias, Parameter)``."""
+        ids = [int(booking_id) for booking_id in ids]
+        if not ids:
+            return set()
+        with closing(self._get_connection()) as conn:
+            where, params = condition(conn.cursor())
+            found = set()
+            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
+                chunk = ids[start:start + _ID_CHUNK]
+                found.update(row[0] for row in conn.execute(
+                    f"SELECT ID FROM Bookings WHERE {where} AND ID IN ({','.join('?' * len(chunk))})", params + chunk))
+            return found
+
     def adoptable_entry_ids(self, ids, account_id=None):
         """Welche dieser Buchungen darf der Buchungssatz-Editor einer Bankbewegung zuordnen? Returns die IDs als ``set``.
 
@@ -1304,20 +1326,7 @@ class MatchingMixin:
         50 Zeilen: Ein freier Satz bleibt zuordenbar, auch wenn er nicht unter den angezeigten Kandidaten steht. Rein lesend. ``account_id`` wie dort.
         Der Editor fragt damit jede ID, die ein Formular mitbringt und die kein Satz unter der Bankbewegung ist – die ID ist
         eine Eingabe des Browsers, kein Beweis, dass der Nutzer die Buchung gesehen hat."""
-        ids = [int(booking_id) for booking_id in ids]
-        if not ids:
-            return set()
-        conn = self._get_connection()
-        try:
-            where, params = self._unlinked_entry_sql(conn.cursor(), account_id)
-            found = set()
-            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
-                chunk = ids[start:start + _ID_CHUNK]
-                found.update(row[0] for row in conn.execute(
-                    f"SELECT ID FROM Bookings WHERE {where} AND ID IN ({','.join('?' * len(chunk))})", params + chunk))
-            return found
-        finally:
-            conn.close()
+        return self._booking_ids_where(ids, lambda cursor: self._unlinked_entry_sql(cursor, account_id))
 
     def standalone_payments(self, ids, receivables=None) -> dict:
         """Welche dieser Buchungen sind ein eigenständiger Satz, der Geld bewegt? Returns ``{ID: StandalonePayment}``. Rein lesend.
@@ -1394,7 +1403,7 @@ class MatchingMixin:
 
         Unter einer Bankbewegung zählt nur, was deren eigene Sätze davon nicht schon ausgegeben haben („Aufwand an 1460“). Nicht dabei ist ein Übertrag, dessen Betrag
         höchstens ``SAME_MOVEMENT_DAYS`` Tage davor oder danach auf einem ANDEREN Konto ankam (Bank → 1460 → andere Bank): Er hat nichts bezahlt."""
-        wanted, asked = to_minor(amount or 0), _iso_day(date)
+        wanted, asked = to_minor(amount or 0), iso_day(date)
         if not wanted or asked is None:
             return []
         conn = self._get_connection()
@@ -1422,7 +1431,7 @@ class MatchingMixin:
             effects[key] = effects.get(key, 0) + effect
         transfers, returned = [], {}                  # in der gefragten Richtung; die Gegenrichtung nach Betrag
         for (bank_id, _entry_id, other, booked), effect in effects.items():
-            rest, day = effect - (spent.get(bank_id, 0) if bank_id else 0), _iso_day(booked)
+            rest, day = effect - (spent.get(bank_id, 0) if bank_id else 0), iso_day(booked)
             if day is None or rest * effect <= 0:
                 continue
             if rest * wanted > 0:
@@ -1446,21 +1455,10 @@ class MatchingMixin:
         10000 im Soll, auf keiner Seite ein Zahlungskonto) – die Forderung, die das Versenden einer Rechnung bucht, und die
         Gegenbuchung einer Stornorechnung. Keine eigene Lesart, dieselbe Bedingung wie überall. Rein lesend. Die Liste der Buchungen
         fragt damit EINMAL für alle ihre Einzelzeilen: Eine Forderung ist weder gebucht noch ein Geldeingang."""
-        ids = [int(booking_id) for booking_id in ids]
-        if not ids:
-            return set()
-        conn = self._get_connection()
-        try:
-            receivable_sql, params = self._receivable_sql(conn.cursor())
-            found = set()
-            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
-                chunk = ids[start:start + _ID_CHUNK]
-                found.update(row[0] for row in conn.execute(
-                    f"SELECT ID FROM Bookings WHERE BookingType = 'entry' AND {receivable_sql} "
-                    f"AND ID IN ({','.join('?' * len(chunk))})", params + chunk))
-            return found
-        finally:
-            conn.close()
+        def entry(cursor):
+            receivable_sql, params = self._receivable_sql(cursor)
+            return f"BookingType = 'entry' AND {receivable_sql}", params
+        return self._booking_ids_where(ids, entry)
 
     def attached_receivable_ids(self):
         """Die Forderungsbuchungen, die unter einer Bankbewegung hängen (nur in einem alten Bestand), als ``set``: ``delete_transaction`` löscht sie nicht mit der Bewegung,
@@ -1482,20 +1480,7 @@ class MatchingMixin:
         Für die Anzeige der Liste der Buchungen (kein Haken, kein Grün, der Betrag mit Minuszeichen); dieselbe Bedingung
         (``_receivable_reversal_sql``) nimmt den Satz aus der Auswahl „vorhandene Buchung zuordnen“ des Editors. Abgleich und Löschen
         fragen allein ``receivable_condition`` – ein solcher Satz ist dort keine Forderung. Rein lesend, EINE Abfrage je Liste."""
-        ids = [int(booking_id) for booking_id in ids]
-        if not ids:
-            return set()
-        conn = self._get_connection()
-        try:
-            condition, params = self._receivable_reversal_sql(conn.cursor())
-            found = set()
-            for start in range(0, len(ids), _ID_CHUNK):       # SQLite begrenzt die Zahl der Parameter je Abfrage
-                chunk = ids[start:start + _ID_CHUNK]
-                found.update(row[0] for row in conn.execute(
-                    f"SELECT ID FROM Bookings WHERE {condition} AND ID IN ({','.join('?' * len(chunk))})", params + chunk))
-            return found
-        finally:
-            conn.close()
+        return self._booking_ids_where(ids, self._receivable_reversal_sql)
 
     def find_unbalanced_splits(self, date_from: str, date_to: str):
         """Bankbewegungen im Zeitraum, deren Buchungssätze nicht aufgehen.
@@ -1539,16 +1524,8 @@ class MatchingMixin:
         rows = cursor.fetchall()
         conn.close()
 
-        parents = {}
-        children = {}
-        for bank_id, date, amount, text, account_id, child_amount, coa, counter, form in rows:
-            parents[bank_id] = (date, amount, text)
-            children.setdefault(bank_id, (account_coas.get(account_id), []))[1].append((form, child_amount, coa, counter))
-        sums = {}
-        for bank_id, (parent_coas, entries) in children.items():
-            transit = settled_transit_coa_ids(entries, parent_coas, bank_coa_ids)
-            sums[bank_id] = sum(bank_effect(form, child_amount, coa, counter, parent_coas, bank_coa_ids, transit)
-                                for form, child_amount, coa, counter in entries)
+        parents = {bank_id: (date, amount, text) for bank_id, date, amount, text, *_entry in rows}
+        sums = movement_sums(((row[0], *row[4:]) for row in rows), account_coas, bank_coa_ids)
 
         result = []
         for bank_id, (date, amount, text) in parents.items():
@@ -1619,7 +1596,7 @@ class MatchingMixin:
                         if bank_id not in settlement.covered]
         finally:
             conn.close()
-        first, last = _iso_day(date_from), _iso_day(date_to)
+        first, last = iso_day(date_from), iso_day(date_to)
         elsewhere, elsewhere_out, doubtful, trigger = [], [], [], None
         if first is not None and last is not None:
             incoming, outgoing = _boundary_entries(settlement.merged, first, last)
@@ -1839,7 +1816,6 @@ class MatchingMixin:
             return [e for e in entries
                     if e.id not in already_linked_entry_ids and e.id not in receivable_ids]
 
-        import re
         from difflib import SequenceMatcher
         _TOKEN_DIGITS = re.compile(r'\d{6,}')
         _TOKEN_ALNUM = re.compile(r'[A-Za-z0-9]{6,}')
@@ -1935,33 +1911,17 @@ class MatchingMixin:
             ''', [docnr, bank_date] + receivable_params)
             return [_Cand(*row) for row in cursor.fetchall()]
 
-        # COA des jeweils eigenen Zahlungskontos – nur damit lässt sich unter
-        # mehreren gleichbetragigen Gruppen desselben Tages die richtige
-        # auswählen (Anlagenverkauf: Zahlung über 1810 vs. Umbuchung über 1460).
-        cursor.execute('''
-            SELECT a.ID, c.ID FROM Accounts a
-            JOIN ChartOfAccounts c ON c.AccountNumber = a.SKRAccount
-            WHERE a.SKRAccount IS NOT NULL
-        ''')
-        own_coa_of_account = dict(cursor.fetchall())
+        own_coa_of_account = dict(self._account_coa_rows(cursor))
         account_coas = self._account_coa_sets(cursor)
 
-        def _source_group_match(bank_id, bank_date, bank_amount, account_id):
-            """Eindeutige SourceGroup zu dieser Bankbewegung finden.
-
-            Bedingungen, alle drei zusammen:
-
-            * kein Mitglied ist schon verknüpft,
-            * mindestens ein Mitglied läuft über das SKR-Konto **dieser** Bank,
-            * die Summe der bankwirksamen Mitglieder trifft den Bankbetrag.
-
-            Die Vorauswahl über das eigene Konto grenzt **Alternativen** ein –
-            sie greift bewusst nicht in die Summenbildung ein, die weiterhin
-            über alle Mitglieder der Gruppe läuft.
-            """
+        def _free_source_groups(bank_date, account_id):
+            """Die offenen Quellgruppen dieses Tages, die über das SKR-Konto **dieser** Bank laufen (``own_coa_of_account``), als
+            ``[(Gruppe, Mitglieder)]``: Kein Mitglied hat dieser Lauf schon verknüpft. Nur mit dem eigenen Konto lässt sich unter mehreren gleichbetragigen Gruppen
+            desselben Tages die richtige auswählen (Anlagenverkauf: Zahlung über 1810 vs. Umbuchung über 1460). Die Vorauswahl grenzt **Alternativen**
+            ein – sie greift bewusst nicht in die Summenbildung ein, die weiterhin über alle Mitglieder einer Gruppe läuft."""
             own_coa = own_coa_of_account.get(account_id)
             if own_coa is None:
-                return None
+                return []
             cursor.execute('''
                 SELECT SourceGroup FROM Bookings
                 WHERE BookingType = 'entry' AND ParentBooking_ID IS NULL
@@ -1969,15 +1929,15 @@ class MatchingMixin:
                   AND SourceGroup IS NOT NULL AND SourceGroup != ''
                 GROUP BY SourceGroup
             ''', (bank_date,))
+            groups = [(group, _source_group_members(group)) for (group,) in cursor.fetchall()]
+            return [(group, members) for group, members in groups
+                    if not {m[0] for m in members} & already_linked_entry_ids and any(own_coa in (m[2], m[3]) for m in members)]
+
+        def _source_group_match(bank_id, bank_date, bank_amount, account_id):
+            """Eindeutige SourceGroup zu dieser Bankbewegung finden: die eine offene Gruppe (``_free_source_groups``), deren bankwirksame Mitglieder
+            zusammen den Bankbetrag treffen."""
             hits = []
-            for (group,) in cursor.fetchall():
-                members = _source_group_members(group)
-                if not members:
-                    continue
-                if {m[0] for m in members} & already_linked_entry_ids:
-                    continue
-                if not any(own_coa in (m[2], m[3]) for m in members):
-                    continue
+            for group, members in _free_source_groups(bank_date, account_id):
                 total = _members_effect(members, account_id)
                 if total is not None and abs(total - bank_amount) < 50:
                     hits.append(group)
@@ -2000,24 +1960,7 @@ class MatchingMixin:
             nennen. Trifft auch das nicht, bleibt die Bewegung offen:
             Teilmengen zu suchen hieße raten.
             """
-            own_coa = own_coa_of_account.get(account_id)
-            if own_coa is None:
-                return None
-            cursor.execute('''
-                SELECT SourceGroup FROM Bookings
-                WHERE BookingType = 'entry' AND ParentBooking_ID IS NULL
-                  AND DateBooking = ?
-                  AND SourceGroup IS NOT NULL AND SourceGroup != ''
-                GROUP BY SourceGroup
-            ''', (bank_date,))
-            kandidaten = []
-            for (gruppe,) in cursor.fetchall():
-                members = _source_group_members(gruppe)
-                if not members or {m[0] for m in members} & already_linked_entry_ids:
-                    continue
-                if not any(own_coa in (m[2], m[3]) for m in members):
-                    continue
-                kandidaten.append((gruppe, members))
+            kandidaten = _free_source_groups(bank_date, account_id)
             if len(kandidaten) < 2:
                 return None            # Einzelgruppen erledigt Stufe 0
 

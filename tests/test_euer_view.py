@@ -41,9 +41,9 @@ from db.euer import (COLUMN_ACCOUNT, COLUMN_AMOUNT, COLUMN_NAME, EUER_FILTER_SUF
                      EUER_LINK_TEXT, EUER_OTHER_TEXT, EUER_TITLE, OTHER_HEADING, euer_filename, euer_statement, german_date,
                      range_label)
 from db.reporting import bank_skr_numbers, euer_section
-from export import pdf_euer
-from export.pdf_euer import (BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, LEFT_X, LINES_PER_PAGE, NAME_WIDTH, NAME_X, PAGE_SIZE, RIGHT_X,
-                             ROW_H, ROW_SIZE, TABLE_TOP, generate_euer_pdf, page_layout)
+from export import pdf_euer, pdf_table
+from export.pdf_euer import NAME_WIDTH, NAME_X, SHEET, generate_euer_pdf
+from export.pdf_table import FOOTER_LINE
 from export.pdf_worktime import info_width
 from money import fmt_eur, from_minor, to_minor
 from server.pages import Header1
@@ -58,6 +58,16 @@ from tests.installation import dump, tree
 from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt und der Demobestand)
 from tests.test_bwa_pdf import _cells, _streams
 from tests.test_pdfa import _doc
+
+# Die Maße des Blatts unter den Namen, mit denen die Tests rechnen
+BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, LEFT_X = SHEET.bottom, SHEET.company_y, SHEET.footer_y + FOOTER_LINE, SHEET.footer_y, SHEET.left
+LINES_PER_PAGE, PAGE_SIZE, RIGHT_X, ROW_H, ROW_SIZE = SHEET.lines, SHEET.size, SHEET.right, SHEET.row_height, SHEET.row_size
+TABLE_TOP = SHEET.top
+
+
+def page_layout(heights):
+    return pdf_table.page_layout(heights, SHEET.lines)
+
 
 BANKS = {1600, 1800, 1810}
 HOSTILE = '<script>alert(1)</script>"x'
@@ -456,7 +466,7 @@ def test_the_page_shows_the_submenu_the_menu_row_and_the_table(tmp_db):
     years = re.findall(r"onclick=\"window\.location\.href='(/euer\?[^']*)'\">(\d{4})</button>", page)
     assert years == [(f'/euer?from={year}-01-01&to={year}-12-31', str(year)) for year in (2026, 2025, 2024, 2023, 2022)]
     assert f'{EUER_TITLE} – 2026</h3>' in page and EUER_HINT_TEXT in page and EUER_OTHER_TEXT in page and 'warnColor' not in page
-    assert 'onclick="euerPdf()"' in page
+    assert 'onclick="reportFile(\'pdf\')"' in page
     rows = table_rows(page)
     assert rows[0] == f'{COLUMN_ACCOUNT} | {COLUMN_NAME} | {COLUMN_AMOUNT}' == 'Konto | Bezeichnung | Saldo €'
     assert rows[1:6] == ['Einnahmen', '3806 | Umsatzsteuer 19% | 40,00', '3806 | Umsatzsteuer 19% | 19,00',
@@ -529,7 +539,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar EUER_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -538,7 +548,7 @@ def test_the_pdf_address_stands_only_in_the_script_block(tmp_db):
     some_books(tmp_db)
     page = _page(tmp_db, EuerQuery('2026-03-01', '2026-03-31'))
     assert '/euer/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    data = re.search(r'var EUER_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/euer/pdf?from=2026-03-01&to=2026-03-31'}
 
 

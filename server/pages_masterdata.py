@@ -15,6 +15,7 @@ from money import fmt_eur
 from tax_groups import pct_text
 from . import masks
 from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number, is_iban
+from .pages import Footer, Header1, Header2, Header3, script_json
 
 BUSINESS_ONLY_HINT = ('Auf einem reinen Geschäftskonto werden Kontoauszüge vollständig importiert; einzelne private Umsätze '
                       'bucht man als Privatentnahme oder -einlage. Ohne den Haken (gemischt genutztes Konto) lassen sich '
@@ -26,22 +27,6 @@ SKR_OPTION_UNKNOWN = 'nicht im Kontenrahmen'     # hinter der Nummer, die das Ko
 SKR_LIST_MISSING = 'kein Konto im Kontenrahmen'  # Liste: ein Konto ohne Nummer
 SKR_LIST_UNKNOWN = '{n} nicht im Kontenrahmen'   # Liste: eine Nummer, die der Kontenrahmen nicht kennt
 IBAN_LIST_HINT = 'keine gültige IBAN'            # Liste: Sie stünde so auf den Rechnungen (``handlers.is_iban``)
-
-def Header1(active_page=None):
-    from server.pages import Header1 as BaseHeader1
-    return BaseHeader1(active_page)
-
-def Header2(content=""):
-    from server.pages import Header2 as BaseHeader2
-    return BaseHeader2(content)
-
-def Header3(content=""):
-    from server.pages import Header3 as BaseHeader3
-    return BaseHeader3(content)
-
-def Footer():
-    from server.pages import Footer as BaseFooter
-    return BaseFooter()
 
 
 def _dashboard_card(db: Database, query) -> str:
@@ -345,7 +330,6 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
     '''
 
     if error:
-        from server.pages import script_json
         # error kommt aus der Adresse: nur als JSON in den Skriptblock
         s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
               f"appMsg({script_json(error)},'error');}});</script>")
@@ -356,7 +340,6 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
 def PageArticleEdit(db: Database, article_id):
     """Delegiert an PageArticles mit gesetzter Edit-ID."""
     return PageArticles(db, edit_article_id=article_id)
-
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -496,7 +479,6 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     if not msg:
         msg, msg_type = _added_flash(added)
     if msg:
-        from server.pages import script_json
         # msg kommt aus der Adresse: nur als JSON in den Skriptblock (script_json maskiert
         # auch </script>), nie von Hand in eine JS-Zeichenkette gesetzt
         s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
@@ -768,7 +750,6 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     if error:
-        from server.pages import script_json
         # error kommt aus der Adresse: nur als JSON in den Skriptblock
         s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
               f"appMsg({script_json(error)},'error');}});</script>")
@@ -926,7 +907,6 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
 
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     if err:
-        from server.pages import script_json
         s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
               'appMsg(' + script_json(err) + ',"error");});</script>')
     s += Footer()

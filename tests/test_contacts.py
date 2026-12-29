@@ -210,6 +210,28 @@ class TestAbbreviationUniqueConstraint:
 # Handler-Ebene: Duplikat → 303 + error-Parameter, keine Exception
 # ─────────────────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize('entity_type', ['company', 'person'])
+@pytest.mark.parametrize('given, stored', [('', 'DE'), (None, 'DE'), ('AT', 'AT')])
+def test_an_address_without_a_country_is_german(tmp_db, entity_type, given, stored):
+    """Ohne Land steht „DE“ an der Anschrift – beim Anlegen und beim Ändern."""
+    fields = dict(contact_type='customer', entity_type=entity_type, display_name='Probe', company_name='Probe GmbH', first_name='Max',
+                  last_name='Mustermann', street='Kundenweg 5', postal_code='54321', city='Kundenhausen')
+
+    def country(contact_id):
+        conn = tmp_db._get_connection()
+        try:
+            return conn.execute('SELECT Country FROM ContactAddresses WHERE ContactID = ?', (contact_id,)).fetchall()
+        finally:
+            conn.close()
+
+    contact_id = tmp_db.insert_contact(**fields, country=given)
+    assert country(contact_id) == [(stored,)]
+    tmp_db.update_contact(contact_id, **fields, country='CH')
+    assert country(contact_id) == [('CH',)]
+    tmp_db.update_contact(contact_id, **fields, country=given)
+    assert country(contact_id) == [(stored,)]
+
+
 class TestHandlerAbbreviationDuplicate:
     """Handler sollen bei doppeltem Kürzel einen Redirect mit ?error=... liefern,
     statt den IntegrityError ungefangen durchzureichen."""

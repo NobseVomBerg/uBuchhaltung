@@ -4,8 +4,7 @@
 """Gemeinsame Bausteine der Tabellen-PDFs (2.5.16, ``export/pdf_table.py``) – und die Zusage, dass das PDF der betriebswirtschaftlichen
 Auswertung dabei dasselbe geblieben ist.
 
-``pdf_bwa`` hat seine Bausteine (Text bereinigen, messen, kürzen, Zelle, Linie, Seitenverteilung) an ``pdf_table`` abgegeben und ruft sie über
-dünne Hüllen auf. Die SHA-256-Schnappschüsse (``OPS_SNAPSHOTS``) halten die Operationen aller Seiten von zehn Berichten fest, genommen am
+``pdf_bwa`` hat seine Bausteine (Text bereinigen, messen, kürzen, Zelle, Linie, Seitenverteilung, Kopf und Fuß) an ``pdf_table`` abgegeben. Die SHA-256-Schnappschüsse (``OPS_SNAPSHOTS``) halten die Operationen aller Seiten von zehn Berichten fest, genommen am
 Stand 2.5.14 VOR dem Herausziehen – darunter ein mehrseitiger mit 120 Konten, Beträge an der Spaltenkante, Namen mit Klammern, Rückstrichen,
 Steuerzeichen und überlange Namen. Weicht ein Zeichen ab, ist der Code zu ändern, nie der Schnappschuss.
 
@@ -29,18 +28,12 @@ COMPANY = 'Eigene Firma GmbH'
 
 
 # ═══ Schnappschuss: pdf_bwa gibt dasselbe aus ═════════════════════════════════
-def _ops_of(report, with_accounts, company):
-    """Alle Operationen aller Seiten, verteilt wie in ``generate_bwa_pdf``."""
-    blocks = pdf_bwa._rows(report, with_accounts)
-    layout = pdf_bwa.page_layout([len(block) for block in blocks])
-    rows = [row for block in blocks for row in block]
-    ops, first = [], 0
-    for number, heights in enumerate(layout, start=1):
-        count = sum(heights)
-        ops.append(f'--- Seite {number} von {len(layout)}')
-        ops += pdf_bwa._page_ops(report, rows[first:first + count], number, len(layout), company, CREATED)
-        first += count
-    return '\n'.join(ops)
+def _ops_of(monkeypatch, report, with_accounts, company):
+    """Alle Operationen aller Seiten, wie ``generate_bwa_pdf`` sie an den PDF-Bau gibt."""
+    pages = []
+    monkeypatch.setattr(pdf_table, 'build_multi_page_pdf', lambda streams, **_kw: pages.extend(streams))
+    pdf_bwa.generate_bwa_pdf(report, with_accounts, company, CREATED)
+    return '\n'.join('\n'.join([f'--- Seite {number} von {len(pages)}', *ops]) for number, ops in enumerate(pages, start=1))
 
 
 def _rows(number, count, first=1, prefix='Konto'):
@@ -88,21 +81,11 @@ def test_the_cases_and_the_snapshots_name_the_same_reports():
 
 
 @pytest.mark.parametrize('case', sorted(OPS_CASES))
-def test_the_bwa_pdf_prints_what_it_printed_before_the_blocks_moved_to_pdf_table(case, tmp_db):
+def test_the_bwa_pdf_prints_what_it_printed_before_the_blocks_moved_to_pdf_table(case, tmp_db, monkeypatch):
     some_books(tmp_db)
     build, with_accounts, company = OPS_CASES[case]
-    text = _ops_of(build(tmp_db), with_accounts, company)
+    text = _ops_of(monkeypatch, build(tmp_db), with_accounts, company)
     assert hashlib.sha256(text.encode('utf-8')).hexdigest() == OPS_SNAPSHOTS[case], case
-
-
-def test_the_bwa_wrappers_call_the_shared_blocks_with_their_own_geometry():
-    assert pdf_bwa._clean('a\nb\x00c') == pdf_table.clean('a\nb\x00c') == 'a b c'
-    assert pdf_bwa._width('Summe', 7.5, '/F2') == pdf_table.width('Summe', 7.5, '/F2')
-    assert pdf_bwa._width('Summe', 7.5, '/F1') == pdf_table.width('Summe', 7.5, '/F1')
-    assert pdf_bwa._fit('W' * 400, 100, 7) == pdf_table.fit('W' * 400, 100, 7, pdf_bwa.MAX_LABEL_CHARS)
-    assert pdf_bwa._cell(100, 50, 'x', right=True)[-1] == pdf_table.cell(100, 50, 'x', '/F1', pdf_bwa.ROW_SIZE, right=True)[-1]
-    assert pdf_bwa._line(40) == pdf_table.hline(40, pdf_bwa.LEFT_X, pdf_bwa.RIGHT_X)
-    assert pdf_bwa.page_layout([3, 50, 7, 90]) == pdf_table.page_layout([3, 50, 7, 90], pdf_bwa.LINES_PER_PAGE)
 
 
 # ═══ page_layout ══════════════════════════════════════════════════════════════

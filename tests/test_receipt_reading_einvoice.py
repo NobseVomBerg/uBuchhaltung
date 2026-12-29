@@ -1127,7 +1127,7 @@ def test_from_dict_does_not_share_the_callers_structures():
 def test_the_package_imports_nothing_from_server_or_db_and_touches_no_files_or_network():
     forbidden = {'server', 'db', 'sqlite3', 'socket', 'subprocess', 'shutil', 'tempfile', 'urllib', 'http', 'ssl', 'ftplib',
                  'smtplib', 'pathlib', 'multiprocessing', 'threading'}
-    sources = sorted((ROOT / 'receipt_reading').glob('*.py')) + [ROOT / 'importers' / 'safe_xml.py']
+    sources = sorted((ROOT / 'receipt_reading').glob('*.py')) + [ROOT / 'importers' / 'safe_xml.py', ROOT / 'export' / 'vat_ids.py']
     assert len(sources) >= 5
     for path in sources:                                                     # auch ``isolated.py`` startet nichts selbst: Das tut der gemeinsame Läufer ``childproc``
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):

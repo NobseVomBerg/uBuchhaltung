@@ -415,7 +415,7 @@ def test_the_first_name_found_stays_and_a_zero_sum_account_is_listed_but_not_sho
     [account] = report.line('misc_costs').accounts
     assert account.name == 'Name im Monat' and account.values == {'month': 0, 'ytd': to_minor(5)}
     only_zero = report_from([(6815, 'Bürobedarf', -10.0), (6815, 'Bürobedarf', 10.0)])
-    assert account_numbers(only_zero, 'misc_costs') == [6815] and visible_accounts(only_zero, only_zero.line('misc_costs')) == []
+    assert account_numbers(only_zero, 'misc_costs') == [6815] and visible_accounts(only_zero.line('misc_costs')) == []
 
 
 def test_an_account_without_a_group_stands_under_not_assigned_and_counts(monkeypatch):
@@ -728,12 +728,12 @@ def test_the_accounts_are_closed_at_first_and_belong_to_their_line(tmp_db):
     some_books(tmp_db)
     dom = Dom(PageBwa(tmp_db, BwaQuery(2026, 3, 'vorjahr')))
     children = [attrs for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '')]
-    assert children and all('hidden' in attrs and attrs['data-bwa-parent'] for attrs in children)
-    parents = {attrs['data-bwa-parent'] for attrs in children}
+    assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
+    parents = {attrs['data-report-parent'] for attrs in children}
     heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
-    assert heads == {f"bwaToggle('{key}')" for key in parents}
-    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('bwa-icon-')}
-    assert icons == {f'bwa-icon-{key}' for key in parents}
+    assert heads == {f"reportToggle('{key}')" for key in parents}
+    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
+    assert icons == {f'report-icon-{key}' for key in parents}
 
 
 def test_the_variant_stays_in_the_row_of_the_pdf_button_and_not_in_the_menu_row(tmp_db):
@@ -742,9 +742,9 @@ def test_the_variant_stays_in_the_row_of_the_pdf_button_and_not_in_the_menu_row(
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'), '2026-01-01', '2026-12-31', datetime.date(2026, 11, 21))
     menu_row = page[page.index("<div class='header3'>"):page.index('<div class="rectRounded">')]
     assert '<select' not in menu_row and '<form' not in menu_row and 'coloredButton' not in menu_row
-    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" onclick="bwaPdf()">'):
+    row = page[page.index('<div class="rowWithObjects"><button type="button" class="coloredButton bg-blue btn-sm" onclick="reportFile(\'pdf\')">'):
                page.index('<div class="splitScroll">')]
-    assert row.count('<form') == 1 and row.count('<select') == 1 and row.index('bwaPdf()') < row.index('<form')
+    assert row.count('<form') == 1 and row.count('<select') == 1 and row.index('>PDF</button>') < row.index('<form')
     dom = Dom(row)
     assert dom.one('input', type='hidden', name='from')['value'] == '2026-01-01' and dom.one('input', type='hidden', name='to')['value'] == '2026-12-31'
 
@@ -771,7 +771,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                    # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar BWA_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -780,7 +780,7 @@ def test_the_pdf_address_stands_only_in_the_script_block(tmp_db):
     some_books(tmp_db)
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'))
     assert '/bwa/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    data = re.search(r'var BWA_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/bwa/pdf?year=2026&month=3&variant=jahr', 'csv': '/bwa/csv?year=2026&month=3&variant=jahr'}       # seit 2.6.8 auch die CSV
 
 

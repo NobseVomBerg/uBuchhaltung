@@ -17,88 +17,39 @@ Menüzeile ist ``period_filter_widget`` mit Monatsknöpfen der Art ``always``. N
 Adresse, das PDF liest ``year``, ``month`` und ``variant`` streng (``pages_bwa.read_pdf_query``): ein Schlüssel, der mehrfach vorkommt, ist ungültig.
 Jeder Wert aus Datenbank oder Adresse steht maskiert im HTML (``html.escape``); die Daten des Skripts gehen über ``script_json``.
 """
-import html as _html
 
 from db import Database
-from db.bwa import block_headers, month_label
+from db.bwa import month_label, visible_accounts
 from db.liquidity import (BALANCED_TEXT, HINT_TEXT, MEMO, METHOD_TEXT, RESULT, ROUNDING_TEXT, SIGN_TEXT, SUM, TITLE, TRANSFER_TEXT, UNASSIGNED_TEXT,
                           UNBALANCED_TEXT, VARIANT_LABELS, LiquidityLine, LiquidityReport, account_label, balanced, block_size, cells, column_labels,
-                          line_label, rounding_remainder, visible, visible_accounts)
-from .pages import Footer, Header1, Header2, Header3, script_json
-from .pages_bwa import BwaQuery, report_period, reports_period_row, reports_submenu, variant_form
+                          line_label, rounding_remainder, visible)
+from .pages import Footer, Header1, Header2, Header3, esc as _esc
+from .pages_bwa import (ACCOUNTS_BOX, TOGGLE_ALL_BUTTON, BwaQuery, account_row, block_heads, choice_form, file_buttons, group_row, numbers, report_period,
+                        report_script, reports_period_row, reports_submenu)
 
 LIQUIDITY_PDF_FAILED_TEXT = 'Die Liquiditätsrechnung ließ sich nicht als PDF erstellen.'
-
-
-def _esc(value) -> str:
-    """Wert aus Datenbank oder Adresse für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
-
-
-# Aufklappen der Konten unter einer Zeile: Die Konten sind Zeilen mit data-liq-parent, das Symbol hat die ID liq-icon-<Schlüssel>.
-# Nur var und function, Werte nur über textContent und Eigenschaften.
-LIQUIDITY_JS = '''
-function liqPdf() {
-  var box = document.getElementById('liqAccounts');
-  appDownload(LIQUIDITY_DATA.pdf + '&accounts=' + (box && box.checked ? '1' : '0'));
-}
-function liqSetGroup(key, open) {
-  var rows = document.querySelectorAll('tr[data-liq-parent="' + key + '"]');
-  for (var i = 0; i < rows.length; i++) { rows[i].hidden = !open; }
-  var icon = document.getElementById('liq-icon-' + key);
-  if (icon) { icon.textContent = open ? '\\u25BC' : '\\u25B6'; }
-}
-function liqToggle(key) {
-  var first = document.querySelector('tr[data-liq-parent="' + key + '"]');
-  liqSetGroup(key, !!first && first.hidden);
-}
-function liqToggleAll() {
-  var icons = document.querySelectorAll('.split-toggle-icon[id^="liq-icon-"]');
-  var open = false;
-  for (var i = 0; i < icons.length; i++) {
-    var first = document.querySelector('tr[data-liq-parent="' + icons[i].id.substring(9) + '"]');
-    if (first && first.hidden) { open = true; }
-  }
-  for (var j = 0; j < icons.length; j++) { liqSetGroup(icons[j].id.substring(9), open); }
-}
-'''
-
-
-def _numbers(texts) -> str:
-    return ''.join(f'<td class="num">{_esc(text)}</td>' for text in texts)
 
 
 def _line_rows(report: LiquidityReport, line: LiquidityLine) -> str:
     """Die Zeile und – hinter ihr, zugeklappt – ihre Konten."""
     key = _esc(line.key)
-    label = _esc(line_label(report, line))
-    values = _numbers(cells(report, line.values))
+    label = line_label(report, line)
+    values = numbers(cells(report, line.values))
     if line.kind in (SUM, RESULT):
         css = 'bwaSum bwaResult' if line.kind == RESULT else 'bwaSum'
-        return f'<tr class="{css}"><td>{label}</td>{values}</tr>'
+        return f'<tr class="{css}"><td>{_esc(label)}</td>{values}</tr>'
     if line.kind == MEMO:
-        return f'<tr class="hint"><td>{label}</td>{values}</tr>'
-    accounts = visible_accounts(report, line)
+        return f'<tr class="hint"><td>{_esc(label)}</td>{values}</tr>'
+    accounts = visible_accounts(line)
     warn = ' class="warnColor"' if line.key == 'unassigned' and any(line.values.values()) else ''
-    if accounts:
-        row = (f'<tr class="group-row" onclick="liqToggle(\'{key}\')"><td>'
-               f'<span class="split-toggle-icon" id="liq-icon-{key}">▶</span> {label}</td>{values}</tr>')
-    else:
-        row = f'<tr{warn}><td><span class="split-toggle-icon bwaNoIcon">▶</span> {label}</td>{values}</tr>'
+    row = group_row(key, label, values, bool(accounts), row_class=warn)
     for account in accounts:
-        row += (f'<tr class="child-row" data-liq-parent="{key}" hidden><td>{_esc(account_label(account))}</td>'
-                f'{_numbers(cells(report, account.values))}</tr>')
+        row += account_row(key, f'<td>{_esc(account_label(account))}</td>{numbers(cells(report, account.values))}')
     return row
 
 
 def _table(report: LiquidityReport) -> str:
-    first_block, second_block = block_headers(report)
-    size = block_size(report)
-    s = '<table class="bwaTable"><thead>'
-    s += (f'<tr><th></th><th class="bwaBlock" colspan="{size}">{_esc(first_block)}</th>'
-          f'<th class="bwaBlock" colspan="{size}">{_esc(second_block)}</th></tr>')
-    s += '<tr><th>Position</th>' + ''.join(f'<th class="num">{_esc(label)}</th>' for label in column_labels(report)) + '</tr>'
-    s += '</thead><tbody>'
+    s = block_heads(report, block_size(report), column_labels(report))
     for line in report.lines:
         if visible(report, line):
             s += _line_rows(report, line)
@@ -132,16 +83,11 @@ def PageLiquidity(db: Database, query: BwaQuery, date_from: str | None = None, d
     s += f'<h3>{_esc(TITLE)} – {_esc(month_label(query.year, query.month))}</h3>'
     s += f'<p class="hint">{_esc(HINT_TEXT)} {_esc(SIGN_TEXT)}</p>'
     s += f'<p class="hint">{_esc(METHOD_TEXT)}</p>'
-    s += ('<div class="rowWithObjects">'
-          '<button type="button" class="coloredButton bg-blue btn-sm" onclick="liqPdf()">PDF</button>'
-          '<label><input type="checkbox" id="liqAccounts" checked> mit Kontennachweis</label>'
-          '<button type="button" class="coloredButton bg-gray btn-sm" onclick="liqToggleAll()">Alle Konten auf-/zuklappen</button>'
-          + variant_form('/liquiditaet', date_from, date_to, query.variant, VARIANT_LABELS) +
-          '</div>')
+    s += ('<div class="rowWithObjects">' + file_buttons('pdf') + ACCOUNTS_BOX + TOGGLE_ALL_BUTTON
+          + choice_form('/liquiditaet', date_from, date_to, 'Darstellung', 'variant', VARIANT_LABELS, query.variant) + '</div>')
     s += f'<div class="splitScroll">{_table(report)}</div>'          # in einem schmalen Fenster rollt die Tabelle in sich
     s += _reconciliation(report)
     s += '</div>'
-    pdf_url = f'/liquiditaet/pdf?year={query.year}&month={query.month}&variant={query.variant}'
-    s += f'<script>\nvar LIQUIDITY_DATA = {script_json({"pdf": pdf_url})};{LIQUIDITY_JS}</script>'
+    s += report_script(pdf=f'/liquiditaet/pdf?year={query.year}&month={query.month}&variant={query.variant}')
     s += Footer()
     return s

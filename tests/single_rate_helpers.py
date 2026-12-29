@@ -643,17 +643,17 @@ class Scenario:
     def _pinned_protocol(self):
         """Solange die Berichtigung läuft: Bevor ``handlers`` das Dokument der neuen Fassung erzeugt, bekommen die Protokollzeilen feste
         Zeitpunkte (siehe Modul-Docstring) – der Versand am 18.03., die Berichtigung am 20.05.2025."""
-        original = handlers._generate_corrected_documents
+        original = handlers._generate_new_documents
 
-        def pinned(db, invoice_id):
+        def pinned(db, invoice_id, *texts):
             with contextlib.closing(sqlite3.connect(db.db_name)) as con:
                 con.execute("UPDATE InvoiceCorrections SET ChangedAt = CASE Action WHEN 'correct' THEN '2025-05-20 10:00:00' "
                             "ELSE '2025-03-18 10:00:00' END WHERE InvoiceID = ?", (invoice_id,))
                 con.execute("UPDATE Invoices SET SentAt = '2025-03-18 10:00:00' WHERE ID = ?", (invoice_id,))
                 con.commit()
-            return original(db, invoice_id)
+            return original(db, invoice_id, *texts)
 
-        with mock.patch.object(handlers, '_generate_corrected_documents', pinned):
+        with mock.patch.object(handlers, '_generate_new_documents', pinned):
             yield
 
     # ── festhalten ───────────────────────────────────────────────────────────
