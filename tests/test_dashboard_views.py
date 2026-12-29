@@ -31,6 +31,7 @@ from server.pages_dashboard import (
     DEFAULT_VIEW, VIEWS, PageDashboard, Plot, _nice_ticks, load_dashboard_data, pct_change, previous_period, valid_view,
 )
 from tests.document_helpers import make_books
+from tests.dom_helpers import script_file, script_names
 from tests.entry_form_helpers import D1, D2, bank_account, cash_account_id, coa, execute
 from tests.http_client import get
 from tests.shortcuts import dashboard
@@ -161,7 +162,7 @@ def page(db, view, date_from=D1, date_to=D2, accounts=None, today=TODAY):
 def body(html):
     """Der Inhalt einer Ansicht: vom Raster bis vor das Skript der Kontenauswahl."""
     start = html.index('<div class="grid4Cols gridMain dashView')
-    return html[start:html.index('<script>', start)]
+    return html[start:html.index('<script', start)]
 
 
 def new_boxes(html):
@@ -392,7 +393,7 @@ def test_every_value_from_the_database_is_escaped(w, view):
 def test_the_account_choice_and_the_year_buttons_stay_on_the_dashboard(w, view):
     html = page(w.db, view, accounts=[w.giro])
 
-    assert "let url = '/dashboard?from=' + f + '&to=' + t;" in html and html.count('function _buildDashURL()') == 1
+    assert "let url = '/dashboard?from=' + f + '&to=' + t;" in script_file('dashboard') and script_names(html).count('dashboard') == 1
     assert f'/dashboard?from=2026-01-01&to=2026-12-31&acct={w.giro}' in html
     assert 'dashboard-entwurf' not in html and 'Entwurf' not in html
 

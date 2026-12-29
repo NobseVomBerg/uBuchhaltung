@@ -39,6 +39,7 @@ from tests.document_helpers import (CUSTOMER, INVOICE_NUMBER, PDF, PDF_PATH, QUO
                                     add_document, document_files, make_books, post_action, post_json,
                                     read_file, row, scalar, set_column, state, store_pdf, user_dir,
                                     write_file)
+from tests.dom_helpers import inlined
 from tests.http_client import FOREIGN_ORIGIN, TIMEOUT, KeepAlive, get, own_origin, post, send
 
 XML = b'<?xml version="1.0"?><Invoice>abgelegt</Invoice>'
@@ -245,10 +246,9 @@ def test_convert_without_token_or_from_a_foreign_origin_is_403_and_changes_nothi
 
 
 def test_convert_buttons_post_through_the_helper_that_adds_the_token(books):
-    # Beide Skripte (Liste und Formular) rufen appPost mit dem Feld auf – kein selbst gebautes
-    # Formular ohne CSRF-Feld
-    html = PageQuote(books.db, {}, books.quote)
-    assert re.findall(r"appPost\('/quote/convert', \{quote_id: (\w+)\}\)", html) == ['quoteId', 'id']
+    # Liste und Formular rufen dieselbe Funktion, sie ruft appPost mit dem Feld auf – kein selbst gebautes Formular ohne CSRF-Feld
+    html = inlined(PageQuote(books.db, {}, books.quote))
+    assert re.findall(r"appPost\('/quote/convert', \{quote_id: (\w+)\}\)", html) == ['id']
     assert "f.action = '/quote/convert'" not in html and "f.action='/quote/convert'" not in html
     # Der Helfer im Seitenfuß hängt die Felder und das Token (Meta-Tag) an das Formular
     assert 'function appPost(url, fields)' in html

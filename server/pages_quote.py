@@ -19,10 +19,10 @@ from money import fmt_eur
 from export.einvoice_model import unit_display
 from export.invoice_files import stored_invoice_path
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, logo_url, script_json
-from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, _json_for_script, add_rows_html, article_json,
+from .pages import Header1, Header2, Header3, Footer, logo_url, message, script
+from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, add_rows_html, article_json,
                             description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
-                            outdated_parts, outdated_text, saved_state_script)
+                            outdated_parts, outdated_text, saved_state_texts)
 from .richtext import sanitize_richtext
 
 
@@ -134,52 +134,12 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             s += "</td></tr>"
         s += "</table>"
 
-    s += '''
-    <script>
-        function handleQuotePDF(quoteId, pdfExists) {
-            if (docOpenBlocked(quoteId, true)) return;
-            function _do() {
-                const viewer = window.open('about:blank', '_blank');  // im Klick-Kontext -> kein Popup-Blocker
-                fetch('/quote/pdf_generate?id=' + quoteId, {method: 'POST'})
-                    .then(r => r.json())
-                    .then(d => {
-                        appMsg(d.success ? ('PDF erstellt: ' + d.filename + (d.warning ? ' (' + d.warning + ')' : '')) : ('Fehler: ' + (d.error || '?')), d.success ? (d.warning ? 'warn' : 'success') : 'error');
-                        if (d.success && viewer) viewer.location = '/quote/pdf_download?id=' + quoteId + '&inline=1';
-                        else if (viewer) viewer.close();
-                    })
-                    .catch(e => { if (viewer) viewer.close(); appMsg('Fehler: ' + e, 'error'); });
-            }
-            if (pdfExists) {
-                appConfirm('PDF existiert bereits. Überschreiben und neu generieren?', _do);
-            } else {
-                _do();
-            }
-        }
-        function convertQuote(quoteId) {
-            appConfirm('Aus diesem Angebot eine Rechnung erstellen? Das Angebot wird als "Umgewandelt" markiert.', function() {
-                appPost('/quote/convert', {quote_id: quoteId});
-            });
-        }
-        function deleteQuote(quoteId) {
-            appConfirmPost('/quote/delete?id=' + quoteId, 'Angebot wirklich löschen?');
-        }
-        function applyQuoteFilters() {
-            const status = document.getElementById('statusFilter').value;
-            const search = document.getElementById('searchQuery').value;
-            const p = new URLSearchParams();
-            if (status && status !== 'all') p.append('status', status);
-            if (search) p.append('search', search);
-            window.location.href = '/quote' + (p.toString() ? '?' + p.toString() : '');
-        }
-    </script>
-    '''
+    s += script('quotes')
     s += '</div><!-- Ende gridLeftCol -->'
     s += '<div class="gridRightCol" style="order:2">'
     s += _quote_form_html(db, quote_id)
     s += '</div><!-- Ende gridRightCol --></div><!-- Ende grid2Cols -->'
-    if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+    s += message(err)
     s += Footer()
     return s
 
@@ -471,181 +431,9 @@ def _quote_form_html(db: Database, quote_id=None):
     art_dict = {str(a[0]): article_json(a) for a in articles}
 
     s += mixed_tax_script(choices)
-    s += '<script>\n'
-    s += 'const ownCompaniesData = ' + _json_for_script(own_dict) + ';\n'
-    s += 'const customersData = ' + _json_for_script(cust_dict) + ';\n'
-    s += 'const articlesData = ' + _json_for_script(art_dict) + ';\n'
-    s += '''
-        if (!document.getElementById('quote_date').value) {
-            document.getElementById('quote_date').value = docToday();
-        }
-        const isEditMode = document.getElementById('is_edit_mode').value === 'true';
-
-        function updateOwnCompany() {
-            const id = document.getElementById('own_company_select').value;
-            const logo = document.getElementById('company_logo');
-            const sender = document.getElementById('sender_line');
-            if (!id) { logo.src=''; logo.style.display='none'; sender.textContent='Eigene Adresse in Kontakte anlegen (Typ: own)'; return; }
-            const c = ownCompaniesData[id];
-            if (!c) return;
-            if (c.logo) { logo.src=c.logo; logo.style.display=''; } else { logo.src=''; logo.style.display='none'; }
-            const dn = c.company || c.name;
-            sender.textContent = dn + ' · ' + c.street + ' · ' + c.postal + ' ' + c.city;
-        }
-        function updateCustomerAddress() {
-            const id = document.getElementById('customer_select').value;
-            const disp = document.getElementById('customer_address_display');
-            const num = document.getElementById('customer_number');
-            if (!id) { disp.textContent=''; num.value=''; return; }
-            const c = customersData[id];
-            if (!c) return;
-            const dn = c.company || c.name;
-            let a = dn + '\\n';
-            if (c.address_line1) a += c.address_line1 + '\\n';
-            if (c.street) a += c.street + '\\n';
-            if (c.postal || c.city) a += (c.postal + ' ' + c.city).trim();
-            disp.textContent = a; num.value = c.customer_number;
-        }
-
-        document.getElementById('tax_rate').addEventListener('input', calculateTotals);
-        document.querySelectorAll('.invoice-item-row').forEach(attachCalculationListeners);
-        calculateTotals();
-        artMark();
-        updateOwnCompany();
-        if (isEditMode) { updateCustomerAddress(); }
-
-        // Was die Maske aus ihren Feldern ableitet, neu bestimmen
-        function docRefresh() {
-            updateOwnCompany();
-            updateCustomerAddress();
-            mixHeadChange();                   // der Satz im Kopf und alle Summen
-            artMark();
-        }
-
-        function saveQuote(){
-            const quoteId = document.getElementById('quote_id').value;
-            const isEdit = quoteId !== '';
-            const status = document.getElementById('quote_status_value')?.value || 'draft';
-            const ownId = document.getElementById('own_company_select').value;
-            if (!ownId) { showMessage('Bitte eigene Firma auswählen.', 'error'); return; }
-            const custId = document.getElementById('customer_select').value;
-            if (!custId) { showMessage('Bitte Kunde auswählen.', 'error'); return; }
-            const number = document.getElementById('quote_number').value.trim();
-            if (!number) { showMessage('Bitte Angebotsnummer eingeben.', 'error'); return; }
-            const date = document.getElementById('quote_date').value;
-            if (!date) { showMessage('Bitte Angebotsdatum wählen.', 'error'); return; }
-            // Leistungsdatum und Ende des Leistungszeitraums sind freiwillig; ein Ende braucht einen Beginn und liegt nicht davor (der Server prüft es ebenso)
-            const deliveryDate = document.getElementById('delivery_date').value;
-            const serviceDateEnd = document.getElementById('service_date_end').value;
-            if (serviceDateEnd && (!deliveryDate || serviceDateEnd < deliveryDate)) {
-                showMessage(__SERVICE_PERIOD_MESSAGE__, 'error');
-                document.getElementById('service_date_end').focus();
-                return;
-            }
-            // Steuersatz NaN-sicher lesen (0% darf nicht zu 19% werden).
-            // Kleinunternehmer (§19): keine USt -> effektiver Satz 0, Flag showTax=false.
-            const showTax = document.getElementById('show_tax').checked;
-            const _tr = parseFloat(document.getElementById('tax_rate').value);
-            const taxRate = showTax ? (isNaN(_tr) ? 19 : _tr) : 0;
-            // Steuersatz je Position: Jede Position schickt den Satz ihrer Auswahl, dazu kommt taxMode; ohne das Häkchen bleibt alles, wie es war
-            const mixed = mixOn();
-            if (!docRowsReady()) return;
-            const items = [];
-            document.querySelectorAll('.invoice-item-row').forEach((row,i)=>{
-                const desc = rowText(row);
-                if (!desc.trim()) return;
-                const item = {
-                    position: i+1,
-                    quantity: rowQuantity(row),
-                    unit: row.querySelector('.item-unit').value,
-                    description: desc,
-                    unitPrice: rowPrice(row),
-                    taxRate: mixed ? mixRowRate(row) : taxRate
-                };
-                // Ein Steuersatz aus den Stammdaten, den der Satz allein nicht trägt, geht mit seiner ID mit (als letzter Schlüssel der Position)
-                if (mixed && mixRowEntry(row) !== null) item.taxRateId = mixRowEntry(row);
-                items.push(item);
-            });
-            if (!items.length) { showMessage('Bitte mindestens eine Position hinzufügen.', 'error'); return; }
-            const data = {
-                quoteNumber: number, quoteDate: date,
-                customerId: parseInt(custId), ownCompanyId: parseInt(ownId),
-                validUntil: document.getElementById('valid_until').value || null,
-                deliveryDate: deliveryDate || null,
-                serviceDateEnd: serviceDateEnd || null,
-                introText: document.getElementById('intro_text_editor').innerHTML || null,
-                closingText: document.getElementById('closing_text_editor').innerHTML || null,
-                taxRate: taxRate/100, showTax: showTax, status: status, items: items,
-                // Die vorgeschlagene Nummer: bleibt sie unverändert, vergibt der Server beim Speichern frisch
-                numberSuggestion: isEdit ? null : (document.getElementById('number_suggestion').value || null)
-            };
-            if (mixed) data.taxMode = 'mixed';
-            if (isEdit) {
-                data.quoteId = parseInt(quoteId);
-                data.loadedState = document.getElementById('loaded_state').value;
-            } else {
-                data.maskId = document.getElementById('mask_id').value;
-            }
-            // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
-            if (!mixed && showTax && mixHeadEntry() !== null) data.taxRateId = mixHeadEntry();
-            if (docSending) return;
-            docSending = true;
-            const sent = docState();
-            fetch('/quote/save', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)})
-                .then(r=>r.json())
-                .then(d=>{
-                    docSending = false;
-                    if (docAgain(d, 'ein Angebot', saveQuote)) return;
-                    if (!d.success) { showMessage('Fehler beim Speichern: '+(d.error||'?'), 'error'); return; }
-                    docSaved(sent, function() {
-                        if (d.quote_number) document.getElementById('quote_number').value = d.quote_number;
-                        // Ein zweites Speichern, bevor neu geladen ist, ändert dieses Angebot, statt ein weiteres anzulegen
-                        document.getElementById('quote_id').value = String(d.quote_id);
-                        if (d.loadedState) document.getElementById('loaded_state').value = d.loadedState;
-                    });
-                    // Gespeichert, aber mit Hinweis (veraltetes PDF; der Vorschlag war inzwischen vergeben – dann gilt die Nummer des Servers): kurz anzeigen, dann weiter
-                    if (d.quote_number) {
-                        docDone('/quote?id=' + d.quote_id, 'Gespeichert mit der Angebotsnummer ' + d.quote_number + ' (der Vorschlag ' + number + ' war inzwischen vergeben).', 'info', 3500);
-                    } else {
-                        docDone('/quote?id=' + d.quote_id, d.warning, 'warn', 4000);
-                    }
-                })
-                .catch(e=>{ docSending = false; showMessage('Fehler: '+e, 'error'); });
-        }
-
-        function generateQuotePDF(){
-            const id = document.getElementById('quote_id').value;
-            if (!id) { showMessage('Bitte Angebot zuerst speichern.', 'warn'); return; }
-            if (docBlocked(true)) return;
-            const exists = document.getElementById('pdf_exists').value === 'true';
-            function _run() {
-                const viewer = window.open('about:blank', '_blank');  // im Klick-Kontext -> kein Popup-Blocker
-                fetch('/quote/pdf_generate?id='+id, {method:'POST'}).then(r=>r.json())
-                    .then(d=>{ if(d.success){ document.getElementById('pdf_exists').value='true'; showMessage('PDF erstellt: '+d.filename+(d.warning ? ' ('+d.warning+')' : ''), d.warning ? 'warn' : 'success');
-                                              if (viewer) viewer.location = '/quote/pdf_download?id='+id+'&inline=1'; }
-                              else { if (viewer) viewer.close(); showMessage('Fehler: '+(d.error||'?'), 'error'); } })
-                    .catch(e=>{ if (viewer) viewer.close(); showMessage('Fehler: '+e, 'error'); });
-            }
-            if (exists) { appConfirm('PDF existiert bereits. Überschreiben?', _run); } else { _run(); }
-        }
-        function setQuoteStatus(id){
-            const ns = document.getElementById('statusChangeSelect').value;
-            if (docBlocked(ns === 'sent')) return;
-            fetch('/quote/status', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({quote_id:id, status:ns})})
-                .then(r=>r.json()).then(d=>{ if(d.success) location.reload(); else showMessage('Fehler: '+(d.error||'?'), 'error'); });
-        }
-        function convertQuote(id){
-            if (docOpenBlocked(id)) return;                    // auch das Symbol der Liste ruft hier
-            appConfirm('Aus diesem Angebot eine Rechnung erstellen? Das Angebot wird als "Umgewandelt" markiert.', function() {
-                appPost('/quote/convert', {quote_id: id});
-            });
-        }
-
-        __SAVED_STATE__
-    </script>
-    '''.replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE)
-                # Ein Angebot, das schon beim Kunden ist, darf seinen Stand von damals noch einmal ausgeben: Der Hinweis steht da, hält aber nichts auf
-                ).replace('__SAVED_STATE__', saved_state_script(outdated if quote_status == 'draft' else None))      # nur im festen Text des Skripts, nie über die fertige Seite (unten)
+    # Ein Angebot, das schon beim Kunden ist, darf seinen Stand von damals noch einmal ausgeben: Der Hinweis steht da, hält aber nichts auf
+    s += script('quote', ownCompaniesData=own_dict, customersData=cust_dict, articlesData=art_dict, servicePeriodMessage=SERVICE_PERIOD_MESSAGE,
+                savedState=saved_state_texts(outdated if quote_status == 'draft' else None)) + '\n'
     # Steuersatz-Feld, USt-Häkchen und Vorbelegungshinweis stehen an ihrer Stelle im Formular (oben, beim Aufbau): Eine Ersetzung von Platzhaltern über die fertige
     # Seite träfe auch jeden Wert aus der Datenbank, der einen Platzhaltertext enthält (eine Bezeichnung, einen Kunden, einen Artikel, den Einleitungstext).
     return s

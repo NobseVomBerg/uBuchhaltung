@@ -604,7 +604,7 @@ def test_the_bwa_page_has_a_csv_button_next_to_the_pdf_button(tmp_db, variant):
     assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV'), ('reportToggleAll()', 'Alle Konten auf-/zuklappen')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1       # dieselben Klassen, kein neues CSS
     assert ' style=' not in page[page.index('<div class="rectRounded">'):page.index('<div id="app_confirm"')]
-    outside_script = re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+    outside_script = re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
     assert '/bwa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1      # die Adresse steht nur im Skriptblock
     script = Dom(page).scripts[1]                                                                             # hinter dem Skript der Menüzeile (gotoPeriod)
     data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)
@@ -619,7 +619,7 @@ def test_the_susa_page_has_a_csv_button_next_to_the_pdf_button(susa_world):
     buttons = buttons_of(page)
     assert [(onclick, label) for _css, onclick, label in buttons] == [("reportFile('pdf')", 'PDF'), ("reportFile('csv')", 'CSV')]
     assert buttons[0][0] == buttons[1][0] == 'coloredButton bg-blue btn-sm' and page.count('>CSV</button>') == 1
-    outside_script = re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+    outside_script = re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
     assert '/susa/csv' not in outside_script and outside_script.count("reportFile('csv')") == 1 and 'reportAccounts' not in outside_script
     script = Dom(page).scripts[1]
     data = re.search(r'var REPORT_DATA = (.*?);\n', script, re.S).group(1)

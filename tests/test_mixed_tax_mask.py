@@ -37,13 +37,15 @@ import server.handlers as handlers
 import tax_groups
 from money import round_minor, tax_from_net
 from server import pages_invoice
-from server.pages_invoice import (MIXED_TAX_JS, ROWS_JS, PageInvoice, default_choice, legacy_choices, mixed_rate_choices, mixed_select_html,
+from server.pages_invoice import (PageInvoice, default_choice, legacy_choices, mixed_rate_choices, mixed_select_html,
                                   mixed_tax_script, rate_key)
 from server.pages_quote import PageQuote
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom, data_block
+from tests.dom_helpers import data_block, data_line, Dom, script_file, script_names
 from tests.http_client import get, own_origin, post
 from tests.invoice_world import build_world, columns, force_status, make_payload, query_rows, run_sql, save
+
+MIXED_TAX_JS, ROWS_JS = script_file('documents', 'Steuersatz je Position'), script_file('documents', 'Positionen und Summen')
 
 NODE = shutil.which('node')
 NO_NODE = pytest.mark.skipif(NODE is None, reason='Node.js nicht installiert – die Prüfungen des HTML und die statischen Prüfungen '
@@ -456,7 +458,7 @@ def run_mask(tmp_path, html, kind, program, answer=None, real_send=False, zone=N
     des Browsers (``TZ`` nur für Node, nie für den Prozess der Tests); ohne Angabe die des Rechners."""
     dom, main, mix = page_script(html, kind)
     body = re.sub(r'<(script|style)\b.*?</\1>', '', html, flags=re.S | re.I)
-    prelude = 'var articlesData = ' + json.dumps(data_block(dom, 'articlesData')) + ';'
+    prelude = data_line(main) + 'var articlesData = ' + json.dumps(data_block(dom, 'articlesData')) + ';'
     boot = 'showMessage = record;\n' + '\n'.join(WIRING) + '\ncalculateTotals();\n'
     sources = [mix, prelude, extract_function(main, SAVE_FUNCTION[kind])]
     if kind == 'invoice':
@@ -693,10 +695,9 @@ def test_the_select_escapes_value_and_label_of_every_option():
     assert '_html.escape(value, quote=True)' in source and '_html.escape(label)' in source
 
 
-def test_the_list_reaches_the_script_only_through_script_json():
-    source = inspect.getsource(mixed_tax_script)
-    assert 'script_json(' in source and 'json.dumps' not in source
-    assert mixed_tax_script().count('<script>') == 1 and mixed_tax_script().count('</script>') == 1     # kein Wert beendet den Block
+def test_the_list_reaches_the_script_as_data():
+    dom = Dom(mixed_tax_script())
+    assert data_block(dom, 'MIX_RATES') and len(dom.scripts) == 1     # kein Wert beendet den Block
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -1053,7 +1054,6 @@ def test_the_shared_script_uses_only_var_and_function_and_sets_values_only_as_va
     assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', code)
     assert '=>' not in code and '`' not in code and '${' not in code
     assert 'textContent' in code and 'createElement' in code and '.value' in code
-    assert '</script' not in source.lower()
 
 
 def test_the_functions_of_the_shared_script():
@@ -1072,8 +1072,9 @@ def test_the_two_masks_share_one_script_block_and_do_not_copy_it(world, kind):
 
     blocks = [s for s in Dom(html).scripts if 'function mixOn(' in s]
     assert len(blocks) == 1
-    assert blocks[0].strip() == mixed_tax_script().replace('<script>', '').replace('</script>', '').strip()
-    assert html.index('function mixOn(') < html.index(f'function {SAVE_FUNCTION[kind]}(')       # er steht vor dem Skript der Seite
+    assert blocks == Dom(mixed_tax_script()).scripts
+    names = script_names(html)
+    assert names.index('documents') + 1 == names.index(kind)                                    # er steht vor dem Skript der Seite
 
 
 # ── 4. Rundlauf über HTTP ────────────────────────────────────────────────────

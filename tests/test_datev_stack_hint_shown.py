@@ -17,8 +17,9 @@ from urllib.parse import unquote
 import pytest
 
 from server import handlers
+from server.pages import script_json
 from server.pages_miscellaneous import DATEV_FETCH_FAILED, DATEV_FETCH_REFUSED, PageMiscellaneous
-from tests.dom_helpers import footer_function
+from tests.dom_helpers import footer_function, script_file
 from tests.entry_form_helpers import execute
 from tests.http_client import own_origin, post
 from tests.invoice_world import build_world
@@ -124,6 +125,9 @@ def test_over_http_a_refusal_is_still_a_redirect_without_the_headers(server_port
     assert 'X-Datev-Hint' not in answer.headers and 'X-Filename' not in answer.headers
 
 
+FETCHES = script_file('data_page', 'DATEV-Export: Stapel holen')
+
+
 def _block(db):
     page = PageMiscellaneous(db)
     return page.split('<h2>DATEV Export</h2>')[1].split('<h2>Zahlungszuordnungen</h2>')[0]
@@ -136,15 +140,14 @@ def test_the_page_has_an_empty_hidden_place_for_the_hint_below_the_form(tmp_db):
     assert '<form method="POST" action="/datev/export">' in block                       # ohne Skript sendet das Formular wie immer
 
 
-def test_the_script_fetches_the_stack_follows_a_redirect_and_shows_the_hint_as_text(tmp_db):
-    block = _block(tmp_db)
-    script = block.split("form[action=\"/datev/export\"]")[1].split('</script>')[0]
+def test_the_script_fetches_the_stack_follows_a_redirect_and_shows_the_hint_as_text():
+    script = FETCHES
     assert "fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form))})" in script
     assert 'if (r.redirected) { window.location.href = r.url; return null; }' in script
     assert "const hint = plain(r.headers.get('X-Datev-Hint'));" in script and 'note.textContent = hint;' in script
     assert "const name = plain(r.headers.get('X-Filename'));" in script and "a.download = name || 'EXTF_Buchungsstapel.csv';" in script
     assert "try { return value ? decodeURIComponent(value) : ''; } catch (e) { return ''; }" in script     # ein unlesbarer Kopf ist kein Fehler
-    assert 'innerHTML' not in block
+    assert 'innerHTML' not in script
     assert DATEV_FETCH_FAILED == 'Der DATEV-Export ist nicht angekommen – bitte erneut versuchen.'
     assert "appMsg(appErrorText(error, failed), 'error');" in script and 'r.text()' not in script             # nie der Text der Antwort
 
@@ -204,11 +207,9 @@ setTimeout(function () {
 """
 
 
-def _run(tmp_path, tmp_db, scenario):
-    block = _block(tmp_db)
-    script = block.split('<script>')[1].split('(function() {\n            const p = new URLSearchParams')[0]
-    assert script.count('\n        (function() {\n') == 1 and script.rstrip().endswith('})();')         # genau das eine Skript des Holens
-    (tmp_path / 'script.js').write_text(footer_function('appErrorText') + script, encoding='utf-8')
+def _run(tmp_path, scenario):
+    data = script_json({'datevFailed': DATEV_FETCH_FAILED, 'datevDenied': DATEV_FETCH_REFUSED})
+    (tmp_path / 'script.js').write_text(f'{footer_function("appErrorText")}var DATA_PAGE = {data};\n{FETCHES}', encoding='utf-8')
     (tmp_path / 'harness.js').write_text(HARNESS, encoding='utf-8')
     (tmp_path / 'scenario.json').write_text(json.dumps(scenario), encoding='utf-8')
     done = subprocess.run([NODE, str(tmp_path / 'harness.js'), str(tmp_path / 'script.js'), str(tmp_path / 'scenario.json')],
@@ -218,23 +219,23 @@ def _run(tmp_path, tmp_db, scenario):
 
 
 @NO_NODE
-def test_in_node_the_stack_is_saved_and_the_hint_is_shown_as_text(tmp_path, tmp_db):
-    state = _run(tmp_path, tmp_db, {'status': 200, 'headers': {'X-Datev-Hint': '2%20S%C3%A4tze%20%3Cb%3E', 'X-Filename': 'stapel%202026.csv'}})
+def test_in_node_the_stack_is_saved_and_the_hint_is_shown_as_text(tmp_path):
+    state = _run(tmp_path, {'status': 200, 'headers': {'X-Datev-Hint': '2%20S%C3%A4tze%20%3Cb%3E', 'X-Filename': 'stapel%202026.csv'}})
     assert state['prevented'] and state['sent'] == ['/datev/export', 'POST'] and state['disabledWhileSending'] is True
     assert state['saved'] == 'stapel 2026.csv' and state['note'] == [False, '2 Sätze <b>']
     assert state['messages'] == [] and state['location'] is None and state['disabledAfter'] is False
 
 
 @NO_NODE
-def test_in_node_a_stack_without_a_hint_leaves_the_place_hidden_and_an_unreadable_header_is_no_error(tmp_path, tmp_db):
-    state = _run(tmp_path, tmp_db, {'status': 200, 'headers': {'X-Datev-Hint': '%E0%A4%A', 'X-Filename': '%'}})
+def test_in_node_a_stack_without_a_hint_leaves_the_place_hidden_and_an_unreadable_header_is_no_error(tmp_path):
+    state = _run(tmp_path, {'status': 200, 'headers': {'X-Datev-Hint': '%E0%A4%A', 'X-Filename': '%'}})
     assert state['saved'] == 'EXTF_Buchungsstapel.csv' and state['note'] == [True, ''] and state['messages'] == []
     assert state['disabledAfter'] is False
 
 
 @NO_NODE
-def test_in_node_a_redirect_is_followed_and_nothing_is_saved(tmp_path, tmp_db):
-    state = _run(tmp_path, tmp_db, {'status': 200, 'redirected': True, 'url': 'http://127.0.0.1/miscellaneous?datev_export=confirm'})
+def test_in_node_a_redirect_is_followed_and_nothing_is_saved(tmp_path):
+    state = _run(tmp_path, {'status': 200, 'redirected': True, 'url': 'http://127.0.0.1/miscellaneous?datev_export=confirm'})
     assert state['location'] == 'http://127.0.0.1/miscellaneous?datev_export=confirm'
     assert state['saved'] is None and state['messages'] == [] and state['note'] == [True, '']
 
@@ -246,8 +247,8 @@ def test_in_node_a_redirect_is_followed_and_nothing_is_saved(tmp_path, tmp_db):
     ({'network': True}, DATEV_FETCH_FAILED),
     ({'readable': 'Die Anmeldung ist abgelaufen.'}, 'Die Anmeldung ist abgelaufen.'),
 ], ids=['refused', 'server_error', 'no_connection', 'readable_reason'])
-def test_in_node_a_failure_shows_a_fixed_sentence_and_frees_the_button(tmp_path, tmp_db, scenario, sentence):
-    state = _run(tmp_path, tmp_db, scenario)
+def test_in_node_a_failure_shows_a_fixed_sentence_and_frees_the_button(tmp_path, scenario, sentence):
+    state = _run(tmp_path, scenario)
     assert state['messages'] == [[sentence, 'error']] and state['saved'] is None and state['location'] is None
     assert state['disabledAfter'] is False and state['note'] == [True, '']
     assert DATEV_FETCH_REFUSED == 'Der Server hat den Export abgelehnt – bitte die Seite neu laden und erneut versuchen.'

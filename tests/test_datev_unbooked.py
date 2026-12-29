@@ -39,6 +39,7 @@ from server.pages_miscellaneous import (
     DATEV_CONFIRM_LABEL, DATEV_CONFIRM_NOTICE, DATEV_TRANSFER_NOTE, PageMiscellaneous)
 from tests.datev_helpers import (
     check_of, confirmed_export, datev_post, is_confirm_redirect, message_of, query_of)
+from tests.dom_helpers import script_file
 from tests.entry_form_helpers import execute
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import omitted_transfer_rows
@@ -1261,9 +1262,8 @@ def test_the_page_carries_the_permanent_note_on_transfers_in_the_datev_block(wor
     assert '<p class="hint">' + escape(DATEV_TRANSFER_NOTE) + '</p>' in block
 
 
-def test_the_script_shows_the_hint_as_text_in_the_notice_style(world):
-    page = PageMiscellaneous(world.db)
-    block = page.split('<h2>DATEV Export</h2>')[1].split('<h2>Zahlungszuordnungen</h2>')[0]
+def test_the_script_shows_the_hint_as_text_in_the_notice_style():
+    block = script_file('data_page', 'DATEV-Export: Ergebnis')
     branch = block.split("status === 'confirm'")[1]
     assert "div.textContent = '\u26a0\ufe0f DATEV-Export: ' + miscMsg;" in branch
     assert 'innerHTML' not in block and 'background:#fff3cd' in branch.split('}')[0]

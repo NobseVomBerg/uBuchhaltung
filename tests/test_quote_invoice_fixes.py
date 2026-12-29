@@ -7,6 +7,7 @@ import os
 from export.pdf_core import resolve_logo_path
 from server.pages_quote import PageQuote
 from server.pages_invoice import PageInvoice
+from tests.dom_helpers import inlined
 
 
 # ── Bug 1: 0% MwSt darf beim Speichern nicht zu 19% werden (JS-||-19-Bug) ─────
@@ -17,13 +18,13 @@ _BUGGY_INV = "parseFloat(document.getElementById('tax_rate').value) || 19"
 
 
 def test_quote_tax_rate_nan_safe(db_with_coa):
-    html = PageQuote(db_with_coa)
+    html = inlined(PageQuote(db_with_coa))
     assert _NAN_SAFE in html          # 0% bleibt 0%
     assert _BUGGY not in html         # alter Bug entfernt
 
 
 def test_invoice_tax_rate_nan_safe(db_with_coa):
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     assert _NAN_SAFE in html
     assert _BUGGY_INV not in html
 

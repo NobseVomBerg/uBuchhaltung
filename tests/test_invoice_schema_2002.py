@@ -21,7 +21,6 @@ Namen und Nummern sind erfundene Testwerte.
 """
 import json
 import os
-import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -32,11 +31,11 @@ import version
 from db import Database, MigrationBackupError, _CoreMixin
 from db.invoices import InvoiceCol
 from server.handlers import handle_execute_sql
-from server.pages import PageAbout
 from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import to_state_2000, to_state_2001
 from tests.shortcuts import link_payment
+from tests.test_depreciation_booking import _range_delete_script
 
 NEW_COLUMNS = ['InvoiceKind', 'CancelsInvoiceId', 'ReplacesInvoiceId', 'SentAt', 'DocumentVersion']
 #: Wo die Spalten stehen: Index 50 bis 54. Seit Schema 2007 (2.7.0) hängt ``Invoices`` dahinter noch ``MixedTaxRates`` an (Index 55,
@@ -341,26 +340,6 @@ def test_one_file_kind_per_version_and_invoice(stock):
 
 # ── Das Lösch-Skript der SQL-Konsole ─────────────────────────────────────────
 
-def _range_delete_script(db, date_from, date_to):
-    """Das Lösch-Skript „Zeitbereich löschen“ der SQL-Konsole (About-Seite), so zusammengesetzt, wie das
-    JavaScript der Seite (``buildRangeDeleteSql``) es tut."""
-    html = PageAbout(db)
-    start = html.index('function buildRangeDeleteSql()')
-    body = html[start:html.index("document.getElementById('sql_input').value = sql;", start)]
-    env = {'from': date_from, 'to': date_to}
-
-    def evaluate(expression):
-        parts = []
-        for match in re.finditer(r'"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)', expression):
-            parts.append(match.group(1).replace('\\n', '\n') if match.group(2) is None
-                         else env[match.group(2)])
-        return ''.join(parts)
-
-    for name in ('b', 'd', 'i'):
-        env[name] = evaluate(re.search(rf'const {name} = (.*?);\n', body).group(1))
-    return evaluate(re.search(r'const sql =(.*?);\s*$', body.rstrip(), re.S).group(1))
-
-
 def test_the_delete_script_takes_the_protocol_and_the_versions_of_the_deleted_invoices_along(stock):
     db = _reopen(stock)
     with closing(db._get_connection()) as con:
@@ -375,7 +354,7 @@ def test_the_delete_script_takes_the_protocol_and_the_versions_of_the_deleted_in
         con.execute('UPDATE Invoices SET CancelsInvoiceId = ? WHERE InvoiceNumber = ?', (ids['26R001'], '26R004'))
         con.execute('UPDATE Invoices SET ReplacesInvoiceId = ? WHERE InvoiceNumber = ?', (ids['26R001'], '26R003'))
         con.commit()
-    script = _range_delete_script(db, '2025-01-01', '2025-12-31')              # nur 26R001 liegt im Zeitraum
+    script = _range_delete_script('2025-01-01', '2025-12-31')              # nur 26R001 liegt im Zeitraum
     assert 'DELETE FROM InvoiceCorrections' in script and 'DELETE FROM InvoiceDocumentVersions' in script
 
     answer = json.loads(handle_execute_sql(db, {'sql_commands': [script], 'write': ['1']}))

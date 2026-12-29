@@ -37,6 +37,7 @@ from server.pages_miscellaneous import PageMiscellaneous
 from server.pages_transactions import PageTransactions
 from tests.datev_helpers import confirmed_export
 from tests.document_helpers import make_books, post_json
+from tests.dom_helpers import inlined
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import link_payment, receivable_booking
 
@@ -868,7 +869,7 @@ def test_invoice_page_offers_the_revenue_account_only_without_a_stored_one(db, a
     free = _sent(db, 'R-P00', 100.00, rate=-1, tax_amount=0)
     _bank(db, acct, 116.00)
 
-    page = PageInvoice(db, {}, sixteen)
+    page = inlined(PageInvoice(db, {}, sixteen))
     assert FIELD in page and 'name="revenue_coa_id"' in page and ' required>' in page
     assert ('Für 16 % ist kein Erlöskonto hinterlegt. Die Wahl gilt künftig als Vorgabe für '
             'diesen Steuersatz.') in page
@@ -1638,7 +1639,7 @@ def test_invoice_page_offers_payments_only_after_sending(db, acct):
 
     assert 'erst zuordnen, wenn die Rechnung versendet ist' in PageInvoice(db, {}, finalized)
     assert f'href="/transactions?from_invoice={finalized}"' not in PageInvoice(db, {}, finalized)
-    page = PageInvoice(db, {}, sent)
+    page = inlined(PageInvoice(db, {}, sent))
     assert f'href="/transactions?from_invoice={sent}"' in page
     assert 'linkPayment(' in page and 'button.disabled = true' in page
 

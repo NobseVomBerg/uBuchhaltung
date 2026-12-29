@@ -27,7 +27,7 @@ from db.euer import german_date
 from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
                       INPUT_OTHER_PERIOD, KZ_66, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE, UNASSIGNED_REASONS, USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE,
                       USTVA_UNSET_TEXT, InputTaxRow, SetDateRow, account_text, period_label, ustva_period)
-from .pages import Footer, Header1, Header2, Header3, script_json, esc as _esc
+from .pages import Footer, Header1, Header2, Header3, script, esc as _esc
 from .pages_bwa import _single, reports_submenu
 from .pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR, read_ustva_pdf_query
 
@@ -172,41 +172,6 @@ def _set_rows_table(rows: tuple[SetDateRow, ...]) -> str:
     return f'<table class="reportTable"><thead><tr>{heads}</tr></thead><tbody>{"".join(_set_row(row) for row in rows)}</tbody></table>'
 
 
-# Setzen und Zurücksetzen: ein POST mit JSON an die Route (das Token hängt das Skript der Fußzeile an jeden fetch); bei Erfolg lädt die Seite neu (derselbe Zeitraum, dieselbe Ansicht), sonst steht die
-# Meldung des Servers – nur über appMsg (textContent) – am Rand, und die Knöpfe der Zeile sind wieder frei. Die ID des Satzes steht als data-ustva-id an der Zeile, die Adresse der Route in
-# USTVA_INPUT_DATA (script_json). Nur var und function.
-INPUT_TAX_JS = r'''
-function ustvaInputBusy(row, busy) {
-  var buttons = row.querySelectorAll('button');
-  for (var i = 0; i < buttons.length; i++) { buttons[i].disabled = busy; }
-}
-function ustvaInputSet(button, clear) {
-  var row = button.closest('tr');
-  var field = row.querySelector('input');
-  var date = null;
-  if (!clear) {
-    date = field ? field.value : '';
-    if (!date) { appMsg('Bitte ein Datum eintragen.', 'error'); return; }
-  }
-  ustvaInputBusy(row, true);
-  fetch(USTVA_INPUT_DATA.set, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                               body: JSON.stringify({bookingId: Number(row.dataset.ustvaId), date: date})})
-    .then(function (response) {
-      return response.text().then(function (text) {
-        var data = null;
-        try { data = JSON.parse(text); } catch (e) { data = null; }
-        if (data && typeof data === 'object' && data.success === true) { location.reload(); return; }
-        ustvaInputBusy(row, false);
-        appMsg(data && data.error ? data.error : 'Der Server hat die Anfrage abgelehnt (Status ' + response.status + ').', 'error');
-      });
-    })
-    .catch(function (error) {
-      ustvaInputBusy(row, false);
-      appMsg(appErrorText(error, 'Die Verbindung zum Server ist fehlgeschlagen.'), 'error');
-    });
-}
-'''
-
 
 def PageInputTax(db: Database, query: InputTaxQuery, today: datetime.date | None = None) -> str:
     """Die Seite zu einem Monat oder Quartal (``query``); ``today`` bestimmt, ob der Zeitraum noch läuft. Nur bei Ist-Versteuerung stehen Sätze da (sonst der feste Satz der Voranmeldung, ohne
@@ -241,6 +206,6 @@ def PageInputTax(db: Database, query: InputTaxQuery, today: datetime.date | None
         if review.set_more:
             s += f'<p class="hint">{_esc(SET_ROWS_MORE_TEXT.format(count=review.set_more))}</p>'
     s += '</div>'
-    s += f'<script>\nvar USTVA_INPUT_DATA = {script_json({"set": INPUT_TAX_SET_PATH})};{INPUT_TAX_JS}</script>'
+    s += script('input_tax', set=INPUT_TAX_SET_PATH)
     s += Footer()
     return s

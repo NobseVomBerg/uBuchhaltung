@@ -4,7 +4,6 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Invoice pages: list and create/edit – extracted from pages.py"""
 import datetime
-import json
 import html as _html
 import re
 import traceback
@@ -30,19 +29,11 @@ from export.einvoice_model import (IBAN_GAP, SCOPE_EN16931, SCOPE_XRECHNUNG, bui
                                    skonto_until, unit_display)
 from export.invoice_files import is_quote, stored_invoice_path, version_files, wants_xrechnung
 from .pages import (
-    Header1, Header2, Header3, Footer, logo_url, script_json,
+    Header1, Header2, Header3, Footer, logo_url, message, script, script_json,
 )
 from . import masks
 from .period import period_filter_widget
 
-
-def _json_for_script(obj) -> str:
-    """json.dumps, aber sicher zum Einbetten in <script>: neutralisiert
-    </script> sowie HTML-Sonderzeichen (json.dumps escaped '<' '>' '&' nicht)."""
-    return (json.dumps(obj)
-            .replace('<', '\\u003c')
-            .replace('>', '\\u003e')
-            .replace('&', '\\u0026'))
 
 # Invoice status constants
 INVOICE_STATUS_COLORS: dict = {
@@ -80,7 +71,7 @@ TAX_PREFILL_NOTE = ('<p class="warnColor" id="tax_prefill_note">Vorbelegt wie di
 # ── Steuersatz je Position (seit 2.7.0) und Steuersätze der Stammdaten (seit 2.8.0) ──────────────────────────
 # Das Häkchen „Steuersatz je Position“, die Spalte „USt“ der Positionstabelle und das Auswahlfeld „Mehrwertsteuer“ im Kopf – für Rechnung UND Angebot (``pages_quote``
 # nimmt dieselben Bausteine). Wählbar sind die Einträge der Stammdaten (``entry_choices``: aktiv und gültig, in ihrer Reihenfolge): Die Auswahlfelder, die der Server schreibt
-# (Kopf und Zeilen), und die der neuen Zeilen, die der Browser anlegt (die Liste als JSON im Skriptblock, ``MIXED_TAX_JS``), lesen beide diese eine Liste. Kein Satz, keine
+# (Kopf und Zeilen), und die der neuen Zeilen, die der Browser anlegt (die Liste als Daten von ``static/js/documents.js``), lesen beide diese eine Liste. Kein Satz, keine
 # ID und keine Bezeichnung steht im Quelltext der Maske. Ohne Liste (``choices=None``) gelten die Sätze von ``tax_groups.MIXED_TAX_RATES`` – die Liste vor 2.8.0.
 #
 # **Was die Maske schickt:** Eine Option trägt nur einen Satz (``Choice.entry_id`` ist ``None``), wenn der bisherige Payload den Eintrag ohne Verlust trägt
@@ -321,340 +312,7 @@ TAX_LINK_HTML = '<small class="hint"><a href="/masterdata/taxrates" target="_bla
 TAX_NOTE_HTML = '<p class="hint" id="tax_note" hidden></p>'
 
 
-# Die Bausteine im Browser: Auswahl je Zeile, Häkchen, Summenzeilen je Satz. Nur var und function, Werte nur über .value, .textContent und createElement (nie als
-# HTML-Text). Der Block steht VOR dem Skript der Seite; Zeilen, Summen und Beträge (``ROWS_JS``) stehen im selben Block. ``__MIX_RATES__`` ist die
-# Liste der wählbaren Steuersätze als JSON (``script_json``).
-#
-# Zwei Teile in EINEM Block (``mixed_tax_script``): ``MIXED_ENTRY_JS`` liest die Angaben der Einträge der Stammdaten von den Optionen (Satz, ID, steuerfrei, Grund) und
-# trägt, was nur mit ihnen zu tun hat – das Feld „Mehrwertsteuer“ im Kopf, den Hinweis zum Befreiungsgrund, die ID für den Payload; ``MIXED_TAX_JS`` ist der Steuersatz je
-# Position (2.7.0) und nimmt seine Sätze von den Optionen, nicht mehr von ihrem Wert.
-MIXED_ENTRY_JS = r'''
-        // Steuersätze aus den Stammdaten (seit 2.8.0). Eine Option der Auswahl trägt, was ihr Eintrag mitbringt, in Attributen: data-rate (der Satz als Prozentzahl), data-entry
-        // (die ID des Eintrags; 0: der gespeicherte Stand, dessen Eintrag es nicht mehr gibt – der Server lehnt ihn immer ab), data-exempt und data-reason (steuerfrei und sein
-        // Grund). Eine Option ohne diese Attribute trägt nur einen Satz: ihr Wert (so schickt die Maske den Payload von früher, ohne ID).
-
-        // Der Satz einer Option als Text (Prozentzahl).
-        function mixOptionRate(option) {
-            var rate = option.getAttribute('data-rate');
-            return rate === null ? option.value : rate;
-        }
-
-        // Die ID des Eintrags einer Option (0: gespeicherter Stand) oder null: Die Option trägt nur einen Satz.
-        function mixOptionEntry(option) {
-            var entry = option.getAttribute('data-entry');
-            return entry === null ? null : parseInt(entry, 10);
-        }
-
-        function mixOptionExempt(option) {
-            return option.hasAttribute('data-exempt');
-        }
-
-        // Die gewählte Option eines Auswahlfelds oder null.
-        function mixChosen(select) {
-            return select ? (select.options[select.selectedIndex] || null) : null;
-        }
-
-        // Gibt es unter den Optionen der Liste eine mit diesem Wert?
-        function mixListed(value) {
-            for (var i = 0; i < MIX_RATES.length; i++) {
-                if (MIX_RATES[i].value === value) return true;
-            }
-            return false;
-        }
-
-        // Das Feld „Mehrwertsteuer“ im Kopf (ohne das Häkchen „Steuersatz je Position“): die gewählte Option, ihre ID für den Payload und der Satz im versteckten Feld.
-        function mixHeadChosen() {
-            return mixChosen(document.getElementById('tax_choice'));
-        }
-
-        // Die ID des Eintrags, den der Kopf gewählt hat, oder null (ein Satz ohne Eintrag): Nur sie geht als taxRateId mit.
-        function mixHeadEntry() {
-            var option = mixHeadChosen();
-            return option ? mixOptionEntry(option) : null;
-        }
-
-        // Die ID des Eintrags einer Zeile oder null.
-        function mixRowEntry(row) {
-            var option = mixChosen(row.querySelector('.item-tax'));
-            return option ? mixOptionEntry(option) : null;
-        }
-
-        // Wählt der Nutzer im Kopf einen Eintrag, trägt das versteckte Feld seinen Satz, und die Summen ziehen nach.
-        function mixHeadChange() {
-            var option = mixHeadChosen();
-            var field = document.getElementById('tax_rate');
-            if (option && field) field.value = mixOptionRate(option);
-            calculateTotals();
-        }
-
-        // Der Hinweis unter den Auswahlfeldern: der Grund jedes gewählten steuerfreien Eintrags, so wie er auf der Rechnung steht (ohne Umsatzsteuerausweis nichts).
-        function mixNote() {
-            var note = document.getElementById('tax_note');
-            if (!note) return;
-            var tax = document.getElementById('show_tax');
-            var chosen = [];
-            if (tax && tax.checked) {
-                if (mixOn()) {
-                    var rows = document.querySelectorAll('.invoice-item-row');
-                    for (var i = 0; i < rows.length; i++) chosen.push(mixChosen(rows[i].querySelector('.item-tax')));
-                } else {
-                    chosen.push(mixHeadChosen());
-                }
-            }
-            var reasons = [];
-            for (var j = 0; j < chosen.length; j++) {
-                var reason = chosen[j] && mixOptionExempt(chosen[j]) ? chosen[j].getAttribute('data-reason') : '';
-                if (reason && reasons.indexOf(reason) < 0) reasons.push(reason);
-            }
-            note.textContent = reasons.length ? 'Grund der Steuerbefreiung (steht so auf der Rechnung): ' + reasons.join(' | ') : '';
-            note.hidden = !reasons.length;
-        }
-'''
-
-MIXED_TAX_JS = r'''
-        // Steuersatz je Position: Bausteine für die Masken von Rechnung und Angebot. Die wählbaren Steuersätze kommen vom Server (die Einträge der Stammdaten), hier steht
-        // kein Satz im Quelltext: [{value, label}, …] – bei einem Eintrag, den der Satz allein nicht trägt, dazu rate, id und – steuerfrei – exempt und reason
-        var MIX_RATES = __MIX_RATES__;
-
-        // Ist „Steuersatz je Position“ eingeschaltet? Das Häkchen gilt nur zusammen mit „Umsatzsteuer ausweisen“.
-        function mixOn() {
-            var box = document.getElementById('mixed_tax');
-            var tax = document.getElementById('show_tax');
-            return !!(box && tax && box.checked && tax.checked);
-        }
-
-        // Ein Satz als Auswahlwert (die Prozentzahl als Text): dieselbe Regel wie tax_groups.rate_pct (ein Wert zwischen 0 und 1 gilt als Bruch);
-        // ohne lesbare Zahl ''.
-        function mixKey(value) {
-            var number = parseFloat(value);
-            if (isNaN(number)) return '';
-            if (number > 0 && number < 1) number = number * 100;
-            return String(Math.round(number * 100) / 100);
-        }
-
-        // Kennt die Liste diesen Satz als Option, die nur einen Satz trägt (ohne ID: die Vorbelegung)? Nur so eine lässt sich über den Satz allein wählen – einen Eintrag mit
-        // eigenem Konto oder Grund wählt der Nutzer selbst.
-        function mixKnown(key) {
-            for (var i = 0; i < MIX_RATES.length; i++) {
-                if (MIX_RATES[i].id === undefined && MIX_RATES[i].value === key) return true;
-            }
-            return false;
-        }
-
-        // Der Wert, den eine neue Zeile bekommt: die Option, die das Feld „Mehrwertsteuer“ im Kopf gewählt hat (auch ein Eintrag mit ID), solange das versteckte Feld noch ihren
-        // Satz trägt; sonst die Option für den Satz im Feld, wenn die Liste ihn kennt, sonst die erste der Liste.
-        function mixDefaultRate() {
-            var field = document.getElementById('tax_rate');
-            var key = field ? mixKey(field.value) : '';
-            var head = mixHeadChosen();
-            if (head && mixListed(head.value) && mixKey(mixOptionRate(head)) === key) return head.value;
-            if (mixKnown(key)) return key;
-            return MIX_RATES.length ? MIX_RATES[0].value : '';
-        }
-
-        // Der Wert einer Artikelzeile: Trägt GENAU EINE Option der Liste den Satz des Artikels (vom Server als Satz geliefert) – mit oder ohne ID eines Eintrags der Stammdaten –, ist es
-        // diese. Bei keiner oder mehreren die Option, die den Satz allein trägt (die Vorbelegung), sonst wie eine neue Zeile.
-        function mixArticleRate(article) {
-            var key = article.mixRate;
-            var wanted = key ? mixKey(key) : '';
-            var found = '';
-            var count = 0;
-            for (var i = 0; wanted !== '' && i < MIX_RATES.length; i++) {
-                var rate = MIX_RATES[i].rate === undefined ? MIX_RATES[i].value : MIX_RATES[i].rate;
-                if (mixKey(rate) === wanted) {
-                    found = MIX_RATES[i].value;
-                    count++;
-                }
-            }
-            if (count === 1) return found;
-            return (key && mixKnown(key)) ? key : mixDefaultRate();
-        }
-
-        // Die Zelle „USt“ einer neuen Zeile: dieselben Optionen wie die Zeilen, die der Server schreibt, mit denselben Attributen; ``key`` ist der Wert der gewählten.
-        function mixAddCell(row, key) {
-            var select = document.createElement('select');
-            select.className = 'item-tax';
-            for (var i = 0; i < MIX_RATES.length; i++) {
-                var option = document.createElement('option');
-                option.value = MIX_RATES[i].value;
-                option.textContent = MIX_RATES[i].label;
-                if (MIX_RATES[i].id !== undefined) {
-                    option.setAttribute('data-rate', MIX_RATES[i].rate);
-                    option.setAttribute('data-entry', String(MIX_RATES[i].id));
-                }
-                if (MIX_RATES[i].exempt) {
-                    option.setAttribute('data-exempt', '1');
-                    option.setAttribute('data-reason', MIX_RATES[i].reason);
-                }
-                select.appendChild(option);
-            }
-            select.value = key;
-            var cell = document.createElement('td');
-            cell.className = 'mixedTaxCol';
-            cell.appendChild(select);
-            row.insertBefore(cell, row.querySelector('.item-price').parentNode);
-        }
-
-        // Wählt der Nutzer in einer Zeile einen Satz, hält die Zeile ihn fest (auch wenn das Häkchen später neu gesetzt wird), und die Summen ziehen nach.
-        function mixAttach(row) {
-            var select = row.querySelector('.item-tax');
-            if (!select) return;
-            select.addEventListener('change', function () {
-                row.setAttribute('data-mix-pinned', '1');
-                calculateTotals();
-            });
-        }
-
-        // Das Häkchen wurde gesetzt oder entfernt. Beim Einschalten bekommt jede Zeile, deren Satz der Nutzer nicht selbst gewählt hat, den Vorgabesatz.
-        function mixToggle() {
-            var box = document.getElementById('mixed_tax');
-            if (box && box.checked) {
-                var key = mixDefaultRate();
-                var rows = document.querySelectorAll('.invoice-item-row');
-                for (var i = 0; i < rows.length; i++) {
-                    var select = rows[i].querySelector('.item-tax');
-                    if (select && key && !rows[i].hasAttribute('data-mix-pinned')) select.value = key;
-                }
-            }
-            calculateTotals();
-        }
-
-        // Hält die Maske in Ordnung: Das Häkchen gibt es nur mit „Umsatzsteuer ausweisen“ (ohne dieses ist es aus und gesperrt, in einer gesperrten Rechnung
-        // bleibt es gesperrt), die Spalte „USt“ steht nur mit dem Häkchen da (Klasse an der Tabelle), und die Summenzeilen der Tabelle werden um die Spalte breiter.
-        function mixSync() {
-            var box = document.getElementById('mixed_tax');
-            var tax = document.getElementById('show_tax');
-            var table = document.querySelector('.invoice-items');
-            if (!box || !tax || !table) return;
-            if (!tax.checked) box.checked = false;
-            box.disabled = !!(tax.disabled || !tax.checked);
-            var on = mixOn();
-            if (on) table.classList.add('mixedTaxOn'); else table.classList.remove('mixedTaxOn');
-            var cells = table.querySelectorAll('tfoot td[colspan]');
-            for (var i = 0; i < cells.length; i++) {
-                if (!cells[i].hasAttribute('data-span')) cells[i].setAttribute('data-span', cells[i].getAttribute('colspan'));
-                cells[i].setAttribute('colspan', String(Number(cells[i].getAttribute('data-span')) + (on ? 1 : 0)));
-            }
-        }
-
-        // Die Steuer einer Satzgruppe in Cent: Nettosumme (Cent) mal Satz, kaufmännisch gerundet (halb weg von null) – so, wie der Server es tut (tax_groups.group_tax), und nur mit ganzen
-        // Zahlen, nie mit Zwischenwerten als Kommazahl. Zweistufig (money.tax_from_net rundet auf Minor Units, round_minor danach auf den Cent) für eine Gruppe ohne Eintrag der
-        // Stammdaten; EINMAL gerundet (``exact``, EN 16931: das Netto mal der Satz, dann auf den Cent) für eine Gruppe, deren Positionen die Momentaufnahme eines Eintrags tragen.
-        function mixTax(net, percent, exact) {
-            if (isNaN(percent) || !isFinite(net)) return 0;
-            var rate = artDecimal(percent);
-            var product = BigInt(net) * rate.units;
-            var places = rate.places + 2;                      // Nachkommastellen des Produkts in Cent: die des Satzes und zwei für das Prozent
-            return Number(exact ? artRound(product, places, 0) : artRound(artRound(product, places, 2), 2, 0));
-        }
-
-        // Die Beschriftung des Satzes der gewählten Option in der Summenzeile: „steuerfrei“ für einen steuerfreien Eintrag, sonst der Satz mit Komma (ohne lesbaren Satz der Text
-        // der Option, bei der leeren Auswahl „– wählen –“).
-        function mixLabel(select) {
-            var option = mixChosen(select);
-            if (!option) return '';
-            if (mixOptionExempt(option)) return 'steuerfrei';
-            var rate = mixOptionRate(option);
-            return isNaN(parseFloat(rate)) ? option.textContent : rate.replace('.', ',') + ' %';
-        }
-
-        // Die Satzgruppen, nach Satz absteigend; Beträge in Cent (ganze Zahlen). Das Netto einer Position ist die Zahl, die ihre Zeile zeigt. Eine Gruppe rechnet einstufig
-        // (``exact``), wenn jede ihrer Positionen die Momentaufnahme eines Eintrags trägt (die Option hat eine ID) – wie der Server.
-        function mixGroups() {
-            var rows = document.querySelectorAll('.invoice-item-row');
-            var byKey = {};
-            var groups = [];
-            for (var i = 0; i < rows.length; i++) {
-                var select = rows[i].querySelector('.item-tax');
-                if (!select) continue;
-                var option = mixChosen(select);
-                var key = option ? mixOptionRate(option) : select.value;
-                if (!Object.prototype.hasOwnProperty.call(byKey, key)) {
-                    byKey[key] = {key: key, percent: parseFloat(key), label: mixLabel(select), net: 0, tax: 0, exact: true};
-                    groups.push(byKey[key]);
-                }
-                if (!option || mixOptionEntry(option) === null) byKey[key].exact = false;
-                byKey[key].net += rowCents(rows[i]);
-            }
-            groups.sort(function (a, b) {
-                return (isNaN(b.percent) ? -1e9 : b.percent) - (isNaN(a.percent) ? -1e9 : a.percent);
-            });
-            for (var j = 0; j < groups.length; j++) groups[j].tax = mixTax(groups[j].net, groups[j].percent, groups[j].exact);
-            return groups;
-        }
-
-        function mixRateRow(group) {
-            var row = document.createElement('tr');
-            row.className = 'totals-row mixRateRow';
-            var name = document.createElement('td');
-            name.setAttribute('colspan', '6');
-            name.setAttribute('data-span', '5');
-            name.textContent = (group.label === 'steuerfrei' ? group.label.charAt(0).toUpperCase() + group.label.slice(1) : 'Mehrwertsteuer ' + group.label) + ' auf ' + fmtDe(group.net / 100) + ' € netto:';
-            var amount = document.createElement('td');
-            var strong = document.createElement('strong');
-            strong.textContent = fmtDe(group.tax / 100) + ' €';
-            amount.appendChild(strong);
-            var spare = document.createElement('td');
-            spare.className = 'no-pdf';
-            row.appendChild(name);
-            row.appendChild(amount);
-            row.appendChild(spare);
-            return row;
-        }
-
-        // Der Summenblock, den calculateTotals am Ende ruft: Mit dem Häkchen steht an der Stelle der einen Steuerzeile je Satz eine Zeile; Netto, Steuer und
-        // Gesamtbetrag kommen aus den Gruppen (die Steuer je Gruppe auf den Cent gerundet, nie je Position). Das ist nur die Anzeige: Maßgeblich rechnet der Server.
-        // Ohne das Häkchen bleibt die Steuerzeile, wie calculateTotals sie rechnet; der Hinweis zum Grund einer Steuerbefreiung (``mixNote``) folgt in beiden Fällen dem Stand.
-        function mixTotals() {
-            mixSync();
-            var table = document.querySelector('.invoice-items');
-            if (!table) return;
-            var old = table.querySelectorAll('.mixRateRow');
-            for (var i = 0; i < old.length; i++) old[i].parentNode.removeChild(old[i]);
-            var anchor = document.getElementById('tax_row');
-            mixNote();
-            var selects = table.querySelectorAll('.item-tax');
-            for (var k = 0; k < selects.length; k++) {         // eine lange Bezeichnung zeigt das Feld nur zum Teil: ganz im Tooltip
-                var chosen = mixChosen(selects[k]);
-                selects[k].title = chosen ? chosen.textContent : '';
-            }
-            if (!mixOn() || !anchor) return;
-            anchor.style.display = 'none';
-            var groups = mixGroups();
-            var net = 0;
-            var tax = 0;
-            for (var j = 0; j < groups.length; j++) {
-                net += groups[j].net;
-                tax += groups[j].tax;
-                anchor.parentNode.insertBefore(mixRateRow(groups[j]), anchor);
-            }
-            showTotals(net, tax);
-        }
-
-        // Der Satz einer Zeile als Zahl (Prozent), so, wie das Formular ihn schickt – ohne Wahl NaN (im JSON null: der Server fragt dann nach).
-        function mixRowRate(row) {
-            var select = row.querySelector('.item-tax');
-            var option = mixChosen(select);
-            return parseFloat(option ? mixOptionRate(option) : select.value);
-        }
-
-        // Beim Laden: Eine Rechnung mit Steuersatz je Position behält die Sätze ihrer Zeilen, auch wenn das Häkchen aus- und wieder eingeschaltet wird.
-        function mixInit() {
-            if (!mixOn()) return;
-            var rows = document.querySelectorAll('.invoice-item-row');
-            for (var i = 0; i < rows.length; i++) rows[i].setAttribute('data-mix-pinned', '1');
-        }
-        mixInit();
-'''
-
-
-# Abweichung vom Artikel (Rechnung und Angebot): Der Block steht im selben Skript wie die Bausteine oben (``mixed_tax_script``) und nutzt sie (``mixOn``, ``mixKey``, ``mixChosen``, ``mixRowRate``).
-# Nur die Anzeige: Er liest die Zeilen und schreibt nur Klassen und Tooltips – Payload, Summen und Sperre bleiben, wie sie waren. Nur var und function (Präfix art), Werte nur über .title,
-# .textContent und createElement; die Texte kommen vom Server (``ARTICLE_TEXTS`` über ``script_json``, ``__ART_TEXTS__`` wird in der Konstante ersetzt, nie über eine fertige Seite), die
-# Artikel stehen in ``articlesData`` im Skript der Seite (die aktiven Artikel; der Block liest sie erst beim Aufruf). Die Seiten rufen ``artMark`` nach dem Laden und nach dem Hinzufügen und
-# Entfernen einer Zeile; die Ereignisse der Tabelle (``input``, ``change``) lösen es für alles andere aus: Eingaben in einer Zeile, „Steuersatz je Position“, „Umsatzsteuer ausweisen“ und
-# das Feld „Mehrwertsteuer“ im Kopf liegen alle in ihr. Das „+“ (``POST /articles/quick-add``) gibt es nur an einer Zeile OHNE Artikel und legt aus ihr einen NEUEN Artikel an – ein vorhandener
-# wird nie geändert, und an einer Zeile, die von ihrem Artikel abweicht, übernähme es den Tippfehler als neuen Artikel und schaltete die Warnung ab.
+# Die Texte zur Abweichung vom Artikel (``static/js/documents.js``)
 ARTICLE_TEXTS = {
     'article': 'Artikel: ',                                     # Anfang des Tooltips eines Felds, das vom Artikel abweicht
     'document': ' – Beleg: ',                                   # Satz des Belegs hinter dem Satz des Artikels
@@ -664,495 +322,10 @@ ARTICLE_TEXTS = {
     'failed': 'Der Artikel konnte nicht gespeichert werden.',   # fester Satz, wenn der Server nichts Lesbares antwortet
 }
 
-ARTICLE_MARK_JS = r'''
-        // Abweichung vom Artikel: eine Position, die vom gespeicherten Artikel abweicht, fällt auf (nur die Anzeige, siehe pages_invoice.py).
-        var ART_TEXTS = __ART_TEXTS__;
-
-        // Die Artikel nach normalisiertem Namen (artNames), einmal aufgebaut und nicht je Zeile und Tastendruck; null: noch nicht aufgebaut. Wer articlesData ändert, setzt es zurück (artSend).
-        var artIndex = null;
-
-        // Ein Text zum Vergleich der Namen: Leerraum zusammengefasst und außen entfernt, Kleinbuchstaben (dieselbe Regel wie article_key auf dem Server beim Anlegen).
-        function artNorm(text) {
-            return String(text === null || text === undefined ? '' : text).replace(/\s+/g, ' ').trim().toLowerCase();
-        }
-
-        // Eine Einheit zum Vergleich: außen ohne Leerraum, Kleinbuchstaben.
-        function artLow(text) {
-            return String(text === null || text === undefined ? '' : text).trim().toLowerCase();
-        }
-
-        // Beginnt der Text mit einem Buchstaben, einer Ziffer oder einem Zeichen, das zum Buchstaben gehört (Akzent)? Dann endet ein Name davor nicht an einer Wortgrenze.
-        function artWordStart(text) {
-            return /^[\p{L}\p{M}\p{N}]/u.test(text);
-        }
-
-        // Beginnt der Text (normalisiert) mit diesem Namen (normalisiert), und danach folgt das Ende oder ein Zeichen, das kein Buchstabe und keine Ziffer ist?
-        function artStarts(text, name) {
-            return name !== '' && text.indexOf(name) === 0 && !artWordStart(text.slice(name.length));
-        }
-
-        // Die Artikel nach normalisiertem Namen. Namen unter 3 Zeichen fehlen (sie nehmen an der Namenssuche nicht teil); tragen mehrere Artikel denselben normalisierten Namen, gilt der mit der
-        // kleinsten ID (zwei verschiedene Namen derselben Länge können nie beide der Anfang desselben Textes sein: weitere gleich lange Treffer gibt es nicht). Aufgebaut wird beim ersten Gebrauch
-        // und neu, wenn articlesData ein anderes Objekt ist (die Tests setzen es neu) oder artSend einen Artikel dazugelegt hat.
-        function artNames() {
-            if (artIndex !== null && artIndex.source === articlesData) return artIndex.names;
-            var names = new Map();
-            var keys = Object.keys(articlesData);
-            for (var i = 0; i < keys.length; i++) {
-                var article = articlesData[keys[i]];
-                var name = artNorm(article.name);
-                if (Array.from(name).length < 3) continue;
-                var known = names.get(name);
-                if (known === undefined || Number(article.id) < Number(known.id)) names.set(name, article);
-            }
-            artIndex = {source: articlesData, names: names};
-            return names;
-        }
-
-        // Der Artikel einer Zeile oder null. 1. Trägt die Zeile data-article-id (frisch aus der Artikelsuche gewählt), gibt es den Artikel und beginnt die Beschreibung noch mit seinem Namen
-        // (artStarts): dieser – wer die Beschreibung auf etwas anderes umschreibt, hat einen anderen Artikel gemeint. 2. Sonst der Artikel mit dem LÄNGSTEN Namen, mit dem die Beschreibung
-        // beginnt und nach dem das Ende oder ein Zeichen folgt, das kein Buchstabe und keine Ziffer ist („Beratung“ trifft nicht „Beratungspaket“). Dafür wird nur gefragt, ob ein Anfang der
-        // Beschreibung bis zu einer Wortgrenze ein Name ist – der Aufwand hängt an der Länge des Texts, nicht an der Zahl der Artikel. Rein: nichts wird geschrieben.
-        function artFind(row) {
-            var field = row.querySelector('.item-description');
-            var text = artNorm(field ? field.value : '');
-            var id = row.getAttribute('data-article-id');
-            if (id !== null && Object.prototype.hasOwnProperty.call(articlesData, id) && artStarts(text, artNorm(articlesData[id].name))) return articlesData[id];
-            var names = artNames();
-            var ends = [];
-            var boundary = /[^\p{L}\p{M}\p{N}]/gu;
-            var hit;
-            while ((hit = boundary.exec(text)) !== null) ends.push(hit.index);
-            ends.push(text.length);
-            for (var i = ends.length - 1; i >= 0; i--) {
-                var article = names.get(text.slice(0, ends[i]));
-                if (article !== undefined) return article;
-            }
-            return null;
-        }
-
-        // Eine Dezimalzahl – der Text eines Zahlenfelds oder eine Zahl – als ganze Zahl (BigInt) und Zahl der Nachkommastellen: {units, places}. Der Text wird Ziffer für Ziffer gelesen, nie als
-        // Gleitkommazahl gerechnet (1.005 ist 1005 mit 3 Stellen, nicht 1.00499…); auch die Schreibweise mit Exponent (8.5e1). Leer oder keine Zahl: 0, wie die Summenrechnung der Maske es liest.
-        function artDecimal(value) {
-            var match = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(String(value));
-            var fraction = match && match[3] ? match[3] : '';
-            if (!match || match[2] + fraction === '') return {units: BigInt(0), places: 0};
-            var places = fraction.length - (match[4] ? parseInt(match[4], 10) : 0);
-            var units = BigInt(match[2] + fraction);
-            if (places < 0) {
-                units = units * BigInt('1' + '0'.repeat(Math.min(-places, 400)));
-                places = 0;
-            } else if (places > 400) {
-                units = BigInt(0);
-                places = 0;
-            }
-            return {units: match[1] === '-' ? -units : units, places: places};
-        }
-
-        // Eine Dezimalzahl als ganze Zahl mit genau so vielen Nachkommastellen (places ist mindestens ihre eigene Zahl).
-        function artScale(decimal, places) {
-            return decimal.units * BigInt('1' + '0'.repeat(places - decimal.places));
-        }
-
-        // Weicht der Preis der Zeile vom Preis des Artikels ab? Genau dann, wenn der Unterschied mindestens einen halben Cent beträgt – in Dezimalzahlen gerechnet, ohne die Gleitkomma-Falle
-        // (85.005 gegen 85.01: als Gleitkomma ist die Differenz 0.00499…, in Dezimalzahlen genau 0.005).
-        function artPriceDiffers(rowValue, articleValue) {
-            var row = artDecimal(rowValue);
-            var article = artDecimal(articleValue);
-            var places = Math.max(row.places, article.places, 3);
-            var difference = artScale(row, places) - artScale(article, places);
-            if (difference < BigInt(0)) difference = -difference;
-            return difference * BigInt(2) >= BigInt('1' + '0'.repeat(places - 2));
-        }
-
-        // Eine ganze Zahl (BigInt) mit places Nachkommastellen auf target Stellen gerundet, ab der Hälfte weg von null (ROUND_HALF_UP wie in money.py).
-        function artRound(units, places, target) {
-            if (places <= target) return units * BigInt('1' + '0'.repeat(target - places));
-            var unit = BigInt('1' + '0'.repeat(places - target));
-            var magnitude = units < BigInt(0) ? -units : units;
-            var quotient = magnitude / unit;
-            if (magnitude % unit * BigInt(2) >= unit) quotient = quotient + BigInt(1);
-            return units < BigInt(0) ? -quotient : quotient;
-        }
-
-        // Ein Preis auf zwei Nachkommastellen, ab der Hälfte aufgerundet (wie money.round_to_cent auf dem Server: einmal und exakt), als Zahl; leer oder keine Zahl: 0. Das ist der Wert, den das
-        // „+“ schickt – und den die Rückfrage zeigt: EINE Funktion für beides.
-        function artPrice(value) {
-            var decimal = artDecimal(value);
-            return Number(artRound(decimal.units, decimal.places, 2)) / 100;
-        }
-
-        // Ein Satz (Prozentzahl als Text, wie mixKey ihn schreibt) für einen Tooltip, mit Dezimalkomma.
-        function artRateText(key) {
-            return key.replace('.', ',') + ' %';
-        }
-
-        // Der Satz des Artikels als Auswahlwert: mixRate vom Server, sonst aus taxRate; '' – er lässt sich nicht lesen, dann gibt es nichts zu vergleichen.
-        function artArticleRate(article) {
-            return article.mixRate ? mixKey(article.mixRate) : mixKey(article.taxRate);
-        }
-
-        // Die Bezeichnung der ersten Option der Auswahl einer Zeile, die diesen Satz trägt – sonst der Satz selbst.
-        function artOptionLabel(select, key) {
-            var options = select ? select.options : [];
-            for (var i = 0; i < options.length; i++) {
-                if (mixKey(mixOptionRate(options[i])) === key) return options[i].textContent;
-            }
-            return artRateText(key);
-        }
-
-        // Die Abweichungen einer Zeile vom Artikel als Tooltip-Texte ('' = keine): Einheit, Netto-Einzelpreis, Satz der Auswahl der Zeile (tax, nur mit „Steuersatz je Position“) und
-        // Satz des Belegs (head, ohne das Häkchen; markiert wird die Zelle der Positionsnummer). Menge und Beschreibung werden nie verglichen; ohne Steuerausweis gibt es keine Steuer-Markierung.
-        function artDeviations(row, article) {
-            var found = {unit: '', price: '', tax: '', head: ''};
-            var unit = row.querySelector('.item-unit');
-            if (unit && artLow(unit.value) !== artLow(article.unit)) found.unit = ART_TEXTS.article + article.unit;
-            var price = row.querySelector('.item-price');
-            if (price && artPriceDiffers(price.value, article.price)) found.price = ART_TEXTS.article + fmtDe(article.price);
-            var tax = document.getElementById('show_tax');
-            var wanted = artArticleRate(article);
-            if (!tax || !tax.checked || wanted === '') return found;
-            if (mixOn()) {
-                var select = row.querySelector('.item-tax');
-                var option = mixChosen(select);
-                if (select && mixKey(option ? mixOptionRate(option) : select.value) !== wanted) found.tax = ART_TEXTS.article + artOptionLabel(select, wanted);
-            } else {
-                var own = mixKey(document.getElementById('tax_rate').value);
-                if (own !== '' && own !== wanted) found.head = ART_TEXTS.article + artRateText(wanted) + ART_TEXTS.document + artRateText(own);
-            }
-            return found;
-        }
-
-        // Ein Feld markieren (text = der Tooltip bei einer Abweichung) oder die Markierung löschen (text = ''). Ohne Abweichung verschwinden Klasse und Tooltip; das Auswahlfeld des Satzes
-        // bekommt den Tooltip zurück, den mixTotals ihm gibt (die Bezeichnung der gewählten Option), die übrigen Felder haben keinen. Ein Feld ohne Markierung bleibt unberührt.
-        function artSet(field, text) {
-            if (!field) return;
-            if (text) {
-                field.classList.add('itemDeviates');
-                field.title = text;
-            } else if (field.classList.contains('itemDeviates')) {
-                field.classList.remove('itemDeviates');
-                var chosen = field.classList.contains('item-tax') ? mixChosen(field) : null;
-                field.title = chosen ? chosen.textContent : '';
-            }
-        }
-
-        // Das „+“ einer Zeile (type=button) in ihrer letzten Zelle hinter dem ✕: angelegt wird es einmal, sichtbar ist es nur an einer Zeile mit itemCanSave (buch.css).
-        function artButton(row) {
-            var found = row.querySelector('.itemAddArticle');
-            if (found) return found;
-            var cell = row.querySelector('td.no-pdf');
-            if (!cell) return null;
-            var button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'itemAddArticle';
-            button.textContent = '+';
-            button.title = ART_TEXTS.add;
-            button.addEventListener('click', function () { artAdd(row); });
-            cell.appendChild(button);
-            return button;
-        }
-
-        // Eine Zeile markieren: Mit Beschreibung und ohne Artikel trägt sie itemNoArticle (Rand links) und itemCanSave (zeigt das „+“), mit Artikel bekommt jedes Feld, das abweicht, itemDeviates und
-        // seinen Tooltip – aber kein „+“: Es übernähme den Tippfehler als neuen Artikel. Eine Zeile ohne Beschreibung bleibt ohne Markierung (das Speichern übergeht sie).
-        function artMarkRow(row) {
-            var description = row.querySelector('.item-description');
-            var named = !!description && artNorm(description.value) !== '';
-            var article = named ? artFind(row) : null;
-            var found = article ? artDeviations(row, article) : {unit: '', price: '', tax: '', head: ''};
-            artSet(row.querySelector('.item-unit'), found.unit);
-            artSet(row.querySelector('.item-price'), found.price);
-            artSet(row.querySelector('.item-tax'), found.tax);
-            artSet(row.querySelector('td:first-child'), found.head);
-            var without = named && !article;
-            if (without) row.classList.add('itemNoArticle'); else row.classList.remove('itemNoArticle');
-            if (without) row.classList.add('itemCanSave'); else row.classList.remove('itemCanSave');
-            artButton(row);
-        }
-
-        // Alle Zeilen markieren – nicht in einer gesperrten Rechnung (versendet, storniert, Stornorechnung): dort läuft nichts, und es gibt kein „+“.
-        function artMark() {
-            var locked = document.getElementById('invoice_locked');
-            if (locked && locked.value === 'true') return;
-            var rows = document.querySelectorAll('.invoice-item-row');
-            for (var i = 0; i < rows.length; i++) artMarkRow(rows[i]);
-        }
-
-        // Der Satz einer Zeile als Zahl (Prozent), wie das Speichern ihn schickt: ohne Steuerausweis 0, mit „Steuersatz je Position“ der der Auswahl, sonst der Satz des Belegs; ohne lesbaren Satz NaN.
-        function artRowRate(row) {
-            var tax = document.getElementById('show_tax');
-            if (!tax || !tax.checked) return 0;
-            return mixOn() ? mixRowRate(row) : parseFloat(document.getElementById('tax_rate').value);
-        }
-
-        // Das „+“ wurde geklickt: nach Rückfrage (die Zeile als Text) die Position als neuen Artikel anlegen – nur eine Zeile ohne Artikel (itemCanSave), auch wenn das Stylesheet das „+“ nicht
-        // versteckt. Der Name ist die Beschreibung (Leerraum zusammengefasst, höchstens 200 Zeichen), der Preis der auf zwei Stellen gerundete (artPrice), den die Rückfrage zeigt.
-        function artAdd(row) {
-            if (!row.classList.contains('itemCanSave')) return;
-            var name = Array.from(row.querySelector('.item-description').value.replace(/\s+/g, ' ').trim()).slice(0, 200).join('').trim();
-            var unit = row.querySelector('.item-unit').value.trim();
-            var price = artPrice(row.querySelector('.item-price').value);
-            var rate = artRowRate(row);
-            var text = ART_TEXTS.question + name + ' · ' + unit + ' · ' + fmtDe(price) + ' € · ' + (isNaN(rate) ? '?' : String(rate).replace('.', ',')) + ' %';
-            appConfirm(text, function () { artSend(row, {name: name, unit: unit, price: price, taxRate: rate}); });
-        }
-
-        // Den Artikel anlegen lassen (ein JSON-POST, das Token hängt die Fußzeile an). Gelingt es, kennt die Zeile ihn (data-article-id) und artMark läuft neu; sonst steht der Satz des Servers
-        // oder der feste Satz in der Meldung – nie der Text einer Ausnahme. Gibt das Versprechen zurück (die Tests warten darauf).
-        function artSend(row, article) {
-            return fetch('/articles/quick-add', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(article)})
-                .then(function (response) { return response.json(); })
-                .then(function (data) {
-                    if (!data || !data.success || !data.article) {
-                        appMsg((data && data.error) || ART_TEXTS.failed, 'error');
-                        return;
-                    }
-                    articlesData[String(data.article.id)] = data.article;
-                    artIndex = null;
-                    row.setAttribute('data-article-id', String(data.article.id));
-                    artMark();
-                    appMsg(ART_TEXTS.saved, 'success');
-                })
-                .catch(function (error) { appMsg(appErrorText(error, ART_TEXTS.failed), 'error'); });
-        }
-
-        // Die Tabelle der Positionen hört auf input und change: Jede Eingabe in einer Zeile und jedes Umschalten im Fuß der Tabelle markiert neu (nach den Zuhörern der Felder selbst).
-        function artInit() {
-            var table = document.querySelector('.invoice-items');
-            if (!table) return;
-            table.addEventListener('input', artMark);
-            table.addEventListener('change', artMark);
-        }
-        artInit();
-'''
-
-# Positionen und Summen (Rechnung und Angebot), im selben Skript wie die Bausteine oben (``mixed_tax_script``): Mengen, Preise, Summen, neue Zeilen und die Artikelsuche – EINMAL für
-# beide Masken. Gerechnet wird wie beim Speichern (``server.handlers.recompute_invoice_totals``, ``tax_groups.group_tax``): in ganzen Zahlen und mit denselben Rundungen, nie mit einer
-# Kommazahl als Zwischenwert – was die Maske zeigt, wird auf den Cent gespeichert und gedruckt. Nur var und function; neue Zeilen und Treffer der Suche entstehen mit createElement, die
-# Angaben eines Artikels stehen als Wert oder Text darin, nie als Markup. ``artDecimal`` und ``artRound`` stehen in ``ARTICLE_MARK_JS``, ``articlesData`` im Skript der Seite.
-ROWS_JS = r'''
-        // ── Positionen und Summen ──
-        // Ein Betrag in Euro, deutsch geschrieben (Tausenderpunkt, Dezimalkomma): nur für die Anzeige, zurückgelesen wird er nie
-        function fmtDe(n) { return n.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
-
-        // Die Menge einer Zeile – Anzeige und Speichern lesen sie hier: eine lesbare Zahl bleibt, wie sie ist (auch 0),
-        // ein leeres oder unlesbares Feld ist 1 (so rechnet der Server eine leere Menge)
-        function rowQuantity(row) {
-            var quantity = parseFloat(row.querySelector('.item-quantity').value);
-            return isFinite(quantity) ? quantity : 1;
-        }
-
-        // Der Einzelpreis einer Zeile – Anzeige und Speichern lesen ihn hier; ohne lesbare Zahl 0
-        function rowPrice(row) {
-            return parseFloat(row.querySelector('.item-price').value) || 0;
-        }
-
-        // Die Bezeichnung einer Zeile, wie das Speichern sie schickt: Das einzeilige Feld zeigt einen mehrzeiligen Text mit Leerzeichen (data-text trägt ihn); solange ihn
-        // niemand ändert, geht er so zurück, wie er gespeichert ist
-        function rowText(row) {
-            var field = row.querySelector('.item-description');
-            var stored = field.getAttribute('data-text');
-            return stored !== null && field.value === field.defaultValue ? stored : field.value;
-        }
-
-        // Das Netto einer Zeile in Cent, mit den Rundungen des Servers: der Preis auf vier Nachkommastellen, mal die Menge wieder auf vier, dann auf den Cent
-        function rowCents(row) {
-            var price = artDecimal(rowPrice(row));
-            var quantity = artDecimal(rowQuantity(row));
-            var product = artRound(price.units, price.places, 4) * quantity.units;
-            return Number(artRound(artRound(product, quantity.places, 0), 2, 0));
-        }
-
-        function calculateRowTotal(row) {
-            var cents = rowCents(row);
-            row.querySelector('.item-total').textContent = fmtDe(cents / 100) + ' €';
-            return cents;
-        }
-
-        // Die Summen (Cent) unter der Tabelle; das Speichern einer Rechnung schickt sie in Euro mit, maßgeblich rechnet der Server
-        var docTotals = {net: 0, tax: 0, gross: 0};
-        function showTotals(net, tax) {
-            docTotals = {net: net / 100, tax: tax / 100, gross: (net + tax) / 100};
-            document.getElementById('sum_net').textContent = fmtDe(docTotals.net) + ' €';
-            document.getElementById('tax_base').textContent = fmtDe(docTotals.net);
-            document.getElementById('tax_amount').textContent = fmtDe(docTotals.tax) + ' €';
-            var strong = document.createElement('strong');
-            strong.textContent = fmtDe(docTotals.gross) + ' €';
-            var gross = document.getElementById('sum_gross');
-            gross.textContent = '';
-            gross.appendChild(strong);
-        }
-
-        function calculateTotals() {
-            var shown = document.getElementById('show_tax').checked;
-            // Der Hinweis „vorbelegt ohne Umsatzsteuer“ gilt nur, solange das Häkchen aus ist
-            var note = document.getElementById('tax_prefill_note');
-            if (note) note.hidden = shown;
-            // USt nur ausweisen, wenn das Häkchen gesetzt ist (Kleinunternehmer §19: keine Zeile)
-            var line = document.getElementById('tax_row');
-            if (line) line.style.display = shown ? '' : 'none';
-            var net = 0;
-            var rows = document.querySelectorAll('.invoice-item-row');
-            for (var i = 0; i < rows.length; i++) net += calculateRowTotal(rows[i]);
-            // Trägt der Kopf einen Eintrag der Stammdaten, gilt dessen Satz, und die Steuer wird EINMAL gerundet (wie die Momentaufnahme, die der Server daraus macht)
-            var entry = mixHeadEntry() !== null;
-            var rate = entry ? mixOptionRate(mixHeadChosen()) : document.getElementById('tax_rate').value;
-            showTotals(net, shown ? mixTax(net, parseFloat(rate), entry) : 0);
-            // Steuersatz je Position: eine Steuerzeile je Satz (ohne das Häkchen räumt der Aufruf nur auf)
-            mixTotals();
-        }
-
-        // Eine Zeile einbinden: Menge und Preis rechnen neu, und ihre Felder bekommen einen Namen, den keine andere Zeile trägt (``docNames``)
-        var rowNumber = 0;
-        function attachCalculationListeners(row) {
-            row.querySelector('.item-quantity').addEventListener('input', calculateTotals);
-            row.querySelector('.item-price').addEventListener('input', calculateTotals);
-            mixAttach(row);
-            rowNumber++;
-            ['quantity', 'unit', 'description', 'price', 'tax'].forEach(function (part) {
-                row.querySelector('.item-' + part).setAttribute('name', 'row' + rowNumber + '_' + part);
-            });
-        }
-
-        // Ein Eingabefeld einer neuen Zeile, wie der Server es in die vorhandenen schreibt
-        function rowField(part, type, value, width) {
-            var field = document.createElement('input');
-            field.setAttribute('type', type);
-            field.className = 'item-' + part;
-            if (type === 'number') {
-                field.setAttribute('min', '0');
-                field.setAttribute('step', '0.01');
-            }
-            field.style.width = width;
-            field.value = value;
-            return field;
-        }
-
-        // Eine neue Zeile am Ende der Tabelle; gibt sie zurück
-        function addRow(unit, description, price, rate, articleId) {
-            var remove = document.createElement('button');
-            remove.setAttribute('type', 'button');
-            remove.setAttribute('onclick', 'removeRow(this)');
-            remove.style.color = 'red';
-            remove.textContent = '✕';
-            var row = document.createElement('tr');
-            row.className = 'invoice-item-row';
-            if (articleId !== undefined) row.setAttribute('data-article-id', articleId);
-            var contents = [null, rowField('quantity', 'number', '1', '60px'), rowField('unit', 'text', unit, '60px'), rowField('description', 'text', description, '100%'),
-                            rowField('price', 'number', price, '80px'), null, remove];
-            var cells = contents.map(function (content) {
-                var cell = document.createElement('td');
-                if (content) cell.appendChild(content);
-                row.appendChild(cell);
-                return cell;
-            });
-            cells[4].appendChild(document.createTextNode(' €'));
-            cells[5].className = 'item-total';
-            cells[5].style.textAlign = 'right';
-            cells[6].className = 'no-pdf';
-            mixAddCell(row, rate);
-            document.querySelector('.invoice-items tbody').appendChild(row);
-            attachCalculationListeners(row);
-            renumberRows();
-            calculateTotals();
-            artMark();
-            return row;
-        }
-
-        // Eine freie Zeile
-        function addFreeRow() {
-            return addRow('Stk.', '', '0', mixDefaultRate());
-        }
-
-        // Eine Zeile aus einem Artikel
-        function addArticleRow(articleId) {
-            var article = articlesData[articleId];
-            if (!article) return null;
-            return addRow(article.unit, article.description ? article.name + ' - ' + article.description : article.name, article.price, mixArticleRate(article), articleId);
-        }
-
-        function removeRow(button) {
-            button.closest('tr').remove();
-            renumberRows();
-            calculateTotals();
-            artMark();
-        }
-
-        function renumberRows() {
-            var rows = document.querySelectorAll('.invoice-item-row');
-            for (var i = 0; i < rows.length; i++) rows[i].querySelector('td:first-child').textContent = i + 1;
-        }
-
-        // Die Artikelsuche unter der Tabelle: die Treffer zum getippten Text, zu bedienen mit der Maus oder mit Pfeiltasten, Eingabe und Esc. Der erste Treffer ist
-        // vorgewählt, sobald etwas getippt ist – beim bloßen Hineinklicken noch keiner, damit die Eingabetaste nicht irgendeinen Artikel übernimmt
-        function filterArticles(query) {
-            var dropdown = document.getElementById('articleDropdown');
-            var wanted = query.trim().toLowerCase();
-            dropdown.textContent = '';
-            Object.keys(articlesData).forEach(function (id) {
-                var article = articlesData[id];
-                if (article.name.toLowerCase().indexOf(wanted) < 0) return;
-                var option = document.createElement('div');
-                option.className = 'article-option';
-                option.setAttribute('data-article-id', id);
-                option.addEventListener('mousedown', function () { selectArticle(id); });
-                var name = document.createElement('strong');
-                name.textContent = article.name;
-                var meta = document.createElement('span');
-                meta.className = 'article-option-meta';
-                meta.textContent = article.unit + ' · ' + fmtDe(article.price) + ' € · ' + String(article.taxRate).replace('.', ',') + ' %';
-                option.appendChild(name);
-                option.appendChild(meta);
-                dropdown.appendChild(option);
-            });
-            dropdown.style.display = dropdown.querySelector('.article-option') ? 'block' : 'none';
-            if (wanted) searchMark(0);
-        }
-
-        // Den Treffer an dieser Stelle vorwählen (hinter dem letzten kommt der erste)
-        function searchMark(index) {
-            var options = document.querySelectorAll('#articleDropdown .article-option');
-            if (!options.length) return;
-            var wanted = (index + options.length) % options.length;
-            for (var i = 0; i < options.length; i++) {
-                if (i === wanted) options[i].classList.add('article-option-active'); else options[i].classList.remove('article-option-active');
-            }
-            options[wanted].scrollIntoView({block: 'nearest'});
-        }
-
-        function searchKey(event) {
-            var dropdown = document.getElementById('articleDropdown');
-            var field = document.getElementById('articleComboInput');
-            var options = dropdown.querySelectorAll('.article-option');
-            var marked = -1;
-            for (var i = 0; i < options.length; i++) if (options[i].classList.contains('article-option-active')) marked = i;
-            var open = dropdown.style.display !== 'none';
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                if (!open) {
-                    filterArticles(field.value);
-                    marked = -1;
-                }
-                searchMark(event.key === 'ArrowDown' ? marked + 1 : Math.max(marked, 0) - 1);
-            } else if (event.key === 'Enter') {
-                event.preventDefault();
-                if (open && marked >= 0) selectArticle(options[marked].getAttribute('data-article-id'));
-            } else if (event.key === 'Escape' && open) {
-                event.preventDefault();
-                dropdown.style.display = 'none';
-            }
-        }
-
-        function selectArticle(articleId) {
-            addArticleRow(articleId);
-            document.getElementById('articleComboInput').value = '';
-            document.getElementById('articleDropdown').style.display = 'none';
-        }
-'''
 
 
 def add_rows_html(lock_attr=''):
-    """Der Knopf für eine freie Position und die Artikelsuche (``ROWS_JS``) unter der Tabelle der Positionen, für beide Masken. ``lock_attr``: ``' disabled'`` oder leer."""
+    """Der Knopf für eine freie Position und die Artikelsuche (``static/js/documents.js``) unter der Tabelle der Positionen, für beide Masken. ``lock_attr``: ``' disabled'`` oder leer."""
     return ('''<div style="margin: 10px 0;" class="no-pdf">
             <button type="button" onclick="addFreeRow()" style="margin-right: 10px;"''' + lock_attr + '''>+ Position frei editierbar hinzufügen</button>
             <span style="position:relative; display:inline-block;">
@@ -1170,144 +343,15 @@ def add_rows_html(lock_attr=''):
 
 
 # ── Maske und gespeicherter Stand ───────────────────────────────────────────
-# Dokument, Status, Kopie, Umwandlung und Storno arbeiten mit dem, was gespeichert ist – der Nutzer sieht, was in der Maske steht. Weicht beides ab, warten diese
-# Aktionen, bis gespeichert ist (``docBlocked``). Verglichen wird im Browser mit dem Stand der Felder am Ende des Ladens (``docRemember``, ``saved_state_script``);
-# was schon beim Laden abweicht, weil die Maske heutige Stammdaten zeigt, nennt der Server (``outdated_parts``).
-SAVED_STATE_JS = r'''
-        // ── Maske und gespeicherter Stand ──
-        function docFields() {
-            var fields = [];
-            ['.invoice-container', '#xrechnung_fields'].forEach(function (box) {
-                ['input', 'select', 'textarea', '[contenteditable]'].forEach(function (kind) {
-                    document.querySelectorAll(box + ' ' + kind).forEach(function (field) {
-                        if (field.id !== 'articleComboInput') fields.push(field);
-                    });
-                });
-            });
-            return fields;
-        }
-        function docState() {
-            return JSON.stringify(docFields().map(function (field) {
-                if (field.getAttribute('type') === 'checkbox') return field.checked;
-                if (field.getAttribute('type') === 'number') return parseFloat(field.value);       // 100.0 und 100 sind dieselbe Zahl
-                return field.hasAttribute('contenteditable') ? field.innerHTML : field.value;
-            }));
-        }
-        // Manche Browser setzen beim Neuladen frühere Eingaben wieder ein, noch bevor ein Skript läuft: Auch die sind nicht gespeichert
-        function docRefilled(field) {
-            if (field.readOnly || field.disabled || field.getAttribute('type') === 'hidden' || field.hasAttribute('contenteditable')) return false;
-            if (field.getAttribute('type') === 'checkbox') return field.checked !== field.hasAttribute('checked');
-            if (field.tagName === 'SELECT') {
-                var chosen = Array.prototype.findIndex.call(field.options, function (option) { return option.hasAttribute('selected'); });
-                return field.options.length > 0 && field.selectedIndex !== Math.max(chosen, 0);
-            }
-            // ein einzeiliges Feld zeigt den Zeilenumbruch einer Bezeichnung nie, ein Datumsfeld nur einen Kalendertag: kein Unterschied
-            var given = field.tagName === 'TEXTAREA' ? field.defaultValue : field.defaultValue.replace(/[\r\n]/g, '');
-            if (field.getAttribute('type') === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(given)) given = '';
-            return field.value !== given;
-        }
-        var docLoaded = null, docTexts = {}, docDirty = docFields().some(docRefilled);
-        var docSending = false;                 // „Speichern“ ist unterwegs: Ein zweiter Klick schickt nichts
-        // Aus dieser Maske ist schon ein Beleg entstanden („Zurück“ im Browser, eine verlorene Antwort): Der Server nimmt sie nicht noch einmal an und nennt ihn
-        // (savedId). Ob trotzdem noch einer entsteht (what), entscheidet der Nutzer – dann mit einer neuen Kennung
-        function docAgain(answer, what, save) {
-            if (!answer.savedId) return false;
-            appConfirm(answer.error + ' Trotzdem noch ' + what + ' anlegen?', function () {
-                document.getElementById('mask_id').value = appUploadAttempt();
-                save();
-            });
-            return true;
-        }
-        function docRemember(texts) {
-            docTexts = texts;
-            docLoaded = docState();
-            docNames();
-        }
-        // Jedes Feld bekommt einen eigenen Namen: Nach „Zurück“ setzt der Browser frühere Eingaben nach dem Namen wieder ein – ohne einen nach der Reihenfolge, und nach einer neuen
-        // oder entfernten Zeile landete der Text einer Position in der Leitweg-ID. Versteckte Felder bleiben ohne: Welcher Beleg das ist, sagt nur der Server
-        function docNames() {
-            docFields().forEach(function (field) {
-                if (field.id && field.getAttribute('type') !== 'hidden') field.setAttribute('name', field.id);
-            });
-        }
-        // Das geschieht erst nach den Skripten: Summen, Anschrift und Hinweise folgen dann den Eingaben, die dastehen (docRefresh gehört der Seite)
-        window.addEventListener('pageshow', function () { if (docChanged()) docRefresh(); });
-        // Eben gespeichert ist, was beim Absenden dastand (sent: docState() von da). own() setzt danach ein, was der Server vergeben hat (Nummer, ID, Fassung)
-        function docSaved(sent, own) {
-            docDirty = docState() !== sent;
-            own();
-            docTexts.outdated = null;
-            docLoaded = docState();
-        }
-        function docChanged() { return docDirty || (docLoaded !== null && docState() !== docLoaded); }
-        // true: Die Aktion wartet, der Grund steht in der Meldung. printed: Sie gibt den Beleg aus – dann zählt auch, was der Server als veraltet nennt
-        function docBlocked(printed) {
-            var reason = docChanged() ? docTexts.unsaved : (printed ? docTexts.outdated : null);
-            if (reason) showMessage(reason, 'warn');
-            return !!reason;
-        }
-        // Dasselbe für ein Symbol der Liste: Nur der Beleg in dieser Maske kann ungespeicherte Änderungen haben
-        function docOpenBlocked(id, printed) {
-            var own = document.getElementById('invoice_id') || document.getElementById('quote_id');
-            return own.value === String(id) && docBlocked(printed);
-        }
-        // Heute als „JJJJ-MM-TT“ nach der Uhr des Nutzers: Der Tag in UTC ist nach Mitternacht noch der von gestern
-        function docToday() {
-            var now = new Date();
-            return now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
-        }
-        // Nach dem Speichern die Seite neu laden, mit einem Hinweis (text) erst nach delay – außer jemand schreibt schon weiter: Seine Eingaben gingen verloren
-        function docDone(target, text, type, delay) {
-            if (docDirty) {
-                showMessage((text ? text + ' ' : '') + 'Was seit dem Speichern geändert wurde, ist noch nicht gespeichert.', 'warn');
-            } else if (text) {
-                showMessage(text, type);
-                setTimeout(function () { if (docState() === docLoaded) window.location.href = target; }, delay);
-            } else {
-                window.location.href = target;
-            }
-        }
-        // Die Meldungszeile über dem Beleg: Ein Fehler bleibt stehen, bis die nächste Meldung kommt
-        var docMessageTimer = null;
-        function showMessage(text, type) {
-            var bar = document.getElementById('invoice_msg') || document.getElementById('quote_msg');
-            var styles = {
-                success: 'background:#d4edda;color:#155724;border:1px solid #c3e6cb',
-                error:   'background:#f8d7da;color:#721c24;border:1px solid #f5c6cb',
-                warn:    'background:#fff3cd;color:#856404;border:1px solid #ffc107',
-                info:    'background:#d1ecf1;color:#0c5460;border:1px solid #bee5eb'
-            };
-            bar.setAttribute('style', (styles[type] || styles.success) + ';display:block;padding:10px 16px;border-radius:4px;margin-bottom:10px;font-size:14px;');
-            bar.textContent = text;
-            clearTimeout(docMessageTimer);                  // die Uhr der vorigen Meldung blendete sonst diese aus
-            if (type !== 'error') docMessageTimer = setTimeout(function () { bar.style.display = 'none'; }, 6000);
-        }
-        // Vor dem Speichern: Eine Position mit Preis, aber ohne Bezeichnung ist unvollständig – Meldung, nichts wird geschickt. Fehlt beides, ist die Zeile leer und
-        // verschwindet sichtbar, damit Maske und Beleg dieselben Nummern tragen (eine Zeile bleibt immer stehen)
-        function docRowsReady() {
-            var rows = Array.prototype.slice.call(document.querySelectorAll('.invoice-item-row'));
-            var blank = rows.filter(function (row) { return row.querySelector('.item-description').value.trim() === ''; });
-            var priced = blank.filter(function (row) { return parseFloat(row.querySelector('.item-price').value); })[0];
-            if (priced) {
-                showMessage('Position ' + (rows.indexOf(priced) + 1) + ' hat einen Preis, aber keine Bezeichnung – bitte ergänzen oder die Zeile entfernen.', 'error');
-                priced.querySelector('.item-description').focus();
-                return false;
-            }
-            if (blank.length === rows.length) blank.shift();
-            blank.forEach(function (row) { row.remove(); });
-            if (blank.length) { renumberRows(); calculateTotals(); artMark(); }
-            return true;
-        }
-'''
+# Dokument, Status, Kopie, Umwandlung und Storno arbeiten mit dem, was gespeichert ist. Weicht die Maske davon ab, warten sie, bis gespeichert ist (``docBlocked`` in
+# ``static/js/documents.js``); was schon beim Laden abweicht, weil die Maske heutige Stammdaten zeigt, nennt der Server (``outdated_parts``).
 
 
 def mixed_tax_script(choices=None):
-    """Der Skriptblock mit den Bausteinen für die Steuersätze der Stammdaten (``MIXED_ENTRY_JS``), für „Steuersatz je Position“ (``MIXED_TAX_JS``), für die Abweichung vom Artikel
-    (``ARTICLE_MARK_JS`` mit seinen Texten ``ARTICLE_TEXTS``), für Positionen und Summen (``ROWS_JS``) und für den Abgleich mit dem gespeicherten Stand (``SAVED_STATE_JS``) und der Liste der wählbaren Steuersätze
-    (``choices``: ``entry_choices(db)``; Vorgabe die Sätze von ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag), vor dem Skript der Maske."""
-    rates = script_json([choice_json(choice) for choice in (legacy_choices() if choices is None else choices)])
-    return ('<script>' + MIXED_ENTRY_JS + MIXED_TAX_JS.replace('__MIX_RATES__', rates)
-            + ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS)) + ROWS_JS + SAVED_STATE_JS + '    </script>\n')
+    """Die Bausteine der Masken von Rechnung und Angebot (``static/js/documents.js``: Steuersätze der Stammdaten, „Steuersatz je Position“, Abweichung vom Artikel, Positionen
+    und Summen, Abgleich mit dem gespeicherten Stand) mit der Liste der wählbaren Sätze (``choices``: ``entry_choices(db)``; Vorgabe die Sätze von
+    ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag) – vor dem Skript der Maske."""
+    return script('documents', rates=[choice_json(choice) for choice in (legacy_choices() if choices is None else choices)], texts=ARTICLE_TEXTS) + '\n'
 
 
 def outdated_parts(document, own_contacts, customers, accounts=()):
@@ -1333,11 +377,10 @@ def outdated_text(parts):
     return f"Noch nicht gespeichert: {', '.join(parts)}. Bitte einmal speichern, damit das Dokument zeigt, was hier steht." if parts else None
 
 
-def saved_state_script(outdated=None, button='Speichern'):
-    """Der Aufruf am Ende des Skripts der Maske: Der Stand der Felder gilt jetzt als gespeichert. ``outdated``: der Text zu ``outdated_parts``, wenn ein Dokument darauf warten soll;
-    ``button``: die Beschriftung des Knopfs, der hier speichert."""
-    return 'docRemember(' + script_json({
-        'unsaved': f'Es gibt Änderungen, die noch nicht gespeichert sind. Bitte erst „{button}“ – oder „Abbrechen“, um sie zu verwerfen.', 'outdated': outdated}) + ');'
+def saved_state_texts(outdated=None, button='Speichern'):
+    """Was die Maske sagt, wenn sie vom gespeicherten Stand abweicht (``docRemember`` am Ende ihres Skripts). ``outdated``: der Text zu ``outdated_parts``, wenn ein Dokument
+    darauf warten soll; ``button``: die Beschriftung des Knopfs, der hier speichert."""
+    return {'unsaved': f'Es gibt Änderungen, die noch nicht gespeichert sind. Bitte erst „{button}“ – oder „Abbrechen“, um sie zu verwerfen.', 'outdated': outdated}
 
 
 # Stornieren (db/invoice_storno.py): Rückfrage mit Stornodatum; eine Stornorechnung lässt sich nicht kopieren
@@ -1381,44 +424,6 @@ def _address_text(snapshot, separator):
     return separator.join(part for part in parts if part)
 
 
-# Stornieren: Rückfrage mit Stornodatum (appConfirm mit Datumsfeld), dann POST /invoice/cancel und weiter auf die
-# Seite der Stornorechnung – mit `reissue` („Stornieren und neu ausstellen“) auf die des Entwurfs der neuen Rechnung.
-# Die Platzhalter ersetzt `script_json` (Rechnungsnummer und Datum stehen nie als Markup da).
-_CANCEL_SCRIPT = """// Stornieren: Es entsteht eine Stornorechnung (eigener Beleg); danach öffnet sich ihre Seite
-// (mit reissue: die des Entwurfs der neuen Rechnung)
-function cancelInvoice(invId, reissue) {
-  if (docBlocked()) return;
-  appConfirm(reissue ? __REISSUE_QUESTION__ : __QUESTION__, function(day) {
-    var request = reissue ? {invoiceId: invId, date: day, reissue: true} : {invoiceId: invId, date: day};
-    fetch('/invoice/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(request)}).then(r => r.json())
-    .then(data => {
-      if (!data.success) { showMessage('Fehler: ' + (data.error || '?'), 'error'); return; }
-      var target = '/invoice?id=' + (data.replacement_id ? data.replacement_id : data.storno_id);
-      var note = [data.warning, data.hint].filter(Boolean).join(' ');
-      if (note) { showMessage(note, data.warning ? 'warn' : 'info'); setTimeout(function() { window.location.href = target; }, 3500); }
-      else { window.location.href = target; }
-    })
-    .catch(function(err) { showMessage('Fehler: ' + err.message, 'error'); });
-  }, __DATE_FIELD__);
-}
-"""
-
-# Neu ausstellen: Zur stornierten Rechnung (mit Stornorechnung) entsteht der Entwurf einer neuen Rechnung
-# (POST /invoice/reissue); danach öffnet sich seine Seite.
-_REISSUE_SCRIPT = """// Neu ausstellen: Es entsteht der Entwurf einer neuen Rechnung; danach öffnet sich seine Seite
-function reissueInvoice(invId) {
-  appConfirm(__QUESTION__, function() {
-    fetch('/invoice/reissue', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({invoiceId: invId})}).then(r => r.json())
-    .then(data => {
-      if (!data.success) { showMessage('Fehler: ' + (data.error || '?'), 'error'); return; }
-      window.location.href = '/invoice?id=' + data.replacement_id;
-    })
-    .catch(function(err) { showMessage('Fehler: ' + err.message, 'error'); });
-  });
-}
-"""
 
 
 # ── Skonto beim Zuordnen einer Zahlung (seit 2.9.0) ──────────────────────────
@@ -1439,44 +444,6 @@ def skonto_check_html(row_id, box_id, rest_id, name='', data=''):
             f'<input type="checkbox" id="{box_id}"{field} autocomplete="off"> Rest <span id="{rest_id}"></span> als Skonto ausbuchen</label></div>')
 
 
-# Die Bausteine der beiden Skripte: Beträge in ganzen Cent (aus den ``data-``-Attributen im Punkt-Format und aus dem Betragsfeld), nur ``var`` und ``function`` (Präfix ``sko``), gesetzt wird
-# nur über ``textContent``/``hidden``/``checked``. ``skoRest`` ist die EINE Regel: Rest nach der Zahlung, wenn er größer 0 und höchstens das Skonto ist, sonst 0.
-SKONTO_JS = """// Skonto: Beträge in ganzen Cent. skoRest: der Rest nach der Zahlung (offen minus Zahlung), wenn er größer 0 und höchstens das Skonto ist – sonst 0
-function skoCents(text) {
-  var value = parseFloat(text);
-  return isNaN(value) ? 0 : Math.round(value * 100);
-}
-function skoEuro(cents) {
-  var abs = Math.abs(cents), whole = String(Math.floor(abs / 100)), fraction = ('0' + (abs % 100)).slice(-2), grouped = '';
-  while (whole.length > 3) { grouped = '.' + whole.slice(-3) + grouped; whole = whole.slice(0, -3); }
-  return (cents < 0 ? '-' : '') + whole + grouped + ',' + fraction + ' €';
-}
-function skoRest(open, limit, amount) {
-  var paid = Math.min(open, amount), rest = open - paid;
-  return paid > 0 && rest > 0 && rest <= limit ? rest : 0;
-}
-function skoShow(row, box, label, rest) {
-  row.hidden = rest <= 0;
-  if (rest <= 0) { box.checked = false; }
-  label.textContent = rest > 0 ? skoEuro(rest) : '';
-}
-"""
-
-# Rechnungsseite: je Kandidat der Zeile „Vorhandene Buchung verknüpfen“ ein Häkchen (``paySkonto_<ID der Bewegung>``). Die Werte stehen als ``data-``-Attribute: am Absatz mit der Frist
-# (``paySkontoInfo``: ``data-open`` der offene Betrag, ``data-limit`` das Skonto, Euro im Punkt-Format) und an der Zeile des Häkchens (``data-free``: der freie Rest der Bewegung – der
-# Betrag der Zahlung ist höchstens er, wie beim Zuordnen). ``SKO_ROWS``: die IDs der Bewegungen (``script_json``).
-SKONTO_INVOICE_JS = """function skoInvoiceRow(id) {
-  var info = document.getElementById('paySkontoInfo'), row = document.getElementById('paySkontoRow_' + id);
-  var box = document.getElementById('paySkonto_' + id), input = document.getElementById('payAmount_' + id);
-  var label = document.getElementById('paySkontoRest_' + id);
-  if (!info || !row || !box || !input || !label) { return; }
-  var paid = Math.min(skoCents(input.value), skoCents(row.getAttribute('data-free')));
-  skoShow(row, box, label, skoRest(skoCents(info.getAttribute('data-open')), skoCents(info.getAttribute('data-limit')), paid));
-}
-function skoInvoiceInit() {
-  for (var i = 0; i < SKO_ROWS.length; i++) { skoInvoiceRow(SKO_ROWS[i]); }
-}
-"""
 
 
 def _skonto_info_html(offer, invoice_date, open_due, today_iso):
@@ -1555,73 +522,13 @@ def revenue_coa_choice(db, tax_rate, selected=None, teaches=True, mixed=False, e
 
 
 # Erstattung auf der Seite der Stornorechnung (Database.assign_storno_refund) und Auszahlung auf der einer Rechnung mit negativem Betrag (Database.assign_payout): Rückfrage beim
-# Entfernen und das Skript, das zuordnet und entfernt. Es nutzt die Routen der Zahlungen (/invoice/link-payment, /invoice/delete-payment); die Platzhalter
-# ersetzt der Aufrufer (Rechnungs-ID als Ganzzahl, Rückfrage über script_json, das Wort).
+# Entfernen und das Skript, das zuordnet und entfernt. Es nutzt die Routen der Zahlungen (/invoice/link-payment, /invoice/delete-payment).
+# Rechnung, Rückfrage und Sätze bekommt es als Daten.
 REFUND_CONFIRM_QUESTION = ('Erstattung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit '
                            'entfernt; das Guthaben des Kunden steht danach wieder aus.')
 PAYOUT_CONFIRM_QUESTION = 'Auszahlung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit entfernt; der Betrag steht danach wieder aus.'
 PAYMENT_CONFIRM_QUESTION = ('Zahlungsverknüpfung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden mit entfernt. Die Bankbewegung bleibt; was sie von dieser '
                             'Rechnung trägt (etwa die Beleg-Nr.), wird wieder leer.')
-
-_REFUND_SCRIPT = """    <script>
-        // Das gewählte Erlöskonto ('' = es gibt kein Feld: die Kontierung ergibt sich aus den Zahlungen; null = Feld
-        // ohne Wahl, der Nutzer wurde darauf hingewiesen)
-        function revenueCoaChoice() {
-            const field = document.getElementById('revenueCoa');
-            if (!field) return '';
-            if (!field.value) {
-                showMessage('Bitte ein Erlöskonto wählen.', 'error');
-                return null;
-            }
-            return field.value;
-        }
-        // Eine ausgehende Bankbewegung diesem Beleg zuordnen
-        function linkRefund(bookingId, button) {
-            const amount = parseFloat(document.getElementById('refundAmount_' + bookingId).value);
-            if (!amount || amount <= 0) {
-                showMessage('Betrag muss größer 0 sein.', 'error');
-                return;
-            }
-            const coa = revenueCoaChoice();
-            if (coa === null) return;
-            const payload = {invoice_id: __INVOICE_ID__, transaction_id: bookingId, amount_paid: amount};
-            if (coa) payload.revenue_coa_id = parseInt(coa, 10);
-            button.disabled = true;   // ein Doppelklick ordnet nicht doppelt zu
-            fetch('/invoice/link-payment', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(payload)
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) { location.reload(); }
-                else {
-                    button.disabled = false;
-                    showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error');
-                }
-            })
-            .catch(error => {
-                button.disabled = false;
-                showMessage('Fehler: ' + appErrorText(error, 'Die __WORD__ konnte nicht zugeordnet werden.'), 'error');
-            });
-        }
-        function deleteRefund(paymentId) {
-            showConfirm(__CONFIRM__, function() {
-                fetch('/invoice/delete-payment', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({payment_id: paymentId})
-                })
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) { location.reload(); }
-                    else { showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error'); }
-                })
-                .catch(error => { showMessage('Fehler: ' + appErrorText(error, 'Die __WORD__ wurde nicht entfernt.'), 'error'); });
-            });
-        }
-    </script>
-"""
 
 # Wie viele freie Bankbewegungen eine Rechnung zum Zuordnen anbietet: gleich, und mit ``&movements=all`` höchstens. Vorn stehen die mit genau dem offenen Betrag, dann die des Kunden,
 # dann die jüngsten (``Database.get_unallocated_bank_bookings``, ``get_unallocated_outgoing_bookings``)
@@ -1721,8 +628,8 @@ def _outgoing_box_html(db, invoice_id, invoice, words, assigned, open_amount, ch
                 match_mark = ' ✓' if b_free == open_amount else ''
                 h += ('            <tr><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td>'
                       '<td class="num"><input type="number" step="0.01" min="0.01" class="noButtons" '
-                      'id="refundAmount_%d" value="%s"></td>'
-                      '<td><button onclick="linkRefund(%d, this)" class="coloredButton btn-sm bg-blue">'
+                      'id="payAmount_%d" value="%s"></td>'
+                      '<td><button onclick="linkPayment(%d, this)" class="coloredButton btn-sm bg-blue">'
                       'Als %s zuordnen</button></td></tr>\n'
                       % (_html.escape(str(b_date or '–')), _html.escape(str(b_recipient or '')),
                          _html.escape(fmt_eur(b_amount)), _html.escape(fmt_eur(b_free) + match_mark), int(b_id),
@@ -1737,109 +644,21 @@ def _outgoing_box_html(db, invoice_id, invoice, words, assigned, open_amount, ch
               '            <tr><th>Datum</th><th>Buchung</th><th class="num">Betrag</th><th></th></tr>\n')
         for payment_id, _invoice, booking_id, amount, pay_date, _notes, booking_ref in assigned:
             h += ('            <tr><td>%s</td><td><a href="/transactions/edit?id=%d">#%d %s</a></td>'
-                  '<td class="num">%s</td><td><a href="javascript:void(0);" onclick="deleteRefund(%d)" '
+                  '<td class="num">%s</td><td><a href="javascript:void(0);" onclick="deletePayment(%d)" '
                   'class="action-icon delete-icon">&#10005; Entfernen</a></td></tr>\n'
                   % (_html.escape(str(pay_date or '–')), int(booking_id), int(booking_id),
                      _html.escape(str(booking_ref or '')), _html.escape(fmt_eur(amount)), int(payment_id)))
         h += '        </table>\n'
     h += '    </div>\n'
-    return h + _REFUND_SCRIPT.replace('__INVOICE_ID__', str(int(invoice_id))).replace(
-        '__CONFIRM__', script_json(words.confirm)).replace('__WORD__', words.word)
+    return h + script('payments', invoiceId=int(invoice_id), question=words.confirm, linkFailed=f'Die {words.word} konnte nicht zugeordnet werden.',
+                      removeFailed=f'Die {words.word} wurde nicht entfernt.') + '\n'
 
 
 # Zuordnung neu aufbauen (Database.rebuild_invoice_payments, POST /invoice/rebuild-payments): Probelauf, Plan ansehen, bestätigen.
-# Die Rückfrage ist fest; das Skript bekommt sie über script_json (Platzhalter __CONFIRM__).
+# Die Rückfrage ist fest (``static/js/invoice_actions.js``).
 REBUILD_CONFIRM_QUESTION = ('Zuordnung jetzt neu aufbauen? Es geschieht genau das, was der Probelauf zeigt; hat sich der Bestand '
                             'inzwischen geändert, wird abgelehnt.')
 
-# Nur var und function, nie innerHTML: Jeder Wert der Antwort (Texte der Sätze, Befunde) wird als Text eingesetzt (textContent) –
-# ein Verwendungszweck mit Markup bleibt Text. Die Prüfsumme des gezeichneten Plans steht am Kasten (data-check) und geht mit der
-# Ausführung zurück; jede Zeichnung ersetzt sie, ein Plan ohne Aktionen bekommt keinen Knopf zum Ausführen. Der Hinweis zu EÜR und
-# Umsatzsteuer (plan.warning) steht nur, wenn der Plan neue Buchungssätze enthält; der Knopf immer, wenn es Aktionen gibt.
-_REBUILD_SCRIPT = """// Zuordnung neu aufbauen: Probelauf (ändert nichts), Plan ansehen, dann bestätigen
-function rebuildElement(tag, text, className) {
-  var node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = text;
-  return node;
-}
-function rebuildList(texts) {
-  var list = rebuildElement('ul');
-  texts.forEach(function(text) { list.appendChild(rebuildElement('li', text)); });
-  return list;
-}
-function rebuildTable(titles, lines, numeric) {
-  var table = rebuildElement('table', null, 'refundTable');
-  var head = rebuildElement('tr');
-  titles.forEach(function(title, column) { head.appendChild(rebuildElement('th', title, numeric.indexOf(column) >= 0 ? 'num' : '')); });
-  table.appendChild(head);
-  lines.forEach(function(cells) {
-    var line = rebuildElement('tr');
-    cells.forEach(function(cell, column) { line.appendChild(rebuildElement('td', cell, numeric.indexOf(column) >= 0 ? 'num' : '')); });
-    table.appendChild(line);
-  });
-  return table;
-}
-function renderRebuild(plan, invId) {
-  var box = document.getElementById('rebuildPreview');
-  box.textContent = '';
-  box.setAttribute('data-check', plan.check);
-  box.appendChild(rebuildElement('h4', 'Probelauf \\u2013 es wurde nichts ge\\u00e4ndert'));
-  if (plan.nothingToDo) box.appendChild(rebuildElement('p', 'Es gibt nichts, was sich automatisch neu aufbauen l\\u00e4sst.'));
-  else box.appendChild(rebuildList(plan.actions.map(function(action) { return action.text; })));
-  if (plan.rows.length) {
-    box.appendChild(rebuildElement('h4', 'Neue Buchungss\\u00e4tze'));
-    box.appendChild(rebuildTable(['Datum', 'Konto', 'Gegenkonto', 'Betrag', 'Steuer', 'Text', 'in der E\\u00dcR'],
-      plan.rows.map(function(row) { return [row.date, row.account, row.counterAccount, row.amount, row.tax, row.text, row.euer ? 'ja' : '\\u2013']; }), [3, 4]));
-  }
-  if (plan.euer.length) {
-    box.appendChild(rebuildElement('h4', 'Wirkung auf die E\\u00dcR'));
-    box.appendChild(rebuildTable(['Datum', 'Erl\\u00f6skonto', 'netto', 'Umsatzsteuer'],
-      plan.euer.map(function(effect) { return [effect.date, effect.account, effect.net, effect.tax]; }), [2, 3]));
-  }
-  var invoice = plan.invoice;
-  box.appendChild(rebuildElement('p', 'Offen: ' + invoice.dueBefore + ' \\u2192 ' + invoice.dueAfter + ', Status: ' + invoice.statusBefore
-    + (invoice.statusAfter !== invoice.statusBefore ? ' \\u2192 ' + invoice.statusAfter : '')));
-  if (plan.skipped.length) {
-    box.appendChild(rebuildElement('h4', 'Nicht automatisch'));
-    box.appendChild(rebuildList(plan.skipped));
-  }
-  if (plan.remaining.length) {
-    box.appendChild(rebuildElement('h4', 'Danach meldet die Pr\\u00fcfung weiterhin'));
-    box.appendChild(rebuildList(plan.remaining));
-  }
-  if (!plan.nothingToDo) {
-    if (plan.rows.length) box.appendChild(rebuildElement('p', plan.warning, 'warnColor'));
-    var button = rebuildElement('button', 'Neu aufbauen', 'coloredButton btn-sm bg-green');
-    button.setAttribute('type', 'button');
-    button.addEventListener('click', function() { appConfirm(__CONFIRM__, function() { rebuildPayments(invId, true); }); });
-    box.appendChild(button);
-  }
-}
-function rebuildPayments(invId, execute) {
-  var box = document.getElementById('rebuildPreview');
-  var request = {invoiceId: invId, execute: !!execute};
-  var coa = document.getElementById('rebuildRevenueCoa');
-  if (coa && coa.value) request.revenueCoaId = Number(coa.value);
-  if (execute) request.check = box.getAttribute('data-check');
-  fetch('/invoice/rebuild-payments', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)})
-    .then(function(response) { return response.json().then(function(data) { return {status: response.status, data: data}; }); })
-    .then(function(answer) {
-      var data = answer.data;
-      if (data.executed) {
-        showMessage(data.message, 'info');
-        setTimeout(function() { location.reload(); }, 1500);
-        return;
-      }
-      if (data.plan) renderRebuild(data.plan, invId);
-      if (data.success) return;
-      if (data.needsRevenueCoa) showMessage(data.error, 'error');
-      else if (answer.status === 409) showMessage(data.error, 'warn');
-      else showMessage('Fehler: ' + (data.error || '?'), 'error');
-    })
-    .catch(function(err) { showMessage('Fehler: ' + err.message, 'error'); });
-}
-"""
 
 
 def _rebuild_box_html(db, invoice_id, tax_rate, mixed=False, entry=False):
@@ -2044,56 +863,12 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
         
         s+= "</table>"
     
-    s+= '''
-    <script>
-        // Vorhandene Dokumente herunterladen - hier wird nichts neu erzeugt
-        // (todo #3). Erzeugt wird im Formular bzw. automatisch beim Versenden.
-        function downloadInvoiceDocs(invoiceId, hasPdf, hasXml) {
-            if (docOpenBlocked(invoiceId, true)) return;
-            if (!hasPdf && !hasXml) {
-                appMsg('Kein PDF vorhanden - bitte in der Rechnung erzeugen.', 'error');
-                return;
-            }
-            if (hasPdf) appDownload('/invoice/pdf_download?id=' + invoiceId);
-            if (hasXml) appDownload('/invoice/xml_download?id=' + invoiceId);
-        }
-        
-        // Löschen gibt es nur für Entwürfe (POST, nach Rückfrage); war die Rechnung schon einmal versendet,
-        // sagt die Rückfrage, was bleibt
-        function deleteInvoiceDraft(invoiceId, sentBefore) {
-            appConfirmPost('/invoice/delete?id=' + invoiceId,
-                           sentBefore ? __DELETE_SENT_BEFORE__ : __DELETE_QUESTION__);
-        }
-
-        function applyInvoiceFilters() {
-            const dateFrom = document.getElementById('dateFrom').value;
-            const dateTo = document.getElementById('dateTo').value;
-            const status = document.getElementById('statusFilter').value;
-            const search = document.getElementById('searchQuery').value;
-            
-            // Build query string
-            const params = new URLSearchParams();
-            if (dateFrom) params.append('date_from', dateFrom);
-            if (dateTo) params.append('date_to', dateTo);
-            if (status && status !== 'all') params.append('status', status);
-            if (search) params.append('search', search);
-            
-            // Preserve currently selected invoice in grid view
-            const currentId = new URLSearchParams(window.location.search).get('id');
-            if (currentId) params.append('id', currentId);
-            // Reload page with filters
-            window.location.href = '/invoice' + (params.toString() ? '?' + params.toString() : '');
-        }
-    </script>
-    '''.replace('__DELETE_QUESTION__', script_json(DELETE_DRAFT_QUESTION)
-                ).replace('__DELETE_SENT_BEFORE__', script_json(delete_question(True)))
+    s+= script('invoices', deleteQuestion=DELETE_DRAFT_QUESTION, deleteSentQuestion=delete_question(True))
     s+= '</div><!-- Ende gridLeftCol -->'
     s+= '<div class="gridRightCol" style="order:2">'
     s+= _invoice_form_html(db, invoice_id, copy_from, all_movements)
     s+= '</div><!-- Ende gridRightCol --></div><!-- Ende grid2Cols -->'
-    if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+    s += message(err)
     s+= Footer()
     return s
 
@@ -2154,9 +929,8 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     current_year = datetime.datetime.now().year
     today_iso = datetime.date.today().isoformat()
 
-    cancel_script = ''           # nur eine versendete Rechnung kann storniert werden (Skript steht hinter dem Formular)
+    actions = {}                 # die Rückfragen zu den Knöpfen einer gespeicherten Rechnung (``static/js/invoice_actions.js``)
     outdated = None              # was die Maske anders zeigt als gespeichert (nur an einer Rechnung, die sich noch bearbeiten lässt)
-    rebuild_script = ''          # das Skript zum Neuaufbau der Zuordnung: nur mit Befund (steht ebenfalls hinter dem Formular)
     # Load existing invoice if invoice_id is provided
     existing_invoice = None
     existing_items = []
@@ -2363,17 +1137,12 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
         invoice_number_text = existing_invoice[1] or ''
         if can_cancel or can_late_cancel:
             invoice_day = str(existing_invoice[2])[:10]
-            values = {'QUESTION': script_json(cancel_question(invoice_number_text) if can_cancel
-                                              else late_cancel_question(invoice_number_text)),
-                      'REISSUE_QUESTION': script_json(reissue_question(invoice_number_text)),
-                      'DATE_FIELD': script_json({'label': 'Stornodatum:', 'min': invoice_day, 'max': max(today_iso, invoice_day),
-                                                 'value': max(today_iso, invoice_day), 'error': STORNO_DATE_ERROR})}
-            # in einem Durchgang: Die Rechnungsnummer in der Frage darf kein Platzhalter sein
-            cancel_script = re.sub(r'__(QUESTION|REISSUE_QUESTION|DATE_FIELD)__', lambda m: values[m.group(1)],
-                                   _CANCEL_SCRIPT)
+            actions.update(cancelQuestion=cancel_question(invoice_number_text) if can_cancel else late_cancel_question(invoice_number_text),
+                           reissueQuestion=reissue_question(invoice_number_text),
+                           cancelDate={'label': 'Stornodatum:', 'min': invoice_day, 'max': max(today_iso, invoice_day),
+                                       'value': max(today_iso, invoice_day), 'error': STORNO_DATE_ERROR})
         elif can_reissue:
-            cancel_script = _REISSUE_SCRIPT.replace(
-                '__QUESTION__', script_json(new_draft_question(invoice_number_text)))
+            actions['newDraftQuestion'] = new_draft_question(invoice_number_text)
         # Hinweiszeilen zum Storno-Paar (Link auf den jeweils anderen Beleg), zum Guthaben und zu Ersatzrechnung und
         # ersetzter Rechnung; alles maskiert
         storno_row = ''
@@ -2403,6 +1172,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
         # Rechnung etwas ändern lässt (Entwurf, abgeschlossen), also nie bei einer versendeten, stornierten oder Stornorechnung
         einvoice_row, einvoice_question = (_einvoice_notice(db, existing_invoice, invoice_id)
                                            if group == EDITABLE else ('', None))
+        actions['sendQuestion'] = einvoice_question
         # Was die Maske aus den Stammdaten von heute zeigt, der gespeicherte Beleg aber anders trägt: erst speichern, dann ausgeben
         outdated = outdated_text(outdated_parts(existing_invoice, own_contacts, customers, accounts)) if group == EDITABLE else None
         outdated_row = f'<tr><td>Hinweis:</td><td class="warnColor">{_html.escape(outdated)}</td></tr>' if outdated else ''
@@ -2448,35 +1218,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
             </tr>
         </table>
     </div>
-<script>
-// Fehlt der E-Rechnung etwas (null: nichts, oder das Versenden erzeugt kein Dokument), fragt „Versenden“ vorher nach
-const einvoiceSendQuestion = {script_json(einvoice_question)};
-function setInvoiceStatus(invId) {{
-  var ns = document.getElementById('statusChangeSelect').value;
-  if (docBlocked(ns === 'sent')) return;       // „Versendet“ erzeugt das Dokument und sperrt die Rechnung
-  var change = function(confirmed) {{
-    fetch('/invoice/status', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
-      body: JSON.stringify({{invoice_id: invId, status: ns, confirm_exported: confirmed === true}})}}).then(r => r.json())
-    .then(data => {{
-      // Das Zurückholen einer Rechnung, deren Forderung schon in einem DATEV-Export stand, ist eine Rückfrage, kein Fehler
-      if (!data.success && data.confirm === 'exported') {{ appConfirm(data.error, function() {{ change(true); }}); return; }}
-      if (!data.success) {{ showMessage('Fehler: ' + (data.error || '?'), 'error'); return; }}
-      // "Versendet" erzeugt das PDF automatisch (todo #2) - Hinweis, falls das
-      // nicht geklappt hat; sonst direkt neu laden.
-      var note = [data.warning, data.hint].filter(Boolean).join(' ');
-      if (note) {{ showMessage(note, data.warning ? 'warn' : 'info'); setTimeout(function() {{ location.reload(); }}, 3500); }}
-      else {{ location.reload(); }}
-    }});
-  }};
-  if (ns === 'sent' && einvoiceSendQuestion) appConfirm(einvoiceSendQuestion, change); else change();
-}}
-// Identische Rechnung als neue Rechnung oeffnen - frisches Datum, neue
-// Rechnungsnummer (todo #4)
-function copyInvoiceAsNew(invId) {{
-  if (docBlocked()) return;
-  window.location.href = '/invoice?copy_from=' + invId;
-}}
-</script>'''
+'''
     else:
         s += '<div class="rectRounded no-pdf">'
         s += f'<h2>{page_title}</h2>'
@@ -2813,12 +1555,9 @@ function copyInvoiceAsNew(invId) {{
             </table>
         </div>
     </div>
-    ''' + mixed_tax_script(choices) + '''
-    <script>
-        // Own company data from server
-        const ownCompaniesData = '''
+    ''' + mixed_tax_script(choices)
     
-    # Build JavaScript own companies data object
+    # Was die Auswahlfelder der Maske einsetzen, nach ID (``static/js/invoice.js``)
     own_companies_dict = {}
     for own in own_contacts:
         own_companies_dict[str(own[0])] = {
@@ -2836,14 +1575,6 @@ function copyInvoiceAsNew(invId) {{
             'logo':    logo_url(own[13]) if len(own) > 13 and own[13] else ''
         }
     
-    s += _json_for_script(own_companies_dict)
-    
-    s += ''';
-        
-        // Customer data from server
-        const customersData = '''
-    
-    # Build JavaScript customer data object
     customers_dict = {}
     for customer in customers:
         customers_dict[str(customer[0])] = {
@@ -2858,14 +1589,6 @@ function copyInvoiceAsNew(invId) {{
             'buyer_route_id': customer[14] or ''
         }
     
-    s += _json_for_script(customers_dict)
-    
-    s += ''';
-        
-        // Bank accounts data from server
-        const banksData = '''
-    
-    # Build JavaScript bank data object
     banks_dict = {}
     for account in accounts:
         if not account[6]:  # Skip cash accounts
@@ -2876,671 +1599,11 @@ function copyInvoiceAsNew(invId) {{
                 'bic': account[4] or ''
             }
     
-    s += _json_for_script(banks_dict)
-    
-    s += ''';
-        
-        // Articles data from server
-        const articlesData = '''
-    
-    # Build JavaScript articles data object
     articles_dict = {str(article[0]): article_json(article) for article in articles}
 
-    s += _json_for_script(articles_dict)
-    
-    s += ''';
-        
-        // Set today's date only for new invoices
-        const invoiceDate = document.getElementById('invoice_date').value;
-        if (!invoiceDate) {
-            document.getElementById('invoice_date').value = docToday();
-        }
-
-        // Leistungsdatum (Pflicht, § 14 UStG): mit dem Rechnungsdatum vorbelegen
-        // und mitlaufen lassen, solange der Nutzer es nicht selbst angefasst hat.
-        (function () {
-            const inv = document.getElementById('invoice_date');
-            const del = document.getElementById('delivery_date');
-            let touched = !!del.value && del.value !== inv.value;
-            // Eine versendete Rechnung ohne Leistungsdatum (Import) bleibt ohne: Vorbelegt nur im Entwurf
-            if (!del.value && document.getElementById('invoice_locked').value !== 'true') del.value = inv.value;
-            del.addEventListener('input', () => { touched = true; });
-            inv.addEventListener('change', () => { if (!touched) del.value = inv.value; });
-        })();
-        
-        // Die gespeicherte Leitweg-ID gehört zu diesem Kunden
-        const loadedCustomerId = document.getElementById('customer_select').value;
-        const loadedRouteId = document.getElementById('buyer_route_id').value;
-
-        // Vorausgewählte Werte beim Laden übernehmen – in JEDEM Modus: auch eine
-        // neue Rechnung hat eine vorausgewählte eigene Firma (bisher fehlte dort
-        // das Logo), eine Kopie zusätzlich Kunde und Bankverbindung.
-        updateOwnCompany();
-        updateCustomerAddress();
-        updateBankDetails();
-        calculateTotals();
-
-        // Stand beim Laden: Eine versendete Rechnung schickt beim Speichern nur, was der Nutzer davon ändert
-        const initialOpenFields = {
-            paymentTerms: document.getElementById('payment_terms').value,
-            orderNumber: document.getElementById('order_number').value,
-            buyerReference: document.getElementById('buyer_route_id').value,
-            deliveryDate: document.getElementById('delivery_date').value,
-            serviceDateEnd: document.getElementById('service_date_end').value
-        };
-        
-        // Kontakt- und Bankdaten stammen aus den Stammdaten und kommen als DOM-Knoten
-        // in die Seite (Text bleibt Text, nie Markup). Eine Zeile ist ein Text oder
-        // [Beschriftung, Wert]; zwischen den Zeilen steht je ein <br>-Knoten.
-        function setLines(box, lines) {
-            box.textContent = '';
-            lines.forEach(function(line, i) {
-                if (i > 0) box.appendChild(document.createElement('br'));
-                if (Array.isArray(line)) {
-                    const label = document.createElement('span');
-                    label.className = 'footer-label';
-                    label.textContent = line[0];
-                    box.appendChild(label);
-                    box.appendChild(document.createTextNode(' ' + line[1]));
-                } else {
-                    box.appendChild(document.createTextNode(line));
-                }
-            });
-        }
-        // Hinweistext (kursiv) statt Daten, z. B. wenn noch keine eigene Firma angelegt ist
-        function setHint(box, text) {
-            const hint = document.createElement('em');
-            hint.textContent = text;
-            box.textContent = '';
-            box.appendChild(hint);
-        }
-
-        // Update own company data (logo, sender line, footer)
-        function updateOwnCompany() {
-            const companyId = document.getElementById('own_company_select').value;
-            const logoImg = document.getElementById('company_logo');
-            const senderLine = document.getElementById('sender_line');
-            const footerAddress = document.getElementById('footer_company_address');
-            const footerContact = document.getElementById('footer_company_contact');
-            
-            if (!companyId) {
-                // Reset to default
-                logoImg.src = '';
-                logoImg.style.display = 'none';
-                senderLine.textContent = 'Eigene Adresse in Kontakte anlegen (Typ: own)';
-                setHint(footerAddress, 'Eigene Firmendaten in Kontakte anlegen');
-                setHint(footerContact, 'Kontaktdaten fehlen');
-                return;
-            }
-            
-            const company = ownCompaniesData[companyId];
-            if (company) {
-                // Update logo
-                if (company.logo) {
-                    logoImg.src = company.logo;
-                    logoImg.style.display = '';
-                    logoImg.onerror = function() { this.style.display = 'none'; };
-                } else {
-                    logoImg.src = '';
-                    logoImg.style.display = 'none';
-                }
-                
-                // Update sender line (OHNE Zusatzzeile – aus Platzgründen)
-                const displayName = company.company || company.name;
-                senderLine.textContent = displayName + ' · ' + company.street + ' · ' + company.postal + ' ' + company.city;
-
-                // Update footer address (MIT Zusatzzeile, falls vorhanden)
-                const addressLines = [displayName];
-                if (company.address_line1) addressLines.push(company.address_line1);
-                addressLines.push(company.street);
-                addressLines.push(company.postal + ' ' + company.city);
-                setLines(footerAddress, addressLines);
-                
-                // Update footer contact
-                // Die Webseite steht wie im PDF nur da, wenn es eine gibt (unter der E-Mail)
-                setLines(footerContact, [
-                    ['Tel', company.phone || '-'],
-                    ['E-Mail', company.email || '-'],
-                    ...(company.website ? [['Web', company.website]] : []),
-                    ['UStIdNr', company.tax_id || '-']
-                ]);
-            }
-        }
-        
-        // Update customer address
-        function updateCustomerAddress() {
-            const customerId = document.getElementById('customer_select').value;
-            const addressDisplay = document.getElementById('customer_address_display');
-            const customerNumberField = document.getElementById('customer_number');
-            const buyerRouteIdField = document.getElementById('buyer_route_id');
-
-            // Eine versendete Rechnung behält ihre gespeicherte Anschrift und Leitweg-ID: Das Formular
-            // überschreibt beim Laden nichts aus den Stammdaten (nur die Kundennummer wird angezeigt)
-            if (document.getElementById('invoice_locked').value === 'true') {
-                const savedCustomer = customersData[customerId];
-                customerNumberField.value = savedCustomer ? savedCustomer.customer_number : '';
-                return;
-            }
-            
-            const customer = customersData[customerId];
-            // Leitweg-ID: Die des Kunden gilt (nicht änderbar). Hat er keine, ist das Feld frei; beim geladenen Kunden steht der gespeicherte Wert darin
-            const ownRouteId = customer ? customer.buyer_route_id : '';
-            buyerRouteIdField.readOnly = !customer || ownRouteId !== '';
-            buyerRouteIdField.value = ownRouteId || (customer && customerId === loadedCustomerId ? loadedRouteId : '');
-
-            if (!customerId) {
-                addressDisplay.textContent = '';
-                customerNumberField.value = '';
-                return;
-            }
-            
-            if (customer) {
-                const displayName = customer.company || customer.name;
-                let address = displayName + '\\n';
-                if (customer.address_line1) address += customer.address_line1 + '\\n';
-                if (customer.street) address += customer.street + '\\n';
-                if (customer.postal || customer.city) address += (customer.postal + ' ' + customer.city).trim();
-                
-                addressDisplay.textContent = address;
-                customerNumberField.value = customer.customer_number;
-            }
-        }
-        
-        // Update bank details
-        function updateBankDetails() {
-            const bankId = document.getElementById('bank_account_select').value;
-            const bankDetails = document.getElementById('bank_details');
-            
-            if (!bankId) {
-                bankDetails.textContent = '';
-                return;
-            }
-            
-            const bank = banksData[bankId];
-            if (bank) {
-                setLines(bankDetails, [
-                    ['Bank', bank.bank_name],
-                    ['IBAN', bank.iban],
-                    ['BIC', bank.bic]
-                ]);
-            }
-        }
-        
-        // Toggle XRechnung fields visibility
-        function toggleXRechnungFields() {
-            const fields = document.getElementById('xrechnung_fields');
-            const toggle = document.getElementById('xrechnung_toggle');
-            if (fields.style.display === 'none') {
-                fields.style.display = 'block';
-                toggle.textContent = '\u25BC';
-            } else {
-                fields.style.display = 'none';
-                toggle.textContent = '\u25B6';
-            }
-        }
-        
-        // Das Zahlungsziel der Maske – Anzeige und Speichern lesen es hier: eine lesbare ganze Zahl bleibt, wie sie ist (auch 0 = sofort fällig),
-        // ein leeres oder unlesbares Feld ist 14 (die Vorgabe der Maske)
-        function readPaymentTermDays() {
-            const days = parseInt(document.getElementById('payment_term_days').value);
-            return Number.isNaN(days) ? 14 : days;
-        }
-
-        // Rechnungsdatum („JJJJ-MM-TT“) plus Tage als „JJJJ-MM-TT“ – die Anzeige und der Rückfall beim Speichern rechnen die Fälligkeit hier. new Date liest das Datum als
-        // Mitternacht UTC, darum wird in UTC gerechnet und gelesen: mit Ortszeit ergäbe Zahlungsziel 0 westlich von UTC den Vortag und ein Ziel über den Beginn der Sommerzeit
-        // einen Tag zu früh. Ein Datum, das sich nicht rechnen lässt (absurd großes Ziel), bleibt leer.
-        function dueDateAfter(invoiceDate, days) {
-            const date = new Date(invoiceDate);
-            date.setUTCDate(date.getUTCDate() + days);
-            if (Number.isNaN(date.getTime())) return '';
-            const year = date.getUTCFullYear();
-            const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-            const day = String(date.getUTCDate()).padStart(2, '0');
-            return year + '-' + month + '-' + day;
-        }
-
-        // Beide stehen als „JJJJ-MM-TT“ da; ein leeres Feld liegt nie davor
-        function dueTooEarly(due) {
-            return due !== '' && due < document.getElementById('invoice_date').value;
-        }
-
-        // Fälligkeit = Rechnungsdatum + Zahlungsziel. Eine Fälligkeit von Hand (data-by-hand) bleibt stehen, und das Zahlungsziel folgt ihr – auch wenn sich danach das
-        // Rechnungsdatum ändert; wer ein Zahlungsziel einträgt, lässt wieder die Maske rechnen
-        function updatePaymentDueDate() {
-            const invoiceDate = document.getElementById('invoice_date').value;
-            const due = document.getElementById('payment_due_date');
-            if (!invoiceDate) return;
-            if (due.hasAttribute('data-by-hand')) {
-                const term = document.getElementById('payment_term_days');
-                term.value = (Date.parse(due.value) - Date.parse(invoiceDate)) / 86400000;       // beide sind Mitternacht UTC: ganze Tage
-                updatePaymentText();
-                updatePaymentHint();
-            } else {
-                due.value = dueDateAfter(invoiceDate, readPaymentTermDays());
-            }
-        }
-        document.getElementById('payment_due_date').addEventListener('input', function() {
-            this.removeAttribute('data-by-hand');
-            if (!this.value) {                                // geleert oder halb getippt: nichts einsetzen, solange jemand tippt
-                updatePaymentHint();
-                return;
-            }
-            this.setAttribute('data-by-hand', '1');
-            updatePaymentDueDate();
-        });
-        document.getElementById('payment_term_days').addEventListener('input', function() {
-            document.getElementById('payment_due_date').removeAttribute('data-by-hand');
-        });
-
-        document.getElementById('invoice_date').addEventListener('change', updatePaymentDueDate);
-        document.getElementById('payment_term_days').addEventListener('input', updatePaymentDueDate);
-        
-        // Initial due date calculation (eine versendete Rechnung ohne Fälligkeit bleibt ohne)
-        if (document.getElementById('invoice_locked').value !== 'true') updatePaymentDueDate();
-
-        function skontoSet() {
-            return parseFloat(document.getElementById('discount_percentage').value) > 0
-                   && parseInt(document.getElementById('discount_days').value) > 0;
-        }
-
-        // Der Zahlungshinweis folgt Zahlungsziel und Skonto, solange er ein Standardtext ist (db/payment_terms.py); einen eigenen Text ändert die Maske nie
-        const paymentTexts = __PAYMENT_TEXTS__;
-        function updatePaymentText() {
-            const terms = document.getElementById('payment_terms');
-            const known = terms.value.trim().replace(/von \\d+ Tagen/, 'von {days} Tagen');
-            if (terms.disabled || !Object.values(paymentTexts).includes(known)) return;
-            const days = readPaymentTermDays();
-            terms.value = skontoSet() ? paymentTexts.skonto : days <= 0 ? paymentTexts.now
-                          : days === 1 ? paymentTexts.one : paymentTexts.many.replace('{days}', days);
-        }
-        // Ein eigener Text, der dem Zahlungsziel oder der Zahlungsart widerspricht, und eine Fälligkeit vor dem Rechnungsdatum: Hinweis darunter (Entwurf)
-        function updatePaymentHint() {
-            const text = document.getElementById('payment_terms').value;
-            const days = readPaymentTermDays();
-            const skontoDays = skontoSet() ? parseInt(document.getElementById('discount_days').value) : null;
-            const named = Array.from(text.matchAll(/(\\d+)\\s*(?:Kalender)?Tag/gi), m => parseInt(m[1])).filter(n => n !== skontoDays);
-            const notes = [];
-            if (dueTooEarly(document.getElementById('payment_due_date').value)) notes.push('Die Fälligkeit liegt vor dem Rechnungsdatum.');
-            if (named.length && !named.includes(days)) {
-                notes.push('Der Zahlungshinweis nennt eine andere Frist als das Zahlungsziel (' + days + (days === 1 ? ' Tag).' : ' Tage).'));
-            }
-            const means = document.getElementById('payment_means');
-            if (['10', '48'].includes(means.value) && /überweis/i.test(text)) {
-                notes.push('Der Zahlungshinweis bittet um eine Überweisung, die Zahlungsart ist „' + means.options[means.selectedIndex].textContent + '“.');
-            }
-            const hint = document.getElementById('payment_terms_hint');
-            hint.textContent = notes.join(' ');
-            hint.hidden = !notes.length || document.getElementById('invoice_locked').value === 'true';
-        }
-        ['payment_term_days', 'discount_percentage', 'discount_days'].forEach(function(id) {
-            document.getElementById(id).addEventListener('input', updatePaymentText);
-        });
-        ['payment_term_days', 'discount_percentage', 'discount_days', 'payment_terms', 'payment_means'].forEach(function(id) {
-            document.getElementById(id).addEventListener('input', updatePaymentHint);
-        });
-        updatePaymentHint();
-
-        // Skonto gesetzt, der Zahlungshinweis sagt aber „ohne Abzug“: Hinweis unter dem Skonto-Feld (Text über textContent)
-        function updateSkontoHint() {
-            const terms = document.getElementById('payment_terms');
-            const text = terms.value.toLowerCase();
-            const contradicts = skontoSet() && !terms.disabled && (text.includes('ohne jeden abzug') || text.includes('ohne abzug'));
-            const hint = document.getElementById('skonto_hint');
-            hint.textContent = contradicts ? 'Der Zahlungshinweis sagt „ohne Abzug“ – bitte zum Skonto passend ändern.' : '';
-            hint.hidden = !contradicts;
-        }
-        ['discount_percentage', 'discount_days', 'payment_terms'].forEach(function(id) {
-            document.getElementById(id).addEventListener('input', updateSkontoHint);
-        });
-        updateSkontoHint();
-        
-        // Attach listeners to tax rate
-        document.getElementById('tax_rate').addEventListener('input', calculateTotals);
-        
-        // Attach listeners to initial row
-        document.querySelectorAll('.invoice-item-row').forEach(attachCalculationListeners);
-        
-        // Initial calculation
-        calculateTotals();
-        artMark();
-        
-        // Initialize own company (load logo and data for preselected company)
-        updateOwnCompany();
-        
-        // Was die Maske aus ihren Feldern ableitet, neu bestimmen; eine eingegebene Leitweg-ID bleibt
-        function docRefresh() {
-            const routeId = document.getElementById('buyer_route_id');
-            const typed = routeId.value;
-            updateOwnCompany();
-            updateCustomerAddress();
-            if (!routeId.readOnly) routeId.value = typed;
-            updateBankDetails();
-            mixHeadChange();                   // der Satz im Kopf und alle Summen
-            artMark();
-            updatePaymentHint();
-            updateSkontoHint();
-        }
-
-        function showConfirm(text, onOk) { appConfirm(text, onOk); }
-        
-        // Save invoice to database
-        function saveInvoice() {
-            // Check if we're editing an existing invoice
-            const invoiceId = document.getElementById('invoice_id').value;
-            const isEdit = invoiceId !== '';
-
-            // Versendete Rechnung: Betraege, Positionen, Nummer, Datum und Kunde sind gesperrt (der Server
-            // lehnt jede Aenderung daran ab) - geschickt wird nur, was sich noch aendern laesst UND was der
-            // Nutzer geaendert hat; die Anschrift nur auf ausdruecklichen Wunsch (Kaestchen). Das Speichern
-            // ist hier ein Berichtigen: nach Rueckfrage, mit der Fassung, die diese Maske geladen hat
-            if (isEdit && document.getElementById('invoice_locked').value === 'true') {
-                const current = {
-                    paymentTerms: document.getElementById('payment_terms').value,
-                    orderNumber: document.getElementById('order_number').value || null,
-                    buyerReference: document.getElementById('buyer_route_id').value || null,
-                    deliveryDate: document.getElementById('delivery_date').value || null,
-                    serviceDateEnd: document.getElementById('service_date_end').value || null
-                };
-                const changes = {invoiceId: parseInt(invoiceId),
-                                 documentVersion: parseInt(document.getElementById('document_version').value)};
-                Object.keys(current).forEach(function(key) {
-                    if ((current[key] || '') !== (initialOpenFields[key] || '')) changes[key] = current[key];
-                });
-                const refresh = document.getElementById('refresh_address');
-                if (refresh && refresh.checked) changes.refreshAddress = true;
-                if (Object.keys(changes).length === 2) {         // nur die ID und die Fassung: nichts geändert
-                    showMessage('Es wurde nichts geändert.', 'info');
-                    return;
-                }
-                // Das Leistungsdatum ist Pflicht: geleert wird es nicht (ein leeres, unverändertes - Import - schon)
-                if ('deliveryDate' in changes && !changes.deliveryDate) {
-                    showMessage(__DELIVERY_DATE_MESSAGE__, 'error');
-                    document.getElementById('delivery_date').focus();
-                    return;
-                }
-                // Das Ende des Leistungszeitraums liegt nicht vor dem Leistungsdatum (ein Ende am Beginn ist kein Zeitraum); geprüft nur, wenn eines von beiden geändert ist
-                if (('serviceDateEnd' in changes || 'deliveryDate' in changes) && current.serviceDateEnd && current.deliveryDate
-                        && current.serviceDateEnd < current.deliveryDate) {
-                    showMessage(__SERVICE_PERIOD_MESSAGE__, 'error');
-                    document.getElementById('service_date_end').focus();
-                    return;
-                }
-                showConfirm(__CORRECT_QUESTION__, function() { sendInvoice(changes, isEdit, invoiceId); });
-                return;
-            }
-
-            // Get selected own company ID
-            const ownCompanyId = document.getElementById('own_company_select').value;
-            if (!ownCompanyId) {
-                showMessage('Bitte wählen Sie eine eigene Firma aus.', 'error');
-                return;
-            }
-            
-            // Get selected customer
-            const customerId = document.getElementById('customer_select').value;
-            if (!customerId) {
-                showMessage('Bitte wählen Sie einen Kunden aus.', 'error');
-                return;
-            }
-            
-            // Get invoice number
-            const invoiceNumber = document.getElementById('invoice_number').value.trim();
-            if (!invoiceNumber) {
-                showMessage('Bitte geben Sie eine Rechnungsnummer ein.', 'error');
-                return;
-            }
-            
-            // Get invoice date
-            const invoiceDate = document.getElementById('invoice_date').value;
-            if (!invoiceDate) {
-                showMessage('Bitte wählen Sie ein Rechnungsdatum.', 'error');
-                return;
-            }
-            
-            if (!document.getElementById('delivery_date').value) {
-                showMessage('Bitte geben Sie das Leistungsdatum an (Pflichtangabe nach § 14 UStG).', 'error');
-                document.getElementById('delivery_date').focus();
-                return;
-            }
-            // Das Ende des Leistungszeitraums liegt nicht vor dem Leistungsdatum (der Server prüft es ebenso)
-            const serviceDateEnd = document.getElementById('service_date_end').value;
-            if (serviceDateEnd && serviceDateEnd < document.getElementById('delivery_date').value) {
-                showMessage(__SERVICE_PERIOD_MESSAGE__, 'error');
-                document.getElementById('service_date_end').focus();
-                return;
-            }
-
-            // Steuersatz NaN-sicher lesen (0% darf nicht zu 19% werden).
-            // Kleinunternehmer (§19): keine USt -> effektiver Satz 0, Flag showTax=false.
-            const showTax = document.getElementById('show_tax').checked;
-            const _tr = parseFloat(document.getElementById('tax_rate').value);
-            const taxRate = showTax ? (isNaN(_tr) ? 19 : _tr) : 0;
-
-            // Steuersatz je Position: Jede Position schickt den Satz ihrer Auswahl, dazu kommt taxMode; ohne das Häkchen bleibt alles, wie es war
-            const mixed = mixOn();
-
-            // Collect items
-            if (!docRowsReady()) return;
-            const items = [];
-            document.querySelectorAll('.invoice-item-row').forEach((row, index) => {
-                const description = rowText(row);
-                if (description.trim()) {  // Only include rows with description
-                    const item = {
-                        position: index + 1,
-                        quantity: rowQuantity(row),
-                        unit: row.querySelector('.item-unit').value,
-                        description: description,
-                        unitPrice: rowPrice(row),
-                        totalPrice: rowCents(row) / 100,
-                        taxRate: mixed ? mixRowRate(row) : taxRate
-                    };
-                    // Ein Steuersatz aus den Stammdaten, den der Satz allein nicht trägt, geht mit seiner ID mit (als letzter Schlüssel der Position)
-                    if (mixed && mixRowEntry(row) !== null) item.taxRateId = mixRowEntry(row);
-                    items.push(item);
-                }
-            });
-            
-            if (items.length === 0) {
-                showMessage('Bitte fügen Sie mindestens eine Position hinzu.', 'error');
-                return;
-            }
-            
-            // Get bank account ID
-            const bankAccountId = document.getElementById('bank_account_select').value || null;
-            
-            // Get payment terms
-            const paymentTermDays = readPaymentTermDays();
-            const paymentTerms = document.getElementById('payment_terms').value;
-            
-            // Calculate due date
-            const dueDateField = document.getElementById('payment_due_date').value;
-            let dueDate = dueDateField;
-            if (!dueDate && invoiceDate) {
-                dueDate = dueDateAfter(invoiceDate, paymentTermDays);
-            }
-            
-            // Collect invoice data
-            const invoiceData = {
-                invoiceNumber: invoiceNumber,
-                // Die vorgeschlagene Nummer: bleibt sie unverändert, vergibt der Server beim Speichern frisch
-                numberSuggestion: isEdit ? null : (document.getElementById('number_suggestion').value || null),
-                invoiceDate: invoiceDate,
-                customerId: parseInt(customerId),
-                customerNumber: document.getElementById('customer_number').value,
-                ownCompanyId: parseInt(ownCompanyId),
-                buyerReference: document.getElementById('buyer_route_id').value || null,
-                paymentTerms: paymentTerms,
-                paymentTermsDays: paymentTermDays,
-                dueDate: dueDate,
-                bankAccountId: bankAccountId ? parseInt(bankAccountId) : null,
-                netAmount: docTotals.net,
-                taxRate: taxRate / 100,  // Convert percentage to decimal
-                showTax: showTax,        // false = Kleinunternehmer (§19), keine USt-Zeile
-                taxAmount: docTotals.tax,
-                grossAmount: docTotals.gross,
-                currency: 'EUR',
-                items: items,
-                // XRechnung optional fields
-                orderNumber: document.getElementById('order_number').value || null,
-                deliveryDate: document.getElementById('delivery_date').value || null,
-                discountPercentage: parseFloat(document.getElementById('discount_percentage').value) || null,
-                discountDays: parseInt(document.getElementById('discount_days').value) || null
-            };
-            
-            // Leistungszeitraum und Zahlungsart gehen nur mit, wenn gesetzt (kein Ende bzw. Überweisung heißt: nichts schicken – der Server liest fehlend wie leer);
-            // so bleibt der Payload ohne sie, wie er war
-            if (serviceDateEnd) invoiceData.serviceDateEnd = serviceDateEnd;
-            if (document.getElementById('payment_means').value) invoiceData.paymentMeans = document.getElementById('payment_means').value;
-
-            if (mixed) invoiceData.taxMode = 'mixed';
-
-            // Add invoice ID if editing
-            if (isEdit) {
-                invoiceData.invoiceId = parseInt(invoiceId);
-                invoiceData.loadedState = document.getElementById('loaded_state').value;
-            } else {
-                invoiceData.maskId = document.getElementById('mask_id').value;
-            }
-            // Ohne das Häkchen schickt der Kopf den Eintrag, den der Satz allein nicht trägt, als letzten Schlüssel (alle Positionen tragen ihn); ohne Steuerausweis nie
-            if (!mixed && showTax && mixHeadEntry() !== null) invoiceData.taxRateId = mixHeadEntry();
-
-            // Eine Fälligkeit von Hand bleibt stehen, auch wenn das Rechnungsdatum danach wandert: Liegt sie davor, fragt die Maske und zeigt das Feld (bei den Zusatzdaten)
-            if (dueTooEarly(dueDate)) {
-                if (document.getElementById('xrechnung_fields').style.display === 'none') toggleXRechnungFields();
-                showConfirm('Die Fälligkeit ' + dueDate.split('-').reverse().join('.') + ' liegt vor dem Rechnungsdatum. Trotzdem speichern?',
-                            function() { sendInvoice(invoiceData, isEdit, invoiceId); });
-                return;
-            }
-            sendInvoice(invoiceData, isEdit, invoiceId);
-        }
-
-        // Send to server
-        function sendInvoice(invoiceData, isEdit, invoiceId) {
-            if (docSending) return;
-            docSending = true;
-            const sent = docState();
-            fetch('/invoice/save', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(invoiceData)
-            })
-            .then(response => response.json())
-            .then(data => {
-                docSending = false;
-                if (docAgain(data, 'eine Rechnung', saveInvoice)) return;
-                if (data.success) {
-                    // Stay in grid view with this invoice selected
-                    const redirectId = isEdit ? invoiceId : String(data.invoice_id);
-                    const target = '/invoice?id=' + redirectId;
-                    // Der Vorschlag war inzwischen vergeben: die Maske zeigt die Nummer, die gilt
-                    const otherNumber = !isEdit && data.invoice_number && data.invoice_number !== invoiceData.invoiceNumber;
-                    docSaved(sent, function() {
-                        if (otherNumber) document.getElementById('invoice_number').value = data.invoice_number;
-                        // Ein zweites Speichern, bevor neu geladen ist, ändert diese Rechnung, statt eine weitere anzulegen
-                        document.getElementById('invoice_id').value = redirectId;
-                        if (data.loadedState) document.getElementById('loaded_state').value = data.loadedState;
-                        // Berichtigt: die Maske kennt jetzt die neue Fassung und vergleicht mit den Werten, die sie geschickt hat
-                        if (data.documentVersion) document.getElementById('document_version').value = data.documentVersion;
-                        Object.keys(initialOpenFields).forEach(function(key) { if (key in invoiceData) initialOpenFields[key] = invoiceData[key]; });
-                        // Das bisherige PDF zeigte den alten Stand und ist entfernt: Es gibt nichts mehr herunterzuladen
-                        if (data.documentRemoved) {
-                            document.getElementById('pdf_exists').value = 'false';
-                            document.getElementById('xml_exists').value = 'false';
-                        }
-                    });
-                    // Gespeichert, aber mit Hinweis (z. B. veraltetes PDF): kurz anzeigen, dann weiter
-                    if (data.warning) {
-                        docDone(target, data.warning, 'warn', 4000);
-                    } else if (otherNumber) {
-                        docDone(target, 'Gespeichert mit der Rechnungsnummer ' + data.invoice_number
-                                        + ' (der Vorschlag ' + invoiceData.invoiceNumber + ' war inzwischen vergeben).', 'info', 3500);
-                    } else if (data.documentVersion) {
-                        docDone(target, 'Berichtigt: Fassung ' + data.documentVersion
-                                        + '. Die neue Fassung muss dem Kunden erneut zugehen.', 'success', 2500);
-                    } else {
-                        docDone(target);
-                    }
-                } else {
-                    showMessage('Fehler beim Speichern: ' + (data.error || 'Unbekannter Fehler'), 'error');
-                }
-            })
-            .catch(err => {
-                docSending = false;
-                showMessage('Fehler beim Speichern: ' + err, 'error');
-                console.error('Save error:', err);
-            });
-        }
-        
-        // PDF (und E-Rechnung) erzeugen und anschliessend echt herunterladen
-        function generatePDF() {
-            const invoiceId = document.getElementById('invoice_id').value;
-            if (!invoiceId) {
-                showMessage('Bitte speichern Sie die Rechnung zuerst, bevor Sie ein PDF erstellen.', 'warn');
-                return;
-            }
-            if (docBlocked(true)) return;
-            const pdfExists = document.getElementById('pdf_exists').value === 'true';
-            if (pdfExists && document.getElementById('invoice_locked').value === 'true') {
-                downloadPDF();                 // das Dokument einer versendeten Rechnung bleibt, wie es ist
-            } else if (pdfExists) {
-                showConfirm('PDF-Datei existiert bereits. Überschreiben und neu generieren?', function() {
-                    _runPDFGeneration(invoiceId);
-                });
-            } else {
-                _runPDFGeneration(invoiceId);
-            }
-        }
-        function _runPDFGeneration(invoiceId) {
-            fetch('/invoice/pdf_generate?id=' + invoiceId, {method: 'POST'})
-                .then(response => response.json())
-                .then(data => {
-                    if (data.success) {
-                        document.getElementById('pdf_exists').value = 'true';
-                        // Ein Entwurf, zu dem keine XRechnung entstand, hat auch keine frühere mehr; eine versendete Rechnung behält ihre
-                        if (data.xml_filename || document.getElementById('invoice_locked').value !== 'true') {
-                            document.getElementById('xml_exists').value = String(!!data.xml_filename);
-                        }
-                        showMessage('PDF erstellt: ' + data.filename
-                                    + (data.warning ? ' (' + data.warning + ')' : ''), 'success');
-                        downloadInvoiceFiles(invoiceId, !!data.xml_filename);
-                    } else {
-                        showMessage('Fehler beim Erstellen der PDF: ' + (data.error || 'Unbekannter Fehler'), 'error');
-                    }
-                })
-                .catch(function(err) {
-                    showMessage('Fehler: ' + err.message, 'error');
-                });
-        }
-        // Echter Download der abgelegten Dateien (todo #1) - kein Server-Link,
-        // sondern die Datei selbst.
-        function downloadInvoiceFiles(invoiceId, withXml) {
-            const notify = function(text, type) { showMessage(text, type); };
-            appDownload('/invoice/pdf_download?id=' + invoiceId, notify);
-            if (withXml) appDownload('/invoice/xml_download?id=' + invoiceId, notify);
-        }
-        // Herunterladen ohne Neuerzeugung (todo #3)
-        function downloadPDF() {
-            const invoiceId = document.getElementById('invoice_id').value;
-            if (!invoiceId) {
-                showMessage('Bitte speichern Sie die Rechnung zuerst.', 'warn');
-                return;
-            }
-            if (docBlocked(true)) return;
-            if (document.getElementById('pdf_exists').value !== 'true') {
-                showMessage('Kein PDF vorhanden - bitte zuerst erzeugen.', 'error');
-                return;
-            }
-            downloadInvoiceFiles(invoiceId,
-                document.getElementById('xml_exists').value === 'true');
-        }
-
-        __SAVED_STATE__
-    </script>
-    '''.replace('__CORRECT_QUESTION__', script_json(CORRECT_QUESTION)
-                ).replace('__DELIVERY_DATE_MESSAGE__', script_json(DELIVERY_DATE_MESSAGE)
-                ).replace('__SERVICE_PERIOD_MESSAGE__', script_json(SERVICE_PERIOD_MESSAGE)
-                ).replace('__PAYMENT_TEXTS__', script_json(payment_text_templates())
-                ).replace('__SAVED_STATE__', saved_state_script(outdated, 'Berichtigen' if locked else 'Speichern'))
+    s += script('invoice', ownCompaniesData=own_companies_dict, customersData=customers_dict, banksData=banks_dict, articlesData=articles_dict,
+                correctQuestion=CORRECT_QUESTION, deliveryDateMessage=DELIVERY_DATE_MESSAGE, servicePeriodMessage=SERVICE_PERIOD_MESSAGE,
+                paymentTexts=payment_text_templates(), savedState=saved_state_texts(outdated, 'Berichtigen' if locked else 'Speichern')) + '\n'
 
     # Einer Stornorechnung lassen sich keine Zahlungen zuordnen: statt des Kastens ein Hinweis – solange das Guthaben des
     # Kunden aber offen ist oder es Erstattungen gibt, der Kasten „Erstattung“
@@ -3556,6 +1619,7 @@ function copyInvoiceAsNew(invId) {{
     if is_edit_mode and invoice_id and not is_storno and not is_credit_note:
         amount_due = existing_invoice[39] if existing_invoice else 0
         skonto_of = db.get_invoice_skonto(invoice_id)          # das Skonto, das Zuordnungen dieser Rechnung ausgebucht haben: {ID der Zuordnung: Euro}
+        skonto_rows = {}
         s += f'''
     <div style="margin: 30px 0; padding: 20px; border: 1px solid #ddd; border-radius: 4px;">
         <h3>Zahlungsverknüpfungen</h3>
@@ -3569,7 +1633,7 @@ function copyInvoiceAsNew(invId) {{
             s += _rebuild_box_html(db, invoice_id, existing_invoice[35],
                                    mixed=has_mixed_rates(existing_invoice[InvoiceCol.MIXED_TAX_RATES]),
                                    entry=db.invoice_entry_accounts(invoice_id))
-            rebuild_script = _REBUILD_SCRIPT.replace('__CONFIRM__', script_json(REBUILD_CONFIRM_QUESTION))
+            actions['rebuildQuestion'] = REBUILD_CONFIRM_QUESTION
         if existing_payments:
             total_paid = sum(p[3] for p in existing_payments)
             s += '''        <table style="width:100%; border-collapse:collapse;">
@@ -3700,78 +1764,12 @@ function copyInvoiceAsNew(invId) {{
 '''
                 s += '        </table>\n' + (_more_movements_html(invoice_id, all_movements) if more_movements else '')
                 if skonto_bookable:
-                    s += ('        <script>var SKO_ROWS = ' + script_json([int(c[0]) for c in candidates]) + ';\n'
-                          + SKONTO_JS + SKONTO_INVOICE_JS + 'skoInvoiceInit();\n        </script>\n')
+                    s += script('skonto') + '\n'
+                    skonto_rows['skontoRows'] = [int(c[0]) for c in candidates]
 
         s += f'''    </div>
-    <script>
-        // Das gewählte Erlöskonto ('' = es gibt kein Feld: die Kontierung ergibt sich aus der
-        // Rechnung; null = Feld ohne Wahl, der Nutzer wurde darauf hingewiesen)
-        function revenueCoaChoice() {{
-            const field = document.getElementById('revenueCoa');
-            if (!field) return '';
-            if (!field.value) {{
-                showMessage('Bitte ein Erlöskonto wählen.', 'error');
-                return null;
-            }}
-            return field.value;
-        }}
-        function bookPayment(link) {{
-            const coa = revenueCoaChoice();
-            if (coa === null) return false;
-            link.href = '/transactions?from_invoice={invoice_id}'
-                + (coa ? '&revenue_coa_id=' + encodeURIComponent(coa) : '');
-            return true;
-        }}
-        function linkPayment(bookingId, button) {{
-            const amount = parseFloat(document.getElementById('payAmount_' + bookingId).value);
-            if (!amount || amount <= 0) {{
-                showMessage('Betrag muss größer 0 sein.', 'error');
-                return;
-            }}
-            const coa = revenueCoaChoice();
-            if (coa === null) return;
-            const payload = {{invoice_id: {invoice_id}, transaction_id: bookingId,
-                             amount_paid: amount}};
-            if (coa) payload.revenue_coa_id = parseInt(coa, 10);
-            const skontoBox = document.getElementById('paySkonto_' + bookingId);
-            if (skontoBox && skontoBox.checked) payload.skonto = true;   // nur mit dem Haken, nie von sich aus
-            button.disabled = true;   // ein Doppelklick ordnet nicht doppelt zu
-            fetch('/invoice/link-payment', {{
-                method: 'POST',
-                headers: {{'Content-Type': 'application/json'}},
-                body: JSON.stringify(payload)
-            }})
-            .then(r => r.json())
-            .then(data => {{
-                if (data.success) {{ location.reload(); }}
-                else {{
-                    button.disabled = false;
-                    showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error');
-                }}
-            }})
-            .catch(error => {{
-                button.disabled = false;
-                showMessage('Fehler: ' + appErrorText(error, 'Die Zahlung konnte nicht verknüpft werden.'), 'error');
-            }});
-        }}
-        function deletePayment(paymentId) {{
-            showConfirm({script_json(PAYMENT_CONFIRM_QUESTION)}, function() {{
-                fetch('/invoice/delete-payment', {{
-                    method: 'POST',
-                    headers: {{'Content-Type': 'application/json'}},
-                    body: JSON.stringify({{payment_id: paymentId}})
-                }})
-                .then(r => r.json())
-                .then(data => {{
-                    if (data.success) {{ location.reload(); }}
-                    else {{ showMessage('Fehler: ' + (data.error || 'Unbekannt'), 'error'); }}
-                }})
-                .catch(error => {{ showMessage('Fehler: ' + appErrorText(error, 'Die Zahlungsverknüpfung wurde nicht entfernt.'), 'error'); }});
-            }});
-        }}
-    </script>
-'''
+''' + script('payments', invoiceId=int(invoice_id), question=PAYMENT_CONFIRM_QUESTION, linkFailed='Die Zahlung konnte nicht verknüpft werden.',
+                              removeFailed='Die Zahlungsverknüpfung wurde nicht entfernt.', **skonto_rows) + '\n'
 
     # Steuersatz-Feld, USt-Häkchen und Vorbelegungshinweis stehen an ihrer Stelle im Formular (oben, beim Aufbau): Eine Ersetzung von Platzhaltern über die fertige
     # Seite träfe auch jeden Wert aus der Datenbank, der einen Platzhaltertext enthält (eine Bezeichnung, einen Kunden, einen Artikel).
@@ -3779,10 +1777,7 @@ function copyInvoiceAsNew(invId) {{
     # Skript zum Stornieren, das die Rechnungsnummer in seiner Rückfrage trägt
     if is_edit_mode and invoice_id:
         s += _versions_box_html(db, invoice_id)
-        if cancel_script:
-            s += '<script>\n' + cancel_script + '</script>\n'
-        if rebuild_script:
-            s += '<script>\n' + rebuild_script + '</script>\n'
+        s += script('invoice_actions', **actions)
     return s
 
 

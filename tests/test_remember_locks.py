@@ -32,7 +32,9 @@ from server import backup as backup_mod
 from server import pages, pages_users
 from server import pages_miscellaneous as misc
 from tests import installation
+from tests.dom_helpers import data_block, Dom
 from tests.http_client import KeepAlive, get, post
+from tests.page_js import NO_NODE, use_page
 from tests.shortcuts import backup_names, password_ok
 from tests.test_remember_session import (FUNCTION_SENTENCE, SENTENCE, booking_count, console_auth, login, people, row_of,  # noqa: F401  (Fixtures)
                                          run_sql, session_cookies, user_dir)
@@ -351,22 +353,38 @@ def test_removing_leftovers_for_each_kind_of_session(server_port, people, stocke
 # ── Sicherungen: die Seite Daten ────────────────────────────────────────────────────────
 BACKUP_MARKS = ('/backup/create', '/backup/restore', '/backup/download', '/backup/delete', '/backup/leftovers/remove',
                 'name="scope"', 'name="archive"', 'name="folder"', 'name="temp_files"', 'name="confirm_word"')
-BACKUP_SCRIPTS = ("p.get('backup')", "get('backup_delete')", "get('restore')", "get('leftovers')")
+BACKUP_RESULTS = ['backup', 'backup_delete', 'restore', 'leftovers']                    # was die Seite nach einer Weiterleitung melden darf
+
+
+def results(page):
+    return data_block(Dom(page), 'DATA_PAGE')['results']
 
 
 @pytest.mark.parametrize('name', NAMES)
 def test_the_data_page_for_each_kind_of_session(server_port, people, stocked, name):
     kept, plain = sessions_of(people, name)
     ordinary = get(server_port, '/miscellaneous', headers=plain.headers).text
-    assert all(mark in ordinary for mark in BACKUP_MARKS + BACKUP_SCRIPTS) and stocked[name] in ordinary
+    assert all(mark in ordinary for mark in BACKUP_MARKS) and stocked[name] in ordinary
+    assert results(ordinary) == BACKUP_RESULTS + (['reset'] if name == 'admin' else [])
     assert FUNCTION_SENTENCE not in ordinary
 
     page = get(server_port, '/miscellaneous', headers=kept.headers).text
-    assert [mark for mark in BACKUP_MARKS + BACKUP_SCRIPTS if mark in page] == []              # kein Formular, kein Feld, kein Verweis, kein Skript
+    assert [mark for mark in BACKUP_MARKS if mark in page] == [] and results(page) == []       # kein Formular, kein Feld, kein Verweis, keine Meldung
     assert stocked[name] not in page and 'Vorhandene Sicherungen' not in page                  # auch die Liste der Sicherungen mit ihren Verweisen steht nicht da
     assert page.count(FUNCTION_SENTENCE) == (4 if name == 'admin' else 3)                      # Datensicherung, Wiederherstellung, Reste, dem Administrator auch „Bestand leeren“
     for title in ('&#x1F4BE; Datensicherung', '&#x267B;&#xFE0F; Wiederherstellung', 'Reste abgebrochener Wiederherstellungen'):
         assert re.search(re.escape(title) + r'</h2>.*?<p class="hint">', page, re.S) and title in page
+
+
+@NO_NODE
+@pytest.mark.parametrize('key, shown', [
+    ('backup', 'Backup erstellt: a.zip (0 KB)'), ('backup_delete', 'Sicherung gelöscht: Text'), ('restore', 'Backup wiederhergestellt: a.zip. Text'), ('leftovers', 'Text'),
+    ('reset', 'Bestand geleert: Text')])
+def test_a_link_makes_the_page_tell_a_result_only_where_the_session_has_the_box(server_port, people, tmp_path, key, shown):
+    kept, plain = sessions_of(people, 'admin')
+    path = f'/miscellaneous?{key}=ok&file=a.zip&msg=Text'
+    assert use_page(tmp_path, server_port, path, 'out.shown = message();', headers=plain.headers)['shown'] == shown
+    assert use_page(tmp_path, server_port, path, 'out.shown = message();', headers=kept.headers)['shown'] == ''
 
 
 @pytest.mark.parametrize('name', NAMES)
@@ -398,7 +416,8 @@ def test_the_hints_of_the_data_page_are_masked_like_every_text_put_into_a_page(m
 
 def test_the_data_page_of_the_automatic_login_stays_as_it_was(server_port, auto_login):
     page = get(server_port, '/miscellaneous').text
-    assert FUNCTION_SENTENCE not in page and all(mark in page for mark in ('/backup/create', 'name="scope"', "p.get('backup')", '/data/reset'))
+    assert FUNCTION_SENTENCE not in page and all(mark in page for mark in ('/backup/create', 'name="scope"', '/data/reset'))
+    assert results(page) == BACKUP_RESULTS + ['reset']
 
 
 # ── Was bleibt ──────────────────────────────────────────────────────────────────────────

@@ -33,10 +33,10 @@ from db.invoice_storno import (NO_COUNTER_BOOKING_HINT, NO_POSITIVE_AMOUNT_MESSA
                                STORNO_DATE_FUTURE_MESSAGE, STORNO_DATE_MESSAGE, STORNO_FAILED_MESSAGE,
                                STORNO_PAYMENT_TEXT, Storno)
 from db.invoices import InvoiceNotDeletable
-from server.pages import Footer, PageReminders
+from server.pages import PageReminders
 from server.pages_invoice import PageInvoice, STORNO_COPY_MESSAGE, cancel_question
 from tests.document_helpers import post_json, state
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import Dom, script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get
 from tests.invoice_world import (add_payment, build_world, columns, force_status, make_invoice, make_payload,
                                  protocol, query_rows, run_sql, save, save_raw, set_invoice_status, snapshot)
@@ -1018,7 +1018,7 @@ def test_copying_a_credit_note_gives_an_empty_form_with_a_hint(world, credit_not
     storno_id = credit_note[1]
     page = PageInvoice(world.db, {}, None, copy_from=storno_id)
     dom = Dom(page)
-    assert app_msg_arguments(dom) == [STORNO_COPY_MESSAGE, 'error']
+    assert shown_message(dom) == [STORNO_COPY_MESSAGE, 'error']
     assert dom.one('input', id='is_edit_mode')['value'] == 'false' and dom.one('input', id='invoice_id')['value'] == ''
     assert 'Neue Rechnung erstellen' in page and 'Kopie von' not in page
     assert 'value="Beratung"' not in page                                      # keine Position der Stornorechnung
@@ -1044,19 +1044,6 @@ def _node(tmp_path, source, runner, scenario=None):
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
-
-
-@NO_NODE
-def test_every_script_block_of_the_pages_parses(world, credit_note, tmp_path):
-    pages = [PageInvoice(world.db, {}, credit_note[0]), PageInvoice(world.db, {}, credit_note[1]),
-             PageInvoice(world.db, {}, sent(world, number='T-101')),
-             PageInvoice(world.db, {'date_from': '2000-01-01', 'date_to': '2100-12-31'}), Footer()]
-    for number, html in enumerate(pages):
-        for index, block in enumerate(Dom(html).scripts if number < 4 else [Footer().split('<script>')[1]]):
-            source = tmp_path / f'page{number}_{index}.js'
-            source.write_text(block.split('</script>')[0], encoding='utf-8')
-            done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-            assert done.returncode == 0, f'Seite {number}, Block {index}: {done.stderr}'
 
 
 CANCEL_RUNNER = r"""
@@ -1147,8 +1134,8 @@ DATE_FIELD = {'label': 'Stornodatum:', 'min': '2026-06-07', 'max': '2026-11-12',
 ], ids=['ohne-Datum', 'gueltig', 'am-Rechnungstag', 'heute', 'zu-frueh', 'morgen', 'Tippfehler-2062', 'leer',
         'ohne-max'])
 def test_the_confirm_dialog_checks_the_date_before_it_closes(tmp_path, field, entered, ok, display, problem):
-    footer = Footer().split('<script>')[1].split('</script>')[0]
-    source = footer[footer.index('function appConfirm('):footer.index('function appLeaving(')]
+    source = script_file('app').partition('function appConfirm(')[1:]
+    source = ''.join(source).split('function appLeaving(')[0]
     log = _node(tmp_path, source, APP_CONFIRM_RUNNER, {'field': field, 'entered': entered})
     assert log['ok'] == ok and log['problem'] == problem
     assert log['display'] == display

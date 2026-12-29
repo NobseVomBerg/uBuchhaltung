@@ -42,14 +42,14 @@ from server import handlers
 from server.pages import DB_EXPORT_FAILED_TEXT, Footer, PageAbout, export_message
 from server.pages_miscellaneous import PageMiscellaneous
 from tests import installation
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import data_block, Dom, script_file, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post, send
 from tests.test_backup_download import MIGRATION, NAME, admin_dir, backup_folder, make_symlink, plant_decoys, put
 from tests.test_demo_http import demo_site  # noqa: F401  (Fixture: Besucher des Demo-Modus)
 
 #: Was zur SQL-Konsole gehört – auf keiner Seite, die sie nicht zeigt
 CONSOLE_MARKS = ('id="sql_input"', 'id="sql_write"', 'id="sql_output"', 'id="sql_status"', 'executeSql', 'buildRangeDeleteSql',
-                 'sqlStatus', 'Zeitbereich löschen', 'SQL-Befehle', '/execute_sql')
+                 'Zeitbereich löschen', 'SQL-Befehle', '/js/sql_console.js')
 #: … und zum DB-Export
 EXPORT_MARKS = ('<h2>DB-Export</h2>', '/db_export', 'db-export.sql', 'INSERT-Statements')
 H2 = re.compile(r'<h2>(.*?)</h2>')
@@ -89,8 +89,8 @@ def location_of(resp):
 
 
 def misc_message(page):
-    """Die Meldung, die die Seite Daten als JSON im Skriptblock ``miscMsg`` trägt."""
-    return json.loads(re.search(r'var miscMsg = (.*?);</script>', page).group(1))
+    """Die Meldung, die das Skript der Seite Daten bekommt."""
+    return data_block(Dom(page), 'DATA_PAGE')['message']
 
 
 def assert_no_console_or_export(page):
@@ -305,7 +305,7 @@ def test_viewing_the_about_page_writes_nothing_into_the_books(server_port, peopl
 ])
 def test_the_result_of_an_export_is_shown_through_appMsg_with_a_fixed_text(server_port, auto_login, query, expected):
     page = page_of(server_port, path='/about?' + query)
-    assert app_msg_arguments(Dom(page)) == list(expected)
+    assert shown_message(page) == list(expected)
     assert '<script>alert(1)' not in page
 
 
@@ -328,13 +328,13 @@ def test_the_result_of_an_export_is_shown_through_appMsg_with_a_fixed_text(serve
 ])
 def test_an_address_that_is_not_exactly_a_result_shows_no_message(server_port, auto_login, query):
     page = page_of(server_port, path='/about?' + query)
-    assert not re.search(r'function\(\)\{appMsg\(', ''.join(Dom(page).scripts))
+    assert shown_message(page) is None
     assert export_message(urllib.parse.parse_qs(query)) is None
 
 
 def test_the_result_of_an_export_is_shown_only_where_the_export_box_is(server_port, people):
     page = page_of(server_port, people.bob, '/about?export=ok&tables=3&rows=41')
-    assert 'Export erfolgreich' not in page and not re.search(r'function\(\)\{appMsg\(', ''.join(Dom(page).scripts))
+    assert 'Export erfolgreich' not in page and shown_message(page) is None
 
 
 # ── POST /db_export: nur für Berechtigte ─────────────────────────────────────
@@ -346,7 +346,7 @@ def test_the_export_writes_the_file_and_leads_to_the_about_page_with_the_result(
     tables, rows = int(query['tables'][0]), int(query['rows'][0])
     assert tables > 0 and rows > 0
     assert os.path.isfile(os.path.join(admin.dir, 'db-export.sql'))
-    shown = app_msg_arguments(Dom(page_of(server_port, admin, resp.headers['Location'])))
+    shown = shown_message(page_of(server_port, admin, resp.headers['Location']))
     assert shown == [f'Export erfolgreich: {tables} Tabellen, {rows} Zeilen.', 'success']
 
 
@@ -437,10 +437,9 @@ def test_the_page_names_the_result_of_a_deletion_through_the_message_of_the_serv
     beliebigen Satz als Erfolgsmeldung unterschieben."""
     page = page_of(server_port, path='/miscellaneous?backup_delete=ok&msg=' + urllib.parse.quote('x_Backup.zip'))
     assert misc_message(page) == 'x_Backup.zip'
-    script = [s for s in Dom(page).scripts if "get('backup_delete')" in s]
-    assert len(script) == 1
-    assert "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg" in script[0]
-    assert "appMsg(text, ok ? 'success' : 'error')" in script[0] and 'appMsg(miscMsg' not in script[0]
+    script = script_file('data_page', 'Sicherung löschen: Ergebnis')
+    assert "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg" in script
+    assert "appMsg(text, ok ? 'success' : 'error')" in script and 'appMsg(miscMsg' not in script
     hostile = '</script><img src=x onerror=alert(1)>'
     page = page_of(server_port, path='/miscellaneous?backup_delete=error&msg=' + urllib.parse.quote(hostile))
     assert misc_message(page) == hostile and '<img src=x' not in page and hostile not in page
@@ -512,7 +511,7 @@ def test_the_other_delete_buttons_still_post_only_the_token(tmp_path):
 
 
 def test_appConfirmPost_hands_its_fields_to_appPost():
-    footer = Footer()
+    footer = script_file('app')
     assert 'function appConfirmPost(url, text, fields) {\n  appConfirm(text, function() { appPost(url, fields); });\n}' in footer
 
 

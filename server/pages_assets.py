@@ -15,7 +15,7 @@ from db.year_end import (GWG_AMBIGUOUS, GWG_EXPENSE_MISSING, GWG_NO_ACCOUNT, GWG
 from money import fmt_eur, from_minor, to_minor
 from tax_groups import bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
+from .pages import Header1, Header2, Header3, Footer, message, script, esc as _esc
 
 
 # ─── Helper ──────────────────────────────────────────────────────────────────
@@ -229,8 +229,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
     s += _gwg_year_end_box(db)
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+        s += message(err)
     s += Footer()
     return s
 
@@ -511,12 +510,11 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
     s += f'<input type="hidden" name="parent_id" value="{_esc(v["parent_id"])}">'
 
     # Die Kategorie belegt Nutzungsdauer und Methode vor ('both': degressiv, wo es für den Kauf möglich ist). Die Nutzungsdauer ist eine Zahl; steht in der
-    # Datenbank etwas anderes (SQL-Konsole, Sicherung), geht es als Text durch script_json und bleibt Daten.
+    # Datenbank etwas anderes (SQL-Konsole, Sicherung), geht es als Text hinaus.
     cat_data = {}
     for c in categories:
         years = c[2] if c[2] is None or isinstance(c[2], (int, float)) else str(c[2])
         cat_data[str(c[0])] = {'years': years, 'method': c[3] if c[3] in ('degressive', 'both') else 'linear'}
-    cat_json = script_json(cat_data)
 
     cat_options = '<option value="">-- keine Kategorie --</option>'
     for c in categories:
@@ -615,58 +613,7 @@ def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
         </table></div>
     </div>'''
 
-    # Den Plan rechnet der Server (``GET /assets/plan``). Das Skript läuft beim Öffnen über den Stift noch einmal: oben nur ``var`` und ``function``, nie ``const`` oder ``let``
-    s += f'''
-    <script>
-        var assetCategories = {cat_json};
-        var assetPlanRequest = assetPlanRequest || 0;           // nur die jüngste Antwort gilt
-
-        function prefillFromCategory() {{
-            const form = document.getElementById('asset_form').elements, category = assetCategories[form['asset_category_id'].value];
-            if (!category || !document.getElementById('afa_preview')) return;
-            form['useful_life_years'].value = category.years;
-            form['depreciation_method'].value = category.method === 'linear' ? 'linear' : 'degressive';
-            form['depreciation_method'].dataset.both = category.method === 'both' ? '1' : '';
-            updatePreview();
-        }}
-
-        function updatePreview() {{
-            const form = document.getElementById('asset_form').elements, box = document.getElementById('afa_preview');
-            if (!box) return;                                    // die AfA einer Erweiterung steckt im Plan der Hauptanlage
-            const method = form['depreciation_method'], rate = form['degressive_rate'], linear = method.value === 'linear';
-            document.getElementById('degressive_row').hidden = rate.disabled = linear;
-            // Ein Satz, den der Nutzer eingetragen hat oder der gespeichert ist, bleibt. Der vorgeschlagene gehört zu den alten Angaben: Er ist weg, bis die Antwort den neuen bringt
-            const own = rate.value !== (rate.dataset.proposed || '') ? rate.value : '';
-            if (!own) rate.value = rate.dataset.proposed = '';
-            const turn = ++assetPlanRequest;
-            fetch('/assets/plan?' + new URLSearchParams({{asset: '{int(asset_id) if is_edit else ''}', price: form['purchase_price'].value, date: form['purchase_date'].value,
-                    years: form['useful_life_years'].value, method: method.value, rate: own, status: form['status'] ? form['status'].value : ''}})).then(r => r.json()).then(answer => {{
-                if (turn !== assetPlanRequest) return;
-                if (!answer.success) throw new Error(answer.error);
-                if (method.dataset.both && answer.possible === linear) {{      // die Kategorie erlaubt beides: degressiv nur, wo es möglich ist
-                    method.value = linear ? 'degressive' : 'linear';
-                    updatePreview();
-                    return;
-                }}
-                if (!own && !rate.value) rate.value = rate.dataset.proposed = answer.rate;
-                const note = document.getElementById('degressive_note');
-                note.textContent = answer.note;
-                note.className = answer.warn ? 'warnColor' : 'muted';
-                document.getElementById('afa_table').replaceChildren(...answer.rows.map(row => {{
-                    const line = document.createElement('tr');
-                    line.append(...row.map((text, column) => {{
-                        const cell = document.createElement('td');
-                        cell.textContent = text;
-                        if (column > 0 && column < 4) cell.className = column === 1 ? 'num planWide' : 'num';
-                        return cell;
-                    }}));
-                    return line;
-                }}));
-                box.style.display = answer.rows.length ? 'block' : 'none';
-            }}).catch(() => {{ if (turn === assetPlanRequest) box.style.display = 'none'; }});
-        }}
-    </script>
-    '''
+    s += script('assets', assetCategories=cat_data, assetId=int(asset_id) if is_edit else '')
 
     return s
 
@@ -766,8 +713,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
     s += '</table>'
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
     if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+        s += message(err)
     s += Footer()
     return s
 

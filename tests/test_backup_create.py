@@ -32,6 +32,7 @@ import pytest
 from server import backup as backup_mod, handlers
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.backup_helpers import REAL_RUN, archive_names, damaged_db_bytes, make_archives, make_user_dir, sevenzip_add, write_db
+from tests.dom_helpers import script_file
 from tests.shortcuts import backup_names
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -674,11 +675,9 @@ NODE = shutil.which('node')
     ('backup=incomplete&file=A.zip&size=2048&msg=x', 'In der Sicherung fehlt: „a“.', ['Backup erstellt: A.zip (2 KB). In der Sicherung fehlt: „a“.', 'warn', True]),
     ('backup=refused&file=A.zip&size=2048&msg=x', 'Die Datenbank ist beschädigt.', ['Backup erstellt: A.zip (2 KB). Die Datenbank ist beschädigt.', 'error', True]),
     ('backup=error&msg=x', 'Grund', ['Backup fehlgeschlagen: Grund', 'error', False])])
-def test_the_page_shows_the_result(tmp_db, monkeypatch, query, message, expected):
-    monkeypatch.setattr(handlers.userctx, 'user_data_dir', lambda: os.path.dirname(os.path.abspath(tmp_db.db_name)))
-    script = next(block for block in re.findall(r'<script>(.*?)</script>', PageMiscellaneous(tmp_db), re.S) if "p.get('backup')" in block)
+def test_the_page_shows_the_result(query, message, expected):
     stub = (f'const miscMsg = {json.dumps(message)}; const window = {{location: {{search: {json.dumps("?" + query)}}}}};'
-            'const document = {addEventListener: (name, run) => run()}; const appMsg = (text, type, stay) => console.log(JSON.stringify([text, type, !!stay]));')
-    done = REAL_RUN([NODE, '-e', stub + script], capture_output=True, timeout=30)
+            'const dataResult = name => new URLSearchParams(window.location.search).get(name); const document = {addEventListener: (name, run) => run()}; const appMsg = (text, type, stay) => console.log(JSON.stringify([text, type, !!stay]));')
+    done = REAL_RUN([NODE, '-e', stub + script_file('data_page', 'Sicherung: Ergebnis')], capture_output=True, timeout=30)
     assert done.returncode == 0, done.stderr.decode()
     assert json.loads(done.stdout) == expected

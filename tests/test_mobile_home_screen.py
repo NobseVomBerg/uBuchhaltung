@@ -205,8 +205,10 @@ def test_the_four_addresses_are_open_and_free_of_the_lock():
     assert set(PATHS) <= server_app._LOCK_FREE_ROUTES
 
 
-def test_the_open_routes_are_exactly_the_three_old_ones_and_the_four_new_ones():
-    assert server_app._OPEN_STATIC_ROUTES == frozenset({'/buch.css', '/mobil.css', '/favicon.ico'} | set(PATHS))
+def test_the_open_routes_are_exactly_the_stylesheets_the_scripts_the_icon_and_the_four_addresses():
+    scripts = {f'/js/{name}' for name in os.listdir(os.path.join(STATIC, 'js'))}
+    assert len(scripts) > 30 and all(re.fullmatch(r'/js/[a-z_]+\.js', address) for address in scripts)
+    assert server_app._OPEN_STATIC_ROUTES == frozenset({'/buch.css', '/mobil.css', '/favicon.ico'} | scripts | set(PATHS))
 
 
 def test_the_routes_free_of_the_lock_are_the_open_ones_the_backup_download_and_the_file_of_a_receipt():

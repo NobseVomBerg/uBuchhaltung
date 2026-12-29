@@ -27,7 +27,7 @@ import version
 from server import app as server_app, backup as backup_mod, pages_miscellaneous
 from server.pages import FUNCTION_REMEMBERED_TEXT
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get, own_origin, post, send
 
 
@@ -300,8 +300,8 @@ def test_a_failed_restore_says_why_on_the_same_page(books):
     location, query = restore(books, os.path.basename(broken))
     page = get(books.port, location)
     assert query['restore'] == 'error' and page.status == 500
-    assert json.loads(re.search(r'var miscMsg = (.*?);</script>', page.text).group(1)) == query['msg']
-    assert "p.get('restore')" in page.text
+    data = data_block(Dom(page.text), 'DATA_PAGE')
+    assert data['message'] == query['msg'] and data['results'] == ['restore', 'leftovers']
 
 
 def test_without_a_backup_the_page_says_so(books):
@@ -512,11 +512,10 @@ NODE = shutil.which('node')
     ('restore=ok&file=A.zip&msg=x', 'Kopie liegt da.', ['Backup wiederhergestellt: A.zip. Kopie liegt da.', 'success', True]),
     ('restore=files&file=A.zip&msg=x', 'Keine Datenbank.', ['Backup wiederhergestellt: A.zip. Keine Datenbank.', 'warn', True]),
     ('restore=error&msg=x', 'Grund', ['Wiederherstellung fehlgeschlagen: Grund', 'error', False])])
-def test_the_page_shows_the_result(books, query, message, expected):
+def test_the_page_shows_the_result(query, message, expected):
     import subprocess
-    script = next(block for block in re.findall(r'<script>(.*?)</script>', get(books.port, '/miscellaneous').text, re.S) if "p.get('restore')" in block)
     stub = (f'const miscMsg = {json.dumps(message)}; const window = {{location: {{search: {json.dumps("?" + query)}}}}};'
-            'const document = {addEventListener: (name, run) => run()}; const appMsg = (text, type, stay) => console.log(JSON.stringify([text, type, !!stay]));')
-    done = subprocess.run([NODE, '-e', stub + script], capture_output=True, timeout=30)
+            'const dataResult = name => new URLSearchParams(window.location.search).get(name); const document = {addEventListener: (name, run) => run()}; const appMsg = (text, type, stay) => console.log(JSON.stringify([text, type, !!stay]));')
+    done = subprocess.run([NODE, '-e', stub + script_file('data_page', 'Wiederherstellung: Ergebnis')], capture_output=True, timeout=30)
     assert done.returncode == 0, done.stderr.decode()
     assert json.loads(done.stdout) == expected

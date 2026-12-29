@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Die Masken von Rechnung und Angebot machen sichtbar, wenn eine Position vom gespeicherten Artikel abweicht (``server/pages_invoice.py``: ``ARTICLE_MARK_JS``, ``buch.css``).
+"""Die Masken von Rechnung und Angebot machen sichtbar, wenn eine Position vom gespeicherten Artikel abweicht (``static/js/documents.js``, ``buch.css``).
 
 Der Fehlfall: Eine kopierte Rechnung trug eine Position, deren Netto-Einzelpreis versehentlich mit der Stundenzahl überschrieben war (8 statt 85,00 € je Stunde) – niemand sah es,
 die Rechnung ging hinaus. Jetzt fällt so eine Position auf: das Feld, das abweicht (Einheit, Netto-Einzelpreis, Steuersatz), bekommt einen Warnton und den Tooltip „Artikel: …“, eine
@@ -21,7 +21,6 @@ Geprüft wird in drei Schichten:
 
 Die Tests mit Node überspringen sich ohne Node. Alle Namen, Einheiten und Preise sind erfundene Testwerte.
 """
-import inspect
 import json
 import pathlib
 import re
@@ -30,11 +29,10 @@ import pytest
 
 import server.handlers as handlers
 from server import pages_invoice
-from server.pages import script_json
-from server.pages_invoice import ARTICLE_MARK_JS, ARTICLE_TEXTS, PageInvoice, mixed_tax_script
+from server.pages_invoice import ARTICLE_TEXTS, PageInvoice, mixed_tax_script
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts
-from tests.dom_helpers import Dom, assert_same_structure, data_block, footer_function
+from tests.dom_helpers import assert_same_structure, data_block, Dom, footer_function, script_file, script_names
 from tests.invoice_world import build_world, force_status
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, SAVE_FUNCTION, extract_function, make_doc, page_of, page_script, run_mask, sent_payload
 
@@ -848,15 +846,14 @@ def test_marking_and_the_plus_change_nothing_that_is_saved(world, tmp_path, kind
 # ── 8. Das HTML ──────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('kind', KINDS)
-def test_the_block_is_in_both_masks_exactly_once_inside_the_shared_script_block_before_the_script_of_the_page(world, kind):
+def test_both_masks_load_the_shared_script_exactly_once_before_the_script_of_the_page(world, kind):
     add_articles(world, CONSULTING)
     html = page_of(kind, world)
 
-    blocks = [s for s in Dom(html).scripts if 'function artMark(' in s]
-    assert len(blocks) == 1 and html.count('function artMark(') == html.count('function artFind(') == 1
-    assert 'function mixOn(' in blocks[0] and blocks[0].strip() == mixed_tax_script().replace('<script>', '').replace('</script>', '').strip()
-    assert html.index('function artMark(') < html.index(f'function {SAVE_FUNCTION[kind]}(')
-    assert '__' not in blocks[0]                                                                                      # kein Platzhalter bleibt stehen
+    names = script_names(html)
+    assert names.count('documents') == names.count(kind) == 1 and names.index('documents') < names.index(kind)
+    assert [s for s in Dom(html).scripts if 'function artMark(' in s] == Dom(mixed_tax_script()).scripts
+    assert all(f'function {name}(' in script_file('documents') for name in ('mixOn', 'artMark', 'artFind')) and f'function {SAVE_FUNCTION[kind]}(' in script_file(kind)
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -869,7 +866,7 @@ def test_the_scripts_of_the_masks_call_artMark_after_loading_and_after_adding_an
         assert 'return addRow(' in extract_function(mix, name), name
     assert main.count('artMark();') == 2 and 'artMark();' in extract_function(main, 'docRefresh')                     # nach dem Laden und nach „Zurück“ im Browser
     assert re.search(r'calculateTotals\(\);\s*artMark\(\);\s*(?://[^\n]*\s*)?updateOwnCompany\(\);', main)           # nach dem ersten Rechnen beim Laden (articlesData steht dann längst da)
-    assert main.index('const articlesData') < main.index('artMark();')
+    assert main.index('articlesData') < main.index('artMark();')
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -921,6 +918,7 @@ def test_a_hostile_name_stays_text_in_the_question_the_request_and_the_dom(world
 
 # ── 9. Statisch: der Quelltext des Blocks, die Texte, das Stylesheet ─────────
 
+ARTICLE_MARK_JS = script_file('documents', 'Abweichung vom Artikel')
 CODE = re.sub(r'//[^\n]*', '', ARTICLE_MARK_JS)                                                                       # die Kommentare zählen nicht
 
 
@@ -929,7 +927,6 @@ def test_the_block_uses_only_var_and_function_with_the_prefix_art_and_sets_value
     assert '=>' not in CODE and '`' not in CODE and '${' not in CODE
     for name in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function(', 'dataset', 'localStorage', 'XMLHttpRequest'):
         assert name not in ARTICLE_MARK_JS, name
-    assert '</script' not in ARTICLE_MARK_JS.lower()
     assert 'textContent' in CODE and 'createElement' in CODE and '.title =' in CODE
     assert '.style' not in CODE and "'style'" not in CODE and '"style"' not in CODE                                  # kein Inline-Stil: Die Optik steht in buch.css
     names = set(re.findall(r'function (\w+)\(', CODE))
@@ -943,15 +940,11 @@ def test_no_rate_no_text_and_no_article_is_named_in_the_source():
     assert not re.search(r'(?<![\d.])(19|7|5\.5)(?![\d.])', CODE), 'ein Satz steht im Quelltext des Skripts'
     for text in ARTICLE_TEXTS.values():
         assert text not in CODE, text                                                                                 # die Texte kommen vom Server (``ART_TEXTS``), nicht aus dem Quelltext
-    assert ARTICLE_MARK_JS.count('__ART_TEXTS__') == 1 and '/articles/quick-add' in CODE
+    assert 'var ART_TEXTS = DOCUMENTS_DATA.texts;' in CODE and '/articles/quick-add' in CODE
 
 
-def test_the_texts_reach_the_script_only_through_script_json_and_never_by_replacing_over_a_page():
-    source = inspect.getsource(mixed_tax_script)
-    assert "ARTICLE_MARK_JS.replace('__ART_TEXTS__', script_json(ARTICLE_TEXTS))" in source and 'json.dumps' not in source
-    block = mixed_tax_script()
-    assert block.count('<script>') == 1 and block.count('</script>') == 1 and '__ART_TEXTS__' not in block
-    assert f'var ART_TEXTS = {script_json(ARTICLE_TEXTS)};' in block
+def test_the_texts_reach_the_script_as_data():
+    assert data_block(Dom(mixed_tax_script()), 'ART_TEXTS') == ARTICLE_TEXTS
     assert set(ARTICLE_TEXTS) == set(re.findall(r'ART_TEXTS\.(\w+)', CODE))                                           # jeder Text wird gebraucht, keiner fehlt
 
 

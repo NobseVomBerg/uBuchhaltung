@@ -16,7 +16,6 @@ AfA-Kategorien samt Anlagenformular (Daten der Kategorien im Skript). Alle Werte
 """
 import datetime
 import html as html_lib
-import json
 import re
 import sqlite3
 import urllib.parse
@@ -32,7 +31,7 @@ from server.pages_quote import PageQuote
 from server.pages_receipts import PageReceiptEdit, PageReceipts
 from server.pages_transactions import PageTransactions
 from tests.document_helpers import add_contacts, add_document, table_rows
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure, data_block
+from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, script_names, shown_message
 from tests.http_client import get, post
 
 SCRIPT = '<script>alert(1)</script>'
@@ -71,19 +70,12 @@ def inputs(html, **attrs):
     return [a for a in Dom(html).all('input') if all(a.get(k) == v for k, v in attrs.items())]
 
 
-def articles_message(html):
-    """Meldung und Art aus dem ``appMsg(…)``-Aufruf der Artikelseite (die Meldung steht als JSON-Zeichenkette)."""
-    found = re.search(r"appMsg\((\"(?:[^\"\\]|\\.)*\"),'(\w+)'\)", ''.join(Dom(html).scripts))
-    assert found, 'kein appMsg-Aufruf in der Seite'
-    return [json.loads(found.group(1)), found.group(2)]
-
-
 # ── Kontaktseiten ────────────────────────────────────────────────────────────
 def test_contact_error_message_is_data_in_the_script_block_not_markup(tmp_db):
     hostile = PageContacts(tmp_db, error_msg=SCRIPT)
     assert_same_structure(hostile, PageContacts(tmp_db, error_msg='Normale Meldung'))
     assert SCRIPT not in hostile and '<script>alert(1)' not in hostile
-    assert app_msg_arguments(Dom(hostile)) == [SCRIPT, 'error']       # die Meldung kommt unverändert an
+    assert shown_message(hostile) == [SCRIPT, 'error']       # die Meldung kommt unverändert an
 
 
 @pytest.mark.parametrize('path', ['/masterdata/contacts', '/masterdata/contacts/new'])
@@ -93,14 +85,14 @@ def test_contact_error_parameter_over_http(server_port, auto_login, path):
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert SCRIPT not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == [SCRIPT, 'error']
+    assert shown_message(hostile.text) == [SCRIPT, 'error']
 
 
 def test_contact_error_parameter_on_the_edit_page_over_http(server_port, auto_login):
     cid = auto_login.db.insert_contact(contact_type='customer', display_name='Probefirma', company_name='Probefirma')
     hostile = get(server_port, f'/masterdata/contacts/edit?{encode(id=cid, error=SCRIPT)}')
     assert hostile.status == 200 and SCRIPT not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == [SCRIPT, 'error']
+    assert shown_message(hostile.text) == [SCRIPT, 'error']
 
 
 HOSTILE_ENTITY = "company';alert(1);//"
@@ -126,7 +118,7 @@ def test_entity_type_falls_back_to_an_allowed_value():
 def test_new_contact_form_takes_only_an_allowed_entity_type(tmp_db, entity, expected):
     html = PageContactNew(tmp_db, entity_type=entity)
     assert [a['value'] for a in inputs(html, name='entity_type')] == [expected]
-    assert f"const et = '{expected}';" in html
+    assert data_block(Dom(html), 'CONTACT_DATA')['entityType'] == expected
     assert "alert(1)" not in html and "';alert" not in html
 
 
@@ -218,9 +210,9 @@ def test_contact_list_cells_read_back_as_the_stored_text(tmp_db, hostile_contact
 
 
 def test_abbreviation_check_sets_its_message_without_innerhtml(tmp_db):
-    html = PageContacts(tmp_db)
-    assert 'feedback.innerHTML' not in html                           # der Vorschlag kommt aus der Eingabe
-    assert 'createTextNode' in html and 'link.textContent = data.suggestion' in html
+    script = script_file('contacts')
+    assert 'contacts' in script_names(PageContacts(tmp_db)) and 'feedback.innerHTML' not in script          # der Vorschlag kommt aus der Eingabe
+    assert 'createTextNode' in script and 'link.textContent = data.suggestion' in script
 
 
 # ── Rechnungsformular und -liste ─────────────────────────────────────────────
@@ -400,28 +392,28 @@ def test_article_names_reach_the_document_forms_only_as_json_data(tmp_db, page):
     data = data_block(Dom(html), 'articlesData')
     assert data[str(article)]['name'] == '</script>' + IMG and data[str(article)]['description'] == '"><b>'
     # Der Browser baut die Auswahl aus DOM-Knoten (textContent), nicht aus Markup
-    assert "name.textContent = article.name" in html and "'<strong>' + a" not in html
+    script = script_file('documents')
+    assert 'documents' in script_names(html) and "name.textContent = article.name" in script and "'<strong>' + a" not in script
 
 
 @pytest.mark.parametrize('page', [PageInvoice, PageQuote], ids=['Rechnung', 'Angebot'])
 def test_document_forms_build_rows_from_nodes_and_never_from_markup(tmp_db, page):
     # Zeilen aus einem Artikel: jedes Feld entsteht mit createElement, Einheit, Text und Preis stehen als Wert darin
-    import re
-    html = page(tmp_db, {}, None)
-    assert not re.search(r'innerHTML\s*\+?=(?!=)', html)
-    assert 'function addRow(' in html and 'field.value = value;' in html
+    script = '\n'.join(map(script_file, script_names(page(tmp_db, {}, None))))
+    assert not re.search(r'innerHTML\s*\+?=(?!=)', script)
+    assert 'function addRow(' in script and 'field.value = value;' in script
 
 
 def test_articles_page_error_message_is_data_in_the_script_block(tmp_db):
     hostile = PageArticles(tmp_db, error=SCRIPT)
     assert_same_structure(hostile, PageArticles(tmp_db, error='Normale Meldung'))
-    assert SCRIPT not in hostile and articles_message(hostile) == [SCRIPT, 'error']
+    assert SCRIPT not in hostile and shown_message(hostile) == [SCRIPT, 'error']
 
 
 def test_articles_page_error_parameter_over_http(server_port, auto_login):
     resp = get(server_port, f'/masterdata/articles?{encode(error=SCRIPT)}')
     assert resp.status == 200 and SCRIPT not in resp.text
-    assert articles_message(resp.text) == [SCRIPT, 'error']
+    assert shown_message(resp.text) == [SCRIPT, 'error']
     assert_same_structure(resp.text, get(server_port, '/masterdata/articles?error=x').text)
 
 
@@ -460,7 +452,7 @@ def test_non_finite_or_unreadable_numbers_redirect_with_an_error_and_save_nothin
         assert location == '/masterdata/articles?error=' + urllib.parse.quote(ARTICLE_ERROR), (field, value)
         assert _articles(auto_login.db) == before, (field, value)            # nichts gespeichert
     page = get(server_port, location)                                         # und die Seite zeigt den Grund
-    assert page.status == 200 and articles_message(page.text) == [ARTICLE_ERROR, 'error']
+    assert page.status == 200 and shown_message(page.text) == [ARTICLE_ERROR, 'error']
 
 
 @pytest.mark.parametrize('route, is_update', ARTICLE_ROUTES)
@@ -547,15 +539,6 @@ def test_receipt_edit_page_shows_a_stored_null_as_an_empty_field(tmp_db):
     assert 'keine Datei' in html                                  # NULL heißt: kein Pfad gespeichert
 
 
-def script_data(html, name):
-    """Die Daten ``var <name> = <JSON>;`` aus einem Skriptblock der Seite – so, wie JavaScript sie läse."""
-    for script in Dom(html).scripts:
-        marker = f'var {name} = '
-        if marker in script:
-            return json.JSONDecoder().raw_decode(script, script.index(marker) + len(marker))[0]
-    raise AssertionError(f'kein Datenblock {name}')
-
-
 def test_receipt_edit_page_shows_the_linked_bookings_as_data_not_as_markup(tmp_db):
     """Seit 2.5.12 baut das Skript die Tabelle der verknüpften Buchungen aus JSON-Daten (``RECEIPT_LINKED``, nur über
     ``textContent``): Empfänger, Datum und Art stehen unverändert in den Daten und roh nirgends im HTML."""
@@ -566,10 +549,10 @@ def test_receipt_edit_page_shows_the_linked_bookings_as_data_not_as_markup(tmp_d
     sql(tmp_db, 'UPDATE Bookings SET DateBooking = ? WHERE ID = ?', SCRIPT, booking)
     html = PageReceiptEdit(tmp_db, receipt)
     assert IMG not in html and SCRIPT not in html and BREAK not in html
-    assert script_data(html, 'RECEIPT_LINKED') == [
+    assert data_block(Dom(html), 'RECEIPT_LINKED') == [
         {'id': booking, 'date': SCRIPT, 'amount': '100,00', 'currency': 'EUR', 'recipient': IMG, 'text': '', 'documentNumber': '',
          'kind': 'entry', 'kindLabel': 'Buchungssatz', 'relation': BREAK, 'relationLabel': BREAK}]
-    assert script_data(html, 'RECEIPT_LINK_ID') == receipt
+    assert data_block(Dom(html), 'RECEIPT_LINK_ID') == receipt
     assert Dom(html).all('img') == []
     assert '\\u003cimg src=x onerror=alert(1)\\u003e' in html                 # in den Daten maskiert (script_json), nie als Tag
     # Die Tabelle gibt es erst im Browser: Das HTML trägt nur den Platz dafür, nie Daten in einer Zelle
@@ -585,10 +568,10 @@ def test_transaction_mask_shows_the_linked_receipts_as_data_not_as_markup(tmp_db
     html = PageTransactions(tmp_db, edit_transaction_id=booking, date_from='2026-01-01', date_to='2026-12-31')
     for raw in (IMG, SCRIPT, BREAK, BREAK_SCRIPT):
         assert raw not in html, raw
-    assert script_data(html, 'TX_RECEIPTS') == [
+    assert data_block(Dom(html), 'TX_RECEIPTS') == [
         {'id': receipt, 'number': BREAK, 'date': BREAK_SCRIPT, 'filename': IMG, 'info': MIXED, 'file': 'outside', 'inline': False,
          'relation': SCRIPT, 'relationLabel': SCRIPT}]
-    assert script_data(html, 'TX_LINK_BOOKING_ID') == booking
+    assert data_block(Dom(html), 'TX_LINK_BOOKING_ID') == booking
     assert Dom(html).all('img') == []
     assert 'Belege/beleg.pdf' not in html                                   # der Pfad steht nirgends auf der Seite
 

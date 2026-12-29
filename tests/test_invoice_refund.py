@@ -44,7 +44,7 @@ from server.pages_contacts import PageContacts
 from server.pages_invoice import PageInvoice, REFUND_CONFIRM_QUESTION, revenue_coa_choice
 from server.pages_transactions import PageTransactions
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom, app_msg_arguments, footer_function
+from tests.dom_helpers import data_block, Dom, footer_function, shown_message
 from tests.entry_form_roundtrip import add_row, differences, drop_row, open_form, snapshot as bookings_snapshot, submit
 from tests.http_client import FOREIGN_ORIGIN, get, post
 from tests.invoice_world import add_payment, columns, make_invoice, query_rows, run_sql, set_invoice_status
@@ -1426,7 +1426,7 @@ def test_over_http_the_list_route_redirects_with_the_reason_and_the_list_shows_i
         assert unquote(resp.headers['Location']) == f'/transactions?err={ALREADY_REFUNDED_MESSAGE}'
         assert comparable(db) == before
         page = get(server_port, resp.headers['Location'])
-        assert page.status == 200 and app_msg_arguments(Dom(page.text)) == [ALREADY_REFUNDED_MESSAGE, 'error']
+        assert page.status == 200 and shown_message(page.text) == [ALREADY_REFUNDED_MESSAGE, 'error']
 
     free = db.insert_booking('2026-08-01', 5.0, booking_type='entry')                   # eine gewöhnliche Löschung bleibt, wie sie war
     ok = post(server_port, f'/transactions/delete?id={free}', csrf=books.csrf)
@@ -1449,30 +1449,12 @@ def test_over_http_the_editor_answers_with_the_text_and_stores_nothing(server_po
     assert resp.text == ALREADY_REFUNDED_MESSAGE and comparable(db) == before
 
 
-LIST_RUNNER = r"""
-const fs = require('fs'), vm = require('vm');
-const log = {messages: []};
-const sandbox = {document: {addEventListener: (name, handler) => { if (name === 'DOMContentLoaded') handler(); }},
-  appMsg: (text, type) => log.messages.push([text, type])};
-vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
-console.log(JSON.stringify(log));
-"""
-
-
-@NO_NODE
-def test_the_script_block_of_the_reason_on_the_list_parses_and_shows_it_as_an_error(world, tmp_path):
-    reason = ALREADY_REFUNDED_MESSAGE + ' </script> "\'x'
-    block = next(s for s in Dom(PageTransactions(world.db, err=reason)).scripts if re.search(r'function\(\)\{appMsg\(', s))
-    log = _node(tmp_path, block.split('</script>')[0], LIST_RUNNER)
-    assert log == {'messages': [[reason, 'error']]}
-
-
 def test_the_list_page_shows_a_hostile_reason_only_as_text(world):
     hostile = '</script><img src=x onerror=alert(1)>'
     html = PageTransactions(world.db, err=hostile)
-    assert '<img' not in html and app_msg_arguments(Dom(html)) == [hostile, 'error']
-    assert app_msg_arguments(Dom(PageTransactions(world.db, err=ALREADY_REFUNDED_MESSAGE))) == [ALREADY_REFUNDED_MESSAGE, 'error']
-    assert 'DOMContentLoaded",function(){appMsg(' not in PageTransactions(world.db)               # ohne Grund keine Meldung
+    assert '<img' not in html and shown_message(html) == [hostile, 'error']
+    assert shown_message(PageTransactions(world.db, err=ALREADY_REFUNDED_MESSAGE)) == [ALREADY_REFUNDED_MESSAGE, 'error']
+    assert shown_message(PageTransactions(world.db)) is None
 
 
 # ── Umzug und Erstattung ─────────────────────────────────────────────────────
@@ -1950,18 +1932,18 @@ def box_of(html):
     if 'id="refund_box"' not in html:
         return None
     start = html.index('<div class="rectRounded no-pdf" id="refund_box">')
-    return html[start:html.index('<script>', start)]
+    return html[start:html.index('<script', start)]
 
 
 def refund_buttons(html):
     """(Bewegung, vorbelegter Betrag) je Knopf „Als Erstattung zuordnen“, in der Reihenfolge der Seite."""
     dom = Dom(box_of(html) or '')
-    amounts = {a['id']: a['value'] for a in dom.all('input') if (a.get('id') or '').startswith('refundAmount_')}
+    amounts = {a['id']: a['value'] for a in dom.all('input') if (a.get('id') or '').startswith('payAmount_')}
     found = []
     for button in dom.all('button'):
-        match = re.fullmatch(r'linkRefund\((\d+), this\)', button.get('onclick') or '')
+        match = re.fullmatch(r'linkPayment\((\d+), this\)', button.get('onclick') or '')
         if match:
-            found.append((int(match.group(1)), amounts[f'refundAmount_{match.group(1)}']))
+            found.append((int(match.group(1)), amounts[f'payAmount_{match.group(1)}']))
     return found
 
 
@@ -2018,7 +2000,7 @@ def test_after_a_partial_refund_the_page_lists_it_with_removal_and_offers_the_re
     dom = Dom(box_of(html))
     assert (f'<td>2026-07-10</td><td><a href="/transactions/edit?id={first}">#{first} RÜ-1</a></td>'
             '<td class="num">-20,00 €</td>') in box_of(html)
-    assert any(a.get('onclick') == f'deleteRefund({payment_id})' for a in dom.all('a'))
+    assert any(a.get('onclick') == f'deletePayment({payment_id})' for a in dom.all('a'))
     assert refund_buttons(html) == [(second, '30.00')]                                       # die schon zugeordnete fehlt
     row = '<tr><td>Storno:</td><td>Guthaben des Kunden: 30,00 € – Zahlungen auf die stornierte Rechnung</td></tr>'
     assert row in html and row in PageInvoice(db, {}, r1)
@@ -2050,7 +2032,7 @@ def test_after_a_full_refund_both_pages_say_so_and_the_credit_note_offers_only_t
     box = box_of(html)
     assert 'Das Guthaben ist vollständig erstattet.' in box and refund_buttons(html) == []
     assert 'Ausgehende Bankbewegung als Erstattung zuordnen' not in box
-    assert f'deleteRefund({payment_id})' in box and other not in [b for b, _a in refund_buttons(html)]
+    assert f'deletePayment({payment_id})' in box and other not in [b for b, _a in refund_buttons(html)]
     assert box_of(PageInvoice(db, {}, r1)) is None                                           # die stornierte Rechnung hat keinen
     # eine nie erstattete Rechnung zeigt die Zeile nicht
     assert 'Guthaben vollständig' not in PageInvoice(db, {}, sent(world, number='T-400'))
@@ -2090,20 +2072,19 @@ def test_the_page_escapes_what_comes_from_the_books(world):
     dom = Dom(html)
     assert not any(name.startswith('on') and 'alert' in value for _tag, attrs in dom.tags for name, value in attrs.items())
     assert refund_buttons(html) == [(second, '30.00')]
-    benign = PageInvoice(db, {}, s1).count('<script>')
+    benign = PageInvoice(db, {}, s1).count('<script')
     run_sql(db, 'UPDATE Bookings SET RecipientClient = ?, Text = ?, DocumentNumber = ? WHERE ID = ?', 'x', 'x', 'x', first)
-    assert PageInvoice(db, {}, s1).count('<script>') == benign                               # Aufbau hängt nicht vom Text ab
+    assert PageInvoice(db, {}, s1).count('<script') == benign                               # Aufbau hängt nicht vom Text ab
 
 
-def test_the_removal_question_reaches_the_script_as_a_json_string(world):
+def test_the_removal_question_and_the_invoice_reach_the_script_as_data(world):
     db = world.db
     _r1, s1, _paid = paid_and_cancelled(world)
     refund(world, s1, outgoing(world, 50.0))
-    script = next(s for s in Dom(PageInvoice(db, {}, s1)).scripts if 'function deleteRefund(' in s)
-    assert json.dumps(REFUND_CONFIRM_QUESTION, ensure_ascii=False) in script.replace('\\u00e4', 'ä')
+    data = data_block(Dom(PageInvoice(db, {}, s1)), 'PAYMENTS_DATA')
+    assert data['question'] == REFUND_CONFIRM_QUESTION and data['invoiceId'] == s1
     assert REFUND_CONFIRM_QUESTION == ('Erstattung wirklich entfernen? Die von der App dafür angelegten Buchungssätze werden '
                                        'mit entfernt; das Guthaben des Kunden steht danach wieder aus.')
-    assert f'invoice_id: {s1},' in script and '__' not in script
 
 
 # ── Rechnungsliste und offene Posten ─────────────────────────────────────────
@@ -2160,18 +2141,6 @@ def _pages_with_a_box(world):
     return pages
 
 
-@NO_NODE
-def test_every_script_block_of_the_refund_pages_parses(world, tmp_path):
-    import subprocess
-    for number, html in enumerate(_pages_with_a_box(world)):
-        assert box_of(html) is not None
-        for index, block in enumerate(Dom(html).scripts):
-            source = tmp_path / f'page{number}_{index}.js'
-            source.write_text(block.split('</script>')[0], encoding='utf-8')
-            done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-            assert done.returncode == 0, f'Seite {number}, Block {index}: {done.stderr}'
-
-
 REFUND_RUNNER = r"""
 const fs = require('fs'), vm = require('vm');
 const scenario = JSON.parse(process.argv[3]);
@@ -2194,14 +2163,14 @@ setTimeout(() => console.log(JSON.stringify(log)), 50);
 def _run(world, tmp_path, call, fields=None, answer=None, fail=False, number='T-100'):
     _r1, s1, _paid = paid_and_cancelled(world, number=number)
     outgoing(world, 50.0, '2026-07-10')
-    refund(world, s1, outgoing(world, 5.0, '2026-07-11'), 5.0)                                 # damit deleteRefund da ist
-    script = next(s for s in Dom(PageInvoice(world.db, {}, s1)).scripts if 'function linkRefund(' in s)
+    refund(world, s1, outgoing(world, 5.0, '2026-07-11'), 5.0)                                 # damit deletePayment da ist
+    script = next(s for s in Dom(PageInvoice(world.db, {}, s1)).scripts if 'function linkPayment(' in s)
     return s1, _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': call, 'fields': fields or {}, 'answer': answer, 'fail': fail})
 
 
 @NO_NODE
 def test_the_link_script_posts_the_amount_and_reloads(world, tmp_path):
-    s1, log = _run(world, tmp_path, 'linkRefund(7, button)', {'refundAmount_7': '20.00'}, {'success': True})
+    s1, log = _run(world, tmp_path, 'linkPayment(7, button)', {'payAmount_7': '20.00'}, {'success': True})
     (request,) = log['requests']
     assert request['url'] == '/invoice/link-payment' and request['init']['method'] == 'POST'
     assert json.loads(request['init']['body']) == {'invoice_id': s1, 'transaction_id': 7, 'amount_paid': 20}
@@ -2210,41 +2179,41 @@ def test_the_link_script_posts_the_amount_and_reloads(world, tmp_path):
 
 @NO_NODE
 def test_the_link_script_sends_the_chosen_revenue_account(world, tmp_path):
-    s1, log = _run(world, tmp_path, 'linkRefund(7, button)', {'refundAmount_7': '12.5', 'revenueCoa': '33'}, {'success': True})
+    s1, log = _run(world, tmp_path, 'linkPayment(7, button)', {'payAmount_7': '12.5', 'revenueCoa': '33'}, {'success': True})
     assert json.loads(log['requests'][0]['init']['body']) == {
         'invoice_id': s1, 'transaction_id': 7, 'amount_paid': 12.5, 'revenue_coa_id': 33}
 
 
 @NO_NODE
 @pytest.mark.parametrize('fields, message', [
-    ({'refundAmount_7': '0'}, 'Betrag muss größer 0 sein.'), ({'refundAmount_7': ''}, 'Betrag muss größer 0 sein.'),
-    ({'refundAmount_7': '-3'}, 'Betrag muss größer 0 sein.'),
-    ({'refundAmount_7': '10', 'revenueCoa': ''}, 'Bitte ein Erlöskonto wählen.')],
+    ({'payAmount_7': '0'}, 'Betrag muss größer 0 sein.'), ({'payAmount_7': ''}, 'Betrag muss größer 0 sein.'),
+    ({'payAmount_7': '-3'}, 'Betrag muss größer 0 sein.'),
+    ({'payAmount_7': '10', 'revenueCoa': ''}, 'Bitte ein Erlöskonto wählen.')],
     ids=['null', 'leer', 'negativ', 'ohne-Erlöskonto'])
 def test_the_link_script_stops_before_asking_the_server_when_the_input_is_unusable(world, tmp_path, fields, message):
-    _s1, log = _run(world, tmp_path, 'linkRefund(7, button)', fields, {'success': True})
+    _s1, log = _run(world, tmp_path, 'linkPayment(7, button)', fields, {'success': True})
     assert log['requests'] == [] and log['messages'] == [[message, 'error']] and log['disabled'] == []
 
 
 @NO_NODE
 def test_the_link_script_shows_a_refusal_and_enables_the_button_again(world, tmp_path):
-    _s1, log = _run(world, tmp_path, 'linkRefund(7, button)', {'refundAmount_7': '20'},
+    _s1, log = _run(world, tmp_path, 'linkPayment(7, button)', {'payAmount_7': '20'},
                     {'success': False, 'error': REFUND_NO_CREDIT_MESSAGE})
     assert log['messages'] == [[f'Fehler: {REFUND_NO_CREDIT_MESSAGE}', 'error']] and log['disabled'] == [True, False]
     assert log['reloads'] == 0
-    _s1, log = _run(world, tmp_path, 'linkRefund(7, button)', {'refundAmount_7': '20'}, fail=True, number='T-101')
+    _s1, log = _run(world, tmp_path, 'linkPayment(7, button)', {'payAmount_7': '20'}, fail=True, number='T-101')
     assert log['messages'] == [['Fehler: Die Erstattung konnte nicht zugeordnet werden.', 'error']]
     assert log['disabled'] == [True, False]
 
 
 @NO_NODE
 def test_the_delete_script_asks_posts_and_shows_the_refusal(world, tmp_path):
-    _s1, log = _run(world, tmp_path, 'deleteRefund(5)', {}, {'success': True})
+    _s1, log = _run(world, tmp_path, 'deletePayment(5)', {}, {'success': True})
     assert log['asked'] == [REFUND_CONFIRM_QUESTION]
     (request,) = log['requests']
     assert request['url'] == '/invoice/delete-payment' and json.loads(request['init']['body']) == {'payment_id': 5}
     assert log['reloads'] == 1
-    _s1, log = _run(world, tmp_path, 'deleteRefund(5)', {}, {'success': False, 'error': ALREADY_REFUNDED_MESSAGE},
+    _s1, log = _run(world, tmp_path, 'deletePayment(5)', {}, {'success': False, 'error': ALREADY_REFUNDED_MESSAGE},
                     number='T-101')
     assert log['reloads'] == 0 and log['messages'] == [[f'Fehler: {ALREADY_REFUNDED_MESSAGE}', 'error']]
 
@@ -2273,7 +2242,7 @@ def test_over_http_the_link_route_refunds_a_credit_note_and_the_delete_route_tak
     assert [r[2:4] for r in payment_rows(db, '26R001')] == [(-200000, None), (-200000, -31900)]
     assert query_rows(db, 'SELECT Contact_ID FROM Bookings WHERE ID = ?', bank) == [{'Contact_ID': books.cust}]
     page = get(server_port, f'/invoice?id={s1}').text
-    assert 'id="refund_box"' in page and 'Guthaben des Kunden: 30,00 €' in page and 'deleteRefund(' in page
+    assert 'id="refund_box"' in page and 'Guthaben des Kunden: 30,00 €' in page and 'deletePayment(' in page
     payment_id = db.get_invoice_payments(s1)[0][0]
 
     # die Zahlung lässt sich nicht entfernen, solange erstattet ist

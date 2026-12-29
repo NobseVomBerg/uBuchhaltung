@@ -49,7 +49,7 @@ from server.handlers import REBUILD_FAILED, rebuild_plan_payload
 from server.pages_invoice import REBUILD_CONFIRM_QUESTION, PageInvoice
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.document_helpers import post_json
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import FOREIGN_ORIGIN, get, send
 from tests.shortcuts import link_payment, receivable_booking, remove_split_row
 from tests.test_invoice_payment_assignment import (RANGE, _account, _adopt, _assign, _balance, _bank, _children, _coa, _delete_past_the_app, _euer,
@@ -1738,18 +1738,19 @@ def test_the_sentence_on_the_miscellaneous_page_names_the_rebuild(db, acct):
 # ── Das Skript im Browser ────────────────────────────────────────────────────
 
 def page_script(db, inv):
+    """Der Teil des Skripts, der den Kasten „Zuordnung neu aufbauen“ zeichnet, mit den Daten der Seite."""
     (script,) = [text for text in Dom(PageInvoice(db, {}, inv)).scripts if 'function rebuildPayments(' in text]
     return script
 
 
 def test_the_script_sets_no_markup_and_uses_only_var_and_function(db, acct):
     inv, _bank_id = linked_case(db, acct)
-    script = page_script(db, inv)
+    assert data_block(Dom(PageInvoice(db, {}, inv)), 'INVOICE_ACTIONS')['rebuildQuestion'] == REBUILD_CONFIRM_QUESTION
+    script = script_file('invoice_actions', 'Zuordnung neu aufbauen')
     for forbidden in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function(', '=>', 'javascript:'):
         assert forbidden not in script, forbidden
     assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', script)
-    assert 'textContent' in script and '</script' not in script.lower() and '__CONFIRM__' not in script
-    assert json.dumps(REBUILD_CONFIRM_QUESTION, ensure_ascii=False) in script
+    assert 'textContent' in script
     assert "'<" not in script and '"<' not in script                              # kein HTML aus Zeichenketten
 
 
@@ -1954,10 +1955,3 @@ def test_the_script_shows_a_refusal_and_a_missing_revenue_account_as_messages(tm
     out = run_script(tmp_path, script_world.script, field='', responses=[answer(500, {'success': False, 'error': REBUILD_FAILED})])
     assert out['msgs'] == [['Fehler: ' + REBUILD_FAILED, 'error']] and 'revenueCoaId' not in json.loads(out['fetches'][0]['body'])
 
-
-@NO_NODE
-def test_the_script_parses(tmp_path, script_world):
-    source = tmp_path / 'rebuild.js'
-    source.write_text(script_world.script, encoding='utf-8')
-    done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr

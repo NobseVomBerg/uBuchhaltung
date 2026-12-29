@@ -10,13 +10,12 @@ Adresse und auf der Seite – mit Serverpfaden, der Ausgabe von 7-Zip oder dem F
   Satz (``BACKUP_FAILED``, ``RESTORE_FAILED``, ``DATEV_FAILED``, ``WISO_IMPORT_FAILED``), der volle Fehler steht im Server-Log.
 * Die Ausgabe von 7-Zip und Pfade aus dem Archiv stehen nur im Log, die Meldung nennt den Grund in eigenen Worten.
 * Die Seite liest ``msg`` nicht mehr im Browser (``URLSearchParams`` plus ``decodeURIComponent``: ein „%“ in der Meldung ließ sie
-  verschwinden), sondern bekommt sie vom Server als JSON im Skriptblock ``miscMsg`` (``script_json``, höchstens
+  verschwinden), sondern bekommt sie vom Server als Daten ihres Skripts (``miscMsg``, höchstens
   ``MSG_MAX_LENGTH`` Zeichen) und zeigt sie nur über ``textContent``/``appMsg``.
 
 Alle Namen, Pfade und Inhalte sind erfundene Testwerte.
 """
 import io
-import json
 import os
 import urllib.parse
 from decimal import Decimal
@@ -29,7 +28,7 @@ from server import backup as backup_mod
 from server import handlers
 from server.pages_miscellaneous import MSG_MAX_LENGTH
 from tests.backup_helpers import Archives, MoveFault, STEM, snapshot, standard_files, write_db
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import backup_names
 
@@ -226,22 +225,14 @@ def test_the_fixed_sentences_say_where_the_details_are_and_need_no_path():
 
 # ── Die Seite ────────────────────────────────────────────────────────────────
 def misc_msg(page):
-    """Die Meldung aus dem Skriptblock ``var miscMsg = …;`` einer Seite, wie der Browser sie läse (ein ``</script>`` darin beendet
-    den Block)."""
-    start = 'var miscMsg = '
-    found = [script for script in Dom(page).scripts if script.startswith(start)]
-    assert len(found) == 1, found
-    value, end = json.JSONDecoder().raw_decode(found[0], len(start))
-    assert found[0][end:] == ';'
-    return value
+    """Die Meldung unter den Daten des Skripts, wie der Browser sie läse (ein ``</script>`` darin beendet den Block)."""
+    return data_block(Dom(page), 'DATA_PAGE')['message']
 
 
-def test_the_page_gets_the_message_from_the_server_as_json_in_a_script_block(server_port, auto_login):
+def test_the_page_gets_the_message_from_the_server_as_data(server_port, auto_login):
     assert misc_msg(get(server_port, '/miscellaneous').text) == ''
     page = get(server_port, '/miscellaneous?backup=error&msg=' + urllib.parse.quote(handlers.BACKUP_FAILED, safe='')).text
     assert misc_msg(page) == handlers.BACKUP_FAILED
-    assert "text = 'Backup fehlgeschlagen: ' + miscMsg;" in page
-    assert page.index('var miscMsg') < page.index("p.get('backup')")      # steht vor jedem Skript, das sie braucht
 
 
 @pytest.mark.parametrize('raw, text', [
@@ -252,11 +243,11 @@ def test_the_page_gets_the_message_from_the_server_as_json_in_a_script_block(ser
     ('%22%27%5C%0A%E2%80%A8', '"\'\\\n '),
     ('Fehler%20in%20%C3%84rger', 'Fehler in Ärger'),
 ])
-def test_a_message_from_the_address_never_leaves_its_script_block_and_is_decoded_once(server_port, auto_login, raw, text):
+def test_a_message_from_the_address_never_leaves_its_block_and_is_decoded_once(server_port, auto_login, raw, text):
     page = get(server_port, f'/miscellaneous?restore=error&msg={raw}').text
     assert misc_msg(page) == text
     assert '</script><b>' not in page and not [tag for tag, _ in Dom(page).tags if tag == 'b']
-    assert 'decodeURIComponent(p.get' not in page
+    assert 'decodeURIComponent' not in script_file('data_page').replace('decodeURIComponent(value)', '')       # so liest es nur die Köpfe des DATEV-Stapels
 
 
 def test_a_very_long_message_is_cut_at_the_limit_and_the_first_of_several_counts(server_port, auto_login):
@@ -277,20 +268,18 @@ def test_the_longest_datev_hint_of_the_program_fits_and_arrives_whole(server_por
     assert misc_msg(page) == message
 
 
-def test_the_scripts_of_the_page_show_the_message_only_as_text(server_port, auto_login):
-    page = get(server_port, '/miscellaneous').text
+def test_the_script_of_the_page_shows_the_message_only_as_text():
+    script = script_file('data_page')
     for use in ("'❌ DATEV-Export Fehler: ' + miscMsg", "'⚠️ DATEV-Export: ' + miscMsg",
                 "'\\u274c Fehler: ' + miscMsg", "'Backup fehlgeschlagen: ' + miscMsg", "'Wiederherstellung fehlgeschlagen: ' + miscMsg",
                 "(ok ? 'Sicherung gelöscht: ' : 'Sicherung nicht gelöscht: ') + miscMsg", "+ miscMsg\n", "(stay && miscMsg ? '. ' + miscMsg : '')",
                 "(ok ? 'Bestand geleert: ' : 'Bestand nicht geleert: ') + miscMsg"):
-        assert use in page, use
-    # die Definition und achtzehn Stellen, die sie lesen oder anzeigen: vier im Skript der Wiederherstellung, drei in dem der Sicherung, je zwei in denen für das
-    # Löschen, die Reste und das Leeren, fünf bei den Importen und Exporten (der DB-Export steht auf der About-Seite; er meldet sein Ergebnis dort aus dem Server, ohne ``miscMsg`` – dazu tests/test_data_page_cleanup.py)
-    assert "appMsg(miscMsg, status === 'ok' ? 'success' : 'error')" in page
-    assert page.count('miscMsg') == 19
-    assert 'miscMsg' not in get(server_port, '/about').text
-    for forbidden in ("p.get('msg')", 'decodeURIComponent(p.get'):
-        assert forbidden not in page
+        assert use in script, use
+    # die Definition und achtzehn Stellen, die sie lesen oder anzeigen: vier bei der Wiederherstellung, drei bei der Sicherung, je zwei beim Löschen, bei den Resten und beim
+    # Leeren, fünf bei den Importen und Exporten (den DB-Export meldet die About-Seite, ``pages.message``)
+    assert "appMsg(miscMsg, status === 'ok' ? 'success' : 'error')" in script
+    code = script[script.index('var DATA_PAGE'):]
+    assert code.count('miscMsg') == 19 and "p.get('msg')" not in code and '.message' not in code.replace('var miscMsg = DATA_PAGE.message;', '')
 
 
 def test_the_source_of_the_page_never_reads_the_message_in_the_browser():

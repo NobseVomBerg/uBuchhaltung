@@ -14,7 +14,6 @@ Geprüft wird, was die Seite baut und was das Skript damit tut:
 
 Alle Werte sind erfundene Testdaten.
 """
-import subprocess
 
 import pytest
 
@@ -23,7 +22,7 @@ from server.handlers import split_line_text
 from server.pages_transactions import PageTransactions
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.entry_form_helpers import execute
-from tests.page_js import NO_NODE, NODE, use_page
+from tests.page_js import NO_NODE, use_page
 
 # (Verwendungszweck, Beleg-Nr.) – was in einer Bankbewegung stehen kann
 CASES = {
@@ -75,18 +74,6 @@ def test_the_value_does_not_change_the_structure_of_the_page(tmp_db):
 
 
 # ── Gültiges JavaScript und der gespeicherte Text ────────────────────────────
-
-@NO_NODE
-@pytest.mark.parametrize('name', list(CASES))
-def test_the_block_of_the_editor_is_valid_javascript(tmp_db, tmp_path, name):
-    text, docnumber = CASES[name]
-    page = PageTransactions(tmp_db, edit_transaction_id=bank_booking(tmp_db, text, docnumber))
-    for index, block in enumerate(Dom(page).scripts):                                   # jeder Block der Seite, nicht nur der des Editors
-        source = tmp_path / f'block{index}.js'
-        source.write_text(block, encoding='utf-8')
-        done = subprocess.run([NODE, '--check', str(source)], capture_output=True, text=True, timeout=60)
-        assert done.returncode == 0, f'Block {index}: {done.stderr}'
-
 
 @NO_NODE
 @pytest.mark.parametrize('name', [*CASES, 'NULL'])

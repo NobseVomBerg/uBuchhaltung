@@ -36,7 +36,7 @@ from server.app import SimpleWebServer, _header_safe, _int_param
 from server.pages_dashboard import PageDashboard
 from server.pages_trips import PageTrips
 from server.pages_worktime import PageWorkTimes
-from tests.dom_helpers import Dom, assert_same_structure, data_block, without_mask_fields
+from tests.dom_helpers import assert_same_structure, data_block, Dom, script_file, without_mask_fields
 from tests.http_client import TIMEOUT, get, post
 
 SCRIPT = '<script>alert(1)</script>'
@@ -378,14 +378,17 @@ def test_widget_for_valid_dates_keeps_its_exact_markup():
     html = WIDGET('2026-06-01', '2026-06-30', '/transactions')
     assert '<input type="date" id="dateFrom" value="2026-06-01" min="1900-01-01" max="2200-12-31" required data-shown>' in html
     assert '<input type="date" id="dateTo" value="2026-06-30" min="1900-01-01" max="2200-12-31" required data-shown>' in html
-    assert "window.location.href = '/transactions?from=' + f + '&to=' + t + '';" in html
+    data = data_block(Dom(html), 'PERIOD_DATA')
+    assert (data['path'], data['extra']) == ('/transactions', '')
+    assert "window.location.href = PERIOD_DATA.path + '?from=' + f + '&to=' + t + PERIOD_DATA.extra;" in script_file('period')
     assert "onclick=\"window.location.href='/transactions?from=2026-01-01&to=2026-12-31'\">Jun</button>" in html
 
 
 def test_widget_keeps_a_plain_base_path_unchanged():
     for base in ('/transactions', '/receipts', '/worktime', '/trips', '/invoice'):
         html = WIDGET('2026-01-01', '2026-12-31', base, extra_params={'person': 3})
-        assert f"window.location.href = '{base}?from=' + f + '&to=' + t + '&person=3';" in html
+        data = data_block(Dom(html), 'PERIOD_DATA')
+        assert (data['path'], data['extra']) == (base, '&person=3')
         assert f"href='{base}?from=2026-02-01&to=2026-02-28&person=3'" in html
 
 
@@ -411,7 +414,7 @@ def test_widget_encodes_a_hostile_base_path(base):
     encoded = urllib.parse.quote(base, safe='/')
     dom = Dom(html)
     assert len(dom.scripts) == 1
-    assert f"window.location.href = '{encoded}?from=' + f + '&to=' + t + '';" in dom.scripts[0]
+    assert data_block(dom, 'PERIOD_DATA')['path'] == encoded
     clicks = [a['onclick'] for a in dom.all('button')]
     assert len(clicks) == 5 + 12                                             # fünf Jahres- und zwölf Monatsknöpfe
     for click in clicks:
@@ -427,8 +430,7 @@ def test_widget_encodes_hostile_extra_parameters():
     assert len(dom.scripts) == 1
     extra = f"&search={urllib.parse.quote(chr(97) + chr(39) + 'b' + chr(34) + 'c<d>&e')}"
     assert extra == '&search=a%27b%22c%3Cd%3E%26e'
-    assert extra in dom.scripts[0]
-    assert f'&{urllib.parse.quote(key)}={urllib.parse.quote(value)}' in dom.scripts[0]
+    assert data_block(dom, 'PERIOD_DATA')['extra'] == f'{extra}&{urllib.parse.quote(key)}={urllib.parse.quote(value)}'
     assert '</script>' not in dom.scripts[0]
 
 
@@ -736,9 +738,9 @@ def test_an_invalid_person_shows_the_first_person_instead_of_a_500(server_port, 
 @pytest.mark.parametrize('person', ['abc', ''])
 def test_an_invalid_person_on_the_edit_pages_preloads_the_first_persons_entry(server_port, zeiten, person):
     worktime = get(server_port, f'/worktime/edit?id={zeiten.worktime}&person={person}')
-    assert worktime.status == 200 and 'wtLoadEntry(' in worktime.text
+    assert worktime.status == 200 and data_block(Dom(worktime.text), 'WT_DATA')['preload']['id'] == zeiten.worktime
     trips = get(server_port, f'/trips/edit?id={zeiten.trip}&person={person}')
-    assert trips.status == 200 and 'trLoadEntry(' in trips.text
+    assert trips.status == 200 and data_block(Dom(trips.text), 'TRIPS_DATA')['preload']['id'] == zeiten.trip
 
 
 @pytest.mark.parametrize('query', ['person=abc', 'person=', 'person=1.5',
@@ -1103,15 +1105,12 @@ def test_datev_export_error_message_from_an_exception_is_a_fixed_sentence(booked
     assert secret in capsys.readouterr().err                        # der volle Fehler steht im Server-Log
 
 
-def test_the_datev_message_on_the_page_is_decoded_only_once(booked_plain):
+def test_the_datev_message_on_the_page_is_decoded_only_once():
     """Ein zweites ``decodeURIComponent`` wirft bei einem „%“ in der Meldung. Seit 2.5.5 liest die Seite ``msg`` gar nicht mehr im
-    Browser: Der Server dekodiert die Adresse einmal und gibt die Meldung als JSON im Skriptblock ``miscMsg`` mit."""
-    from server.pages_miscellaneous import PageMiscellaneous
-    page = PageMiscellaneous(booked_plain)
-    block = page.split('<h2>DATEV Export</h2>')[1].split('<h2>Zahlungszuordnungen</h2>')[0]
+    Browser: Der Server dekodiert die Adresse einmal und gibt dem Skript die Meldung mit (``miscMsg``)."""
+    block = script_file('data_page', 'DATEV-Export: Ergebnis')
     assert block.count('miscMsg') == 2 and "p.get('msg')" not in block
-    shows_the_message = block.split('const p = new URLSearchParams(window.location.search);')[1]
-    assert shows_the_message.count('miscMsg') == 2 and 'decodeURIComponent' not in shows_the_message
+    assert 'decodeURIComponent' not in block
 
 
 def test_datev_http_rejects_an_invalid_period_without_a_header_injection(server_port, auto_login):

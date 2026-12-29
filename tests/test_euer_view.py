@@ -151,7 +151,7 @@ def test_the_file_name_follows_the_period():
 def _box(page):
     """Der Kasten der EÜR im Dashboard: von der Überschrift bis vor das Skript."""
     start = page.index('<h3>Einnahmen&uuml;berschussrechnung')
-    return page[start:page.index('<script>', start)]
+    return page[start:page.index('<script', start)]
 
 
 def _link_line(date_from, date_to, suffix=''):
@@ -539,7 +539,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and 'var REPORT_DATA = {"pdf": ' in script
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -547,7 +547,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
 def test_the_pdf_address_stands_only_in_the_script_block(tmp_db):
     some_books(tmp_db)
     page = _page(tmp_db, EuerQuery('2026-03-01', '2026-03-31'))
-    assert '/euer/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+    assert '/euer/pdf' not in re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
     data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/euer/pdf?from=2026-03-01&to=2026-03-31'}
 
@@ -569,7 +569,7 @@ def test_names_with_markup_are_escaped_on_the_page_and_in_the_box(tmp_db, tmp_pa
 def test_no_brand_name_stands_on_the_page_or_in_the_pdf(tmp_db):
     some_books(tmp_db)
     page = _page(tmp_db)
-    visible = html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script>.*?</script>', '', page, flags=re.S)))
+    visible = html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script\b.*?</script>', '', page, flags=re.S)))
     statement = euer_statement(tmp_db.get_euer_data('2026-01-01', '2026-12-31'), bank_skr_numbers(tmp_db.fetch_accounts()))
     pdf = generate_euer_pdf(statement, '2026-01-01', '2026-12-31', 'Eigene Firma GmbH', created())
     pdf_text = ' '.join(text for stream in _streams(pdf) for _x, _y, text in _cells(stream))

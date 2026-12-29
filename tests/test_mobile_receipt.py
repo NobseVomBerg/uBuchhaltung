@@ -30,6 +30,7 @@ from server import pages_mobile, receipt_files
 from server.pages_mobile import RECEIPT, RECEIPT_LIMITS, PageMobileReceipt
 from server.upload_handler import RECEIPTS_DEMO_REFUSED
 from tests import installation
+from tests.dom_helpers import script_file, script_names
 from tests.entry_form_helpers import bank_account
 from tests.http_client import get, own_origin, post, send
 from version import APP_VERSION
@@ -74,15 +75,6 @@ def page(port, headers=None):
     resp = get(port, RECEIPT, headers)
     assert resp.status == 200, resp.status
     return resp.text
-
-
-def script_blocks(text):
-    return re.findall(r'<script>.*?</script>', text, re.S)
-
-
-def page_script(text):
-    """Der Block der Seite: der letzte Skriptblock (der erste gehört dem Gerüst)."""
-    return script_blocks(text)[-1]
 
 
 def count_documents(db):
@@ -214,7 +206,7 @@ def test_in_the_demo_mode_the_page_shows_the_refusal_and_no_upload(server_port, 
     assert html_lib.escape(RECEIPTS_DEMO_REFUSED, quote=True) in text
     assert "<input type='file'" not in text and 'type="file"' not in text
     assert '/receipts/upload' not in text and '/receipts/read' not in text
-    assert len(script_blocks(text)) == 1 and pages_mobile._RECEIPT_JS not in text
+    assert script_names(text) == ['mobile']
     assert f"<div class='mBanner'>{pages_mobile._esc(demo.BANNER_TEXT)}</div>" in text
 
 
@@ -234,12 +226,12 @@ def test_with_the_automatic_login_the_page_is_there(server_port, auto_login):
 
 # ── 7. Das Skript ────────────────────────────────────────────────────────────
 @pytest.fixture
-def script(server_port, site):
-    return page_script(page(server_port, site.headers))
+def script():
+    return script_file('mobile_receipt')
 
 
-def test_the_served_script_is_the_fixed_text(script):
-    assert script == pages_mobile._RECEIPT_JS
+def test_the_page_takes_its_script_after_the_one_of_the_shell(server_port, site):
+    assert script_names(page(server_port, site.headers)) == ['mobile', 'mobile_receipt']
 
 
 @pytest.mark.parametrize('word', ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval('])
@@ -286,16 +278,12 @@ def test_the_note_to_check_at_the_pc_is_in_the_script(script):
     assert 'Bitte am PC prüfen.' in script
 
 
-def test_the_script_is_the_same_for_two_users_and_tokens(monkeypatch):
-    blocks = []
-    for user, token in (('anna', 'token-eins'), ('bernd', 'token-zwei')):
-        monkeypatch.setattr(userctx, 'get_user', lambda user=user: user)
-        monkeypatch.setattr(userctx, 'get_csrf_token', lambda token=token: token)
-        text = PageMobileReceipt()
-        assert f"content='{token}'" in text and user in text          # Gegenprobe: Benutzer und Token stehen im Gerüst
-        blocks.append(page_script(text))
-    assert blocks[0] == blocks[1]
-    assert 'anna' not in blocks[0] and 'token-eins' not in blocks[0] and 'token-zwei' not in blocks[0]
+def test_the_page_gives_the_script_no_data(monkeypatch):
+    """Benutzer und Token stehen nur im Gerüst: Das Skript ist für jeden dieselbe Datei."""
+    monkeypatch.setattr(userctx, 'get_user', lambda: 'anna')
+    monkeypatch.setattr(userctx, 'get_csrf_token', lambda: 'token-eins')
+    text = PageMobileReceipt()
+    assert "content='token-eins'" in text and 'anna' in text and 'application/json' not in text
 
 
 # ── 8. Der Weg des Skripts über HTTP ─────────────────────────────────────────

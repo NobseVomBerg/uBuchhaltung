@@ -272,11 +272,11 @@ def test_several_tax_rates_are_refused(world):
 # ── Rechnungsseite und Kontakt ───────────────────────────────────────────────
 
 def box(html):
-    return html[html.index('id="refund_box"'):html.index('<script>', html.index('id="refund_box"'))]
+    return html[html.index('id="refund_box"'):html.index('<script', html.index('id="refund_box"'))]
 
 
 def offered(html):
-    return [int(number) for number in re.findall(r'linkRefund\((\d+), this\)', html)]
+    return [int(number) for number in re.findall(r'linkPayment\((\d+), this\)', html)]
 
 
 def test_the_page_offers_the_outgoing_movements_and_then_lists_the_payout(world):
@@ -288,7 +288,7 @@ def test_the_page_offers_the_outgoing_movements_and_then_lists_the_payout(world)
     pay_out(world, invoice, exact)
     html = PageInvoice(db, {}, invoice)
     (payment,) = db.get_invoice_payments(invoice)
-    assert offered(html) == [] and f'deleteRefund({payment[0]})' in box(html) and '-119,00 €' in box(html) and 'Vollständig ausgezahlt.' in box(html)
+    assert offered(html) == [] and f'deletePayment({payment[0]})' in box(html) and '-119,00 €' in box(html) and 'Vollständig ausgezahlt.' in box(html)
     assert json.dumps(PAYOUT_CONFIRM_QUESTION)[1:20] in html
 
 
@@ -310,10 +310,10 @@ def test_the_page_says_when_there_are_more_movements(world):
 @NO_NODE
 def test_the_script_of_the_page_sends_what_the_route_expects(world, tmp_path):
     invoice, bank = credit(world), outgoing(world, 119.0)
-    script = next(block for block in Dom(PageInvoice(world.db, {}, invoice)).scripts if 'function linkRefund(' in block)
-    log = _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': f'linkRefund({bank}, button)', 'fields': {f'refundAmount_{bank}': '119.00'}, 'answer': {'success': True}})
+    script = next(block for block in Dom(PageInvoice(world.db, {}, invoice)).scripts if 'function linkPayment(' in block)
+    log = _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': f'linkPayment({bank}, button)', 'fields': {f'payAmount_{bank}': '119.00'}, 'answer': {'success': True}})
     assert json.loads(log['requests'][0]['init']['body']) == {'invoice_id': invoice, 'transaction_id': bank, 'amount_paid': 119}
-    log = _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': f'linkRefund({bank}, button)', 'fields': {f'refundAmount_{bank}': '119.00'}, 'fail': True})
+    log = _node(tmp_path, footer_function('appErrorText') + script, REFUND_RUNNER, {'call': f'linkPayment({bank}, button)', 'fields': {f'payAmount_{bank}': '119.00'}, 'fail': True})
     assert log['messages'] == [['Fehler: Die Auszahlung konnte nicht zugeordnet werden.', 'error']]
 
 

@@ -18,7 +18,7 @@ gehört).
 
 Was gezählt wird (die Auswahl steht als Daten unten: ``EXCLUDED_DIR_NAMES``, ``EXCLUDED_DIR_PATHS``, ``classify``):
 
-* ``code``  – alle ``*.py`` außerhalb von ``tests/``, dazu ``static/buch.css``, ``static/mobil.css`` und ``tools/*.mjs``
+* ``code``  – alle ``*.py`` außerhalb von ``tests/``, dazu ``static/buch.css``, ``static/mobil.css``, ``static/js/*.js`` und ``tools/*.mjs``
 * ``tests`` – alle ``*.py`` unter ``tests/``
 * ``data``  – alle ``*.json`` unter ``seed_data/`` (ohne ``seed_data/private``)
 
@@ -65,7 +65,7 @@ def classify(rel):
     parts = rel.split('/')
     if rel.endswith('.py'):
         return 'tests' if parts[0] == 'tests' else 'code'
-    if rel in ('static/buch.css', 'static/mobil.css') or (len(parts) == 2 and parts[0] == 'tools' and rel.endswith('.mjs')):
+    if rel in ('static/buch.css', 'static/mobil.css') or (parts[:-1] == ['static', 'js'] and rel.endswith('.js')) or (parts[:-1] == ['tools'] and rel.endswith('.mjs')):
         return 'code'
     if parts[0] == 'seed_data' and rel.endswith('.json'):
         return 'data'
@@ -163,7 +163,7 @@ def python_code_lines(text):
     return sum(1 for number, line in enumerate(lines, 1) if line.strip() and number not in skipped)
 
 
-# ── CSS und JavaScript (.mjs): ohne Leerzeilen und Kommentare ────────────────
+# ── CSS und JavaScript: ohne Leerzeilen und Kommentare ───────────────────────
 def _after_string(line, start):
     """Index hinter der Zeichenkette, die bei ``start`` beginnt (``len(line)``, wenn sie in der Zeile nicht endet)."""
     quote = line[start]
@@ -216,11 +216,11 @@ def css_code_lines(text):
     return _braced_code_lines(_physical_lines(text), line_comments=False)
 
 
-def mjs_code_lines(text):
+def js_code_lines(text):
     return _braced_code_lines(_physical_lines(text), line_comments=True)
 
 
-_CODE_LINE_COUNTERS = {'.py': python_code_lines, '.css': css_code_lines, '.mjs': mjs_code_lines}
+_CODE_LINE_COUNTERS = {'.py': python_code_lines, '.css': css_code_lines, '.js': js_code_lines, '.mjs': js_code_lines}
 
 
 # ── Testfunktionen und Testfälle ─────────────────────────────────────────────

@@ -5,8 +5,8 @@ der Gerätetest: `docs/aufgaben.md`.
 
 ## Grundsätze
 
-- **Eigenes Gerüst, eigene Datei:** `server/pages_mobile.py` (`shell`) und `static/mobil.css`. Mobile Seiten laden nur `mobil.css`, die Seiten
-  für den PC nur `buch.css`; es gibt keine gemeinsame dritte Datei. Übernommenes (Farben der Kennzahl-Kacheln, helles/dunkles Schema)
+- **Eigenes Gerüst, eigene Datei:** `server/pages_mobile.py` (`shell`) und `static/mobil.css`. Mobile Seiten laden nur `mobil.css` und die Skripte
+  `static/js/mobile*.js`, die Seiten für den PC nur `buch.css` und die übrigen; es gibt keine gemeinsame dritte Datei. Übernommenes (Farben der Kennzahl-Kacheln, helles/dunkles Schema)
   ist eine Kopie – wer es ändert, ändert beide Dateien. Kein `style`-Attribut, keine Klasse aus `buch.css`.
 - **`/mobil.css`** wird wie `/buch.css` ausgeliefert: Ausnahme im Türsteher, `_LOCK_FREE_ROUTES`, ein Jahr `immutable`, eingebunden mit
   `?v=<Version>`. **Änderung an `mobil.css` = Versionssprung.**
@@ -91,11 +91,11 @@ der Gerätetest: `docs/aufgaben.md`.
 - Formular zum **Anlegen** (Datum heute, Art, Beginn, Ende, Pause in Minuten, Kunde, Notiz); ändern und löschen bleiben am PC.
   Vorbelegt wie am PC aus dem letzten Arbeitseintrag der Person (Kunde, Beginn, Ende, Pause, Arbeitsort). Den Arbeitsort trägt das
   Formular unsichtbar mit und nennt ihn als Text; ändern lässt er sich am PC. Ein freier Ort („Sonstiger“) gilt wie dort nur für den Kunden
-  des letzten Eintrags, für einen anderen dessen Ort (`_WORKTIME_KIND_JS`). Ist ein frei eingegebener Ort aus dem Bestand länger als
+  des letzten Eintrags, für einen anderen dessen Ort (`mobile_worktime.js`). Ist ein frei eingegebener Ort aus dem Bestand länger als
   `LOCATION_MAX_LENGTH` oder trägt er einen Zeilenumbruch oder ein Steuerzeichen, lehnt der Server das Speichern mit dem jeweiligen festen Satz ab (`zeiten-fahrten.md`). Darunter die Einträge von heute und die Summe der
   Woche (Montag bis Sonntag, nur Arbeit, aus Minuten: `compute_minutes`, `format_hours`).
 - **Beginn, Ende, Pause und Arbeitsort gehören nur zur Art „Arbeit“** – wie am PC (`wtOnKindChange`): Bei jeder anderen Art sperrt das
-  Skript der Seite (`_WORKTIME_KIND_JS`) die Felder, sie werden nicht mitgeschickt. Sonst stünden die Angaben des letzten Arbeitstags in
+  Skript der Seite (`mobile_worktime.js`) die Felder, sie werden nicht mitgeschickt. Sonst stünden die Angaben des letzten Arbeitstags in
   einem Urlaubstag. Auch dessen Kunde fällt weg, wenn der Nutzer ihn nicht selbst gewählt hat (`zeiten-fahrten.md`).
 - Person: aus der Adresse (`?person=`); ist sie keine der wählbaren (`pages_worktime._persons`), gilt die erste. Gibt es
   mehrere, wechselt ein GET-Formular ohne Skript.
@@ -104,7 +104,7 @@ der Gerätetest: `docs/aufgaben.md`.
   die feste Adresse `/m/worktime?person=<ID>` mit `saved=1` oder der Meldung als `error=`.
 - Die Meldung aus der Adresse (`pages_mobile.read_message`: genau EIN Wert, höchstens 300 Zeichen) erscheint nur als maskierter
   Text.
-- **Abgeschickt wird, ohne die Seite zu verlassen** (`data-once`, `_SUBMIT_ONCE_JS`, auch bei der Fahrt): Lehnt der Server ab, steht sein Satz
+- **Abgeschickt wird, ohne die Seite zu verlassen** (`data-once`, `mobile_submit.js`, auch bei der Fahrt): Lehnt der Server ab, steht sein Satz
   über dem Knopf, und die Eingaben bleiben. Ist die Anmeldung abgelaufen (Weiterleitung auf eine andere Seite) oder das Token veraltet (403),
   hat der Server noch nichts getan: Das Formular geht den gewöhnlichen Weg. **Nach jeder anderen Antwort nie von selbst noch einmal** – der
   Eintrag kann schon gespeichert sein; der Satz rät, das zu prüfen.

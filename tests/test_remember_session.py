@@ -593,7 +593,7 @@ def test_before_the_setup_the_console_stays_unrestricted_whatever_the_flag(conso
 ADMIN_ONLY = 'Die SQL-Konsole steht nur Administratoren zur Verfügung.'
 SENTENCE = 'Die SQL-Konsole steht in einer Sitzung mit „Angemeldet bleiben“ nicht zur Verfügung – bitte am PC neu anmelden.'
 #: Was zur Konsole gehört und zum DB-Export, der an ihr hängt – auf keiner Seite, die sie nicht zeigt
-CONSOLE_MARKS = ('id="sql_input"', 'id="sql_write"', 'id="sql_output"', 'executeSql', 'buildRangeDeleteSql', '/execute_sql', '<h2>DB-Export</h2>', '/db_export')
+CONSOLE_MARKS = ('id="sql_input"', 'id="sql_write"', 'id="sql_output"', 'executeSql', 'buildRangeDeleteSql', '/js/sql_console.js', '<h2>DB-Export</h2>', '/db_export')
 
 
 @pytest.fixture

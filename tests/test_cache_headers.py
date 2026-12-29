@@ -9,7 +9,7 @@ Seite mit einem angehängten Parameter öffentlich speicherbar (``/dashboard?x=.
 Dateien bekamen dazu zwei Köpfe: ``serve_static_file`` schrieb seinen eigenen, ``end_headers`` einen zweiten daneben.
 
 * Seiten und Dokumente: genau ``no-cache``; eine Endung in der Query ändert daran nichts.
-* Statische Dateien (``/buch.css``, ``/favicon.ico``, Logos): genau der Kopf aus ``serve_static_file``, auch bei 304.
+* Statische Dateien (``/buch.css``, ``/js/…``, ``/favicon.ico``, Logos): genau der Kopf aus ``serve_static_file``, auch bei 304.
 * ``/backup/download``, ``/receipts/file`` und die Suchen: genau ``no-store`` – auch bei einer Ablehnung und mit einer Endung in der Query.
 * Fehler, Weiterleitungen und eine Keep-Alive-Verbindung mit mehreren Antworten: nie zwei Köpfe, nie der Kopf der Vorgängerin.
 * ``end_headers`` entscheidet nicht mehr an einer Endung.
@@ -119,19 +119,19 @@ def test_a_document_route_with_an_extension_in_the_address_is_never_public_eithe
 
 
 # ── Statische Dateien ────────────────────────────────────────────────────────
-@pytest.mark.parametrize('path', ['/buch.css', f'/buch.css?v={version.APP_VERSION}', '/buch.css?v=1',
-                                  '/mobil.css', f'/mobil.css?v={version.APP_VERSION}', '/mobil.css?v=1'])
-def test_the_stylesheet_carries_exactly_its_one_year_header(server_port, auto_login, path):
+@pytest.mark.parametrize('name, kind', [('buch.css', 'text/css'), ('mobil.css', 'text/css'), ('js/app.js', 'text/javascript; charset=utf-8')])
+@pytest.mark.parametrize('stamp', ['', f'?v={version.APP_VERSION}', '?v=1'], ids=['ohne', 'Version', 'alt'])
+def test_a_stylesheet_and_a_script_carry_exactly_their_one_year_header(server_port, auto_login, name, kind, stamp):
     """``serve_static_file`` schreibt ``public, max-age=31536000, immutable``; ``end_headers`` schrieb bei ``/buch.css?v=…`` ein zweites
     ``no-cache`` dazu – der Browser las beide."""
-    resp = get(server_port, path)
-    assert resp.status == 200 and resp.headers['Content-Type'] == 'text/css'
+    resp = get(server_port, f'/{name}{stamp}')
+    assert resp.status == 200 and resp.headers['Content-Type'] == kind
     assert cache_headers(resp) == [STYLESHEET]
 
 
 @pytest.mark.parametrize('path, expected', [
     ('/buch.css', STYLESHEET), (f'/buch.css?v={version.APP_VERSION}', STYLESHEET),
-    ('/mobil.css', STYLESHEET), (f'/mobil.css?v={version.APP_VERSION}', STYLESHEET), ('/favicon.ico', ICON)])
+    ('/mobil.css', STYLESHEET), (f'/mobil.css?v={version.APP_VERSION}', STYLESHEET), ('/js/app.js', STYLESHEET), ('/favicon.ico', ICON)])
 def test_a_not_modified_answer_carries_the_same_one_header(server_port, auto_login, path, expected):
     first = get(server_port, path)
     stamp = first.headers['Last-Modified']

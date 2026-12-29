@@ -1598,7 +1598,7 @@ def test_the_credit_note_page_offers_no_choice_of_the_revenue_account_even_when_
 
     assert world.db.refund_revenue_coas_differ(storno.storno_id) is False
     html = PageInvoice(world.db, {}, storno.storno_id)
-    box = html[html.index('id="refund_box"'):html.index('<script>', html.index('id="refund_box"'))]
+    box = html[html.index('id="refund_box"'):html.index('<script', html.index('id="refund_box"'))]
     assert 'name="revenue_coa_id"' not in box and 'revenueCoa' not in box and 'Als Erstattung zuordnen' in box
     assert world.db.assign_storno_refund(storno.storno_id, booking) == PaymentAssignment(
         False, MIXED_REFUND_REVENUE_AMBIGUOUS.format(rate='19'), None, None)

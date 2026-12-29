@@ -126,6 +126,7 @@ def test_the_same_address_is_not_loaded_again(site):
 
 
 def test_only_one_place_writes_the_history():
-    pages = {path.name: path.read_text(encoding='utf-8') for path in pathlib.Path(server.__file__).parent.glob('*.py')}
-    assert [name for name, text in pages.items() if 'pushState' in text] == ['pages.py']
-    assert [name for name, text in pages.items() if 'appOpened(' in text or 'function openEditForm(' in text] == ['pages.py']          # der Stift: eine Funktion für alle Seiten
+    root = pathlib.Path(server.__file__).parent.parent
+    texts = {path.name: path.read_text(encoding='utf-8') for path in [*(root / 'server').glob('*.py'), *(root / 'static' / 'js').iterdir()]}
+    assert [name for name, text in texts.items() if 'pushState' in text] == ['app.js']
+    assert [name for name, text in texts.items() if 'appOpened(' in text or 'function openEditForm(' in text] == ['app.js']          # der Stift: eine Funktion für alle Seiten

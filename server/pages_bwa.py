@@ -28,7 +28,7 @@ from db import Database
 from db.bwa import (DEFAULT_VARIANT, HINT_TEXT, OUTSIDE_HEADING, PERCENT_TEXT, SIGN_TEXT, TITLE, UNASSIGNED_TEXT, VARIANT_LABELS,
                     VARIANTS, BwaLine, BwaReport, block_headers, cells, column_labels, month_label, visible, visible_accounts)
 from db.ustva import USTVA_MENU_LABEL
-from .pages import Footer, Header1, Header2, Header3, script_json, esc as _esc
+from .pages import Footer, Header1, Header2, Header3, script, esc as _esc
 from .period import MONTHS_ALWAYS, period_filter_widget
 
 MIN_YEAR, MAX_YEAR = 1900, 2999
@@ -144,33 +144,6 @@ def choice_form(path: str, date_from: str, date_to: str, label: str, name: str, 
             f'<label>{_esc(label)} <select name="{_esc(name)}" onchange="this.form.submit()" data-shown>{options}</select></label></form>')
 
 
-# Das Skript jeder Auswertung: der Download (die Adressen stehen nur im Skriptblock, das Häkchen „mit Kontennachweis“ gilt für jede Datei) und das Aufklappen der
-# Konten – Zeilen mit data-report-parent, das Symbol davor hat die ID report-icon-<Schlüssel>. Nur var und function, Werte nur über textContent und Eigenschaften.
-REPORT_JS = '''
-function reportFile(kind) {
-  var box = document.getElementById('reportAccounts');
-  appDownload(REPORT_DATA[kind] + (box ? '&accounts=' + (box.checked ? '1' : '0') : ''));
-}
-function reportSetGroup(key, open) {
-  var rows = document.querySelectorAll('tr[data-report-parent="' + key + '"]');
-  for (var i = 0; i < rows.length; i++) { rows[i].hidden = !open; }
-  var icon = document.getElementById('report-icon-' + key);
-  if (icon) { icon.textContent = open ? '\\u25BC' : '\\u25B6'; }
-}
-function reportToggle(key) {
-  var first = document.querySelector('tr[data-report-parent="' + key + '"]');
-  reportSetGroup(key, !!first && first.hidden);
-}
-function reportToggleAll() {
-  var icons = document.querySelectorAll('.split-toggle-icon[id^="report-icon-"]');
-  var open = false;
-  for (var i = 0; i < icons.length; i++) {
-    var first = document.querySelector('tr[data-report-parent="' + icons[i].id.substring(12) + '"]');
-    if (first && first.hidden) { open = true; }
-  }
-  for (var j = 0; j < icons.length; j++) { reportSetGroup(icons[j].id.substring(12), open); }
-}
-'''
 ACCOUNTS_BOX = '<label><input type="checkbox" id="reportAccounts" checked> mit Kontennachweis</label>'
 TOGGLE_ALL_BUTTON = '<button type="button" class="coloredButton bg-gray btn-sm" onclick="reportToggleAll()">Alle Konten auf-/zuklappen</button>'
 
@@ -181,8 +154,8 @@ def file_buttons(*kinds: str) -> str:
 
 
 def report_script(**addresses: str) -> str:
-    """Der Skriptblock einer Auswertung mit den Adressen ihrer Dateien (``pdf=…``, ``csv=…``)."""
-    return f'<script>\nvar REPORT_DATA = {script_json(addresses)};{REPORT_JS}</script>'
+    """Das Skript einer Auswertung (``static/js/reports.js``) mit den Adressen ihrer Dateien (``pdf=…``, ``csv=…``)."""
+    return script('reports', **addresses)
 
 
 def numbers(texts) -> str:

@@ -15,8 +15,8 @@ from . import masks
 from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
-from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
-from .pages_worktime import note_script, saved_note
+from .pages import Header1, Header2, Header3, Footer, message, script, script_json, esc as _esc
+from .pages_worktime import saved_note
 from .period import period_filter_widget
 from .upload_handler import RECEIPTS_DEMO_REFUSED
 
@@ -121,98 +121,6 @@ def _unread_box(count, ids):
     return (f'<div id="readBox" class="rectRounded"><p>{_esc(text)}</p>'
             f'<button type="button" class="coloredButton btn-sm bg-blue" onclick="readReceipts({_esc(script_json(ids))})">'
             f'{_esc(label)}</button></div>\n')
-
-
-# Mehrere Belege nacheinander lesen: der Knopf über der Liste und der Upload (``showUploadResult``) rufen ``readReceipts`` auf. Das
-# Skript steht im Skriptblock des Uploads – Lesen und Hochladen gibt es nur außerhalb des Demo-Modus. Nur ``var`` und ``function``;
-# was auf der Seite erscheint, geht nur über ``textContent``.
-READ_JS = r'''
-        // Belege lesen (2.6.0): nacheinander je Beleg EINE Anfrage an /receipts/read – der Server liest immer nur einen zurzeit. Den
-        // Fortschritt zeigt der Kasten #readBox, nur als Text. Eine Anfrage, die scheitert, zählt und hält die Schleife nicht an – außer die
-        // Anmeldung ist abgelaufen: Dann scheiterte jede weitere, der Kasten sagt es und bleibt stehen.
-        var READ_BUSY_WAIT = 2000;       // Millisekunden, bis derselbe Beleg erneut angefragt wird, wenn der Server noch einen anderen liest
-        var READ_MAX_ATTEMPTS = 30;      // so oft wird derselbe Beleg höchstens angefragt, danach geht es mit dem nächsten weiter
-
-        function readOne(id) {
-            // Die Antwort als Objekt – oder null (kein Netz, kein JSON): Dieses Versprechen wird nie abgelehnt. Ist die Anmeldung abgelaufen, kommt
-            // der Fehler selbst an (appReadable mit expired).
-            return fetch('/receipts/read', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                            body: JSON.stringify({documentId: id})})
-                .then(function (response) { return response.text(); })
-                .then(function (text) {
-                    var data = null;
-                    try { data = JSON.parse(text); } catch (e) { data = null; }
-                    return (data && typeof data === 'object') ? data : null;
-                })
-                .catch(function (error) { return error && error.expired ? error : null; });
-        }
-
-        function readReceipts(ids, done) {
-            // done gibt nur der Upload mit, er hält die Ablage schon gesperrt. Der Knopf über der Liste sperrt sie selbst: Danach lädt die Seite neu.
-            if (!done) {
-                if (uploadBusy) { appMsg(UPLOAD_BUSY, 'warn'); return; }
-                setUploadBusy(true);
-            }
-            var box = document.getElementById('readBox');
-            var counts = {read: 0, unreadable: 0, failed: 0};
-            var position = 0;
-            var attempts = 0;
-            var cancelled = false;
-            var expired = '';
-            var progress = document.createElement('p');
-            var cancel = document.createElement('button');
-            cancel.type = 'button';
-            cancel.className = 'coloredButton btn-sm bg-gray';
-            cancel.textContent = 'Abbrechen';
-            cancel.addEventListener('click', function () { cancelled = true; });
-            box.hidden = false;
-            box.textContent = '';
-            box.appendChild(progress);
-            box.appendChild(cancel);
-
-            function finish() {
-                var text = counts.read + ' gelesen, ' + counts.unreadable + ' nicht lesbar';
-                if (counts.failed) text += ', ' + counts.failed + ' fehlgeschlagen';
-                if (cancelled || expired) text += ' (abgebrochen)';
-                var summary = document.createElement('p');
-                summary.textContent = text + '.';
-                box.textContent = '';
-                box.appendChild(summary);
-                if (expired) {
-                    var reason = document.createElement('p');
-                    reason.className = 'errorColor';
-                    reason.textContent = expired;
-                    box.appendChild(reason);
-                    setUploadBusy(false);
-                    return;
-                }
-                if (typeof done === 'function') done(text);
-                else setTimeout(function () { location.reload(); }, 2000);
-            }
-
-            function next() {
-                if (cancelled || position >= ids.length) { finish(); return; }
-                attempts += 1;
-                progress.textContent = 'Lese Beleg ' + (position + 1) + ' von ' + ids.length + ' …';
-                readOne(ids[position]).then(function (data) {
-                    if (data && data.expired) { expired = data.message; finish(); return; }
-                    if (data && data.busy && attempts < READ_MAX_ATTEMPTS) {
-                        setTimeout(next, READ_BUSY_WAIT);
-                        return;
-                    }
-                    if (data && data.success === true) {
-                        if (data.reading && data.reading.status === 'ok') counts.read += 1; else counts.unreadable += 1;
-                    } else {
-                        counts.failed += 1;
-                    }
-                    position += 1;
-                    attempts = 0;
-                    next();
-                });
-            }
-            next();
-        }
-'''
 
 
 def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None, saved=None):
@@ -357,339 +265,14 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
     </div><!-- Ende Zwei-Spalten-Layout -->
     '''
     if upload_allowed:
-        s += '''<script>
-        // Prevent default browser behavior for drag and drop on entire page
-        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-            document.body.addEventListener(eventName, (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-            }, false);
-        });
-        
-        const dropZone = document.getElementById('dropZone');
-        const fileInput = document.getElementById('fileInput');
-        const uploadStatus = document.getElementById('uploadStatus');
-        const UPLOAD_BUSY = 'Gerade werden Belege hochgeladen oder gelesen – bitte warten.';
-        let uploadBusy = false;
-        let uploadSending = false;
+        s += script('receipt_upload')
 
-        // Ein Upload zurzeit, vom Abschicken bis zum Ende des Lesens: Danach lädt die Seite neu oder öffnet den Beleg und bräche einen zweiten
-        // Upload ab, ohne dass es jemand sieht. Frei wird die Ablage darum nur, wenn die Seite stehen bleibt.
-        // autocomplete="off" am Knopf: Sonst merkt sich Firefox „gesperrt“ über das Neuladen hinweg.
-        function setUploadBusy(busy) {
-            uploadBusy = busy;
-            document.getElementById('fileButton').disabled = busy;
-            if (!busy) fileInput.value = '';               // dieselbe Datei lässt sich noch einmal wählen
-        }
-        // Wer die Seite verlässt, während die Dateien noch unterwegs sind, wird gefragt. Kommt sie über „Zurück“ gesperrt wieder, lädt sie neu.
-        window.addEventListener('beforeunload', (e) => { if (uploadSending) { e.preventDefault(); e.returnValue = ''; } });
-        window.addEventListener('pageshow', (e) => { if (e.persisted && uploadBusy) location.reload(); });
-
-        // Drag & Drop Events
-        dropZone.addEventListener('dragenter', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            dropZone.classList.add('hover');
-        });
-        
-        dropZone.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-        });
-        
-        dropZone.addEventListener('dragleave', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            dropZone.classList.remove('hover');
-        });
-        
-        dropZone.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            dropZone.classList.remove('hover');
-            const files = e.dataTransfer.files;
-            uploadFiles(files);
-        });
-        
-        // File Input Change
-        fileInput.addEventListener('change', (e) => {
-            uploadFiles(e.target.files);
-        });
-        
-        // Was der Server antwortet (Dateinamen, Fehlertexte), sind Daten und kein HTML:
-        // nur als Text einsetzen, nie als Markup.
-        function addUploadNote(text, cssClass) {
-            const note = document.createElement('p');
-            if (cssClass) note.className = cssClass;
-            note.textContent = text;
-            uploadStatus.appendChild(note);
-        }
-
-        function showUploadStatus(text, cssClass) {
-            uploadStatus.textContent = '';
-            addUploadNote(text, cssClass);
-        }
-
-        // Das Datum eines angelegten Belegs als TT.MM.JJJJ – nur, wenn die Antwort ein ISO-Datum nennt, sonst null.
-        function germanDate(iso) {
-            if (typeof iso !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso)) return null;
-            return iso.slice(8) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
-        }
-
-        // Das Ergebnis steht je Datei als Text da (Beleg angelegt, darunter das Datum mit seiner Herkunft und ein Hinweis – oder der
-        // Fehler). Ein Datum, das sich nicht aus der Datei lesen ließ (eingesetzt ist der Tag des Uploads), ist eine Warnung. Danach
-        // werden die angelegten Belege gelesen (readReceipts, Fortschritt über der Liste; der Upload selbst liest nie); die Meldungen
-        // bleiben stehen. Die Liste lädt nur neu, wenn es keinen Fehler, keinen Hinweis und keine Warnung gab – sonst verschwände die
-        // Meldung, bevor jemand sie liest; dann holt ein Knopf die Liste. Wurde genau EINE Datei hochgeladen und ist sie ohne Hinweis
-        // angelegt, öffnet sich nach dem Lesen ihr Beleg: Datum und Nummer sind gleich zu prüfen (die Seite des Belegs sagt, woher das
-        // Datum stammt).
-        function showUploadResult(response, data) {
-            if (!response.ok || data === null || data.error || data.success === false) {
-                setUploadBusy(false);
-                showUploadStatus('Fehler beim Hochladen: ' + (data && data.error ? data.error
-                    : 'Der Server hat die Anfrage abgelehnt (Status ' + response.status + ').'), 'errorColor');
-                return;
-            }
-            uploadStatus.textContent = '';
-            let problem = false;
-            const created = [];
-            (data.files || []).forEach(entry => {
-                if (entry.status === 'created') {
-                    addUploadNote('✓ ' + entry.filename + ' – Beleg ' + (entry.number ? entry.number + ' ' : '') + 'angelegt');
-                    if (typeof entry.id === 'number') created.push(entry.id);
-                    const day = germanDate(entry.date);
-                    if (day && entry.dateRead) {
-                        addUploadNote('Datum aus der Datei (' + day + ')');
-                    } else if (day) {
-                        problem = true;
-                        addUploadNote('Datum nicht erkannt – Tag des Uploads eingesetzt (' + day + ')', 'warnColor');
-                    }
-                    if (entry.hint) {
-                        problem = true;
-                        addUploadNote(entry.hint, 'warnColor');
-                    }
-                } else {
-                    problem = true;
-                    addUploadNote('✗ ' + entry.filename + ': ' + entry.error, 'errorColor');
-                }
-            });
-            const afterwards = () => {
-                if (problem) {
-                    setUploadBusy(false);
-                    const refresh = document.createElement('button');
-                    refresh.type = 'button';
-                    refresh.className = 'coloredButton btn-sm bg-gray';
-                    refresh.textContent = 'Liste aktualisieren';
-                    refresh.addEventListener('click', () => location.reload());
-                    uploadStatus.appendChild(refresh);
-                } else {
-                    setTimeout(() => location.reload(), 3000);
-                }
-            };
-            const files = data.files || [];
-            const single = files.length === 1 && files[0].status === 'created' && typeof files[0].id === 'number' && !files[0].hint
-                ? files[0] : null;
-            const openReceipt = () => {
-                location.href = '/receipts/edit?id=' + encodeURIComponent(single.id) + '&uploaded=1&date_read=' + (single.dateRead ? '1' : '0');
-            };
-            if (created.length) readReceipts(created, single ? openReceipt : afterwards);
-            else afterwards();
-        }
-
-        function uploadFiles(files) {
-            if (files.length === 0) return;
-            if (uploadBusy) { appMsg(UPLOAD_BUSY, 'warn'); return; }
-            setUploadBusy(true);
-            showUploadStatus('Wird hochgeladen …');
-
-            const formData = new FormData();
-            for (let i = 0; i < files.length; i++) {
-                formData.append('files', files[i]);
-            }
-
-            // Lehnt der Server ab, während der Browser noch sendet, kommt seine Antwort nicht an: Die Kennung im Kopf lässt den Satz
-            // seiner Ablehnung nachfragen (appUploadReason). Ohne Satz bleibt es bei der Meldung des Browsers.
-            const attempt = appUploadAttempt();
-            uploadSending = true;
-            fetch('/receipts/upload', {
-                method: 'POST',
-                headers: {'X-Upload-Attempt': attempt},
-                body: formData
-            })
-            .then(response => response.text().then(text => {
-                uploadSending = false;
-                let data = null;
-                try {
-                    const parsed = JSON.parse(text);
-                    if (parsed && typeof parsed === 'object') data = parsed;
-                } catch (e) {
-                    data = null;
-                }
-                showUploadResult(response, data);
-            }))
-            .catch(error => {
-                uploadSending = false;
-                appUploadReason(attempt).then(reason => {
-                    setUploadBusy(false);
-                    showUploadStatus('Fehler beim Hochladen: ' + (reason || error), 'errorColor');
-                });
-            });
-        }
-'''
-        s += READ_JS + '''    </script>
-    '''
-
-    s += '''
-    <script>
-        function editReceiptFromRow(el) {
-            const row = el.closest('tr');
-            document.getElementById('editId').value       = row.dataset.id;
-            document.getElementById('receiptForm').elements['loaded_state'].value = row.dataset.state;
-            document.getElementById('editNumber').value   = row.dataset.number;
-            document.getElementById('editDate').value     = row.dataset.date;
-            document.getElementById('editFilename').value = row.dataset.filename;
-            document.getElementById('editInfo').value     = row.dataset.info;
-            document.getElementById('editFileText').textContent = row.dataset.file;
-            document.getElementById('editFileRow').hidden = false;
-            document.getElementById('editLinks').href = '/receipts/edit?id=' + encodeURIComponent(row.dataset.id);
-            document.getElementById('editLinksRow').hidden = false;
-            document.getElementById('receiptForm').action           = '/update_receipt';
-            document.getElementById('receiptFormTitle').textContent = 'Beleg bearbeiten';
-            document.getElementById('btnNew').style.display  = 'none';
-            document.getElementById('btnEdit').style.display = '';
-            document.getElementById('receiptFormTitle').scrollIntoView({ behavior: 'smooth' });
-        }
-
-        function resetReceiptForm() {
-            location.reload();
-        }
-
-        function filterReceipts() {
-            const search = document.getElementById('receiptSearch').value.normalize('NFC').toLowerCase();
-
-            document.querySelectorAll('.receipt-row').forEach(row => {
-                const rowText = (
-                    (row.getAttribute('data-number') || '') + ' ' +
-                    (row.getAttribute('data-filename') || '') + ' ' +
-                    (row.getAttribute('data-info') || '')
-                ).normalize('NFC').toLowerCase();                  // ein Umlaut kann als zwei Zeichen gespeichert sein (Dateien vom Mac)
-
-                let show = true;
-                if (search && !rowText.includes(search)) show = false;
-
-                row.style.display = show ? '' : 'none';
-            });
-        }
-        window.addEventListener('pageshow', () => filterReceipts());             // nach „Zurück“ steht der Suchtext noch da
-    </script>
-    '''
-    if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
-    s += note_script(' '.join(text for text in ((msg or '')[:MSG_MAX_LENGTH], saved_note(saved, date_from, date_to)) if text))
+    s += script('receipts')
+    s += message(err)
+    s += message(' '.join(text for text in ((msg or '')[:MSG_MAX_LENGTH], saved_note(saved, date_from, date_to)) if text), 'info', stay=True)
     s+= Footer()
     return s
 
-
-# Das Skript der Seite eines Belegs für die verknüpften Buchungen und die Vorschläge (nach ``receipt_links.LINK_WIDGET_JS`` und den
-# Daten ``RECEIPT_LINK_ID``/``RECEIPT_LINKED``/``RECEIPT_SUGGEST``). ``RECEIPT_SUGGEST`` ist ``null``, wenn die Seite keinen Bereich
-# „Vorschläge“ hat (kein Beleg mit Lesung ``ok``), sonst ``{list, empty}``: die Vorschläge in der Form der Route
-# ``/receipts/suggestions`` und der Satz für „keine Vorschläge“ (die Route nennt ihn bei jeder Antwort als ``empty``, das Skript übernimmt
-# ihn vor dem Zeichnen). Werte aus der Datenbank nur über textContent/createElement, nie als Markup.
-RECEIPT_LINK_JS = r'''function receiptLinkedIds() { return RECEIPT_LINKED.map(function (b) { return b.id; }); }
-function receiptLinksRender(bookings) {
-    RECEIPT_LINKED = bookings;
-    linkTable(document.getElementById('receiptLinks'),
-        ['Datum', 'Empfänger / Text', 'Betrag', 'Beleg-Nr.', 'Art', 'Verknüpfung', ''],
-        bookings.map(function (b) {
-            return linkRow([b.date, linkWho(b), b.amount + ' ' + b.currency, b.documentNumber, b.kindLabel, b.relationLabel,
-                linkActions([linkAnchor('Öffnen', '/transactions/edit?id=' + encodeURIComponent(String(b.id)), false),
-                             linkButton('Lösen', 'bg-gray', function () { receiptDetach(b.id); })])]);
-        }), 'Keine verknüpften Buchungen.');
-}
-function receiptBookingRow(b) {
-    /* eine Buchung als Zeile mit „Zuordnen“ (oder „zugeordnet“) – für die Treffer der Suche und die Vorschläge */
-    return linkRow([b.date, linkWho(b), b.amount + ' ' + b.currency, b.documentNumber, b.kindLabel,
-        receiptLinkedIds().indexOf(b.id) >= 0 ? linkEl('span', 'zugeordnet', 'muted')
-            : linkButton('Zuordnen', 'bg-green', function () { receiptAttach(b.id); })]);
-}
-function receiptBookingSearch() {
-    linkSearch('/transactions/search', document.getElementById('receiptBookingQuery').value,
-        document.getElementById('receiptBookingResults'), ['Datum', 'Empfänger / Text', 'Betrag', 'Beleg-Nr.', 'Art', ''],
-        receiptBookingRow);
-}
-function receiptSuggestionsDraw(list) {
-    /* je Vorschlag die Zeile eines Treffers, in der Zelle „Empfänger / Text“ darunter klein die Begründungen */
-    var rows = list.map(function (item) {
-        var row = receiptBookingRow(item.booking);
-        row.children[1].appendChild(linkEl('span', item.reasons.join(' · '), 'readingQuote muted'));
-        return row;
-    });
-    linkTable(document.getElementById('receiptSuggestionList'),
-        ['Datum', 'Empfänger / Text', 'Betrag', 'Beleg-Nr.', 'Art', ''], rows, RECEIPT_SUGGEST.empty);
-}
-function receiptSuggestionsLoad() {
-    /* die Liste neu holen, nachdem zugeordnet oder gelöst wurde (dann ändert sie sich); ohne Bereich gibt es nichts zu tun */
-    if (!RECEIPT_SUGGEST) return;
-    fetch('/receipts/suggestions?id=' + encodeURIComponent(String(RECEIPT_LINK_ID)))
-        .then(linkAnswer)
-        .then(function (data) {
-            /* der Satz für die leere Liste hängt vom Stand ab (zugeordnet / kein Betrag / nichts gefunden): vor dem Zeichnen übernehmen */
-            if (typeof data.empty === 'string') RECEIPT_SUGGEST.empty = data.empty;
-            receiptSuggestionsDraw(data.suggestions || []);
-        })
-        .catch(linkFail);
-}
-function receiptAttach(bookingId) {
-    linkPost('/bookings/link-document', bookingId, RECEIPT_LINK_ID).then(function (data) {
-        if (linkStale(data)) return;
-        receiptLinksRender(data.bookings);
-        appMsg(linkDoneText(data), data.numberInUse ? 'info' : (data.created ? 'success' : 'info'));
-        /* die Treffer nur neu holen, wenn schon gesucht wurde – wer aus einem Vorschlag zuordnet, hat nicht gesucht */
-        if (document.getElementById('receiptBookingResults').children.length) receiptBookingSearch();
-        receiptSuggestionsLoad();
-    }).catch(linkFail);
-}
-function receiptDetach(bookingId) {
-    appConfirm('Verknüpfung lösen? Die Beleg-Nr. der Buchung bleibt.', function () {
-        linkPost('/bookings/unlink-document', bookingId, RECEIPT_LINK_ID).then(function (data) {
-            if (linkStale(data)) return;
-            receiptLinksRender(data.bookings);
-            appMsg(linkUndoneText(data), data.removed ? 'success' : 'info');
-            receiptSuggestionsLoad();
-        }).catch(linkFail);
-    });
-}
-receiptLinksRender(RECEIPT_LINKED);
-if (RECEIPT_SUGGEST) receiptSuggestionsDraw(RECEIPT_SUGGEST.list);
-'''
-
-# Das Skript des Kastens „Gelesen“ auf der Seite eines Belegs: „Lesen“/„Neu lesen“ (POST /receipts/read, danach lädt die Seite neu)
-# und „Gelesenes Datum übernehmen“ (setzt nur den Wert des Datumsfelds – gespeichert wird über das Formular der Seite). Nur ``var`` und
-# ``function``; was auf der Seite erscheint, geht nur über ``textContent`` oder ``.value``.
-RECEIPT_READ_JS = r'''function receiptRead(button) {
-    button.disabled = true;
-    fetch('/receipts/read', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                             body: JSON.stringify({documentId: Number(button.dataset.id)})})
-        .then(function (response) {
-            return response.text().then(function (text) {
-                var data = null;
-                try { data = JSON.parse(text); } catch (e) { data = null; }
-                if (data && typeof data === 'object' && data.success === true) { location.reload(); return; }
-                button.disabled = false;
-                appMsg(data && data.error ? data.error : 'Der Server hat die Anfrage abgelehnt (Status ' + response.status + ').', 'error');
-            });
-        })
-        .catch(function (error) {
-            button.disabled = false;
-            appMsg(appErrorText(error, 'Die Verbindung zum Server ist fehlgeschlagen.'), 'error');
-        });
-}
-function receiptTakeDate(button) {
-    document.getElementById('receiptDate').value = button.dataset.date;
-    document.getElementById('receiptDateHint').textContent = 'Datum eingetragen – noch nicht gespeichert (oben „Beleg aktualisieren“ wählen).';
-}
-'''
 
 
 def _reading_box(receipt, info, payload, read_allowed):
@@ -814,12 +397,11 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None, period=None):
     reading = db.get_document_reading(receipt[0])
     payload = receipt_reader.reading_payload(reading)
     s+= _reading_box(receipt, info, payload, not demo.is_active())
-    s+= '<script>' + RECEIPT_READ_JS + '</script>'
 
     # Die Vorschläge nur zu einer Datei, die sich lesen ließ (Lesung ``ok``): sonst gibt es den Bereich gar nicht
     suggestions_area, suggestions = _suggestions_area(db, receipt[0], reading, payload)
 
-    # Verknüpfte Buchungen, Vorschläge und die Suche nach weiteren (Daten als JSON im Skriptblock, nur über ``script_json``)
+    # Verknüpfte Buchungen, Vorschläge und die Suche nach weiteren (``static/js/links.js`` und ``receipt.js``)
     s+= f'''
         <h2>Verknüpfte Buchungen</h2>
         <div id="receiptLinks"></div>
@@ -832,11 +414,7 @@ def PageReceiptEdit(db: Database, receipt_id, uploaded=None, period=None):
         </div>
         <div id="receiptBookingResults"></div>
     '''
-    s+= ('<script>' + receipt_links.LINK_WIDGET_JS
-         + f'var RECEIPT_LINK_ID = {int(receipt[0])};\n'
-         + f'var RECEIPT_LINKED = {script_json(receipt_links.linked_bookings(db, receipt[0]))};\n'
-         + f'var RECEIPT_SUGGEST = {script_json(suggestions)};\n'
-         + RECEIPT_LINK_JS + '</script>')
+    s+= script('links') + script('receipt', id=int(receipt[0]), linked=receipt_links.linked_bookings(db, receipt[0]), suggest=suggestions)
 
     s+= Footer()
     return s

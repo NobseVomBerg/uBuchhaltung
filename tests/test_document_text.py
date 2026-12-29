@@ -29,8 +29,8 @@ from export import pdf_text as T
 from export.invoice_files import missing_text
 from export.pdf_document import Run
 from export.pdf_worktime import generate_worktime_pdf
-from server import pages_quote
 from tests.document_helpers import make_books, post_action
+from tests.dom_helpers import script_file
 from tests.invoice_world import run_sql
 from tests.page_js import NO_NODE, NODE
 from tests.test_document_layout import pdf_of, trouble
@@ -313,14 +313,13 @@ const appMsg = (text, kind) => shown.push([text, kind]), showMessage = appMsg, f
 
 
 @NO_NODE
-@pytest.mark.parametrize('name, call', [('generateQuotePDF', 'generateQuotePDF()'), ('handleQuotePDF', 'handleQuotePDF(7, false)')], ids=['Angebot', 'Liste'])
+@pytest.mark.parametrize('file, call', [('quote', 'generateQuotePDF()'), ('quotes', 'handleQuotePDF(7, false)')], ids=['Angebot', 'Liste'])
 @pytest.mark.parametrize('answer, shown', [
     ({'success': True, 'filename': 'a.pdf'}, ['PDF erstellt: a.pdf', 'success']),
     ({'success': True, 'filename': 'a.pdf', 'warning': HINT}, [f'PDF erstellt: a.pdf ({HINT})', 'warn']),
     ({'success': False, 'error': 'Nein.'}, ['Fehler: Nein.', 'error'])], ids=['ohne Hinweis', 'mit Hinweis', 'Fehler'])
-def test_both_buttons_show_the_hint(tmp_path, name, call, answer, shown):
-    with open(pages_quote.__file__, encoding='utf-8') as file:
-        script = extract_function(file.read(), name)
+def test_both_buttons_show_the_hint(tmp_path, file, call, answer, shown):
+    script = extract_function(script_file(file), call.split('(')[0])
     program = tmp_path / 'button.js'
     program.write_text(f'{BUTTON}\n{script}\n{call};\nsetTimeout(() => process.stdout.write(JSON.stringify(shown)), 20);', encoding='utf-8')
     done = subprocess.run([NODE, str(program), json.dumps(answer)], capture_output=True, text=True, encoding='utf-8', timeout=60)

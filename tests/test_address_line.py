@@ -13,6 +13,7 @@ from export.pdf_document import letterhead
 from server.pages_invoice import PageInvoice
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document
+from tests.dom_helpers import inlined
 
 
 ZUSATZ_KUNDE = 'z.Hd. Frau Beispiel'
@@ -32,7 +33,7 @@ def _seed_contacts(db):
 
 def test_invoice_customer_zusatzzeile_in_preview(db_with_coa):
     _seed_contacts(db_with_coa)
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     # Daten der Kundenanschrift werden eingebettet ...
     assert ZUSATZ_KUNDE in html
     # ... und von der Adress-Vorschau auch ausgegeben.
@@ -41,7 +42,7 @@ def test_invoice_customer_zusatzzeile_in_preview(db_with_coa):
 
 def test_invoice_own_footer_includes_sender_excludes(db_with_coa):
     _seed_contacts(db_with_coa)
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     # Footer (eigene Anschrift) nimmt die Zusatzzeile auf ...
     assert 'company.address_line1' in html
     assert "if (company.address_line1) addressLines.push(company.address_line1)" in html
@@ -51,7 +52,7 @@ def test_invoice_own_footer_includes_sender_excludes(db_with_coa):
 
 def test_quote_customer_zusatzzeile_in_preview(db_with_coa):
     _seed_contacts(db_with_coa)
-    html = PageQuote(db_with_coa)
+    html = inlined(PageQuote(db_with_coa))
     assert ZUSATZ_KUNDE in html
     assert 'c.address_line1' in html
     # Absenderzeile des Angebots bleibt ohne Zusatzzeile.

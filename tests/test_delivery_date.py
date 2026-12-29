@@ -13,6 +13,7 @@ from export.cii_invoice import NS
 from export.pdf_invoice import generate_invoice_pdf
 from server.handlers import handle_invoice_save
 from server.pages_invoice import PageInvoice
+from tests.dom_helpers import inlined
 from tests.golden_cases import make_case
 from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_recompute import _make_contacts
@@ -36,7 +37,7 @@ def _save(payload):
 
 
 def test_form_marks_delivery_date_required_and_prefills(db_with_coa):
-    html = PageInvoice(db_with_coa, filters={}, invoice_id=None)
+    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
     assert 'id="delivery_date" required' in html
     assert 'Leistungsdatum' in html and '(optional)' not in html.split('Leistungsdatum')[1][:300]
     # Vorbelegung mit dem Rechnungsdatum + Mitlaufen

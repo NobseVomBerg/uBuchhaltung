@@ -26,9 +26,12 @@ import pytest
 from export.pdf_worktime import (BOTTOM_Y, COL_X, FOOTER_HEIGHT, INFO_WIDTH, LINES_PER_PAGE, MAX_INFO_LINES, PAGE_RIGHT_X,
                                  ROW_H, TABLE_TOP, generate_worktime_pdf, info_lines, info_width, page_layout,
                                  printed_text)
-from server.pages_worktime import PageWorkTimes, _WORKTIME_JS
+from server.pages_worktime import PageWorkTimes
+from tests.dom_helpers import script_file
 from tests.http_client import get
 from tests.test_worktime_pdf_pages import MARCH, YEAR, _cells, _data_rows, _fill, _page_texts, _streams, _world
+
+_WORKTIME_JS = script_file('worktime')
 
 LONG_NOTE = ('Einrichtung der neuen Arbeitsplätze im Büro, Übernahme der Daten vom alten Rechner, Test der Drucker und '
              'Scanner, Einweisung in die neue Zeiterfassung und Abstimmung der offenen Punkte mit der Geschäftsführung')

@@ -40,9 +40,8 @@ from server.handlers import (
     handle_asset_sale, handle_book_depreciation, handle_execute_sql,
 )
 from server.pages_assets import PageAssets, PageAssetView
-from server.pages import PageAbout
 from tests.datev_helpers import confirmed_export
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure
+from tests.dom_helpers import assert_same_structure, script_file, shown_message
 from tests.http_client import get, own_origin, post
 from tests.shortcuts import dashboard
 
@@ -518,12 +517,12 @@ def test_booked_years_are_the_years_with_an_existing_booking_or_imported_as_book
     assert db.get_booked_depreciation_years(99999) == set()
 
 
-def _range_delete_script(db, date_from, date_to):
+def _range_delete_script(date_from, date_to):
     """Das Lösch-Skript „Zeitbereich löschen“ der SQL-Konsole (About-Seite), so zusammengesetzt, wie das
     JavaScript der Seite (``buildRangeDeleteSql``) es tut."""
-    html = PageAbout(db)
-    start = html.index('function buildRangeDeleteSql()')
-    body = html[start:html.index("document.getElementById('sql_input').value = sql;", start)]
+    source = script_file('sql_console')
+    start = source.index('function buildRangeDeleteSql()')
+    body = source[start:source.index("document.getElementById('sql_input').value = sql;", start)]
     env = {'from': date_from, 'to': date_to}
 
     def evaluate(expression):
@@ -545,7 +544,7 @@ def test_range_delete_script_resets_the_depreciation_rows_of_the_deleted_booking
     first = db.book_depreciation(world.asset, 2026, None, world.expense, world.anlage)
     second = db.book_depreciation(world.asset, 2027, None, world.expense, world.anlage)
     db.insert_booking('2026-05-01', Decimal('-10'), coa_id=_coa(db, 6815), booking_type='entry')
-    script = _range_delete_script(db, '2026-01-01', '2026-12-31')
+    script = _range_delete_script('2026-01-01', '2026-12-31')
 
     answer = _console(db, script)
 
@@ -565,7 +564,7 @@ def test_range_delete_script_leaves_wiso_rows_without_a_booking_alone(world):
     _wiso_booked(db, world.asset, 2026)
     db.book_depreciation(world.asset, 2027, None, world.expense, world.anlage)
 
-    _console(db, _range_delete_script(db, '2026-01-01', '2027-12-31'))
+    _console(db, _range_delete_script('2026-01-01', '2027-12-31'))
 
     assert _plan_rows(db, world.asset) == [(2026, None, 'booked'), (2027, None, 'planned')]
 
@@ -671,7 +670,7 @@ def test_sale_route_refuses_a_wrong_date_with_a_message_and_saves_a_right_one(we
 
     assert refused.status == 303
     assert _error_of(refused.headers['Location']) == SALE_ERROR
-    assert app_msg_arguments(Dom(get(web.port, refused.headers['Location']).text)) == [SALE_ERROR, 'error']
+    assert shown_message(get(web.port, refused.headers['Location']).text) == [SALE_ERROR, 'error']
     assert web.db.get_asset_by_id(web.asset)[17] == 'active'
 
     saved = _post(web, '/assets/sell', {'asset_id': web.asset, 'sale_date': '2026-07-15', 'sale_price': 0})
@@ -1029,7 +1028,7 @@ def test_route_shows_the_refusal_on_the_asset_page(web):
     assert _error_of(resp.headers['Location']) == 'AfA 2026 ist bereits gebucht'
     page = get(web.port, resp.headers['Location'])
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == ['AfA 2026 ist bereits gebucht', 'error']
+    assert shown_message(page.text) == ['AfA 2026 ist bereits gebucht', 'error']
     assert _count(web.db, 'Bookings') == 1
 
 
@@ -1040,7 +1039,7 @@ def test_route_without_an_asset_account_shows_the_message(web):
 
     assert resp.status == 303
     page = get(web.port, resp.headers['Location'])
-    assert app_msg_arguments(Dom(page.text)) == ['Anlage hat kein Anlagenkonto', 'error']
+    assert shown_message(page.text) == ['Anlage hat kein Anlagenkonto', 'error']
     assert _count(web.db, 'Bookings') == 0
 
 
@@ -1054,7 +1053,7 @@ def test_delete_route_refuses_while_depreciation_is_booked(web):
     assert 'AfA gebucht (2026)' in _error_of(resp.headers['Location'])
     assert web.db.get_asset_by_id(web.asset) is not None and _count(web.db, 'Bookings') == 1
     page = get(web.port, resp.headers['Location'])
-    assert 'AfA gebucht (2026)' in app_msg_arguments(Dom(page.text))[0]
+    assert 'AfA gebucht (2026)' in shown_message(page.text)[0]
 
 
 def test_delete_route_refuses_extensions(web):
@@ -1098,18 +1097,18 @@ def test_message_in_the_address_cannot_close_the_script_block(web):
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text and '<img src=x onerror=alert(1)>' not in hostile.text
-    assert app_msg_arguments(Dom(hostile.text)) == [PAYLOAD, 'error']
+    assert shown_message(hostile.text) == [PAYLOAD, 'error']
 
 
 def test_message_in_the_address_survives_exotic_characters(web):
     message = 'Fehler: <b>fett</b> & "zitiert" \'einfach\'   Umlaut äöü 日本\nzweite Zeile'
     page = get(web.port, f'/assets/view?id={web.asset}&err={quote(message)}')
-    assert app_msg_arguments(Dom(page.text)) == [message, 'error']
+    assert shown_message(page.text) == [message, 'error']
 
 
 def test_asset_page_without_a_message_has_no_message_call(web):
     html = get(web.port, f'/assets/view?id={web.asset}').text
-    assert not [s for s in Dom(html).scripts if 'function(){appMsg(' in s]
+    assert shown_message(html) is None
 
 
 # ── Anlagenliste ─────────────────────────────────────────────────────────────

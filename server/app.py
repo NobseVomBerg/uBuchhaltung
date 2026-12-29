@@ -215,10 +215,10 @@ ACCEPT_QUEUE = 128            # Verbindungen, die das Betriebssystem annimmt, be
 STOP_PATIENCE = 8             # Sekunden, die laufende Anfragen beim Beenden noch bekommen (``docker stop`` bricht nach 10 ab)
 
 # ── Schutz-Header ────────────────────────────────────────────────────────────
-# Was eine Seite der App darf: ihre eigenen Skripte und Stile im Quelltext, das eigene Stylesheet, eigene Bilder (und die Vorschau eines Logos als ``data:``),
+# Was eine Seite der App darf: die eigenen Skripte und Stylesheets, Stile im Quelltext, eigene Bilder (und die Vorschau eines Logos als ``data:``),
 # Anfragen und Formulare an sich selbst. Alles Fremde bleibt zu: Käme trotz Maskierung einmal fremder Text als Skript in eine Seite, lüde es nichts nach und schickte
-# per fetch, Bild oder Formular nichts hinaus. ``'unsafe-inline'`` bleibt nötig, solange die Skripte im Quelltext der Seiten stehen.
-CONTENT_SECURITY_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+# per fetch, Bild oder Formular nichts hinaus. ``'unsafe-inline'`` bleibt nötig, solange Elemente ihre Handler im Attribut tragen (``onclick="…"``).
+CONTENT_SECURITY_POLICY = ("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
                            "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 
 
@@ -500,8 +500,10 @@ _HOME_SCREEN_FILES = {
     "/icon-512.png": ("icon-512.png", "image/png"),
     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
 }
+# Die Skripte der Seiten (``pages.script``): Adresse → Datei. Die Liste entsteht beim Start aus dem Ordner, nie aus der Adresse einer Anfrage
+_SCRIPT_FILES = {f"/js/{name}": os.path.join(STATIC_DIR, "js", name) for name in sorted(os.listdir(os.path.join(STATIC_DIR, "js"))) if name.endswith(".js")}
 # Feste Dateien ohne Daten: lesend ohne Anmeldung erreichbar (``_gate``)
-_OPEN_STATIC_ROUTES = frozenset({"/buch.css", "/mobil.css", "/favicon.ico"} | set(_HOME_SCREEN_FILES))
+_OPEN_STATIC_ROUTES = frozenset({"/buch.css", "/mobil.css", "/favicon.ico"} | set(_HOME_SCREEN_FILES) | set(_SCRIPT_FILES))
 _SELF_LOCKING_ROUTES = frozenset({"/receipts/file"})
 _LOCK_FREE_ROUTES = frozenset({"/backup/download"} | _SELF_LOCKING_ROUTES | _OPEN_STATIC_ROUTES)
 # Wo sich eine geöffnete Datei nicht ersetzen lässt (Windows), hält ``_send_receipt_file`` die Lesesperre bis zum Ende des Sendens: Eine
@@ -2286,6 +2288,10 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.split('?', 1)[0] == "/mobil.css":
                 # Stylesheet der mobilen Seiten (/m): wie /buch.css mit ?v=<APP_VERSION> eingebunden und lange gecacht
                 self.serve_static_file(os.path.join(STATIC_DIR, "mobil.css"), "text/css",
+                                       cache_control="public, max-age=31536000, immutable")
+            elif self.path.split('?', 1)[0] in _SCRIPT_FILES:
+                # Skripte der Seiten: wie die Stylesheets mit ?v=<APP_VERSION> eingebunden und lange gecacht
+                self.serve_static_file(_SCRIPT_FILES[self.path.split('?', 1)[0]], "text/javascript; charset=utf-8",
                                        cache_control="public, max-age=31536000, immutable")
             elif self.path.split('?', 1)[0] == "/favicon.ico":
                 self.serve_static_file(os.path.join(STATIC_DIR, "favicon.ico"), "image/x-icon",

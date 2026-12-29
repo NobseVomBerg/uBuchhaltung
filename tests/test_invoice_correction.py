@@ -34,6 +34,7 @@ import xml.etree.ElementTree as ET
 
 import pdfplumber
 import pytest
+import re
 from pdfminer.pdfdocument import PDFDocument
 from pdfminer.pdfparser import PDFParser
 from pdfminer.pdftypes import resolve1, stream_value
@@ -43,10 +44,9 @@ import userctx
 from db.invoice_lock import CHANGED_MESSAGE, CLOSED_MESSAGE, LOCKED_MESSAGE, OTHER_BUYER_MESSAGE, document_version as version_of
 from db.invoice_versions import CORRECTION_ARCHIVE_FAILED_MESSAGE, DELIVERY_DATE_MESSAGE, CorrectionInvalid
 from export.einvoice_model import correction_note_text
-from server.pages import script_json
 from server.pages_invoice import CORRECT_QUESTION, PageInvoice
 from tests.document_helpers import read_file, stored_documents, write_file
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_line, Dom
 from tests.entry_form_helpers import execute
 from tests.invoice_world import (archived_versions, build_world, columns, document_version, finance,
                                  make_invoice, make_payload, protocol, run_sql, save, save_open,
@@ -449,9 +449,9 @@ def _form_script(world, invoice_id):
 def test_the_form_checks_the_delivery_date_before_it_asks_and_names_the_same_text(world):
     script = _form_script(world, sent_invoice(world))
     guard = script.index("if ('deliveryDate' in changes && !changes.deliveryDate)")
-    assert guard < script.index(f'showConfirm({script_json(CORRECT_QUESTION)}')       # vor der Rückfrage „Berichtigen“
-    assert f'showMessage({script_json(DELIVERY_DATE_MESSAGE)}, \'error\')' in script
-    assert '__CORRECT_QUESTION__' not in script and '__DELIVERY_DATE_MESSAGE__' not in script
+    assert guard < script.index("showMessage(INVOICE_DATA.deliveryDateMessage, 'error')") < script.index('showConfirm(INVOICE_DATA.correctQuestion')       # vor der Rückfrage „Berichtigen“
+    data = json.loads(re.search(r'const INVOICE_DATA = (.*);\n', script)[1])
+    assert (data['correctQuestion'], data['deliveryDateMessage']) == (CORRECT_QUESTION, DELIVERY_DATE_MESSAGE)
 
 
 def _run_save_invoice(world, invoice_id, tmp_path, fields, initial):
@@ -460,7 +460,7 @@ def _run_save_invoice(world, invoice_id, tmp_path, fields, initial):
     script = _form_script(world, invoice_id)
     start = script.index('function saveInvoice()')
     source = tmp_path / 'save_invoice.js'
-    source.write_text(script[start:script.index('// Send to server', start)], encoding='utf-8')
+    source.write_text(data_line(script) + script[start:script.index('// Send to server', start)], encoding='utf-8')
     runner = tmp_path / 'run.js'
     runner.write_text(
         "const fs = require('fs'), vm = require('vm');\n"

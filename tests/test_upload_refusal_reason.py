@@ -44,7 +44,7 @@ from server.pages_mobile import PageMobileReceipt
 from server.pages_receipts import PageReceipts
 from server.upload_handler import RECEIPTS_DEMO_REFUSED, STATEMENTS_DEMO_REFUSED
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file
 from tests.http_client import get, own_origin, send
 from tests.test_body_limits import assert_closed, exchange
 from tests.test_connection_timeout import LIMIT, Wire
@@ -396,12 +396,17 @@ def test_the_mobile_page_sends_the_header_and_shows_the_reason_instead_of_no_con
         assert word not in script, word
 
 
+#: Der Teil des Skripts, der die Größe der Textdatei vor dem Absenden prüft
+TEXT_SIZE = script_file('data_page', 'WISO-Textexport: Größe der Datei')
+
+
 def test_the_text_import_page_checks_the_size_before_sending_and_keeps_its_form(tmp_db):
     page = PageMiscellaneous(tmp_db)
     assert page.count('<form method="POST" action="/wiso/import" enctype="multipart/form-data">') == 1          # das Formular bleibt, wie es war
     assert 'name="csvfile" accept=".txt,.csv" required' in page
-    script = script_with(page, 'form[action="/wiso/import"]')
-    assert f'const MAX_BYTES = {MAX_UPLOAD_BODY};' in script and f'const TOO_BIG = {script_json(WISO_TEXT_TOO_BIG)};' in script
+    data, script = data_block(Dom(page), 'DATA_PAGE'), TEXT_SIZE
+    assert (data['maxTextBytes'], data['textTooBig']) == (MAX_UPLOAD_BODY, WISO_TEXT_TOO_BIG)
+    assert 'const MAX_BYTES = DATA_PAGE.maxTextBytes;' in script and 'const TOO_BIG = DATA_PAGE.textTooBig;' in script
     assert 'file.size <= MAX_BYTES' in script and 'event.preventDefault();' in script and "appMsg(TOO_BIG, 'error');" in script
     for forbidden in ('fetch', 'XMLHttpRequest', 'FormData', 'innerHTML', 'requestSubmit', '.submit('):     # der Transport bleibt das Formular
         assert forbidden not in script, forbidden
@@ -411,7 +416,7 @@ def test_the_text_import_page_checks_the_size_before_sending_and_keeps_its_form(
 
 def test_in_demo_mode_the_text_import_page_has_neither_form_nor_check(server_port, demo_site):
     page = get(server_port, '/miscellaneous').text
-    assert 'form[action="/wiso/import"]' not in page and 'action="/wiso/import"' not in page and 'TOO_BIG' not in page
+    assert 'action="/wiso/import"' not in page
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -736,7 +741,7 @@ NO_CONNECTION = 'Keine Verbindung zum Server – nicht hochgeladen.'
 
 
 def mobile_run(tmp_path, **scenario):
-    return run_node(tmp_path, MOBILE_RUNNER, script_with(PageMobileReceipt(), 'function askReason('), scenario)
+    return run_node(tmp_path, MOBILE_RUNNER, script_file('mobile') + script_file('mobile_receipt'), scenario)
 
 
 def ask_body(**fields):
@@ -828,7 +833,7 @@ console.log(JSON.stringify({prevented: event.prevented, messages, registered: Ob
     pytest.param(None, False, id='keine-Datei'),
 ])
 def test_a_text_export_over_the_limit_is_not_sent_and_the_page_says_so(tmp_path, tmp_db, size, prevented):
-    script = script_with(PageMiscellaneous(tmp_db), 'form[action="/wiso/import"]')
+    script = f"var DATA_PAGE = {script_json(data_block(Dom(PageMiscellaneous(tmp_db)), 'DATA_PAGE'))};\n{TEXT_SIZE}"
     out = run_node(tmp_path, TEXT_RUNNER, script, {'size': size})
     assert out['registered'] == ['submit'] and out['prevented'] is prevented
     assert out['messages'] == ([[WISO_TEXT_TOO_BIG, 'error']] if prevented else [])

@@ -15,7 +15,7 @@ from money import fmt_eur
 from tax_groups import pct_text
 from . import masks
 from .handlers import BANK_SKR_RANGE, CASH_SKR_RANGE, free_bank_skr_number, is_iban
-from .pages import Footer, Header1, Header2, Header3, script_json
+from .pages import Footer, Header1, Header2, Header3, message, script
 
 BUSINESS_ONLY_HINT = ('Auf einem reinen Geschäftskonto werden Kontoauszüge vollständig importiert; einzelne private Umsätze '
                       'bucht man als Privatentnahme oder -einlage. Ohne den Haken (gemischt genutztes Konto) lassen sich '
@@ -300,39 +300,9 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
 
-    s += '''
-    <script>
-        function filterArticles() {
-            const search    = document.getElementById('articleSearch').value.toLowerCase();
-            const activeVal = document.getElementById('activeFilter').value;
-            const taxVal    = document.getElementById('taxFilter').value;
-            const minPrice  = parseFloat(document.getElementById('minPrice').value);
-            const maxPrice  = parseFloat(document.getElementById('maxPrice').value);
+    s += script('articles')
 
-            document.querySelectorAll('.article-row').forEach(row => {
-                const rowActive = row.getAttribute('data-active');
-                const rowTax    = row.getAttribute('data-tax');
-                const rowPrice  = parseFloat(row.getAttribute('data-price'));
-                const rowText   = row.textContent.toLowerCase();
-
-                let show = true;
-                if (search    && !rowText.includes(search))  show = false;
-                if (activeVal && rowActive !== activeVal)     show = false;
-                if (taxVal    && rowTax    !== taxVal)        show = false;
-                if (!isNaN(minPrice) && rowPrice < minPrice) show = false;
-                if (!isNaN(maxPrice) && rowPrice > maxPrice) show = false;
-
-                row.style.display = show ? '' : 'none';
-            });
-        }
-        window.addEventListener('pageshow', () => filterArticles());             // nach „Zurück“ stehen Suchtext und Auswahl noch da
-    </script>
-    '''
-
-    if error:
-        # error kommt aus der Adresse: nur als JSON in den Skriptblock
-        s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
-              f"appMsg({script_json(error)},'error');}});</script>")
+    s += message(error)
     s += Footer()
     return s
 
@@ -475,14 +445,10 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     s += Header2(submenu)
     s += Header3()
 
-    # Flash (z. B. Lösch-Hinweis, Zahl der ergänzten Standardkonten) – erst nach DOMContentLoaded (appMsg kommt aus Footer)
+    # Flash (z. B. Lösch-Hinweis, Zahl der ergänzten Standardkonten)
     if not msg:
         msg, msg_type = _added_flash(added)
-    if msg:
-        # msg kommt aus der Adresse: nur als JSON in den Skriptblock (script_json maskiert
-        # auch </script>), nie von Hand in eine JS-Zeichenkette gesetzt
-        s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
-              f"appMsg({script_json(msg)},{script_json(msg_type or 'info')});}});</script>")
+    s += message(msg, msg_type or 'info')
 
     id_row = (f'<input type="hidden" name="id" value="{edit_skr[0]}">' if is_existing else '')
 
@@ -549,21 +515,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
               f" {eye_icon}{del_icon}</td></tr>")
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    s += '''
-    <script>
-        function toggleSkrMenu(id, on) {
-            fetch('/masterdata/skr/togglemenu?id=' + id + '&on=' + on, {method: 'POST'})
-                .then(r => r.text())
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newLeft = doc.querySelector('.gridLeftCol');
-                    const curLeft = document.querySelector('.gridLeftCol');
-                    if (newLeft && curLeft) curLeft.innerHTML = newLeft.innerHTML;
-                })
-                .catch(() => { window.location.href = '/masterdata/skr'; });
-        }
-    </script>
-    '''
+    s += script('accounts')
     s += Footer()
     return s
 
@@ -749,10 +701,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
         s += f"<td>{actions}</td></tr>"
     s += "</table>"
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    if error:
-        # error kommt aus der Adresse: nur als JSON in den Skriptblock
-        s += ("<script>document.addEventListener('DOMContentLoaded',function(){"
-              f"appMsg({script_json(error)},'error');}});</script>")
+    s += message(error)
     s += Footer()
     return s
 
@@ -906,9 +855,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         s += "</table>"
 
     s += '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
-    if err:
-        s += ('<script>document.addEventListener("DOMContentLoaded",function(){'
-              'appMsg(' + script_json(err) + ',"error");});</script>')
+    s += message(err)
     s += Footer()
     return s
 

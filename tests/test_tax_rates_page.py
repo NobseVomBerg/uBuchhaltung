@@ -31,7 +31,7 @@ from server.pages_tax_rates import ACCOUNTS_HINT, RATES_HINT, WAITING_NONE
 from tax_groups import (TAX_ENTRY_EXEMPT_RATE, TAX_ENTRY_INPUT_TAX_ACCOUNT, TAX_ENTRY_KIND, TAX_ENTRY_LABEL, TAX_ENTRY_LAST_ACTIVE, TAX_ENTRY_RATE,
                         TAX_ENTRY_REASON, TAX_ENTRY_REVENUE_NOT_INCOME, TAX_ENTRY_REVENUE_REQUIRED, TAX_ENTRY_TAX_ACCOUNT_FIXED,
                         TAX_ENTRY_TAX_ACCOUNT_ZERO, TAX_ENTRY_VAT_ACCOUNT)
-from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure
+from tests.dom_helpers import assert_same_structure, Dom, shown_message
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
 
 LIST = '/masterdata/taxrates'
@@ -97,10 +97,6 @@ def options(text, name):
     """``[(Wert, vorgewählt)]`` der Auswahl ``name`` im Formular."""
     block = re.search(rf'<select name="{name}">(.*?)</select>', text, re.S).group(1)
     return [(html.unescape(value), bool(selected)) for value, selected in re.findall(r'<option value="([^"]*)"( selected)?>', block)]
-
-
-def shown_message(text):
-    return app_msg_arguments(Dom(text))
 
 
 # ── Die Liste ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -221,8 +217,7 @@ def test_a_message_in_the_address_is_json_in_the_script_block_shown_only_through
 
 
 def test_a_page_without_a_message_shows_none(server_port, world):
-    with pytest.raises(AssertionError, match='kein appMsg-Aufruf'):
-        shown_message(get(server_port, LIST).text)
+    assert shown_message(get(server_port, LIST).text) is None
 
 
 # ── Eine Seite, die nur liest, schreibt nichts ─────────────────────────────────────────────────────────────────────────────────

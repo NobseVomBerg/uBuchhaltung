@@ -22,8 +22,6 @@ Kontenrahmens), merkte es erst beim Zuordnen einer Zahlung: Das Konto steht nich
 Die Datenbankschicht (``insert_account``, ``update_account``) prüft weiter nichts: Importe, Demodaten und ältere Bestände tragen auch andere
 Nummern – wo ein Test hier einen solchen Bestand braucht, legt er ihn über sie an. Namen, Nummern und IBANs sind erfundene Testwerte.
 """
-import json
-import re
 import threading
 import time
 from contextlib import closing
@@ -35,7 +33,7 @@ import pytest
 from db import Database
 from server import handlers
 from server.pages_masterdata import PageBankAccounts, SKR_ACCOUNT_HINT
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import get, own_origin, post
 
 IBAN_A = 'DE89370400440532013000'
@@ -177,17 +175,6 @@ def _error(location):
     """Der Satz einer Ablehnung (``error`` in der Adresse); sonst ``None``."""
     query = parse_qs(urlsplit(location).query)
     return query['error'][0] if 'error' in query else None
-
-
-def _shown_error(html):
-    """Die Meldung des ``appMsg``-Aufrufs der Seite (JSON-Text, Art ``'error'``); ohne Aufruf ``None``."""
-    for script in Dom(html).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            value, position = json.JSONDecoder().raw_decode(script, found.end())
-            assert script[position:].startswith(",'error');})"), script[position:position + 30]
-            return value
-    return None
 
 
 @pytest.fixture
@@ -457,7 +444,7 @@ def test_the_sentences_and_ranges_are_the_agreed_ones():
 
 
 def test_a_refusal_is_shown_on_the_form_page_as_text(two):
-    assert _shown_error(PageBankAccounts(two, edit_id=_account(two, 'Giro Beta')[0], error=OUT_OF_RANGE)) == OUT_OF_RANGE
+    assert shown_message(PageBankAccounts(two, edit_id=_account(two, 'Giro Beta')[0], error=OUT_OF_RANGE)) == [OUT_OF_RANGE, 'error']
 
 
 # ── Speichern: was durchgeht ─────────────────────────────────────────────────
@@ -703,7 +690,7 @@ def test_a_refusal_travels_through_the_server_to_the_page_and_a_valid_choice_is_
     assert _error(refused.headers['Location']) == NOT_IN_CHART.format(n=1200)
     assert [row[1] for row in db.fetch_accounts()] == ['Kasse']                      # nichts gespeichert
     page = get(server_port, refused.headers['Location'])
-    assert page.status == 200 and _shown_error(page.text) == NOT_IN_CHART.format(n=1200)
+    assert page.status == 200 and shown_message(page.text) == [NOT_IN_CHART.format(n=1200), 'error']
 
     saved = post(server_port, '/masterdata/bankaccounts/add', headers=_headers(server_port), csrf=auto_login.csrf,
                  form={**form, 'skr_account': '1800'})
@@ -725,7 +712,7 @@ def test_the_edit_page_of_an_old_account_shows_its_number_chosen_and_an_update_t
                    form={'id': account, 'name': 'Giro Alt', 'skr_account': '1460'})
     assert refused.status == 303 and _error(refused.headers['Location']) == OUT_OF_RANGE
     assert refused.headers['Location'].startswith(f'/masterdata/bankaccounts/edit?id={account}&error=')
-    assert _shown_error(get(server_port, refused.headers['Location']).text) == OUT_OF_RANGE
+    assert shown_message(get(server_port, refused.headers['Location']).text) == [OUT_OF_RANGE, 'error']
     assert _skr(db, 'Giro Alt') == 1200
 
     saved = post(server_port, '/masterdata/bankaccounts/update', headers=_headers(server_port), csrf=auto_login.csrf,

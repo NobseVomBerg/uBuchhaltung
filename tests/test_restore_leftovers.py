@@ -12,9 +12,7 @@ Wiederherstellung – er kann der einzige vollständige sein – und Kopien ``<Z
 
 Alle Namen, Dateien und Inhalte sind erfundene Testwerte.
 """
-import json
 import os
-import re
 import urllib.parse
 
 import pytest
@@ -27,7 +25,7 @@ from server import handlers
 from server.pages_miscellaneous import LEFTOVERS_HINT, MSG_MAX_LENGTH
 from tests import installation
 from tests.document_helpers import make_books
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file, script_names
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
 from tests.test_backup_download import admin_dir, backup_folder, make_symlink
 from tests.test_demo_http import demo_site  # noqa: F401  (Fixture: Besucher des Demo-Modus)
@@ -96,7 +94,7 @@ def page_of(port, path='/miscellaneous'):
 
 
 def message_of(page):
-    return json.loads(re.search(r'var miscMsg = (.*?);</script>', page).group(1))
+    return data_block(Dom(page), 'DATA_PAGE')['message']
 
 
 def box_of(page):
@@ -468,7 +466,8 @@ def test_message_shows_only_names_and_numbers(server_port, auto_login):
         assert fragment not in urllib.parse.unquote(resp.headers['Location']), fragment
     page = page_of(server_port, resp.headers['Location'])
     assert message_of(page) == 'Reste entfernt: 1 Ordner, 2 Zwischendateien.' and len(message_of(page)) < MSG_MAX_LENGTH
-    assert "appMsg(miscMsg, status === 'ok' ? 'success' : 'error')" in page and "get('leftovers')" in page
+    script = script_file('data_page', 'Reste entfernen: Ergebnis')
+    assert "appMsg(miscMsg, status === 'ok' ? 'success' : 'error')" in script and 'data_page' in script_names(page)
     assert HEADING not in page                                                 # die Meldung steht auch ohne den Kasten da
 
 

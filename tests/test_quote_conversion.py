@@ -19,7 +19,7 @@ import server.handlers as handlers
 from db.invoices import QuoteNotConvertible
 from server.pages_quote import PageQuote
 from tests.document_helpers import state
-from tests.dom_helpers import Dom, app_msg_arguments
+from tests.dom_helpers import shown_message
 from tests.http_client import get, own_origin, post
 from tests.invoice_world import build_world
 
@@ -162,8 +162,8 @@ def test_the_handler_sends_the_refusal_back_to_the_quote(numbered, monkeypatch):
 def test_the_quote_page_shows_the_reason(numbered):
     quote_id = quote(numbered)
     html = PageQuote(numbered, {}, quote_id, err='Dieses Angebot wurde bereits umgewandelt.')
-    assert app_msg_arguments(Dom(html)) == ['Dieses Angebot wurde bereits umgewandelt.', 'error']
-    assert 'function(){appMsg(' in html and 'function(){appMsg(' not in PageQuote(numbered, {}, quote_id)
+    assert shown_message(html) == ['Dieses Angebot wurde bereits umgewandelt.', 'error']
+    assert shown_message(PageQuote(numbered, {}, quote_id)) is None
 
 
 @pytest.fixture
@@ -185,7 +185,7 @@ def test_over_http_the_second_click_lands_on_the_quote_with_a_message(server_por
     assert second.status == 303 and second.headers['Location'].startswith(f'/quote?id={quote_id}&err=')
     page = get(server_port, second.headers['Location'])
     assert page.status == 200
-    assert app_msg_arguments(Dom(page.text)) == ['Dieses Angebot wurde bereits in eine Rechnung umgewandelt.',
+    assert shown_message(page.text) == ['Dieses Angebot wurde bereits in eine Rechnung umgewandelt.',
                                                  'error']
     assert len(invoices_of(books.db, quote_id)) == 1
 

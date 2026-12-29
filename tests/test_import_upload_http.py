@@ -33,6 +33,7 @@ import pytest
 
 from server.import_preview import build_import_preview, match_account
 from server.pages_transactions import PageTransactions
+from tests.dom_helpers import inlined
 from tests.http_client import own_origin, post, send
 from tests.js_dom import MINI_DOM_JS
 from tests.test_confirm_import import (IBAN_A, _txn,  # noqa: F401
@@ -229,7 +230,7 @@ def test_confirm_leaves_the_text_of_the_first_file(server_port, giro):
 def _page_script(db):
     """Das Skript der Transaktionsseite, das Vorschau und Import steuert."""
     page = PageTransactions(db, date_from="2026-01-01", date_to="2026-12-31")
-    (script,) = [s for s in re.findall(r"<script>(.*?)</script>", page, re.S)
+    (script,) = [s for s in re.findall(r"<script>(.*?)</script>", inlined(page), re.S)
                  if "function renderCard(" in s]
     return script
 

@@ -6,7 +6,7 @@
 
 Neun Teile:
   1. Python zählen: ohne Leerzeilen, Kommentare und Docstrings (``python_code_lines``),
-  2. CSS und .mjs zählen (``css_code_lines``, ``mjs_code_lines``),
+  2. CSS und .mjs zählen (``css_code_lines``, ``js_code_lines``),
   3. die Auswahl der Dateien an einem Temp-Baum (``project_files``, ``count_project``),
   4. Testfunktionen (``count_test_functions``),
   5. Testfälle einsammeln (``collect_cases``, ``subprocess.run`` ersetzt),
@@ -192,10 +192,10 @@ def test_css_lines_count_without_blank_lines_and_block_comments(source, expected
 
 
 @pytest.mark.parametrize('source, expected', MJS_CASES)
-def test_mjs_lines_count_without_blank_lines_block_and_line_comments(source, expected):
+def test_js_lines_count_without_blank_lines_block_and_line_comments(source, expected):
     """Wie CSS, dazu keine Zeile, die nur aus ``//`` bis zum Zeilenende besteht. Ein ``/*`` in einer Zeichenkette (``"/*.png"`` in
     tools/screenshots.mjs) oder in einem ``//``-Kommentar öffnet keinen Block, der die Zeilen danach verschluckte."""
-    assert tool.mjs_code_lines(source) == expected
+    assert tool.js_code_lines(source) == expected
 
 
 # ── 3. Die Auswahl der Dateien ───────────────────────────────────────────────
@@ -204,6 +204,7 @@ SELECTION_FILES = {
     'main.py': 'x = 1\n',
     'static/buch.css': 'a { }\n',
     'static/mobil.css': 'b { }\n',
+    'static/js/app.js': 'let c;\n',
     'server/app.py': 'y = 2\n',
     'tools/x.mjs': 'const a = 1;\n',
     'tools/z.py': 'z = 3\n',
@@ -214,6 +215,7 @@ SELECTION_FILES = {
     'seed_data/test/b.json': '[\n  1\n]\n',
     # zählen nicht: Dateien außerhalb der Gruppen
     'tools/deep/y.mjs': 'const b = 2;\n',
+    'static/other.js': 'let d;\n',
     'other.css': 'a { }\n',
     'docs/notes.json': '{}\n',
     'seed_data/notes.txt': 'x\n',
@@ -237,8 +239,8 @@ SELECTION_FILES = {
     'nested/deeper/backup/q.py': 'x = 1\n',
 }
 SELECTED = {
-    ('code', 'main.py'), ('code', 'server/app.py'), ('code', 'static/buch.css'), ('code', 'static/mobil.css'), ('code', 'tools/x.mjs'),
-    ('code', 'tools/z.py'),
+    ('code', 'main.py'), ('code', 'server/app.py'), ('code', 'static/buch.css'), ('code', 'static/mobil.css'), ('code', 'static/js/app.js'),
+    ('code', 'tools/x.mjs'), ('code', 'tools/z.py'),
     ('tests', 'tests/conftest.py'), ('tests', 'tests/helpers.py'), ('tests', 'tests/test_a.py'),
     ('data', 'seed_data/a.json'), ('data', 'seed_data/test/b.json'),
 }
@@ -249,8 +251,8 @@ def _selected(root):
 
 
 def test_files_are_sorted_into_code_tests_and_data_and_excluded_folders_stay_out(tmp_path):
-    """Tests getrennt vom Programm; ``buch.css``, ``mobil.css`` und ``tools/*.mjs`` zählen zum Programm, JSON nur unter ``seed_data/``; nicht gezählt
-    werden ``seed_data/private``, ``data``, ``.git``, ``__pycache__`` & Co. (an jeder Stelle des Baums) und alles andere."""
+    """Tests getrennt vom Programm; ``buch.css``, ``mobil.css``, ``static/js/*.js`` und ``tools/*.mjs`` zählen zum Programm, JSON nur unter ``seed_data/``;
+    nicht gezählt werden ``seed_data/private``, ``data``, ``.git``, ``__pycache__`` & Co. (an jeder Stelle des Baums) und alles andere."""
     _tree(tmp_path, SELECTION_FILES)
     assert _selected(tmp_path) == SELECTED
 
@@ -280,7 +282,7 @@ def test_counts_per_group_over_the_selected_files(tmp_path):
     (``tests/helpers.py`` und ``tests/conftest.py`` zählen bei Dateien und Zeilen mit, nicht bei den Funktionen)."""
     _tree(tmp_path, SELECTION_FILES)
     assert tool.count_project(tmp_path) == {
-        'code': {'files': 6, 'lines': 6, 'code_lines': 6},
+        'code': {'files': 7, 'lines': 7, 'code_lines': 7},
         'tests': {'files': 3, 'lines': 5, 'code_lines': 5, 'functions': 1},
         'data': {'files': 2, 'lines': 4, 'non_blank_lines': 4},
     }

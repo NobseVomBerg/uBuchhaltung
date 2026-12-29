@@ -40,7 +40,7 @@ from tests import installation
 from tests.document_helpers import add_contacts
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004,
                                     to_state_2005)
-from tests.test_invoice_schema_2002 import _range_delete_script
+from tests.test_depreciation_booking import _range_delete_script
 
 NEW_TABLE = 'DocumentReadings'
 NEW_INDEX = 'idx_documentreadings_gross'
@@ -618,7 +618,7 @@ def test_the_delete_script_of_the_console_takes_the_readings_of_the_deleted_rece
     outside = add_receipt(tmp_db, 'B-2', 'Belege/2026/2.pdf', '2026-06-01')
     tmp_db.save_document_reading(inside, 'Belege/2025/1.pdf', reading())
     tmp_db.save_document_reading(outside, 'Belege/2026/2.pdf', reading())
-    script = _range_delete_script(tmp_db, '2025-01-01', '2025-12-31')              # nur der erste Beleg liegt im Zeitraum
+    script = _range_delete_script('2025-01-01', '2025-12-31')              # nur der erste Beleg liegt im Zeitraum
     assert 'DELETE FROM DocumentReadings WHERE Document_ID IN (SELECT ID FROM Documents WHERE Date' in script
     assert script.index('DELETE FROM DocumentReadings') < script.rindex('DELETE FROM Documents')   # davor, wie die anderen
 

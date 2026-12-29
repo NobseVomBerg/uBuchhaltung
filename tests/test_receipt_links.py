@@ -38,11 +38,11 @@ from db.bookings import (BOOKING_GONE, RECEIPT_GONE, RELATION_DEFAULT, RELATION_
                          LinkResult)
 from db.core import SEARCH_LIMIT_MAX
 from server import handlers, receipt_links
-from server.pages_receipts import RECEIPT_LINK_JS, PageReceiptEdit, PageReceipts
-from server.pages_transactions import TX_LINK_JS, PageTransactions
+from server.pages_receipts import PageReceiptEdit, PageReceipts
+from server.pages_transactions import PageTransactions
 from tests import installation
 from tests.document_helpers import INVOICE_NUMBER, QUOTE_NUMBER, make_books, post_json, state
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file, script_names
 from tests.entry_form_helpers import bank_account, coa, query
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin
 from tests.shortcuts import dashboard
@@ -979,25 +979,16 @@ def test_the_words_of_sql_in_a_search_term_are_plain_text(server_port, auto_logi
 
 
 # ── Seiten ───────────────────────────────────────────────────────────────────
-def script_data(html, name):
-    """Die Daten ``var <name> = <JSON>;`` aus einem Skriptblock der Seite – so, wie JavaScript sie läse."""
-    for script in Dom(html).scripts:
-        marker = f'var {name} = '
-        if marker in script:
-            return json.JSONDecoder().raw_decode(script, script.index(marker) + len(marker))[0]
-    raise AssertionError(f'kein Datenblock {name}')
-
-
 def test_the_page_of_a_receipt_carries_the_linked_bookings_as_data_and_no_old_route(tmp_db):
     receipt = add_receipt(tmp_db, HOSTILE, filename=IMG, info='Info')
     booking = add_booking(tmp_db, recipient_client=HOSTILE, text=IMG, amount=Decimal('-12.50'))
     tmp_db.link_booking_to_document(booking, receipt, 'contract')
     html = PageReceiptEdit(tmp_db, receipt)
     assert HOSTILE not in html and IMG not in html                                           # roh steht nichts davon im HTML
-    assert script_data(html, 'RECEIPT_LINKED') == [{
+    assert data_block(Dom(html), 'RECEIPT_LINKED') == [{
         'id': booking, 'date': DAY, 'amount': '-12,50', 'currency': 'EUR', 'recipient': HOSTILE, 'text': IMG, 'documentNumber': '',
         'kind': 'entry', 'kindLabel': 'Buchungssatz', 'relation': 'contract', 'relationLabel': 'Vertrag'}]    # in den Daten unverändert
-    assert script_data(html, 'RECEIPT_LINK_ID') == receipt
+    assert data_block(Dom(html), 'RECEIPT_LINK_ID') == receipt
     assert '/documents/' not in html and 'documents/link' not in html and 'documents/unlink' not in html
     assert Dom(html).all('img') == []
     query = Dom(html).one('input', id='receiptBookingQuery')
@@ -1058,12 +1049,12 @@ def test_the_mask_of_a_booking_has_the_receipts_after_the_form_and_no_field_in_i
     html = PageTransactions(db, edit_transaction_id=booking, date_from='2026-01-01', date_to='2026-12-31')
     start = html.index('<form method="POST" action="/transactions/add" data-once>')
     end = html.index('</form>', start)
-    assert 'txReceipt' not in html[start:end] and 'TX_RECEIPTS' not in html[start:end]       # nichts davon im Formular …
+    assert 'txReceipt' not in html[start:end] and '/js/booking_receipts.js' not in html[start:end]       # nichts davon im Formular …
     assert 'txReceipts' in html[end:] and 'txReceiptQuery' in html[end:]                      # … sondern danach, im selben Rahmen
-    assert script_data(html, 'TX_RECEIPTS') == [{
+    assert data_block(Dom(html), 'TX_RECEIPTS') == [{
         'id': receipt, 'number': HOSTILE, 'date': DAY, 'filename': IMG, 'info': 'Info', 'file': 'none', 'inline': False,
         'relation': 'other', 'relationLabel': 'Sonstiges'}]
-    assert script_data(html, 'TX_LINK_BOOKING_ID') == booking
+    assert data_block(Dom(html), 'TX_LINK_BOOKING_ID') == booking
     # die Liste trägt die ID ihrer Buchung: Das Skript erkennt daran, ob eine Antwort noch zur geöffneten Maske gehört (``txStill``)
     assert Dom(html).one('div', id='txReceipts') == {'id': 'txReceipts', 'data-booking': str(booking)}
     query = Dom(html).one('input', id='txReceiptQuery')
@@ -1072,7 +1063,7 @@ def test_the_mask_of_a_booking_has_the_receipts_after_the_form_and_no_field_in_i
     assert '/documents/' not in html and 'Verknüpfte Dokumente' not in html
     new = PageTransactions(db, date_from='2026-01-01', date_to='2026-12-31')
     assert 'Belege lassen sich zuordnen, sobald die Buchung gespeichert ist.' in new and 'txReceiptQuery' not in new
-    assert 'TX_RECEIPTS' not in new and '/bookings/link-document' not in new
+    assert 'booking_receipts' not in script_names(new) and 'booking_receipts' in script_names(html)
 
 
 def test_the_mask_shows_the_receipts_of_a_bank_movement_too(db_with_coa):
@@ -1085,17 +1076,16 @@ def test_the_mask_shows_the_receipts_of_a_bank_movement_too(db_with_coa):
     db.link_booking_to_document(child, second)
     for booking, receipt in ((bank, first), (child, second)):
         html = PageTransactions(db, edit_transaction_id=booking, date_from='2026-01-01', date_to='2026-12-31')
-        assert [d['id'] for d in script_data(html, 'TX_RECEIPTS')] == [receipt]
+        assert [d['id'] for d in data_block(Dom(html), 'TX_RECEIPTS')] == [receipt]
 
 
 def test_the_scripts_of_the_widget_set_no_markup_and_use_only_var_and_function():
-    for name, script in (('LINK_WIDGET_JS', receipt_links.LINK_WIDGET_JS), ('RECEIPT_LINK_JS', RECEIPT_LINK_JS), ('TX_LINK_JS', TX_LINK_JS)):
+    for name in ('links', 'receipt', 'booking_receipts'):
+        script = script_file(name)
         for forbidden in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'javascript:', 'eval(', 'Function('):
             assert forbidden not in script, (name, forbidden)
         assert not re.search(r'(?<![A-Za-z0-9_$.])(const|let)\s', script), name             # die Maske spielt das Skript bei jedem Öffnen neu ein
-    for script in (RECEIPT_LINK_JS, TX_LINK_JS):
-        assert '</script' not in script.lower()
-    assert "'<" not in TX_LINK_JS and '"<' not in TX_LINK_JS and "'<" not in RECEIPT_LINK_JS   # kein HTML aus Zeichenketten
+        assert "'<" not in script and '"<' not in script, name                              # kein HTML aus Zeichenketten
 
 
 # ── Das Skript im Browser (Node, ohne Browser) ───────────────────────────────
@@ -1235,8 +1225,10 @@ def answer(status, payload, dom=None):
 
 
 def script_of(html, marker):
+    """Das Skript der Seite, in dem ``marker`` steht, mit dem gemeinsamen Teil (``links.js``) davor – so führt sie beide aus."""
     (script,) = [text for text in Dom(html).scripts if marker in text]
-    return script
+    assert 'links' in script_names(html)
+    return script_file('links') + script
 
 
 @pytest.fixture
@@ -1374,7 +1366,7 @@ NOT_TAKEN = 'Die Beleg-Nr. wurde nicht übernommen: Eine andere Buchung trägt b
 
 @NO_NODE
 def test_the_message_after_linking_says_what_happened_to_the_number(tmp_path):
-    """``linkDoneText`` (``LINK_WIDGET_JS``): übernommen (die Buchung; eine Bankbewegung mit Sätzen sagt, dass diese ihre Nummern
+    """``linkDoneText`` (``static/js/links.js``): übernommen (die Buchung; eine Bankbewegung mit Sätzen sagt, dass diese ihre Nummern
     behalten), nicht übernommen, weil eine andere Buchung dieselbe oder eine ähnliche Nummer trägt, oder nichts von beidem – jeweils auch,
     wenn es die Verknüpfung schon gab."""
     cases = [
@@ -1388,7 +1380,7 @@ def test_the_message_after_linking_says_what_happened_to_the_number(tmp_path):
         {'created': False},
     ]
     call = json.dumps(cases) + '.forEach(function (data) { appMsg(linkDoneText(data), "x"); });'
-    out = run_page_script(tmp_path, receipt_links.LINK_WIDGET_JS, call=call)
+    out = run_page_script(tmp_path, script_file('links'), call=call)
     assert [text for text, _kind in out['msgs']] == [
         'Zugeordnet – die Bankbewegung trägt jetzt die Beleg-Nr. 26B001; ihre Buchungssätze behalten ihre eigenen Nummern.',
         'Zugeordnet – die Buchung trägt jetzt die Beleg-Nr. 26B001.',
@@ -1496,7 +1488,7 @@ def test_a_receipt_with_a_file_offers_view_and_download_in_the_mask_and_the_down
     booking = add_booking(tmp_db)
     tmp_db.link_booking_to_document(booking, receipt)
     page = PageTransactions(tmp_db, edit_transaction_id=booking, date_from='2026-01-01', date_to='2026-12-31')
-    assert script_data(page, 'TX_RECEIPTS')[0]['file'] == 'ok' and 'Belege/2026' not in page          # nie ein Pfad in der Seite
+    assert data_block(Dom(page), 'TX_RECEIPTS')[0]['file'] == 'ok' and 'Belege/2026' not in page          # nie ein Pfad in der Seite
     out = run_page_script(tmp_path, script_of(page, 'txReceiptsRender'), clicks=['Herunterladen'])
     assert out['downloads'] == [f'/receipts/file?id={receipt}']
     (cells,) = rows_of(out['tree']['txReceipts'])

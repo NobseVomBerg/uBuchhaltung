@@ -15,6 +15,7 @@ import userctx
 from db import Database, wiso_import
 from server import handlers
 from server.pages_miscellaneous import PageMiscellaneous, _import_notices, _text_import_items
+from tests.dom_helpers import script_file
 from tests.entry_form_helpers import bank_account, coa, csv_export, execute, query
 from tests.test_wiso_csv_format import _upload
 from tests.test_wiso_fdb_limits import query_of
@@ -380,8 +381,8 @@ def failing(*_args, **_kwargs):
 
 def test_the_answer_counts_everything_the_page_turns_yellow_for(db):
     """Die Meldung nach dem Lauf liest ihre Zahlen aus der Adresse: Heißt eine dort anders, bliebe sie grün."""
-    script = PageMiscellaneous(db).split("const status = p.get('wiso_import');")[1].split('</script>')[0]
-    asked = set(re.findall(r"p\.get\('(\w+)'\)", script)) | set(re.findall(r"\['(\w+)', '", script))
+    script = script_file('data_page', 'WISO-Textexport: Ergebnis')
+    asked = set(re.findall(r"p\.get\('(\w+)'\)", script)) - {'wiso_import'} | set(re.findall(r"\['(\w+)', '", script))
     answer = upload(db, UNKNOWN + b'9;kaputt;\n')
     assert asked | {'wiso_import'} == set(answer) and (answer['missing'], answer['err_count'], answer['imported']) == ('2', '1', '4')
     assert {'not_found', 'missing', 'unclear', 'held', 'possible', 'conflicts', 'err_count'} <= asked

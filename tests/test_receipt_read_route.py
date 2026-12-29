@@ -36,14 +36,16 @@ from db import numbering
 from receipt_reading import Reading, isolated
 from server import app as server_app
 from server import receipt_files, receipt_reader
-from server.pages_receipts import READ_JS, READING_HINT, RECEIPT_READ_JS, PageReceiptEdit
+from server.pages_receipts import READING_HINT, PageReceiptEdit
 from tests import installation
 from tests.document_helpers import add_contacts, state
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, script_file, script_names
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
 from tests.test_receipt_reading_einvoice import ubl
 from tests.test_receipt_upload import created, demo_site, upload
 from tests.test_statement_import_guards import make_pdf
+
+READ_JS, RECEIPT_READ_JS = script_file('receipt_upload', 'Belege lesen'), script_file('receipt', 'Gelesen')
 
 DAY = '2026-03-04'
 NOW = '2026-03-05 10:30:00'                     # ``receipt_reader._now``: UTC
@@ -761,7 +763,7 @@ def test_without_unread_receipts_the_box_is_an_empty_hidden_place_for_the_progre
     page = get(server_port, '/receipts').text
     box, text, onclick = read_box(page)
     assert box == {'id': 'readBox', 'class': 'rectRounded', 'hidden': None} and text == '' and onclick is None
-    assert 'ungelesene' not in page and 'function readReceipts(' in page    # das Skript steht trotzdem da: der Upload braucht es
+    assert 'ungelesene' not in page and 'receipt_upload' in script_names(page) and 'function readReceipts(' in script_file('receipt_upload')    # das Skript steht trotzdem da: der Upload braucht es
 
 
 def test_more_than_a_hundred_unread_receipts_offer_the_next_hundred(server_port, auto_login):
@@ -817,7 +819,7 @@ def edit_page(port, receipt):
 def box_of(page):
     """Der Kasten „Gelesen“ als Text (Entitäten aufgelöst) und sein Markup."""
     start = page.index('id="receiptReading"')
-    markup = page[start:page.index('<script>', start)]
+    markup = page[start:page.index('\n    </div>\n', start)]
     return markup, html.unescape(re.sub(r'<[^>]+>', ' ', markup))
 
 
@@ -934,7 +936,7 @@ def test_the_page_of_a_receipt_still_says_not_found_for_an_unknown_id(tmp_db):
 FORBIDDEN = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'javascript:', 'eval(', 'Function(')
 
 
-@pytest.mark.parametrize('name, script', [('READ_JS', READ_JS), ('RECEIPT_READ_JS', RECEIPT_READ_JS)])
+@pytest.mark.parametrize('name, script', [('receipt_upload', READ_JS), ('receipt', RECEIPT_READ_JS)])
 def test_the_reading_scripts_set_no_markup_and_use_only_var_and_function(name, script):
     for forbidden in FORBIDDEN:
         assert forbidden not in script, (name, forbidden)
@@ -971,7 +973,8 @@ def test_the_page_script_hands_the_ids_of_the_uploaded_receipts_to_the_reader_in
 def test_the_script_of_the_page_of_a_receipt_reads_by_post_and_takes_the_date_into_the_field_only(server_port, auto_login):
     receipt = add_file_receipt(auto_login.db, 'a.xml', ubl())
     (script,) = [text for text in Dom(edit_page(server_port, receipt)).scripts if 'function receiptRead(' in text]
-    assert script == RECEIPT_READ_JS and 'receiptLinksRender' not in script
+    assert RECEIPT_READ_JS in script
+    script = RECEIPT_READ_JS
     assert "fetch('/receipts/read', {method: 'POST'" in script and 'Number(button.dataset.id)' in script and 'location.reload()' in script
     assert "appMsg(data && data.error ? data.error" in script and 'button.disabled = false;' in script
     take = script[script.index('function receiptTakeDate('):]

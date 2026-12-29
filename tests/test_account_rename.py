@@ -18,7 +18,6 @@ Jetzt gilt:
 Alle Namen und Werte sind erfunden.
 """
 import html
-import json
 import re
 from contextlib import closing
 from urllib.parse import parse_qs, urlsplit
@@ -27,7 +26,7 @@ import pytest
 
 from server import handlers
 from server.pages_masterdata import PageBankAccounts
-from tests.dom_helpers import Dom
+from tests.dom_helpers import shown_message
 from tests.http_client import get, own_origin, post
 
 IBAN_A = 'DE89370400440532013000'
@@ -81,15 +80,6 @@ def _error(location):
     """Der Satz einer Ablehnung (``error`` in der Adresse); sonst ``None``."""
     query = parse_qs(urlsplit(location).query)
     return query['error'][0] if 'error' in query else None
-
-
-def _shown_error(page_html):
-    """Die Meldung des ``appMsg``-Aufrufs der Seite (JSON-Text); ohne Aufruf ``None``."""
-    for script in Dom(page_html).scripts:
-        found = re.search(r'function\(\)\{appMsg\(', script)
-        if found:
-            return json.JSONDecoder().raw_decode(script, found.end())[0]
-    return None
 
 
 def _edit_form(page_html):
@@ -249,7 +239,7 @@ def test_d_renaming_the_cash_account_travels_through_the_server(auto_login, serv
     refused = post(server_port, '/masterdata/bankaccounts/update', headers=headers, csrf=auto_login.csrf,
                    form={'id': kasse, 'name': 'Giro', 'skr_account': '1600'})
     assert refused.status == 303 and _error(refused.headers['Location']) == IN_USE
-    assert _shown_error(get(server_port, refused.headers['Location']).text) == IN_USE
+    assert shown_message(get(server_port, refused.headers['Location']).text) == [IN_USE, 'error']
     assert _account(db, kasse)[1] == 'Kasse'
 
     saved = post(server_port, '/masterdata/bankaccounts/update', headers=headers, csrf=auto_login.csrf,

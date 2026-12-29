@@ -45,7 +45,7 @@ from db.liquidity import (BALANCED_TEXT, BWA_LINES, HINT_TEXT, LAYOUT, METHOD_TE
                           columns, line_label, liquidity_filename, rounding_remainder, visible)
 from money import to_minor
 from server.pages import Header1
-from server.pages_bwa import INVALID_VARIANT_ERROR, REPORT_JS, BwaQuery, reports_submenu
+from server.pages_bwa import INVALID_VARIANT_ERROR, BwaQuery, reports_submenu
 from server.pages_liquidity import PageLiquidity
 from tests import entry_form_world
 from tests import liquidity_helpers as helpers
@@ -1356,7 +1356,7 @@ def table_text(page):
 
 
 def visible_text(page):
-    return html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script>.*?</script>', '', page, flags=re.S)))
+    return html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script\b.*?</script>', '', page, flags=re.S)))
 
 
 def test_the_page_shows_the_overview_of_a_month_with_a_rest(susa_db):
@@ -1477,15 +1477,14 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(demo_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and 'var REPORT_DATA = {"pdf": ' in script
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
-    assert REPORT_JS in script
 
 
 def test_the_pdf_address_stands_only_in_the_script_block(demo_db):
     page = PageLiquidity(demo_db, BwaQuery(2026, 3, 'jahr'))
-    assert '/liquiditaet/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+    assert '/liquiditaet/pdf' not in re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
     data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/liquiditaet/pdf?year=2026&month=3&variant=jahr'}
 

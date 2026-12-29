@@ -34,6 +34,7 @@ from export.cii_invoice import NS
 from export.einvoice_model import build_einvoice, einvoice_gaps, payment_terms_text
 from export.pdf_invoice import generate_invoice_pdf
 from server.pages_invoice import PageInvoice
+from tests.dom_helpers import inlined
 from tests.golden_cases import make_case
 from tests.invoice_world import columns, make_invoice, make_payload, run_sql, save, save_raw
 from tests.shortcuts import generate_cii, generate_xrechnung
@@ -482,7 +483,7 @@ def test_a_changed_skonto_of_a_sent_invoice_is_refused_by_the_lock_not_by_the_ch
 def test_the_form_warns_when_the_payment_text_says_without_deduction(world):                              # noqa: F811
     invoice_id = make_invoice(world, 'draft')
 
-    html = PageInvoice(world.db, {}, invoice_id)
+    html = inlined(PageInvoice(world.db, {}, invoice_id))
 
     assert '<small id="skonto_hint" class="warnColor" hidden></small>' in html
     assert 'function updateSkontoHint()' in html

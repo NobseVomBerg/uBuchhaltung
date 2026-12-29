@@ -8,9 +8,7 @@ gespeicherte Fahrt nicht in der Liste steht. Die Abläufe laufen mit den echten 
 Orte und Kennzeichen sind erfunden.
 """
 import contextlib
-import json
 import os
-import re
 import sqlite3
 import urllib.parse
 
@@ -20,7 +18,7 @@ from db import _CoreMixin
 from server import handlers
 from server.pages_trips import PageTrips
 from tests import http_client
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_hint
 from tests.page_js import NO_NODE, use_page
 
 MAY = {'from': '2026-05-01', 'to': '2026-05-31'}
@@ -334,12 +332,6 @@ def test_a_trip_saved_outside_the_shown_period_says_so(site, day, hint):
         assert answer.status == 303
         page = http_client.get(site.port, answer.headers['Location']).text
         assert shown_hint(page) == hint
-
-
-def shown_hint(page):
-    """Der Hinweis, den die Seite nach dem Laden zeigt (``appMsg`` mit fester Art und Dauer), oder ``None``."""
-    found = re.search(r'function\(\)\{appMsg\((".*?"),"info",true\);\}', page)
-    return json.loads(found.group(1)) if found else None
 
 
 @pytest.mark.parametrize('value', ['', 'morgen', '2026-13-40', '<script>alert(1)</script>', '2026-05-04', '2026-05-01', '2026-05-31'],

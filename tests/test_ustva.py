@@ -2578,7 +2578,7 @@ def tables_of(page):
 
 
 def visible_text(page):
-    return html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script>.*?</script>', '', page, flags=re.S)))
+    return html_lib.unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'<script\b.*?</script>', '', page, flags=re.S)))
 
 
 def page_of(db, year, month, kind, date_from=None, date_to=None, today=FIXED):
@@ -2857,7 +2857,7 @@ def test_without_ist_taxation_the_page_shows_one_fixed_sentence_and_no_number(db
     page = page_of(db, 2026, 3, 'quartal')
     assert html_lib.escape(text, quote=True) in page and html_lib.escape(other, quote=True) not in page
     assert html_lib.escape(USTVA_SMALL_BUSINESS_TEXT, quote=True) in page and 'class="hint warnColor"' in page
-    for absent in ('bwaTable', 'reportTable', 'reportFile', 'reportToggle', 'REPORT_DATA', '<script>\nvar', '19,00', '100,00', 'Nicht zugeordnet', 'input-tax', USTVA_INPUT_LINK_LABEL):
+    for absent in ('bwaTable', 'reportTable', 'reportFile', 'reportToggle', '/js/reports.js', 'reports_data', '19,00', '100,00', 'Nicht zugeordnet', 'input-tax', USTVA_INPUT_LINK_LABEL):
         assert absent not in page, absent
     assert 'Umsatzsteuer-Voranmeldung – 1. Quartal 2026 (01.01.2026 – 31.03.2026)' in page and reports_submenu('ustva') in page
 
@@ -2883,7 +2883,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(worlds):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and 'var REPORT_DATA = {"pdf": ' in script
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -2891,7 +2891,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(worlds):
 def test_the_pdf_address_stands_only_in_the_script_block(worlds):
     for kind, month in (('monat', 3), ('quartal', 3)):
         page = page_of(worlds['susa'], 2026, month, kind)
-        assert '/ustva/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+        assert '/ustva/pdf' not in re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
         data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
         assert json.loads(data) == {'pdf': f'/ustva/pdf?year=2026&month=3&art={kind}'}
 

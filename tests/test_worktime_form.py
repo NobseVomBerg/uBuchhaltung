@@ -10,7 +10,6 @@ Liste steht, wird gesagt. Die Abläufe laufen mit den echten Skripten der Seite 
 import io
 import json
 import random
-import re
 import urllib.parse
 
 import pytest
@@ -19,7 +18,7 @@ from server import handlers
 from server.pages_mobile import WORKTIME_NO_PERSON, PageMobileWorktime
 from server.pages_worktime import CUSTOMER_NONE, PageWorkTimes
 from tests import http_client
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_hint
 from tests.page_js import NO_NODE, use_page
 from tests.test_worktime_pdf_info import _info_cells
 
@@ -461,11 +460,6 @@ def test_a_refused_change_keeps_the_entry_in_the_form(after_anton):
     """)
     assert out['message'] == handlers._wt_overlap_text('2026-08-04') and out['went'] == []
     assert out['form']['id'] and out['form']['note'] == 'neu' and out['title'] == 'Eintrag bearbeiten'
-
-
-def shown_hint(page):
-    found = re.search(r'function\(\)\{appMsg\((".*?"),"info",true\);\}', page)
-    return json.loads(found.group(1)) if found else None
 
 
 OUTSIDE = 'Gespeichert für den 04.09.2026. Der Tag liegt außerhalb des angezeigten Zeitraums.'

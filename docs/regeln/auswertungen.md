@@ -192,7 +192,7 @@
 - Untermenü: `REPORT_PAGES`, `reports_submenu` in `server/pages_bwa.py`; jede Seite ruft `Header1('bwa')` auf.
 - **Ein Rahmen für alle** – eine neue Auswertung benutzt ihn, statt ihn abzuschreiben:
   - Seite (`server/pages_bwa.py`): Monat einer Download-Adresse `read_month`, Knöpfe `file_buttons`, Auswahl daneben `choice_form`, Zeilen mit aufklappbaren
-    Konten `group_row`/`account_row`, dazu EIN Skript (`report_script`, `REPORT_JS`, nur `var`/`function`; `tests/test_report_script.py`).
+    Konten `group_row`/`account_row`, dazu EIN Skript (`report_script`, `static/js/reports.js`, nur `var`/`function`; `tests/test_report_script.py`).
   - PDF (`export/pdf_table.py`): `report_pdf` zeichnet Kopf, Fuß, Seitenzahl, Erläuterungen und Summenlinien auf einem Blatt (`LANDSCAPE`, `PORTRAIT`); das
     Modul des Berichts liefert Spalten und Zeilen. Schnappschüsse halten die BWA fest (`tests/test_pdf_table.py`).
   - Route und Datei: `app._send_report` und der Dekorator `handlers._report_file` (Fehler nur ins Server-Log).

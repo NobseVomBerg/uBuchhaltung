@@ -6,12 +6,11 @@
 Ein Browser meldet beim Tippen ``change`` nach jeder Ziffer, mit der das Feld ein gültiges Datum enthält: aus 31.12.2026 wird mit „3“ der 03.12.2026. Geladen wird
 darum erst mit Enter oder wenn beide Felder verlassen sind; eine Wahl im Kalender lädt gleich. Die echten Seiten laufen mit ihren Skripten (``tests/page_js.py``).
 """
-import re
 
 import pytest
 
 from server import period
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, script_names
 from tests.entry_form_helpers import bank_account, coa
 from tests.http_client import get
 from tests.page_js import NO_NODE, use_page
@@ -171,4 +170,4 @@ def test_every_page_keeps_its_choice(use, path, extra):
 def test_the_script_stands_in_the_row_only():
     """Von/Bis bedient EINE Stelle: das Skript der Zeile, einmal je Seite."""
     row = period.period_filter_widget('2026-01-01', '2026-12-31', '/euer')
-    assert len(re.findall(r'<script>', row)) == 1 and 'onchange' not in row
+    assert script_names(row) == ['period'] and 'onchange' not in row

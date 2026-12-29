@@ -38,13 +38,13 @@ from db.receipt_proposal import (
     REFUSE_NO_READING, REFUSE_OUTDATED)
 from server import app as server_app
 from server import handlers, pages_transactions, receipt_files, receipt_links
-from server.pages_transactions import TX_LINK_JS, PageTransactions
+from server.pages_transactions import PageTransactions
 from tests import installation
-from tests.dom_helpers import Dom
+from tests.dom_helpers import data_block, Dom, script_file, script_names
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.entry_form_roundtrip import add_row, open_form, snapshot, submit
 from tests.http_client import FOREIGN_ORIGIN, get, own_origin, post
-from tests.test_receipt_links import script_data, walk
+from tests.test_receipt_links import walk
 from tests.test_receipt_upload import demo_site
 from tools import mcp_ubuchhaltung as mcp
 
@@ -1250,10 +1250,10 @@ def test_the_texts_of_the_button_are_the_planned_fixed_sentences():
 def test_the_mask_of_a_bank_movement_carries_the_texts_of_the_button_as_data_and_the_script(db, acct):
     bank, _receipt, _account = a_world(db, acct)
     html = mask(db, bank)
-    assert script_data(html, 'TX_PROPOSE') == EXPECTED_TEXTS
-    assert script_data(html, 'TX_LINK_BOOKING_ID') == bank
-    assert 'function txPropose(' in TX_LINK_JS and '/transactions/receipt-proposal' in TX_LINK_JS and 'txPropose(' in html
-    assert html.count('var TX_PROPOSE = ') == 1
+    assert data_block(Dom(html), 'TX_PROPOSE') == EXPECTED_TEXTS
+    assert data_block(Dom(html), 'TX_LINK_BOOKING_ID') == bank
+    script = script_file('booking_receipts')
+    assert 'function txPropose(' in script and '/transactions/receipt-proposal' in script and 'booking_receipts' in script_names(html)
     assert Dom(html).all('img') == []
 
 
@@ -1267,13 +1267,12 @@ def test_every_other_mask_has_no_button_the_data_is_null(db, acct):
     for booking in (child, entry, marked):
         db.link_receipt_to_booking(booking, receipt)
         html = mask(db, booking)
-        assert script_data(html, 'TX_PROPOSE') is None, booking
-        assert 'var TX_PROPOSE = null;' in html
+        assert data_block(Dom(html), 'TX_PROPOSE') is None, booking
 
 
 def test_a_new_booking_has_no_block_of_receipts_and_so_no_button(db):
     html = PageTransactions(db, date_from='2026-01-01', date_to='2026-12-31')
-    assert 'TX_PROPOSE' not in html and 'txPropose(' not in html and 'Belege lassen sich zuordnen, sobald die Buchung gespeichert ist.' in html
+    assert 'booking_receipts' not in script_names(html) and 'Belege lassen sich zuordnen, sobald die Buchung gespeichert ist.' in html
 
 
 def test_the_mask_carries_nothing_from_the_reading_of_the_receipt(db, acct):
@@ -1449,9 +1448,9 @@ def run_script(tmp_path, html, rows=(), responses=(), call=None, clicks=(), docu
     """Die Skripte der Bankmaske (Editor, Vorschlag, Belege) in Node ausführen – mit einer kleinen DOM-Attrappe: Zeilen des Editors, Auswahl der Konten,
     ``fetch`` mit festen Antworten, ``appMsg``. ``innerHTML``, ``outerHTML`` und ``insertAdjacentHTML`` werfen."""
     markers = ['function splitRows()'] + (['function suggestAppendRow('] if with_suggest else []) + ['function txPropose(']
-    scenario = {'sources': blocks_of(html, *markers), 'rows': list(rows), 'options': OPTIONS, 'responses': list(responses), 'call': call,
+    scenario = {'sources': [script_file('links'), *blocks_of(html, *markers)], 'rows': list(rows), 'options': OPTIONS, 'responses': list(responses), 'call': call,
                 'clicks': list(clicks), 'documentNr': documentNr, 'text': BANK_TEXT, 'gone': list(gone), 'networkError': networkError,
-                'datasets': {'txReceipts': {'booking': str(script_data(html, 'TX_LINK_BOOKING_ID'))}}, **scenario}
+                'datasets': {'txReceipts': {'booking': str(data_block(Dom(html), 'TX_LINK_BOOKING_ID'))}}, **scenario}
     harness, data = tmp_path / 'harness.js', tmp_path / 'scenario.json'
     harness.write_text(HARNESS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')
@@ -1515,8 +1514,8 @@ def test_the_mask_of_an_entry_has_no_button(tmp_path, db, acct):
 
 def run_script_without_editor(tmp_path, html):
     """Die Seite einer Buchung ohne Editor (kein Skript des Editors, kein Skript des Vorschlags für Zeilen): nur der Block der Belege."""
-    scenario = {'sources': blocks_of(html, 'function txPropose('), 'rows': [], 'options': OPTIONS, 'responses': [], 'call': None, 'clicks': [],
-                'documentNr': '', 'gone': [], 'networkError': False, 'datasets': {'txReceipts': {'booking': str(script_data(html, 'TX_LINK_BOOKING_ID'))}}}
+    scenario = {'sources': [script_file('links'), *blocks_of(html, 'function txPropose(')], 'rows': [], 'options': OPTIONS, 'responses': [], 'call': None, 'clicks': [],
+                'documentNr': '', 'gone': [], 'networkError': False, 'datasets': {'txReceipts': {'booking': str(data_block(Dom(html), 'TX_LINK_BOOKING_ID'))}}}
     harness, data = tmp_path / 'harness.js', tmp_path / 'scenario.json'
     harness.write_text(HARNESS, encoding='utf-8')
     data.write_text(json.dumps(scenario), encoding='utf-8')

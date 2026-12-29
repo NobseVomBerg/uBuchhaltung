@@ -23,6 +23,7 @@ from export.invoice_files import (generate_invoice_documents, invoice_file_stem,
 from export.pdf_invoice import generate_invoice_pdf
 from server import handlers
 from server.pages_invoice import PageInvoice
+from tests.dom_helpers import inlined
 
 
 @pytest.fixture
@@ -252,7 +253,7 @@ def test_status_sent_reports_warning_when_pdf_fails(inv_db):
 
 def test_list_icon_only_downloads(inv_db):
     _make_invoice(inv_db)
-    html = PageInvoice(inv_db, {}, None)
+    html = inlined(PageInvoice(inv_db, {}, None))
 
     assert 'downloadInvoiceDocs(' in html
     # Die Liste erzeugt nichts mehr neu ...
@@ -264,7 +265,7 @@ def test_list_icon_only_downloads(inv_db):
 
 def test_list_icon_flags_missing_pdf(inv_db):
     _make_invoice(inv_db)
-    html = PageInvoice(inv_db, {}, None)
+    html = inlined(PageInvoice(inv_db, {}, None))
     assert 'downloadInvoiceDocs(1, false, false)' in html
     assert 'Kein PDF vorhanden' in html
 
@@ -278,7 +279,7 @@ def test_list_icon_offers_existing_pdf(inv_db):
 
 def test_form_downloads_file_instead_of_opening_a_tab(inv_db):
     invoice_id = _make_invoice(inv_db)
-    html = PageInvoice(inv_db, {}, invoice_id)
+    html = inlined(PageInvoice(inv_db, {}, invoice_id))
 
     assert 'function downloadInvoiceFiles(' in html
     assert 'downloadPDF()' in html
@@ -290,7 +291,7 @@ def test_form_downloads_file_instead_of_opening_a_tab(inv_db):
 
 def test_form_offers_copy_button(inv_db):
     invoice_id = _make_invoice(inv_db)
-    html = PageInvoice(inv_db, {}, invoice_id)
+    html = inlined(PageInvoice(inv_db, {}, invoice_id))
 
     assert 'Als neu kopieren' in html
     assert f'copyInvoiceAsNew({invoice_id})' in html

@@ -25,9 +25,9 @@ from export.cii_invoice import NS
 from export.einvoice_model import MAX_UNIT_IN_TEXT, _rounding, build_einvoice
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
 from export.unit_codes import _CODES, _SAME, _WRITTEN, AMBIGUOUS, LABELS, _key, unit_code, unit_display
-from server.pages import script_json
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import make_books, post_action
+from tests.dom_helpers import data_block, Dom
 from tests.invoice_world import build_world, make_invoice, run_sql, save_open, set_invoice_status
 from tests.test_zugferd_integration import embedded_xml
 
@@ -127,7 +127,8 @@ def test_an_unknown_unit_is_named_wherever_the_document_is_made(world):
     """Auf der Seite und vor dem Versenden, beim Erzeugen, beim Versenden, beim Berichtigen und beim Stornieren – die Dokumente entstehen trotzdem."""
     invoice_id = invoice(world, line('Vorführung', unit='Zauberstab'), line('Anreise', unit='Zauberstab'), line('Abbau', unit='Std.'))
     page = PageInvoice(world.db, {}, invoice_id)
-    assert f'<tr><td>E-Rechnung:</td><td>{UNKNOWN_ONE}</td></tr>' in page and f'const einvoiceSendQuestion = {script_json(f"{UNKNOWN_ONE} Trotzdem versenden?")};' in page
+    assert f'<tr><td>E-Rechnung:</td><td>{UNKNOWN_ONE}</td></tr>' in page
+    assert data_block(Dom(page), 'INVOICE_ACTIONS')['sendQuestion'] == f'{UNKNOWN_ONE} Trotzdem versenden?'
 
     text, cii, ubl, result = documents(world, invoice_id)
     assert result['hints'] == [UNKNOWN_ONE] and result['error'] is None and result['xml_path']
@@ -294,7 +295,8 @@ DIFFERENT = 'Das PDF nennt 250,00 EUR (Steuer 39,92 EUR), die E-Rechnung darin a
 def test_a_real_difference_is_named_and_not_rounded_away(world):
     invoice_id = imported(world, (210.08, 39.92, 250.00), (100.00,), status='draft')
     page = PageInvoice(world.db, {}, invoice_id)
-    assert f'<tr><td>E-Rechnung:</td><td>{DIFFERENT}</td></tr>' in page and f'const einvoiceSendQuestion = {script_json(f"{DIFFERENT} Trotzdem versenden?")};' in page
+    assert f'<tr><td>E-Rechnung:</td><td>{DIFFERENT}</td></tr>' in page
+    assert data_block(Dom(page), 'INVOICE_ACTIONS')['sendQuestion'] == f'{DIFFERENT} Trotzdem versenden?'
     text, cii, ubl, result = documents(world, invoice_id)
     assert 'Gesamtbetrag: 250,00 EUR' in text and result['hints'] == [DIFFERENT]
     assert dict(cii_sums(cii))['DuePayableAmount'] == dict(ubl_sums(ubl))['PayableAmount'] == '119.00' and 'RoundingAmount' not in dict(cii_sums(cii))

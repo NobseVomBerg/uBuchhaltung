@@ -63,7 +63,7 @@ def dump(db):
 def body(content):
     """Der Inhalt einer Ansicht: vom Raster bis vor das Skript der Kontenauswahl."""
     start = content.index('<div class="grid4Cols gridMain dashView')
-    return content[start:content.index('<script>', start)]
+    return content[start:content.index('<script', start)]
 
 
 def without_info(content):

@@ -82,9 +82,9 @@ def test_the_answer_for_the_pencil_is_the_right_side_of_the_page(ids, server_por
     whole, part = get(server_port, mask), get(server_port, mask + '&part=form')
     assert (part.status, part.headers['Content-Type']) == (200, whole.headers['Content-Type'])
     without_ticket = [re.sub(r"name=(['\"])mask_id\1 value=(['\"])[0-9a-f]+\2", '', text) for text in (form_part(whole.text), part.text)]        # die Kennung einer neuen Maske ist jedes Mal neu
-    assert without_ticket[0] == without_ticket[1] and len(part.text) < len(whole.text) - 5000
+    assert without_ticket[0] == without_ticket[1] and len(part.text) < len(whole.text) - 2000
     assert part.text.startswith('<div class="gridRightCol') and part.text.endswith(FORM_END) and part.text.count('gridRightCol') == 2
-    depth = list(accumulate(-1 if tag == '</div' else 1 for tag in re.findall(r'</?div\b', re.sub(r'<script>.*?</script>', '', part.text, flags=re.S))))
+    depth = list(accumulate(-1 if tag == '</div' else 1 for tag in re.findall(r'</?div\b', re.sub(r'<script\b.*?</script>', '', part.text, flags=re.S))))
     assert depth[-1] == 0 and 0 not in depth[:-1]                                    # genau dieser Bereich: Er schließt am Ende und nicht vorher
 
 
@@ -132,6 +132,34 @@ def test_the_scripts_and_the_attributes_of_the_new_mask_work(use):
         const amount = document.querySelector('#splitTable tr.splitRow .splitAmount'); amount.value = '-10'; fire('input', amount); out.changed = $('splitSummary').textContent;
     """)
     assert out['sum'] and out['changed'] and out['sum'] != out['changed']
+
+
+@NO_NODE
+def test_the_new_mask_takes_no_input_until_its_scripts_have_run(use):
+    """Bis dahin gelten noch die Daten der vorigen Maske: Eine Zeile bekäme den Betrag der falschen Buchung."""
+    out = use('Buchungen', """
+        const area = document.querySelector('.gridRightCol'); out.during = [];
+        beforeScript = () => out.during.push(area.inert); click(pencil(0)); await settled(); out.after = area.inert;
+    """)
+    assert len(out['during']) > 3 and set(out['during']) == {True} and out['after'] is False
+
+
+@NO_NODE
+def test_a_second_pencil_waits_for_the_scripts_of_the_first_mask(use):
+    out = use('Buchungen', """
+        out.seen = [];
+        beforeScript = src => { out.seen.push([location.search, src]); if (out.seen.length === 1) click(pencil(1)); };
+        click(pencil(0)); await settled(); out.last = '?id=' + ids[1];
+    """)
+    first, second = ([src for search, src in out['seen'] if (search == out['last']) is last] for last in (False, True))
+    assert first == second and len(first) > 3 and [search for search, _src in out['seen']] == [out['seen'][0][0]] * len(first) + [out['last']] * len(second)
+
+
+@NO_NODE
+@pytest.mark.parametrize('missing', ['split_editor', 'booking_receipts'])
+def test_a_script_that_does_not_load_opens_the_address(use, missing):
+    out = use('Buchungen', f"beforeScript = src => {{ if (src.includes('{missing}')) throw new Error('weg'); }}; click(pencil(0)); await settled(); out.wanted = [mask(0)];")
+    assert out['went'] == out['wanted']
 
 
 ANSWER = "const answer = (text, status = 200) => ({ok: status < 400, status: status, text: () => Promise.resolve(text)});"

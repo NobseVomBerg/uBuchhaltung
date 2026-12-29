@@ -18,7 +18,8 @@ echten Server (Port 0) ab:
   Was eine Seite zeigen soll (``Page.shows``, je Bestand auch ``Page.shows_all`` und ``Page.shows_branches``), steht maskiert auf ihr – sonst prüfte der
   Durchlauf nichts; eine Seite, die keinen gespeicherten Wert zeigt, sagt warum (``Page.static``) und zeigt wirklich keinen.
   Auf derselben Antwort: Jedes Formular beginnt und endet im selben Element (``torn_forms``) – sonst verliert es seine Felder, sobald ein Skript die Seite
-  einsetzt (der Stift in den Stammdaten, ``openEditForm``) –, kein Endtag steht ohne Anfang da, und keine ``id`` kommt zweimal vor (``markup_problems``).
+  einsetzt (der Stift in den Stammdaten, ``openEditForm``) –, kein Endtag steht ohne Anfang da, keine ``id`` kommt zweimal vor, und kein Skript steht im
+  Quelltext, sondern in einer Datei der App (``markup_problems``).
   ``test_the_check_recognises_raw_values_and_accepts_encoded_ones`` prüft die Prüfung selbst.
 * ``test_numbers_a_page_prints_stay_escaped``: Zahlen, die eine Seite ohne Umrechnung ausgibt (Kilometerstände, Kunde und Pause einer Arbeitszeit, Konten
   und Kontakte einer Buchung, Steuersatz, Kontenrahmen, Privatanteil, Artikel). Die Spalte nimmt in SQLite jeden Wert, etwa nach einer Sicherung oder über
@@ -378,7 +379,7 @@ NOT_HTML = {
     '/invoice/xml_download': 'XML-Datei', '/invoice/version_download': 'abgelegte Fassung (Datei)', '/invoice/pdf_download': 'PDF',
     '/quote/pdf_download': 'PDF',
     '/data/logos/': 'Bilddatei', '/seed_data/private/': 'Bilddatei',
-    '/buch.css': 'feste Datei', '/mobil.css': 'feste Datei', '/favicon.ico': 'feste Datei',
+    '/buch.css': 'feste Datei', '/mobil.css': 'feste Datei', '/favicon.ico': 'feste Datei', **dict.fromkeys(server_app._SCRIPT_FILES, 'feste Datei'),
     '/manifest.webmanifest': 'feste Datei', '/icon-192.png': 'feste Datei', '/icon-512.png': 'feste Datei',
     '/apple-touch-icon.png': 'feste Datei',
     '/login': 'Anmeldung: feste Seite ohne gespeicherte Werte', '/logout': 'nur POST (405)', '/setup-admin': 'Weiterleitung',
@@ -494,13 +495,17 @@ def test_the_pages_before_the_login_are_built_correctly_too(page):
 
 @pytest.mark.parametrize('page, problems', [
     ('<div><p>eins<p>zwei</div><ul><li>a<li>b</ul><br><img src="x"><input name="a"/>', []),          # freigestellte Endtags und leere Elemente
-    ('<div id="a"></div><div id="b"></div><script>if (a < b) { x = "</b>"; }</script>', []),           # im Skript steht kein Aufbau
+    ('<div id="a"></div><script type="application/json" id="b">["</b>", "<i>"]</script>', []),         # in Daten steht kein Aufbau
     ('<b>eins</b></span>', ['</span> ohne Anfang']),
     ('<div><form></div></form>', ['</div> schließt <form> mit', '</form> ohne Anfang']),
     ('<div><b>eins</div>', ['</div> schließt <b> mit']),
     ('<div><p>eins', ['<div> bleibt offen']),
     ('<i id="a"></i><b id="a"></b><input id="a"><hr id="b"/><hr id="b"/>', ['id a steht zweimal da', 'id b steht zweimal da']),
-], ids=['wohlgeformt', 'Skript', 'Ende-ohne-Anfang', 'Formular-über-Kästen', 'mitgeschlossen', 'offen', 'doppelte-id'])
+    ('<script src="/js/app.js?v=1.2.3"></script>', []),
+    ('<script>var a = 1;</script><script type="module">let b;</script>', ['Skript im Quelltext']),
+    ('<script src="/js/gibt_es_nicht.js?v=1.2.3"></script><script src="/receipts/a.js"></script>',
+     ['Skript /js/gibt_es_nicht.js?v=1.2.3 gehört nicht zur App', 'Skript /receipts/a.js gehört nicht zur App']),
+], ids=['wohlgeformt', 'Daten', 'Ende-ohne-Anfang', 'Formular-über-Kästen', 'mitgeschlossen', 'offen', 'doppelte-id', 'Datei', 'Skript', 'fremde-Datei'])
 def test_the_check_of_the_markup_finds_what_is_wrong(page, problems):
     assert markup_problems(page) == problems
 

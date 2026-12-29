@@ -771,7 +771,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                    # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and 'var REPORT_DATA = {"pdf": ' in script
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
 
@@ -779,7 +779,7 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(tmp_db):
 def test_the_pdf_address_stands_only_in_the_script_block(tmp_db):
     some_books(tmp_db)
     page = PageBwa(tmp_db, BwaQuery(2026, 3, 'jahr'))
-    assert '/bwa/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
+    assert '/bwa/pdf' not in re.sub(r'<script\b.*?</script>', '', page, flags=re.S)
     data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/bwa/pdf?year=2026&month=3&variant=jahr', 'csv': '/bwa/csv?year=2026&month=3&variant=jahr'}       # seit 2.6.8 auch die CSV
 
