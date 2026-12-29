@@ -10,11 +10,11 @@
     "non_blank_lines": 2296
   },
   "tests": {
-    "cases": 39152,
-    "code_lines": 162907,
+    "cases": 39153,
+    "code_lines": 162911,
     "files": 445,
-    "functions": 14419,
-    "lines": 236811
+    "functions": 14420,
+    "lines": 236818
   },
   "version": "2.16.5"
 }

@@ -79,3 +79,10 @@ def test_every_job_has_a_time_limit(name):
     for job in jobs:
         limit = re.search(r'^    timeout-minutes: (\d+)$', job, re.M)
         assert limit and 1 <= int(limit.group(1)) <= 60, job.split(':')[0]
+
+
+def test_the_image_runs_once_before_anyone_gets_it():
+    """Die CI baut es bei jedem Push, startet es wie vorgesehen und so eng, wie ``DEPLOYMENT.md`` es beschreibt, und beendet es."""
+    job = re.search(r'^  image:\n(?:(?:    .*)?\n)+', text_of('.github', 'workflows', 'tests.yml'), re.M).group(0)
+    assert 'run: docker build -t ubuchhaltung:pruefung .' in job and ' if:' not in job.replace(' if [', '')
+    assert re.findall(r'^ +check (?=[a-z])(.*)$', job, re.M) == ['standard', 'eng --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL']
