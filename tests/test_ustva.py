@@ -5,7 +5,7 @@
 
 Acht Teile.
 
-* Die reinen Regeln (``db/ustva.py``): ``assign`` mit je einem Fall für jede Zeile der Zuordnungstabelle (Vorprüfung, T1–T11, Z1–Z15, R1–R7, Herkunft
+* Die reinen Regeln (``db/ustva.py``): ``assign`` mit je einem Fall für jede Zeile der Zuordnungstabelle (Vorprüfung, T1–T11, Z1–Z16, R1–R7, Herkunft
   und Datum, dazu die Grenze von zwei Cent zwischen Steuer und Netto × Satz), die Rundung der Bemessungsgrundlage an EINER Stelle, Zeitraum, Bezeichnung und
   Dateiname, ``build_ustva`` mit von Hand gebauten Sätzen.
 * Das Vorsteuer-Datum: ``input_tax_date`` (gesetzt, Belege, Satz), ``is_input_tax_entry``, die Fälle von ``assign`` je Zeile der Tabelle in ``docs/regeln/auswertungen.md``, die
@@ -47,6 +47,7 @@ import auth
 from demo import seed as demo_seed
 import userctx
 from db import Database, ustva
+from db.invoice_payments import PAYMENT_MARK
 from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_MAX_AGE_DAYS, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, FORM_RATES, INPUT_OTHER_PERIOD, INPUT_TAX_RATES, KZ_66, KZ_81, KZ_86, LABEL_INPUT_SHIFT_IN,
                       LABEL_INPUT_SHIFT_OUT, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, NEUTRAL, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE,
                       RATE_81, RATE_86, RECON_COLUMNS, RECON_UNKNOWN, SOURCE_INPUT_DATE, TAX_ACCOUNT_NUMBERS, TAX_TOLERANCE_MINOR, UNASSIGNED_REASONS, UNBALANCED_LABEL,
@@ -270,6 +271,7 @@ ASSIGNMENTS = [
     ('T10-sales-on-the-coa-side', entry('transfer', 4400, 3150, '-100.00'), expect('transfer_other', 3150, '-100.00', '0')),
     ('T10-sales-on-the-counter-side', entry('transfer', 3150, 4300, '-100.00'), expect('transfer_other', 4300, '-100.00', '0')),
     ('T10-no-counter', entry('transfer', 4400, None, '-100.00'), expect('transfer_other', 4400, '-100.00', '0')),
+    ('T10-the-same-account-twice', entry('transfer', 4400, 4400, '119.00', '19.00', 0.19), expect('transfer_other', 4400, '100.00', '19.00')),        # ein Satz einer Quelle
     ('T11-plain-transfer', entry('transfer', 3150, 3160, '100.00'), expect(NEUTRAL, None, '100.00', '0')),
     # Zahlungen
     ('Z1-no-account-first', entry('purpose_first', None, 1800, '50.00'), expect('no_account', None, '50.00', '0')),
@@ -331,6 +333,12 @@ ASSIGNMENTS = [
     ('Z15-account-above-7999', entry('purpose_first', 8000, 1800, '119.00', '19.00', 0.19), expect('tax_other', 8000, '100.00', '19.00')),
     ('Z15-tax-account-with-tax-but-without-an-amount', entry('purpose_first', 1406, 1800, '0', '19.00', 0.19), expect('tax_other', 1406, '-19.00', '19.00')),
     ('Z15-settlement-account-with-tax', entry('purpose_first', 3820, 1800, '-119.00', '-19.00', 0.19), expect('tax_other', 3820, '-100.00', '-19.00')),
+    ('Z16-the-revenue-stands-since-the-receivable', entry('purpose_first', 4400, 4400, '119.00', '19.00', 0.19), expect('booked_before', 4400, '100.00', '19.00')),
+    ('Z16-without-tax', entry('purpose_first', 4185, 4185, '119.00'), expect('booked_before', 4185, '119.00', '0')),
+    ('Z16-taken-back', entry('purpose_first', 4400, 4400, '-119.00', '-19.00', 0.19), expect('booked_before', 4400, '-100.00', '-19.00')),
+    ('Z16-in-another-period', entry('purpose_first', 4400, 4400, '119.00', '19.00', 0.19, parent_date='2026-04-02'), expect('other_date', 4400, '100.00', '19.00')),
+    ('Z16-on-an-expense-account-is-no-input-tax', entry('purpose_first', 6300, 6300, '119.00', '19.00', 0.19, input_date='2026-04-20'), expect('booked_before', 6300, '100.00', '19.00')),
+    ('Z16-only-an-account-of-the-result', entry('purpose_first', 1800, 1800, '119.00'), expect(NEUTRAL, None, '119.00', '0')),
     # Erlöse
     ('R1-4185-without-tax', entry('purpose_first', 4185, 1800, '50.00'), expect('account_4185', 4185, '50.00', '0')),
     ('R1-4185-with-19-percent', entry('purpose_first', 4185, 1800, '119.00', '19.00', 0.19), expect('account_4185', 4185, '100.00', '19.00')),
@@ -484,7 +492,7 @@ def test_every_target_of_the_table_is_reached_by_a_case():
 
 def test_the_reasons_stand_in_the_order_of_the_display_and_a_nonreadable_amount_is_the_last():
     assert list(UNASSIGNED_REASONS) == ['zero_rate', 'other_rate', 'input_other_rate', 'account_4185', 'tax_without_rate', 'rate_tax_mismatch', 'private_tax',
-                                        'other_date', 'input_other_period', 'private_transfer', 'no_bank', 'transfer_other', 'tax_other', 'tax_account', 'waiting',
+                                        'other_date', 'input_other_period', 'private_transfer', 'no_bank', 'booked_before', 'transfer_other', 'tax_other', 'tax_account', 'waiting',
                                         'no_account', 'unreadable']
     assert UNASSIGNED_REASONS['account_4185'] == 'Erlöse auf Konto 4185' and UNASSIGNED_REASONS['unreadable'] == 'Betrag nicht lesbar'
     assert INPUT_OTHER_PERIOD == 'input_other_period' and UNASSIGNED_REASONS[INPUT_OTHER_PERIOD] == 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort)'
@@ -1956,6 +1964,9 @@ def reasons_world(db):
     raw_entry(db, '2026-03-15', 3150, 1800, minor('105.00'), form='purpose_first', parent=bank, rate=0.19, tax=minor('5.00'))  # tax_other
     bank = raw_bank(db, '2026-03-16', giro, minor('10.00'))
     raw_entry(db, '2026-03-16', 3150, 3160, minor('10.00'), form='transfer', parent=bank, rate=0.19, tax=minor('1.00'))     # transfer_other
+    bank = raw_bank(db, '2026-03-18', giro, minor('119.00'))
+    raw_entry(db, '2026-03-18', 1800, 10000, minor('119.00'), form='liquid_first', parent=bank)
+    raw_entry(db, '2026-03-18', 4400, 4400, minor('119.00'), form='transfer', parent=bank, rate=0.19, tax=minor('19.00'), status=PAYMENT_MARK)       # booked_before
     bank_with_child(db, '2026-03-31', '119.00', '2026-04-02', '119.00', 4400, tax_rate=0.19, tax_amount=Decimal('19.00'))    # other_date
     _bank, child = bank_with_child(db, '2026-03-17', '-119.00', '2026-03-17', '-119.00', 6815, tax_rate=0.19, tax_amount=Decimal('-19.00'))
     assert db.set_input_tax_date(child, '2026-04-20')                                           # input_other_period: bezahlt im März, Vorsteuer-Datum im April
@@ -1971,14 +1982,14 @@ def test_every_reason_names_its_entries_with_count_net_and_tax(db):
         ('account_4185', 2, euro('150.00'), euro('19.00')), ('tax_without_rate', 1, euro('-50.00'), euro('-8.00')),
         ('rate_tax_mismatch', 1, euro('119.00'), euro('0')), ('private_tax', 1, euro('-100.00'), euro('-19.00')),
         ('other_date', 1, euro('100.00'), euro('19.00')), ('input_other_period', 1, euro('-100.00'), euro('-19.00')),
-        ('private_transfer', 2, euro('0.00'), euro('0.00')), ('no_bank', 1, euro('100.00'), euro('19.00')),
+        ('private_transfer', 2, euro('0.00'), euro('0.00')), ('no_bank', 1, euro('100.00'), euro('19.00')), ('booked_before', 1, euro('100.00'), euro('19.00')),
         ('transfer_other', 1, euro('9.00'), euro('1.00')), ('tax_other', 1, euro('100.00'), euro('5.00')), ('tax_account', 1, euro('-19.00'), euro('0')),
         ('waiting', 1, euro('100.00'), euro('19.00')), ('no_account', 1, euro('10.00'), euro('0')), ('unreadable', 2, euro('0'), euro('0'))]
     assert report.has_small_business and (report.unbooked_count, report.unbooked_amount) == (1, minor('77.00'))
     assert (report.unbalanced_count, report.unbalanced_amount) == (2, minor('15.00'))               # 3150 mit 105,00 € unter 100,00 € und eine Umbuchung unter 10,00 €
     assert report.unassigned_net == sum(group.net for group in report.unassigned) and report.unassigned_tax == sum(group.tax for group in report.unassigned)
     assert report.figures[0].base == 0 and report.figures[1].base == 0 and report.input_tax.tax == 0
-    assert report.unreadable_count == 2 and report.neutral_count == 0
+    assert report.unreadable_count == 2 and report.neutral_count == 1                              # neutral: „Bank an Debitoren“ neben ``booked_before``
 
 
 def test_the_reasons_name_their_accounts_and_the_private_transfers_their_loss_side(db):
@@ -2750,6 +2761,7 @@ def test_the_unassigned_table_lists_every_group_the_bank_line_and_the_sum(db):
         '▶ Umbuchung Privat ↔ Erfolgskonto ohne Geldfluss | 2 | 0,00 | 0,00',
         '4645 Verwendung von Gegenständen für Zwecke außerhalb des Unternehmens 19 % USt (KFZ-Nutzung) | 2 | 0,00 | 0,00',
         '▶ Satz ohne Bankbewegung, den die EÜR nicht zählt | 1 | 100,00 | 19,00', '4400 Erlöse 19% USt | 1 | 100,00 | 19,00',
+        '▶ Zahlung, deren Erlös schon gebucht ist (Umsatzsteuer evtl. schon gemeldet) | 1 | 100,00 | 19,00', '4400 Erlöse 19% USt | 1 | 100,00 | 19,00',
         '▶ Umbuchung, die die Seite nicht zuordnet | 1 | 9,00 | 1,00', '3160 Verbindlichkeiten ggü. Kreditinstituten – 1-5 Jahre | 1 | 9,00 | 1,00',
         '▶ Steuer auf einem Konto ohne Umsatz- oder Vorsteuer | 1 | 100,00 | 5,00', '3150 Verbindlichkeiten gegenüber Kreditinstituten | 1 | 100,00 | 5,00',
         '▶ Satz direkt auf einem Steuerkonto | 1 | -19,00 | 0,00', '1406 Abziehbare Vorsteuer 19% | 1 | -19,00 | 0,00',
@@ -2758,7 +2770,7 @@ def test_the_unassigned_table_lists_every_group_the_bank_line_and_the_sum(db):
         '▶ Betrag nicht lesbar | 2 | 0,00 | 0,00', '– | 2 | 0,00 | 0,00',
         'Bankbewegungen ohne Buchungssatz | 1 | 77,00 | ',                                       # hinter den Gründen, ohne Steuer
         'Bankbewegungen, deren Buchungssätze nicht den Betrag ergeben | 2 | 15,00 | ',           # dahinter: Zahl und Summe der Reste
-        'Summe Nicht zugeordnet |  | 489,00 | 32,00']                                           # ohne die Bankbewegungen: 70 + 100 − 100 + 150 − 50 + 119 − 100 + 100 − 100 + 0 + 100 + 9 + 100 − 19 + 100 + 10
+        'Summe Nicht zugeordnet |  | 589,00 | 51,00']                                           # ohne die Bankbewegungen: 70 + 100 − 100 + 150 − 50 + 119 − 100 + 100 − 100 + 0 + 100 + 100 + 9 + 100 − 19 + 100 + 10
     for text in (USTVA_UNASSIGNED_TEXT, USTVA_SMALL_BUSINESS_TEXT):
         assert html_lib.escape(text, quote=True) in page
     dom = Dom(page)

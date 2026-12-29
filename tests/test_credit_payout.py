@@ -144,11 +144,11 @@ def test_a_credit_note_whose_receivable_was_imported_the_other_way_round(world):
 
 @pytest.mark.parametrize('account', [4400, 4730])
 def test_an_import_that_booked_it_straight_to_a_profit_account(world, account):
-    """„Erlöskonto an Debitoren“: Von so einem Konto bucht die Auszahlung nicht um, sonst fehlte die Rücknahme in der EÜR. Sie ist der Einzelsatz „Erlöskonto an Bank“."""
+    """„Erlöskonto an Debitoren“: Der Erlös ist dort schon zurückgenommen. Die Auszahlung gleicht die Debitoren aus und nennt der EÜR dasselbe Konto (``test_booked_receivable.py``)."""
     db, invoice = world.db, imported(world, account)
     pay_out(world, invoice, outgoing(world, 119.0))
-    assert payment_rows(db, NUMBER) == [(4400, 1800, -1190000, -190000, '2026-07-10', FORM_PURPOSE)]
-    assert euer_on(db, '2026-07-10') == {4400: -100, 3806: -19} and findings(db) == []
+    assert payment_rows(db, NUMBER) == [(1800, DEBTORS, -1190000, None, '2026-07-10', FORM_LIQUID), (account, account, -1190000, -190000, '2026-07-10', FORM_TRANSFER)]
+    assert euer_on(db, '2026-07-10') == {account: -100, 3806: -19} and ledger(db)[DEBTORS] == 0 and findings(db) == []
 
 
 def test_the_status_of_a_credit_note_never_books_an_imported_receivable_again(world):

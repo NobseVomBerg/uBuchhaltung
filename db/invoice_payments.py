@@ -680,6 +680,7 @@ MOVE_SKIP_REASONS = {
     'overbooked': 'die Bankbewegung ist überbucht',
     'edited': 'die Buchungssätze der Zahlung wurden von Hand geändert oder ergänzt oder tragen einen Beleg',
     'skonto': 'die Zahlung wurde mit Skonto gebucht',
+    'booked_before': 'die Forderung der stornierten Rechnung steht aus einem Import direkt auf dem Erlöskonto',
     'exported': 'die Buchungssätze der Zahlung standen schon in einem DATEV-Export',
     'tax_date': 'die Buchungssätze der Zahlung tragen ein anderes Steuerdatum als die Bankbewegung',
     'revenue_account': 'das Erlöskonto der Zahlung ist nicht das für Steuersatz und Zahlungsdatum hinterlegte',
@@ -802,6 +803,40 @@ def payment_blocker(doc_type, status, gross, kind=None):
     return None
 
 
+#: SQL (``{0}``: Alias mit Punkt oder leer): der Satz einer Zuordnung, deren Erlös schon seit der Forderung in den Büchern steht (``_payment_sides``) – markiert, dasselbe Konto auf beiden
+#: Seiten. Nie so ein Satz einer Quelle: Dort sind es vielleicht zwei Konten, die im Kontenrahmen eines sind, und die Umbuchung hebt sich auf
+BOOKED_BEFORE = f"({{0}}Status = '{PAYMENT_MARK}' AND {{0}}EntryForm = '{FORM_TRANSFER}' AND {{0}}COA_ID = {{0}}CounterCOA_ID)"
+#: SQL: die Form, in der ein Satz den Erlös einer Zahlung trägt – ``BOOKED_BEFORE`` gilt wie der Einzelsatz „Erlöskonto an Bank“, jeder andere Satz behält seine Form
+REVENUE_FORM = f"CASE WHEN {BOOKED_BEFORE} THEN '{FORM_PURPOSE_FIRST}' ELSE {{0}}EntryForm END"
+
+
+def debtor_row(debtors, coa_id, counter_coa_id, amount):
+    """Ein Satz mit den Debitoren auf einer Seite als ``(Debitorenkonto, Gegenseite, Betrag im Soll der Debitoren)``: „10000 an Konto“, andersherum steht 10000 als Gegenkonto.
+    ``debtors``: die COA-IDs der Debitoren; ein Betrag, der keine ganze Zahl ist, bleibt, wie er ist."""
+    return (coa_id, counter_coa_id, amount) if coa_id in debtors else (counter_coa_id, coa_id, -amount if type(amount) is int else amount)
+
+
+def picked_receivable(rows, gross, waiting, booked):
+    """Welcher Satz ist die Forderung einer Rechnung über ``gross`` – ``(Satz oder None, steht sie genau mit diesem Betrag da)``. ``rows``: die Sätze mit ihrer Beleg-Nr. (:func:`debtor_row`),
+    die ältesten zuerst; ``waiting``: die Wartekonten, ``booked``: die übrigen Erfolgskonten (``_booked_revenue_ids``), auf denen der Erlös schon steht.
+
+    Zuerst entscheidet der Betrag, dann die Gegenseite: Wartekonto, Erfolgskonto, jedes andere Konto (auch das Wartekonto einer Quelle). Es ist der Satz mit dem Betrag der Rechnung, oder der
+    erste, wenn alle derselben Art ihn ergeben, oder alle zusammen. Gibt es das nicht, darf der Betrag um weniger als die Hälfte abweichen: ein Cent, eine Gebühr im selben Satz. Auf einem Wartekonto
+    gilt zuletzt jeder Betrag. Eine Mahngebühr über 5 € zu einer Rechnung über 119 € ist keine Forderung."""
+    kinds = ([], [], [])
+    for row in rows:
+        kinds[0 if row[1] in waiting else 1 if row[1] in booked else 2].append(row)
+    if type(gross) is int:
+        for exact, limit in ((True, PAID_RESIDUE), (False, abs(gross) / 2)):
+            for group in (*kinds, sum(kinds, [])):
+                amounts = [(row, row[2]) for row in group if type(row[2]) is int]
+                amounts += [(row, sum(amount for _row, amount in amounts)) for row, _amount in amounts[:1]]
+                hit = next((row for row, amount in amounts if abs(amount - gross) < limit), None)
+                if hit:
+                    return hit, exact and any(group is kind for kind in kinds)
+    return next(iter(kinds[0]), None), False
+
+
 def booked_by_rate(allocations, rows_of, pcts, waiting_ids):
     """Was die Zuordnungen eines Belegs mit Steuersatz je Position je Satz tragen: ``{Satz: (Betrag, Steuer)}`` in Minor Units, mit Vorzeichen (eine
     Erstattung ist negativ) – der reine Kern von ``InvoicePaymentsMixin._mixed_booked``, der ihn für EINEN Beleg aus seinen Abfragen füttert; die Prüfliste
@@ -810,7 +845,7 @@ def booked_by_rate(allocations, rows_of, pcts, waiting_ids):
     ``allocations``: ``[(Bankbewegung, Summe der Zuordnungen des Belegs an dieser Bewegung)]``. ``rows_of``: ``{Bankbewegung: [(Form, COA, Betrag, Satz, Steuer)]}``
     – die markierten Sätze der App (``_payment_children``: Marke, Nummer des Belegs, keine Quellklammer) unter dieser Bewegung, in ID-Reihenfolge, die
     Werte wie gespeichert. Gezählt werden die Umbuchungen „Wartekonto an Erlöskonto“ (``transfer`` mit einem Wartekonto aus ``waiting_ids`` als ``COA``)
-    und die Einzelsätze „Erlöskonto an Bank“ (``purpose_first``) – „Bank an Debitoren“ trägt keine Steuer und zählt nicht –, der Satz ist ``rate_pct`` ihres
+    und die Einzelsätze „Erlöskonto an Bank“ (``purpose_first``, auch ``REVENUE_FORM``) – „Bank an Debitoren“ trägt keine Steuer und zählt nicht –, der Satz ist ``rate_pct`` ihres
     ``TaxRate`` (NULL heißt 0 %). ``pcts``: die Sätze des Belegs.
 
     ``MixedNotBookable`` mit ``MIXED_ALLOCATION_UNREADABLE``, wenn sich eine Zuordnung nicht so aufteilen lässt: keine markierten Sätze (Import, Altbestand,
@@ -1469,7 +1504,7 @@ class InvoicePaymentsMixin:
         for bank_id, _allocated in allocations:
             marked = cls._payment_children(conn, bank_id, number)
             rows_of[bank_id] = conn.execute(
-                f"SELECT EntryForm, COA_ID, Amount, TaxRate, TaxAmount FROM Bookings WHERE ID IN ({','.join('?' * len(marked))}) ORDER BY ID",
+                f"SELECT {REVENUE_FORM.format('')}, COA_ID, Amount, TaxRate, TaxAmount FROM Bookings WHERE ID IN ({','.join('?' * len(marked))}) ORDER BY ID",
                 marked).fetchall() if marked else []
         return booked_by_rate(allocations, rows_of, pcts, cls._waiting_coa_ids(conn))
 
@@ -1997,18 +2032,18 @@ class InvoicePaymentsMixin:
         skonto = (SkontoPart(skonto_ctx['coa'], skonto_minor, tax_rate, skonto_tax(skonto_minor, state.rate_key) if tax_rate else None)
                   if skonto_minor else None)
 
-        debtor_side, waiting_side = self._receivable_sides(conn, number)
+        debtor_side, waiting_side, revenue_coa = self._payment_sides(conn, number, ctx['revenue_coa'])
 
         # Die Formen stehen fest, nicht aus der Kontenliste abgeleitet: „Bank an Debitoren“ hat das Geldkonto vorne,
         # „Wartekonto an Erlöskonto“ ist eine Umbuchung, „Erlöskonto an Bank“ das Zweckkonto vorne (``payment_rows``).
         rows = payment_rows(number=number, customer_id=customer_id, bank_id=booking_id, bank_date=bank_date,
                             bank_tax_date=bank_tax_date, recipient=recipient, currency=currency, amount=alloc,
                             tax_rate=tax_rate, tax_value=tax_value, bank_coa=ctx['bank_coa'],
-                            revenue_coa=ctx['revenue_coa'], debtor_side=debtor_side, waiting_side=waiting_side, skonto=skonto)
+                            revenue_coa=revenue_coa, debtor_side=debtor_side, waiting_side=waiting_side, skonto=skonto)
         payment_id = self._write_assignment(tx, invoice_id, booking_id, alloc, bank_date, rows, skonto_minor=skonto_minor)
         if payment_id is None:
             return _refused('Buchung ist bereits mit dieser Rechnung verknüpft')
-        return PaymentAssignment(True, None, payment_id, ctx['revenue_coa'])
+        return PaymentAssignment(True, None, payment_id, revenue_coa)
 
     def _assign_mixed(self, tx, invoice_id, booking_id, number, customer_id, bank, alloc, ctx, skonto_minor=None, skonto_coas=None):
         """Der Teil von ``_assign_in_tx`` für einen Beleg mit Steuersatz je Position: den Betrag ``alloc`` (Minor Units, schon auf Rest der Rechnung
@@ -2059,7 +2094,7 @@ class InvoicePaymentsMixin:
             except ValueError:
                 return _refused(MIXED_ALLOCATION_UNREADABLE)
 
-        revenue = ctx['mixed']['revenue']
+        revenue = ctx['mixed']['revenue'] | self._booked_sides(conn, waiting)
         rows = payment_rows(
             number=number, customer_id=customer_id, bank_id=booking_id, bank_date=bank_date, bank_tax_date=bank_tax_date,
             recipient=recipient, currency=currency, amount=alloc, tax_rate=None, tax_value=None, bank_coa=ctx['bank_coa'],
@@ -2234,7 +2269,7 @@ class InvoicePaymentsMixin:
                     or (fallback_number is not None and small_business_revenue_number(plan.bank_date) != fallback_number)):
                 return _refused(PAYMENT_CHANGED_MESSAGE)
 
-            debtor_side, waiting_side = self._receivable_sides(conn, plan.number)
+            debtor_side, waiting_side, revenue_coa = self._payment_sides(conn, plan.number, revenue_coa)
             tax_rate = self._booking_tax_rate(plan.rate)
             rows = payment_rows(number=plan.number, customer_id=plan.customer_id, bank_id=booking_id,
                                 bank_date=plan.bank_date, bank_tax_date=plan.bank_tax_date,
@@ -2258,11 +2293,12 @@ class InvoicePaymentsMixin:
             debtor_side, waiting = self._receivable_sides_by_rate(tx.conn, plan.number)
         except MixedNotBookable as exc:
             return _refused(str(exc))
+        booked_sides = self._booked_sides(tx.conn, waiting)
         rows = payment_rows(
             number=plan.number, customer_id=plan.customer_id, bank_id=booking_id, bank_date=plan.bank_date, bank_tax_date=plan.bank_tax_date,
             recipient=plan.recipient, currency=plan.currency, amount=-plan.amount, tax_rate=None, tax_value=None, bank_coa=bank_coa,
             revenue_coa=None, debtor_side=debtor_side,
-            parts=[PaymentPart(waiting.get(part.pct), part.revenue, -part.amount, booking_rate(part.pct),
+            parts=[PaymentPart(waiting.get(part.pct), booked_sides.get(part.pct, part.revenue), -part.amount, booking_rate(part.pct),
                                -part.tax if booking_rate(part.pct) else None) for part in plan.parts])
         payment_id = self._write_assignment(tx, storno_id, booking_id, -plan.amount, plan.bank_date, rows,
                                             'Link storno invoice to booking (refund)')
@@ -2334,7 +2370,7 @@ class InvoicePaymentsMixin:
             # Erlös sind. Ohne ein Erlöskonto der Stammdaten, das selbst ein Skonto-Konto ist (``SKONTO_REVENUE_DISCOUNT``), ist jeder ``purpose_first``-Satz auf einem Skonto-Konto ein Skonto-Satz
             with_discount = self._skonto_booked(conn, original_id, original_number, bank_id)
             for form, coa, counter, rate in conn.execute(
-                    f"SELECT EntryForm, COA_ID, CounterCOA_ID, TaxRate FROM Bookings WHERE ID IN ({','.join('?' * len(marked))}) ORDER BY ID",
+                    f"SELECT {REVENUE_FORM.format('')}, COA_ID, CounterCOA_ID, TaxRate FROM Bookings WHERE ID IN ({','.join('?' * len(marked))}) ORDER BY ID",
                     marked).fetchall():
                 if form == FORM_TRANSFER and coa in waiting_ids:
                     account = counter
@@ -3072,25 +3108,35 @@ class InvoicePaymentsMixin:
                                            (self.DEBTOR_ACCOUNT_NUMBER,))}
 
     def _receivable_sides(self, conn, number):
-        """``(Debitorenkonto, Wartekonto)`` der Forderung zu dieser Rechnungsnummer – die Konten, auf die eine Zuordnung
-        „Bank an Debitoren“ und „Wartekonto an Erlöskonto“ bucht –, ``(None, None)`` ohne Forderung (dann ist es der
-        Einzelsatz „Erlöskonto an Bank“). Die Forderung wird wie überall gesucht (``receivable_condition``): ein Satz mit
-        10000 im Soll und der Rechnungsnummer, kein WISO-Storno „10000 an 1810“; die älteste gilt.
+        """``(Debitorenkonto, Gegenseite)`` der Forderung zu dieser Rechnungsnummer – die Gegenseite ist das Konto, von dem eine Zuordnung den Erlös umbucht –, ``(None, None)`` ohne
+        Forderung (dann ist es der Einzelsatz „Erlöskonto an Bank“). Die Forderung wird wie überall gesucht (``receivable_condition``): ein Satz mit 10000 im Soll und der Rechnungsnummer,
+        kein WISO-Storno „10000 an 1810“. Zu einer Rechnung mit negativem Brutto (Gutschrift, Stornorechnung) führt ein Import sie auch andersherum, „Konto an Debitoren“ mit positivem
+        Betrag (``_receivable_reversal_sql``); so ein Satz gilt, wenn es keinen anderen gibt. Welcher von mehreren es ist: ``picked_receivable``."""
+        debtors, waiting, booked = self._debtor_coa_ids(conn), self._waiting_coa_ids(conn), self._booked_revenue_ids(conn)
+        invoice = conn.execute('SELECT SumGross FROM Invoices WHERE InvoiceNumber = ?', (number,)).fetchone()
+        for condition, params in (self._receivable_sql(conn.cursor()), self._receivable_reversal_sql(conn.cursor())):
+            found = conn.execute(f"SELECT COA_ID, CounterCOA_ID, Amount FROM Bookings WHERE DocumentNumber = ? AND BookingType = 'entry' AND {condition} ORDER BY ID", [number, *params])
+            rows = [row for row in (debtor_row(debtors, *values) for values in found.fetchall()) if row[1] not in debtors]
+            picked, _exact = picked_receivable(rows, invoice and invoice[0], waiting, booked)
+            if picked:
+                return picked[:2]
+        return None, None
 
-        Die Forderung einer Rechnung mit negativem Brutto (Gutschrift, Stornorechnung) führt ein Import auch als „Wartekonto an Debitoren“ mit positivem Betrag
-        (``_receivable_reversal_sql``): Gibt es nur so einen Satz, sind es dessen Konten – sonst nähme die Auszahlung bzw. die Erstattung den Erlös zurück, und Debitoren und
-        Wartekonto blieben stehen. Einer, der direkt auf ein Erfolgskonto bucht, zählt nicht: Dort gibt es nichts umzubuchen."""
-        receivable_sql, receivable_params = self._receivable_sql(conn.cursor())
-        receivable = conn.execute(
-            f"SELECT COA_ID, CounterCOA_ID FROM Bookings WHERE DocumentNumber = ? "
-            f"AND BookingType = 'entry' AND {receivable_sql} ORDER BY ID LIMIT 1",
-            [number] + receivable_params).fetchone()
-        if not receivable:
-            reversal_sql, reversal_params = self._receivable_reversal_sql(conn.cursor(), waiting=True)
-            return conn.execute(f'SELECT CounterCOA_ID, COA_ID FROM Bookings WHERE DocumentNumber = ? AND {reversal_sql} ORDER BY ID LIMIT 1',
-                                [number, *reversal_params]).fetchone() or (None, None)
-        # Normalfall „10000 an Wartekonto“; negativ gebucht steht 10000 als Gegenkonto
-        return receivable if receivable[0] in self._debtor_coa_ids(conn) else (receivable[1], receivable[0])
+    def _booked_revenue_ids(self, conn):
+        """Die COA-IDs der Erfolgskonten ohne die Wartekonten: Steht eine Forderung auf einem davon, ist ihr Erlös schon gebucht."""
+        return self._get_pl_coa_ids(conn.cursor()) - self._waiting_coa_ids(conn)
+
+    def _payment_sides(self, conn, number, revenue_coa):
+        """``(Debitorenkonto, Gegenseite der Forderung, Erlöskonto)`` für die Sätze einer Zuordnung (``payment_rows``); ``revenue_coa``: das Erlöskonto, das die App nähme. Steht der Erlös
+        schon seit der Forderung in den Büchern („10000 an 4400“ aus einem Import, dessen Quelle nach Soll versteuert), bleibt es bei dessen Konto, auf beiden Seiten der Umbuchung: Die
+        Zahlung gleicht die Debitoren aus, und in der EÜR ist der Satz die Einnahme (``_euer_totals``). Der Stapel für das Steuerbüro führt ihn nicht (``datev.only_for_reports``)."""
+        debtor_side, side = self._receivable_sides(conn, number)
+        return debtor_side, side, self._booked_sides(conn, {None: side}).get(None, revenue_coa)
+
+    def _booked_sides(self, conn, sides):
+        """Von den Gegenseiten der Forderungen je Steuersatz (``{Satz: Konto}``) die, auf denen der Erlös schon steht (``_payment_sides``)."""
+        booked = self._booked_revenue_ids(conn)
+        return {pct: side for pct, side in sides.items() if side in booked}
 
     # ── Umzug auf die Ersatzrechnung ─────────────────────────────────────────
     def _same_payment_row(self, stored, expected, ignore_tax_date=False):
@@ -3226,6 +3272,9 @@ class InvoicePaymentsMixin:
                 or conn.execute('SELECT 1 FROM InvoicePayments WHERE InvoiceID = ? AND BookingID = ?',
                                 (new_id, bank_id)).fetchone()):
             return None, 'multiple'
+        if self._receivable_sides(conn, old.number)[1] in self._booked_revenue_ids(conn):
+            # Zu dieser Forderung bucht das Stornieren nichts dagegen: Zöge die Zahlung auf die Forderung der Ersatzrechnung um, stünde der Erlös zweimal in den Büchern
+            return None, 'booked_before'
         revenue_coa = self._revenue_coa_if_as_written(conn, old, bank_id, bank, amount, bank_coas[bank[2]])
         if revenue_coa is None:
             # Standen die Sätze der Zuordnung schon in einem DATEV-Stapel (Merkmal „exportiert“, ``BookingExports``), sagt der Hinweis das: Sie bleiben, wie sie in den Export gingen
@@ -3486,6 +3535,15 @@ class InvoicePaymentsMixin:
                                  Forderung noch in den Büchern steht;
         * ``receivable_mismatch`` die Forderung der App steht nicht mit dem Betrag der Rechnung in den Büchern (geändert, oder
                                  zweimal gebucht) – bei Steuersatz je Position meldet das ``rate_split_mismatch``;
+        * ``receivable_twice``   die Forderung steht vielleicht mehrmals in den Büchern: die der App und eine aus einem Import, oder zwei aus Importen.
+                                 Was zu ihrer Nummer auf den Debitoren steht, ohne die Zahlungen, aber mit dem, was eine Quelle
+                                 zurückgenommen hat, ist ein Vielfaches der Rechnung (bis auf einen Cent je Forderung), und kein Satz ist höher
+                                 als sie. Eine Gebühr in genau ihrer Höhe unterscheidet die App davon nicht. Doppelte der App allein sind
+                                 ``receivable_mismatch``;
+        * ``receivable_differs`` was zu ihrer Nummer auf den Debitoren steht, passt nicht zur Rechnung (``picked_receivable``): Ein Import hat die
+                                 Forderung direkt auf ein Erfolgskonto gebucht, aber mit einem anderen Betrag, nur ein Teil steht auf dem
+                                 Wartekonto, oder dort steht gar keine Forderung, nur eine Gebühr. Eine Abweichung auf dem Wartekonto allein ist
+                                 kein Befund;
         * ``receivable_without_invoice`` die Forderung der App trägt eine Beleg-Nr., zu der es keine Rechnung gibt, ihr Text nennt aber eine
                                  vorhandene (nur ohne ``invoice_id``). Ohne so einen Text ist es kein Befund: Ein Import kennt Forderungen zu
                                  Rechnungen, die nie in der App waren;
@@ -3521,7 +3579,8 @@ class InvoicePaymentsMixin:
 
         ``no_settlement`` und ``transfer_mismatch`` betrachten nur Zuordnungen, deren Buchung
         eine Bankbewegung ohne Sätze mit Quellklammer (``SourceGroup``) ist: Der WISO-Import
-        liefert seine Sätze selbst (und kennt Barzahlungen ohne Bankbewegung). ``storno_counter_mismatch``, ``legacy_cancelled_open``,
+        liefert seine Sätze selbst (und kennt Barzahlungen ohne Bankbewegung). ``transfer_mismatch`` zählt unter einer Bewegung
+        mit solchen Sätzen auch eine Zuordnung, zu der dort eine Umbuchung der App steht. ``storno_counter_mismatch``, ``legacy_cancelled_open``,
         ``receivable_mismatch`` und ``receivable_without_invoice`` zählen nur Forderungen, die die App selbst gebucht hat
         (``_app_receivable_amounts``), damit ein Import keinen Fehlalarm auslöst; ein intaktes Paar
         mit Guthaben (Zahlungen an der stornierten Rechnung) ergibt keinen Befund.
@@ -3556,8 +3615,8 @@ class InvoicePaymentsMixin:
         def euro(minor):
             return fmt_eur(from_minor(minor or 0))
 
-        # Rechnungsnummern, zu denen eine Forderung gebucht ist (``receivable_condition``),
-        # einmal gelesen – nicht je Zuordnung nachgeschlagen
+        # Was je Rechnungsnummer auf den Debitoren steht, einmal gelesen – nicht je Zuordnung nachgeschlagen: die Forderungen (``receivable_condition``)
+        # und alles außer den Zahlungen mit seinem Betrag im Soll (``receivable_twice``)
         receivable_sql, receivable_params = self._receivable_sql(cursor, alias='r')
         number_filter, number_params = '', []
         if invoice_id is not None:
@@ -3566,10 +3625,22 @@ class InvoicePaymentsMixin:
             if row is None:
                 return findings
             number_filter, number_params = ' AND r.DocumentNumber = ?', [row[0]]
-        with_receivable = {row[0] for row in conn.execute(
-            f"SELECT DISTINCT r.DocumentNumber FROM Bookings r WHERE r.BookingType = 'entry' "
-            f"AND r.DocumentNumber IS NOT NULL AND {receivable_sql}{number_filter}",
-            receivable_params + number_params)}
+        debtor_ids, payment_coas, waiting_ids, booked_ids = self._debtor_coa_ids(conn), self._get_payment_coa_ids(cursor), self._waiting_coa_ids(conn), self._booked_revenue_ids(conn)
+        marks = ','.join('?' * len(debtor_ids))
+        receivables, owed = {}, {}
+        for number, booking_id, coa, counter, amount, is_receivable in conn.execute(
+                f"SELECT r.DocumentNumber, r.ID, r.COA_ID, r.CounterCOA_ID, r.Amount, {receivable_sql} FROM Bookings r WHERE r.BookingType = 'entry' "
+                f'AND r.DocumentNumber IS NOT NULL AND (r.COA_ID IN ({marks}) OR r.CounterCOA_ID IN ({marks})){number_filter} ORDER BY r.ID',
+                [*receivable_params, *debtor_ids, *debtor_ids, *number_params]).fetchall():
+            row = (*debtor_row(debtor_ids, coa, counter, amount), booking_id)
+            if row[1] in debtor_ids or row[1] in payment_coas:
+                continue
+            if is_receivable:
+                receivables.setdefault(number, []).append(row)
+            if type(amount) is int:
+                owed.setdefault(number, []).append(row)
+        gross_of = dict(conn.execute(f'SELECT i.InvoiceNumber, i.SumGross FROM Invoices i WHERE {is_invoice}{only}', only_params))
+        with_receivable = {number for number, rows in receivables.items() if picked_receivable(rows, gross_of.get(number), waiting_ids, booked_ids)[0]}
 
         for inv, number, pay_id, bank_id, amount in conn.execute(
                 "SELECT i.ID, i.InvoiceNumber, ip.ID, ip.BookingID, ip.Amount "
@@ -3637,24 +3708,24 @@ class InvoicePaymentsMixin:
                     f'Zahlungssatz #{row_id} ({euro(amount)}) unter Bewegung #{bank_id} hat '
                     f'keine Zuordnung zur Rechnung.')
 
-        # Zugeordnet (Bankbewegungen ohne Sätze des Imports) gegen umgebucht (Sätze „Wartekonto
-        # an Erlöskonto“ der App/des Altbestands), je Rechnung vorab zusammengefasst. Zugeordnet
+        # Zugeordnet gegen umgebucht (Sätze „Wartekonto an Erlöskonto“ der App/des Altbestands, auch mit dem Konto der Forderung auf beiden Seiten: ``_payment_sides``), je Rechnung vorab
+        # zusammengefasst. Unter einer Bankbewegung mit Sätzen des Imports zählt eine Zuordnung nur, wenn dort so ein Satz zu ihr steht: Sonst hat der Import sie gebucht. Zugeordnet
         # ist, was die Zuordnungen an der Rechnung erledigen: das Geld und das Skonto (``settled_sql``)
-        marks = ','.join('?' * len(waiting))
+        moved_row = (f"(k.SourceGroup IS NULL OR k.SourceGroup = '') AND (k.COA_ID IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber IN ({','.join('?' * len(waiting))})) "
+                     f"OR {BOOKED_BEFORE.format('k.')})")
         for inv, number, paid, moved in conn.execute(
                 f"WITH paid AS (SELECT ip.InvoiceID AS InvoiceID, SUM({settled_sql('ip')}) AS Total "
-                "FROM InvoicePayments ip JOIN Bookings b ON b.ID = ip.BookingID "
-                f"WHERE b.BookingType = 'bank' AND NOT {has_source_group} "
+                "FROM InvoicePayments ip JOIN Bookings b ON b.ID = ip.BookingID JOIN Invoices n ON n.ID = ip.InvoiceID "
+                f"WHERE b.BookingType = 'bank' AND (NOT {has_source_group} "
+                f"OR EXISTS (SELECT 1 FROM Bookings k WHERE k.ParentBooking_ID = b.ID AND k.DocumentNumber = n.InvoiceNumber AND {moved_row})) "
                 "GROUP BY ip.InvoiceID), "
                 "moved AS (SELECT k.DocumentNumber AS Number, SUM(k.Amount) AS Total "
-                "FROM Bookings k JOIN ChartOfAccounts c ON c.ID = k.COA_ID "
-                "WHERE k.ParentBooking_ID IS NOT NULL AND (k.SourceGroup IS NULL OR k.SourceGroup = '') "
-                f"AND c.AccountNumber IN ({marks}) GROUP BY k.DocumentNumber) "
+                f"FROM Bookings k WHERE k.ParentBooking_ID IS NOT NULL AND {moved_row} GROUP BY k.DocumentNumber) "
                 "SELECT i.ID, i.InvoiceNumber, COALESCE(paid.Total, 0), COALESCE(moved.Total, 0) "
                 "FROM Invoices i LEFT JOIN paid ON paid.InvoiceID = i.ID "
                 "LEFT JOIN moved ON moved.Number = i.InvoiceNumber "
                 f"WHERE {is_invoice}{only} AND COALESCE(paid.Total, 0) <> COALESCE(moved.Total, 0) "
-                "ORDER BY i.InvoiceNumber", list(waiting) + only_params):
+                "ORDER BY i.InvoiceNumber", list(waiting) * 2 + only_params):
             if number in with_receivable:
                 add('transfer_mismatch', inv, number,
                     f'Zugeordnet sind {euro(paid)}, auf das Erlöskonto umgebucht {euro(moved)}.')
@@ -3780,6 +3851,31 @@ class InvoicePaymentsMixin:
                 ids = ', '.join(f'#{booking_id}' for booking_id, _amount in receivable)
                 add('receivable_mismatch', inv, number,
                     f'Die Forderung ({ids}) steht mit {euro(booked)} in den Büchern, die Rechnung lautet über {euro(gross)}.')
+        # Die Forderungen der Importe: Was ohne die Zahlungen auf den Debitoren steht, ist ein Vielfaches der Rechnung (bis auf einen Cent je Forderung; kein Satz ist höher als sie). Oder neben
+        # dem Wartekonto steht etwas, das nicht zu ihr passt: die Forderung auf einem Erfolgskonto mit einem anderen Betrag (was die Quelle dort zurückgenommen hat, ist abgezogen), nur ein Teil
+        # von ihr, oder Sätze, von denen keiner die Forderung ist
+        for inv, number, gross in conn.execute(f'SELECT i.ID, i.InvoiceNumber, i.SumGross FROM Invoices i WHERE {is_invoice}{only} ORDER BY i.InvoiceNumber', only_params).fetchall():
+            if type(gross) is not int or not gross or number not in owed:
+                continue
+            total = sum(row[2] for row in owed[number])
+            times = (total + gross // 2) // gross
+            if (times > 1 and abs(total - times * gross) <= times * PAID_RESIDUE and max(abs(row[2]) for row in owed[number]) <= abs(gross) + PAID_RESIDUE
+                    and sum(amount for _booking_id, amount in app_receivables_of(number) if type(amount) is int) in (0, gross)):
+                add('receivable_twice', inv, number,
+                    f'Die Forderung steht vielleicht {times}-mal in den Büchern ({", ".join(f"#{row[3]}" for row in owed[number])}): {euro(total)}, die Rechnung lautet über {euro(gross)}.')
+                continue
+            rows = [row for row in owed[number] if row[2] * gross > 0]                       # im Sinn der Rechnung, bei einer Gutschrift auch „Konto an Debitoren“
+            direct = [row for row in rows if row[1] in booked_ids]
+            beside = direct or [row for row in rows if row[1] not in waiting_ids]
+            if not beside:
+                continue
+            found, exact = picked_receivable(rows, gross, waiting_ids, booked_ids)
+            shared = abs(sum(row[2] for row in rows) - gross) < PAID_RESIDUE                 # erst alle zusammen ergeben die Rechnung
+            left = sum(row[2] for row in owed[number] if row[1] in booked_ids)
+            if not exact and (found is None or found[1] in booked_ids or shared) and abs(left - gross) >= PAID_RESIDUE:
+                add('receivable_differs', inv, number,
+                    f"Auf {'Erfolgskonten' if direct else 'anderen Konten'} steht die Forderung mit {euro(sum(row[2] for row in beside))} "
+                    f"({', '.join(f'#{row[3]}' for row in beside)}), die Rechnung lautet über {euro(gross)}.")
         if invoice_id is None:
             findings.extend(self._strayed_receivables(conn))
 
@@ -3943,7 +4039,7 @@ class InvoicePaymentsMixin:
                     'SELECT k.DocumentNumber, k.TaxRate, k.Amount, COALESCE(k.TaxAmount, 0) FROM Bookings k '
                     "WHERE k.Status = ? AND k.ParentBooking_ID IS NOT NULL AND (k.SourceGroup IS NULL OR k.SourceGroup = '') "
                     "AND typeof(k.Amount) = 'integer' AND typeof(COALESCE(k.TaxAmount, 0)) = 'integer' "
-                    f'AND ((k.EntryForm = ? AND k.COA_ID IN ({marks})) OR k.EntryForm = ?) '
+                    f"AND ((k.EntryForm = ? AND k.COA_ID IN ({marks})) OR {REVENUE_FORM.format('k.')} = ?) "
                     f'AND k.DocumentNumber IN (SELECT i.InvoiceNumber FROM Invoices i WHERE {flagged} AND {is_invoice}{only}) ORDER BY k.ID',
                     [PAYMENT_MARK, FORM_TRANSFER, *sorted(waiting_ids), FORM_PURPOSE_FIRST, *only_params]):
                 pct = pct_of(rate)
@@ -4006,7 +4102,7 @@ class InvoicePaymentsMixin:
                 allocations.setdefault(inv, []).append((bank_id, total))
             marked_rows = {}
             for number, bank_id, form, coa, amount, rate, tax in conn.execute(
-                    'SELECT k.DocumentNumber, k.ParentBooking_ID, k.EntryForm, k.COA_ID, k.Amount, k.TaxRate, k.TaxAmount FROM Bookings k '
+                    f"SELECT k.DocumentNumber, k.ParentBooking_ID, {REVENUE_FORM.format('k.')}, k.COA_ID, k.Amount, k.TaxRate, k.TaxAmount FROM Bookings k "
                     "WHERE k.Status = ? AND k.ParentBooking_ID IS NOT NULL AND (k.SourceGroup IS NULL OR k.SourceGroup = '') AND k.DocumentNumber IN "
                     f'(SELECT o.InvoiceNumber {pair_from} UNION SELECT s.InvoiceNumber {pair_from}) ORDER BY k.ID', [PAYMENT_MARK, *pair_args * 2]):
                 marked_rows.setdefault(number, {}).setdefault(bank_id, []).append((form, coa, amount, rate, tax))

@@ -1237,15 +1237,12 @@ class MatchingMixin:
         params = payment_coa_ids * 2 + [*ASSET_ACCOUNT_RANGE, *PL_ACCOUNT_RANGE, *PL_ACCOUNT_RANGE, *ASSET_ACCOUNT_RANGE]
         return sql, params
 
-    def _receivable_reversal_sql(self, cursor, waiting=False):
+    def _receivable_reversal_sql(self, cursor):
         """Die Bedingung „Rücknahme einer Forderung“ (``sql`` in Klammern, ``params``) für ``Bookings`` ohne Alias – die EINE Stelle für
         ``receivable_reversal_ids`` (Anzeige der Liste), die Auswahl des Editors (``_unlinked_entry_sql``) und die Forderung einer Gutschrift, wie ein Import sie
         führt (``_receivable_rows``, ``_receivable_sides``, die Prüfliste): ein eigenständiger Satz mit den
         Debitoren 10000 als Gegenkonto und positivem Betrag, einem Konto auf der anderen Seite, auf keiner Seite ein Zahlungskonto, dessen
-        Beleg-Nr. die Nummer einer Rechnung mit negativem Brutto ist. Ohne Debitorenkonto im Kontenrahmen trifft sie nichts (``(0)``). Nie NULL.
-
-        ``waiting``: nur, wenn die andere Seite den Erlös noch nicht trägt – ein Wartekonto oder ein Bestandskonto, kein anderes Erfolgskonto (``PL_ACCOUNT_RANGE``). Nur von so
-        einem Konto lässt sich der Erlös umbuchen: Die Umbuchung von einem Erlöskonto aufs Erlöskonto höbe sich in EÜR und Umsatzsteuer auf."""
+        Beleg-Nr. die Nummer einer Rechnung mit negativem Brutto ist. Ohne Debitorenkonto im Kontenrahmen trifft sie nichts (``(0)``). Nie NULL."""
         cursor.execute('SELECT ID FROM ChartOfAccounts WHERE AccountNumber = ?', (self.DEBTOR_ACCOUNT_NUMBER,))
         debtor_coa_ids = [row[0] for row in cursor.fetchall()]
         if not debtor_coa_ids:
@@ -1260,13 +1257,7 @@ class MatchingMixin:
                f" AND COALESCE(COA_ID, -1) NOT IN ({payment}) AND COALESCE(CounterCOA_ID, -1) NOT IN ({payment})"
                f" AND EXISTS (SELECT 1 FROM Invoices cancellation"
                f" WHERE cancellation.InvoiceNumber = Bookings.DocumentNumber AND cancellation.SumGross < 0)")
-        params = list(debtor_coa_ids) * 2 + payment_coa_ids * 2
-        if waiting:
-            numbers = [number for number, _name in self.OPEN_REVENUE_ACCOUNTS.values()]
-            sql += (" AND COA_ID NOT IN (SELECT ID FROM ChartOfAccounts WHERE AccountNumber BETWEEN ? AND ?"
-                    f" AND AccountNumber NOT IN ({','.join('?' * len(numbers))}))")
-            params += [*PL_ACCOUNT_RANGE, *numbers]
-        return sql + ')', params
+        return sql + ')', list(debtor_coa_ids) * 2 + payment_coa_ids * 2
 
     def get_unlinked_entry_bookings(self, around_date=None, limit=50, account_id=None, amount=None):
         """Noch keiner Bankbewegung zugeordnete Buchungssätze.
