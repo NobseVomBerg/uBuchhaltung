@@ -85,7 +85,19 @@ def test_the_start_converts_plain_tokens_without_logging_anyone_out(auth_db):
     assert [row[0] for row in rows(auth_db)] == [row[0] for row in expected]
 
 
-def test_after_the_conversion_no_plain_token_is_left_anywhere_in_the_file(auth_db):
+@pytest.fixture
+def traces_stay(monkeypatch):
+    """Was gelöscht oder überschrieben wird, bleibt in freien Bereichen der Datei stehen. Ob SQLite das tut, hängt davon ab, wie es gebaut ist (``secure_delete``)."""
+    real = auth._conn
+
+    def connect(db_path=None):
+        con = real(db_path)
+        con.execute('PRAGMA secure_delete = OFF')
+        return con
+    monkeypatch.setattr(auth, '_conn', connect)
+
+
+def test_after_the_conversion_no_plain_token_is_left_anywhere_in_the_file(auth_db, traces_stay):
     """Ein geändertes Feld lässt seinen alten Inhalt sonst in freien Bereichen der Seite stehen – und das Token gälte weiter."""
     names = [f'klartext-{number:03d}-' + 'x' * 30 for number in range(300)]
     write_plain(auth_db, *((name, 'alice', BASE + 100, 0) for name in names))
@@ -150,7 +162,7 @@ def _watching(monkeypatch, wanted):
     return state
 
 
-def test_a_later_start_catches_up_on_cleaning_the_file(auth_db, monkeypatch):
+def test_a_later_start_catches_up_on_cleaning_the_file(auth_db, traces_stay, monkeypatch):
     """Endete der Prozess nach dem Umstellen oder war die Platte voll, stehen gültige Token noch im Klartext in freien Bereichen: Der nächste Start weiß es."""
     names = [f'klartext-{number:03d}-' + 'x' * 30 for number in range(60)]
     write_plain(auth_db, *((name, 'alice', BASE + 100, 0) for name in names))
