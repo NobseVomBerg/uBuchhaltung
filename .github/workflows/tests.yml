@@ -78,7 +78,8 @@ jobs:
             [ "$(health)" = healthy ] || fail 'wird nicht gesund'
             curl -sSfL -o /dev/null http://127.0.0.1:2824/ || fail 'antwortet von außen nicht'
             [ "$(docker exec "$name" stat -c %u /proc/1)" = 1000 ] || fail 'läuft nicht als App-Benutzer'
-            docker exec --user 1000 "$name" sh -c 'command -v 7zz && test -w /app/data' || fail '7-Zip fehlt, oder der Datenordner ist nicht beschreibbar'
+            docker exec --user 1000 "$name" test -w /app/data || fail 'kann den Datenordner nicht beschreiben'
+            docker exec --user 1000 "$name" python -c 'from importers.document_parser import _find_sevenzip as find; print(find()); assert find()' || fail 'findet kein 7-Zip'
             docker exec --user 1000 "$name" sh -c '! find /app -path /app/data -prune -o -writable -print | grep .' || fail 'kann den Programmcode ändern'
             docker stop "$name"
             [ "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0 ] || fail 'endet nicht geordnet'

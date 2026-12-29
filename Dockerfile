@@ -4,7 +4,7 @@
 FROM python:3.13-slim
 
 # 7-Zip für Datensicherung (.7zip) und Log-Kompression; ohne 7-Zip fiele die
-# App auf .zip/.gz zurück. Das Debian-Paket "7zip" liefert das Binary 7zz.
+# App auf .zip/.gz zurück. Das Debian-Paket "7zip" liefert 7z.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends 7zip \
     && rm -rf /var/lib/apt/lists/*
