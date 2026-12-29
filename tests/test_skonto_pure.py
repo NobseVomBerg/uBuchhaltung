@@ -30,6 +30,7 @@ from db.invoice_payments import (PAYMENT_MARK, SKONTO_ACCOUNT_NUMBERS, SKONTO_AC
 from export.einvoice_model import skonto_amount
 from money import fmt_eur, from_minor, round_minor, tax_from_gross
 from tests.document_helpers import add_contacts, add_document
+from tests.shortcuts import link_payment
 
 SEED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'seed_data', 'chart_of_accounts_skr04.json')
 CENT = 100                                  # eine Minor Unit ist 0,0001 €, ein Cent 100 Minor Units
@@ -330,7 +331,7 @@ def _paid_with(db, amount_paid, skonto):
     own, customer = add_contacts(db)
     invoice = add_document(db, '26R100', 'invoice', own, customer, status='sent')
     bank = db.insert_booking('2026-07-01', amount_paid, booking_type='bank')
-    db.link_invoice_to_transaction(invoice, bank, amount_paid)
+    link_payment(db, invoice, bank, amount_paid)
     with closing(sqlite3.connect(db.db_name)) as con:
         con.execute('UPDATE InvoicePayments SET SkontoAmount = ?', (skonto,))
         con.commit()

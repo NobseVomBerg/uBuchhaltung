@@ -205,11 +205,6 @@ def restorable_backups(user_dir):
     return [entry for entry in downloadable_backups(user_dir) if entry.kind == 'archive' and DAMAGED_MARK not in entry.name]
 
 
-def list_backups(user_dir):
-    """Die Namen aus :func:`restorable_backups`."""
-    return [entry.name for entry in restorable_backups(user_dir)]
-
-
 # So heißt ein Archiv oder eine aufgehobene Datenbank, bis sie vollständig ist. Nur die eigenen Reste räumt die nächste Sicherung weg (``.tmp`` hängt 7-Zip an) –
 # nie die Teildatei einer Programm-Umstellung
 PART_SUFFIX = '.part'
@@ -1156,7 +1151,7 @@ def _plain_name(name):
 
 
 def downloadable_backups(user_dir):
-    """Was in backup/ zum Herunterladen angeboten wird, neueste zuerst: die Archive der Datensicherung (wie ``list_backups``),
+    """Was in backup/ zum Herunterladen angeboten wird, neueste zuerst: die Archive der Datensicherung,
     die Kopien der Datenbank vor einer Programm-Umstellung und beim Zurückspielen ersetzte Datenbanken – nur reguläre Dateien, nie ein Ordner (restore_*, replaced_*)
     oder ein Link. backup/ wird dabei nicht angelegt (fehlt der Ordner, ist die Liste leer)."""
     try:

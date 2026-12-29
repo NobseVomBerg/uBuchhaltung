@@ -30,10 +30,9 @@ from urllib.parse import urlencode
 import pytest
 
 from server.app import parse_form
-from server.handlers import (
-    _plan_split_rows, _save_split_rows, _write_split_rows, handle_add_transaction,
-)
+from server.handlers import _plan_split_rows, handle_add_transaction
 from server.pages_transactions import PageTransactions
+from tests.shortcuts import save_split_rows, write_split_rows
 
 IBAN_ONE = 'DE89370400440532013000'      # Test-IBANs aus tests/check_anonymized.py
 IBAN_TWO = 'DE02200505501015871393'
@@ -921,7 +920,7 @@ def test_plan_split_rows_with_an_invalid_number_raises_and_writes_nothing(world,
 
 def _edited_post_with_a_new_row_and_the_second_row_removed(w, booking):
     # Die entfernte Zeile ist im Editor entstanden, also ohne Quellklammer – nur so wird sie gelöscht;
-    # ein importierter Satz wird nur abgehängt (``Database.remove_split_row``, test_split_editor_removal.py)
+    # ein importierter Satz wird nur abgehängt (``Database._remove_split_row_in``, test_split_editor_removal.py)
     with closing(w.db._get_connection()) as conn:
         conn.execute('UPDATE Bookings SET SourceGroup = NULL WHERE ID = ?', (booking.second,))
         conn.commit()
@@ -951,7 +950,7 @@ def test_write_split_rows_writes_the_plan_and_removes_dropped_rows(world):
     planned = _plan_split_rows(*_plan_args(w, booking, post))
     table_before = _table(w.db)
 
-    _write_split_rows(w.db, booking.bank, planned)
+    write_split_rows(w.db, booking.bank, planned)
 
     assert _table(w.db) != table_before
     _assert_plan_was_written(w, booking)
@@ -962,7 +961,7 @@ def test_save_split_rows_plans_and_writes(world):
     booking = _bank_with_two_children(w)
     post = _edited_post_with_a_new_row_and_the_second_row_removed(w, booking)
 
-    _save_split_rows(*_plan_args(w, booking, post))
+    save_split_rows(*_plan_args(w, booking, post))
 
     _assert_plan_was_written(w, booking)
 
@@ -975,7 +974,7 @@ def test_save_split_rows_with_an_invalid_number_writes_nothing(world):
     table_before = _table(w.db)
 
     with pytest.raises(ValueError):
-        _save_split_rows(*_plan_args(w, booking, post))
+        save_split_rows(*_plan_args(w, booking, post))
 
     assert _table(w.db) == table_before
 

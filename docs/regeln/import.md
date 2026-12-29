@@ -187,7 +187,7 @@
 ### Duplikate
 
 - **Die Zahl der Duplikate** je Schlüssel (Konto + Buchungsdatum + Betrag) ist die Zählung, **ohne Text**: `n = min(Umsätze der Datei, nicht erzwungene Bestandszeilen)` (Bestand:
-  `Database.bank_stock`, dieselbe Bedingung wie `check_booking_exists`), je Datei. Der Bestand enthält, was frühere Dateien desselben Laufs angelegt haben; über mehrere
+  `Database.bank_stock`: gleiches Datum, gleicher Betrag, gleiches Konto), je Datei. Der Bestand enthält, was frühere Dateien desselben Laufs angelegt haben; über mehrere
   Dateien gilt das Maximum, nicht die Summe. Eine Zeile, die dieser Lauf mit `force` angelegt hat, zählt dafür nicht. „Alle importieren“ (`handle_confirm_import`) =
   Einzelimporte nacheinander; die Vorschau (`build_import_preview`) rechnet dasselbe ohne Schreiben. Die Zählung hat EINE Stelle, `import_preview.classify_duplicates` (Vorschau,
   Import und die Prüfung von `force`; Quelle `db` vor `upload`). **Die Bankreferenz ändert die Zahl nie:** Von selbst wird nie mehr angelegt, als die Zählung erlaubt; ein anderes
@@ -332,7 +332,7 @@ Lesen, Wiedererkennen und Zuordnen stehen rein in `db/wiso_text.py`, geschrieben
   Schlüssel: nur wo `DatevKey` leer ist, nur bei genauem Treffer, nur bei gleichem Steuersatz (`datev_no_key_marked`; `datev_key_rate_mismatches`
   zählt nur echte Schlüssel). Fehlt die Spalte, bleibt der Satz unberührt. Die 0 gilt für einen echten Schlüssel als leer: Nennt die Quelle später
   einen, ersetzt er sie am wiedererkannten Satz (`datev_keys_filled`). Bekommt ein Satz mit 0 sein Konto oder seinen Steuersatz erst nachträglich
-  (`backfill_booking_fields`), fällt sie.
+  (`_backfill_in`), fällt sie.
 - **Schlüssel aus der Zahlung:** Ist am Satz keiner gespeichert, trägt aber die ZAHLUNG des Satzes einen Steuerschlüssel (`PAYMENTID` →
   `MOV_PAYMENTS.TAXKEYNO`, `WisoBooking.payment_tax_key`), schreibt die Quelle für bestimmte Paare aus diesem Steuerschlüssel und dem
   Buchungsschlüssel des Satzes (`POSTINGKEYNO`, `WisoBooking.posting_key`) doch einen BU-Schlüssel in den Stapel. Der Import schreibt ihn dann

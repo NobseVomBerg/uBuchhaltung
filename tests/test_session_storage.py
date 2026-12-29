@@ -69,7 +69,7 @@ def test_what_stands_in_the_file_opens_no_session(auth_db):
     auth.create_session('alice', db_path=auth_db, now=BASE)
     in_the_file = rows(auth_db)[0][0]
     assert auth.use_session(in_the_file, auth_db, now=BASE) == (None, None, False)
-    assert auth.get_session_user(in_the_file, auth_db) is None
+    assert auth.use_session(in_the_file, auth_db)[0] is None
     auth.delete_session(in_the_file, auth_db)
     assert len(rows(auth_db)) == 1
 
@@ -384,7 +384,8 @@ def test_a_lost_race_for_the_first_setup_changes_no_setting(monkeypatch):
 def test_the_last_administrator_stays_whoever_asks_at_the_same_time(write):
     for _attempt in range(5):
         for name in ('anton', 'berta'):
-            if not auth.has_any_user() or not auth.user_exists(name):
+            auth.init_auth_db()
+            if not auth.user_exists(name):
                 auth.create_user(name, PASSWORD)
             auth.set_admin(name, True)
         results = _together(lambda: write('anton'), lambda: write('berta'))

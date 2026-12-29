@@ -38,6 +38,7 @@ from server.pages_transactions import PageTransactions
 from tests.datev_helpers import confirmed_export
 from tests.document_helpers import make_books, post_json
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import link_payment, receivable_booking
 
 RANGE = ('2026-01-01', '2026-12-31')
 
@@ -333,7 +334,7 @@ def test_closing_part_after_a_legacy_partial_payment_takes_only_the_remaining_ta
     der Rest über die neue Funktion bekommt nur, was an der Rechnungssteuer noch fehlt."""
     inv = _sent(db, 'R-ALT', 119.00)                                    # 19,00 USt
     old_bank = _bank(db, acct, 50.00)
-    db.link_invoice_to_transaction(inv, old_bank, 50.00)
+    link_payment(db, inv, old_bank, 50.00)
     for coa, counter, tax in ((1800, 10000, None), (4405, 4400, 7.98)):
         db.insert_booking('2026-02-01', 50.00, coa_id=_coa(db, coa), counter_coa_id=_coa(db, counter),
                           booking_type='entry', parent_booking_id=old_bank, tax_rate=0.19 if tax else None,
@@ -385,7 +386,7 @@ def test_overpayment_leaves_the_rest_free_as_credit(db, acct):
 def test_rate_without_waiting_account_books_one_revenue_row_over_the_allocation(db, acct):
     # Für 5 % gibt es kein Standard-Erlöskonto; der Nutzer wählt eines (4400)
     inv = _sent(db, 'R-5B', 210.00, rate=0.05)                   # kein Wartekonto → keine Forderung
-    assert db.get_receivable_booking(inv) is None
+    assert receivable_booking(db, inv) is None
     bank = _bank(db, acct, 400.00, date='2026-02-02')
 
     _assign(db, inv, bank, amount=100.00, revenue_coa_id=_coa(db, 4400))
@@ -438,7 +439,7 @@ def test_rate_without_a_revenue_account_is_refused_without_a_choice(db, acct, ra
 def test_chosen_revenue_account_books_one_row_with_the_tax_share(db, acct, rate, gross, number):
     coa = _revenue_account(db, number, 'Erlöse zum Satz')
     inv = _sent(db, 'R-CHOICE', gross, rate=rate)
-    assert db.get_receivable_booking(inv) is None                # kein Wartekonto zu diesem Satz
+    assert receivable_booking(db, inv) is None                # kein Wartekonto zu diesem Satz
     bank = _bank(db, acct, gross)
     tax = Decimal(str(round(gross - 100.00, 2)))                 # 100,00 netto
 
@@ -627,7 +628,7 @@ def test_a_wiso_assignment_on_a_bank_account_teaches_nothing(db, acct):
     wiso_payment = db.insert_booking('2026-01-15', 119.00, coa_id=_coa(db, 1800),
                                      counter_coa_id=_coa(db, 10000), booking_type='entry',
                                      document_number='R-W1')
-    db.link_invoice_to_transaction(old, wiso_payment, 119.00)
+    link_payment(db, old, wiso_payment, 119.00)
     assert db.resolve_revenue_coa(0.19) == _coa(db, 4400)
 
     inv, bank = _sent(db, 'R-W2', 119.00), _bank(db, acct, 119.00)
@@ -1131,12 +1132,12 @@ def test_removing_a_payment_removes_its_rows_and_reopens_the_invoice(db, acct, o
     inv = _sent(db, 'R-RM', 119.00, due=yesterday() if overdue else '2099-12-31')
     bank = _bank(db, acct, 119.00)
     payment_id = _assign(db, inv, bank)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
 
     db.unassign_invoice_payment(payment_id)
 
     assert _children(db, bank) == [] and db.get_invoice_payments(inv) == []
-    assert db.get_receivable_booking(inv) == receivable                  # die Forderung bleibt
+    assert receivable_booking(db, inv) == receivable                  # die Forderung bleibt
     assert _invoice_state(db, inv) == (expected_status, 119)
     assert _euer(db) == {} and _balance(db, 10000) == 119
     assert db.get_booking_unallocated_amount(bank) == 119
@@ -1205,7 +1206,7 @@ def test_legacy_rows_without_the_mark_are_never_deleted_with_an_assignment(db, a
                                counter_coa_id=_coa(db, 10000), booking_type='entry',
                                parent_booking_id=bank, text='Zahlung zu Re. R-OLD',
                                document_number='R-OLD')
-    db.link_invoice_to_transaction(inv, bank, 119.00)
+    link_payment(db, inv, bank, 119.00)
     payment_id = db.get_invoice_payments(inv)[0][0]
 
     db.unassign_invoice_payment(payment_id)
@@ -1264,7 +1265,7 @@ def test_delete_route_handler_removes_the_assignment_with_its_rows(db, acct, mon
 
 def test_deleting_the_bank_movement_keeps_an_adopted_receivable(db, acct):
     inv = _sent(db, 'R-ADOPT', 119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     bank = _bank(db, acct, 119.00)
     _adopt(db, receivable, bank)
 
@@ -1278,7 +1279,7 @@ def test_deleting_the_bank_movement_keeps_an_adopted_receivable(db, acct):
 
 def test_deleting_the_bank_movement_removes_the_assignment_and_reopens_the_receivable(db, acct):
     inv = _sent(db, 'R-DEL', 119.00, due=yesterday())
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     bank = _bank(db, acct, 119.00)
     _assign(db, inv, bank)
     _adopt(db, receivable, bank)                    # zusätzlich der Altbestand-Zustand
@@ -1310,7 +1311,7 @@ def test_deleting_an_entry_with_its_own_assignment_recalculates_the_invoice(db):
     """Altbestand „Zahlung verbuchen“ ohne Konto: ein Satz mit eigener Zuordnung."""
     inv = _sent(db, 'R-ENT', 119.00)
     entry = db.insert_booking('2026-02-01', 119.00, coa_id=_coa(db, 4400), booking_type='entry')
-    db.link_invoice_to_transaction(inv, entry, 119.00)
+    link_payment(db, inv, entry, 119.00)
     assert _invoice_state(db, inv) == ('paid', 0)
 
     db.delete_transaction(entry)
@@ -1322,7 +1323,7 @@ def test_deleting_an_entry_with_its_own_assignment_recalculates_the_invoice(db):
 
 def test_auto_link_never_adopts_the_receivable(db, acct):
     inv = _sent(db, 'R-AUTO', 119.00, invoice_date='2026-03-20')
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     bank = _bank(db, acct, 119.00, date='2026-03-20', recipient='Käufer AG')
 
     result = db.link_bank_to_entries()
@@ -1343,7 +1344,7 @@ def test_auto_link_never_adopts_the_receivable_as_part_of_a_document_group(db, a
     """Forderung und Zahlungssätze desselben Belegs am selben Tag (WISO): die Sätze werden
     verknüpft, die Forderung nicht."""
     inv = _sent(db, 'R-GRP', 119.00, invoice_date='2026-03-20')
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     bank = _bank(db, acct, 119.00, date='2026-03-20', recipient='Anderer Name')
     for coa, counter, text in ((1800, 10000, 'Zahlung zu Re. R-GRP'),
                                (4405, 4400, 'Umb. zu Re. R-GRP')):
@@ -1527,14 +1528,14 @@ def test_contact_page_shows_unsent_invoices_apart_from_the_balance(db, acct):
 def test_inconsistency_check_reports_every_category(db, acct):
     """Je Zustand, den die alten Wege hinterlassen haben, die erwartete Kategorie – und nur
     für die Rechnung, die ihn trägt. Die Zustände entstehen per Roh-SQL bzw. über den
-    WISO-Weg (``link_invoice_to_transaction``), nicht über die neue Zuordnung."""
+    WISO-Weg (``_link_payment``), nicht über die neue Zuordnung."""
     # R-A: Zuordnung ohne „Bank an Debitoren“; nichts auf das Erlöskonto umgebucht
     a = _sent(db, 'R-A', 119.00)
-    db.link_invoice_to_transaction(a, _bank(db, acct, 119.00), 119.00)
+    link_payment(db, a, _bank(db, acct, 119.00), 119.00)
     # R-B: die Forderung hängt an einer Bankbewegung
     b = _sent(db, 'R-B', 119.00)
     bank_b = _bank(db, acct, 119.00, date='2026-02-02')
-    _adopt(db, db.get_receivable_booking(b), bank_b)
+    _adopt(db, receivable_booking(db, b), bank_b)
     # R-C: Zahlungssatz unter einer Bankbewegung, zu dem es keine Zuordnung gibt
     _sent(db, 'R-C', 119.00)
     bank_c = _bank(db, acct, 119.00, date='2026-02-03')
@@ -1544,7 +1545,7 @@ def test_inconsistency_check_reports_every_category(db, acct):
     # R-D: Zuordnung hängt an einem Buchungssatz statt an einer Bankbewegung
     d = _sent(db, 'R-D', 119.00)
     entry = db.insert_booking('2026-02-04', 119.00, coa_id=_coa(db, 4400), booking_type='entry')
-    db.link_invoice_to_transaction(d, entry, 119.00)
+    link_payment(db, d, entry, 119.00)
     # R-E: dasselbe Paar doppelt zugeordnet (und AmountDue nicht nachgezogen)
     e = _sent(db, 'R-E', 238.00)
     bank_e = _bank(db, acct, 238.00, date='2026-02-05')
@@ -1558,7 +1559,7 @@ def test_inconsistency_check_reports_every_category(db, acct):
     con.close()
     # R-F: Zuordnung auf einen Ausgang
     f = _sent(db, 'R-F', 119.00)
-    db.link_invoice_to_transaction(f, _bank(db, acct, -119.00, date='2026-02-06'), 119.00)
+    link_payment(db, f, _bank(db, acct, -119.00, date='2026-02-06'), 119.00)
     # R-G: offener Rest passt nicht zu den Zuordnungen
     g = _sent(db, 'R-G', 119.00)
     con = sqlite3.connect(db.db_name)
@@ -1600,7 +1601,7 @@ def test_inconsistency_check_reports_every_category(db, acct):
 
 def test_inconsistency_check_changes_nothing(db, acct):
     a = _sent(db, 'R-A', 119.00, status='finalized')
-    db.link_invoice_to_transaction(a, _bank(db, acct, 119.00), 119.00)
+    link_payment(db, a, _bank(db, acct, 119.00), 119.00)
     tables = ('Bookings', 'InvoicePayments', 'Invoices')
 
     def snapshot():
@@ -1613,7 +1614,7 @@ def test_inconsistency_check_changes_nothing(db, acct):
 
 def test_inconsistency_hint_and_list_are_shown_and_escaped(db, acct):
     inv = _sent(db, 'R-<b>', 119.00, status='finalized')
-    db.link_invoice_to_transaction(inv, _bank(db, acct, 119.00), 119.00)
+    link_payment(db, inv, _bank(db, acct, 119.00), 119.00)
 
     page = PageInvoice(db, {}, inv)
     assert 'Zahlungszuordnung prüfen' in page
@@ -1762,13 +1763,13 @@ def test_link_invoice_to_transaction_still_takes_signed_amounts_without_children
     inv = _invoice(db, 'W-1', 119.00, status='paid')
     entry = db.insert_booking('2026-02-01', 119.00, coa_id=_coa(db, 1800),
                               counter_coa_id=_coa(db, 10000), booking_type='entry')
-    db.link_invoice_to_transaction(inv, entry, 119.00)
-    db.link_invoice_to_transaction(inv, db.insert_booking('2026-02-02', -119.00, booking_type='entry'),
+    link_payment(db, inv, entry, 119.00)
+    link_payment(db, inv, db.insert_booking('2026-02-02', -119.00, booking_type='entry'),
                                    -119.00)
     assert _invoice_state(db, inv) == ('sent', 119)           # Zahlung und Storno heben sich auf
     assert _count(db) == 2                                     # und es entstehen keine neuen Sätze
     with pytest.raises(ValueError):
-        db.link_invoice_to_transaction(inv, entry, 1.00)           # dasselbe Paar nicht zweimal
+        link_payment(db, inv, entry, 1.00)           # dasselbe Paar nicht zweimal
     assert len(db.get_invoice_payments(inv)) == 2
 
 
@@ -1785,7 +1786,7 @@ def _cancel(db, invoice_id):
 
 
 def _end_state(db, invoice_id, number):
-    return (_invoice_state(db, invoice_id), db.get_receivable_booking(invoice_id),
+    return (_invoice_state(db, invoice_id), receivable_booking(db, invoice_id),
             _raw(db, 'SELECT COUNT(*) FROM Bookings WHERE DocumentNumber = ?', number)[0][0],
             _raw(db, 'SELECT COUNT(*) FROM InvoicePayments WHERE InvoiceID = ?', invoice_id)[0][0])
 
@@ -1800,10 +1801,10 @@ def test_cancelling_and_removing_the_last_payment_end_in_the_same_state_in_every
     _assign(db, c, bc)
 
     _cancel(db, a)                                   # A: erst stornieren …
-    assert db.get_receivable_booking(a) is not None  # … die Forderung bleibt (Teilzahlung)
+    assert receivable_booking(db, a) is not None  # … die Forderung bleibt (Teilzahlung)
     db.unassign_invoice_payment(pa)                  # … dann die Zahlung entfernen
     db.unassign_invoice_payment(pb)                  # B: erst die Zahlung entfernen …
-    assert db.get_receivable_booking(b) is not None  # … die Forderung bleibt (offen)
+    assert receivable_booking(db, b) is not None  # … die Forderung bleibt (offen)
     _cancel(db, b)                                   # … dann stornieren
     _cancel(db, c)                                   # C: stornieren, dann die Bewegung löschen
     db.delete_transaction(bc)
@@ -1825,7 +1826,7 @@ def test_the_receivable_of_a_cancelled_invoice_stays_while_another_payment_remai
     _cancel(db, inv)
 
     db.unassign_invoice_payment(p1)
-    assert db.get_receivable_booking(inv) is not None            # eine Zahlung bleibt
+    assert receivable_booking(db, inv) is not None            # eine Zahlung bleibt
     db.unassign_invoice_payment(p2)
 
     assert _end_state(db, inv, 'R-ORD-D') == (('cancelled', Decimal('119')), None, 0, 0)
@@ -1840,7 +1841,7 @@ def test_the_receivable_goes_with_the_last_payment_of_an_invoice_that_is_not_sen
 
     db.unassign_invoice_payment(payment)
 
-    assert db.get_receivable_booking(inv) is None
+    assert receivable_booking(db, inv) is None
 
 
 def test_the_receivable_of_a_sent_invoice_survives_removing_its_last_payment(db, acct):
@@ -1849,7 +1850,7 @@ def test_the_receivable_of_a_sent_invoice_survives_removing_its_last_payment(db,
 
     db.unassign_invoice_payment(payment)
 
-    assert db.get_receivable_booking(inv) is not None and _invoice_state(db, inv)[0] == 'sent'
+    assert receivable_booking(db, inv) is not None and _invoice_state(db, inv)[0] == 'sent'
 
 
 # ── A4: Steuer des schließenden Teils bei Altbestand ─────────────────────────
@@ -1859,7 +1860,7 @@ def _legacy_partial(db, acct, number, document_number, two_rows=True):
     Steuer 7,98 (der anteiligen von 19,00). Returns die Rechnung."""
     inv = _sent(db, number, 119.00)                                    # 19,00 USt
     bank = _bank(db, acct, 50.00)
-    db.link_invoice_to_transaction(inv, bank, 50.00)
+    link_payment(db, inv, bank, 50.00)
     rows = ([(1800, 10000, None), (4405, 4400, 7.98)] if two_rows else [(4400, 1800, 7.98)])
     for coa, counter, tax in rows:
         db.insert_booking('2026-02-01', 50.00, coa_id=_coa(db, coa), counter_coa_id=_coa(db, counter),
@@ -1912,7 +1913,7 @@ def test_a_wiso_reversal_with_the_invoice_number_is_not_taken_for_the_receivable
     inv = _invoice(db, 'R-STO', 119.00)                                # versendet, ohne Forderung
     db.insert_booking('2026-02-01', 119.00, coa_id=_coa(db, 10000), counter_coa_id=_coa(db, 1800),
                       booking_type='entry', document_number='R-STO')
-    assert db.get_receivable_booking(inv) is None
+    assert receivable_booking(db, inv) is None
     bank = _bank(db, acct, 119.00)
 
     _assign(db, inv, bank)
@@ -1927,7 +1928,7 @@ def test_the_real_receivable_is_found_even_behind_a_reversal_with_the_same_numbe
                                document_number='R-STO2')               # die kleinere ID
     receivable = db.ensure_receivable_booking(inv)
     assert receivable is not None and receivable != storno
-    assert db.get_receivable_booking(inv) == receivable
+    assert receivable_booking(db, inv) == receivable
     bank = _bank(db, acct, 119.00)
 
     _assign(db, inv, bank)
@@ -2036,7 +2037,7 @@ def test_a_credit_note_keeps_exactly_one_receivable_over_every_status_change(db)
     Entwurf entfernt keine."""
     inv = _sent(db, 'GS-1', -119.00)
     assert _receivable_rows(db, 'GS-1') == [(_coa(db, 10000), _coa(db, 4405), -1190000)]
-    assert db.get_receivable_booking(inv) is not None
+    assert receivable_booking(db, inv) is not None
 
     for status in ('overdue', 'sent', 'paid', 'sent', 'overdue', 'sent'):
         db.update_invoice_status(inv, status)
@@ -2055,7 +2056,7 @@ def test_a_credit_note_keeps_exactly_one_receivable_over_every_status_change(db)
 
 def test_auto_link_never_adopts_the_receivable_of_a_credit_note(db, acct):
     inv = _sent(db, 'GS-AUTO', -119.00, invoice_date='2026-03-20')
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     assert receivable is not None
     refund = _bank(db, acct, -119.00, date='2026-03-20', recipient='Käufer AG')
 
@@ -2069,7 +2070,7 @@ def test_auto_link_never_adopts_the_receivable_of_a_credit_note(db, acct):
 
 def test_deleting_a_movement_keeps_the_receivable_of_a_credit_note(db, acct):
     inv = _sent(db, 'GS-DEL', -119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     refund = _bank(db, acct, -119.00)
     _adopt(db, receivable, refund)
     assert [f['category'] for f in db.find_payment_inconsistencies(inv)
@@ -2088,7 +2089,7 @@ def test_a_negative_10000_row_without_a_matching_credit_note_is_not_a_receivable
     Rechnung ist keine Forderung (10000 steht dort im Haben): Sie geht mit ihrer Bewegung und ist
     ein Editor-Kandidat."""
     inv = _sent(db, 'R-POSITIV', 119.00)
-    real = db.get_receivable_booking(inv)
+    real = receivable_booking(db, inv)
     bank = _bank(db, acct, 100.00)
     attached = db.insert_booking('2026-02-01', -100.00, coa_id=_coa(db, 10000),
                                  counter_coa_id=_coa(db, 4400), booking_type='entry',
@@ -2096,7 +2097,7 @@ def test_a_negative_10000_row_without_a_matching_credit_note_is_not_a_receivable
     loose = db.insert_booking('2026-02-02', -50.00, coa_id=_coa(db, 10000),
                               counter_coa_id=_coa(db, 4400), booking_type='entry',
                               document_number='OHNE-RECHNUNG')
-    assert db.get_receivable_booking(inv) == real                        # die echte, nicht die verirrte
+    assert receivable_booking(db, inv) == real                        # die echte, nicht die verirrte
     assert loose in [c[0] for c in db.get_unlinked_entry_bookings()]
     assert [f for f in db.find_payment_inconsistencies() if f['category'] == 'receivable_attached'] == []
 
@@ -2122,7 +2123,7 @@ def _discount_case(db, acct):
 
 def test_a_discount_row_is_deleted_with_its_movement_and_the_receivable_stays(db, acct):
     inv, bank, pay, discount = _discount_case(db, acct)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
 
     db.delete_transaction(bank)
 
@@ -2137,7 +2138,7 @@ def test_the_check_list_does_not_report_a_discount_row_as_an_attached_receivable
     assert [f for f in db.find_payment_inconsistencies() if f['category'] == 'receivable_attached'] == []
 
     # Die echte Forderung unter einer Bewegung wird dagegen weiter gemeldet
-    _adopt(db, db.get_receivable_booking(inv), bank)
+    _adopt(db, receivable_booking(db, inv), bank)
     assert [f['category'] for f in db.find_payment_inconsistencies(inv)
             if f['category'] == 'receivable_attached'] == ['receivable_attached']
 
@@ -2148,14 +2149,14 @@ def test_a_standalone_discount_row_is_a_candidate_for_linking_but_the_receivable
                                  counter_coa_id=_coa(db, 10000), booking_type='entry',
                                  document_number='R-SKO2', text='Skonto')
     candidates = [c[0] for c in db.get_unlinked_entry_bookings()]
-    assert discount in candidates and db.get_receivable_booking(inv) not in candidates
+    assert discount in candidates and receivable_booking(db, inv) not in candidates
 
 
 # ── Stufe 7: erst auflösen, wenn die Zahlungen die Forderung ausgleichen ─────
 
 def test_auto_link_resolves_the_receivable_only_when_the_payments_cover_it(db, acct):
     inv = _sent(db, 'R-S7', 119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     first, second = _bank(db, acct, 50.00), _bank(db, acct, 69.00, date='2026-02-02')
 
     _assign(db, inv, first)
@@ -2174,7 +2175,7 @@ def test_auto_link_resolves_the_receivable_only_when_the_payments_cover_it(db, a
 def test_removing_a_payment_keeps_the_receivable_resolved_while_the_rest_still_covers_it(db, acct):
     """Eine Überzahlung über zwei Zuordnungen: Fällt die kleinere weg, deckt die andere weiter."""
     inv = _sent(db, 'R-S7B', 119.00)
-    receivable = db.get_receivable_booking(inv)
+    receivable = receivable_booking(db, inv)
     big = _bank(db, acct, 119.00)
     _assign(db, inv, big)
     db.link_bank_to_entries()
@@ -2194,7 +2195,7 @@ def test_removing_a_payment_keeps_the_receivable_resolved_while_the_rest_still_c
 
 def _wiso_like_books(db, acct):
     """Das, was der WISO-Import hinterlässt: Sätze mit Quellklammer (``SourceGroup``) und
-    Zuordnungen über ``link_invoice_to_transaction`` – eine Überweisung und eine Barzahlung ohne
+    Zuordnungen über ``_link_payment`` – eine Überweisung und eine Barzahlung ohne
     Bankbewegung. Alles bezahlt, nichts davon hat die App selbst gebucht."""
     banked = _invoice(db, 'W-1', 119.00, status='paid')
     db.insert_booking('2026-01-01', 119.00, coa_id=_coa(db, 10000), counter_coa_id=_coa(db, 4400),
@@ -2206,7 +2207,7 @@ def _wiso_like_books(db, acct):
     transfer = db.insert_booking('2026-01-15', 119.00, coa_id=_coa(db, 4405),
                                  counter_coa_id=_coa(db, 4400), booking_type='entry',
                                  parent_booking_id=bank, document_number='W-1')
-    db.link_invoice_to_transaction(banked, bank, 119.00)
+    link_payment(db, banked, bank, 119.00)
 
     cash = _invoice(db, 'W-2', 50.00, status='paid')
     db.insert_booking('2026-01-02', 50.00, coa_id=_coa(db, 10000), counter_coa_id=_coa(db, 4400),
@@ -2214,7 +2215,7 @@ def _wiso_like_books(db, acct):
     cash_payment = db.insert_booking('2026-01-20', 50.00, coa_id=_coa(db, 1600),
                                      counter_coa_id=_coa(db, 10000), booking_type='entry',
                                      document_number='W-2')
-    db.link_invoice_to_transaction(cash, cash_payment, 50.00)
+    link_payment(db, cash, cash_payment, 50.00)
     # Eine Überweisung, deren Zahlungssatz keine Beleg-Nr. trägt: Den „Satz Bank an Debitoren“
     # findet die Prüfung nicht über die Nummer – die Quellklammer sagt, dass er dem Import gehört
     nameless = _invoice(db, 'W-3', 80.00, status='paid')
@@ -2224,7 +2225,7 @@ def _wiso_like_books(db, acct):
     nameless_payment = db.insert_booking('2026-01-25', 80.00, coa_id=_coa(db, 1800),
                                          counter_coa_id=_coa(db, 10000), booking_type='entry',
                                          parent_booking_id=bank3)
-    db.link_invoice_to_transaction(nameless, bank3, 80.00)
+    link_payment(db, nameless, bank3, 80.00)
     for row in (settlement, transfer, cash_payment, nameless_payment):
         _exec(db, "UPDATE Bookings SET SourceGroup = 'WISO-1' WHERE ID = ?", row)
     return banked, cash, nameless, nameless_payment
@@ -2260,7 +2261,7 @@ def test_settlement_rows_without_a_receivable_are_reported(db, acct):
     _assign(db, inv, bank)
     assert db.find_payment_inconsistencies() == []
 
-    _delete_past_the_app(db, db.get_receivable_booking(inv))            # an der App vorbei: Sie löscht die Forderung nicht, solange Zahlungen an ihr hängen
+    _delete_past_the_app(db, receivable_booking(db, inv))            # an der App vorbei: Sie löscht die Forderung nicht, solange Zahlungen an ihr hängen
 
     findings = db.find_payment_inconsistencies()
     assert [(f['category'], f['invoice_number']) for f in findings] == [
@@ -2272,7 +2273,7 @@ def test_settlement_rows_without_a_receivable_are_reported(db, acct):
 def test_a_receivable_that_is_only_a_reversal_does_not_count_as_a_receivable(db, acct):
     inv = _sent(db, 'R-NOREC2', 119.00)
     _assign(db, inv, _bank(db, acct, 119.00))
-    _delete_past_the_app(db, db.get_receivable_booking(inv))
+    _delete_past_the_app(db, receivable_booking(db, inv))
     db.insert_booking('2026-02-02', 119.00, coa_id=_coa(db, 10000), counter_coa_id=_coa(db, 1800),
                       booking_type='entry', document_number='R-NOREC2')  # Storno: 10000 im Soll, aber Bank
 
@@ -2299,7 +2300,7 @@ def _legacy_revenue_case(db, acct, variant):
     if variant == 'source_group':
         _exec(db, "UPDATE Bookings SET SourceGroup = 'G-1' WHERE ID = ?", row)
     if variant == 'with_assignment':
-        db.link_invoice_to_transaction(inv, bank, 119.00)
+        link_payment(db, inv, bank, 119.00)
     if variant == 'quote_number':
         _exec(db, "UPDATE Invoices SET DocumentType = 'quote' WHERE ID = ?", inv)
     return inv, row

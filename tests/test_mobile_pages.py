@@ -231,7 +231,7 @@ def test_logging_out_with_the_mark_leads_to_the_mobile_login(server_port, site):
     resp = logout(server_port, site, m='1')
     assert resp.status == 303 and resp.headers['Location'] == '/login?m=1'
     assert 'session=;' in resp.headers['Set-Cookie'] and 'Max-Age=0' in resp.headers['Set-Cookie']
-    assert auth.get_session_user(site.token) is None
+    assert auth.use_session(site.token)[0] is None
 
 
 @pytest.mark.parametrize('form', [{}, {'m': '2'}, {'m': ''}])
@@ -239,19 +239,19 @@ def test_logging_out_without_the_mark_leads_to_the_plain_login(server_port, site
     resp = logout(server_port, site, **form)
     assert resp.status == 303 and resp.headers['Location'] == '/login'
     assert 'Max-Age=0' in resp.headers['Set-Cookie']
-    assert auth.get_session_user(site.token) is None
+    assert auth.use_session(site.token)[0] is None
 
 
 @pytest.mark.parametrize('token', ['', 'falsches-token', 'x' * 64])
 def test_logging_out_with_a_wrong_token_is_refused_and_the_session_stays(server_port, site, token):
     resp = logout(server_port, site, token=token, m='1')
     assert resp.status == 403
-    assert auth.get_session_user(site.token) == installation.ADMIN
+    assert auth.use_session(site.token)[0] == installation.ADMIN
 
 
 def test_logging_out_without_any_token_is_refused_and_the_session_stays(server_port, site):
     resp = post(server_port, '/logout', headers={**site.headers, 'Origin': own_origin(server_port)}, form={'m': '1'})
-    assert resp.status == 403 and auth.get_session_user(site.token) == installation.ADMIN
+    assert resp.status == 403 and auth.use_session(site.token)[0] == installation.ADMIN
 
 
 def test_logging_out_without_a_session_and_with_the_mark_leads_to_the_mobile_login(locked):
@@ -266,7 +266,7 @@ def test_logging_out_without_a_session_and_without_the_mark_leads_to_the_plain_l
 
 def test_a_get_of_the_logout_address_stays_refused(server_port, site):
     assert get(server_port, '/logout', site.headers).status == 405
-    assert auth.get_session_user(site.token) == installation.ADMIN
+    assert auth.use_session(site.token)[0] == installation.ADMIN
 
 
 # ── 6. Die Startseite mit Sitzung ────────────────────────────────────────────

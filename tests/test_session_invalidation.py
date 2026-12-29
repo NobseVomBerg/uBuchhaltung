@@ -22,6 +22,7 @@ import userctx
 from server import handlers
 from tests import installation
 from tests.http_client import get, post
+from tests.shortcuts import password_ok
 
 NEW_PASSWORD = 'neues-passwort-123'
 RESET = '/users/reset-password'
@@ -46,7 +47,7 @@ def sessions():
 
 
 def alive(tokens):
-    return [auth.get_session_user(token) is not None for token in tokens]
+    return [auth.use_session(token)[0] is not None for token in tokens]
 
 
 # ── Passwort setzen ──────────────────────────────────────────────────────────
@@ -55,7 +56,7 @@ def test_setting_the_password_of_another_user_ends_all_of_that_users_sessions(se
     assert resp.status == 303 and resp.headers['Location'].startswith('/users?info=')
     assert alive(sessions['alice']) == [False, False]
     assert alive(sessions['admin']) == [True, True]                   # die des Administrators bleiben
-    assert auth.authenticate('alice', NEW_PASSWORD) is True
+    assert password_ok('alice', NEW_PASSWORD) is True
 
 
 def test_setting_the_own_password_keeps_the_current_session_and_ends_the_others(server_port, sessions):
@@ -65,14 +66,14 @@ def test_setting_the_own_password_keeps_the_current_session_and_ends_the_others(
     assert alive([current, other]) == [True, False]
     assert alive(sessions['alice']) == [True, True]                   # fremde Sitzungen unberührt
     assert get(server_port, '/users', headers=cookie(current)).status == 200      # und sie trägt weiter
-    assert auth.authenticate('admin', NEW_PASSWORD) is True
+    assert password_ok('admin', NEW_PASSWORD) is True
 
 
 def test_a_refused_password_leaves_every_session_alone(server_port, sessions):
     resp = reset_password(server_port, sessions['admin'][0], 'alice', password='kurz')
     assert resp.status == 303 and resp.headers['Location'].startswith('/users?err=')
     assert alive(sessions['alice'] + sessions['admin']) == [True] * 4
-    assert auth.authenticate('alice', installation.PASSWORD) is True
+    assert password_ok('alice', installation.PASSWORD) is True
 
 
 def test_set_password_keeps_only_the_named_session_of_that_user():
@@ -114,7 +115,7 @@ def test_switching_it_off_ends_all_sessions_and_only_the_new_one_counts(server_p
     assert resp.status == 303 and resp.headers['Location'].startswith('/users?info=')
     new = resp.headers['Set-Cookie'].split(';')[0].split('=', 1)[1]
     assert alive(old) == [False, False]
-    assert auth.get_session_user(new) == 'admin'                      # erst gelöscht, dann angelegt
+    assert auth.use_session(new)[0] == 'admin'                      # erst gelöscht, dann angelegt
     assert installation.session_count() == 1
     assert get(server_port, '/users', headers=cookie(new)).status == 200
 

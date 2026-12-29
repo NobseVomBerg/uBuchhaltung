@@ -27,6 +27,7 @@ from server.pages_setup import PageSetupStart
 from tests import installation
 from tests.http_client import FOREIGN_ORIGIN, KeepAlive, get, own_origin, post
 from tests.installation import PASSWORD, read_config, write_config
+from tests.shortcuts import password_ok
 
 XSS = '<script>alert(1)</script>"\''
 
@@ -64,14 +65,14 @@ def test_without_login_the_password_is_a_random_secret(monkeypatch):
     monkeypatch.setattr(secrets, "token_urlsafe", fake_token)
     _start(username="admin", login="none")
     assert lengths == [24]
-    assert auth.authenticate("admin", "zufallspasswort-fuer-den-test") is True
-    assert not any(auth.authenticate("admin", guess) for guess in ("", "admin", PASSWORD))
+    assert password_ok("admin", "zufallspasswort-fuer-den-test") is True
+    assert not any(password_ok("admin", guess) for guess in ("", "admin", PASSWORD))
 
 
 def test_with_login_creates_an_administrator_with_the_chosen_password():
     assert _start(username="admin", login="password", password=PASSWORD,
                   password2=PASSWORD) == (True, "admin", True, None)
-    assert auth.authenticate("admin", PASSWORD) is True
+    assert password_ok("admin", PASSWORD) is True
     assert auth.is_admin("admin") is True
     assert userctx.get_mode() == "multi"
     assert userctx.get_auto_login() is None
@@ -183,7 +184,7 @@ def test_a_pre_seeded_auto_login_does_not_survive_a_setup_with_a_password():
     write_config({"mode": "multi", "auto_login": "admin"})
     auth.init_auth_db()
     assert _start(username="admin", login="password", password=PASSWORD, password2=PASSWORD)[0] is True
-    assert auth.authenticate("admin", PASSWORD) is True
+    assert password_ok("admin", PASSWORD) is True
     assert auth.auto_login_user() is None               # wer ein Passwort wählt, meldet sich damit an
     assert "auto_login" not in read_config()
 

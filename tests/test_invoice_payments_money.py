@@ -5,6 +5,7 @@
 Der AmountDue-Recalc rechnet exakt in Minor Units (SumGross noch REAL bis 1e)."""
 import sqlite3
 from decimal import Decimal
+from tests.shortcuts import link_payment
 
 
 def _setup(db, sum_gross=119.00):
@@ -21,7 +22,7 @@ def _setup(db, sum_gross=119.00):
 
 def test_payment_amount_roundtrip(tmp_db):
     inv_id, bk_id = _setup(tmp_db)
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 50.00)
+    link_payment(tmp_db, inv_id, bk_id, 50.00)
     payments = tmp_db.get_invoice_payments(inv_id)
     assert len(payments) == 1
     assert payments[0][3] == Decimal("50.0000")  # Index 3 = Amount, Euro-Decimal
@@ -29,7 +30,7 @@ def test_payment_amount_roundtrip(tmp_db):
 
 def test_payment_stored_as_integer(tmp_db):
     inv_id, bk_id = _setup(tmp_db)
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 50.00)
+    link_payment(tmp_db, inv_id, bk_id, 50.00)
     con = sqlite3.connect(tmp_db.db_name)
     raw = con.execute("SELECT Amount FROM InvoicePayments").fetchone()[0]
     con.close()
@@ -39,7 +40,7 @@ def test_payment_stored_as_integer(tmp_db):
 
 def test_partial_payment_recalculates_amount_due(tmp_db):
     inv_id, bk_id = _setup(tmp_db, sum_gross=119.00)
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 50.00)
+    link_payment(tmp_db, inv_id, bk_id, 50.00)
     con = sqlite3.connect(tmp_db.db_name)
     due, status = con.execute("SELECT AmountDue, Status FROM Invoices WHERE ID=?", (inv_id,)).fetchone()
     con.close()
@@ -49,7 +50,7 @@ def test_partial_payment_recalculates_amount_due(tmp_db):
 
 def test_full_payment_sets_status_paid(tmp_db):
     inv_id, bk_id = _setup(tmp_db, sum_gross=119.00)
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 119.00)
+    link_payment(tmp_db, inv_id, bk_id, 119.00)
     con = sqlite3.connect(tmp_db.db_name)
     due, status = con.execute("SELECT AmountDue, Status FROM Invoices WHERE ID=?", (inv_id,)).fetchone()
     con.close()
@@ -59,9 +60,9 @@ def test_full_payment_sets_status_paid(tmp_db):
 
 def test_delete_payment_restores_amount_due(tmp_db):
     inv_id, bk_id = _setup(tmp_db, sum_gross=119.00)
-    tmp_db.link_invoice_to_transaction(inv_id, bk_id, 119.00)
+    link_payment(tmp_db, inv_id, bk_id, 119.00)
     pay_id = tmp_db.get_invoice_payments(inv_id)[0][0]
-    tmp_db.delete_invoice_payment(pay_id)
+    tmp_db.unassign_invoice_payment(pay_id)
     con = sqlite3.connect(tmp_db.db_name)
     due, status = con.execute("SELECT AmountDue, Status FROM Invoices WHERE ID=?", (inv_id,)).fetchone()
     con.close()

@@ -25,7 +25,6 @@ EUER_TITLE = 'Einnahmenüberschussrechnung'
 EUER_HINT_TEXT = ('Aus den Buchungen dieser App nach Zahlungsdatum gerechnet – dieselben Zahlen wie auf dem Dashboard. '
                   'Kein amtliches Formular; keine Steuerberatung, ersetzt nicht die Auswertung eines Steuerbüros.')
 EUER_OTHER_TEXT = '„Sonstige Ausgaben“ werden angezeigt, zählen aber nicht im Ergebnis.'
-EUER_INVALID_TEXT = 'Der gewählte Zeitraum ist ungültig – angezeigt wird das laufende Jahr.'
 EUER_LINK_TEXT = 'zur Auswertung'
 EUER_FILTER_SUFFIX = ' (dort ohne Kontofilter)'
 

@@ -43,6 +43,7 @@ from server.handlers import handle_add_transaction
 from server.pages_masterdata import PageSkr
 from server.pages_transactions import PageTransactions
 from tests import susa_helpers as helpers
+from tests.shortcuts import dashboard
 from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt und der Demobestand)
 from tests.test_seed_standard_accounts import box_text, paragraph, reopen
 from tests.test_susa import chart_rows, export_of, susa_world, without_accounts  # noqa: F401  (susa_world: die Fixture der SuSa-Welt)
@@ -254,7 +255,7 @@ def assert_the_five_accounts_change_no_number(db, tmp_path, monkeypatch, spans):
         for variant in ('vorjahr', 'jahr'):
             assert older.get_bwa(year, month, variant) == db.get_bwa(year, month, variant), (where, variant)
             assert older.get_liquidity(year, month, variant) == db.get_liquidity(year, month, variant), (where, variant)
-        assert older.get_dashboard(date_from, date_to) == db.get_dashboard(date_from, date_to), where
+        assert dashboard(older, date_from, date_to) == dashboard(db, date_from, date_to), where
         assert older.get_susa(year, month) == db.get_susa(year, month), where
         assert export_of(older, date_from, date_to, monkeypatch)[0] == export_of(db, date_from, date_to, monkeypatch)[0], where
 

@@ -36,16 +36,16 @@ from pdfminer.pdftypes import resolve1, stream_value
 import server.handlers as handlers
 import userctx
 from export import pdf_document as D
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import EXEMPT_REASON_KLEINUNTERNEHMER as NOTE, small_business_note
 from export.invoice_files import stored_invoice_path
 from export.pdf_invoice import generate_invoice_pdf
 from export.pdf_quote import generate_quote_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from server.pages_invoice import PageInvoice
 from server.pages_quote import PageQuote
 from tests.golden_cases import make_case
 from tests.invoice_world import build_world, columns, make_invoice, run_sql, set_invoice_status
+from tests.shortcuts import generate_cii, generate_xrechnung
 
 USER = 'anna'
 NBSP = chr(0xA0)                                              # geschütztes Leerzeichen
@@ -536,7 +536,7 @@ def test_cii_and_ubl_carry_the_wording_of_the_pdf(tmp_db):
     cii = ET.fromstring(generate_cii(invoice, items, db=tmp_db))
     reasons = cii.findall('.//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax/ram:ExemptionReason', NS)
     assert [r.text for r in reasons] == [NOTE]
-    ubl = ET.fromstring(XRechnungGenerator().generate_xml(invoice, items, db=tmp_db).encode('utf-8'))
+    ubl = ET.fromstring(generate_xrechnung(invoice, items, db=tmp_db).encode('utf-8'))
     assert [e.text for e in ubl.iter() if e.tag.endswith('}TaxExemptionReason')] == [NOTE]
 
 
@@ -545,7 +545,7 @@ def test_the_credit_note_documents_carry_the_wording_too(world):
     invoice, items = _models(world.db, storno_id)
     cii = ET.fromstring(generate_cii(invoice, items, db=world.db))
     assert [r.text for r in cii.iter(f'{{{NS["ram"]}}}ExemptionReason')] == [NOTE]
-    ubl = ET.fromstring(XRechnungGenerator().generate_xml(invoice, items, db=world.db).encode('utf-8'))
+    ubl = ET.fromstring(generate_xrechnung(invoice, items, db=world.db).encode('utf-8'))
     assert ubl.tag.endswith('}CreditNote')
     assert [e.text for e in ubl.iter() if e.tag.endswith('}TaxExemptionReason')] == [NOTE]
 

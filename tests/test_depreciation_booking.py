@@ -44,6 +44,7 @@ from server.pages import PageAbout
 from tests.datev_helpers import confirmed_export
 from tests.dom_helpers import Dom, app_msg_arguments, assert_same_structure
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import dashboard
 
 D1, D2 = '2026-01-01', '2026-12-31'
 PAYLOAD = '</script><img src=x onerror=alert(1)>'
@@ -891,11 +892,11 @@ def test_depreciation_is_an_expense_in_the_euer_and_not_a_cash_flow(world):
 
     assert _euer(db) == {6220: Decimal('-600')}                   # kein Anlagekonto 0520 darin
     for ids in (None, [], [world.giro], [world.kasse], [world.giro, world.kasse]):
-        totals = db.get_dashboard_totals(D1, D2, ids)
+        totals = dashboard(db, D1, D2, ids)[0]
         assert (totals['income'], totals['expense'], totals['private'], totals['bank_count']) == \
                (0, 0, 0, 0)
         assert all(m['income'] == m['expense'] == m['private'] == 0
-                   for m in db.get_dashboard_monthly(D1, D2, ids))
+                   for m in dashboard(db, D1, D2, ids)[1])
 
 
 def test_depreciation_counts_in_the_euer_only_when_all_accounts_are_selected(world):
@@ -981,9 +982,9 @@ def test_old_depreciation_on_the_cash_account_is_no_cash_flow_and_counts_once(wo
                                                                 6815: Decimal('-10')}
     assert _euer(db, account_ids=[world.kasse]) == {6815: Decimal('-10')}      # ohne die AfA
     assert _euer(db, account_ids=[world.giro]) == {}
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     assert (totals['expense'], totals['bank_count']) == (-10.0, 1)
-    december = db.get_dashboard_monthly(D1, D2)[11]
+    december = dashboard(db, D1, D2)[1][11]
     assert (december['year_month'], december['expense']) == ('2026-12', -10.0)
 
 

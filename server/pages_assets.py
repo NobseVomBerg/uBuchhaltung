@@ -262,7 +262,6 @@ def _asset_details(db: Database, asset, state):
     Erweiterungen/Nachkäufe, Verkauf/Abgang) für die rechte Spalte.
     Die Stammdaten kommen aus dem Bearbeiten-Formular darüber."""
     asset_id = asset[0]
-    status = asset[17]
 
     # Eine Erweiterung, die zur Hauptanlage zählt, hat keinen eigenen Plan und keine eigene Buchung
     counts_toward_parent = db.counts_toward_parent(asset_id)

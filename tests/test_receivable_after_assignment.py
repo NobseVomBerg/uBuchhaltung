@@ -23,6 +23,7 @@ import pytest
 
 import server.handlers as handlers
 from db import Database
+from tests.shortcuts import link_payment
 from tests.test_receivable_resolution import NUMBER, _invoice, _mixed, _pay, _raw, _receivable, _status, _write
 from tests.test_receivable_row import (DOCNR, RECEIVABLE_BADGE, _badges, _bank_account, _paid, _sent_invoice, _table,
                                        storno_today)
@@ -258,7 +259,7 @@ def test_a_rebuild_that_is_executed_resolves_the_receivable(db, acct):
     """Eine Zuordnung des alten Verknüpfungswegs hat nur die Zeile, keine Buchungssätze: Der Neuaufbau legt sie an, danach deckt die Zahlung
     die Forderung."""
     invoice, receivable = _sent_invoice(db, 'R26-0001')
-    db.link_invoice_to_transaction(invoice, _bank(db, acct, '119.00'), 119.00)
+    link_payment(db, invoice, _bank(db, acct, '119.00'), 119.00)
     assert _status(db, receivable) is None
 
     status, text = handlers.handle_invoice_rebuild_payments(db, json.dumps({'invoiceId': invoice}).encode())

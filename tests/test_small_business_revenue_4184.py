@@ -49,6 +49,7 @@ from server.pages_transactions import PageTransactions
 from tests.bwa_helpers import account_numbers, values_of
 from tests.invoice_world import query_rows, run_sql, set_invoice_status
 from tests.liquidity_helpers import unassigned_of
+from tests.shortcuts import link_payment
 from tests.test_invoice_payment_assignment import (_account, _assign, _bank, _children, _coa, _exec, _post, _raw, _revenue_account,
                                                    _sent)
 from tests.test_invoice_reissue import allocations, payment_rows, reissue
@@ -431,7 +432,7 @@ def test_a_refused_payment_creates_no_account(db, acct):
     linked = section_19(db, 'R-LINKED')
     bank = _bank(db, acct, 100.00, date='2026-02-02')
     other_bank = _bank(db, no_skr, 100.00, date='2026-02-03')
-    db.link_invoice_to_transaction(linked, bank, 100.00)             # ein Weg ohne Sätze: Das Paar steht schon da
+    link_payment(db, linked, bank, 100.00)             # ein Weg ohne Sätze: Das Paar steht schon da
     before = all_rows(db)
     cases = [
         ('linked', db.assign_invoice_payment(linked, bank)),
@@ -501,7 +502,7 @@ def outgoing_on(w, amount, day):
 def import_style_payment(w, invoice_id, amount, day):
     """Eine Zahlung ohne Buchungssätze (so ordnet der WISO-Import zu)."""
     booking = w.db.insert_booking(day, amount, booking_type='bank', account_id=w.bank, recipient_client='Malermeister Pinsel')
-    w.db.link_invoice_to_transaction(invoice_id, booking, amount)
+    link_payment(w.db, invoice_id, booking, amount)
     return booking
 
 
@@ -780,8 +781,8 @@ def linked_across_the_switch(db, acct, number='R-RB', rate=-1):
     """Eine versendete Rechnung über 100,00 € ohne Steuerausweis, 60,00 € am 20.12.2025 und 40,00 € am 10.01.2026 – wie der WISO-Import sie zuordnet: nur die Zeilen."""
     invoice = _sent(db, number, 100.00, rate=rate, tax_amount=0)
     first, second = _bank(db, acct, 60.00, date='2025-12-20'), _bank(db, acct, 40.00, date='2026-01-10')
-    db.link_invoice_to_transaction(invoice, first, 60.00)
-    db.link_invoice_to_transaction(invoice, second, 40.00)
+    link_payment(db, invoice, first, 60.00)
+    link_payment(db, invoice, second, 40.00)
     return invoice, first, second
 
 
@@ -823,7 +824,7 @@ def test_an_assignment_with_its_own_rows_beside_one_without_is_passed_over_witho
     invoice = _sent(db, 'R-TWO', 100.00, rate=-1, tax_amount=0)
     early, late = _bank(db, acct, 50.00, date='2025-12-10'), _bank(db, acct, 50.00, date='2025-12-20')
     with_rows, bare = (early, late) if rows_first else (late, early)
-    db.link_invoice_to_transaction(invoice, bare, 50.00)
+    link_payment(db, invoice, bare, 50.00)
     assert db.assign_invoice_payment(invoice, with_rows, 50.00).ok
     booked = rows_under(db, with_rows)
 
@@ -842,7 +843,7 @@ def test_assignments_of_one_year_keep_the_plan_of_a_single_account(db, acct, day
     """Nennt der Plan nur ein Konto, ist es dessen ID – wie bei einem festen Erlöskonto (die Prüfsumme der Pläne eines Jahres bleibt, wie sie war)."""
     invoice = _sent(db, 'R-ONE', 100.00, rate=-1, tax_amount=0)
     for day, amount in zip(days, (60.00, 40.00)):
-        db.link_invoice_to_transaction(invoice, _bank(db, acct, amount, date=day), amount)
+        link_payment(db, invoice, _bank(db, acct, amount, date=day), amount)
     plan = rebuild(db, invoice).plan
     assert plan.revenue_coa == _coa(db, number) and {effect.account for effect in plan.euer} == {number}
 
@@ -923,7 +924,7 @@ def test_a_wiso_style_link_without_rows_creates_no_account(db, acct):
     before = all_rows(db)
     invoice = section_19(db, 'R-WISO')
     bank = _bank(db, acct, 100.00, date='2026-02-02')
-    db.link_invoice_to_transaction(invoice, bank, 100.00)
+    link_payment(db, invoice, bank, 100.00)
     assert count_accounts(db, 4184, 4185) == 0 and rows_under(db, bank) == []
     assert all_rows(db)['ChartOfAccounts'] == before['ChartOfAccounts']
 

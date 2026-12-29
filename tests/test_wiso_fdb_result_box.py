@@ -14,8 +14,8 @@ import re
 import pytest
 
 import userctx
-from server.pages_miscellaneous import (PageMiscellaneous, _fdb_bank_items, _fdb_bank_lines, _fdb_bank_summary, _import_notice_items, _import_notices,
-                                        _notice_groups)
+from server.pages_miscellaneous import PageMiscellaneous, _fdb_bank_items, _fdb_bank_summary, _import_notice_items, _import_notices, _notice_groups
+from tests.shortcuts import fdb_bank_lines
 
 FDB, TEXT = 'wiso_fdb_result.json', 'wiso_import_result.json'
 WARN_OPEN, INFO_OPEN = '<details><summary class="warnColor">⚠️ Bitte prüfen (', '<details><summary>ℹ️ Hinweise ('
@@ -48,7 +48,7 @@ def test_the_items_joined_are_the_text_the_other_box_shows():
     items = _import_notice_items(result)
     assert [kind for kind, _html in items] == ['warn', 'info', 'info', 'info', 'warn']
     assert ''.join(html for _kind, html in items) == _import_notices(result)
-    assert ''.join(html for _kind, html in _fdb_bank_items(result)) == _fdb_bank_lines(result)
+    assert ''.join(html for _kind, html in _fdb_bank_items(result)) == fdb_bank_lines(result)
     assert _import_notice_items({}) == [] and _fdb_bank_items({}) == []
 
 

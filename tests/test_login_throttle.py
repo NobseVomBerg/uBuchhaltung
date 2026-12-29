@@ -28,6 +28,7 @@ from server.handlers import LoginOutcome
 from server.pages_login import PageLogin
 from tests import installation
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import password_ok
 
 GOOD = 'richtig-1234'
 WRONG = 'falsch-12345'
@@ -371,13 +372,13 @@ def test_a_new_password_needs_eight_characters():
     with pytest.raises(ValueError, match='mindestens 8 Zeichen'):
         auth.set_password('bob', '1234567')
     auth.set_password('bob', 'abcdefgh')
-    assert auth.authenticate('bob', 'abcdefgh') is True
+    assert password_ok('bob', 'abcdefgh') is True
 
 
 def test_the_user_management_says_so(alice):
     location = handlers.handle_user_reset_password({'username': ['alice'], 'password': ['1234567']})
     assert 'mindestens 8 Zeichen' in parse_qs(urlsplit(location).query)['err'][0]
-    assert auth.authenticate('alice', GOOD) is True                   # unverändert
+    assert password_ok('alice', GOOD) is True                   # unverändert
 
 
 def test_a_shorter_password_that_exists_stays_valid():
@@ -387,5 +388,5 @@ def test_a_shorter_password_that_exists_stays_valid():
         con.execute("UPDATE Users SET PwHash = ?, Salt = ? WHERE Username = 'bob'",
                     (auth._hash('kurz12', salt), salt))
         con.commit()
-    assert auth.authenticate('bob', 'kurz12') is True
+    assert password_ok('bob', 'kurz12') is True
     assert attempt('bob', 'kurz12', 0) == ('ok', 0)

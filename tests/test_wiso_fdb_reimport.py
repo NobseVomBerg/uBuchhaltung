@@ -20,6 +20,7 @@ from importers.wiso_fdb import WisoBooking
 from server import handlers
 from server.pages_miscellaneous import PageMiscellaneous, _import_notice_items
 from tests.entry_form_helpers import bank_account, children, coa, euer, execute, minor, query
+from tests.shortcuts import link_payment, remove_split_row
 from tests.wiso_bank_helpers import account, line
 from tests.wiso_file_helpers import (BANK, DEBTORS, NO_GROUP, REVENUE, SUPPLIES, WAITING, WisoFile, entry_id, movements, open_amount, parent_of,
                                      payments_of, run)
@@ -340,7 +341,7 @@ def test_a_payment_that_an_earlier_import_linked_twice_is_named(db, tmp_path):
     bank = statement(db)
     db.link_bank_to_entries()
     invoice_id = query(db, 'SELECT ID FROM Invoices')[0][0]
-    db.link_invoice_to_transaction(invoice_id, bank, 119.0)
+    link_payment(db, invoice_id, bank, 119.0)
     assert open_amount(db, '2026001') == minor('-119.00')
     stock = snapshot(db)
 
@@ -358,7 +359,7 @@ def test_a_payment_that_an_earlier_import_linked_to_its_claim_too_is_named(db, t
     path = (WisoFile(**with_line()).invoice(1, '2026001').booking(DEBTORS, WAITING, 119.0, 'Forderung', group=900, day='2026-01-10', invoice=1)
             .booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, day=PAID, invoice=1, payment=51)).write(tmp_path / 'a.fdb')
     run(db, path)
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Forderung'), 119.0)
+    link_payment(db, invoice_id(db), entry_id(db, 'Forderung'), 119.0)
     stock = snapshot(db)
 
     _result, payments = run(db, path)
@@ -368,7 +369,7 @@ def test_a_payment_that_an_earlier_import_linked_to_its_claim_too_is_named(db, t
         'Rechnung 2026001: Die Zahlung über 119,00 € ist doppelt zugeordnet (Buchungssatz und Bankbewegung) – bitte eine der Zuordnungen entfernen.']
     for left in ('bank', 'entry'):                                              # welche der beiden er entfernt, ist gleich
         execute(db, 'DELETE FROM InvoicePayments')
-        db.link_invoice_to_transaction(invoice_id(db), movements(db)[0][0] if left == 'bank' else entry_id(db, 'Forderung'), 119.0)
+        link_payment(db, invoice_id(db), movements(db)[0][0] if left == 'bank' else entry_id(db, 'Forderung'), 119.0)
         assert run(db, path)[1]['payment_warnings'] == [] and [row[2] for row in payments_of(db, '2026001')] == [left]
 
 
@@ -383,7 +384,7 @@ def test_the_check_list_names_what_goes_beyond_the_invoice_or_the_wrong_way(db, 
     run(db, WisoFile().invoice(1, '2026001', gross=gross, paystate=10).write(tmp_path / 'a.fdb'))
     if paid:
         invoice_id = query(db, 'SELECT ID FROM Invoices')[0][0]
-        db.link_invoice_to_transaction(invoice_id, statement(db, amount=paid), paid)
+        link_payment(db, invoice_id, statement(db, amount=paid), paid)
     assert [finding['text'] for finding in db.find_payment_inconsistencies()] == ([text] if text else [])
 
 
@@ -496,7 +497,7 @@ def test_of_two_invoices_with_one_number_the_one_in_the_app_gets_its_payments(db
         assert payments['payments_linked'] == linked and payments_of(db, '2026001') == [(entry_id(db, 'Zahlung der ersten'), 1190000, 'entry')]
         assert payments['payment_warnings'] == [
             'Rechnung 2026001: Die Nummer tragen in der Datenbank mehrere Rechnungen – zugeordnet sind nur die Zahlungen der ersten.']
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Zahlung der zweiten'), 100.0)              # so ordnete eine ältere Version zu
+    link_payment(db, invoice_id(db), entry_id(db, 'Zahlung der zweiten'), 100.0)              # so ordnete eine ältere Version zu
     assert run(db, path)[1]['payment_warnings'][1:] == [stray('2026001', '100,00')]
 
 
@@ -590,7 +591,7 @@ def test_a_stock_with_the_payment_on_the_transfer_is_recognised(db, tmp_path, sa
 def test_a_transfer_that_an_earlier_import_linked_too_is_named(db, tmp_path, same_group, bank):
     path = via_clearing(same_group, **bank).write(tmp_path / 'a.fdb')
     run(db, path)
-    db.link_invoice_to_transaction(query(db, 'SELECT ID FROM Invoices')[0][0], transfer_of(db), 119.0)
+    link_payment(db, query(db, 'SELECT ID FROM Invoices')[0][0], transfer_of(db), 119.0)
     stock = snapshot(db)
 
     _result, payments = run(db, path)
@@ -665,7 +666,7 @@ def test_a_transfer_whose_money_no_entry_shows_does_not_overpay_the_invoice(db, 
     _result, payments = run(db, path)
 
     assert payments['payment_warnings'] == [unclear('2026001', False)] and payments_of(db, '2026001') == [(entry_id(db, 'Zahlung'), 1190000, 'entry')]
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Weg 2'), 119.0)                            # so ordnete eine ältere Version zu
+    link_payment(db, invoice_id(db), entry_id(db, 'Weg 2'), 119.0)                            # so ordnete eine ältere Version zu
     stock = snapshot(db)
     assert run(db, path)[1]['payment_warnings'] == [
         'Rechnung 2026001: Zugeordnet ist auch die Umbuchung über 119,00 € zwischen zwei Zahlungskonten – bitte prüfen.'] and snapshot(db) == stock
@@ -792,7 +793,7 @@ def both_paid(first, second, second_group=901, **bank):
 
 def detach(db, text):
     """Einen Satz von seiner Bewegung lösen, wie im Bank-Editor."""
-    db.remove_split_row(entry_id(db, text))
+    remove_split_row(db, entry_id(db, text))
     assert parent_of(db, entry_id(db, text)) is None
 
 
@@ -848,7 +849,7 @@ def test_a_payment_that_the_source_took_from_its_invoice_is_named(db, tmp_path):
 def test_a_payment_taken_away_from_two_invoices_is_named_at_each_of_them_only(db, tmp_path):
     """Der Bestand einer älteren Version: dieselbe Buchung an zwei Rechnungen, und die Datei gibt sie jetzt keiner. Dass sie mehr trägt, als sie hat, ist dasselbe."""
     run(db, both_paid(1, 1).write(tmp_path / 'a.fdb'))
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Zahlung'), 119.0)
+    link_payment(db, invoice_id(db, '2026002'), entry_id(db, 'Zahlung'), 119.0)
     assert run(db, both_paid(None, 1).write(tmp_path / 'b.fdb'))[1]['payment_warnings'] == [stray('2026001'), stray('2026002')]
 
 
@@ -1139,7 +1140,7 @@ def test_a_booking_that_an_earlier_import_linked_to_two_invoices_is_named(db, tm
     käme dort nach dem Entfernen keine andere Zahlung mehr dazu."""
     path = moved_payment(1).write(tmp_path / 'a.fdb')
     run(db, path)
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Zahlung'), 119.0)
+    link_payment(db, invoice_id(db, '2026002'), entry_id(db, 'Zahlung'), 119.0)
     if cancelled:
         assert db.cancel_invoice(invoice_id(db, '2026002'), '2026-03-01').ok
     stock = snapshot(db)
@@ -1275,7 +1276,7 @@ def test_a_note_about_the_amount_does_not_hide_what_the_same_invoice_has_beside_
     entry = entry_id(db, 'Zahlung')
     detach(db, 'Zahlung')
     assert db.assign_invoice_payment(invoice_id(db), movement).ok
-    db.link_invoice_to_transaction(invoice_id(db), entry, 60.0)
+    link_payment(db, invoice_id(db), entry, 60.0)
     execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (movement, entry))
     path = source(50.0).write(tmp_path / 'b.fdb')
     for _again in range(2):
@@ -1290,7 +1291,7 @@ def test_a_note_that_explains_the_overbooked_movement_is_enough(db, tmp_path):
     run(db, path)
     ((movement, _day, _amount),) = movements(db)
     assert db.assign_invoice_payment(invoice_id(db, '2026002'), movement).ok
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Zahlung'), 119.0)
+    link_payment(db, invoice_id(db), entry_id(db, 'Zahlung'), 119.0)
     for _again in range(2):
         assert run(db, path)[1]['payment_warnings'] == [
             'Rechnung 2026001: Die Zahlung über 119,00 € ist doppelt zugeordnet (Buchungssatz und Bankbewegung) – bitte eine der Zuordnungen entfernen.']
@@ -1349,7 +1350,7 @@ def test_a_second_run_adds_nothing_after_both_entries_of_a_movement_were_removed
                 .booking(BANK, DEBTORS, 119.0, 'Teil 2', group=NO_GROUP, day=PAID, invoice=2, payment=51))
     run(db, source(1).write(tmp_path / 'a.fdb'))
     run(db, source(1, **with_line(238.0)).write(tmp_path / 'b.fdb'))
-    db.remove_split_row(entry_id(db, 'Teil 2'))
+    remove_split_row(db, entry_id(db, 'Teil 2'))
     detach(db, 'Teil 1')
     path = source(2, **with_line(238.0)).write(tmp_path / 'c.fdb')
     ((movement, _day, _amount),) = movements(db)
@@ -1418,7 +1419,7 @@ def test_a_payment_assigned_elsewhere_does_not_hide_that_the_booking_there_is_ov
     run(db, source(False).write(tmp_path / 'a.fdb'))
     movement = statement(db)
     assert db.assign_invoice_payment(invoice_id(db, '2026001'), movement).ok
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), movement, 119.0)
+    link_payment(db, invoice_id(db, '2026002'), movement, 119.0)
     path = source(True).write(tmp_path / 'b.fdb')
     for _again in range(2):
         assert run(db, path)[1]['payment_warnings'] == [
@@ -1438,7 +1439,7 @@ def test_what_hangs_on_the_entries_below_a_movement_fills_it_too(db, tmp_path):
     ((movement, _day, _amount),) = movements(db)
     by_hand = db.insert_booking(PAID, 10.0, text='Von Hand', booking_type='entry')
     execute(db, 'UPDATE Bookings SET ParentBooking_ID = ? WHERE ID = ?', (movement, by_hand))
-    db.link_invoice_to_transaction(invoice_id(db, '2026003'), by_hand, 10.0)
+    link_payment(db, invoice_id(db, '2026003'), by_hand, 10.0)
     assert run(db, path)[1]['payment_warnings'] == [
         overbooked('2026003', '100,00', '110,00', '2026001, 2026002')]
 
@@ -1448,7 +1449,7 @@ def test_an_overbooked_movement_without_an_invoice_paid_in_the_file_is_no_matter
     run(db, path)
     movement = statement(db)
     for number in ('2026001', '2026002'):
-        db.link_invoice_to_transaction(invoice_id(db, number), movement, 119.0)
+        link_payment(db, invoice_id(db, number), movement, 119.0)
     assert run(db, path)[1]['payment_warnings'] == []
 
 
@@ -1629,7 +1630,7 @@ def test_a_refund_assigned_at_its_entry_makes_no_room_for_a_payment(db, tmp_path
                 .booking(BANK, DEBTORS, 169.0, 'Teil 2', group=900, day=PAID, invoice=second, payment=51)
                 .booking(DEBTORS, BANK, 119.0, 'Rückzahlung', group=900, day=PAID, invoice=refund, payment=51))
     run(db, source(1, None, None).write(tmp_path / 'a.fdb'))
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Rückzahlung'), -119.0)
+    link_payment(db, invoice_id(db, '2026002'), entry_id(db, 'Rückzahlung'), -119.0)
     _result, payments = run(db, source(3, 3, None).write(tmp_path / 'b.fdb'))
     assert payments['payments_linked'] == 0
     assert payments['payment_warnings'] == [of_other('2026003', '2026001', amount='219,00'), stray('2026002', '-119,00')]
@@ -1657,7 +1658,7 @@ def test_the_discount_that_the_app_booked_makes_no_room(db, tmp_path):
     execute(db, 'UPDATE Invoices SET SkontoDays = 14, SkontoPercent = 2')
     assert db.assign_invoice_payment(invoice_id(db), movement, skonto=True).ok and open_amount(db, '2026001') == 0
     assert run(db, path)[1]['payment_warnings'] == []
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), movement, 2.38)
+    link_payment(db, invoice_id(db, '2026002'), movement, 2.38)
     assert run(db, path)[1]['payment_warnings'] == [overbooked('2026001', '116,62', '119,00', '2026002')]
 
 
@@ -1666,7 +1667,7 @@ def test_a_transfer_that_counts_as_a_payment_is_named_at_two_invoices_too(db, tm
             .booking(BANK, DEBTORS, 119.0, 'Hälfte 1', group=900, day=PAID, invoice=1)
             .booking(BANK, CLEARING, 119.0, 'Hälfte 2', group=901, day='2026-03-25', invoice=1)).write(tmp_path / 'a.fdb')
     run(db, path)
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Hälfte 2'), 119.0)
+    link_payment(db, invoice_id(db, '2026002'), entry_id(db, 'Hälfte 2'), 119.0)
     assert run(db, path)[1]['payment_warnings'] == [unclear('2026001'), shared('2026001', '2026002')]
 
 
@@ -1676,7 +1677,7 @@ def test_the_payment_of_an_invoice_that_left_the_source_gets_no_advice(db, tmp_p
     path = (WisoFile().invoice(1, '2026001').booking(BANK, DEBTORS, 119.0, 'Zahlung', group=900, number=1, day=PAID, invoice=1, payment=51)
             .write(tmp_path / 'b.fdb'))
     assert run(db, path)[1]['payment_warnings'] == [of_other('2026001', '2026002', 'Bitte prüfen')]
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Zahlung'), 119.0)
+    link_payment(db, invoice_id(db), entry_id(db, 'Zahlung'), 119.0)
     assert run(db, path)[1]['payment_warnings'] == [shared('2026001', '2026002', ' – bitte prüfen')]
 
 
@@ -1957,7 +1958,7 @@ def test_the_room_of_a_movement_is_filled_once(db, tmp_path):
         source.invoice(number, f'202600{number}', paystate=10)
     run(db, source.write(tmp_path / 'a.fdb'))
     ((movement, _day, _amount),) = movements(db)
-    db.link_invoice_to_transaction(invoice_id(db, '2026003'), movement, 50.0)
+    link_payment(db, invoice_id(db, '2026003'), movement, 50.0)
 
     _result, payments = run(db, collective(**bank).invoice(3, '2026003', paystate=10).write(tmp_path / 'b.fdb'))
 
@@ -1974,7 +1975,7 @@ def test_a_booking_given_to_an_invoice_with_payments_of_its_own_pays_no_second_o
             .booking(BANK, DEBTORS, 50.0, 'Zahlung 2', group=901, day=PAID, invoice=2)).write(tmp_path / 'a.fdb')
     run(db, path)
     db.unassign_invoice_payment(query(db, 'SELECT ID FROM InvoicePayments WHERE InvoiceID = ?', (invoice_id(db),))[0][0])
-    db.link_invoice_to_transaction(invoice_id(db, '2026002'), entry_id(db, 'Zahlung 1'), 119.0)
+    link_payment(db, invoice_id(db, '2026002'), entry_id(db, 'Zahlung 1'), 119.0)
     stock = snapshot(db)
 
     _result, payments = run(db, path)
@@ -2038,7 +2039,7 @@ def test_the_number_of_an_entry_is_not_the_number_of_a_bank_line(db, tmp_path, n
         return built
     run(db, source().write(tmp_path / 'a.fdb'))                                 # erst der Umsatz, dann der Satz
     run(db, source('Vorab').write(tmp_path / 'b.fdb'))
-    db.link_invoice_to_transaction(invoice_id(db), entry_id(db, 'Vorab'), 119.0)
+    link_payment(db, invoice_id(db), entry_id(db, 'Vorab'), 119.0)
 
     _result, payments = run(db, source(*['Vorab'] * kept, 'Zahlung', paystate=30).write(tmp_path / 'c.fdb'))
 
@@ -2167,7 +2168,7 @@ def paid_and_replaced(db, path, times=1):
         db.set_invoice_status(current, 'sent')
     if imported:
         db.unassign_invoice_payment(query(db, 'SELECT ID FROM InvoicePayments')[0][0])
-        db.link_invoice_to_transaction(current, movement, 119.0)
+        link_payment(db, current, movement, 119.0)
     assert query(db, 'SELECT InvoiceID, BookingID FROM InvoicePayments') == [(current, movement)]          # Vorbedingung
     db.link_bank_to_entries()                                                   # der Abgleich setzt den Status der Sätze, die die App geschrieben hat
     return current

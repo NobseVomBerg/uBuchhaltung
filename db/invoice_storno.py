@@ -415,7 +415,7 @@ class InvoiceStornoMixin:
         """Die Positionen des Belegs ``source_id`` in derselben Reihenfolge als Positionen von ``target_id``. Mit
         ``negate`` (Stornorechnung) sind Menge und Positionssumme negiert, Einzelpreis und alles andere unverändert; ohne
         (Ersatzrechnung) bleibt alles, wie es ist. Die Momentaufnahme eines Steuersatzes aus den Stammdaten
-        (``db.invoices.ITEM_SNAPSHOT_COLUMNS``) geht in beiden Fällen unverändert mit."""
+        (``db.invoice_payments.ITEM_SNAPSHOT_COLUMNS``) geht in beiden Fällen unverändert mit."""
         rows = conn.execute(
             'SELECT Position, ArticleId, Description, Quantity, Unit, PricePerUnit, TotalNet, TaxCategory, TaxRate, '
             'TaxRateBp, TaxExemptReason, RevenueCoaId '

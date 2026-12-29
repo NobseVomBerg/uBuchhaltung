@@ -23,15 +23,14 @@ from pdfminer.pdftypes import PDFStream
 from pdfminer.psparser import LIT
 
 import receipt_reading
-from export.cii_invoice import generate_cii
 from export.einvoice_model import build_einvoice
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
 from export.pdf_core import build_multi_page_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from importers import camt
 from importers.safe_xml import UnsafeXml, parse_untrusted_xml
 from receipt_reading import Reading, detect, einvoice, pdf_embedded, read_document
 from tests.golden_cases import CASES, make_case
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_documents import _make_invoice, inv_db  # noqa: F401  (Fixture)
 from tests.test_invoice_storno_documents import cancelled, documents, world  # noqa: F401  (Fixture)
 
@@ -137,7 +136,7 @@ def expected_breakdown(model):
 def both_syntaxes(db, invoice, items):
     """Dasselbe Dokument als CII und als UBL, wie die App es schreibt: ``(Quelle, Bytes)``."""
     return [('einvoice_cii', generate_cii(invoice, items, db=db)),
-            ('einvoice_ubl', XRechnungGenerator().generate_xml(invoice, items, db=db).encode('utf-8'))]
+            ('einvoice_ubl', generate_xrechnung(invoice, items, db=db).encode('utf-8'))]
 
 
 # ── PDFs ─────────────────────────────────────────────────────────────────────

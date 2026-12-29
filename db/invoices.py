@@ -5,7 +5,6 @@
 import datetime
 import sqlite3
 import os
-import json
 from collections import namedtuple
 from contextlib import closing
 from decimal import Decimal
@@ -20,12 +19,9 @@ from .payment_terms import new_invoice_payment
 # Was ``db.invoice_payments`` für die Buchungen eines Belegs mit Steuersatz je Position festlegt, reicht dieses Modul weiter – ebenso die Regel der
 # Kleinunternehmer-Erlöse (4185 bis 2025, 4184 ab 2026, nach dem Datum der Bankbewegung)
 from . import invoice_payments as _payments
-from .invoice_payments import (MIXED_ALLOCATION_UNREADABLE, MIXED_GROUP_NOT_POSITIVE, MIXED_GROUPS_MISMATCH,  # noqa: F401
-                               MIXED_LINK_NOT_BOOKABLE, MIXED_NO_REVENUE_COA, MIXED_RECEIVABLE_MISMATCH, PAYABLE_STATUSES,
-                               PAYMENT_MARK, STORNO_KIND, STORNO_PAYMENT_MESSAGE, ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS, MixedNotBookable,
-                               SMALL_BUSINESS_REVENUE_BEFORE, SMALL_BUSINESS_REVENUE_FROM, SMALL_BUSINESS_REVENUE_NAMES,
-                               SMALL_BUSINESS_REVENUE_NUMBERS, SMALL_BUSINESS_SWITCH, SKONTO_ACCOUNT_NUMBERS, has_mixed_rates, small_business_day,
-                               small_business_revenue_number, uses_small_business_rule)
+from .invoice_payments import (MIXED_LINK_NOT_BOOKABLE, PAYABLE_STATUSES, PAYMENT_MARK, STORNO_KIND, STORNO_PAYMENT_MESSAGE,
+                               SMALL_BUSINESS_REVENUE_BEFORE, SMALL_BUSINESS_REVENUE_NAMES, SMALL_BUSINESS_REVENUE_NUMBERS,
+                               SKONTO_ACCOUNT_NUMBERS, has_mixed_rates, small_business_day, small_business_revenue_number, uses_small_business_rule)
 from .matching import FORM_TRANSFER
 from .reporting import is_income_account
 
@@ -416,7 +412,6 @@ class InvoicesMixin:
             return invoice_id
         except Exception as e:
             print(f"Error inserting invoice: {e}")
-            print(f"Params: {params}")
             if not tx:
                 conn.rollback()
             raise
@@ -685,36 +680,15 @@ class InvoicesMixin:
                     'tax_rate_bp': it[11], 'tax_exempt_reason': it[12], 'revenue_coa_id': it[13],
                 }, tx=tx)
         return new_invoice_id
-    def link_invoice_to_transaction(self, invoice_id, transaction_id, amount_paid):
-        """Link an invoice to a payment booking via InvoicePayments and recalculate AmountDue.
-
-        Der WISO-Import ordnet über denselben Baustein (``_link_payment``) mit Vorzeichen zu (Storno,
-        Gutschrift) und legt keine Buchungssätze an – WISO liefert sie mit. Deshalb keine Prüfung von
-        Status, Vorzeichen oder Buchungsart; die Oberfläche ordnet über ``assign_invoice_payment`` zu. Die
-        Dublettenprüfung läuft in derselben Transaktion wie das Einfügen. Einer Stornorechnung
-        (``cancel_invoice``) lässt sich nie eine Zahlung zuordnen (``ValueError``), ebenso wenig einem Beleg mit
-        Steuersatz je Position (``MIXED_LINK_NOT_BOOKABLE``): Dieser Weg schreibt eine Zuordnung ohne Buchungssätze, und eine spätere Zahlung,
-        Erstattung oder Prüfung könnte deren Anteil je Satz nicht kennen (``_mixed_booked`` lehnt eine solche Zuordnung ab) – jede weitere
-        Buchung an der Rechnung wäre gesperrt. Seine Aufrufer legen nur Belege ohne das Kennzeichen an (der WISO-Import). Das ist der einzige
-        Weg, der so einen Beleg ablehnt; die anderen buchen je Satz (``assign_invoice_payment``, ``assign_storno_refund``, ``cancel_invoice``)
-        oder lassen ihn aus (Umzug der Zahlungen, Neuaufbau der Zuordnung)."""
-        conn = self._get_connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._link_payment(conn, invoice_id, transaction_id, to_minor(amount_paid))
-            conn.commit()
-            print(f"Invoice {invoice_id} linked to booking {transaction_id}")
-
-        except Exception as e:
-            print(f"Error linking invoice to transaction: {e}")
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
     def _link_payment(self, conn, invoice_id, booking_id, minor):
-        """Der Baustein von ``link_invoice_to_transaction`` in der Transaktion von ``conn``, ohne zu committen: prüfen, die Zuordnung über ``minor``
-        (Minor Units, mit Vorzeichen) schreiben, den offenen Betrag und den Status der Rechnung neu rechnen. Eine Ablehnung ist ein ``ValueError``."""
+        """Eine Rechnung einer Bewegung zuordnen, wie der WISO-Import es tut, in der Transaktion von ``conn``, ohne zu committen: prüfen, die Zuordnung über ``minor``
+        (Minor Units, mit Vorzeichen: Storno, Gutschrift) schreiben, den offenen Betrag und den Status der Rechnung neu rechnen. Eine Ablehnung ist ein ``ValueError``.
+
+        Buchungssätze legt der Weg nicht an – WISO liefert sie mit. Deshalb keine Prüfung von Status, Vorzeichen oder Buchungsart; die Oberfläche ordnet über
+        ``assign_invoice_payment`` zu. Einer Stornorechnung (``cancel_invoice``) lässt sich nie eine Zahlung zuordnen, ebenso wenig einem Beleg mit Steuersatz je Position
+        (``MIXED_LINK_NOT_BOOKABLE``): Eine spätere Zahlung, Erstattung oder Prüfung könnte den Anteil je Satz nicht kennen (``_mixed_booked`` lehnt eine solche Zuordnung ab) –
+        jede weitere Buchung an der Rechnung wäre gesperrt. Das ist der einzige Weg, der so einen Beleg ablehnt; die anderen buchen je Satz (``assign_invoice_payment``,
+        ``assign_storno_refund``, ``cancel_invoice``) oder lassen ihn aus (Umzug der Zahlungen, Neuaufbau der Zuordnung)."""
         invoice = conn.execute('SELECT InvoiceKind, MixedTaxRates FROM Invoices WHERE ID = ?', (invoice_id,)).fetchone()
         if not invoice:
             raise ValueError(f"Invoice {invoice_id} not found")
@@ -786,10 +760,6 @@ class InvoicesMixin:
             total[invoice_id] = total.get(invoice_id, 0) + minor
         return {invoice_id: from_minor(minor) for invoice_id, minor in total.items()}
 
-    def delete_invoice_payment(self, payment_id):
-        """Eine Zuordnung samt ihren Buchungssätzen entfernen und die Rechnung neu rechnen –
-        siehe ``unassign_invoice_payment``."""
-        self.unassign_invoice_payment(payment_id)
     def update_invoice_pdf_path(self, invoice_id, pdf_path):
         """Update PDFPath field for an invoice
         
@@ -987,11 +957,6 @@ class InvoicesMixin:
                 f'WHEN {column} <= 1 THEN ROUND({column} * 100, 2) '
                 f'ELSE ROUND({column}, 2) END)')
 
-    def _learned_revenue_coa(self, key):
-        """Das Erlöskonto (COA-ID), auf das die App zuletzt eine Zahlung zu einer Rechnung mit diesem Steuersatz-Schlüssel (``_revenue_rate_key``) gebucht hat – oder
-        ``None``. Die Regeln dazu stehen bei ``_learned_revenue_row``; ``resolve_revenue_coa`` liest dort auch die Kontonummer."""
-        return self._learned_revenue_row(key)[0]
-
     def _learned_revenue_row(self, key):
         """``(COA-ID, Kontonummer)`` des Erlöskontos, auf das die App zuletzt eine Zahlung zu einer Rechnung mit diesem
         Steuersatz-Schlüssel (``_revenue_rate_key``) gebucht hat – oder ``(None, None)``.
@@ -1118,7 +1083,6 @@ class InvoicesMixin:
         0:  (4340, 'Umsatzerlöse 0% noch offen'),
     }
     DEBTOR_ACCOUNT_NUMBER = 10000
-    TAX_FREE_REVENUE_ACCOUNT_NUMBER = SMALL_BUSINESS_REVENUE_BEFORE      # das Konto bis Ende 2025; ab 2026 gilt 4184 (``small_business_revenue_number``)
 
     def resolve_open_revenue_coa(self, tax_rate):
         """Wartekonto ("noch offen") zum Steuersatz einer Rechnung.
@@ -1161,31 +1125,6 @@ class InvoicesMixin:
         self.insert_chart_of_accounts(row[0] if row else 4, number, name,
                                       description, is_standard=1)
         return self.get_coa_id_by_account_number(number)
-
-    def get_receivable_booking(self, invoice_id):
-        """Forderungsbuchung einer Rechnung oder None – die ERSTE: Eine Rechnung mit Steuersatz je Position
-        (``MixedTaxRates``) hat je Satz eine Forderungszeile (``_book_mixed_receivable``).
-
-        Erkannt über Beleg-Nr. + ``db.matching.receivable_condition`` (Debitoren 10000 im Soll,
-        kein Zahlungskonto) – dieselbe Bedingung wie überall, damit ein WISO-Storno
-        „10000 an 1810“ oder eine Erlösminderung „… an 10000“ mit der Rechnungsnummer nicht
-        als Forderung gilt. Ein eigenes Schema-Feld wäre dafür zu viel: Rechnungsnummern sind
-        eindeutig.
-        """
-        invoice = self.get_invoice_by_id(invoice_id)
-        if not invoice:
-            return None
-        conn = self._get_connection()
-        try:
-            cursor = conn.cursor()
-            receivable_sql, receivable_params = self._receivable_sql(cursor)
-            cursor.execute(
-                f"SELECT ID FROM Bookings WHERE DocumentNumber = ? AND BookingType = 'entry' "
-                f"AND {receivable_sql} ORDER BY ID LIMIT 1", [invoice[1], *receivable_params])
-            row = cursor.fetchone()
-        finally:
-            conn.close()
-        return row[0] if row else None
 
     def _receivable_accounts(self, tax_rate):
         """``(Wartekonto, Debitorenkonto)`` für die Forderung einer Rechnung mit diesem Steuersatz,

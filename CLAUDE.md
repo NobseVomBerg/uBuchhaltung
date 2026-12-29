@@ -114,6 +114,8 @@ kein „seit Version …“, kein „bis x.y war …“ – das steht im `git lo
   `tmp_path`, kein Zustand für den nächsten Test, Test-IDs ohne Uhr oder Zufall.
 - Testläufe liegen unter `data/tests/` (`tmp/`, `cache/`). Keine Punkt-Verzeichnisse im Projektordner.
 - Schnappschuss-Tests (Golden-Dateien): Ändert sich ein Schnappschuss, ist der Code zu ändern, nie die Datei.
+- Was nur Tests brauchen, steht in `tests/` (`tests/shortcuts.py`), nie in der App: `tests/test_unused_code.py` meldet dort jeden Namen,
+  Import, jede Skriptfunktion, CSS-Klasse und POST-Adresse ohne Nutzer.
 
 ## Versionierung und Release
 

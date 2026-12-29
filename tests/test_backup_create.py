@@ -32,6 +32,7 @@ import pytest
 from server import backup as backup_mod, handlers
 from server.pages_miscellaneous import PageMiscellaneous
 from tests.backup_helpers import REAL_RUN, archive_names, damaged_db_bytes, make_archives, make_user_dir, sevenzip_add, write_db
+from tests.shortcuts import backup_names
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = {'buch.db', 'Belege/beleg1.txt', 'notiz.txt'}
@@ -128,7 +129,7 @@ def test_a_damaged_database_is_backed_up_and_the_archive_says_so(user_dir, fmt, 
     kind, message = by_page(user_dir, monkeypatch)
     assert kind == 'refused' and message == backup_mod.DAMAGED
     assert [name for name in listed(user_dir) if '_beschaedigt_2.' in name]              # die zweite bekommt wie immer eine Nummer
-    assert backup_mod.list_backups(user_dir) == [] and len(backup_mod.downloadable_backups(user_dir)) == 2
+    assert backup_names(user_dir) == [] and len(backup_mod.downloadable_backups(user_dir)) == 2
 
 
 def test_with_intact_a_damaged_database_is_refused_before_anything_is_packed(user_dir, fmt, tmp_path):
@@ -211,7 +212,7 @@ def test_a_killed_backup_is_in_no_list_and_the_next_one_clears_it_away(user_dir,
     assert done.returncode == -signal.SIGKILL, done.stderr.decode()
     (left,) = listed(user_dir)
     assert left.endswith('.part')
-    assert backup_mod.list_backups(user_dir) == [] and backup_mod.downloadable_backups(user_dir) == []
+    assert backup_names(user_dir) == [] and backup_mod.downloadable_backups(user_dir) == []
     others = ['20250101_vor_2.0.0_buch.db.part', '20250101_Backup-eigene.zip.part', '20250101_Backup.txt.part']      # die Teildatei einer Umstellung und Fremdes gehören nicht dazu
     for name in others:
         put(user_dir, 'backup/' + name)
@@ -648,7 +649,7 @@ def test_the_newest_backup_comes_first_whatever_its_name(user_dir):
     for age, name in enumerate(('20261225_Backup.zip', '20261225_Backup_11.zip', '20261225_Backup_9.zip')):          # die erste des Tages war gelöscht und kam neu
         path = put(user_dir, 'backup/' + name)
         os.utime(path, (1_800_000_000 - age * 60,) * 2)
-    assert backup_mod.list_backups(user_dir) == ['20261225_Backup.zip', '20261225_Backup_11.zip', '20261225_Backup_9.zip']
+    assert backup_names(user_dir) == ['20261225_Backup.zip', '20261225_Backup_11.zip', '20261225_Backup_9.zip']
 
 
 def test_the_choice_for_the_restore_shows_date_and_size(tmp_db, monkeypatch):

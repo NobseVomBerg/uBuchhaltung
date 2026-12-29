@@ -9,12 +9,12 @@ import xml.etree.ElementTree as ET
 import pdfplumber
 
 import server.handlers as handlers
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.pdf_invoice import generate_invoice_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from server.handlers import handle_invoice_save
 from server.pages_invoice import PageInvoice
 from tests.golden_cases import make_case
+from tests.shortcuts import generate_cii, generate_xrechnung
 from tests.test_invoice_recompute import _make_contacts
 from tests.test_quote import _quote
 
@@ -106,5 +106,5 @@ def test_delivery_date_in_cii_and_ubl(tmp_db):
     cii = ET.fromstring(generate_cii(inv, items, db=tmp_db))
     ev = cii.find('.//ram:ActualDeliverySupplyChainEvent/ram:OccurrenceDateTime', NS)
     assert ev is not None and '20260301' in ''.join(ev.itertext()).replace('-', '')
-    ubl = XRechnungGenerator().generate_xml(inv, items)
+    ubl = generate_xrechnung(inv, items)
     assert '<cbc:ActualDeliveryDate>2026-03-01</cbc:ActualDeliveryDate>' in ubl

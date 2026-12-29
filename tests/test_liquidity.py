@@ -38,9 +38,9 @@ from demo import seed as demo_seed
 import userctx
 from db import Database, bwa
 from db import liquidity as liq
-from db.bwa import block_headers, default_month, format_amount, period_line, periods_for
+from db.bwa import block_headers, format_amount, period_line, periods_for
 from db.reporting import euer_section
-from db.liquidity import (ACCOUNT_KEYS, BALANCED_TEXT, BWA_LINES, HINT_TEXT, LAYOUT, METHOD_TEXT, ROUNDING_TEXT, SIGN_TEXT, SUM, TRANSFER_TEXT,
+from db.liquidity import (BALANCED_TEXT, BWA_LINES, HINT_TEXT, LAYOUT, METHOD_TEXT, ROUNDING_TEXT, SIGN_TEXT, SUM, TRANSFER_TEXT,
                           UNASSIGNED_TEXT, UNBALANCED_TEXT, VARIANT_LABELS, CashFigures, account_label, balanced, block_size, cells, column_labels,
                           columns, line_label, liquidity_filename, rounding_remainder, visible, visible_accounts)
 from money import to_minor
@@ -79,7 +79,6 @@ def test_the_layout_names_each_line_once_and_a_sum_only_reads_lines_above_it():
     assert all(re.fullmatch(r'[a-z_]+', key) for key in seen)             # die Schlüssel stehen in Adressen und Skript
     assert seen == ['result', 'depreciation', 'disposals', 'noncash_other', 'financing_in_result', 'operating', 'assets', 'financing', 'withdrawals',
                     'deposits', 'outside_other', 'computed', 'unbooked', 'unassigned', 'actual', 'memo_transfers', 'memo_balance']
-    assert set(ACCOUNT_KEYS) <= set(seen) and not {'result', 'operating', 'computed', 'unbooked', 'unassigned', 'actual'} & set(ACCOUNT_KEYS)
     assert {spec.key for spec in LAYOUT if spec.optional} == {'noncash_other', 'outside_other', 'memo_transfers', 'memo_balance'}
     assert BWA_LINES == {'result': 'result', 'financing_in_result': 'liabilities'}         # Abschreibungen kommen nicht mehr aus der BWA
     assert dict(operating=('result', 'depreciation', 'disposals', 'noncash_other', 'financing_in_result'),
@@ -534,7 +533,7 @@ def test_an_empty_book_has_zero_everywhere_and_balances(tmp_db):
 
 
 def test_a_book_without_any_account_has_zero_everywhere_and_raises_nothing(tmp_db):
-    """Ohne ein einziges Konto gibt es nichts zu zählen (wie ``get_dashboard``): alles 0, kein Fehler."""
+    """Ohne ein einziges Konto gibt es nichts zu zählen (wie ``get_dashboard_many``): alles 0, kein Fehler."""
     raw(tmp_db, 'DELETE FROM Accounts')
     assert tmp_db.fetch_accounts() == []
     report = at(tmp_db, 2026, 3, 'vorjahr')
@@ -659,7 +658,7 @@ def test_the_demo_unbooked_movements_are_counted(demo_db):
 @pytest.mark.parametrize('variant', ['jahr', 'vorjahr'])
 def test_the_demo_lines_equal_the_sources(demo_db, variant):
     """Die Zeilen gleich ihrer Gegenrechnung aus ``get_euer_data`` und den Bereichen, Ergebnis, Abschreibungen und Darlehen im Ergebnis gleich der BWA, Ist +
-    Überträge gleich der Karte ``get_dashboard`` derselben Spanne, die Bewegungen ohne Buchungssatz nie mehr als ihre ``unlinked_count`` – in jedem Monat."""
+    Überträge gleich der Karte ``get_dashboard_many`` derselben Spanne, die Bewegungen ohne Buchungssatz nie mehr als ihre ``unlinked_count`` – in jedem Monat."""
     for year, month in months_of(2025, 2026):
         if (year, month) <= (2026, 11):
             check_against_sources(demo_db, at(demo_db, year, month, variant), (variant, year, month))
@@ -1540,13 +1539,14 @@ OLD_FORM_ADDRESSES = ['year=2026&month=3', 'year=2026&month=03&variant=jahr']
 @pytest.mark.parametrize('query', INVALID_ADDRESSES + OLD_FORM_ADDRESSES)
 def test_year_and_month_in_the_address_of_the_page_are_not_read(server_port, auto_login, query):
     """Die Seite nimmt den gemeinsamen Zeitraum (``from``/``to``, sonst Cookie, sonst das laufende Jahr – ``period.resolve_period``); ``year`` und ``month``
-    liest sie nicht mehr: Eine Adresse der alten Form ist eine Adresse ohne Zeitraum und zeigt den laufenden Monat (nicht mehr den Vormonat, ``default_month``),
+    liest sie nicht mehr: Eine Adresse der alten Form ist eine Adresse ohne Zeitraum und zeigt den laufenden Monat (nicht den Vormonat),
     ohne Hinweis und ohne Cookie. Der heutige Tag hängt von der Uhr ab – der Test liest ihn frisch."""
     today = datetime.date.today()
+    before = today.replace(day=1) - datetime.timedelta(days=1)
     page = get(server_port, f'/liquiditaet?{query}')
     assert page.status == 200 and page.headers.get('Set-Cookie') is None and 'Der gewählte Zeitraum' not in page.text
     assert f'Liquiditätsrechnung – {bwa.month_label(today.year, today.month)}' in page.text
-    assert f'Liquiditätsrechnung – {bwa.month_label(*default_month(today))}' not in page.text
+    assert f'Liquiditätsrechnung – {bwa.month_label(before.year, before.month)}' not in page.text
 
 
 @pytest.mark.parametrize('query', INVALID_ADDRESSES)

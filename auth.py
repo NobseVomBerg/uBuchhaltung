@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Benutzer-Authentifizierung für den Mehrbenutzer-/LAN-Betrieb (TODO #4).
+"""Benutzer-Authentifizierung für den Mehrbenutzer-/LAN-Betrieb.
 
 Eigene SQLite-Datenbank (``data/auth.db``), getrennt von den Nutzer-Büchern.
 Passwörter werden mit ``scrypt`` (stdlib) und einem zufälligen Salt pro Nutzer
@@ -12,7 +12,7 @@ Alle Funktionen akzeptieren optional einen ``db_path`` (für Tests), sonst gilt
 die zentrale ``AUTH_DB``.
 
 Die Anmeldung über ``attempt_login`` ist gedrosselt (Sperre nach Fehlversuchen, höchstens zwei
-gleichzeitige scrypt-Läufe); ``authenticate`` prüft nur Name und Passwort.
+gleichzeitige scrypt-Läufe).
 """
 import contextlib
 import hashlib
@@ -213,14 +213,6 @@ def _hash(password, salt, wait=None):
 
 
 # ── Benutzerverwaltung ───────────────────────────────────────────────────────
-def has_any_user(db_path=None):
-    init_auth_db(db_path)
-    con = _conn(db_path)
-    n = con.execute("SELECT COUNT(*) FROM Users").fetchone()[0]
-    con.close()
-    return n > 0
-
-
 def create_user(username, password, is_admin=False, db_path=None, allow_reserved=False, first_admin=False):
     """Neuen Benutzer anlegen. Wirft ValueError bei ungültigen Eingaben/Duplikat.
 
@@ -296,14 +288,6 @@ def _password_matches(row, password):
     return hmac.compare_digest(bytes(pwhash), _scrypt(password, bytes(salt)))
 
 
-def authenticate(username, password, db_path=None):
-    """True, wenn Username/Passwort stimmen. Zeitkonstanter Vergleich, keine Drosselung: Die Anmeldung
-    im Browser geht über ``attempt_login``."""
-    row = _user_row(username, db_path)
-    with _hash_slot():
-        return _password_matches(row, password)
-
-
 # ── Drosselung der Anmeldung ──────────────────────────────────────────────────
 class _Failures:
     """Fehlversuche in Folge zu einem Namen; die Zeiten sind ``time.monotonic()``-Werte."""
@@ -321,13 +305,6 @@ _login_lock = threading.Lock()
 # sind auf LOGIN_TRACK_MAX begrenzt. Schlüssel ist der Name ohne Groß-/Kleinschreibung.
 _known_failures = {}
 _unknown_failures = {}
-
-
-def reset_login_throttle():
-    """Alle gemerkten Fehlversuche vergessen (Tests)."""
-    with _login_lock:
-        _known_failures.clear()
-        _unknown_failures.clear()
 
 
 def _block_seconds(count):
@@ -660,21 +637,6 @@ def use_session(token, db_path=None, now=None):
         # Keine Zeile getroffen: Die Sitzung wurde inzwischen beendet (Abmelden, Passwortwechsel) – dann gibt es auch kein Cookie
         return username, (REMEMBER_TTL if changed else None), remembered
     return _with_sessions(db_path, use)
-
-
-def get_session_user(token, db_path=None):
-    """Username zu einem gültigen Session-Token (oder None). Räumt abgelaufene Token ab."""
-    if not token:
-        return None
-    stored = _stored_token(token)
-    with contextlib.closing(_conn(db_path)) as con:
-        row = con.execute("SELECT Username, ExpiresAt FROM Sessions WHERE Token = ?",
-                          (stored,)).fetchone()
-        if row and row[1] < int(time.time()):
-            con.execute("DELETE FROM Sessions WHERE Token = ?", (stored,))
-            con.commit()
-            row = None
-    return row[0] if row else None
 
 
 def delete_session(token, db_path=None):

@@ -24,7 +24,7 @@
   ihn unverändert aus (auch 490/100/121 ohne Satz); die ganze Zahl **0** heißt „die Quelle nennt ausdrücklich keinen“: Der Export schreibt 0 und
   leitet nicht ab (für `rates_without_key` zählt der Satz wie einer ohne Schlüssel; `datev_keys.is_no_key`); alles andere (über 9999, Text) gilt als
   nicht gespeichert. Er fällt (NULL), wenn sich Konto,
-  Gegenkonto oder Steuersatz ändern: `update_booking_fields`/`update_booking` über EINE Stelle (`_datev_key_stale`, im selben UPDATE),
+  Gegenkonto oder Steuersatz ändern: `update_booking_fields` über EINE Stelle (`_datev_key_stale`, im selben UPDATE),
   sofern der Aufrufer `datev_key` nicht selbst nennt oder nur ein Zahlungskonto gegen ein anderes wechselt (`keep_datev_key`: Zweckkonto und Satz sind dieselben) und sofern die Maske nicht nur das fehlende Konto einer Umbuchung ergänzt (wie beim Nachtragen durch den Import bleibt er dann); ebenso der Tabellen-Export des Textimports, der ein leeres Konto füllt. Ein unverändert
   zurückgeschickter Wert lässt ihn stehen.
 - **Wo keiner gespeichert ist, leitet der Export ihn ab** (`db/datev_keys.py`, rein) nach der **Art des Zweckkontos** statt der Geldrichtung
@@ -84,7 +84,7 @@
 
 ## Dashboard
 
-- `Database.get_dashboard` (`get_dashboard_totals`/`-monthly` sind Hüllen): zerlegt **jede** gezählte Bewegung ohne Rest in vier Töpfe –
+- `Database.get_dashboard_many` (je Zeitraum Summen und Monate): zerlegt **jede** gezählte Bewegung ohne Rest in vier Töpfe –
   Einnahme, Ausgabe, privat, Übertrag (`reporting.split_bank_movement`/`split_cash_entry`, rein, Minor Units); `balance` ist ihre Summe.
 - Gezählt: Bankbewegungen der gewählten Konten und eigenständige Sätze auf Kassenkonten (Konto der Kasse auf einer Seite, oder `Account_ID`
   = Kasse und kein AfA-Satz). 1460 (außer als Konto der Kasse) und AfA zählen nicht. EÜR, DATEV-Export und Daten ändern sich nicht.
@@ -102,7 +102,7 @@
   - **Ausnahme Betrag genau 0,00 € (Entscheidung des Owners):** nicht offen (`Amount IS NOT 0`; `bank_count` zählt sie); Buchungsliste zeigt
     das graue Abzeichen „0,00“ (`pages_transactions.is_zero_movement`, `ZERO_MOVEMENT_HINT`); die Liquiditätsrechnung zählt sie nicht unter
     den Bankbewegungen ohne Satz (`tests/test_zero_amount_movement.py`).
-  - Die Rechnung läuft nur, wenn so eine Bewegung zu zählen ist, und einmal je `get_dashboard`.
+  - Die Rechnung läuft nur, wenn so eine Bewegung zu zählen ist, und einmal je `get_dashboard_many`.
 - **Eigenständiger Satz auf der Kasse** (Betrag aus Sicht der Kasse, `_cash_amount_sql`): Spiegel zwischen eigenen Konten (`is_mirror_row`,
   jede Form; `mirror_legacy` und Zeilen ohne Form mit Rohbetrag) = Übertrag, 2100–2199 auf einer Seite = privat, sonst nach Vorzeichen.
 - **Kontofilter:** Ein Übertrag auf ein nicht gewähltes eigenes Konto bleibt Übertrag (netto unter „Überträge“). Die Kassenseite eines
@@ -165,7 +165,7 @@
     von −100 auf −120: +20 %), eine Summenzeile (übrig vor Entnahmen, Saldo) am Wert wie in der BWA (von −100 auf −150: −50 %).
   - **Ein Lauf** (`Database.get_dashboard_many`): der Zeitraum, derselbe Zeitraum ein Jahr früher (`previous_period`: nur bis zwölf
     Kalendermonate, sonst kein Vorjahr und ein Hinweis) und „Alle Jahre“ (`HISTORY_FIRST_YEAR` bis zum nächsten Jahr; Ansicht 1 liest ihn
-    nicht). Jedes Paar ist genau das Ergebnis von `get_dashboard`; der Bestand wird für alle zusammen höchstens einmal gelesen.
+    nicht). Jeder Zeitraum rechnet für sich; der Bestand wird für alle zusammen höchstens einmal gelesen.
   - **Laufender Zeitraum** (Bis-Datum nicht vor heute): nie eine Veränderung in Prozent gegen das ganze Vorjahr (nur der Vorjahreswert,
     überall schlicht „Vorjahr“ genannt);
     Linien enden beim laufenden Monat bzw. beim letzten Monat mit Bewegung; das laufende Jahr ist in „Alle Jahre“ gekennzeichnet.
@@ -324,7 +324,7 @@
   allen Zeilen und einer mit `only_asset_transfers=True`: nur Umbuchungen Anlage ↔ Erfolgskonto ohne Geldfluss – Sektion 3 der EÜR und
   solche UNTER einer Bankbewegung (`is_asset_transfer`); Standard ohne Schalter unverändert), dem BWA-Bericht (`build_report`) über die
   vollen Zeilen und den Dashboard-Töpfen (`_dashboard_movements`, je Spanne EIN Aufruf; Einnahme + privat + Ausgabe + Übertrag =
-  `get_dashboard(…)['balance']`). Einzige neue Abfrage: `_liquidity_unbooked` (Bankbewegungen ohne Satz, die kein Übertrag deckt; Auswahl
+  Karte `balance` in `get_dashboard_many`). Einzige neue Abfrage: `_liquidity_unbooked` (Bankbewegungen ohne Satz, die kein Übertrag deckt; Auswahl
   wie der Zweig „ohne Kind“ des Dashboards, `_minor_or_zero`, `_settle_stock` nur bei ganzzahligem Betrag ≠ 0, höchstens einmal je Aufruf).
   Schnappschüsse (BWA-PDF, EÜR-Kasten, SuSa-Export) bleiben unverändert.
 - **Zeilen** (Minor Units, Wirkung auf die flüssigen Mittel, Zufluss +; `R` = Saldo der EÜR-Zeile je Konto, `U` = Saldo des Kontos in den
@@ -421,7 +421,7 @@
     Zeiträumen dort und in keiner Kennzahl. Liegen beide Daten im Zeitraum, zählt der Satz normal. Die Wartekonten stehen nie im Kontendetail einer Kennzahl; erhaltenes Skonto
     und Erstattungen auf ein Aufwandskonto mindern 66 über das Vorzeichen (keine Sonderregel).
 - **Vorsteuer-Datum:** Die Erlöse zählen mit dem Datum der Zahlung, die Vorsteuer mit dem Vorsteuer-Datum eines Satzes – dem Tag, an dem Leistung und Rechnung vorliegen; die EÜR
-  bleibt bei der Zahlung. Gespeichert ist es nur, wenn jemand es gesetzt hat (`BookingTaxDates`, `Database.get_input_tax_date`/`get_input_tax_dates`/`set_input_tax_date`,
+  bleibt bei der Zahlung. Gespeichert ist es nur, wenn jemand es gesetzt hat (`BookingTaxDates`, `read_input_tax_dates`/`Database.set_input_tax_date`,
   `docs/DB_MODEL.md`). Die Regel steht an EINER Stelle, `db.ustva.input_tax_date(gesetztes Datum, Belegdaten, Datum des Satzes, Zahlungsdatum)` – rein, mit Herkunft
   (`InputTaxDate(date, origin, refused)`); das maßgebliche Datum `date` heißt hier M:
   1. Ein gesetztes Datum gilt (`ORIGIN_SET`), auch nach der Zahlung und ohne Grenze davor.

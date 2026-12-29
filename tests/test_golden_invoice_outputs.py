@@ -17,8 +17,8 @@ import pdfplumber
 import pytest
 
 from export.pdf_invoice import generate_invoice_pdf
-from export.xrechnung_invoice import XRechnungGenerator
 from tests.golden_cases import CASES, make_case
+from tests.shortcuts import generate_xrechnung
 
 GOLDEN = os.path.join(os.path.dirname(__file__), 'fixtures', 'golden')
 UPDATE = os.environ.get('UPDATE_GOLDEN') == '1'
@@ -47,8 +47,7 @@ def pdf_layout_text(pdf_bytes: bytes) -> str:
 @pytest.mark.parametrize('case', sorted(CASES))
 def test_ubl_xml_golden(tmp_db, case):
     iid = make_case(tmp_db, case)
-    xml = XRechnungGenerator().generate_xml(
-        tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid))
+    xml = generate_xrechnung(tmp_db.get_invoice_by_id(iid), tmp_db.get_invoice_items(iid))
     _check(f'{case}.ubl.xml', xml)
 
 

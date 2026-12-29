@@ -20,7 +20,7 @@ from decimal import Decimal
 from xml.dom import minidom
 
 from money import format_plain
-from .einvoice_model import EInvoice, Party, build_einvoice, payment_terms_text
+from .einvoice_model import EInvoice, Party, payment_terms_text
 
 _NS = {
     '': 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -68,14 +68,6 @@ def _sub(parent, ns, tag, text=None, **attrib):
 
 class XRechnungGenerator:
     """UBL-XRechnung aus einer Rechnung erzeugen."""
-
-    def generate_xml(self, invoice, invoice_items, db=None) -> str:
-        """XML-String aus Rechnungszeile und Positionen (DB-Zeilen) erzeugen.
-
-        ``db`` ist optional und liefert nur Kontakt-Fallbacks (E-Mail,
-        Steuernummer), falls die Rechnung sie nicht selbst trägt.
-        """
-        return self.generate_from_model(build_einvoice(db, invoice, invoice_items))
 
     def generate_from_model(self, inv: EInvoice) -> str:
         credit_note = inv.type_code == CREDIT_NOTE_TYPE_CODE

@@ -2,11 +2,8 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: seed."""
-import sqlite3
 import os
 import json
-from decimal import Decimal
-from money import to_minor, from_minor
 from .core import coa_id
 from .matching import LEGACY_CASH_NUMBERS
 
@@ -46,20 +43,6 @@ class SeedMixin:
             tx.conn.executemany(
                 'INSERT OR IGNORE INTO TaxKeys (Code, Description, TaxRate, TaxType) VALUES (?,?,?,?)',
                 rows)
-    def get_tax_rate_for_bu(self, bu_code: str):
-        """Steuersatz für einen BU-Schlüssel aus DB holen.
-
-        Returns:
-            float | None: Steuersatz als Dezimalzahl (0.19) oder None.
-        """
-        if not bu_code:
-            return None
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT TaxRate FROM TaxKeys WHERE Code=?', (bu_code,))
-        row = cursor.fetchone()
-        conn.close()
-        return row[0] if row else None
     def _get_bank_coa_ids(self, cursor):
         """Ermittelt COA-IDs die echten Bankkonten entsprechen.
 

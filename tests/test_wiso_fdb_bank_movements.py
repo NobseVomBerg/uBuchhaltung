@@ -28,10 +28,11 @@ from db import Database
 from importers.wiso_fdb import BANK_COLUMNS, EURO_MARKS, OdsLimit, WisoBankAccount, WisoBankLine, WisoDatabase
 from importers.wiso_fdb.catalog import Catalog
 from money import MAX_PARSED_AMOUNT, round_to_cent, to_minor
-from server.pages_miscellaneous import _fdb_bank_lines, _import_notices
+from server.pages_miscellaneous import _import_notices
 from tests.datev_helpers import confirmed_export
 from tests.entry_form_helpers import bank_account, csv_export, euer, execute, minor, query, wiso_database, wiso_row
 from tests.fdb_builder import INT64, LONG, SHORT, TEXT, TIMESTAMP, VARYING, Column, FdbBuilder
+from tests.shortcuts import dashboard, fdb_bank_lines
 from tests.wiso_bank_helpers import IBAN, IBAN_2, T_ACCOUNTS, T_CATEGORIES, T_LINES, T_PAYMENTS, account, add_bank_tables, bank_tables, line
 
 #: Die Kontenrahmen der Quelle: SKR03 → SKR04 (1200 → 1800 gehört schon zum Standard der Testdatenbank, 1000 → 1600 auch)
@@ -956,11 +957,11 @@ def test_after_the_import_a_payment_counts_in_the_dashboard_and_the_euer_and_wit
     _import(db, _two_lines(tmp_path))
     _import(second, _plain(tmp_path))
 
-    totals, _monthly = db.get_dashboard('2026-01-01', '2026-12-31')
+    totals, _monthly = dashboard(db, '2026-01-01', '2026-12-31')
     assert totals['bank_count'] == 2 and totals['expense'] == pytest.approx(-30.0) and totals['unlinked_count'] == 0
     assert euer(db) == {6850: Decimal('-30')}
 
-    totals, _monthly = second.get_dashboard('2026-01-01', '2026-12-31')
+    totals, _monthly = dashboard(second, '2026-01-01', '2026-12-31')
     assert totals['bank_count'] == 0 and totals['expense'] == 0
     assert euer(second) == {}
 
@@ -1486,7 +1487,7 @@ FULL = {'bank_accounts_created': [1800, 1810], 'bank_movements': 7, 'bank_entrie
 
 
 def test_the_page_names_every_count_of_the_step():
-    html = _fdb_bank_lines(FULL)
+    html = fdb_bank_lines(FULL)
     assert 'Zahlungskonto aus der Datenbank angelegt: 1800, 1810.' in html
     assert '7 Bankbewegungen aus den Kontoumsätzen der Datenbank angelegt, 5 Buchungssätze daran gehängt; 2 Bewegungen haben in der Datenbank keinen Buchungssatz und sind offen.' in html
     assert 'liegen auf einer Kasse' not in html
@@ -1509,36 +1510,36 @@ def test_the_page_names_every_count_of_the_step():
                                            ('bank_movements_differ', 'mit anderem Konto oder Betrag'), ('bank_entries_missing', 'ließen sich nicht an ihre neue Bankbewegung'),
                                            ('bank_unbalanced', 'ergeben die Buchungssätze nicht den Betrag'), ('bank_booked_in_app', 'ist in der App schon gebucht')])
 def test_each_line_stands_alone_and_only_with_its_own_count(key, fragment):
-    html = _fdb_bank_lines({key: FULL[key]})
+    html = fdb_bank_lines({key: FULL[key]})
     assert fragment in html and html.count('<p>') == 1
 
 
 def test_the_page_says_nothing_without_a_count_or_with_zeros():
-    assert _fdb_bank_lines({}) == ''
-    assert _fdb_bank_lines({key: ([] if isinstance(value, list) else 0) for key, value in FULL.items()}) == ''
-    assert _fdb_bank_lines({'bank_movements_open': 3, 'bank_entries_linked': 4}) == ''                       # sie hängen am Zähler der Bewegungen
+    assert fdb_bank_lines({}) == ''
+    assert fdb_bank_lines({key: ([] if isinstance(value, list) else 0) for key, value in FULL.items()}) == ''
+    assert fdb_bank_lines({'bank_movements_open': 3, 'bank_entries_linked': 4}) == ''                       # sie hängen am Zähler der Bewegungen
 
 
 def test_the_removed_counter_of_cash_lines_gives_no_line():
-    assert _fdb_bank_lines({'bank_lines_cash': 3}) == '' and _fdb_bank_lines({**FULL, 'bank_lines_cash': 3}) == _fdb_bank_lines(FULL)
+    assert fdb_bank_lines({'bank_lines_cash': 3}) == '' and fdb_bank_lines({**FULL, 'bank_lines_cash': 3}) == fdb_bank_lines(FULL)
 
 
 @pytest.mark.parametrize('key', ['bank_movements', 'bank_lines_unassigned', 'bank_lines_blocked', 'bank_lines_unusable', 'bank_lines_booked',
                                  'bank_movements_differ', 'bank_entries_missing', 'bank_unbalanced', 'bank_booked_in_app'])
 @pytest.mark.parametrize('value', ['3', [3], -1, True, False, 0, None, 2.5, {}], ids=repr)
 def test_a_broken_count_gives_no_line_and_no_error(key, value):
-    assert _fdb_bank_lines({key: value}) == ''
+    assert fdb_bank_lines({key: value}) == ''
 
 
 @pytest.mark.parametrize('value', ['3', None, -2, True, 2.5], ids=repr)
 def test_a_broken_second_count_of_the_movements_line_reads_as_zero(value):
-    html = _fdb_bank_lines({'bank_movements': 2, 'bank_entries_linked': value, 'bank_movements_open': value})
+    html = fdb_bank_lines({'bank_movements': 2, 'bank_entries_linked': value, 'bank_movements_open': value})
     assert '2 Bankbewegungen' in html and '0 Buchungssätze daran gehängt.' in html and 'offen' not in html
 
 
 @pytest.mark.parametrize('numbers', ['abc', None, 1500, {}, ['<b>x</b>'], [True, 2.5, '<script>alert(1)</script>']], ids=repr)
 def test_broken_account_numbers_leave_the_brackets_out_and_the_markup_out(numbers):
-    html = _fdb_bank_lines({'bank_lines_unassigned': 1, 'bank_accounts_unassigned': numbers, 'bank_lines_blocked': 1, 'bank_accounts_blocked': numbers,
+    html = fdb_bank_lines({'bank_lines_unassigned': 1, 'bank_accounts_unassigned': numbers, 'bank_lines_blocked': 1, 'bank_accounts_blocked': numbers,
                             'bank_accounts_created': numbers})
     assert '<b>' not in html and '<script>' not in html and '()' not in html and 'Ihr Konto ist in der App' in html and 'Auf dem Konto stehen' in html
     assert 'Zahlungskonto aus der Datenbank' not in html
@@ -1546,21 +1547,21 @@ def test_broken_account_numbers_leave_the_brackets_out_and_the_markup_out(number
 
 @pytest.mark.parametrize('numbers', ['abc', None, 1820, {}, ['<b>x</b>'], [True, 2.5, '<script>alert(1)</script>']], ids=repr)
 def test_broken_numbers_of_declined_accounts_give_no_line(numbers):
-    assert _fdb_bank_lines({'bank_accounts_declined': numbers}) == ''
+    assert fdb_bank_lines({'bank_accounts_declined': numbers}) == ''
 
 
 def test_the_declined_numbers_are_masked_and_only_whole_numbers_get_through():
-    html = _fdb_bank_lines({'bank_accounts_declined': [1820, '<b>x</b>', True, 1830]})
+    html = fdb_bank_lines({'bank_accounts_declined': [1820, '<b>x</b>', True, 1830]})
     assert '(1820, 1830)' in html and '<b>' not in html
 
 
 def test_the_account_numbers_of_the_page_are_masked_and_only_whole_numbers_get_through():
-    html = _fdb_bank_lines({'bank_lines_unassigned': 2, 'bank_accounts_unassigned': [1500, '<b>x</b>', True, 1505, 2.5, '<i>1</i>'], 'bank_accounts_created': ['<u>1</u>', 1800]})
+    html = fdb_bank_lines({'bank_lines_unassigned': 2, 'bank_accounts_unassigned': [1500, '<b>x</b>', True, 1505, 2.5, '<i>1</i>'], 'bank_accounts_created': ['<u>1</u>', 1800]})
     assert 'Ihr Konto (1500, 1505)' in html and 'angelegt: 1800.' in html and '<b>' not in html and '<i>' not in html and '<u>' not in html
 
 
 def test_the_texts_of_the_page_name_no_brand_or_product():
-    text = _fdb_bank_lines(FULL).lower()
+    text = fdb_bank_lines(FULL).lower()
     for word in ('wiso', 'datev', 'lexware', 'buhl', 'mein büro'):
         assert word not in text
 

@@ -37,6 +37,7 @@ from server.pages_susa import PageSusa, SusaQuery
 from tests import liquidity_helpers as liq
 from tests import susa_helpers as helpers
 from tests.bwa_helpers import some_books
+from tests.shortcuts import dashboard
 from tests.test_bwa import check_invariants, table_text
 from tests.test_euer_view import table_rows
 from tests.test_mixed_tax_reports import ending, pay
@@ -569,7 +570,7 @@ def test_the_result_is_the_money_that_moved_to_the_minor_unit(db):
     helpers.mask(db, 'Probe-Zweit', 6815, '-110.70', '2026-03-11', '10.7', '-10.70')
     helpers.mask(db, 'Probe-Giro', 4400, '105.50', '2026-03-12', '5.5', '5.50')
     statement = euer_statement(euer(db), bank_skr_numbers(db.fetch_accounts()))
-    assert statement.result == statement.income_sum + statement.expense_sum == to_minor(db.get_dashboard(FIRST, LAST)[0]['balance']) == -minor('110.70')
+    assert statement.result == statement.income_sum + statement.expense_sum == to_minor(dashboard(db, FIRST, LAST)[0]['balance']) == -minor('110.70')
     assert (statement.income_sum, statement.expense_sum) == (minor('105.50'), -minor('216.20'))          # 100,00 + 5,50 Umsatzsteuer; 200,00 und 16,20 Vorsteuer
     assert [line.number for line in statement.expense if line.number == 1409] == [1409]
 
@@ -698,7 +699,7 @@ def test_the_dashboard_counts_the_money_that_moved_and_the_euer_box_shows_the_vi
     box = str(PageDashboard(db, FIRST, LAST))
     box = box[box.index('<h3>Einnahmen&uuml;berschussrechnung'):]
     assert '<td>1409</td><td>Vorsteuer ohne Steuerkonto</td>' in box
-    totals, _monthly = db.get_dashboard(FIRST, LAST)
+    totals, _monthly = dashboard(db, FIRST, LAST)
     statement = euer_statement(euer(db), bank_skr_numbers(db.fetch_accounts()))
     assert statement.result == to_minor(totals['balance']) == -minor('110.00')
 

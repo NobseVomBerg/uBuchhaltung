@@ -23,10 +23,11 @@ import pytest
 
 import server.handlers as handlers
 from db import Database
-from server.handlers import _plan_split_rows, _save_split_rows, handle_add_transaction, link_booking_to_invoice_capped
+from server.handlers import _plan_split_rows, handle_add_transaction, link_booking_to_invoice_capped
 from tests.document_helpers import state
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.entry_form_roundtrip import add_row, differences, drop_row, open_form, snapshot
+from tests.shortcuts import remove_split_row, save_split_rows
 
 STATE_TABLES = ('Bookings', 'InvoicePayments', 'Invoices')
 # der feste Satz, den ``handle_add_transaction`` bei einem unerwarteten Fehler zurückgibt (seit 2.4.2 ohne Fehlertext)
@@ -319,7 +320,7 @@ def test_a_refusal_inside_the_transaction_rolls_back_the_bank_row_and_the_rows_b
 
 
 def test_the_rows_of_the_editor_without_the_bank_row_are_one_transaction_too(db, logged):
-    """``_save_split_rows``: die Bankzeile bleibt unberührt, die Sätze gelingen gemeinsam oder gar nicht."""
+    """``save_bank_with_rows``: die Bankzeile bleibt unberührt, die Sätze gelingen gemeinsam oder gar nicht."""
     bank = _movement(db)
     first, second = _two_rows(db, bank)
     post_data, _options = open_form(db, bank)
@@ -331,7 +332,7 @@ def test_the_rows_of_the_editor_without_the_bank_row_are_one_transaction_too(db,
     args = (db, bank, post_data, coa(db, 1800), '2026-08-01', None, 'Bank-Empfänger', 'EUR')
 
     with pytest.raises(Exception, match='boom'):
-        _save_split_rows(*args)
+        save_split_rows(*args)
 
     assert _everything(db) == before
     assert logged == []
@@ -416,8 +417,8 @@ def test_remove_split_row_stays_one_transaction_and_logs_a_detachment_after_the_
     by_hand = _child(db, bank, '-20.00', 'Handsatz')
     execute(db, "UPDATE Bookings SET SourceGroup = 'WISO-ATOM-2' WHERE ID = ?", (imported,))
 
-    db.remove_split_row(imported)
-    db.remove_split_row(by_hand)
+    remove_split_row(db, imported)
+    remove_split_row(db, by_hand)
 
     assert query(db, 'SELECT ParentBooking_ID FROM Bookings WHERE ID = ?', (imported,)) == [(None,)]
     assert query(db, 'SELECT 1 FROM Bookings WHERE ID = ?', (by_hand,)) == []

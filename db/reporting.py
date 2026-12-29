@@ -4,13 +4,11 @@
 """Database-Mixin: reporting."""
 import datetime
 import sqlite3
-import os
-import json
 import math
 from collections import Counter
 from decimal import Decimal
 from typing import NamedTuple
-from money import to_minor, from_minor
+from money import from_minor
 from . import datev_keys
 from .matching import (
     FORM_MIRROR_COA, FORM_MIRROR_COUNTER, FORM_PURPOSE_FIRST, FORM_TRANSFER, MIRROR_FORMS,
@@ -587,8 +585,9 @@ class ReportingMixin:
                     cash_amount, coa, counter, stored, bank_coa_ids, private_coa_ids)))
         return rows
 
-    def get_dashboard(self, date_from: str, date_to: str, account_ids: list | None = None):
-        """Das Dashboard in EINEM Lauf über eine Verbindung: ``(totals, monthly)`` (seit 2.4.1).
+    def get_dashboard_many(self, periods, account_ids: list | None = None):
+        """Das Dashboard für die Zeiträume ``[(date_from, date_to), …]`` (JJJJ-MM-TT) in EINEM Lauf über eine Verbindung: eine Liste
+        ``(totals, monthly)`` in derselben Reihenfolge. ``account_ids``: nur diese Konten (``None`` oder leer = alle).
 
         Das Dashboard folgt den Kontobewegungen: den Bankbewegungen aller gewählten Konten – auch der Kasse, wenn sie
         über die Buchungsmaske gebucht wird – und den eigenständigen Buchungssätzen auf Kassenkonten. Das
@@ -601,26 +600,14 @@ class ReportingMixin:
           - Überträge: Bewegungen zwischen eigenen Konten (Bank ↔ Bank, Bank ↔ Kasse) – weder Einnahme noch
             Ausgabe. Ein Übertrag auf ein nicht gewähltes Konto bleibt ein Übertrag; er steht dann netto hier.
 
-        Args:
-            date_from:   Start date  (YYYY-MM-DD)
-            date_to:     End date    (YYYY-MM-DD)
-            account_ids: Optional list of Account IDs to include.
-                         None (or empty) = all accounts.
+        ``totals``: income, private, expense, transfers, balance (= Summe der vier), bank_count (gezählte
+        Bewegungen), unlinked_count (Bankbewegungen ohne Buchungssatz, ohne die über 0,00 €) – Beträge als float in Euro.
+        ``monthly``: eine Liste, geordnet nach Monat, je Kalendermonat des Zeitraums ``{'year_month': 'YYYY-MM',
+        'label': str, 'income': float, 'private': float, 'expense': float, 'transfers': float}``; eine Bewegung
+        mit unlesbarem Datum steht nur in ``totals``. Ohne Konto ``([…alle 0…], [])``.
 
-        Returns:
-            ``totals``: income, private, expense, transfers, balance (= Summe der vier), bank_count (gezählte
-            Bewegungen), unlinked_count (Bankbewegungen ohne Buchungssatz, ohne die über 0,00 €) – Beträge als float in Euro.
-            ``monthly``: eine Liste, geordnet nach Monat, je Kalendermonat des Zeitraums ``{'year_month': 'YYYY-MM',
-            'label': str, 'income': float, 'private': float, 'expense': float, 'transfers': float}``; eine Bewegung
-            mit unlesbarem Datum steht nur in ``totals``. Ohne Konto ``([…alle 0…], [])``."""
-        return self.get_dashboard_many([(date_from, date_to)], account_ids)[0]
-
-    def get_dashboard_many(self, periods, account_ids: list | None = None):
-        """``get_dashboard`` für mehrere Zeiträume ``[(date_from, date_to), …]`` in EINEM Lauf über eine Verbindung: eine
-        Liste ``(totals, monthly)`` in derselben Reihenfolge, jedes Paar genau das, was ``get_dashboard`` für den Zeitraum
-        liefert. Die Übertragsrechnung liest den ganzen Bestand – sie läuft für alle Zeiträume zusammen höchstens einmal
-        (und wie bisher nur, wenn eine Bewegung ohne Satz zu zählen ist). Das Dashboard liest so den gewählten Zeitraum,
-        das Vorjahr und den Verlauf über alle Jahre."""
+        Die Übertragsrechnung liest den ganzen Bestand – sie läuft für alle Zeiträume zusammen höchstens einmal und nur, wenn
+        eine Bewegung ohne Satz zu zählen ist."""
         periods = [(date_from, date_to) for date_from, date_to in periods]
         conn = self._get_connection()
         try:
@@ -657,7 +644,7 @@ class ReportingMixin:
 
     @staticmethod
     def _dashboard_result(rows, unlinked, date_from, date_to):
-        """Summen und Monate eines Zeitraums aus den Zeilen von ``_dashboard_movements`` (Rückgabe von ``get_dashboard``)."""
+        """Summen und Monate eines Zeitraums aus den Zeilen von ``_dashboard_movements`` (Rückgabe von ``get_dashboard_many``)."""
         income, private, expense, transfers = (sum(row[column] for row in rows) for column in range(1, 5))
         by_month = {}
         for month, *parts in rows:
@@ -685,29 +672,6 @@ class ReportingMixin:
             'bank_count':     len(rows),
             'unlinked_count': unlinked,
         }, monthly
-
-    def get_dashboard_monthly(self, date_from: str, date_to: str,
-                              account_ids: list | None = None):
-        """Monthly 4-way split of bookings for the dashboard – der Monatsteil von ``get_dashboard``, dort
-        die Regel (Kontobewegungen, vier Töpfe).
-
-        Returns:
-            list  ordered chronologically, one entry per calendar month in the
-            range.  Each entry: {'year_month': 'YYYY-MM', 'label': str,
-            'income': float, 'private': float, 'expense': float, 'transfers': float}.
-        """
-        return self.get_dashboard(date_from, date_to, account_ids)[1]
-
-    def get_dashboard_totals(self, date_from: str, date_to: str,
-                             account_ids: list | None = None):
-        """Aggregate totals for the dashboard metric cards – der Summenteil von ``get_dashboard``, dort
-        die Regel (Kontobewegungen, vier Töpfe).
-
-        Returns dict with:
-          income, private, expense, transfers, balance (= Summe der vier),
-          bank_count, unlinked_count
-        """
-        return self.get_dashboard(date_from, date_to, account_ids)[0]
 
     def _euer_cash_scope(self, cursor, accts, unfiltered: bool) -> EuerCashScope:
         """Der Kassenumfang von ``_euer_entries`` (Sektionen 2 und 2b): ``accts`` sind die Zeilen ``(ID, SKRAccount, IsCash)`` der gewählten Konten, ``unfiltered`` sagt, ob alle Konten
@@ -1184,7 +1148,7 @@ class ReportingMixin:
     def _liquidity_unbooked(self, cursor, date_from: str, date_to: str, acct_ids, covered=None):
         """Die Bankbewegungen ohne Buchungssatz im Zeitraum, die kein Übertrag deckt: ``(Summe in Minor Units, Zahl)``. Dieselbe Auswahl wie der Zweig
         „ohne Kind“ des Dashboards (``_dashboard_movements``, ``split_bank_movement``): Bankbewegungen der Konten ``acct_ids`` mit Datum im Zeitraum und
-        ohne einen einzigen Satz (wie die Zählung ``unlinked`` in ``get_dashboard``); die Übertragsrechnung des DATEV-Exports (``_settle_stock``) läuft nur,
+        ohne einen einzigen Satz (wie die Zählung ``unlinked`` in ``get_dashboard_many``); die Übertragsrechnung des DATEV-Exports (``_settle_stock``) läuft nur,
         wenn eine davon einen ganzzahligen Betrag ≠ 0 hat, und eine gedeckte Bewegung ist ein Übertrag und zählt hier nicht. Beträge über ``_minor_or_zero``
         (ein Wert, den das Dashboard nicht lesen kann, zählt 0 – die Bewegung zählt trotzdem mit). Eine Bewegung über genau 0,00 € zählt nicht (seit 2.8.4:
         nichts zu verbuchen, ``Amount IS NOT 0``). ``covered``: eine Funktion ohne Argument, die die
@@ -1205,7 +1169,7 @@ class ReportingMixin:
         flüssigen Mittel – ohne eigene Lesart der Buchungen. Gelesen wird je Zeitraum der Darstellung (``db.bwa.periods_for``; dieselbe Spanne nur einmal, im
         Januar sind Monat und aufgelaufen gleich): die Zeilen von ``get_euer_data`` (ohne Kontofilter; daraus auch der Bericht der betriebswirtschaftlichen
         Auswertung) und die Töpfe des Dashboards (``_dashboard_movements``, alle Konten) – je Spanne ein Aufruf, damit Einnahme + privat + Ausgabe + Übertrag
-        auf den Minor-Wert der Karte ``get_dashboard(…)['balance']`` derselben Spanne gleich sind. Dazu die Bankbewegungen ohne Buchungssatz
+        auf den Minor-Wert der Karte ``balance`` (``get_dashboard_many``) derselben Spanne gleich sind. Dazu die Bankbewegungen ohne Buchungssatz
         (``_liquidity_unbooked``) und je Spanne die Zeilen der Umbuchungen zwischen Anlage- und Erfolgskonto (``get_euer_data(…, only_asset_transfers=True)``:
         dieselbe Abfrage, nur die Sätze, die Sektion 3 beisteuert) – nur sie rechnet die Überleitung als Abschreibung ohne Geldfluss zurück. Rein lesend.
 
@@ -1553,11 +1517,10 @@ class ReportingMixin:
         diese Konten nicht.
 
         ``ValueError`` bei einem Monat außerhalb von 1 bis 12 oder einem Jahr außerhalb von 1 bis 9999."""
-        from . import datev_keys
         from .accounts import LEDGER_ROWS_WHERE
         from .bwa import bwa_periods
-        from .susa import (BAD_DATE, CHILD_OTHER_PERIOD, DOUBTFUL, NOT_POSTED, NOT_READABLE, TAX_INPUT, TAX_VAT, UNBALANCED, UNBOOKED,
-                           UNBOOKED_NO_NUMBER, UNKNOWN_TYPE, ZERO_AMOUNT_TAX, BankCheck, GroupRow, Posting, SusaContext, Tally, book_group,
+        from .susa import (BAD_DATE, CHILD_OTHER_PERIOD, DOUBTFUL, NOT_POSTED, NOT_READABLE, UNBALANCED, UNBOOKED,
+                           UNBOOKED_NO_NUMBER, UNKNOWN_TYPE, ZERO_AMOUNT_TAX, BankCheck, GroupRow, Posting, Tally, book_group,
                            build_susa)
         if not (isinstance(year, int) and isinstance(month, int) and 1 <= month <= 12 and 1 <= year <= 9999):
             raise ValueError(f'Ungültiger Zeitraum: Jahr {year!r}, Monat {month!r}')

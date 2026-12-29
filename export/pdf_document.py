@@ -27,7 +27,6 @@ from money import fmt_eur, format_de, to_minor
 from tax_groups import group_label
 
 # A4 hochkant, Seitenränder
-PAGE_W, PAGE_H = 595, 842
 LEFT = 50
 RIGHT = 545                       # rechter Rand (rechtsbündige Beträge)
 

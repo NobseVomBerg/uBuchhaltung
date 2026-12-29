@@ -35,14 +35,9 @@ def test_tax_amount_none_stays_none(tmp_db):
     assert b[14] is None
 
 
-def test_fetch_bookings_returns_decimal(tmp_db):
-    tmp_db.insert_booking('2026-01-15', 10.00, text='A')
-    assert tmp_db.fetch_bookings()[0][11] == Decimal("10.0000")
-
-
 def test_update_booking_amount(tmp_db):
     bid = tmp_db.insert_booking('2026-01-15', 10.00, text='A')
-    tmp_db.update_booking(bid, '2026-01-15', 99.99, text='A')
+    tmp_db.update_booking_fields(bid, amount=99.99)
     assert tmp_db.get_booking_by_id(bid)[11] == Decimal("99.9900")
 
 

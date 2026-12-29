@@ -270,9 +270,6 @@ function appConfirm(text, onOk, dateField) {
   };
   document.getElementById('app_confirm').style.display = 'flex';
 }
-function appConfirmHref(url, text) {
-  appConfirm(text, function() { window.location.href = url; });
-}
 /* Verlässt ein Formular die Seite, schickt ein zweiter Klick nichts, bis die Antwort da ist: Der Browser bräche die erste Anfrage nur ab, ausgeführt hätte der Server
    sie trotzdem. Nach 15 Sekunden geht der Knopf wieder – wer das Laden abgebrochen hat, steht noch auf der Seite. true: Es ist schon etwas unterwegs. */
 var appLeftAt = null;

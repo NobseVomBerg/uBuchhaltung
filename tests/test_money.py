@@ -114,10 +114,6 @@ def test_tax_from_gross(gross, rate, tax):
     assert money.tax_from_gross(money.to_minor(gross), rate) == money.to_minor(tax)
 
 
-def test_gross_from_net():
-    assert money.gross_from_net(money.to_minor("100.00"), 19) == money.to_minor("119.00")
-
-
 def test_tax_rate_as_float_and_decimal():
     n = money.to_minor("100.00")
     assert money.tax_from_net(n, 19.0) == money.tax_from_net(n, Decimal("19"))

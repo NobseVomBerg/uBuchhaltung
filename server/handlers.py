@@ -30,7 +30,7 @@ from . import receipt_links
 from . import receipt_reader
 from . import wiso_upload
 from .masks import MASK_USED, is_mask_id, loaded_state, once_per_mask, save_once
-from .pages import FUNCTION_REMEMBERED_TEXT, Header1, Header2, Header3, Footer
+from .pages import FUNCTION_REMEMBERED_TEXT
 from .pages_assets import plan_rows, rate_note, rate_text
 from .pages_invoice import article_json
 from .pages_receipts import suggestions_empty_text
@@ -43,10 +43,11 @@ from db import Database
 from db import datev_keys
 from db import receipt_proposal
 from importers.base import DETAIL_FIELDS
+from importers.document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import, sql_pieces
 from importers.pdftext import IBAN_LENGTHS, iban_checks
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
 from db.contacts import VAT_METHOD_ERROR, ContactRefused, document_tax_id, vat_method
-from db.core import DeleteRefused, fk_explained, ForeignKeyError, RecordChanged
+from db.core import SEARCH_LIMIT_MAX, DeleteRefused, fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, PAYMENT_MEANS_DEFAULT, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end, payment_means_code,
@@ -69,12 +70,6 @@ from db.tax_rates import FIXED_TAX_BPS, entry_snapshot, legacy_expressible
 from money import to_minor, from_minor, multiply, round_minor, round_to_cent, fmt_eur, _to_decimal   # ``_to_decimal``: wie ``multiply`` eine Menge liest
 from tax_groups import MIXED_TAX_RATES, STANDARD, bp_pct, group_label, rate_groups
 from decimal import Decimal
-
-try:
-    from importers.document_parser import PENDING_ID, DocumentParser, pending_import_path, rewrite_pending_import, sql_pieces
-    PARSER_AVAILABLE = True
-except ImportError:
-    PARSER_AVAILABLE = False
 
 def _form_text(post_data, name):
     """Ein Textfeld eines Formulars; fehlt es, ist es leer (kein ``KeyError``)."""
@@ -1254,26 +1249,6 @@ def _plan_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
     return planned
 
 
-def _write_split_rows(db, bank_id, planned):
-    """Geplante Buchungssätze (aus ``_plan_split_rows``) in einer Transaktion schreiben – die Hülle um
-    ``Database._write_split_rows_in``, das die Sätze der Zeilen, die der Nutzer entfernt hat, über
-    ``_remove_split_row_in`` entfernt: gelöscht, ein Satz aber, der nicht im Editor entstanden ist (Import, AfA-Buchung), nur von
-    der Bankbewegung abgehängt. **Nur für Tests:** Die App ruft die Hülle nicht auf – sie schreibt einen vorab geplanten Stand,
-    ohne in der Sperre zu planen und ohne die Prüfung der zugeordneten Zahlung. Der Weg der Maske ist
-    ``Database.save_bank_with_rows`` (mit der Bankzeile und dem Planen in derselben Transaktion)."""
-    with db.transaction() as tx:
-        tx.conn.execute('BEGIN IMMEDIATE')
-        db._write_split_rows_in(tx, bank_id, planned)
-
-
-def _save_split_rows(db, bank_id, post_data, account_coa_id, date, date_tax,
-                     recipient, currency):
-    """Buchungssätze einer Bankbewegung aus dem Editor speichern, die Bankzeile selbst nicht anfassend: in EINER
-    Transaktion erst alles lesen und prüfen (``_plan_split_rows``), dann schreiben (``Database.save_bank_with_rows``)."""
-    db.save_bank_with_rows(bank_id, None, plan=lambda: _plan_split_rows(
-        db, bank_id, post_data, account_coa_id, date, date_tax, recipient, currency))
-
-
 def _new_payment_problem(db, invoice_id, account_id, amount, revenue_coa_id=None, on=None, skonto=False):
     """Klartext, warum sich eine NEUE Bankbewegung nicht als Zahlung zu dieser Rechnung anlegen
     lässt (kein Zahlungseingang, Rechnung nicht zahlbar, Bankkonto ohne SKR-Nummer, kein
@@ -1465,8 +1440,8 @@ def handle_add_transaction(db: Database, post_data):
             # Update the bank booking itself (COA stays on bank row for
             # display; the real accounting entry is the child)
             # Nur schreiben, was die Maske führt. Gegenkonto und Kategorie haben dort
-            # kein Feld – mit update_booking (setzt alle Spalten) gingen sie bei jedem
-            # Speichern verloren, und die EÜR las den Satz danach falsch.
+            # kein Feld: Mitgeschrieben gingen sie bei jedem Speichern verloren, und die
+            # EÜR läse den Satz danach falsch.
             fields = dict(
                 date_booking=date, date_tax=date_tax, amount=float(amount),
                 foreign_bank_account=foreign_account, recipient_client=recipient,
@@ -3963,7 +3938,7 @@ def _search_query(qs):
     q = qs.get('q', [''])[0].strip()
     if len(q) > receipt_links.SEARCH_MAX_LENGTH:
         return None, None
-    limit = _form_int(qs.get('limit', [''])[0], 1, receipt_links.SEARCH_LIMIT_MAX) or receipt_links.SEARCH_LIMIT_DEFAULT
+    limit = _form_int(qs.get('limit', [''])[0], 1, SEARCH_LIMIT_MAX) or receipt_links.SEARCH_LIMIT_DEFAULT
     return q, limit
 
 
@@ -5018,8 +4993,6 @@ def _invoice_fields(db, data, stored):
     buyer_reference = data.get('buyerReference')
     payment_terms = data.get('paymentTerms')
     due_date = data.get('dueDate')
-    tax_rate = data.get('taxRate')
-    show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
     currency = data.get('currency', 'EUR')
     items = data.get('items', [])
 
@@ -5902,8 +5875,6 @@ def _save_quote(data):
     service_end = data.get('serviceDateEnd')
     intro_text = _sanitize_richtext(data.get('introText'))
     closing_text = _sanitize_richtext(data.get('closingText'))
-    tax_rate = data.get('taxRate')
-    show_tax = data.get('showTax', True)   # False = Kleinunternehmer (§19), keine USt
     status = data.get('status', 'draft')
     if status not in _QUOTE_STATUSES or (status == 'converted' and not is_update):      # „Umgewandelt“ ist ein Angebot erst durch eine Rechnung
         status = 'draft'
@@ -6805,7 +6776,7 @@ def handle_update_trip(db: Database, post_data):
     return 303, _trip_redirect(person_id, g('from'), g('to'), error, g('start_date').strip())
 
 
-# ── Authentifizierung (TODO #4) ──────────────────────────────────────────────
+# ── Authentifizierung ────────────────────────────────────────────────────────
 def handle_setup_start(post_data):
     """Ersteinrichtung: ersten Administrator anlegen – mit Passwort oder mit
     automatischer Anmeldung. Returns (ok, username, with_login, error_msg);

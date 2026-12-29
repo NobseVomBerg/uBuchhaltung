@@ -9,7 +9,7 @@ den der Stapel behält, obwohl im Umfeld ein Ausgang mit Satz liegt, steht mögl
 anderen Buchhaltung kann das gewollt sein, darf aber nicht still geschehen. Ein Satz ohne Konto oder Gegenkonto steht mit leerem Feld darin.
 Der Export verlangt dann eine Bestätigung, und die gilt nur für genau diesen Hinweis (Prüfsumme über Zeitraum und Wortlaut). Geprüft werden
 
-- ``Database.find_unbooked_bank_movements``: was als „ohne Buchungssatz“ zählt (kein einziges Kind; Betrag 0, ein Kind mit Datum
+- ``Database.check_transfers(…).unbooked``: was als „ohne Buchungssatz“ zählt (kein einziges Kind; Betrag 0, ein Kind mit Datum
   außerhalb des Zeitraums, eigene Konten) und wann die Gegenseite eines Übertrags die Bewegung deckt – nach der Zählregel
   (``db.matching.settle_transfers``): nur wenn die überschüssigen Spiegel der Gegenseite – gezählt gegen die Sätze der anderen Seite
   im Umfeld – für alle Bewegungen ohne Satz ihrer Seite reichen; nie ein Spiegel unter demselben Konto, nie ``mirror_legacy``,
@@ -41,6 +41,7 @@ from tests.datev_helpers import (
     check_of, confirmed_export, datev_post, is_confirm_redirect, message_of, query_of)
 from tests.entry_form_helpers import execute
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import omitted_transfer_rows
 
 PERIOD = ('2026-03-01', '2026-03-31')
 YEAR = ('2026-01-01', '2026-12-31')
@@ -129,7 +130,7 @@ def _date_taxes(db):
 
 
 def _listed(world, period=PERIOD):
-    return world.db.find_unbooked_bank_movements(*period)
+    return world.db.check_transfers(*period).unbooked
 
 
 def _ids(rows):
@@ -226,7 +227,7 @@ def test_check_transfers_gives_the_four_lists_from_one_state(world):
     assert [row[0] for row in world.db.get_child_bookings_for_bank(late)] == [check.doubtful[0][0]]      # der Satz unter dem späten Eingang
     assert world.db.check_transfers('2026-02-01', '2026-02-28').elsewhere == []        # im Februar fiel nichts weg
     assert world.db.check_transfers('2026-02-01', '2026-02-28').doubtful == []
-    assert world.db.duplicate_transfer_rows() == check.omitted
+    assert omitted_transfer_rows(world.db) == check.omitted
 
 
 # ═════════════════════════════════════════════════════════════════════════════

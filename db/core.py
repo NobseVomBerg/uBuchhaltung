@@ -5,12 +5,10 @@
 Geld-Grenzkonvertierung und SQL-Logging. Basis-Mixin fuer Database."""
 import sqlite3
 import os
-import json
 import re
 import itertools
 import hashlib
 from contextlib import contextmanager
-from decimal import Decimal
 from money import to_minor, from_minor
 import threading
 import unicodedata
@@ -278,7 +276,7 @@ class _CoreMixin:
     '''
     def __init__(self, db_name=None):
         # Ohne expliziten Pfad richtet sich die DB nach dem angemeldeten Benutzer
-        # (data/users/<user>/buch.db, TODO #4); ohne Benutzer-Kontext (Werkzeuge,
+        # (data/users/<user>/buch.db); ohne Benutzer-Kontext (Werkzeuge,
         # Tests) ist das ./data/buch.db. Ein explizit übergebenes db_name (z. B. Tests)
         # gewinnt immer.
         if db_name is None:

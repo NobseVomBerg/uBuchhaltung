@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Hilfen für die Tests der Liquiditätsrechnung (``test_liquidity.py``, ``test_liquidity_pdf.py``): ein Bericht aus erfundenen EÜR-Zeilen ohne
-Datenbank, die Gegenrechnung der Zeilen aus den Quellen (``get_euer_data``, ``get_dashboard``) und ein Bestand aus Zufall, der nur über Wege der
+Datenbank, die Gegenrechnung der Zeilen aus den Quellen (``get_euer_data``, ``get_dashboard_many``) und ein Bestand aus Zufall, der nur über Wege der
 App entsteht. Alle Namen, Nummern und Beträge sind erfundene Testwerte; ein „heute“ steht nie da (Stichtage sind feste Tage).
 """
 import datetime
@@ -13,6 +13,7 @@ from db.bwa import build_report, bwa_periods, group_of, periods_for
 from db.liquidity import CashFigures, build_liquidity
 from db.reporting import bank_skr_numbers, euer_section
 from money import to_minor
+from tests.shortcuts import dashboard
 from tests.susa_helpers import account_id, coa, mask, paid_invoice
 
 ZERO = CashFigures(0, 0, 0, 0)
@@ -119,7 +120,7 @@ def check_against_sources(db, report, where=''):
     """Gegen die Quellen, je Zeitraum und auf den Minor-Wert: Die Zeilen gleich ``expected_lines``; Ergebnis und Darlehen im Ergebnis gleich der BWA;
     Abschreibungen, Restbuchwert und übrige Umbuchungen nur aus den Umbuchungen (``get_euer_data(…, only_asset_transfers=True)``), jede davon auf einem Konto
     im Ergebnis, und kein Konto rechnet mehr zurück, als seine EÜR-Zeile hat, wo beide dasselbe Vorzeichen tragen (ein Konto mit gemischten Vorzeichen –
-    Umbuchung und Zahlung – prüft ``test_the_euer_rows_split_into_the_transfers_and_the_rest``); Einnahme + privat + Ausgabe + Übertrag gleich der Karte ``get_dashboard``
+    Umbuchung und Zahlung – prüft ``test_the_euer_rows_split_into_the_transfers_and_the_rest``); Einnahme + privat + Ausgabe + Übertrag gleich der Karte ``get_dashboard_many``
     derselben Spanne; die Bankbewegungen ohne Buchungssatz nie mehr als ``unlinked_count`` der Karte. Die Summen und ``unassigned`` sind aus ihren
     Bestandteilen gerechnet."""
     bwa = db.get_bwa(report.year, report.month, report.variant)
@@ -137,7 +138,7 @@ def check_against_sources(db, report, where=''):
         assert values('computed') == (values('operating') + values('assets') + values('financing') + values('withdrawals')
                                       + values('deposits') + values('outside_other')), (where, period)
         assert values('computed') + values('unbooked') + values('unassigned') == values('actual'), (where, period)
-        totals, _monthly = db.get_dashboard(*span)
+        totals, _monthly = dashboard(db, *span)
         assert values('actual') + values('memo_transfers') == to_minor(totals['balance']) == values('memo_balance'), (where, period, span)
         assert 0 <= report.line('unbooked').counts[period] <= totals['unlinked_count'], (where, period, span)
 

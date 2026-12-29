@@ -11,7 +11,7 @@ Neu ist die Tabelle ``BookingTaxDates`` (``Booking_ID`` Primärschlüssel, ``Inp
 * Vor der Umstellung entsteht eine Sicherung (Stand 2012), scheitert sie, bleibt die Datenbank unberührt; bricht die Umstellung ab, rollt sie ganz zurück (die Tabelle ist danach wieder weg), und
   ein zweiter Start klappt. Eine Datenbank aus einer neueren Version wird nicht geöffnet.
 * Eine Zeile fällt mit ihrem Satz weg (``ON DELETE CASCADE``), steht in ``BOOKING_REFERENCES`` und hält das Löschen eines Satzes nicht auf. Das Leeren des Bestands leert die Tabelle.
-* Die Bausteine der Datenbankschicht (``db/input_tax_dates.py``): ``get_input_tax_date``/``get_input_tax_dates`` lesen streng, ``set_input_tax_date`` setzt, ersetzt und setzt zurück – abgelehnte Werte,
+* Die Bausteine der Datenbankschicht (``db/input_tax_dates.py``): ``read_input_tax_dates`` liest streng, ``set_input_tax_date`` setzt, ersetzt und setzt zurück – abgelehnte Werte,
   eine Bankbewegung und ein fehlender Satz schreiben nichts, EINE Transaktion, das Replay-Log nach dem Commit und nur bei einer Änderung, nie eine offene Sperre.
 
 Namen und Werte sind erfundene Testwerte.
@@ -36,6 +36,7 @@ from tests import installation
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.entry_form_world import (INDEXES_2017, to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006,
                                     to_state_2007, to_state_2008, to_state_2009, to_state_2010, to_state_2011, to_state_2012)
+from tests.shortcuts import input_tax_dates
 
 NEW_TABLE = 'BookingTaxDates'
 COLUMNS = [('Booking_ID', 'INTEGER', 0, None, 1), ('InputTaxDate', 'DATE', 1, None, 0)]      # Name, Typ, NOT NULL, Vorgabe, PK (ohne die laufende Nummer)
@@ -347,7 +348,7 @@ def test_a_table_that_is_already_there_does_not_stop_the_migration_and_keeps_its
 
     assert installation.user_version(stock) == version.SCHEMA_VERSION
     assert _stored(stock) == [(first, DATE)]                                                 # nicht neu angelegt, nicht geleert
-    assert db.get_input_tax_date(first) == DATE
+    assert input_tax_dates(db).get(first) == DATE
 
 
 def test_a_database_of_a_newer_version_is_not_opened(stock):
@@ -449,11 +450,11 @@ def test_the_database_class_carries_the_mixin_and_the_fixed_sentences():
 
 def test_a_date_is_stored_read_back_and_one_row_exists_per_booking(db):
     booking = _book(db, '2026-03-10', -20.0, 'S-1')
-    assert db.get_input_tax_date(booking) is None
+    assert input_tax_dates(db).get(booking) is None
 
     assert db.set_input_tax_date(booking, DATE) is True
 
-    assert db.get_input_tax_date(booking) == DATE and _stored(db.db_name) == [(booking, DATE)]
+    assert input_tax_dates(db).get(booking) == DATE and _stored(db.db_name) == [(booking, DATE)]
 
 
 def test_a_new_date_replaces_the_old_one_and_the_same_date_changes_nothing(db, logged):
@@ -462,7 +463,7 @@ def test_a_new_date_replaces_the_old_one_and_the_same_date_changes_nothing(db, l
 
     assert [db.set_input_tax_date(booking, value) for value in (DATE, DATE, OTHER, OTHER, DATE)] == [True, False, True, False, True]
 
-    assert _stored(db.db_name) == [(booking, DATE)] and db.get_input_tax_date(booking) == DATE
+    assert _stored(db.db_name) == [(booking, DATE)] and input_tax_dates(db).get(booking) == DATE
     assert [entry[1] for entry in logged] == [(booking, DATE), (booking, OTHER), (booking, DATE)]      # nur die drei Änderungen
 
 
@@ -474,7 +475,7 @@ def test_none_resets_the_date_and_only_that_one(db, logged):
 
     assert db.set_input_tax_date(first, None) is True
 
-    assert db.get_input_tax_date(first) is None and db.get_input_tax_date(second) == OTHER and _stored(db.db_name) == [(second, OTHER)]
+    assert input_tax_dates(db).get(first) is None and input_tax_dates(db).get(second) == OTHER and _stored(db.db_name) == [(second, OTHER)]
     assert [entry[1:3] for entry in logged] == [((first,), 'Delete input tax date')]
 
 
@@ -494,7 +495,7 @@ def test_the_limits_of_the_range_and_a_leap_day_are_valid(db, date):
     booking = _book(db, '2026-03-10', -20.0, 'S-6')
 
     assert db.set_input_tax_date(booking, date) is True
-    assert db.get_input_tax_date(booking) == date
+    assert input_tax_dates(db).get(booking) == date
 
 
 def test_a_child_entry_of_a_bank_movement_takes_a_date(db):
@@ -502,7 +503,7 @@ def test_a_child_entry_of_a_bank_movement_takes_a_date(db):
     child = _book(db, '2026-03-10', -20.0, 'S-7', parent=bank)
 
     assert db.set_input_tax_date(child, DATE) is True
-    assert db.get_input_tax_date(child) == DATE
+    assert input_tax_dates(db).get(child) == DATE
 
 
 INVALID_DATES = [
@@ -529,7 +530,7 @@ def test_an_invalid_date_writes_nothing_and_keeps_the_old_one(db, logged, statem
 
     assert str(refused.value) == INPUT_TAX_DATE_INVALID and not isinstance(refused.value, InputTaxDateRefused)      # ein fester Satz, nie der Wert darin
     assert statements == []                                                                  # nicht einmal eine Verbindung wurde gebraucht
-    assert installation.dump(db.db_name) == before and db.get_input_tax_date(booking) == DATE and logged == []
+    assert installation.dump(db.db_name) == before and input_tax_dates(db).get(booking) == DATE and logged == []
     _assert_not_locked(db)
 
 
@@ -540,7 +541,7 @@ def test_an_invalid_date_does_not_create_a_row_either(db, date):
     with pytest.raises(ValueError):
         db.set_input_tax_date(booking, date)
 
-    assert _stored(db.db_name) == [] and db.get_input_tax_date(booking) is None
+    assert _stored(db.db_name) == [] and input_tax_dates(db).get(booking) is None
 
 
 def test_an_invalid_date_is_refused_before_the_booking_is_looked_at(db):
@@ -599,8 +600,7 @@ def test_without_a_row_the_date_is_not_set_and_reading_writes_nothing(db, logged
     logged.clear()
     before = installation.dump(db.db_name)
 
-    assert db.get_input_tax_date(booking) is None
-    assert db.get_input_tax_dates([booking]) == {} and db.get_input_tax_dates([]) == {} and db.get_input_tax_date(987654) is None
+    assert booking and input_tax_dates(db) == {}
 
     assert installation.dump(db.db_name) == before and logged == []
     _assert_not_locked(db)
@@ -611,30 +611,7 @@ def test_the_dates_of_several_bookings_come_in_one_dictionary_without_the_unset_
     db.set_input_tax_date(first, DATE)
     db.set_input_tax_date(third, OTHER)
 
-    assert db.get_input_tax_dates([first, second, third, 987654]) == {first: DATE, third: OTHER}
-    assert db.get_input_tax_dates(iter([third])) == {third: OTHER}                          # jede Folge von IDs, nicht nur eine Liste
-
-
-def test_many_ids_are_read_in_blocks_and_none_at_a_boundary_is_lost(db):
-    ids = (1, 499, 500, 501, 999, 1000, 1001, 1499, 1500, 1501)
-    with closing(db._get_connection()) as conn:
-        conn.executemany("INSERT INTO Bookings (ID, DateBooking, Amount, BookingType) VALUES (?, '2026-03-10', 0, 'entry')", [(number,) for number in ids])
-        conn.executemany('INSERT INTO BookingTaxDates (Booking_ID, InputTaxDate) VALUES (?, ?)', [(number, DATE) for number in ids])
-        conn.commit()
-
-    assert db.get_input_tax_dates(range(1, 1600)) == {number: DATE for number in ids}
-    assert db.get_input_tax_dates(list(range(1, 1600)) + list(ids)) == {number: DATE for number in ids}      # doppelte IDs stören nicht
-
-
-def test_reading_many_ids_is_one_select_per_block_and_opens_no_transaction(db, statements):
-    statements.clear()
-
-    db.get_input_tax_dates(range(1, 1202))
-
-    assert len(statements) == 3 and all(statement.startswith('SELECT') for statement in statements)      # 500 + 500 + 201
-    statements.clear()
-    db.get_input_tax_date(1)
-    assert len(statements) == 1 and statements[0].startswith('SELECT')
+    assert second and input_tax_dates(db) == {first: DATE, third: OTHER}
 
 
 STORED_NONSENSE = [
@@ -651,8 +628,7 @@ def test_a_value_that_is_no_date_reads_as_not_set_and_never_raises(db, stored):
     _raw(db, 'INSERT INTO BookingTaxDates (Booking_ID, InputTaxDate) VALUES (?, ?)', (booking, stored))
     db.set_input_tax_date(fine, DATE)
 
-    assert db.get_input_tax_date(booking) is None
-    assert db.get_input_tax_dates([booking, fine]) == {fine: DATE}                           # die anderen Zeilen derselben Abfrage bleiben lesbar
+    assert input_tax_dates(db) == {fine: DATE}                           # die anderen Zeilen derselben Abfrage bleiben lesbar
 
 
 def test_a_text_that_is_not_utf8_reads_as_not_set_and_never_raises(db):
@@ -663,7 +639,7 @@ def test_a_text_that_is_not_utf8_reads_as_not_set_and_never_raises(db):
     with pytest.raises(sqlite3.OperationalError):
         _raw(db, 'SELECT InputTaxDate FROM BookingTaxDates WHERE Booking_ID = ?', (booking,))                                  # … den ein einfaches Lesen nicht decodieren kann
 
-    assert db.get_input_tax_date(booking) is None and db.get_input_tax_dates([booking, fine]) == {fine: DATE}
+    assert input_tax_dates(db) == {fine: DATE}
 
 
 @pytest.mark.parametrize('stored', STORED_NONSENSE + [pytest.param(b'\xff', id='kein-UTF-8')])
@@ -685,7 +661,7 @@ def test_only_the_row_of_the_asked_booking_is_read(db):
     first, second = _book(db, '2026-03-10', -20.0, 'O-1'), _book(db, '2026-03-11', -30.0, 'O-2')
     db.set_input_tax_date(second, DATE)
 
-    assert db.get_input_tax_date(first) is None and db.get_input_tax_date(second) == DATE
+    assert input_tax_dates(db).get(first) is None and input_tax_dates(db).get(second) == DATE
 
 
 # ── Transaktion und Replay-Log ───────────────────────────────────────────────

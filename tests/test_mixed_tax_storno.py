@@ -50,6 +50,7 @@ from money import fmt_eur, from_minor, to_minor
 from server.pages_invoice import PageInvoice, revenue_coa_choice
 from tests.entry_form_roundtrip import drop_row, open_form
 from tests.invoice_world import columns, force_status, make_invoice, query_rows, run_sql
+from tests.shortcuts import remove_split_row
 from tests.susa_helpers import account_id
 from tests.test_invoice_reissue import allocations, book_tables, edit_draft, reissue
 from tests.test_invoice_refund import _delete_route, _editor, _invoice_page, _refusal, comparable, mixed_payments
@@ -508,7 +509,7 @@ MIXED_WAYS = {
     'Editor-Satz-2': lambda c: _editor(c, c.kids[1]),
     'Editor-Satz-3': lambda c: _editor(c, c.kids[2]),
     'Editor-alle-Sätze': lambda c: _editor(c, *c.kids),
-    'remove_split_row': lambda c: _refusal(lambda: c.db.remove_split_row(c.kids[2])),
+    'remove_split_row': lambda c: _refusal(lambda: remove_split_row(c.db, c.kids[2])),
     'delete_transaction-Satz': lambda c: _refusal(lambda: c.db.delete_transaction(c.kids[1])),
     'delete_transaction-Bankbewegung': lambda c: _refusal(lambda: c.db.delete_transaction(c.bank)),
     'Löschroute-Satz': lambda c: _delete_route(c, c.kids[2]),

@@ -23,6 +23,7 @@ import userctx
 from tests import installation
 from tests.http_client import FOREIGN_ORIGIN, KeepAlive, get, own_origin, post
 from tests.installation import PASSWORD, read_config
+from tests.shortcuts import password_ok
 
 NEW_PASSWORD = "neues-passwort"
 SWITCH = "/users/auto-login"
@@ -115,7 +116,7 @@ def test_logout_does_not_end_a_session(server_port, auto_login):
     resp = get(server_port, "/logout", headers=_cookie(token))
     assert resp.status == 303 and resp.headers["Location"] == "/"
     assert "Set-Cookie" not in resp.headers
-    assert auth.get_session_user(token) == "admin"
+    assert auth.use_session(token)[0] == "admin"
 
 
 # ── Sitzungen anderer Benutzer zählen nicht ─────────────────────────────────
@@ -235,7 +236,7 @@ def test_switch_from_a_foreign_origin_is_403_and_changes_nothing(server_port, au
     resp = _disable(server_port, auto_login.csrf, headers={"Origin": FOREIGN_ORIGIN})
     assert resp.status == 403
     assert userctx.get_auto_login() == "admin"
-    assert auth.authenticate("admin", NEW_PASSWORD) is False
+    assert password_ok("admin", NEW_PASSWORD) is False
     assert read_config()["auto_login"] == "admin"
 
 
@@ -362,10 +363,10 @@ def test_disabling_sets_the_password_and_starts_a_session(server_port, auto_logi
     assert cookie.startswith("session=")
     assert {"HttpOnly", "SameSite=Strict", "Path=/"} <= set(cookie.split("; ")[1:])
     assert "Secure" not in cookie                        # der Test-Server läuft ohne TLS
-    assert auth.get_session_user(_session_token(resp)) == "admin"
+    assert auth.use_session(_session_token(resp))[0] == "admin"
     assert userctx.get_auto_login() is None
     assert "auto_login" not in read_config()
-    assert auth.authenticate("admin", NEW_PASSWORD) is True
+    assert password_ok("admin", NEW_PASSWORD) is True
 
 
 def test_after_disabling_a_visitor_without_cookie_must_log_in(server_port, auto_login):
@@ -389,7 +390,7 @@ def test_after_disabling_the_login_accepts_only_the_new_password(server_port, au
     origin = {"Origin": own_origin(server_port)}
     ok = post(server_port, "/login", headers=origin, form={"username": "admin", "password": NEW_PASSWORD})
     assert ok.status == 303 and ok.headers["Location"] == "/"
-    assert auth.get_session_user(_session_token(ok)) == "admin"
+    assert auth.use_session(_session_token(ok))[0] == "admin"
     for password in (PASSWORD, "", "falsch"):
         bad = post(server_port, "/login", headers=origin, form={"username": "admin", "password": password})
         assert bad.status == 200 and "falsch" in bad.text and "Set-Cookie" not in bad.headers
@@ -420,7 +421,7 @@ def test_the_switch_needs_the_csrf_token(server_port, auto_login, token):
     resp = _disable(server_port, token)
     assert resp.status == 403
     assert userctx.get_auto_login() == "admin"
-    assert auth.authenticate("admin", NEW_PASSWORD) is False
+    assert password_ok("admin", NEW_PASSWORD) is False
 
 
 @pytest.mark.parametrize("password, password2, message", [
@@ -498,7 +499,7 @@ def test_logout_ends_the_session_and_clears_the_cookie(server_port, login_users)
     resp = post(server_port, "/logout", headers=_cookie(token), csrf=auth.csrf_for(token))
     assert resp.status == 303 and resp.headers["Location"] == "/login"
     assert resp.headers["Set-Cookie"].startswith("session=;") and "Max-Age=0" in resp.headers["Set-Cookie"]
-    assert auth.get_session_user(token) is None
+    assert auth.use_session(token)[0] is None
     assert get(server_port, "/about", headers=_cookie(token)).headers["Location"] == "/login"
 
 
@@ -525,7 +526,7 @@ def test_a_non_administrator_cannot_use_the_switch(server_port, login_users, act
     assert resp.status == 403
     assert userctx.get_auto_login() is None
     assert "auto_login" not in read_config()
-    assert auth.authenticate("alice", NEW_PASSWORD) is False
+    assert password_ok("alice", NEW_PASSWORD) is False
 
 
 def test_an_administrator_with_a_session_can_switch_the_automatic_login_on(server_port, login_users):

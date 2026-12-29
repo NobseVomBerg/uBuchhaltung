@@ -356,7 +356,7 @@ Eine Zeile je Buchungssatz, der in einem Buchungsstapel stand – die Marke „e
 | Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
 | ExportedAt | DATETIME | NOT NULL | Zeitpunkt des ersten Exports (UTC, `CURRENT_TIMESTAMP`); ein späterer Export ändert ihn nie |
 
-`Database.mark_datev_export` setzt das Steuerdatum und die Marke in EINER Transaktion (`DateTax` wie `update_bookings_date_tax_batch`, die Marke nur beim ersten Mal); es ruft `handle_datev_export` für die Sätze, die im Stapel stehen.
+`Database.mark_datev_export` setzt das Steuerdatum und die Marke in EINER Transaktion (`DateTax` jedes Mal, die Marke nur beim ersten Mal); es ruft `handle_datev_export` für die Sätze, die im Stapel stehen.
 `Database.exported_booking_ids` nennt, welche Sätze eine Marke tragen: Das Zurückholen einer Rechnung fragt nach, wenn ihre Forderung eine trägt (`docs/regeln/rechnungen.md`). Die Tabelle ist nur die Marke: Sie sperrt nichts.
 
 ### 9e. BookingSources (Angaben der Quelle zu einem Satz)
@@ -385,7 +385,7 @@ Buchung (`ON DELETE CASCADE`) und steht in `BOOKING_REFERENCES`: Ein Satz mit ge
 | Booking_ID | INTEGER | PRIMARY KEY, FK → Bookings ON DELETE CASCADE | der Buchungssatz |
 | InputTaxDate | DATE | NOT NULL | das Vorsteuer-Datum, ISO `JJJJ-MM-TT` (Jahr 1900–2200) |
 
-Zugriff nur über `Database.get_input_tax_date`, `get_input_tax_dates` und `set_input_tax_date` (`db/input_tax_dates.py`): Ein Datum gibt es nur an einem Buchungssatz, nie an einer Bankbewegung; gelesen wird streng (`invoice_versions.is_iso_date` – jeder andere Wert
+Zugriff nur über `read_input_tax_dates` und `Database.set_input_tax_date` (`db/input_tax_dates.py`): Ein Datum gibt es nur an einem Buchungssatz, nie an einer Bankbewegung; gelesen wird streng (`invoice_versions.is_iso_date` – jeder andere Wert
 gilt als nicht gesetzt), gesetzt und zurückgesetzt in EINER Transaktion, das Replay-Log folgt nach dem Commit und nur bei einer Änderung. Welcher Satz Vorsteuer trägt und welches Datum zählt, entscheidet `db/ustva.py` (`docs/regeln/auswertungen.md`).
 Gepflegt wird die Tabelle nur über die Seite `/ustva/input-tax` (`POST /ustva/input-tax/set`), die auch jedes Datum nennt, das die Voranmeldung derzeit nicht anwendet; die Zeile geht mit dem Satz: Entfernt der Bank-Editor die Zeile eines Satzes, wird der Satz gelöscht und das Datum mit ihm, ein behaltener oder abgehängter Satz behält es.
 
@@ -669,7 +669,7 @@ Die Werte werden aus `Bookings` abgeleitet (nicht aus Rechnungen): `Database.get
 (Einnahme, Ausgabe, „Sonstige Ausgabe“ oder gar nicht), `db.euer.euer_statement` (Seite `/euer`, Kasten im Dashboard) und `db/bwa.py` (Seite `/bwa`)
 bereiten dieselben Zahlen auf. Ob ein Satz zählt, entscheidet die Sektion in `get_euer_data` (1: Kinder einer Bankbewegung, 2/2b: eigenständige Sätze auf der
 Kasse bzw. 1460, 3: nicht zahlungswirksame Umbuchungen Anlage ↔ Erfolgskonto); jeder Satz zählt in genau einer. Das Zweckkonto folgt der gespeicherten
-Form. Virtuelle Konten: USt 3806, Vorsteuer 1401/1406. Das Dashboard (`Database.get_dashboard`) zerlegt jede gezählte Bewegung in vier Töpfe (Einnahme,
+Form. Virtuelle Konten: USt 3806, Vorsteuer 1401/1406. Das Dashboard (`Database.get_dashboard_many`) zerlegt jede gezählte Bewegung in vier Töpfe (Einnahme,
 Ausgabe, privat, Übertrag; `reporting.split_bank_movement`). Regeln: `docs/regeln/auswertungen.md`.
 
 ### Summen- und Saldenliste (`db/susa.py`, `Database.get_susa`, Seite `/susa`)
@@ -743,7 +743,7 @@ der Form des Satzes. **BU-Schlüssel** (Spalte 8):
 
 Rechnungsdaten (Leistungsdatum – bei einem Leistungszeitraum dessen Ende –, Land) liefert `get_datev_invoice_data` in einer Abfrage, die Wartekonten `OPEN_REVENUE_ACCOUNTS`/`get_waiting_account_numbers`;
 Berater- und Mandantennummer kommen aus `CompanyDetails`. Regeln zu Zeitraum, Prüfungen, Zusammenlegen der Überträge zwischen eigenen Konten, Hinweisen
-und Bestätigung (`db.matching.settle_transfers`, `Database.check_transfers`, `find_unbooked_bank_movements`, `handlers.handle_datev_export`):
+und Bestätigung (`db.matching.settle_transfers`, `Database.check_transfers`, `handlers.handle_datev_export`):
 `docs/regeln/auswertungen.md`, Abschnitt DATEV-Export. **Diese Zählregel nicht lockern – lieber ein Hinweis zu viel.**
 
 #### Grenzen der Übertragserkennung

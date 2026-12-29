@@ -67,6 +67,7 @@ from export import einvoice_model, pdfa
 from export.pdf_quote import generate_quote_pdf
 from server import handlers
 from tests.datev_helpers import check_of, datev_post, is_confirm_redirect, message_of, spelling_until_2_11_27
+from tests.shortcuts import dashboard, link_payment
 
 USER = 'anna'
 
@@ -617,7 +618,7 @@ class Scenario:
         #     und an einer, deren Zuordnung ihre Sätze hat
         lost = self.invoice('10 Rechnung anlegen', '2025-03-19')
         self.status('10 Versenden', lost, 'sent')
-        db.link_invoice_to_transaction(lost, self.bank_booking('2025-04-16', str(self.gross(lost))), self.gross(lost))
+        link_payment(db, lost, self.bank_booking('2025-04-16', str(self.gross(lost))), self.gross(lost))
         self.record('10 Prüfliste für die Rechnung ohne Sätze', self.findings(lost))
         self.rebuild('10 Probelauf: Zuordnung ohne Buchungssätze', lost)
         self.rebuild('10 Probelauf: Zuordnung mit Buchungssätzen', b)
@@ -661,7 +662,7 @@ class Scenario:
         db = self.db
         euer = [[number, name, plain(total)] for number, name, total in db.get_euer_data(*YEAR)]
         susa = {f'{year}-{month:02d}': plain(db.get_susa(year, month)) for year, month in SUSA_MONTHS}
-        dashboard = plain(db.get_dashboard(*YEAR))
+        figures = plain(dashboard(db, *YEAR))
         findings = self.findings()
         snapshot = {
             'calls': self.calls,
@@ -676,7 +677,7 @@ class Scenario:
             'protocol': table_lines(db, 'InvoiceCorrections', exclude=('ChangedAt',)),
             'versions': table_lines(db, 'InvoiceDocumentVersions', only=('InvoiceID', 'Version', 'Kind', 'Reason'), order='ID'),
             'findings': findings, 'open_items': plain(db.get_open_items_for_contact(self.customer)),
-            'euer': euer, 'susa': susa, 'dashboard': dashboard, 'documents': self.documents}
+            'euer': euer, 'susa': susa, 'dashboard': figures, 'documents': self.documents}
         snapshot['datev'] = self.export_datev()
         snapshot['date_tax_after_export'] = table_lines(db, 'Bookings', only=('ID', 'DateTax'), where='WHERE DateTax IS NOT NULL')
         return snapshot

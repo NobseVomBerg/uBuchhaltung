@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
-Benutzerverwaltung (TODO #4, Phase 3).
+Benutzerverwaltung.
 
 Nur für Administratoren. Erlaubt das Anlegen, Löschen,
 Zurücksetzen des Passworts und Umschalten des Admin-Status von Benutzern sowie

@@ -40,6 +40,7 @@ from tests.dom_helpers import Dom, app_msg_arguments
 from tests.http_client import FOREIGN_ORIGIN, get
 from tests.invoice_world import (add_payment, build_world, columns, force_status, make_invoice, make_payload,
                                  protocol, query_rows, run_sql, save, save_raw, set_invoice_status, snapshot)
+from tests.shortcuts import link_payment, receivable_booking
 
 USER = 'anna'
 RANGE = ('2026-01-01', '2027-12-31')
@@ -185,8 +186,8 @@ def test_cancelling_an_unpaid_invoice_creates_the_credit_note_and_the_counter_bo
     assert [(r[1:7]) for r in gegenbuchung] == [(DEBTORS, WAITING, -1190000, -190000, '2026-07-01', 'transfer')]
     assert gegenbuchung[0][7] == 'Stornorechnung 26R001 Malermeister Pinsel'
     assert balance(db, DEBTORS) == 0 and balance(db, WAITING) == 0
-    assert db.get_receivable_booking(invoice_id) == forderung[0][0]
-    assert db.get_receivable_booking(storno.storno_id) == gegenbuchung[0][0]
+    assert receivable_booking(db, invoice_id) == forderung[0][0]
+    assert receivable_booking(db, storno.storno_id) == gegenbuchung[0][0]
     # keine Einnahme, kein Befund der Prüfliste
     assert euer(db) == euer_before
     assert db.find_payment_inconsistencies() == []
@@ -732,7 +733,7 @@ def test_no_payment_can_be_assigned_to_a_credit_note(world, credit_note):
     ok, error = handlers.link_booking_to_invoice_capped(world.db, storno_id, booking, 119.0)
     assert (ok, error) == (False, STORNO_PAYMENT_MESSAGE)
     with pytest.raises(ValueError, match='Stornorechnung'):
-        world.db.link_invoice_to_transaction(storno_id, booking, -119.0)
+        link_payment(world.db, storno_id, booking, -119.0)
     assert snapshot(world.db) == before
 
 
@@ -872,14 +873,14 @@ def test_cancelling_such_an_invoice_takes_the_receivable_of_the_app_along_unless
     lone = sent(world, number='G-1', items=CREDIT, **NO_SKONTO)
     paid = sent(world, number='G-2', items=CREDIT, **NO_SKONTO)
     add_payment(world, paid, -119.0)                                         # wie der WISO-Import sie zuordnet
-    assert db.get_receivable_booking(lone) is not None and db.get_receivable_booking(paid) is not None
-    receivable = db.get_receivable_booking(paid)
+    assert receivable_booking(db, lone) is not None and receivable_booking(db, paid) is not None
+    receivable = receivable_booking(db, paid)
 
     assert set_invoice_status(lone, 'cancelled')[0] == 200
     assert set_invoice_status(paid, 'cancelled')[0] == 200
 
-    assert db.get_receivable_booking(lone) is None                           # ohne Zahlung geht die Forderung
-    assert db.get_receivable_booking(paid) == receivable                     # mit Zahlung bleibt sie stehen
+    assert receivable_booking(db, lone) is None                           # ohne Zahlung geht die Forderung
+    assert receivable_booking(db, paid) == receivable                     # mit Zahlung bleibt sie stehen
     assert [columns(db, i)['Status'] for i in (lone, paid)] == ['cancelled', 'cancelled']
 
 
@@ -908,10 +909,10 @@ def test_a_cancelled_invoice_without_a_positive_amount_can_be_revived(world):
     db = world.db
     invoice_id = sent(world, number='G-1', items=CREDIT, **NO_SKONTO)
     set_invoice_status(invoice_id, 'cancelled')
-    assert db.get_receivable_booking(invoice_id) is None
+    assert receivable_booking(db, invoice_id) is None
     assert allowed_targets('cancelled', 0, False, -1190000) == ['sent', 'overdue']
     assert set_invoice_status(invoice_id, 'sent')[0] == 200
-    assert columns(db, invoice_id)['Status'] == 'sent' and db.get_receivable_booking(invoice_id) is not None
+    assert columns(db, invoice_id)['Status'] == 'sent' and receivable_booking(db, invoice_id) is not None
 
 
 @pytest.mark.parametrize('items, gross', NO_POSITIVE)
@@ -1147,7 +1148,7 @@ DATE_FIELD = {'label': 'Stornodatum:', 'min': '2026-06-07', 'max': '2026-11-12',
         'ohne-max'])
 def test_the_confirm_dialog_checks_the_date_before_it_closes(tmp_path, field, entered, ok, display, problem):
     footer = Footer().split('<script>')[1].split('</script>')[0]
-    source = footer[footer.index('function appConfirm('):footer.index('function appConfirmHref(')]
+    source = footer[footer.index('function appConfirm('):footer.index('function appLeaving(')]
     log = _node(tmp_path, source, APP_CONFIRM_RUNNER, {'field': field, 'entered': entered})
     assert log['ok'] == ok and log['problem'] == problem
     assert log['display'] == display

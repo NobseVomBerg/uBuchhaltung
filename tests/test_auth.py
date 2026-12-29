@@ -17,6 +17,7 @@ from db import Database
 from server import handlers
 from server.pages_users import PageUsers
 from tests import installation
+from tests.shortcuts import password_ok
 
 
 @pytest.fixture
@@ -27,8 +28,8 @@ def auth_db(tmp_path):
 # ── Passwort-Hashing ─────────────────────────────────────────────────────────
 def test_password_hash_roundtrip(auth_db):
     auth.create_user("alice", "geheim123", db_path=auth_db)
-    assert auth.authenticate("alice", "geheim123", auth_db) is True
-    assert auth.authenticate("alice", "falsch", auth_db) is False
+    assert password_ok("alice", "geheim123", auth_db) is True
+    assert password_ok("alice", "falsch", auth_db) is False
 
 
 def test_password_not_stored_plaintext(auth_db):
@@ -43,7 +44,7 @@ def test_password_not_stored_plaintext(auth_db):
 
 def test_unknown_user_authenticates_false(auth_db):
     auth.init_auth_db(auth_db)
-    assert auth.authenticate("niemand", "x", auth_db) is False
+    assert password_ok("niemand", "x", auth_db) is False
 
 
 def test_username_validation(auth_db):
@@ -75,7 +76,8 @@ def test_create_user_rejects_reserved_name(auth_db, name):
     with pytest.raises(ValueError) as exc:
         auth.create_user(name, "geheim123", db_path=auth_db)
     assert str(exc.value) == RESERVED_MESSAGE
-    assert auth.has_any_user(auth_db) is False                      # nichts angelegt
+    auth.init_auth_db(auth_db)
+    assert auth.list_users(auth_db) == []                      # nichts angelegt
 
 
 @pytest.mark.parametrize("name", ["tester", "test", "tests2"])
@@ -93,10 +95,10 @@ def test_duplicate_user_raises(auth_db):
 def test_set_password_and_delete(auth_db):
     auth.create_user("alice", "geheim123", db_path=auth_db)
     auth.set_password("alice", "neuespass1", db_path=auth_db)
-    assert auth.authenticate("alice", "geheim123", auth_db) is False
-    assert auth.authenticate("alice", "neuespass1", auth_db) is True
+    assert password_ok("alice", "geheim123", auth_db) is False
+    assert password_ok("alice", "neuespass1", auth_db) is True
     auth.delete_user("alice", db_path=auth_db)
-    assert auth.authenticate("alice", "neuespass1", auth_db) is False
+    assert password_ok("alice", "neuespass1", auth_db) is False
 
 
 def test_admin_flag_and_listing(auth_db):
@@ -112,26 +114,20 @@ def test_admin_flag_and_listing(auth_db):
 def test_session_lifecycle(auth_db):
     auth.create_user("alice", "geheim123", db_path=auth_db)
     token = auth.create_session("alice", auth_db)
-    assert auth.get_session_user(token, auth_db) == "alice"
+    assert auth.use_session(token, auth_db)[0] == "alice"
     auth.delete_session(token, auth_db)
-    assert auth.get_session_user(token, auth_db) is None
+    assert auth.use_session(token, auth_db)[0] is None
 
 
 def test_session_expiry(auth_db):
     auth.create_user("alice", "geheim123", db_path=auth_db)
     token = auth.create_session("alice", auth_db, ttl=-1)   # bereits abgelaufen
-    assert auth.get_session_user(token, auth_db) is None
+    assert auth.use_session(token, auth_db)[0] is None
 
 
 def test_get_session_user_none_token(auth_db):
-    assert auth.get_session_user(None, auth_db) is None
-    assert auth.get_session_user("", auth_db) is None
-
-
-def test_has_any_user(auth_db):
-    assert auth.has_any_user(auth_db) is False
-    auth.create_user("alice", "geheim123", db_path=auth_db)
-    assert auth.has_any_user(auth_db) is True
+    assert auth.use_session(None, auth_db)[0] is None
+    assert auth.use_session("", auth_db)[0] is None
 
 
 @pytest.fixture
@@ -358,7 +354,8 @@ def test_handler_create_reserved_username_reports_it_and_creates_nobody(monkeypa
     monkeypatch.setattr(auth, "AUTH_DB", str(tmp_path / "auth.db"))
     loc = handlers.handle_user_create({"username": ["Tests"], "password": ["geheim123"]})
     assert parse_qs(urlsplit(loc).query) == {"err": [RESERVED_MESSAGE]}     # kommt beim Nutzer an
-    assert auth.has_any_user() is False
+    auth.init_auth_db()
+    assert auth.list_users() == []
 
 
 def test_page_users_renders(monkeypatch, tmp_path):

@@ -2,15 +2,11 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: matching."""
-import sqlite3
-import os
-import json
 import bisect
 import datetime
 import re
 import unicodedata
 from contextlib import closing
-from decimal import Decimal
 from typing import NamedTuple, Optional
 from money import to_minor, from_minor, is_covered
 from .core import row_state
@@ -1638,81 +1634,6 @@ class MatchingMixin:
                 trigger = (oldest.trigger.isoformat(), from_minor(oldest.amount))
         return TransferCheck(unbooked, set(settlement.omitted), elsewhere, elsewhere_out, doubtful, trigger)
 
-    def find_unbooked_bank_movements(self, date_from: str, date_to: str):
-        """Bankbewegungen im Zeitraum ohne Buchungssatz, die keine Gegenseite deckt (``check_transfers``).
-
-        Returns: [(BankID, DateBooking, Amount€)] nach Datum und ID."""
-        return self.check_transfers(date_from, date_to).unbooked
-
-    def duplicate_transfer_rows(self) -> set:
-        """IDs der Eingangs-Sätze, die der DATEV-Export weglässt, weil derselbe Übertrag zwischen eigenen Konten schon in einem
-        Ausgangs-Satz steht (``settle_transfers``) – über den ganzen Bestand."""
-        conn = self._get_connection()
-        try:
-            return set(self._settle_stock(conn.cursor()).omitted)
-        finally:
-            conn.close()
-
-    def find_unlinked_booking_by_date_amount(self, date: str, amount: float):
-        """Suche nach einer unverknüpften Buchung/Beleg-Gruppe anhand Datum + Betrag.
-
-        Stufe 1 – Einzelbuchung: exakter Treffer auf DateBooking + Amount.
-        Stufe 2 – Beleg-Gruppe:  mehrere Buchungen desselben Belegs am selben
-                                  Tag, deren Summe dem Bankbetrag entspricht und
-                                  die alle noch unverknüpft sind (Account_ID NULL).
-
-        Die Gruppierung ergibt sich aus der Beleg-Nr. selbst – genau daraus
-        bildete früher auch der WISO-Import seine BookingGroups. Sonderfall
-        Mehrfachreferenz ('25F009, 25F073'): die Buchungen teilen sich diese
-        kombinierte Beleg-Nr. und werden dadurch weiterhin zusammen gefunden.
-
-        Returns:
-            ('single', booking_id)   – eindeutige Einzelbuchung
-            ('docnr',  (nr, datum))  – eindeutige Beleg-Gruppe
-            None                     – kein eindeutiger Treffer
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        amount_minor = to_minor(amount or 0)
-
-        # Stufe 1: einzelne, noch nicht verknüpfte Buchung (kein Split).
-        # Buchungen, die zu einem mehrzeiligen Beleg gehören, bleiben Stufe 2
-        # vorbehalten – sonst würde eine Teilzeile fälschlich allein verknüpft.
-        cursor.execute('''
-            SELECT ID FROM Bookings b
-            WHERE DateBooking = ? AND Amount = ? AND Account_ID IS NULL
-              AND (DocumentNumber IS NULL OR DocumentNumber = '' OR
-                   (SELECT COUNT(*) FROM Bookings x
-                    WHERE x.DocumentNumber = b.DocumentNumber
-                      AND x.DateBooking = b.DateBooking) = 1)
-        ''', (date, amount_minor))
-        rows = cursor.fetchall()
-        if len(rows) == 1:
-            conn.close()
-            return ('single', rows[0][0])
-
-        # Stufe 2: Beleg-Gruppe, deren Gesamtbetrag passt und deren Mitglieder
-        # alle noch unverknüpft sind.
-        cursor.execute('''
-            SELECT b.DocumentNumber,
-                   SUM(b.Amount)                                        AS total,
-                   COUNT(*)                                             AS cnt,
-                   SUM(CASE WHEN b.Account_ID IS NULL THEN 1 ELSE 0 END) AS unlinked
-            FROM Bookings b
-            WHERE b.DocumentNumber IS NOT NULL AND b.DocumentNumber != ''
-              AND b.DateBooking = ?
-            GROUP BY b.DocumentNumber
-            HAVING cnt > 1
-               AND cnt = unlinked
-               AND total = ?
-        ''', (date, amount_minor))
-        rows = cursor.fetchall()
-        conn.close()
-        if len(rows) == 1:
-            return ('docnr', (rows[0][0], date))
-
-        return None   # 0 oder mehrere Treffer → nicht verlässlich verknüpfbar
     def link_bank_to_entries(self) -> dict:
         """Verknüpft Bank-Buchungen (BookingType='bank') mit passenden
         Entry-Buchungen (BookingType='entry') über ParentBooking_ID.
@@ -1872,13 +1793,6 @@ class MatchingMixin:
         # Alle Zahlungskonten (eigene Konten + 1460) für ``link_effect``: Ein Satz, dessen
         # Geldseite ein anderes Zahlungskonto ist, gehört nie zu dieser Bankbewegung.
         payment_coa_ids = self._get_payment_coa_ids(cursor)
-
-        # Privatentnahmen-COA-IDs (SKR04 Konten 2100-2199)
-        cursor.execute('''
-            SELECT ID FROM ChartOfAccounts
-            WHERE AccountNumber >= 2100 AND AccountNumber < 2200
-        ''')
-        private_coa_ids = {r[0] for r in cursor.fetchall()}
 
         # ── Schritt 1: Alle unverknüpften Bank-Buchungen laden ───────────
         cursor.execute('''

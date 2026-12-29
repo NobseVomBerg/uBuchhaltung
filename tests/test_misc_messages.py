@@ -31,6 +31,7 @@ from server.pages_miscellaneous import MSG_MAX_LENGTH
 from tests.backup_helpers import Archives, MoveFault, STEM, snapshot, standard_files, write_db
 from tests.dom_helpers import Dom
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import backup_names
 
 SECRET = '/geheim/pfad/archiv.7zip'
 LISTING = (b'\n7-Zip 23.01 (x64)\n\n--\nPath = archiv.7zip\nType = 7z\n\n----------\n'
@@ -85,7 +86,7 @@ def test_the_stderr_of_sevenzip_never_reaches_the_message_of_a_backup(tmp_db, us
     _, _, query, location = answer(handlers.handle_backup_create(tmp_db, {'scope': ['db']}))
     assert query['msg'] == [handlers.BACKUP_FAILED] and 'geheim' not in urllib.parse.unquote(location)
     assert SECRET in capsys.readouterr().err
-    assert backup_mod.list_backups(user_dir) == []                    # und kein halbes Archiv bleibt liegen
+    assert backup_names(user_dir) == []                    # und kein halbes Archiv bleibt liegen
 
 
 # ── Wiederherstellen ─────────────────────────────────────────────────────────

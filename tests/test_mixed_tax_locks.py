@@ -6,7 +6,7 @@ je Satz buchen.
 
 Versenden, Wiederbeleben und Zahlung zuordnen (Etappe 2a: ``test_mixed_tax_bookings.py``) sowie Stornieren, Erstattung, Neuaufbau und der Umzug der Zahlungen
 (Etappe 2b: ``test_mixed_tax_storno.py``) buchen je Satz oder rechnen, wie der Neuaufbau, nur den offenen Betrag. Abgelehnt wird allein
-``link_invoice_to_transaction`` (der WISO-Import): Der Weg schreibt eine Zuordnung ohne Buchungssätze, deren Anteil je Satz keine spätere Zahlung, Erstattung
+``_link_payment`` (der WISO-Import): Der Weg schreibt eine Zuordnung ohne Buchungssätze, deren Anteil je Satz keine spätere Zahlung, Erstattung
 oder Prüfung kennen könnte – er lehnt so einen Beleg mit EINEM festen Satz ab (``MIXED_LINK_NOT_BOOKABLE``), vor dem ersten Schreiben, am frisch in der
 Transaktion gelesenen Beleg: nichts geändert. Der Satz im Kopf ist bei so einem Beleg nur ein Platzhalter (der höchste Satz), und jede Buchung, die ihn
 nähme, buchte falsch. Dazu stehen hier die Ein-Satz-Gegenstücke der Wege: Sie gehen wie vorher.
@@ -23,6 +23,7 @@ import pytest
 from db.invoices import MIXED_LINK_NOT_BOOKABLE
 from db.invoice_payments import PAYMENT_CHANGED_MESSAGE, PaymentAssignment
 from tests.invoice_world import columns, make_invoice, query_rows, run_sql
+from tests.shortcuts import link_payment
 from tests.test_invoice_reissue import allocations, paid_scenario, payment_rows, reissue
 from tests.test_invoice_storno import ONE_ITEM, USER, cancel, pay, sent, tables, world   # noqa: F401  (``world`` ist die Fixture)
 
@@ -152,7 +153,7 @@ def test_the_building_block_in_the_transaction_reads_the_stored_flag_itself(worl
 
 
 def test_linking_without_booking_sets_is_refused_for_a_mixed_invoice(world):
-    """Der WISO-Import ordnet zu, ohne Sätze zu schreiben (``link_invoice_to_transaction``): auch das nimmt der Beleg nicht an – der eine Weg, der in
+    """Der WISO-Import ordnet zu, ohne Sätze zu schreiben (``_link_payment``): auch das nimmt der Beleg nicht an – der eine Weg, der in
     dieser Version noch ablehnt, mit seinem eigenen Satz."""
     invoice_id = sent(world, 'T-100')
     booking = incoming(world)
@@ -160,7 +161,7 @@ def test_linking_without_booking_sets_is_refused_for_a_mixed_invoice(world):
     before = tables(world.db)
 
     with pytest.raises(ValueError) as refused:
-        world.db.link_invoice_to_transaction(invoice_id, booking, 119.0)
+        link_payment(world.db, invoice_id, booking, 119.0)
 
     assert str(refused.value) == SENTENCE and tables(world.db) == before
 
@@ -169,7 +170,7 @@ def test_linking_without_booking_sets_works_for_an_invoice_with_one_rate_as_befo
     invoice_id = sent(world, 'T-100')
     booking = incoming(world)
 
-    world.db.link_invoice_to_transaction(invoice_id, booking, 119.0)
+    link_payment(world.db, invoice_id, booking, 119.0)
 
     assert [row[1] for row in allocations(world.db, invoice_id)] == [1190000]
 

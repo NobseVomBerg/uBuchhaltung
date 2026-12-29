@@ -32,6 +32,7 @@ from money import to_minor
 from server.handlers import link_booking_to_invoice_capped
 from tests import liquidity_helpers as liq
 from tests import susa_helpers as helpers
+from tests.shortcuts import dashboard, omitted_transfer_rows
 from tests.susa_helpers import account_id
 
 D = Decimal
@@ -100,7 +101,7 @@ def check_every_probe(db, months=MONTHS, where=''):
 
 def datev_rows(db, number):
     """Die Zeilen des Stapels mit dieser Belegfeld-1-Nummer: (Umsatz, S/H, Konto, Gegenkonto, BU-Schlüssel, Spalte 40, Spalte 114), in der Reihenfolge des Stapels."""
-    omitted = db.duplicate_transfer_rows()
+    omitted = omitted_transfer_rows(db)
     rows = [row for row in db.fetch_bookings_range(*RANGE) if row[0] not in omitted]
     consultant_no, client_no = db.get_datev_numbers()
     csv_bytes, _ids = datev.export_to_datev(rows, db.get_coa_id_to_number_map(), *RANGE, liquid_coa_ids=db.get_payment_coa_ids(),
@@ -266,7 +267,7 @@ def test_the_money_of_the_batch_is_the_money_of_the_statement(db):
 def test_the_dashboard_counts_the_money_received_as_income(db, receivable):
     world(db, receivable=receivable)
 
-    totals, _monthly = db.get_dashboard('2025-04-01', '2025-04-30')
+    totals, _monthly = dashboard(db, '2025-04-01', '2025-04-30')
 
     assert (round(totals['income'], 2), totals['expense'], totals['private'], totals['transfers'], round(totals['balance'], 2), totals['unlinked_count']) == (
         116.62, 0, 0, 0, 116.62, 0)

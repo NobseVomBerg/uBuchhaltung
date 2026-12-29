@@ -42,7 +42,7 @@ import pytest
 import auth
 import userctx
 from db import Database, datev_keys, reporting, susa
-from db.bwa import INVALID_PERIOD_TEXT, MONTH_NAMES
+from db.bwa import MONTH_NAMES
 from db.matching import (ENTRY_FORMS, FORM_LIQUID_FIRST, FORM_MIRROR_COA, FORM_MIRROR_COUNTER, FORM_MIRROR_LEGACY, FORM_PURPOSE_FIRST,
                          FORM_TRANSFER, SIDE_COA, SIDE_COUNTER, TransferSettlement, coa_in_soll, ledger_form, soll_side)
 from db.matching import DoubtfulEntry
@@ -57,6 +57,7 @@ from tests.datev_helpers import spelling_until_2_11_27
 from tests.dom_helpers import Dom, assert_same_structure
 from tests.http_client import get
 from tests.installation import dump, tree
+from tests.shortcuts import dashboard, omitted_transfer_rows
 from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt und der Demobestand)
 
 HOSTILE = '<script>alert(1)</script>"x'
@@ -581,7 +582,7 @@ class FixedClock(datetime.datetime):
 def export_of(db, date_from, date_to, monkeypatch):
     """Der Stapel, wie ``handle_datev_export`` ihn schreibt (alle Sätze des Zeitraums ohne die weggelassenen Eingangs-Sätze gepaarter Überträge),
     mit festem Zeitstempel im Vorlauf: ``(Bytes, IDs, Sätze)``."""
-    omitted = db.duplicate_transfer_rows()
+    omitted = omitted_transfer_rows(db)
     rows = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in omitted]
     consultant_no, client_no = db.get_datev_numbers()
     fake = types.SimpleNamespace(**{key: getattr(datetime, key) for key in dir(datetime) if not key.startswith('__')})
@@ -705,7 +706,7 @@ def test_the_books_balance_and_the_banks_and_the_profit_accounts_agree_in_every_
 
 def test_the_susa_world_has_the_cases_it_is_built_for(susa_world):
     db = susa_world.db
-    settlement = db.duplicate_transfer_rows()
+    settlement = omitted_transfer_rows(db)
     assert len(settlement) == 1                                                                   # der Eingangs-Satz des Übertrags am 1. Juli
     covered = db.check_transfers('2026-01-01', '2026-12-31')
     assert [amount for _id, _date, amount in covered.unbooked] == [Decimal('119.00')]            # nur die Bewegung vom August; die vom 8. Juli ist gedeckt
@@ -876,7 +877,7 @@ def assert_the_sales_tax_accounts_change_no_number(db, tmp_path, monkeypatch, sp
         where = (date_from, date_to)
         assert older.get_euer_data(date_from, date_to) == db.get_euer_data(date_from, date_to) != [], where
         assert older.get_bwa(year, month, 'vorjahr') == db.get_bwa(year, month, 'vorjahr'), where
-        assert older.get_dashboard(date_from, date_to) == db.get_dashboard(date_from, date_to), where
+        assert dashboard(older, date_from, date_to) == dashboard(db, date_from, date_to), where
         assert export_of(older, date_from, date_to, monkeypatch)[0] == export_of(db, date_from, date_to, monkeypatch)[0], where
 
 
@@ -1497,7 +1498,7 @@ def test_more_paired_transfers_than_one_chunk_are_all_taken_out_once(raw_db):
         con.executemany("INSERT INTO Bookings (DateBooking, Account_ID, COA_ID, CounterCOA_ID, Amount, BookingType, ParentBooking_ID, EntryForm, "
                         "Currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EUR')", [(*row[:6], None if row[6] is None else first + row[6], row[7]) for row in rows])
         con.commit()
-    assert len(raw_db.duplicate_transfer_rows()) == 1100 > susa_chunk()
+    assert len(omitted_transfer_rows(raw_db)) == 1100 > susa_chunk()
     report = raw_db.get_susa(2026, 12)
     accounts = helpers.accounts_of(report)
     assert accounts[1810].closing == 1100 * 100_000 and accounts[1800].closing == -1100 * 100_000
@@ -1892,7 +1893,7 @@ def test_banks_without_a_check_are_named(raw_db):
 def test_the_page_has_no_note_about_an_invalid_period(tmp_db):
     """Ein ungültiger Zeitraum der Adresse wird wie auf jeder Seite verworfen (``resolve_period``); die Seite hat dafür keinen Hinweis mehr."""
     page = page_of(tmp_db)
-    assert 'warnColor' not in page and INVALID_PERIOD_TEXT not in page and 'ungültig' not in page
+    assert 'warnColor' not in page and 'ungültig' not in page
 
 
 def test_the_page_uses_no_inline_style_and_only_var_and_function(susa_world):

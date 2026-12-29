@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """
-Anmeldeseite für den Mehrbenutzer-Betrieb (TODO #4).
+Anmeldeseite für den Mehrbenutzer-Betrieb.
 
 Eigenständige, schlanke Seite ohne die normale Navigation – sie wird vor der
 Anmeldung ausgeliefert. Es werden ausschließlich vorhandene Style-Klassen genutzt

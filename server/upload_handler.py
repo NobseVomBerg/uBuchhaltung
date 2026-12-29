@@ -30,16 +30,11 @@ import sys
 import traceback
 
 import userctx
+from importers.document_parser import DocumentExists, DocumentParser, StatementReadError
 
 from . import receipt_files
 from .import_preview import build_import_preview
 from .multipart import parse_multipart
-
-try:
-    from importers.document_parser import DocumentExists, DocumentParser, StatementReadError
-    PARSER_AVAILABLE = True
-except ImportError:
-    PARSER_AVAILABLE = False
 
 # Was die Antwort je Datei sagt, wenn das Ablegen scheitert: ein fester Satz. Der Text einer Systemausnahme nennt Serverpfade –
 # er steht nur im Server-Log. Klartext tragen allein eigene Klassen (``CamtError``, ``DkbCsvError``, ``DocumentExists``).
@@ -240,7 +235,7 @@ def handle_file_upload(request_handler, db):
         stage_dir = None
         try:
             stage_dir, staged = _stage(safe_name, content)
-            if PARSER_AVAILABLE and filename.lower().endswith('.pdf'):
+            if filename.lower().endswith('.pdf'):
                 parser = DocumentParser()
                 new_path, parsed_data = parser.process_and_organize(staged)
                 if os.path.abspath(new_path) == os.path.abspath(staged):

@@ -4,10 +4,7 @@
 """Database-Mixin: bookings."""
 import contextlib
 import sqlite3
-import os
-import json
 import re
-from decimal import Decimal
 from typing import NamedTuple, Optional
 from money import fmt_eur, to_minor, from_minor
 from db import datev_keys
@@ -173,14 +170,6 @@ _NOT_IN_STATE = frozenset({'BookingGroup_ID', 'Status', 'AutoMirror', 'SourceGro
 
 
 class BookingsMixin:
-    def fetch_bookings(self):
-        """Fetch all bookings ordered by date descending"""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT * FROM Bookings ORDER BY DateBooking DESC')
-        rows = cursor.fetchall()
-        conn.close()
-        return [self._euro_row(r, 11, 14) for r in rows]  # Amount(11), TaxAmount(14)
     @staticmethod
     def _group_entries_by_document(normal):
         """Buchungssätze desselben Belegs zu einer Split-Zeile zusammenfassen.
@@ -489,28 +478,12 @@ class BookingsMixin:
                 if details_sql:
                     tx.log.append((details_sql, details_params, 'Insert bank transaction details'))
         return last_id
-    def backfill_booking_fields(self, booking_id, coa_id=None, tax_rate=None,
-                                tax_amount=None, contact_id=None,
-                                document_number=None):
-        """Leere Felder einer Buchung nachtragen – vorhandene Werte werden
-        NIE überschrieben (COALESCE). Für die automatische SKR-Zuordnung beim
-        nachträglichen Verknüpfen einer Zahlung mit einer Rechnung (todo #2).
-
-        Bekommt ein Buchungssatz sein Konto erst hier, ändert sich seine Kontierung: Die Form
-        wird neu abgeleitet (``db.matching.reform``), der Betrag behält sein Soll/Haben – und mit
-        ihm der gespeicherte Steuerbetrag, der das Vorzeichen des Betrags trägt. Dann steht die ganze
-        Änderung (Konto, Form, negierter Betrag und Steuerbetrag) als eine Anweisung im Protokoll – sonst
-        ließe sich der Stand nicht nachspielen.
-        """
-        with self.transaction() as tx:
-            tx.conn.execute('BEGIN IMMEDIATE')
-            logged = self._backfill_in(tx.conn, booking_id, coa_id, tax_rate, tax_amount, contact_id, document_number)
-            if logged:
-                tx.log.append(logged)
-
     def _backfill_in(self, conn, booking_id, coa_id=None, tax_rate=None, tax_amount=None, contact_id=None, document_number=None):
-        """Der Schreibschritt von ``backfill_booking_fields`` in der laufenden Transaktion von ``conn``. Returns den Eintrag fürs Replay-Log, wenn ein Buchungssatz
-        dabei seine Form bekam, sonst ``None`` (eine Bankzeile bekommt nie eine)."""
+        """Leere Felder einer Buchung nachtragen, in der laufenden Transaktion von ``conn`` – vorhandene Werte werden NIE überschrieben (COALESCE).
+
+        Bekommt ein Buchungssatz sein Konto erst hier, ändert sich seine Kontierung: Die Form wird neu abgeleitet (``db.matching.reform``), der Betrag behält sein Soll/Haben –
+        und mit ihm der gespeicherte Steuerbetrag, der das Vorzeichen des Betrags trägt. Returns dann den Eintrag fürs Replay-Log (die ganze Änderung als eine Anweisung, sonst ließe
+        sich der Stand nicht nachspielen), sonst ``None`` – so bei jeder Bankzeile: Sie bekommt nie eine Form."""
         cursor = conn.cursor()
         old = cursor.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
                              'FROM Bookings WHERE ID = ?', (booking_id,)).fetchone()
@@ -544,28 +517,10 @@ class BookingsMixin:
         cursor.execute(sql_template, params)
         return (sql_template, params, 'Buchung nachgetragen: Konto, Form, Betrag und Steuerbetrag') if form is not None else None
 
-    def check_booking_exists(self, date, amount, account_id=None, foreign_bank_account="", text=""):
-        """Anzahl vorhandener Buchungen mit gleichem Datum/Betrag/Konto.
-
-        Absichtlich OHNE Text-/IBAN-Vergleich: beide Felder überschreibt der
-        WISO-Tabellen-Export-Import nachträglich (Verwendungszweck, Konto-Nr.),
-        wodurch ein Kontoauszug-Re-Import die Buchungen sonst nicht wiederfindet.
-        Rückgabe ist die Anzahl (truthy = vorhanden), damit Aufrufer bei
-        mehrfach identischen Transaktionen zählbasiert deduplizieren können.
-        foreign_bank_account/text bleiben aus API-Kompatibilität erhalten.
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT COUNT(*) FROM Bookings
-            WHERE DateBooking=? AND Amount=? AND Account_ID=?
-        ''', (date, to_minor(amount or 0), account_id))
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
     def bank_stock(self, date, amount, account_id, conn=None):
-        """Der Bestand, den ``check_booking_exists`` zählt – dieselbe Bedingung (Datum, Betrag, Konto), mit der Bankreferenz je Zeile: ``[(Buchungs-ID, Bankreferenz)]``, nach ID, ``''`` =
-        keine (oder nicht lesbar: ``clean_bank_text``). Die Länge der Liste ist genau die Zahl, die ``check_booking_exists`` liefert; dieses bleibt unverändert (auch für ``db/wiso_import.py``)."""
+        """Die Buchungen mit diesem Datum, Betrag und Konto, mit der Bankreferenz je Zeile: ``[(Buchungs-ID, Bankreferenz)]``, nach ID, ``''`` = keine (oder nicht lesbar:
+        ``clean_bank_text``). Text und Konto der Gegenseite vergleicht die Abfrage absichtlich nicht: Beide überschreibt der Import des WISO-Tabellenexports nachträglich, und ein noch
+        einmal eingelesener Kontoauszug fände seine Buchungen dann nicht wieder."""
         from importers.base import clean_bank_text
         with self._reading(conn) as reader:
             rows = reader.execute('''
@@ -838,8 +793,8 @@ class BookingsMixin:
         zu den Konten und zum Satz, der Export leitet ihn neu ab. ``values`` sind die geänderten Spalten, wie
         ``update_booking_fields`` sie schreibt; nennt der Aufrufer ``datev_key`` selbst, bestimmt er ihn
         (nie wegfallen). Der Steuersatz zählt als Prozentzahl: 0.19 und 19 sind derselbe, kein Satz und 0 auch. Die
-        EINE Stelle für ``update_booking_fields`` und ``update_booking``; kein Schreibweg der Masken setzt den
-        Schlüssel, die Importe füllen ihn nur."""
+        EINE Stelle dafür (``update_booking_fields``, der Tabellen-Export des WISO-Imports); kein Schreibweg der
+        Masken setzt den Schlüssel, die Importe füllen ihn nur."""
         if 'datev_key' in values or not ({'coa_id', 'counter_coa_id', 'tax_rate'} & set(values)):
             return False
         old = conn.execute('SELECT DatevKey, COA_ID, CounterCOA_ID, TaxRate FROM Bookings WHERE ID=?',
@@ -867,7 +822,7 @@ class BookingsMixin:
         Eingetragen ist er zu dem Betrag, den die Maske zeigt. Trägt der neue schon das Vorzeichen des gedrehten
         Betrags, gilt er wie eingegeben, ebenso ein geleerter und ein Satz ohne Steuer – dann ist es ``None``
         und der Aufrufer schreibt, was er hat. Alle Schreibwege, die den Betrag so negieren, nehmen diesen
-        Wert mit (``update_booking_fields``, ``update_booking``, der Tabellen-Export, ``backfill_booking_fields``)."""
+        Wert mit (``update_booking_fields``, ``_backfill_in``, der Tabellen-Export)."""
         if 'entry_form' in values or not ({'coa_id', 'counter_coa_id'} & set(values)):
             return None
         old = conn.execute('SELECT BookingType, EntryForm, COA_ID, CounterCOA_ID, Amount, TaxAmount '
@@ -952,55 +907,6 @@ class BookingsMixin:
             else:
                 self._log_sql(sql_template, params, log_description)
 
-    def update_booking(self, booking_id, date_booking, amount, account_id=None,
-                       foreign_bank_account="", recipient_client="", contact_id=None, 
-                       coa_id=None, category_id=None, currency="EUR", tax_rate=None, 
-                       tax_amount=None, text="", document_number=None, 
-                       date_tax=None, counter_coa_id=None, log_description=None,
-                       booking_type=None, parent_booking_id=None):
-        """Update an existing booking
-        
-        Setzt ALLE Spalten – Masken, die nicht alle Felder führen, nehmen
-        ``update_booking_fields``.
-        
-        Args:
-            booking_id: ID of booking to update
-            [same parameters as insert_booking]
-            booking_type: 'bank', 'entry', or 'split_child' (None = keep current)
-            parent_booking_id: FK to parent Bookings row (None = keep current)
-        """
-        with self.transaction() as tx:
-            tx.conn.execute('BEGIN IMMEDIATE')
-            # Ändern sich die Konten eines Buchungssatzes, bekommt er die dazu passende Form
-            # (kippt sie, drehen Betrag und unveränderter Steuerbetrag mit)
-            reformed = self._form_after_accounts_change(
-                tx.conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id,
-                                      'amount': to_minor(amount or 0),
-                                      'tax_amount': self._minor_opt(tax_amount)})
-            # Ändern sich Konto, Gegenkonto oder Steuersatz, fällt der mitgebrachte BU-Schlüssel weg
-            key_stale = self._datev_key_stale(
-                tx.conn, booking_id, {'coa_id': coa_id, 'counter_coa_id': counter_coa_id, 'tax_rate': tax_rate})
-            sql_template = '''UPDATE Bookings
-                SET DateBooking=?, DateTax=?, Account_ID=?, ForeignBankAccount=?,
-                    RecipientClient=?, Contact_ID=?, COA_ID=?, CounterCOA_ID=?, Category_ID=?, Amount=?, Currency=?,
-                    TaxRate=?, TaxAmount=?, Text=?, DocumentNumber=?, BookingType=COALESCE(?, BookingType), ParentBooking_ID=COALESCE(?, ParentBooking_ID),
-                    EntryForm=COALESCE(?, EntryForm), DatevKey=CASE WHEN ? THEN NULL ELSE DatevKey END
-                WHERE ID=?'''
-
-            params = (date_booking, date_tax, account_id, foreign_bank_account,
-                      recipient_client, contact_id, coa_id, counter_coa_id, category_id,
-                      reformed[1] if reformed and reformed[1] is not None else to_minor(amount or 0),
-                      currency,
-                      tax_rate,
-                      reformed[2] if reformed and reformed[2] is not None else self._minor_opt(tax_amount),
-                      text, document_number, booking_type, parent_booking_id,
-                      reformed[0] if reformed else None, 1 if key_stale else 0, booking_id)
-
-            tx.conn.execute(sql_template, params)
-
-            # Optional SQL logging
-            if log_description:
-                tx.log.append((sql_template, params, log_description))
     @staticmethod
     def _delete_booking_rows(conn, booking_ids):
         """Buchungen samt aller Verweise auf sie löschen, in der Transaktion von ``conn``:
@@ -1130,7 +1036,7 @@ class BookingsMixin:
             f'SELECT ID FROM InvoicePayments WHERE BookingID IN ({marks}) ORDER BY ID', deleted_ids)]
 
     def split_removal_blocker(self, booking_ids):
-        """Klartext, wenn der Bank-Editor die Zeilen dieser Sätze nicht alle entfernen dürfte (``remove_split_row``, nacheinander
+        """Klartext, wenn der Bank-Editor die Zeilen dieser Sätze nicht alle entfernen dürfte (``_remove_split_row_in``, nacheinander
         für jeden Satz), weil dabei die Zahlung einer stornierten Rechnung wegfiele, zu der schon erstattet wurde
         (``PaymentRemovalRefused``) – sonst ``None``. Rein lesend: Die Maske fragt es vor dem ersten Schreiben, damit ein
         Speichern ganz oder gar nicht gelingt. Geprüft werden alle Sätze zusammen (zwei Zahlungen, von denen jede allein gehen
@@ -1203,10 +1109,11 @@ class BookingsMixin:
             ids + [PAYMENT_MARK] + list(receivable_params)).fetchall()
         return {row[0] for row in rows}
 
-    def remove_split_row(self, booking_id):
-        """Die Zeile eines Satzes im Buchungssatz-Editor der Bankmaske entfernen.
+    def _remove_split_row_in(self, tx, booking_id):
+        """Die Zeile eines Satzes im Buchungssatz-Editor der Bankmaske entfernen, in der laufenden Transaktion ``tx`` (mit
+        ``BEGIN IMMEDIATE`` eröffnet); das Replay-Log folgt nach dem Commit.
 
-        Ein Satz, der nachweislich nicht im Editor entstanden ist (``detachable_split_rows``: Import,
+        Ein Satz, der nachweislich nicht im Editor entstanden ist (``_detachable_split_rows``: Import,
         AfA-Buchung), wird **abgehängt**: ``ParentBooking_ID`` leer und ein vom Abgleich gesetzter Status
         ``resolved`` zurückgesetzt – wie beim Abhängen einer Forderung (``delete_transaction``) –,
         sonst bleibt jede Spalte, wie sie ist. Er ist danach wieder eine eigenständige Buchung (Liste,
@@ -1214,17 +1121,7 @@ class BookingsMixin:
         Abgleich findet den Satz wieder. Jeder andere Satz wird gelöscht wie bei ``delete_transaction``
         (``_delete_transaction_in``, markierte Zahlungssätze mit ihrer ganzen Zuordnung) – mit dessen Prüfung: Die Zahlung einer
         stornierten Rechnung, zu der schon erstattet wurde, geht nicht (``PaymentRemovalRefused``; der Editor fragt das vorab,
-        ``split_removal_blocker``). ``delete_transaction`` selbst – eine Buchung ausdrücklich aus der Liste löschen – bleibt
-        unverändert.
-
-        Eine eigene Transaktion (``BEGIN IMMEDIATE``); der Editor schreibt über ``_remove_split_row_in`` in der seinen."""
-        with self.transaction() as tx:
-            tx.conn.execute('BEGIN IMMEDIATE')
-            self._remove_split_row_in(tx, booking_id)
-
-    def _remove_split_row_in(self, tx, booking_id):
-        """``remove_split_row`` in der laufenden Transaktion ``tx`` (mit ``BEGIN IMMEDIATE`` eröffnet): ein löschbarer Satz geht
-        über ``_delete_transaction_in``, ein abzuhängender wird gelöst, und sein Eintrag im Replay-Log folgt nach dem Commit."""
+        ``split_removal_blocker``). Wer eine Buchung ausdrücklich aus der Liste löscht (``delete_transaction``), löscht auch so einen Satz."""
         if booking_id not in self._detachable_split_rows(tx.conn, [int(booking_id)]):
             self._delete_transaction_in(tx.conn, booking_id)
             return
@@ -1263,7 +1160,7 @@ class BookingsMixin:
         Was der Nutzer entfernt hat (``_split_rows_dropped``), geht über ``_remove_split_row_in``: gelöscht, ein Satz aber, der
         nicht im Editor entstanden ist (Import, AfA-Buchung), nur von der Bankbewegung abgehängt. Alles auf ``tx.conn`` – hier darf
         keine Methode aufgerufen werden, die selbst schreibt oder ``BEGIN`` ausführt (``delete_transaction``,
-        ``remove_split_row``, ``unassign_invoice_payment``, ``update_booking_fields`` ohne ``tx``): Sie öffnete eine zweite
+        ``unassign_invoice_payment``, ``update_booking_fields`` ohne ``tx``): Sie öffnete eine zweite
         Verbindung und hinge an der Schreibsperre dieser (5 s, dann „database is locked“)."""
         keep_ids = set()
         for rid, fields, adopt in planned:

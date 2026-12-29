@@ -30,14 +30,14 @@ import server.handlers as handlers
 import userctx
 from db import invoice_storno
 from db.invoice_storno import STORNO_PAYMENT_TEXT
-from export.cii_invoice import NS, generate_cii
+from export.cii_invoice import NS
 from export.einvoice_model import build_einvoice, storno_note_text
 from export.invoice_files import generate_invoice_documents, stored_invoice_path
 from export.pdf_document import META_LABEL_X
-from export.xrechnung_invoice import XRechnungGenerator
 from tests.document_helpers import fake_smtp, read_file, stored_documents
 from tests.invoice_world import (archived_versions, build_world, columns, make_invoice, run_sql, save_open,
                                  set_invoice_status)
+from tests.shortcuts import generate_cii, generate_xrechnung
 
 USER = 'anna'
 ONE_ITEM = [{'position': 1, 'quantity': 1, 'unit': 'C62', 'description': 'Beratung', 'unitPrice': 100.0,
@@ -153,13 +153,13 @@ def test_a_small_business_credit_note_keeps_its_exemption_in_both_formats(world)
     set_invoice_status(invoice_id, 'sent')
     storno_id = world.db.cancel_invoice(invoice_id, '2026-07-01', USER).storno_id
     model = build_einvoice(world.db, *documents(world, storno_id))
-    assert model.type_code == '381' and model.is_exempt and model.warnings == []
+    assert model.type_code == '381' and model.warnings == []
     assert [(t.category, t.basis, t.amount) for t in model.tax_breakdown] == [('E', 1000000, 0)]
     assert model.totals.grand_total == 1000000
     root = ET.fromstring(generate_cii(*documents(world, storno_id), db=world.db))
     assert text_of(root, './/ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax/ram:CategoryCode') == 'E'
     assert text_of(root, './/ram:SpecifiedTradeSettlementHeaderMonetarySummation/ram:GrandTotalAmount') == '100.00'
-    ubl = ET.fromstring(XRechnungGenerator().generate_xml(*documents(world, storno_id), db=world.db))
+    ubl = ET.fromstring(generate_xrechnung(*documents(world, storno_id), db=world.db))
     assert text_of(ubl, 'cac:LegalMonetaryTotal/cbc:PayableAmount', UBL) == '100.00' and ubl.tag.endswith('}CreditNote')
 
 
@@ -207,7 +207,7 @@ def test_the_cii_of_a_credit_note(world):
 
 def test_the_ubl_of_a_credit_note_is_a_credit_note(world):
     invoice_id, storno_id = cancelled(world)
-    xml = XRechnungGenerator().generate_xml(*documents(world, storno_id), db=world.db)
+    xml = generate_xrechnung(*documents(world, storno_id), db=world.db)
     root = ET.fromstring(xml)
 
     assert root.tag == '{%s}CreditNote' % UBL['']
@@ -235,7 +235,7 @@ def test_the_ubl_of_a_credit_note_is_a_credit_note(world):
 
 def test_the_ubl_of_the_original_stays_an_invoice(world):
     invoice_id, _storno_id = cancelled(world)
-    xml = XRechnungGenerator().generate_xml(*documents(world, invoice_id), db=world.db)
+    xml = generate_xrechnung(*documents(world, invoice_id), db=world.db)
     root = ET.fromstring(xml)
     assert root.tag == '{urn:oasis:names:specification:ubl:schema:xsd:Invoice-2}Invoice'
     names = [child.tag.split('}')[1] for child in root]
@@ -248,7 +248,7 @@ def test_generating_both_kinds_alternately_keeps_each_namespace(world):
     invoice_id, storno_id = cancelled(world)
     for _ in range(2):
         for iid, tag in ((invoice_id, 'Invoice'), (storno_id, 'CreditNote')):
-            xml = XRechnungGenerator().generate_xml(*documents(world, iid), db=world.db)
+            xml = generate_xrechnung(*documents(world, iid), db=world.db)
             assert xml.splitlines()[1].startswith(f'<{tag} xmlns="urn:oasis:names:specification:ubl:schema:xsd:{tag}-2"')
             assert 'ns0:' not in xml
 

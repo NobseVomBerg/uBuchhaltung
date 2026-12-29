@@ -257,13 +257,6 @@ def default_choice(choices, head):
     return choices[0] if choices else None
 
 
-def mixed_default_key(head, choices=None):
-    """Der Wert, den eine neue Zeile bekommt: die Option für den Satz des Belegs (``head``, in jeder Schreibweise), wenn die Liste ihn kennt, sonst die erste der Liste
-    (``choices``: Vorgabe die Sätze von ``tax_groups.MIXED_TAX_RATES``)."""
-    found = default_choice(legacy_choices() if choices is None else choices, head)
-    return found.value if found is not None else ''
-
-
 def mixed_select_html(selected, disabled='', choices=None, snapshot=None, opening='<select class="item-tax"'):
     """Das Auswahlfeld „USt“ einer Zeile: die wählbaren Steuersätze (``choices``: die Einträge der Stammdaten, ``entry_choices(db)``; Vorgabe die Sätze von
     ``tax_groups.MIXED_TAX_RATES`` ohne Eintrag), davon gewählt, was die Position speichert – ``selected`` (ihr Satz, in jeder Schreibweise) und ``snapshot`` (ihre Momentaufnahme,
@@ -2091,10 +2084,6 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
             // Reload page with filters
             window.location.href = '/invoice' + (params.toString() ? '?' + params.toString() : '');
         }
-        
-        function resetInvoiceFilters() {
-            window.location.href = '/invoice';
-        }
     </script>
     '''.replace('__DELETE_QUESTION__', script_json(DELETE_DRAFT_QUESTION)
                 ).replace('__DELETE_SENT_BEFORE__', script_json(delete_question(True)))
@@ -2162,7 +2151,6 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     (todo #4).
     """
     import datetime
-    import json
     current_year = datetime.datetime.now().year
     today_iso = datetime.date.today().isoformat()
 

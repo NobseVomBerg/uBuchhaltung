@@ -19,6 +19,7 @@ import pytest
 
 from db import susa
 from server.pages_transactions import ZERO_MOVEMENT_HINT, PageTransactions, is_zero_movement
+from tests.shortcuts import dashboard
 from tests.test_invoice_payment_assignment import _account, _bank
 
 FIRST, LAST = '2026-01-01', '2026-12-31'
@@ -67,7 +68,7 @@ def test_every_other_amount_stays_open(db, acct, amount):
     _bank(db, acct, amount, date='2026-03-31', text='Bewegung Probe')
     row = row_of(page_of(db), 'Bewegung Probe')
     assert OPEN_BADGE in row and 'row-open' in row and ZERO_BADGE not in row
-    assert db.get_dashboard(FIRST, LAST)[0]['unlinked_count'] == 1
+    assert dashboard(db, FIRST, LAST)[0]['unlinked_count'] == 1
 
 
 @pytest.mark.parametrize('value, expected', [(0, True), (0.0, True), (-0.0, True), (None, False), ('', False), ('0', False), (0.01, False), (-5, False)])
@@ -90,7 +91,7 @@ def test_the_dashboard_does_not_count_a_zero_movement_as_open(db, acct):
     _bank(db, acct, -0.00, date='2026-04-30', text='Entgelt entfaellt')
     _bank(db, acct, 12.50, date='2026-03-31', text='Gutschrift Probe')
 
-    totals = db.get_dashboard(FIRST, LAST)[0]
+    totals = dashboard(db, FIRST, LAST)[0]
 
     assert (totals['bank_count'], totals['unlinked_count']) == (3, 1)                  # gezählt werden alle drei, offen ist eine
     assert round(totals['balance'], 2) == 12.50

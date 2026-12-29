@@ -7,7 +7,7 @@
 (``db.matching.reform``), wird der Betrag negiert – Soll/Haben bleibt. Der Steuerbetrag trägt das Vorzeichen des
 Betrags (die EÜR rechnet Netto = Betrag − Steuer) und dreht deshalb mit, sofern ihn der Aufrufer nicht ändert; ein
 geändertes (auch geleertes) Feld gilt wie eingegeben, ein Satz ohne Steuer bleibt ohne. Das gilt für jeden Weg, der den
-Betrag so negiert: ``update_booking_fields`` (Maske, Editor), ``update_booking``, ``backfill_booking_fields`` und den
+Betrag so negiert: ``update_booking_fields`` (Maske, Editor), ``_backfill_in`` und den
 Tabellen-Export des WISO-Imports – an EINER Stelle (``Database._form_after_accounts_change``).
 
 Alle Namen und Werte sind erfunden.
@@ -25,6 +25,7 @@ from tests.entry_form_helpers import (
     bank_account, coa, csv_export, datev_rows, euer, execute, minor, query,
 )
 from tests.entry_form_roundtrip import open_form, submit
+from tests.shortcuts import backfill
 
 BELEG = 'ST-1'
 
@@ -210,22 +211,22 @@ def test_a_save_without_a_change_of_accounts_leaves_the_tax_amount(db):
 
 # ── die übrigen Aufrufer des Kippens ───────────────────────────────────────────
 
-def test_update_booking_turns_the_tax_amount_with_the_amount(db):
+def test_a_write_of_all_fields_turns_the_tax_amount_with_the_amount(db):
     entry, _bank_id = _start(db)
 
-    db.update_booking(entry, '2026-01-02', Decimal('119.00'), coa_id=coa(db, 6815),
-                      counter_coa_id=coa(db, 1800), tax_rate=0.19, tax_amount=Decimal('19.00'),
-                      document_number=BELEG, text='Posten')
+    db.update_booking_fields(entry, date_booking='2026-01-02', amount=Decimal('119.00'), coa_id=coa(db, 6815),
+                             counter_coa_id=coa(db, 1800), tax_rate=0.19, tax_amount=Decimal('19.00'),
+                             document_number=BELEG, text='Posten')
 
     assert _stored(db, entry) == (minor('-119.00'), minor('-19.00'), FORM_PURPOSE_FIRST)
 
 
-def test_update_booking_takes_a_changed_tax_amount_as_entered(db):
+def test_a_write_of_all_fields_takes_a_changed_tax_amount_as_entered(db):
     entry, _bank_id = _start(db)
 
-    db.update_booking(entry, '2026-01-02', Decimal('119.00'), coa_id=coa(db, 6815),
-                      counter_coa_id=coa(db, 1800), tax_rate=0.19, tax_amount=Decimal('-10.00'),
-                      document_number=BELEG, text='Posten')
+    db.update_booking_fields(entry, date_booking='2026-01-02', amount=Decimal('119.00'), coa_id=coa(db, 6815),
+                             counter_coa_id=coa(db, 1800), tax_rate=0.19, tax_amount=Decimal('-10.00'),
+                             document_number=BELEG, text='Posten')
 
     assert _stored(db, entry) == (minor('-119.00'), minor('-10.00'), FORM_PURPOSE_FIRST)
 
@@ -251,7 +252,7 @@ def test_backfill_turns_the_stored_tax_amount_with_the_amount(db):
     entry = _entry_without_accounts(db)
     assert _stored(db, entry) == (minor('-10.00'), minor('-1.60'), FORM_PURPOSE_FIRST)
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 1600))
+    backfill(db, entry, coa_id=coa(db, 1600))
 
     assert _stored(db, entry) == (minor('10.00'), minor('1.60'), FORM_LIQUID_FIRST)
 
@@ -259,7 +260,7 @@ def test_backfill_turns_the_stored_tax_amount_with_the_amount(db):
 def test_backfill_fills_a_missing_tax_amount_as_given(db):
     entry = _entry_without_accounts(db, tax=False)
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 1600), tax_amount=Decimal('1.60'))
+    backfill(db, entry, coa_id=coa(db, 1600), tax_amount=Decimal('1.60'))
 
     assert _stored(db, entry) == (minor('10.00'), minor('1.60'), FORM_LIQUID_FIRST)
 
@@ -267,7 +268,7 @@ def test_backfill_fills_a_missing_tax_amount_as_given(db):
 def test_backfill_does_not_touch_the_tax_amount_when_the_amount_stays(db):
     entry = _entry_without_accounts(db)
 
-    db.backfill_booking_fields(entry, coa_id=coa(db, 6815))             # Zweckkonto: keine Seite kippt
+    backfill(db, entry, coa_id=coa(db, 6815))             # Zweckkonto: keine Seite kippt
 
     assert _stored(db, entry) == (minor('-10.00'), minor('-1.60'), FORM_PURPOSE_FIRST)
 

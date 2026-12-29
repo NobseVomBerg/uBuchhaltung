@@ -263,7 +263,7 @@ def test_a_fully_exempt_document_is_category_e_with_rate_0_and_the_reason_of_the
 
     assert [(line.tax_category, line.tax_rate, line.exact) for line in model.lines] == [('E', Decimal(0), True)] * 2
     assert model.tax_breakdown == [TaxBreakdown('E', Decimal(0), to_minor('130.00'), 0, REASON)]
-    assert model.is_exempt and model.warnings == [] and einvoice_gaps(model) == []
+    assert model.warnings == [] and einvoice_gaps(model) == []
     assert (model.totals.line_total, model.totals.tax_total, model.totals.grand_total) == (to_minor('130.00'), 0, to_minor('130.00'))
 
 

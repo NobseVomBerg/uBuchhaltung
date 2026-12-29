@@ -56,6 +56,7 @@ from tests.http_client import FOREIGN_ORIGIN, get, own_origin, send
 from tests.installation import dump, tree
 from tests.js_dom import MINI_DOM_JS
 from tests.liquidity_helpers import two_banks
+from tests.shortcuts import input_tax_dates
 from tests.susa_helpers import account_id, coa, raw, raw_entry
 from tests.test_receipt_upload import demo_site
 from tests.test_ustva import (BRANDS, FIXED, HOSTILE, bank_with_child, cash_expense, entry, every_period, expense, input_date_world, kz_66, minor, own_company, receipt, tables_of,
@@ -1075,7 +1076,7 @@ def answer(response):
 
 
 def stored(db, booking_id):
-    return db.get_input_tax_date(booking_id)
+    return input_tax_dates(db).get(booking_id)
 
 
 def table_rows(db):
@@ -1229,7 +1230,7 @@ def test_in_demo_mode_the_route_works_like_anywhere_since_no_file_is_involved(se
     own_company(db)
     _bank, child = expense(db, '2026-03-10')
     response = set_date(server_port, login, {'bookingId': child, 'date': '2026-02-03'})
-    assert (response.status, answer(response)) == (200, {'success': True, 'changed': True}) and db.get_input_tax_date(child) == '2026-02-03'
+    assert (response.status, answer(response)) == (200, {'success': True, 'changed': True}) and input_tax_dates(db).get(child) == '2026-02-03'
     page = get(server_port, '/ustva/input-tax?year=2026&month=3')
     assert page.status == 200 and 'demoBanner' in page.text and 'SpeichernZurücksetzen' in ' | '.join(' | '.join(rows) for rows in tables_of(page.text))
     assert answer(set_date(server_port, login, {'bookingId': child, 'date': None})) == {'success': True, 'changed': True}
@@ -1276,7 +1277,7 @@ def test_a_row_the_user_removes_takes_its_date_with_it_and_an_imported_one_is_on
     assert db.get_booking_by_id(removed) is None
     assert [row[0] for row in db.get_child_bookings_for_bank(bank)] == [kept]
     assert query(db, 'SELECT ParentBooking_ID, BookingType FROM Bookings WHERE ID = ?', (imported,)) == [(None, 'entry')]         # abgehängt: ein eigenständiger Satz, nicht gelöscht
-    assert db.get_input_tax_date(imported) == '2026-02-03'
+    assert input_tax_dates(db).get(imported) == '2026-02-03'
     # der abgehängte Satz ist eigenständig ohne Kasse: Die Voranmeldung nennt ihn ``no_bank``, sein Datum wirkt nicht – es steht im Abschnitt, nicht unsichtbar
     assert [(row.booking_id, row.reason) for row in db.get_input_tax_review(2026, 3, 'monat').set_rows] == [(imported, IDLE_STANDALONE)]
     assert imported not in effective_set_dates(db) and kept in effective_set_dates(db)

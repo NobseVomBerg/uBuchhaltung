@@ -29,6 +29,7 @@ from server.handlers import handle_add_transaction
 from tests.document_helpers import state
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.entry_form_roundtrip import snapshot
+from tests.shortcuts import link_payment
 
 STATE_TABLES = ('Bookings', 'InvoicePayments', 'Invoices')
 # der feste Satz, den ``handle_add_transaction`` bei einem unerwarteten Fehler zurückgibt
@@ -184,7 +185,7 @@ def test_a_refusal_for_an_assigned_payment_rolls_back_the_mirror_with_the_bank_r
     invoice = _invoice(db)
     bank = _bank(db, '119.00')
     mirror = _child(db, bank, auto_mirror=True, amount='119.00', coa_number=4400)
-    db.link_invoice_to_transaction(invoice, bank, 119.0)
+    link_payment(db, invoice, bank, 119.0)
     before, log = _everything(db), _replay_log()
 
     status, text = handle_add_transaction(db, _post(db, bank, coa_number=4300, amount='120.00', tax_amount='19.16', date='2026-08-01'))

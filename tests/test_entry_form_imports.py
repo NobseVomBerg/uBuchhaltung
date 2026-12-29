@@ -41,6 +41,7 @@ from tests.entry_form_helpers import (
     D1, D2, bank_account, coa, csv_export, datev_rows, euer, execute, minor, query, wiso_database,
     wiso_row,
 )
+from tests.shortcuts import dashboard
 
 KEY19 = '401'
 
@@ -292,7 +293,7 @@ def test_csv_reimport_does_not_take_a_twin_that_the_file_claims_itself(db):
 def _stock_state(db):
     """Alles, was sich durch einen Re-Import nicht ändern darf: jede Spalte jeder Buchung, DATEV-Zeilen,
     EÜR und Dashboard."""
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     return (query(db, 'SELECT * FROM Bookings ORDER BY ID'), datev_rows(db), euer(db),
             (totals['income'], totals['expense']))
 
@@ -747,7 +748,7 @@ def _fdb_stock(tmp_path, *rows):
 def _stock_effects(db):
     """Was die Auswertungen aus dem Bestand lesen (die Quellgruppe, die die Übernahme setzt, gehört nicht
     dazu)."""
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     return datev_rows(db), euer(db), (totals['income'], totals['expense'])
 
 

@@ -35,6 +35,7 @@ from tests.document_helpers import post_json
 from tests.dom_helpers import Dom, app_msg_arguments
 from tests.entry_form_roundtrip import drop_row, open_form
 from tests.http_client import get, post
+from tests.shortcuts import remove_split_row
 from tests.susa_helpers import account_id
 from tests.test_invoice_storno import books, sent_over_http  # noqa: F401  (books: Fixture mit dem Server der Oberfläche)
 from tests.test_skonto_reports import check_every_probe, findings, invoice_of, pay, raw
@@ -223,7 +224,7 @@ def _editor(c, row_id):
 WAYS = {
     'unassign_invoice_payment': lambda c: _refusal(lambda: c.db.unassign_invoice_payment(c.pay_a)),
     'Rechnungsseite-Route': _unlink_route,
-    'remove_split_row': lambda c: _refusal(lambda: c.db.remove_split_row(c.kids_a[0])),
+    'remove_split_row': lambda c: _refusal(lambda: remove_split_row(c.db, c.kids_a[0])),
     'delete_transaction-Satz': lambda c: _refusal(lambda: c.db.delete_transaction(c.kids_a[-1])),
     'delete_transaction-Bankbewegung': lambda c: _refusal(lambda: c.db.delete_transaction(c.a)),
     'Löschroute-Satz': lambda c: _delete_route(c, c.kids_a[0]),

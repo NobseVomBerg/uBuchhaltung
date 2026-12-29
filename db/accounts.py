@@ -5,11 +5,7 @@
 import contextlib
 import sqlite3
 import traceback
-import os
-import json
 import re
-from decimal import Decimal
-from money import to_minor, from_minor
 from .core import DeleteRefused, coa_id, reference_texts
 
 _SOURCE_STAMP = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')   # Form von ``BookingSources.Stamp``
@@ -411,25 +407,10 @@ class AccountsMixin:
         row = cursor.fetchone()
         conn.close()
         return row[0] if row else None
-    def update_bookings_date_tax_batch(self, booking_ids: list, date_tax: str):
-        """DateTax für mehrere Buchungen auf einmal setzen (nach DATEV-Export).
-
-        Args:
-            booking_ids: Liste von Booking-IDs
-            date_tax:    'YYYY-MM-DD'
-        """
-        if not booking_ids:
-            return
-        placeholders = ','.join('?' * len(booking_ids))
-        with self.transaction() as tx:
-            tx.conn.execute(
-                f'UPDATE Bookings SET DateTax=? WHERE ID IN ({placeholders})',
-                [date_tax] + list(booking_ids),
-            )
     def mark_datev_export(self, booking_ids: list, date_tax: str):
         """Die Sätze eines DATEV-Stapels als exportiert vermerken – in EINER Transaktion (``BEGIN IMMEDIATE``).
 
-        Setzt wie ``update_bookings_date_tax_batch`` das Steuerdatum (``date_tax``, ``'YYYY-MM-DD'``) und legt für jeden Satz, der noch keine Zeile hat, eine in ``BookingExports`` an
+        Setzt das Steuerdatum (``date_tax``, ``'YYYY-MM-DD'``) und legt für jeden Satz, der noch keine Zeile hat, eine in ``BookingExports`` an
         (``ExportedAt`` = jetzt, UTC): Nur der erste Export zählt, ein zweiter ändert den Zeitpunkt nie. Eine Jahresbuchung der App, die seit ihrem Export geändert wurde, verliert
         diesen Vermerk (``YearEndBookings.ChangedSinceExport``). Eine ID ohne Buchung wird übergangen, wie beim UPDATE. Die IDs gehen in
         Blöcken zu 500 an die Datenbank; scheitert ein Schritt, ist nichts geändert. Das Replay-Log folgt nach dem Commit.
@@ -466,18 +447,3 @@ class AccountsMixin:
             found.update(row[0] for row in conn.execute(
                 f"SELECT Booking_ID FROM BookingExports WHERE Booking_ID IN ({','.join('?' * len(block))})", block))
         return found
-    def get_account_id_by_skr(self, skr_number: int):
-        """Account-ID anhand der SKRAccount-Nummer nachschlagen.
-
-        Args:
-            skr_number: SKR-Kontonummer (z.B. 1810, 1460)
-
-        Returns:
-            int Account-ID oder None
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT ID FROM Accounts WHERE SKRAccount=? LIMIT 1', (int(skr_number),))
-        row = cursor.fetchone()
-        conn.close()
-        return row[0] if row else None

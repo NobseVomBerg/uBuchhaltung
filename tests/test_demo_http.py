@@ -27,6 +27,7 @@ import userctx
 from tests import installation
 from tests.http_client import FOREIGN_ORIGIN, KeepAlive, get, own_origin, post
 from tests.installation import PASSWORD, read_config
+from tests.shortcuts import password_ok
 
 ADMIN_ONLY = "Die SQL-Konsole steht nur Administratoren zur Verfügung."
 
@@ -143,7 +144,7 @@ def test_user_management_posts_are_403_and_change_nothing(server_port, demo_site
     assert resp.status == 403
     assert auth.list_users() == users_before
     assert userctx.get_auto_login() is None
-    assert auth.authenticate("demo", "neues-passwort") is False
+    assert password_ok("demo", "neues-passwort") is False
 
 
 def test_the_sql_console_is_403_and_runs_nothing(server_port, demo_site):

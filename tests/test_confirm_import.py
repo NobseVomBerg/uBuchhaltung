@@ -6,7 +6,7 @@ Integrationstests für handlers.handle_confirm_import (Kontoauszug-Import).
 
 Deckt ab:
 - Konto-Auflösung PRO Beleg (Auszüge verschiedener Konten korrekt zuordnen)
-- Duplikat-Überspringung über check_booking_exists
+- Duplikat-Überspringung über bank_stock
 - Meldung bei unbekanntem Konto (account_found False), Datei bleibt erhalten
 
 Läuft gegen eine temporäre DB; die pending-import-Datei wird in

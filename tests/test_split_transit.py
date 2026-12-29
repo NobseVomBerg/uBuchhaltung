@@ -24,6 +24,7 @@ from server.pages_dashboard import PageDashboard
 from server.pages_transactions import PageTransactions
 from tests.entry_form_helpers import bank_account, coa, execute
 from tests.entry_form_roundtrip import editor_rest, editor_rows
+from tests.shortcuts import dashboard
 
 D1, D2 = '2026-01-01', '2026-12-31'
 DAY = '2026-05-04'
@@ -343,7 +344,7 @@ def test_the_dashboard_does_not_fail_for_the_transit_movement(db):
     _child(db, bank, '-100', 1460, 1800, MIRROR)
     _child(db, bank, '-100', 6815, 1460, PAID)
 
-    totals, monthly = db.get_dashboard(D1, D2)
+    totals, monthly = dashboard(db, D1, D2)
 
     assert isinstance(totals, dict) and isinstance(monthly, list)
     assert isinstance(PageDashboard(db, D1, D2), str)
@@ -364,7 +365,7 @@ def test_all_of_it_only_reads(db):
         editor_rest(db, booking)
         PageTransactions(db, edit_transaction_id=booking)
     PageTransactions(db, date_from=D1, date_to=D2)
-    db.get_dashboard(D1, D2)
+    dashboard(db, D1, D2)
     PageDashboard(db, D1, D2)
 
     assert _dump(db) == before

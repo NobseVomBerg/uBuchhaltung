@@ -3,10 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: articles."""
 import sqlite3
-import os
-import json
-from decimal import Decimal
-from money import to_minor, from_minor
+from money import to_minor
 from .core import DeleteRefused, reference_texts
 
 

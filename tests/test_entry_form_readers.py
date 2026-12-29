@@ -30,6 +30,7 @@ from tests.entry_form_helpers import (
     D1, D2, bank_account, cash_account_id, coa, csv_export, datev_rows, euer, execute, form_of,
     minor, numbers, query,
 )
+from tests.shortcuts import dashboard
 
 KEY19 = '401'                    # BU-Schlüssel „19 %“ des Exports
 
@@ -60,7 +61,7 @@ def test_withdrawal_from_the_bank_into_the_cash_account_is_a_debit_on_the_cash_a
 
     assert _by_ref(db)['AB-1'] == (minor('100.00'), FORM_MIRROR_COA)
     assert datev_rows(db)['AB-1'] == ('100,00', 'S', '1600', '1800', '0')
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     # seit 2.4.1: ein Spiegel zwischen eigenen Konten ist ein Übertrag (Kassensicht +100), weder Einnahme noch Ausgabe
     assert (totals['income'], totals['expense'], totals['transfers']) == (0, 0, 100.0)
 
@@ -72,7 +73,7 @@ def test_deposit_from_the_cash_account_onto_the_bank_is_a_debit_on_the_bank(db):
 
     assert _by_ref(db)['EZ-1'] == (minor('100.00'), FORM_MIRROR_COA)
     assert datev_rows(db)['EZ-1'] == ('100,00', 'S', '1800', '1600', '0')
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     # seit 2.4.1: Übertrag (Kassensicht −100) statt Ausgabe
     assert (totals['income'], totals['expense'], totals['transfers']) == (0, 0, -100.0)
 
@@ -81,7 +82,7 @@ def test_dashboard_months_follow_the_cash_perspective_too(db):
     db.import_wiso_csv(csv_export(('1600', '1800', '100,00', 'AB-1', ''),
                                   ('1800', '1600', '40,00', 'EZ-1', '')))
 
-    month = next(m for m in db.get_dashboard_monthly(D1, D2) if m['year_month'] == '2026-01')
+    month = next(m for m in dashboard(db, D1, D2)[1] if m['year_month'] == '2026-01')
 
     # seit 2.4.1: beide sind Überträge – Einnahme und Ausgabe bleiben 0, die Kassensicht steht netto in „Überträge“ (+100 −40)
     assert (month['income'], month['expense'], month['transfers']) == (0, 0, 60.0)
@@ -125,7 +126,7 @@ def test_an_expense_paid_from_the_cash_account_is_the_same_in_every_version(db):
 
     assert _by_ref(db)['KA-1'] == (minor('-18.35'), FORM_PURPOSE_FIRST)
     assert datev_rows(db)['KA-1'] == ('18,35', 'S', '6815', '1600', '401')
-    assert db.get_dashboard_totals(D1, D2)['expense'] == -18.35
+    assert dashboard(db, D1, D2)[0]['expense'] == -18.35
     assert euer(db)[6815] == Decimal('-15.42')
 
 
@@ -365,7 +366,7 @@ def test_a_standalone_mirror_is_a_transfer_from_the_view_of_the_cash_account(
     if form is None:
         execute(db, 'UPDATE Bookings SET EntryForm = NULL WHERE ID = ?', (booking,))
 
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
 
     assert (totals['income'], totals['expense'], totals['transfers']) == (0, 0, transfers)
 
@@ -376,5 +377,5 @@ def test_a_mirror_that_does_not_touch_the_cash_account_keeps_its_amount_in_the_d
     db.insert_booking('2026-01-05', Decimal('100.00'), coa_id=coa(db, 1460),
                       counter_coa_id=coa(db, 1800), account_id=cash_account_id(db),
                       booking_type='entry', entry_form=FORM_MIRROR_COA)
-    totals = db.get_dashboard_totals(D1, D2)
+    totals = dashboard(db, D1, D2)[0]
     assert (totals['income'], totals['expense'], totals['transfers']) == (100.0, 0, 0)

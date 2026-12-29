@@ -33,6 +33,7 @@ from server.pages_miscellaneous import DATEV_VAT_SOLL_NOTE, PageMiscellaneous
 from tests.datev_helpers import confirmed_export
 from tests.entry_form_helpers import execute, query
 from tests.http_client import get, own_origin, post
+from tests.shortcuts import dashboard
 
 RANGE = ('2026-01-01', '2026-12-31')
 FORM_HINT = ('Die App bucht Erlös und Umsatzsteuer einer Rechnung mit dem Zahlungseingang – so, wie es der Ist-Versteuerung '
@@ -500,7 +501,7 @@ def _results(db):
     der Erzeugung) – über den echten Export-Handler."""
     stapel = confirmed_export(db, *RANGE)
     assert isinstance(stapel[0], bytes), f'DATEV-Export abgelehnt: {stapel}'
-    return {'euer': db.get_euer_data(*RANGE), 'dashboard': db.get_dashboard_totals(*RANGE),
+    return {'euer': db.get_euer_data(*RANGE), 'dashboard': dashboard(db, *RANGE)[0],
             'datev': stapel[0].split(b'\r\n', 1)[1]}
 
 

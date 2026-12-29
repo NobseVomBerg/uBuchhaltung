@@ -2,14 +2,9 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: numbering."""
-import sqlite3
-import os
-import json
 import re
 import datetime
 from collections import namedtuple
-from decimal import Decimal
-from money import to_minor, from_minor
 from .invoice_versions import SENT_ROWS_SQL, is_iso_date
 
 DEFAULT_NUMBER_FORMAT = '{yy}{l}{nnn}{s}'
@@ -159,17 +154,6 @@ class NumberRangeMixin:
         rows = cursor.fetchall()
         conn.close()
         return rows
-    def get_number_range(self, range_type, year, letter, prefix=''):
-        """Get a specific number range"""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT * FROM NumberRanges 
-            WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?
-        ''', (range_type, year, letter, prefix))
-        row = cursor.fetchone()
-        conn.close()
-        return row
     def get_number_range_by_id(self, range_id):
         """Get number range by ID"""
         conn = self._get_connection()
@@ -777,48 +761,3 @@ class NumberRangeMixin:
             return changed
         finally:
             conn.close()
-
-    def format_number(self, year, letter, suffix, number, number_format=None):
-        """Format a number using the given template (default: ``DEFAULT_NUMBER_FORMAT``)"""
-        return self._apply_number_format(number_format or DEFAULT_NUMBER_FORMAT, year, letter, number, suffix)
-    def parse_number(self, number_str):
-        """Parse a formatted number string back to components
-        
-        Returns: (year, letter, prefix, number) or None if invalid
-        """
-        import re
-        # Pattern: 2-digit year, 1 letter, 3+ digits, optional prefix (_Letter)
-        match = re.match(r'^(\d{2})([A-Z])(\d{3,})(_[A-Z])?$', number_str)
-        if match:
-            year_short = int(match.group(1))
-            # Convert 2-digit year to 4-digit (assuming 2000s)
-            year = 2000 + year_short if year_short < 100 else year_short
-            letter = match.group(2)
-            number = int(match.group(3))
-            prefix = match.group(4) or ''
-            return (year, letter, prefix, number)
-        return None
-    def get_current_number_info(self, range_type, year, letter, prefix=''):
-        """Get info about the current state of a number range
-
-        Returns: dict with 'current_number', 'next_number', 'formatted_next'
-        """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute('''
-            SELECT CurrentNumber, NumberFormat FROM NumberRanges
-            WHERE Type = ? AND Year = ? AND Letter = ? AND Prefix = ?
-        ''', (range_type, year, letter, prefix))
-        row = cursor.fetchone()
-        conn.close()
-
-        current = row[0] if row else 0
-        number_format = row[1] if row else DEFAULT_NUMBER_FORMAT
-        next_num = current + 1
-
-        return {
-            'current_number': current,
-            'next_number': next_num,
-            'formatted_next': self._apply_number_format(number_format, year, letter, next_num, prefix)
-        }

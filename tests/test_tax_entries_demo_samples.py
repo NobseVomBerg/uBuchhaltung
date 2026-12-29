@@ -35,6 +35,7 @@ from money import to_minor
 from server.pages_miscellaneous import MSG_MAX_LENGTH
 from tests.datev_helpers import datev_post, is_confirm_redirect
 from tests.invoice_world import build_world, columns, make_payload, query_rows, save
+from tests.shortcuts import omitted_transfer_rows
 from tests.single_rate_helpers import embedded_xml
 from tests.susa_helpers import account_id
 from tests.test_mixed_tax_documents import _samples_module
@@ -469,7 +470,7 @@ def test_the_stack_is_byte_for_byte_the_same_with_the_hint_as_the_export_functio
     """Der Hinweis ändert den Stapel nicht: dieselben Zeilen wie ``export_to_datev`` ohne die Liste für die Zählung (nur der Zeitstempel im Vorlauf ist von der Sekunde)."""
     entry_world(db)
     expense(db, '2025-06-10', '10.55', 5170, 0.055, 'A-55')
-    omitted = db.duplicate_transfer_rows()
+    omitted = omitted_transfer_rows(db)
     rows = [row for row in db.fetch_bookings_range(FIRST, LAST) if row[0] not in omitted]
     consultant_no, client_no = db.get_datev_numbers()
     kwargs = dict(liquid_coa_ids=db.get_payment_coa_ids(), waiting_numbers=db.get_waiting_account_numbers(), invoices=db.get_datev_invoice_data(),

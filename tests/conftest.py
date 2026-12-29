@@ -95,7 +95,9 @@ def _neutral_app_mode(_isolated_data_root):
 def _fresh_login_throttle():
     """Die Sperre nach Fehlversuchen (``auth.attempt_login``) lebt im Speicher des Prozesses: Ohne Rücksetzen
     sperrten sich Tests, die denselben Benutzernamen mehrfach falsch anmelden, gegenseitig."""
-    auth.reset_login_throttle()
+    with auth._login_lock:
+        auth._known_failures.clear()
+        auth._unknown_failures.clear()
     yield
 
 

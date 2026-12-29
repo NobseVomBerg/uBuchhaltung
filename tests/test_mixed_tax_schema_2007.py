@@ -34,6 +34,7 @@ from tests import installation
 from tests.document_helpers import add_contacts, add_document
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004,
                                     to_state_2005, to_state_2006)
+from tests.shortcuts import link_payment
 
 NEW_COLUMN = 'MixedTaxRates'
 OLD_INVOICE_COLUMNS = 55                    # Index 0 bis 54 (…, DocumentVersion) bis 2.6.x
@@ -82,7 +83,7 @@ def stock(tmp_path):
                  amount_due=100.0)
     add_document(db, '26A001', 'quote', own, customer, status='accepted')
     booking = db.insert_booking('2026-07-01', 119.0, booking_type='bank')
-    db.link_invoice_to_transaction(paid, booking, 119.0)
+    link_payment(db, paid, booking, 119.0)
     to_state_2006(path)
     _CoreMixin._initialized_dbs.discard(os.path.abspath(path))
     return path
@@ -278,7 +279,7 @@ def test_only_the_whole_number_one_means_a_rate_per_item():
 
 
 def test_the_database_layer_names_the_reader_and_the_sentence_in_db_invoices():
-    """Die Lesefunktion und der Satz des einen Wegs, der so einen Beleg noch ablehnt (``link_invoice_to_transaction``), stehen für jede Stelle im Modul
+    """Die Lesefunktion und der Satz des einen Wegs, der so einen Beleg noch ablehnt (``_link_payment``), stehen für jede Stelle im Modul
     der Rechnungen (``db.invoices``). Den allgemeinen Satz „lässt sich in dieser Version noch nicht buchen“ gibt es nicht mehr: Alle anderen Wege buchen
     je Satz (oder rechnen, wie der Neuaufbau, nur den offenen Betrag)."""
     assert InvoiceCol.MIXED_TAX_RATES == 55

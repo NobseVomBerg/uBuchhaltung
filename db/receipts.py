@@ -4,11 +4,8 @@
 """Database-Mixin: receipts."""
 import sqlite3
 import os
-import json
 import traceback
 from collections import namedtuple
-from decimal import Decimal
-from money import to_minor, from_minor
 from .core import DeleteRefused, RecordChanged, add_fold_function, fold_text, reference_texts, row_state, search_limit
 from .invoice_versions import is_iso_date
 from .numbering import KEPT_NO_COUNTER

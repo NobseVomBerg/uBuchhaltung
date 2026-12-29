@@ -55,7 +55,7 @@ STORNO_PAYMENT_MESSAGE = 'Einer Stornorechnung lässt sich keine Zahlung zuordne
 # Positionen), und jede Buchung, die ihn nähme, buchte falsch – maßgeblich sind die Satzgruppen (``tax_groups.mixed_groups``). Versenden, Wiederbeleben,
 # Zahlung zuordnen, Stornieren (die Gegenbuchung je Satz) und die Erstattung buchen je Satz (Forderung je Satz, ``tax_groups.split_payment`` verteilt eine
 # Zahlung und eine Erstattung). Zwei Wege rühren ihn nicht je Satz an: Der Neuaufbau der Zuordnung rechnet nur den offenen Betrag neu, und der Umzug der
-# Zahlungen beim Versenden einer Ersatzrechnung unterbleibt (``MOVE_MIXED_HINT``). Allein ``link_invoice_to_transaction`` (der WISO-Import) lehnt so einen
+# Zahlungen beim Versenden einer Ersatzrechnung unterbleibt (``MOVE_MIXED_HINT``). Allein ``_link_payment`` (der WISO-Import) lehnt so einen
 # Beleg ab – VOR dem ersten Schreiben, mit diesem Satz: Der Weg schreibt eine Zuordnung ohne Buchungssätze, deren Anteil je Satz keine spätere Buchung
 # kennen könnte. Wie ``STORNO_KIND`` hier definiert, weil dieses Modul das unterste der Rechnungsmodule ist; ``db.invoices`` reicht die Namen weiter.
 MIXED_LINK_NOT_BOOKABLE = 'Einer Rechnung mit mehreren Steuersätzen lässt sich eine Zahlung nur mit ihren Buchungssätzen zuordnen.'
@@ -1835,7 +1835,7 @@ class InvoicePaymentsMixin:
 
         Zugelassen sind nur Zahlungseingänge (Bewegung mit Betrag > 0) auf versendete
         Rechnungen; das Bankkonto braucht eine SKR-Nummer. Negative Zuordnungen gibt es sonst nur
-        im WISO-Import (``link_invoice_to_transaction``); die Erstattung einer Stornorechnung
+        im WISO-Import (``_link_payment``); die Erstattung einer Stornorechnung
         legt ``assign_storno_refund`` an.
 
         Geschrieben werden die InvoicePayments-Zeile und die Buchungssätze, alle mit Datum,
@@ -2855,7 +2855,7 @@ class InvoicePaymentsMixin:
     # ── Was eine Zuordnung an der Bankzeile hinterlässt ──────────────────────
     @classmethod
     def _movement_traces(cls, conn, invoice_id, booking_id, revenue_coa_id):
-        """Was die Zeile der Bankbewegung ``booking_id`` durch die Zuordnung zu diesem Beleg zeigt, als Felder von ``backfill_booking_fields`` – die EINE Stelle für
+        """Was die Zeile der Bankbewegung ``booking_id`` durch die Zuordnung zu diesem Beleg zeigt, als Felder von ``_backfill_in`` – die EINE Stelle für
         das Nachtragen (``trace_assignment``) und das Zurücknehmen (``_erase_traces``). Reine Anzeige: Gebucht ist die Zahlung in ihren Sätzen, und das Erlöskonto je
         Steuersatz lernt ``resolve_revenue_coa`` nur aus ihnen.
 
@@ -3390,7 +3390,6 @@ class InvoicePaymentsMixin:
         payments = conn.execute(
             'SELECT ID, BookingID, Amount FROM InvoicePayments WHERE InvoiceID = ? ORDER BY PaymentDate, ID',
             (old_id,)).fetchall()
-        positive = sum(amount for _pay_id, _bank_id, amount in payments if amount > 0)   # eine negative bleibt unberührt
         # Höchstens das verbleibende Guthaben zieht um: ALLE Zuordnungen der stornierten Rechnung – auch eine negative des
         # WISO-Imports (Rücklastschrift), die selbst nie umzieht – abzüglich der Erstattungen. Sonst wäre danach mehr erstattet
         # als gezahlt. Ohne Erstattung und ohne negative Zuordnung ist es die Summe aller Zahlungen und bremst nie.

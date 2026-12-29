@@ -25,6 +25,7 @@ from db import Database
 from server.pages import Header1
 from tests import installation
 from tests.installation import tree
+from tests.shortcuts import password_ok
 
 
 @pytest.fixture
@@ -148,7 +149,7 @@ def test_seeded_demo_user_exists_and_is_no_administrator(data_root, demo_on, lig
     assert auth.count_admins() == 0
     assert [name for name, *_ in auth.list_users()] == ["demo"]
     # Das Passwort ist zufällig und bleibt unbekannt – angemeldet wird über den Türsteher
-    assert not any(auth.authenticate("demo", guess) for guess in ("demo", "", "geheim123"))
+    assert not any(password_ok("demo", guess) for guess in ("demo", "", "geheim123"))
 
 
 def test_seeds_empty_existing_directory(data_root, demo_on, light_scenario):
@@ -286,7 +287,7 @@ def test_refusal_keeps_a_users_password(data_root, demo_on, light_scenario):
     # Ein Benutzer demo mit eigenem Passwort (Demo-Modus früher beendet): nichts wird ersetzt
     auth.create_user("demo", "eigenes-passwort", is_admin=False, allow_reserved=True)
     demo.prepare(log=lambda m: None)
-    assert auth.authenticate("demo", "eigenes-passwort") is True
+    assert password_ok("demo", "eigenes-passwort") is True
 
 
 def test_refuses_a_tests_folder_inside_the_demo_directory(data_root, demo_on):

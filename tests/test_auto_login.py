@@ -25,6 +25,7 @@ from server import handlers
 from server.pages_users import PageUsers
 from tests import installation
 from tests.installation import PASSWORD, read_config, write_config
+from tests.shortcuts import password_ok
 
 NEW_PASSWORD = "neues-passwort"
 XSS = '<script>alert(1)</script>"\''
@@ -311,7 +312,7 @@ def test_disable_when_not_active_is_an_error(users):
     location, login_as = _disable()
     assert login_as is None
     assert "nicht aktiv" in _query(location)["err"]
-    assert auth.authenticate("admin", NEW_PASSWORD) is False
+    assert password_ok("admin", NEW_PASSWORD) is False
 
 
 def test_disable_with_different_passwords_is_an_error_and_stays_active(users):
@@ -321,8 +322,8 @@ def test_disable_with_different_passwords_is_an_error_and_stays_active(users):
     assert "stimmen nicht überein" in _query(location)["err"]
     assert userctx.get_auto_login() == "admin"
     assert read_config()["auto_login"] == "admin"
-    assert auth.authenticate("admin", NEW_PASSWORD) is False      # Passwort unverändert
-    assert auth.authenticate("admin", PASSWORD) is True
+    assert password_ok("admin", NEW_PASSWORD) is False      # Passwort unverändert
+    assert password_ok("admin", PASSWORD) is True
 
 
 @pytest.mark.parametrize("password", ["", "kurz", "12345"], ids=["leer", "kurz", "fünf-Zeichen"])
@@ -332,7 +333,7 @@ def test_disable_with_a_too_short_password_is_an_error_and_stays_active(users, p
     assert login_as is None
     assert "zu kurz" in _query(location)["err"]
     assert userctx.get_auto_login() == "admin"
-    assert auth.authenticate("admin", PASSWORD) is True           # niemand sperrt sich aus
+    assert password_ok("admin", PASSWORD) is True           # niemand sperrt sich aus
 
 
 def test_disable_sets_the_password_and_switches_to_the_login(users):
@@ -340,8 +341,8 @@ def test_disable_sets_the_password_and_switches_to_the_login(users):
     location, login_as = _disable()
     assert login_as == "admin"                          # für ihn legt der Server eine Sitzung an
     assert "ausgeschaltet" in _query(location)["info"]
-    assert auth.authenticate("admin", NEW_PASSWORD) is True
-    assert auth.authenticate("admin", PASSWORD) is False
+    assert password_ok("admin", NEW_PASSWORD) is True
+    assert password_ok("admin", PASSWORD) is False
     assert userctx.get_auto_login() is None
     assert auth.auto_login_user() is None
     assert read_config() == {"mode": "multi"}           # Eintrag entfernt, Modus bleibt
@@ -365,7 +366,7 @@ def test_unknown_action_is_an_error_and_changes_nothing(users, action):
     assert login_as is None
     assert _query(location)["err"] == "Unbekannte Aktion."
     assert userctx.get_auto_login() == "admin"
-    assert auth.authenticate("admin", PASSWORD) is True
+    assert password_ok("admin", PASSWORD) is True
 
 
 # ── Teil 4: Schutz des Benutzers der automatischen Anmeldung ────────────────

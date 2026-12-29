@@ -15,7 +15,7 @@ Gruppe 7: 50,00 / 3,50 / 53,50, zusammen 150,00 / 22,50 / 172,50. Beträge in de
   Wahl des Erlöskontos. Entfernen nimmt die ganze Zuordnung mit, auch über den Bank-Editor.
 * **Lernen:** Das Erlöskonto je Satz lernt ``resolve_revenue_coa`` aus dem Satz des Buchungssatzes, nie aus dem Platzhalter im Kopf.
 * Stornieren, Erstattung, Neuaufbau und der Umzug der Zahlungen beim Versenden einer Ersatzrechnung (Etappe 2b): ``test_mixed_tax_storno.py``; der eine Weg,
-  der so einen Beleg noch ablehnt (``link_invoice_to_transaction``), und die Ein-Satz-Gegenstücke der Wege: ``test_mixed_tax_locks.py``.
+  der so einen Beleg noch ablehnt (``_link_payment``), und die Ein-Satz-Gegenstücke der Wege: ``test_mixed_tax_locks.py``.
 
 Alle Namen, Adressen und Nummern sind erfundene Testwerte.
 """

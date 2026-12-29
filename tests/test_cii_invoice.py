@@ -8,9 +8,10 @@ from decimal import Decimal
 import pytest
 
 from db.payment_terms import standard_payment_text
-from export.cii_invoice import NS, build_cii, generate_cii, GUIDELINE_EN16931
+from export.cii_invoice import NS, build_cii, GUIDELINE_EN16931
 from export.einvoice_model import build_einvoice
 from tests.golden_cases import make_case, CASES
+from tests.shortcuts import generate_cii
 
 R = {k: f'{{{v}}}' for k, v in NS.items()}
 

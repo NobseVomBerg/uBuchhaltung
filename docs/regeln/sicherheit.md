@@ -26,7 +26,7 @@
 - **Eigene Firma und erstes Bankkonto** (`POST /setup/save`, `handle_setup_save`): in EINER Transaktion, beides oder nichts, und nur, solange es keinen eigenen Kontakt gibt – danach zeigt `/setup` statt des Formulars, wo die Angaben stehen. Eine Ablehnung ist 400 mit ihrem Satz, die Eingaben bleiben. Das Bankkonto entsteht, sobald eine Angabe dazu dasteht (`tests/test_setup_save.py`).
 - Nur die Ablage `data/users/<Name>/`; `userctx.get_mode()` kennt nur `'multi'` und `None`, anderes gilt als nicht eingerichtet.
 - **Umzug von Altbeständen** (`layout.migrate()`, beim Start vor allem anderen, `run_server()` prüft noch einmal): verschiebt 1.x-Ablage (Daten direkt in `data/`) nach `data/users/admin/`, passt Dateipfade an, schaltet automatische Anmeldung ein; nichts wird gelöscht/überschrieben. Altbestand wird an Rohwerten aus `userctx._read_config()` erkannt, nicht über `get_mode()`.
-- **Anmeldung** nur über `auth.attempt_login` (`handlers.handle_login` → `LoginOutcome`), nie direkt `authenticate`.
+- **Anmeldung** nur über `auth.attempt_login` (`handlers.handle_login` → `LoginOutcome`), nie direkt `_password_matches`.
   - Fünf Fehlversuche in Folge: Name (ohne Groß-/Kleinschreibung) 30 s gesperrt, je weiterem doppelt, höchstens 900 s (429 + `Retry-After`); während der Sperre wird nichts geprüft, gezählt oder verlängert, auch nicht mit richtigem Passwort. Gezählt wird VOR dem Hash.
   - Unbekannte Namen verhalten sich wie vorhandene (eigene Tabelle, 10000 Einträge; Einträge vorhandener Benutzer nie verdrängt). Alles im Speicher.
   - Höchstens zwei scrypt-Läufe gleichzeitig (`_HASH_SLOTS`; nach 10 s Warten 503); höchstens `LOGIN_QUEUE` = 32 Anmeldungen warten darauf, jede weitere bekommt sofort 503.
@@ -73,7 +73,7 @@
     - **Ein Eintrag der SQL-Konsole bleibt, wie der Administrator ihn schrieb:** nur Kommentare und das abschließende `;` fallen weg (`_console_log_text`), am Rand nur der Leerraum von SQLite (Leerzeichen, Tab, LF, FF, CR), nie Unicode-Leerraum (ein Bezeichner darf auf ein geschütztes Leerzeichen enden). Ein Literal mit Zeilenumbruch verteilt diesen Eintrag auf mehrere Zeilen; wer die Datei liest, rechnet bei Einträgen der Konsole nicht mit einem Befehl je Zeile.
     - **Ein Fehler beim Protokollieren nach dem Commit lässt den Vorgang nicht scheitern:** `Database._log_sql` fängt ihn ab und schreibt dieselbe Warnung wie `Transaction.__exit__` (`WARNUNG: Replay-Log konnte nicht geschrieben werden: …`, im Server-Log, nie in einer Antwort), liefert dann `False`; wer mehrere Einträge eines Vorgangs schreibt (`Transaction`, `insert_booking`), hört nach dem ersten Fehlschlag auf – kein Eintrag ohne den früheren; der nächste Vorgang schreibt wieder.
   - **Eine Anfrage zur Zeit** je Prozess (`_console_lock`, zweite bekommt sofort eine Meldung); Fehlerliste höchstens 100; Abbruch bei Zeit- oder Platzgrenze (oben) nimmt alles zurück.
-  - Seitenmeldungen nur über `textContent` (`sqlStatus`). Vorlage „Zeitbereich löschen“ ist für den Schreibmodus gebaut (kein eigenes BEGIN/COMMIT) und hängt Sätze außerhalb des Zeitraums unter einer Bankbewegung des Zeitraums ab, wie `remove_split_row`.
+  - Seitenmeldungen nur über `textContent` (`sqlStatus`). Vorlage „Zeitbereich löschen“ ist für den Schreibmodus gebaut (kein eigenes BEGIN/COMMIT) und hängt Sätze außerhalb des Zeitraums unter einer Bankbewegung des Zeitraums ab, wie `_remove_split_row_in`.
 - Der MCP-Server schickt nie `write`.
 
 ## Anfragegrößen und Zeitgrenzen (`server/app.py`)

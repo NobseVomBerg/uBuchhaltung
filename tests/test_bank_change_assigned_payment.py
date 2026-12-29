@@ -28,6 +28,7 @@ from server.handlers import handle_add_transaction
 from tests.entry_form_helpers import coa
 from tests.entry_form_roundtrip import adopt_row, drop_row, open_form, submit
 from tests.invoice_world import add_payment, columns, query_rows, run_sql
+from tests.shortcuts import link_payment
 from tests.test_invoice_refund import comparable, outgoing, paid_and_cancelled, refund
 from tests.test_invoice_storno import pay, sent, world  # noqa: F401  (world ist eine Fixture)
 
@@ -240,7 +241,7 @@ def test_the_payment_of_a_cancelled_invoice_is_still_a_payment(world, logged):
 
 
 def test_an_assignment_without_booking_rows_blocks_too(world, logged):
-    """Der WISO-Import ordnet zu, ohne Sätze zu schreiben (``link_invoice_to_transaction``): Es bleibt trotzdem eine Zuordnung."""
+    """Der WISO-Import ordnet zu, ohne Sätze zu schreiben (``_link_payment``): Es bleibt trotzdem eine Zuordnung."""
     db = world.db
     r1 = sent(world)
     bank = add_payment(world, r1, 50.0)
@@ -270,13 +271,13 @@ IMPORT_GROUP = 'WISO-BANK-1'
 
 def _imported_payment(w, invoice, amount=119.0):
     """Ein eigenständiger Satz „Bank an Debitoren“, wie der WISO-Import ihn schreibt (mit Quellklammer), der Rechnung
-    zugeordnet – ohne Buchungssätze (``link_invoice_to_transaction``). Er hängt noch an keiner Bankbewegung."""
+    zugeordnet – ohne Buchungssätze (``_link_payment``). Er hängt noch an keiner Bankbewegung."""
     db = w.db
     entry = db.insert_booking('2026-07-01', amount, coa_id=coa(db, 1800), counter_coa_id=coa(db, 10000),
                               booking_type='entry', entry_form='liquid_first', recipient_client='Malermeister Pinsel',
                               text='Zahlung aus dem Import', document_number='T-100')
     run_sql(db, 'UPDATE Bookings SET SourceGroup = ? WHERE ID = ?', IMPORT_GROUP, entry)
-    db.link_invoice_to_transaction(invoice, entry, amount)
+    link_payment(db, invoice, entry, amount)
     return entry
 
 

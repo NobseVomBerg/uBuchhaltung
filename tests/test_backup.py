@@ -24,6 +24,7 @@ import pytest
 
 from server import backup as backup_mod
 from tests.backup_helpers import write_db
+from tests.shortcuts import backup_names
 
 
 @pytest.fixture
@@ -57,7 +58,7 @@ def test_create_backup_naming_and_numbering(user_dir):
     assert re.match(r'^\d{8}_Backup\.(7zip|zip)$', os.path.basename(a1)), a1
     assert re.match(r'^\d{8}_Backup_2\.(7zip|zip)$', os.path.basename(a2)), a2
     assert size1 > 0
-    assert backup_mod.list_backups(user_dir) == sorted(
+    assert backup_names(user_dir) == sorted(
         [os.path.basename(a2), os.path.basename(a1)], reverse=True)
 
 
@@ -96,7 +97,7 @@ def test_restore_wipe_removes_new_files_keeps_backups(user_dir):
     assert _db_value(user_dir) == 'original'
     assert not os.path.exists(os.path.join(user_dir, 'neu.txt'))
     # backup/ übersteht den Wipe
-    assert backup_mod.list_backups(user_dir) == [os.path.basename(archive)]
+    assert backup_names(user_dir) == [os.path.basename(archive)]
 
 
 def test_db_scope_contains_only_db(user_dir):
@@ -200,7 +201,7 @@ def test_tests_folder_survives_restore_with_wipe(user_dir, archive_format):
     assert not os.path.exists(os.path.join(user_dir, "neu.txt"))      # der Wipe hat gewirkt …
     for rel, text in artifacts.items():                                # … tests/ blieb unberührt
         assert _read_text(os.path.join(user_dir, rel)) == text
-    assert backup_mod.list_backups(user_dir) == [os.path.basename(archive)]
+    assert backup_names(user_dir) == [os.path.basename(archive)]
 
 
 # ── upload_tmp/ gehört nicht zur Sicherung ───────────────────────────────────
@@ -244,5 +245,5 @@ def test_upload_tmp_survives_a_restore_untouched(user_dir, archive_format, wipe)
     assert os.path.exists(os.path.join(user_dir, "neu.txt")) is (not wipe)      # „vorher löschen“ hat gewirkt …
     for rel, text in artifacts.items():                                          # … upload_tmp/ blieb unberührt
         assert _read_text(os.path.join(user_dir, rel)) == text
-    assert backup_mod.list_backups(user_dir) == [os.path.basename(archive)]
+    assert backup_names(user_dir) == [os.path.basename(archive)]
     assert not [name for name in os.listdir(os.path.join(user_dir, "backup")) if name.startswith(("restore_", "replaced_"))]

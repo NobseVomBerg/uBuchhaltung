@@ -71,21 +71,14 @@ from money import round_to_cent, tax_from_gross, to_minor
 _C_AMOUNT      = 0
 _C_SH          = 1
 _C_WKZ         = 2
-_C_KURS        = 3
-_C_BASIS       = 4
-_C_WKZ_BASIS   = 5
 _C_KONTO       = 6
 _C_GEGENKONTO  = 7
 _C_BU          = 8
 _C_BELEGDATUM  = 9
 _C_BELEGFELD1  = 10
-_C_BELEGFELD2  = 11
-_C_SKONTO      = 12
 _C_TEXT        = 13
 _C_EU_RATE     = 40
 _C_LEISTUNG    = 114
-_C_STEUERDATUM = 115
-_C_STEUERSATZ  = 118
 _C_LAND        = 119
 
 #: Spalten der Buchungszeile (``SELECT * FROM Bookings``), die der Export über die Pflichtspalten hinaus liest

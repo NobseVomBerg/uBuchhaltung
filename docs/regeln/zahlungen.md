@@ -69,7 +69,7 @@
   bei Betrag > 0 oder Gegenkonto = 10000 bei Betrag < 0; Gutschrift: `COA` = 10000, negativer Betrag, Beleg-Nr. einer Rechnung mit negativem
   Brutto – und keine Seite ein Zahlungskonto) schließt sie aus Auto-Abgleich und Editor-Kandidaten aus; `delete_transaction` hängt sie ab statt
   zu löschen. „… an 10000“ (Erlösminderung, Skonto, Forderungsverlust) ist keine Forderung und geht mit seiner Bewegung. Alle Stellen suchen
-  die Forderung über diese Bedingung (auch `assign_invoice_payment`, `get_receivable_booking`).
+  die Forderung über diese Bedingung (auch `assign_invoice_payment`).
 - **Forderung direkt auf dem Erlöskonto** („10000 an 4400“, aus einem Import, dessen Quelle nach Soll versteuert; `_payment_sides` ist die eine Stelle, für Zahlung, Skonto, Erstattung und Auszahlung):
   Erlös und Steuer stehen seit der Forderung in den Büchern. Die Zuordnung bucht „Bank an Debitoren“ und einen Satz mit **dem Konto der Forderung auf beiden Seiten** („4400 an 4400“, mit Steuer), auch
   wenn die App für den Satz ein anderes nähme; er lehrt kein Erlöskonto.
@@ -129,7 +129,7 @@
   `tests/test_receivable_guard.py`
 - **Ausnahme Storno-Paar:** Forderung der Ursprungsrechnung und Gegenbuchung der Stornorechnung bleiben in jedem Fall stehen
   (`_drop_receivable`, auch `remove_receivable_booking`).
-- Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, der Baustein von `link_invoice_to_transaction`, ohne Sätze), die Erstattung und die Auszahlung (mit
+- Negative Zuordnungen kennen nur der WISO-Import (`_link_payment`, ohne Sätze), die Erstattung und die Auszahlung (mit
   Sätzen). Welche Zahlungen der Import zuordnet: `import.md`, *Rechnungen*.
 
 ## Prüfliste (`find_payment_inconsistencies`)
@@ -151,7 +151,7 @@
 - `movement_overbooked`: Von der Bewegung ist mehr vergeben, als sie hat, weil zu einer Zuordnung kein Satz passt (genannt an deren Rechnung, auf der Rechnungsseite an jeder der Bewegung).
   Nur an einer Bewegung mit importierten Sätzen, der die App etwas zugeordnet hat, und nur, was sicher fehlt (`at_least`). Kein Befund: Sätze, die allein zu viel buchen (`find_unbalanced_splits`),
   was allein der Import so führt (er nennt es selbst), und von Hand gebuchte Bewegungen: Dort kann ein Satz die Zuordnung enthalten, ohne ihren Betrag zu tragen.
-- `refund_exceeds_credit`: Σ Zuordnungen beider Belege < 0 (kein Weg der Oberfläche; Eingriffe daran vorbei, `link_invoice_to_transaction`
+- `refund_exceeds_credit`: Σ Zuordnungen beider Belege < 0 (kein Weg der Oberfläche; Eingriffe daran vorbei, `_link_payment`
   prüft es nicht).
 - **Sätze eines Belegs** (`_rate_findings`, je Art eine Abfrage für alle Belege):
   - `rate_split_mismatch`: Beleg mit Steuersatz je Position, dessen Positionen nicht zu den Summen passen (`tax_groups.mixed_groups`), dessen
@@ -173,7 +173,7 @@
   Repariert **eine** Rechnung (keine Sammelreparatur), nur nach Probelauf und mit Bestätigung. Schritte in dieser Reihenfolge:
   - (A) doppelte Zuordnungen desselben Paares mit gleichem Betrag zusammenfassen (kleinste ID bleibt; verschiedene Beträge nur melden).
   - (B) die als Kind an einer Bankbewegung hängende Forderung der App (genau eine, `_is_app_receivable`) lösen (`ParentBooking_ID` leer,
-    `resolved` zurück – wie `remove_split_row`).
+    `resolved` zurück – wie `_remove_split_row_in`).
   - (C) jede Zuordnung ohne eigene Sätze neu schreiben (`_unassign` + `_assign_in_tx`) **in zwei Phasen in EINEM Savepoint:** erst alle
     Kandidatinnen entfernen, dann in der Reihenfolge der Bankbewegungen (Datum, dann ID) neu buchen; nicht angefasste Zuordnungen zählen als
     schon bezahlt. Geht eine nicht mit genau ihrem Betrag, nimmt der Savepoint den Durchgang zurück, sie bleibt samt ID liegen (`not_free`),

@@ -7,7 +7,6 @@ Skript der Seite eines Belegs und der Buchungsmaske – seit 2.6.0 dazu die Vors
 import re
 from money import fmt_eur, format_plain, from_minor, parse_amount, to_minor
 from db.bookings import RELATION_LABELS
-from db.core import SEARCH_LIMIT_MAX
 from db.receipt_proposal import rate_percent_text
 from . import receipt_files
 
