@@ -57,6 +57,8 @@
   Null: Berater 1001–9999999, Mandant 1–99999; `Database.get_datev_numbers`), sonst Platzhalter und Hinweis auf *Daten*. Jeder Wert im Stapel
   ist streng geprüft – ein per SQL-Konsole gesetzter anderer Wert gilt als nicht vorhanden, nie roh ausgegeben.
   Das Feld „Exportiert von“ steht in der Einstellung `datev_exported_by` (streng geprüft, `datev_keys.exported_by`: 1–25 druckbare Zeichen ohne `"` und `;`, nicht mit `=`, `+`, `-` oder `@` am Anfang, Latin-1; sonst `uBuchhaltung`); das Formular des Exports speichert sie, ein leeres Feld löscht sie.
+- **Ein Satz der App steht nicht im Stapel** (`datev.only_for_reports`): die Einnahme einer Zahlung, deren Erlös schon mit der Forderung gebucht ist („4400 an 4400“, `zahlungen.md`). Erlös und Steuer rechnet der
+  Empfänger aus der Forderung; die Summen- und Saldenliste zerlegt sie nicht und liest darum diesen Satz: Er nimmt die Steuer mit der Zahlung heraus. Ein Satz der Quelle bleibt immer im Stapel.
 - Zeitraum über den Jahreswechsel wird abgelehnt (`DATEV_YEAR_REFUSED`, `handle_datev_export`).
 - **Überträge zwischen eigenen Konten werden gezählt, nicht gepaart** (`db/matching.py`: `transfer_legs`, rein `settle_transfers`,
   `Database.check_transfers`, O(n log n)):
@@ -396,6 +398,8 @@
     oder auf einer Kasse), den Privatanteil einer Zahlung („2100 an 4640“): Er zählt nach den Erlösregeln und den Regeln zu Herkunft und Datum, mit dem gebuchten Betrag. Ohne Steuer,
     in der Gegenrichtung, gegen ein anderes Konto (auch 6884–6892) und eigenständig ohne Kasse bleibt es `private_transfer`. Beide Regeln zählen genau, was die EÜR als Umsatzsteuer führt (`_euer_totals`; `tests/test_euer_revenue_reversal.py`,
     `test_the_private_share_of_a_payment_counts_in_81_and_the_reconciliation_adds_up`). Jede andere Umbuchung neutral, mit Steuer oder Erlöskonto `transfer_other`.
+  - Zahlung, deren Erlös schon seit der Forderung in den Büchern steht (der Satz „4400 an 4400“ der App, `zahlungen.md`): `booked_before`, nie eine Kennzahl. Nach einer Soll-Versteuerung ist die Steuer
+    schon gemeldet – mitgezählt stünde sie doppelt da, still weggelassen fehlte sie vielleicht; die Abstimmung zeigt sie als Abweichung.
   - Zahlung: ohne Zweckkonto `no_account`; Wartekonto `waiting`; Erlöskonto (4000–4999 und 6884–6892 ohne die Wartekonten) nach den Erlösregeln; Aufwand oder Anlage (5000–7999 ohne
     6884–6892, 1–999) mit Steuer: ohne Satz `tax_without_rate`, Satz außer 19, 16, 7 und 5 % `input_other_rate` (5,5, 15, 20 % …, z. B. ausländische Steuer – nie Kz 66, sichtbar
     unter „Nicht zugeordnet“; `INPUT_TAX_RATES`, EINE Stelle: die Sätze mit festem Vorsteuerkonto der Summen- und Saldenliste, abgeleitet aus `susa.TAX_ACCOUNTS`), Vorzeichen von Betrag

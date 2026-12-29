@@ -729,6 +729,7 @@ class ReportingMixin:
         """Die Sätze, die ``get_euer_data`` liest – die Sektionen 1, 2, 2b und 3 mit den Regeln aus dessen Docstring, je Satz (Schlüssel
         ist seine ID, die erste Sektion gewinnt) als ``EuerEntry`` samt Sektion und beiden Daten. Dazu die Kontenmengen, mit denen
         ``_euer_totals`` (und ``get_ustva``) die Form und die Art eines Satzes lesen. Rein lesend."""
+        from .invoice_payments import REVENUE_FORM         # hier, nicht oben: ``invoice_payments`` importiert dieses Modul
         # Zahlungskonten von jetzt: nur für Zeilen ohne gespeicherte Form (Roh-SQL)
         liquid_coa_ids = self._get_payment_coa_ids(cursor)
 
@@ -766,11 +767,13 @@ class ReportingMixin:
         asset_transfer_ids: set[int] = set()            # nur für ``only_asset_transfers``
 
         # ── 1. Entry-Kinder von Bank-Buchungen ───────────────────────
+        # Steht der Erlös einer Zahlung schon seit der Forderung in den Büchern, liest die EÜR den Satz „4400 an 4400“ ihrer Zuordnung
+        # wie „4400 an Bank“ (``REVENUE_FORM``): Die Forderung zählt hier nicht, die Einnahme ist die Zahlung.
         if acct_ids:
             ph = ','.join('?' * len(acct_ids))
             cursor.execute(f"""
               SELECT e.ID, e.Amount, e.COA_ID, e.CounterCOA_ID,
-                  COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), e.EntryForm, p.DateBooking, e.DateBooking
+                  COALESCE(e.TaxAmount, 0), COALESCE(e.TaxRate, 0), {REVENUE_FORM.format('e.')}, p.DateBooking, e.DateBooking
                 FROM Bookings e
                 JOIN Bookings p ON p.ID = e.ParentBooking_ID
                 WHERE e.BookingType = 'entry'
@@ -1026,7 +1029,8 @@ class ReportingMixin:
         - Geldkonto vorne (``liquid_first``) → CounterCOA_ID
         - Zweckkonto vorne (``purpose_first``) → COA_ID
         - Umbuchung (``transfer``) → beide Seiten; die Umsatzsteuer folgt dem Erlöskonto im Gegenkonto, bei „Erlöskonto an
-          Wartekonto“ (die zurückgenommene Zahlungsumbuchung) geht sie mit dem Nettobetrag zurück
+          Wartekonto“ (die zurückgenommene Zahlungsumbuchung) geht sie mit dem Nettobetrag zurück. Der Satz einer Zahlung, deren Erlös schon mit der
+          Forderung gebucht ist („4400 an 4400“), gilt als „Zweckkonto vorne“ (``REVENUE_FORM``)
         - Spiegel (``mirror_*``, beide Seiten Geldkonten – Doppik) → ignoriert
 
         Die Form ist festgeschrieben: Ob ein Konto später Geldkonto wird oder aufhört, eines zu

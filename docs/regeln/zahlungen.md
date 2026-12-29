@@ -29,8 +29,7 @@
 - **Auszahlung einer Gutschrift** (`assign_payout`; Rechnung mit negativem Brutto, keine Stornorechnung – `is_credit_note_row`): nur Zahlungsausgänge, sonst dieselben
   Bedingungen. Gebucht wie eine Erstattung (`_assign_outgoing` ist der gemeinsame Ablauf, `rechnungen.md`), Texte „Auszahlung zu Re. …“; Erlöskonto wie bei einer Zahlung, sie
   lehrt keines. Führt ein Import die Forderung als „Wartekonto an Debitoren“, nehmen Auszahlung und Erstattung dessen Konten (`_receivable_sides`) – sonst blieben Debitoren und
-  Wartekonto stehen. Bucht er direkt auf ein Erfolgskonto („Erlöskonto an Debitoren“), ist sie der Einzelsatz „Erlöskonto an Bank“: Eine Umbuchung höbe die Rücknahme in EÜR und
-  Umsatzsteuer auf. Diese Forderung des Imports bleibt dann auf dem Debitorenkonto stehen.
+  Wartekonto stehen.
   Mehrere Steuersätze werden abgelehnt (so eine Gutschrift lässt sich nicht versenden), Skonto gibt es keines. Eine offene Gutschrift mindert den Kontakt-Saldo.
   Mit einer anderen Rechnung verrechnen lässt sie sich nicht. `tests/test_credit_payout.py`
 - **Angebotene Bewegungen** (Rechnungsseite; Zahlung, Erstattung, Auszahlung): Vorschläge, dann freier Rest = offener Betrag, dann die des Kunden, dann die jüngsten;
@@ -71,6 +70,17 @@
   Brutto – und keine Seite ein Zahlungskonto) schließt sie aus Auto-Abgleich und Editor-Kandidaten aus; `delete_transaction` hängt sie ab statt
   zu löschen. „… an 10000“ (Erlösminderung, Skonto, Forderungsverlust) ist keine Forderung und geht mit seiner Bewegung. Alle Stellen suchen
   die Forderung über diese Bedingung (auch `assign_invoice_payment`, `get_receivable_booking`).
+- **Forderung direkt auf dem Erlöskonto** („10000 an 4400“, aus einem Import, dessen Quelle nach Soll versteuert; `_payment_sides` ist die eine Stelle, für Zahlung, Skonto, Erstattung und Auszahlung):
+  Erlös und Steuer stehen seit der Forderung in den Büchern. Die Zuordnung bucht „Bank an Debitoren“ und einen Satz mit **dem Konto der Forderung auf beiden Seiten** („4400 an 4400“, mit Steuer), auch
+  wenn die App für den Satz ein anderes nähme; er lehrt kein Erlöskonto.
+  - In der EÜR und allem, was auf ihr rechnet, ist dieser Satz die Einnahme am Tag der Zahlung (`REVENUE_FORM`: gelesen wie „4400 an Bank“). In der Summen- und Saldenliste nimmt er nur die Steuer aus dem
+    Erlös, im Stapel fehlt er (`datev.only_for_reports`). Die Voranmeldung nennt ihn unter „Nicht zugeordnet“ (`booked_before`, `auswertungen.md`): Ob die Steuer schon gemeldet ist, weiß die App nicht.
+  - Das gilt nur für den markierten Satz der App (`BOOKED_BEFORE`). Derselbe Satz aus einer Quelle – zwei Konten dort, eines im Kontenrahmen – bleibt eine Umbuchung, die sich aufhebt.
+  - **Welcher Satz mit der Nummer die Forderung ist** (`picked_receivable`, auch für die Prüfliste): Zuerst entscheidet der Betrag der Rechnung – ein Satz, sonst alle derselben Art zusammen, sonst alle –,
+    bei gleichem Betrag das Wartekonto vor dem Erfolgskonto vor jedem anderen Konto (auch das Wartekonto einer Quelle). Passt nichts genau, darf der Betrag um weniger als die Hälfte abweichen (ein Cent, eine
+    Gebühr im selben Satz), auf einem Wartekonto beliebig. „10000 an 4830“ über 5 € zu einer Rechnung über 119 € ist keine Forderung, „10000 an 10000“ nie.
+  - Das Stornieren bucht zu ihr nichts dagegen (`rechnungen.md`), darum zieht die Zahlung beim Berichtigen nicht auf die Ersatzrechnung um (`MOVE_SKIP_REASONS['booked_before']`): Der Erlös stünde
+    zweimal in den Büchern. Eine Erstattung nimmt ihn auf dem Konto der Zahlung zurück, wenn es ein Erlöskonto ist (auf einem Aufwandskonto stünde sie in Kennzahl 66). `tests/test_booked_receivable.py`
 - **Rücknahme einer Forderung in der Liste – nur Anzeige:** Ein eigenständiger Satz „Wartekonto an 10000“ mit positivem Betrag, dessen Beleg-Nr.
   die Nummer einer Rechnung mit negativem Brutto ist (die Buchung einer Stornorechnung oder Gutschrift, wie ein importierter Bestand sie führt;
   keine Seite ein Zahlungskonto), ist nach `receivable_condition` KEINE Forderung und bleibt es für Abgleich und Löschen. Als Forderung seiner Rechnung
@@ -125,10 +135,14 @@
 ## Prüfliste (`find_payment_inconsistencies`)
 
 - Nur lesend, linear; Seite *Daten*: nur auf Klick (`?check_payments=1`), nie beim Laden. Zuordnungen auf Nicht-Bankbewegungen oder mit
-  `SourceGroup`-Sätzen (WISO) lösen `no_settlement`/`transfer_mismatch` nicht aus.
+  `SourceGroup`-Sätzen (WISO) lösen `no_settlement`/`transfer_mismatch` nicht aus; `transfer_mismatch` zählt dort nur eine Zuordnung, zu der eine Umbuchung der App steht (der freie Rest einer importierten Bewegung).
 - Storno-Paar (nur Forderungen der App, `_app_receivable_ids`; Import löst keinen Fehlalarm aus): `storno_counter_mismatch` (von Forderung und
   Gegenbuchung nur eine), `legacy_cancelled_open` (von Hand storniert, keine Stornorechnung, Forderung steht). Intaktes Paar, auch mit
   Guthaben/Erstattung: kein Befund.
+- `receivable_twice`: Was zur Nummer ohne die Zahlungen auf den Debitoren steht, ist ein Vielfaches der Rechnung (bis auf einen Cent je Forderung) – die Forderung der App und eine aus einem Import, oder zwei
+  aus Importen. Nachlass und was die Quelle selbst zurückgenommen hat, sind kein Befund, eine Gebühr nur in genau der Höhe der Rechnung („vielleicht 2-mal“).
+- `receivable_differs`: Ein Import hat die Forderung direkt auf ein Erfolgskonto gebucht, aber mit einem anderen Betrag (nach Abzug dessen, was die Quelle dort zurückgenommen hat), nur ein Teil steht auf dem
+  Wartekonto, oder zur Nummer steht gar keine Forderung, nur eine Gebühr. Genannt sind die Sätze neben dem Wartekonto; eine Abweichung dort allein und eine Gebühr neben der Forderung sind kein Befund.
 - `receivable_mismatch`: Die Forderungszeilen der App ergeben nicht den Betrag der Rechnung (geändert oder zweimal gebucht; ein Beleg mit Steuersatz je Position:
   `rate_split_mismatch`). `receivable_without_invoice`: Ihre Beleg-Nr. gehört zu keiner Rechnung, ihr Text („Rechnung <Nr.> …“) nennt aber eine vorhandene – nur in der
   ganzen Prüfliste, und nie ohne diesen Text: Ein Textexport bringt Forderungen zu Rechnungen mit, die nie in der App waren.

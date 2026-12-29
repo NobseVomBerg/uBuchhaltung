@@ -2387,7 +2387,7 @@ def handle_datev_export(db: Database, post_data: dict):
         # Ein Übertrag zwischen eigenen Konten, auf beiden Bankbewegungen kontiert, steht nur einmal im Stapel: Die Sätze der
         # Eingangsseite fehlen (gezählt über den ganzen Bestand, nicht nur im Zeitraum) und bekommen kein Steuerdatum.
         check = db.check_transfers(date_from, date_to)
-        bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted]
+        bookings = [row for row in db.fetch_bookings_range(date_from, date_to) if row[0] not in check.omitted and not datev_module.only_for_reports(row)]
         coa_map = db.get_coa_id_to_number_map()
         incomplete = [(row[0], row[1], row[11]) for row in bookings if datev_module.lacks_account(row, coa_map)]
         hints = []

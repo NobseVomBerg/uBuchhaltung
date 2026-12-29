@@ -492,7 +492,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Sätze, Replay-Log-Einträge unverändert), sie zählt als übersprungen, der Versand gelingt; nur ein unerwarteter Datenbankfehler lehnt
   den Versand ab (409, `PaymentMoveFailed` → `_Refusal`, nichts geändert).
 - **Was geschah, nennt `hint`** (`StatusChange.payment_hint`) mit Grund (`MOVE_SKIP_REASONS`: Import, Bankkonto ohne SKR-Nummer,
-  überbuchte Bewegung, Sätze ohne Marke, geänderte/ergänzte Sätze oder Beleg, anderes Erlöskonto als hinterlegt, Sätze schon in einem
+  überbuchte Bewegung, Sätze ohne Marke, geänderte/ergänzte Sätze oder Beleg, eine Forderung direkt auf dem Erlöskonto (`zahlungen.md`), anderes Erlöskonto als hinterlegt, Sätze schon in einem
   DATEV-Export (Merkmal „exportiert“, `exported`), allein anderes Steuerdatum (`tax_date`: ein Export von vorher stempelte nur das Datum),
   mehrfach zugeordnete Bewegung, keine Bankbewegung mit Zahlungseingang, nicht neu buchbar; je Grund einmal, feste Reihenfolge, mit
   Gesamtbetrag). Ein Satz mit dem Merkmal „exportiert“ zählt als „hängt etwas dran“ (`_booking_attachments_exist`): Die Zuordnung zieht nicht

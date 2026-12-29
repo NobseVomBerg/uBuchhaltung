@@ -306,6 +306,9 @@ Eine versendete Rechnung bucht die Forderung `10000 Debitoren` an ein Wartekonto
 | Zahlung (Kind der Bankbewegung, `Status='invoice_payment'`) | `Zahlung zu Re. X` | Bankkonto → `10000` |
 | Zahlung (dito) | `Umb. zu Re. X` | Wartekonto → Erlöskonto |
 
+Hat ein Import die Forderung direkt auf ein Erlöskonto gebucht (`10000` → `4400`), trägt die Umbuchung der Zahlung dieses Konto auf beiden Seiten: Die EÜR liest sie als Einnahme
+(`invoice_payments.REVENUE_FORM`), der DATEV-Stapel führt sie nicht.
+
 Wartekonten je Satz: 19 % → 4405, 7 % → 4345, 0 %/§ 19 → 4340 (`Invoices.OPEN_REVENUE_ACCOUNTS`, `resolve_open_revenue_coa`); Erlöskonten
 `resolve_revenue_coa`. Forderungen und Wartekonten sind Bestandskonten und bleiben aus der EÜR heraus (`db.reporting.NEUTRAL_ACCOUNT_NUMBERS`).
 

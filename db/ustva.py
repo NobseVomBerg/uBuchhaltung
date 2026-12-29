@@ -102,6 +102,7 @@ UNASSIGNED_REASONS = {
     INPUT_OTHER_PERIOD: 'Vorsteuer mit Vorsteuer-Datum in einem anderen Zeitraum (steht dort)',
     'private_transfer': 'Umbuchung Privat ↔ Erfolgskonto ohne Geldfluss',
     'no_bank': 'Satz ohne Bankbewegung, den die EÜR nicht zählt',
+    'booked_before': 'Zahlung, deren Erlös schon gebucht ist (Umsatzsteuer evtl. schon gemeldet)',
     'transfer_other': 'Umbuchung, die die Seite nicht zuordnet',
     'tax_other': 'Steuer auf einem Konto ohne Umsatz- oder Vorsteuer',
     'tax_account': 'Satz direkt auf einem Steuerkonto',
@@ -426,12 +427,18 @@ def _purpose(entry: UstvaEntry):
     return entry.coa_number if entry.form == FORM_PURPOSE_FIRST else entry.counter_number
 
 
+def _is_booked_before(entry: UstvaEntry) -> bool:
+    """Eine Zahlung, deren Erlös schon seit der Forderung in den Büchern steht: dasselbe Erfolgskonto auf beiden Seiten, gelesen wie „Erlöskonto an Bank“
+    (``db.invoice_payments.REVENUE_FORM``). Nur für Zahlungen gefragt: Als Umbuchung ist es der Satz einer Quelle, der sich aufhebt."""
+    return entry.coa_number == entry.counter_number and _within(entry.coa_number, PL_RANGE)
+
+
 def is_input_tax_entry(entry: UstvaEntry) -> bool:
     """Trägt der Satz Vorsteuer, die nach ihrem Vorsteuer-Datum zählt? Betrag und Steuer sind lesbar, die Steuer ist ≠ 0, die Form ist weder Spiegel noch Umbuchung (auch keine
     Abschreibung alter Form, ``asset_transfer``), und das Zweckkonto ist ein Aufwands- oder Anlagekonto (``datev_keys.is_expense_or_asset_number``) – genau die Wege Z9 bis Z12 von ``_classify``:
     Kennzahl 66 oder einer der Gründe ``tax_without_rate``, ``input_other_rate`` und ``rate_tax_mismatch``."""
     if (entry.amount is None or entry.tax is None or entry.tax == 0 or entry.form in MIRROR_FORMS or entry.form == FORM_TRANSFER
-            or entry.asset_transfer):
+            or entry.asset_transfer or _is_booked_before(entry)):
         return False
     purpose = _purpose(entry)
     return purpose is not None and datev_keys.is_expense_or_asset_number(purpose)
@@ -439,7 +446,7 @@ def is_input_tax_entry(entry: UstvaEntry) -> bool:
 
 def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
     """Schritt 2 der Zuordnung (``(Ziel, Konto)``) für einen lesbaren Satz mit Betrag oder Steuer ≠ 0: das Zweckkonto wie in ``get_euer_data`` (bei
-    ``purpose_first`` das Konto, sonst das Gegenkonto; bei einer Umbuchung das Gegenkonto), danach die Regeln T1–T11 (Umbuchung, Spiegel), Z1–Z15
+    ``purpose_first`` das Konto, sonst das Gegenkonto; bei einer Umbuchung das Gegenkonto), danach die Regeln T1–T11 (Umbuchung, Spiegel), Z1–Z16
     (Zahlung) und R1–R7 (Erlöse) aus ``docs/regeln/auswertungen.md``."""
     coa, counter = entry.coa_number, entry.counter_number
     amount, tax = entry.amount, entry.tax
@@ -471,6 +478,8 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
         return 'no_account', None                                                                       # Z1
     if purpose in WAITING_NUMBERS:
         return 'waiting', purpose                                                                       # Z2
+    if _is_booked_before(entry):
+        return 'booked_before', purpose                                                                 # Z16 („4400 an 4400“)
     if datev_keys.is_debtor_number(purpose):
         return (NEUTRAL, None) if tax == 0 else ('tax_other', purpose)                                  # Z3, Z4
     if _is_sales(purpose):

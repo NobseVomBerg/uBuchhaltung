@@ -63,6 +63,7 @@ import re
 import unicodedata
 
 from db import datev_keys
+from db.invoice_payments import PAYMENT_MARK
 from db.matching import coa_in_soll, ledger_form
 from money import round_to_cent, tax_from_gross, to_minor
 
@@ -88,6 +89,7 @@ _C_STEUERSATZ  = 118
 _C_LAND        = 119
 
 #: Spalten der Buchungszeile (``SELECT * FROM Bookings``), die der Export über die Pflichtspalten hinaus liest
+_ROW_STATUS = 19
 _ROW_SOURCE_GROUP = 21
 _ROW_ENTRY_FORM = 22
 _ROW_DATEV_KEY = 23
@@ -330,6 +332,12 @@ def _tax_deviates(kind, key, amount, tax_rate, tax_amount, date) -> bool:
         return tax != 0 and datev_keys.percent(tax_rate) <= 0 and kind in (datev_keys.KIND_VAT, datev_keys.KIND_INPUT)
     rate = datev_keys.key_rate(key, date)
     return rate is not None and abs(tax - tax_from_gross(to_minor(amount), round(rate * 100))) > _TAX_TOLERANCE
+
+
+def only_for_reports(row):
+    """Ist die Buchung ``row`` (``fetch_bookings_range``) die Einnahme einer Zahlung, deren Erlös schon mit der Forderung gebucht ist (``Database._payment_sides``): ein Satz der App zu einer
+    Zuordnung mit demselben Konto auf beiden Seiten? Erlös und Steuer rechnet der Empfänger des Stapels aus der Forderung – der Satz steht nicht darin. Ein Satz der Quelle ist es nie."""
+    return row[_ROW_STATUS] == PAYMENT_MARK and row[8] is not None and row[8] == row[9] and not row[_ROW_SOURCE_GROUP]
 
 
 def lacks_account(row, coa_id_to_number):
