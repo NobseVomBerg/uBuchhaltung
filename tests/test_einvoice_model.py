@@ -147,7 +147,7 @@ def test_the_documents_do_not_change_with_the_payments(tmp_db):
 
 
 # ── Steuernummer und USt-IdNr. (2.3.5) ───────────────────────────────────────
-# Je Land der Tabelle ``_VAT_ID_RULES``: gültige und ungültige Beispiele. Eine USt-IdNr. ist die Angabe nur, wenn sie mit dem Länderkürzel
+# Je Land der Tabelle ``vat_ids.VAT_ID_RULES``: gültige und ungültige Beispiele. Eine USt-IdNr. ist die Angabe nur, wenn sie mit dem Länderkürzel
 # beginnt UND der Rest zu den Nummern des Landes passt; sonst ist sie eine Steuernummer – auch wenn sie so aussieht.
 VAT_ID_EXAMPLES = {
     'AT': (['ATU12345678'], ['ATU1234567', 'AT12345678', 'ATU123456789']),
@@ -204,8 +204,8 @@ def test_tax_id_kind_knows_the_numbers_of_each_country(prefix):
 
 
 def test_every_country_of_the_table_has_examples_and_nothing_else_is_known():
-    from export.einvoice_model import _VAT_ID_RULES
-    assert set(_VAT_ID_RULES) == set(VAT_ID_EXAMPLES)
+    from export.vat_ids import VAT_ID_RULES
+    assert set(VAT_ID_RULES) == set(VAT_ID_EXAMPLES)
 
 
 @pytest.mark.parametrize('text, kind, value', [

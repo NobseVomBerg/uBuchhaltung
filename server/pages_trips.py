@@ -9,7 +9,6 @@ Personen-Filter (Fahrer) im Header2 neben dem Unter-Tab-Submenü, Zeitraum-Filte
 im Header3. Startpunkt leer ⇒ eigene Adresse; km werden bei bekannter Strecke
 vorausgefüllt.
 """
-import calendar
 import datetime
 import html as _html
 from urllib.parse import quote
@@ -17,7 +16,7 @@ from db import Database
 from . import masks
 from .pages import Header1, Header2, Header3, Footer, script_json
 from .period import period_filter_widget
-from .pages_worktime import _persons, note_script, saved_note, zeiten_submenu
+from .pages_worktime import _persons, note_script, page_query, person_and_period, person_select, saved_note, zeiten_submenu
 
 # Spaltenindizes Trips-Row (``db.trips.TRIP_COLUMNS``)
 #   0 ID, 1 DriverID, 2 StartDate, 3 StartTime, 4 EndDate, 5 EndTime,
@@ -58,40 +57,18 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
     ``saved``: der Tag einer eben gespeicherten Fahrt, die nicht in der Liste steht (``saved_note``)."""
     persons = _persons(db, db.fetch_trip_drivers())
 
-    person_ids = [p[0] for p in persons]
-    if person_id not in person_ids:
-        person_id = person_ids[0] if person_ids else None
-
+    person_id, date_from, date_to = person_and_period(persons, person_id, date_from, date_to)
     today = datetime.date.today()
-    if not date_from or not date_to:
-        last = calendar.monthrange(today.year, today.month)[1]
-        date_from = f'{today.year}-{today.month:02d}-01'
-        date_to = f'{today.year}-{today.month:02d}-{last:02d}'
-
     own_address = _own_address(db)
 
-    # Der Zeitraum kommt aus Adresse oder Cookie: In Adressen (auch innerhalb von
-    # JavaScript-Zeichenketten) steht er prozentkodiert, in HTML-Attributen maskiert.
-    def qs(pid=None, df=None, dt=None):
-        pid = person_id if pid is None else pid
-        df = date_from if df is None else df
-        dt = date_to if dt is None else dt
-        return f'?person={pid}&from={quote(df, safe="")}&to={quote(dt, safe="")}'
+    here = page_query(person_id, date_from, date_to)
 
     # ── Kopfbereiche ─────────────────────────────────────────────────────────
     s = Header1('worktime')
 
     # Header2: Unter-Tab-Submenü + Fahrer-Auswahl
-    person_opts = ''
-    for p in persons:
-        sel = 'selected' if p[0] == person_id else ''
-        person_opts += f'<option value="{p[0]}" {sel}>{_html.escape(p[3] or f"ID {p[0]}")}</option>'
-    person_select = (
-        '<label>🚗 Fahrer:</label> '
-        f"<select data-shown onchange=\"window.location.href='/trips?person=' + this.value "
-        f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{person_opts}</select>"
-    )
-    s += Header2(zeiten_submenu('trips') + ' &nbsp; ' + person_select)
+    select = person_select('🚗 Fahrer:', '/trips', persons, person_id, date_from, date_to)
+    s += Header2(zeiten_submenu('trips') + ' &nbsp; ' + select)
 
     # Header3: Zeitraum-Filter
     s += Header3(period_filter_widget(date_from, date_to, '/trips',
@@ -141,7 +118,7 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
             f'<a href="#" class="action-icon" title="Bearbeiten" '
             f'onclick="trEditFromRow(this); return false;">&#9998;</a> '
             f'<a href="javascript:void(0);" class="action-icon delete-icon" title="Löschen" '
-            f"onclick=\"appConfirmPost('/trips/delete{qs()}&id={e[0]}', 'Fahrt wirklich löschen?')\">"
+            f"onclick=\"appConfirmPost('/trips/delete{here}&id={e[0]}', 'Fahrt wirklich löschen?')\">"
             f'&#128465;</a>'
             f'</td></tr>'
         )

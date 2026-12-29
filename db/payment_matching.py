@@ -45,7 +45,8 @@ import re
 from collections import Counter
 from typing import Iterable, Iterator
 
-from .receipt_matching import is_int, iso_day, name_words, normalize_number, text_field, usable_number
+from .dates import iso_day
+from .receipt_matching import is_int, name_words, normalize_number, text_field, usable_number
 
 MAX_SUGGESTIONS = 5              # so viele Vorschläge liefern ``rank_invoices`` und ``rank_movements`` höchstens
 MAX_NUMBER_LENGTH = 40           # eine längere (normalisierte) Rechnungsnummer ist keine Nummer, sondern ein Text: kein Treffer

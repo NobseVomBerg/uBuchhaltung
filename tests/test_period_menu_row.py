@@ -358,7 +358,7 @@ def test_a_walk_through_the_pages_like_in_the_browser(server_port, auto_login):
     assert click(june.text, str(now.year)) == f'/liquiditaet?from={now.year}-06-01&to={now.year}-06-30'      # monatserhaltend
     for path in sorted(TITLES):
         shown = browser.get(path)
-        data = re.search(r'var (?:BWA|SUSA|LIQUIDITY)_DATA = (.*?);\n', Dom(shown.text).scripts[1], re.S).group(1)
+        data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(shown.text).scripts[1], re.S).group(1)
         pdf = browser.get(json.loads(data)['pdf'] + ('&accounts=1' if path != '/susa' else ''))
         assert pdf.status == 200 and pdf.body.startswith(b'%PDF-'), path
         assert f'year={previous}&month=6' in json.loads(data)['pdf']                           # die Adresse des Knopfes folgt dem gezeigten Monat

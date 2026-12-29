@@ -261,6 +261,18 @@ OUTSIDE = LineSpec('outside', 'group', 'Sonstige Ausgaben')              # nicht
 OPTIONAL_KEYS = frozenset({'unassigned_income', 'unassigned_expense', 'outside'})
 
 
+def account_totals(rows: dict, shown) -> tuple[dict, dict]:
+    """Die Zeilen von ``get_euer_data`` je Zeitraum (``rows``: Zeitraum → Liste ``(Kontonummer, Name, Saldo in Euro)``) als ``({Kontonummer: Name}, {Zeitraum:
+    {Kontonummer: Betrag}})``: Zeilen derselben Nummer addiert, unter dem zuerst gefundenen Namen (Reihenfolge: Monat, aufgelaufen, Vorjahre)."""
+    names: dict[int, str] = {}
+    totals: dict[str, dict[int, int]] = {period: {} for period in shown}
+    for period in shown:
+        for number, name, total in rows.get(period, ()):
+            names.setdefault(number, name)
+            totals[period][number] = totals[period].get(number, 0) + to_minor(total)
+    return names, totals
+
+
 def build_report(year: int, month: int, variant: str, periods: dict, euer_rows: dict, bank_numbers) -> BwaReport:
     """Den Bericht aus den Zeilen von ``get_euer_data`` bauen: ``euer_rows`` je Zeitraum (``periods_for(variant)``) die Liste
     ``(Kontonummer, Name, Saldo in Euro)``, ``bank_numbers`` die SKR-Nummern der Geldkonten (``reporting.bank_skr_numbers``).
@@ -276,17 +288,8 @@ def build_report(year: int, month: int, variant: str, periods: dict, euer_rows: 
     Invarianten, je Zeitraum (Test): Ergebnis = Summe der Einnahmen und Ausgaben der EÜR; Betriebseinnahmen − Erstattungen =
     Summe der Einnahmen; Betriebsausgaben − Erstattungen = −Summe der Ausgaben; „nicht im Ergebnis“ = −Summe von ``other``."""
     shown = periods_for(variant)
-    sections: dict[int, str | None] = {}
-    names: dict[int, str] = {}
-    totals: dict[str, dict[int, int]] = {period: {} for period in shown}
-    for period in shown:                                         # Reihenfolge: Monat, aufgelaufen, Vorjahre – der erste Name zählt
-        for number, name, total in euer_rows.get(period, ()):
-            if number not in sections:
-                sections[number] = euer_section(number, bank_numbers)
-            if sections[number] is None:
-                continue
-            names.setdefault(number, name)
-            totals[period][number] = totals[period].get(number, 0) + to_minor(total)
+    names, totals = account_totals(euer_rows, shown)
+    sections = {number: euer_section(number, bank_numbers) for number in names}
 
     lines = {spec.key: BwaLine(spec.key, spec.label, spec.kind, spec.in_costs, dict.fromkeys(shown, 0)) for spec in LAYOUT}
     lines[OUTSIDE.key] = BwaLine(OUTSIDE.key, OUTSIDE.label, OUTSIDE.kind, False, dict.fromkeys(shown, 0))
@@ -300,6 +303,8 @@ def build_report(year: int, month: int, variant: str, periods: dict, euer_rows: 
     for period in shown:
         for number, minor in totals[period].items():
             section, group = sections[number], group_of(number)
+            if section is None:
+                continue
             side = GROUPS[group].side if group else None
             if section == 'other':
                 place(OUTSIDE.key, number, period, -minor)
@@ -454,11 +459,16 @@ def _cell(report: BwaReport, line: BwaLine, values: dict[str, int], column: Colu
         if value is None or (kind == 'pct_costs' and not line.in_costs):
             return ''
         return format_percent(percent(value, report.line(PERCENT_BASE[kind]).values[period]))
-    current, previous = values.get(period), values.get(PREVIOUS_OF[period])
+    return change_cell(values, column)
+
+
+def change_cell(values: dict[str, int], column: Column) -> str:
+    """Eine Zelle der Veränderung zum Vorjahr, in Euro (``delta``) oder in Prozent: Ein fehlender Wert zählt als 0, sind beide leer, bleibt sie leer."""
+    current, previous = values.get(column.period), values.get(PREVIOUS_OF[column.period])
     if current is None and previous is None:
         return ''
     current, previous = current or 0, previous or 0
-    if kind == 'delta':
+    if column.kind == 'delta':
         return format_amount(current - previous)
     return format_percent(change_percent(current, previous))
 
@@ -471,8 +481,8 @@ def visible(report: BwaReport, line: BwaLine) -> bool:
     return bool(line.accounts) or any(line.values.values())
 
 
-def visible_accounts(report: BwaReport, line: BwaLine) -> list[BwaAccount]:
-    """Die Konten einer Zeile mit einem Wert ≠ 0 in einem angezeigten Zeitraum."""
+def visible_accounts(line) -> list:
+    """Die Konten einer Zeile (auch der Liquiditätsrechnung) mit einem Wert ≠ 0 in einem angezeigten Zeitraum."""
     return [account for account in line.accounts if any(account.values.get(period) for period in line.values)]
 
 

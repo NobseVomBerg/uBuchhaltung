@@ -181,21 +181,21 @@ def account_number(value):
     return int(text) if text.isascii() and text.isdigit() else None
 
 
-def _within(number, bounds) -> bool:
+def within(number, bounds) -> bool:
     return number is not None and bounds[0] <= number <= bounds[1]
 
 
 def _is_debtor(number) -> bool:
-    return _within(number, DEBTOR_RANGE)
+    return within(number, DEBTOR_RANGE)
 
 
 def _is_revenue(number) -> bool:
-    return _within(number, REVENUE_ACCOUNT_RANGE) or _within(number, DISPOSAL_REVENUE_RANGE)
+    return within(number, REVENUE_ACCOUNT_RANGE) or within(number, DISPOSAL_REVENUE_RANGE)
 
 
 def _is_expense_or_asset(number) -> bool:
-    return ((_within(number, EXPENSE_RANGE) and not _within(number, DISPOSAL_REVENUE_RANGE))
-            or _within(number, ASSET_ACCOUNT_RANGE))
+    return ((within(number, EXPENSE_RANGE) and not within(number, DISPOSAL_REVENUE_RANGE))
+            or within(number, ASSET_ACCOUNT_RANGE))
 
 
 # Die Einordnung der Konten gehört dem Schlüssel des Exports – die Summen- und Saldenliste (``db.susa``) liest sie über diese Hüllen, nie mit

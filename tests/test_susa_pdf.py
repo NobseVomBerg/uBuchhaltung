@@ -24,9 +24,9 @@ from pdfminer.pdfpage import PDFPage
 
 import userctx
 from db import susa
-from export import pdf_susa
-from export.pdf_susa import (BOTTOM_Y, COLUMN_WIDTH, COMPANY_Y, FOOTER_Y, LABEL_RIGHT, LEFT_X, LINES_PER_PAGE, MAX_LABEL_CHARS, NAME_RESERVE, NAME_X,
-                             PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP, generate_susa_pdf, page_layout)
+from export import pdf_susa, pdf_table
+from export.pdf_susa import COLUMN_WIDTH, LABEL_RIGHT, NAME_RESERVE, NAME_X, SHEET, generate_susa_pdf
+from export.pdf_table import MAX_LABEL_CHARS
 from export.pdf_worktime import info_width
 from tests import susa_helpers as helpers
 from tests.http_client import get
@@ -35,6 +35,15 @@ from tests.test_bwa import demo_db, world  # noqa: F401  (Fixtures: die Testwelt
 from tests.test_bwa_pdf import _cells, _streams
 from tests.test_pdfa import _doc
 from tests.test_susa import P, table_rows
+
+# Die Maße des Blatts unter den Namen, mit denen die Tests rechnen
+BOTTOM_Y, COMPANY_Y, FOOTER_Y, LEFT_X, LINES_PER_PAGE = SHEET.bottom, SHEET.company_y, SHEET.footer_y, SHEET.left, SHEET.lines
+PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP = SHEET.size, SHEET.right, SHEET.row_height, SHEET.top
+
+
+def page_layout(heights):
+    return pdf_table.page_layout(heights, SHEET.lines)
+
 
 CREATED = datetime.date(2026, 11, 21)          # „Erstellt am“: ein fester Tag, nie die Uhr
 EDGES = [LABEL_RIGHT + COLUMN_WIDTH * (index + 1) for index in range(6)]
@@ -241,20 +250,20 @@ def test_the_notices_and_the_explanations_are_wrapped_to_the_whole_width_and_los
     for paragraph in (susa.SUSA_HINT_TEXT + ' ' + susa.SALDO_TEXT, susa.OPENING_TEXT, susa.NOT_POSTED_TEXT, susa.TRANSFER_TEXT, susa.TAX_TEXT,
                       susa.EUER_DIFF_TEXT):
         assert paragraph in joined, paragraph[:30]
-    assert len(block) > 15 and all(info_width(line, pdf_susa.ROW_SIZE) <= RIGHT_X - LEFT_X + 0.01 for line in block)            # keine Zeile über der Breite
+    assert len(block) > 15 and all(info_width(line, SHEET.row_size) <= RIGHT_X - LEFT_X + 0.01 for line in block)            # keine Zeile über der Breite
 
 
 def test_the_wrapped_lines_of_every_text_read_back_as_the_text_itself():
     """Die Zeilen eines Absatzes, mit einem Leerzeichen verbunden, sind der Absatz."""
     rows = pdf_susa._text_rows(susa.OPENING_TEXT)
     assert len(rows) >= 2 and ' '.join(row.label for row in rows) == susa.OPENING_TEXT
-    assert all(info_width(row.label, pdf_susa.ROW_SIZE) <= pdf_susa.TEXT_WIDTH for row in rows)
+    assert all(info_width(row.label, SHEET.row_size) <= SHEET.width for row in rows)
     assert pdf_susa._text_rows(susa.NOT_POSTED_TEXT, prefix='– ')[0].label.startswith('– „Nicht kontiert“ nimmt')
 
 
 def test_a_very_long_notice_ends_with_an_ellipsis_instead_of_running_on_forever():
     rows = pdf_susa._text_rows('Wort ' * 5000)
-    assert len(rows) == pdf_susa.MAX_TEXT_LINES and rows[-1].label.endswith('…')
+    assert len(rows) == pdf_table.MAX_TEXT_LINES and rows[-1].label.endswith('…')
 
 
 def test_the_footer_lines_fit_next_to_the_page_number():
@@ -296,7 +305,7 @@ def test_overlong_names_are_cut_with_an_ellipsis_to_the_width_of_their_place():
     cut = [text for x, y, text in cells if x == NAME_X and BOTTOM_Y <= y <= TABLE_TOP and text.endswith('…')]
     assert len(cut) == 3
     for name in cut:
-        assert info_width(name, pdf_susa.ACCOUNT_SIZE) <= LABEL_RIGHT - NAME_RESERVE - NAME_X, name
+        assert info_width(name, SHEET.account_size) <= LABEL_RIGHT - NAME_RESERVE - NAME_X, name
     [company] = [text for x, y, text in cells if y == COMPANY_Y]
     assert company.endswith('…') and info_width(company, 10) <= RIGHT_X - LEFT_X and MAX_LABEL_CHARS == 200
 

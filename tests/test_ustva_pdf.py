@@ -30,9 +30,9 @@ from db import Database
 from db.ustva import (LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT, LABEL_ROUNDING_DIFFERENCE, LABEL_VAT_BOOKED, LABEL_VAT_TOTAL, RECON_COLUMNS, UNASSIGNED_REASONS,
                       UNBALANCED_LABEL, USTVA_DATE_TEXT, USTVA_FOOTER, USTVA_INPUT_ELSEWHERE_TEXT, USTVA_INPUT_SHIFT_TEXT, USTVA_NOT_SHOWN_TEXT, USTVA_RECON_TEXT, USTVA_ROUNDING_TEXT,
                       USTVA_SIGN_TEXT, USTVA_TITLE, build_ustva)
-from export import pdf_table, pdf_ustva
-from export.pdf_ustva import (ACCOUNT_INDENT, BASE_RIGHT, BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, HEADER_Y, LEFT_X, LINES_PER_PAGE, NAME_WIDTH, NAME_X, PAGE_SIZE,
-                              ROW_H, TABLE_TOP, TAX_RIGHT, WHOLE_RIGHT, generate_ustva_pdf, page_layout)
+from export import pdf_ustva, pdf_table
+from export.pdf_ustva import ACCOUNT_INDENT, BASE_RIGHT, NAME_WIDTH, NAME_X, SHEET, WHOLE_RIGHT, generate_ustva_pdf
+from export.pdf_table import FOOTER_LINE
 from tests import susa_helpers as helpers
 from tests.http_client import get
 from tests.installation import dump, tree
@@ -40,6 +40,16 @@ from tests.liquidity_helpers import two_banks
 from tests.susa_helpers import mask, minor
 from tests.test_pdfa import _doc, _xmp
 from tests.test_ustva import entry, own_company
+
+# Die Maße des Blatts unter den Namen, mit denen die Tests rechnen
+BOTTOM_Y, COMPANY_Y, FOOTER_TOP_Y, FOOTER_Y, HEADER_Y = SHEET.bottom, SHEET.company_y, SHEET.footer_y + FOOTER_LINE, SHEET.footer_y, SHEET.columns_y
+LEFT_X, LINES_PER_PAGE, PAGE_SIZE, ROW_H, TABLE_TOP = SHEET.left, SHEET.lines, SHEET.size, SHEET.row_height, SHEET.top
+TAX_RIGHT = SHEET.right
+
+
+def page_layout(heights):
+    return pdf_table.page_layout(heights, SHEET.lines)
+
 
 CREATED = datetime.date(2026, 11, 3)            # „Erstellt am“: ein fester Tag, nie die Uhr
 TM = re.compile(r'1 0 0 1 ([0-9.]+) (-?[0-9.]+) Tm \((.*)\) Tj')
@@ -103,8 +113,8 @@ def test_the_lines_per_page_end_above_the_margin():
 
 
 def test_the_columns_end_on_the_right_margin_and_the_names_leave_room_for_the_amounts():
-    assert LEFT_X < NAME_X < BASE_RIGHT < WHOLE_RIGHT < TAX_RIGHT == pdf_ustva.RIGHT_X == 545
-    assert NAME_X + NAME_WIDTH == BASE_RIGHT - 80 and pdf_ustva.KZ_X == LEFT_X == 50
+    assert LEFT_X < NAME_X < BASE_RIGHT < WHOLE_RIGHT < TAX_RIGHT == SHEET.right == 545
+    assert NAME_X + NAME_WIDTH == BASE_RIGHT - 80 and SHEET.left == LEFT_X == 50
 
 
 def test_page_layout_keeps_blocks_together():
@@ -255,9 +265,9 @@ def test_every_label_of_the_reconciliation_fits_the_column_and_is_printed_whole(
     Luft: Keine endet auf „…“, und im Text des PDF steht jede ganz."""
     assert (LABEL_INPUT_SHIFT_IN, LABEL_INPUT_SHIFT_OUT) == ('Vorsteuer hier gezählt, in der EÜR in einem anderen Zeitraum', 'Vorsteuer in der EÜR hier, gezählt in einem anderen Zeitraum')
     for label in RECON_COLUMNS:
-        assert pdf_table.width(label, pdf_ustva.ROW_SIZE, '/F1') <= NAME_WIDTH - 10, label                    # mit 10 pt Luft, auch in der fetten Schrift der Abweichung
-        assert pdf_table.width(label, pdf_ustva.ROW_SIZE, '/F2') <= NAME_WIDTH, label
-        assert pdf_table.fit(label, NAME_WIDTH, pdf_ustva.ROW_SIZE) == pdf_table.clean(label)
+        assert pdf_table.width(label, SHEET.row_size, '/F1') <= NAME_WIDTH - 10, label                    # mit 10 pt Luft, auch in der fetten Schrift der Abweichung
+        assert pdf_table.width(label, SHEET.row_size, '/F2') <= NAME_WIDTH, label
+        assert pdf_table.fit(label, NAME_WIDTH, SHEET.row_size) == pdf_table.clean(label)
     [lines] = _lines(generate_ustva_pdf(_report([]), '', CREATED))
     start = lines.index('Abstimmung')
     assert lines[start + 2:start + 4] == [f'{LABEL_INPUT_SHIFT_IN} 0,00', f'{LABEL_INPUT_SHIFT_OUT} 0,00'] and not [line for line in lines if '…' in line]
@@ -442,6 +452,6 @@ def test_a_failing_pdf_answers_with_a_fixed_sentence_and_no_exception_text(serve
 def test_every_reason_fits_on_a_line_or_is_wrapped_without_losing_a_word():
     """Auch jede Bezeichnung eines Grundes mit einer dreistelligen Anzahl: Nach dem Umbruch stehen alle Wörter da."""
     for label in UNASSIGNED_REASONS.values():
-        lines = pdf_table.wrap(f'{label} (123)', NAME_WIDTH, pdf_ustva.ROW_SIZE)
+        lines = pdf_table.wrap(f'{label} (123)', NAME_WIDTH, SHEET.row_size)
         assert ' '.join(lines).split() == pdf_table.clean(f'{label} (123)').split() and lines[-1].endswith('(123)')                      # ``↔`` druckt die Schrift als ``<->``
-        assert all(pdf_table.width(line, pdf_ustva.ROW_SIZE, '/F1') <= NAME_WIDTH for line in lines)
+        assert all(pdf_table.width(line, SHEET.row_size, '/F1') <= NAME_WIDTH for line in lines)

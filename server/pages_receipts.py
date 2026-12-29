@@ -5,7 +5,6 @@
 Receipts page (Belege: Upload, Anzeige und Bearbeitung)
 """
 import datetime
-import html as _html
 import traceback
 from urllib.parse import quote
 import demo
@@ -16,7 +15,7 @@ from . import masks
 from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
-from .pages import Header1, Header2, Header3, Footer, script_json
+from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
 from .pages_worktime import note_script, saved_note
 from .period import period_filter_widget
 from .upload_handler import RECEIPTS_DEMO_REFUSED
@@ -45,11 +44,6 @@ UPLOADED_TEXTS = {
 }
 UPLOADED_YEAR_TEXT = ('Liegt das Datum in einem anderen Jahr, vergibt die App beim Speichern die Nummer neu, '
                       'sofern der Nummernkreis nach Jahren zählt.')
-
-
-def _esc(value):
-    """Wert aus Datenbank oder Anfrage für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
 
 
 def _period_fields(period):

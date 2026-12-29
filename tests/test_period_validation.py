@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from db import dates
 from server import handlers, period
 from server.app import SimpleWebServer, _header_safe, _int_param
 from server.pages_dashboard import PageDashboard
@@ -119,7 +120,7 @@ def test_parse_iso_date_rejects_everything_else(value):
 def test_iso_pattern_is_ascii_only_and_anchored_on_both_ends():
     """Auch ohne den Kalender-Test dahinter: ``\\d`` träfe andere Ziffernschriften, ``match``
     ließe Angehängtes durch, ``$`` einen Zeilenumbruch am Ende."""
-    pattern = period._ISO_DATE
+    pattern = dates._ISO_DATE
     assert pattern.fullmatch('2026-01-01')
     for value in ('٢٠٢٦-٠١-٠١', '２０２６-０１-０１', '2026-01-01\n', '2026-01-01x', 'x2026-01-01',
                   '2026-01-01\r\n', ' 2026-01-01'):
@@ -129,11 +130,11 @@ def test_iso_pattern_is_ascii_only_and_anchored_on_both_ends():
 def test_the_pattern_alone_rejects_what_the_calendar_check_would_let_through(monkeypatch):
     """Zwei Sicherungen hintereinander: Muster und Kalenderprüfung. Mit einem nachsichtigen Kalender
     (nimmt jede Zeichenkette an) muss das Muster allein alles Unzulässige abfangen."""
-    class Lenient(period.date):
+    class Lenient(dates.datetime.date):
         @classmethod
         def fromisoformat(cls, value):
             return cls(2026, 1, 1)
-    monkeypatch.setattr(period, 'date', Lenient)
+    monkeypatch.setattr(dates, 'datetime', SimpleNamespace(date=Lenient))
     for value in ('2026-01-01\n', '2026-01-01\r\n', '٢٠٢٦-٠١-٠١', '２０２６-０１-０１', '2026-01-01x',
                   'x2026-01-01', ' 2026-01-01', '2026-01-01 ', '2026-1-1', '2026-01-01' + 'x' * 1000, ''):
         assert period.parse_iso_date(value) is None, repr(value)

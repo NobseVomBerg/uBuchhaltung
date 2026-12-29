@@ -29,7 +29,7 @@ from db.euer import EUER_FILTER_SUFFIX, EUER_LINK_TEXT, euer_statement
 from db.reporting import bank_skr_numbers
 from db.settings import SETTING_DASHBOARD_BASIS, SETTING_DASHBOARD_VIEW
 from money import fmt_eur, from_minor, round_minor, to_minor
-from .pages import Header1, Header2, Header3, Footer
+from .pages import Header1, Header2, Header3, Footer, esc as _esc
 from .period import MONTHS_NONE, period_filter_widget
 
 # Nummer -> (Name in den Stammdaten, Beschreibung in einem Satz)
@@ -179,11 +179,6 @@ def _ent(value) -> str:
     """Wie ``_esc``, Umlaute und Halbgeviertstrich dazu als Namen (``&auml;``) – an den Stellen, an denen die Seite sie immer so
     geschrieben hat."""
     return _esc(value).translate(_ENTITIES)
-
-
-def _esc(value) -> str:
-    """Wert für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
 
 
 def _eur(minor: int, symbol: bool = True, dp: int = 2) -> str:

@@ -38,15 +38,15 @@ from demo import seed as demo_seed
 import userctx
 from db import Database, bwa
 from db import liquidity as liq
-from db.bwa import block_headers, format_amount, period_line, periods_for
+from db.bwa import block_headers, format_amount, period_line, periods_for, visible_accounts
 from db.reporting import euer_section
 from db.liquidity import (BALANCED_TEXT, BWA_LINES, HINT_TEXT, LAYOUT, METHOD_TEXT, ROUNDING_TEXT, SIGN_TEXT, SUM, TRANSFER_TEXT,
                           UNASSIGNED_TEXT, UNBALANCED_TEXT, VARIANT_LABELS, CashFigures, account_label, balanced, block_size, cells, column_labels,
-                          columns, line_label, liquidity_filename, rounding_remainder, visible, visible_accounts)
+                          columns, line_label, liquidity_filename, rounding_remainder, visible)
 from money import to_minor
 from server.pages import Header1
-from server.pages_bwa import INVALID_VARIANT_ERROR, BwaQuery, reports_submenu
-from server.pages_liquidity import LIQUIDITY_JS, PageLiquidity
+from server.pages_bwa import INVALID_VARIANT_ERROR, REPORT_JS, BwaQuery, reports_submenu
+from server.pages_liquidity import PageLiquidity
 from tests import entry_form_world
 from tests import liquidity_helpers as helpers
 from tests.bwa_helpers import book
@@ -230,7 +230,7 @@ def test_two_rows_of_one_number_are_added_per_period_and_the_first_name_stays():
 
 def test_a_zero_sum_account_is_listed_but_not_shown():
     report = liquidity_from([(500, 'Anlage', -10.0), (500, 'Anlage', 10.0)])
-    assert account_numbers(report, 'assets') == [500] and visible_accounts(report, report.line('assets')) == []
+    assert account_numbers(report, 'assets') == [500] and visible_accounts(report.line('assets')) == []
 
 
 # ═══ Überleitung und „Nicht zugeordnet“ ═══════════════════════════════════════
@@ -393,11 +393,11 @@ def test_the_line_of_the_other_transfers_without_cash_stands_only_with_a_value()
     assert not visible(plain, plain.line('noncash_other')) and visible(plain, plain.line('depreciation')) and visible(plain, plain.line('disposals'))
     month = liquidity_from([(6815, 'Bürobedarf', -300.0)], month_transfers=[(6815, 'Bürobedarf', -300.0)])
     assert visible(month, month.line('noncash_other')) and account_numbers(month, 'noncash_other') == [6815]
-    assert [account_label(account) for account in visible_accounts(month, month.line('noncash_other'))] == ['6815 Bürobedarf']
+    assert [account_label(account) for account in visible_accounts(month.line('noncash_other'))] == ['6815 Bürobedarf']
     only_ytd = liquidity_from([], ytd_rows=[(6815, 'Bürobedarf', -300.0)], ytd_transfers=[(6815, 'Bürobedarf', -300.0)])
     assert only_ytd.line('noncash_other').values == {'month': 0, 'ytd': eur('300')} and visible(only_ytd, only_ytd.line('noncash_other'))
     netted = liquidity_from([(6815, 'Bürobedarf', -300.0)], month_transfers=[(6815, 'Bürobedarf', -300.0), (6815, 'Bürobedarf', 300.0)])
-    assert not visible(netted, netted.line('noncash_other')) and visible_accounts(netted, netted.line('noncash_other')) == []
+    assert not visible(netted, netted.line('noncash_other')) and visible_accounts(netted.line('noncash_other')) == []
 
 
 def test_the_transfers_and_the_balance_of_the_movements_stand_only_beside_each_other():
@@ -414,7 +414,7 @@ def test_the_transfers_and_the_balance_of_the_movements_stand_only_beside_each_o
 def test_visible_accounts_are_those_with_a_value_in_a_shown_period():
     report = liquidity_from([(500, 'Anlage', -10.0), (520, 'Fahrzeug', 0.0)], ytd_rows=[(500, 'Anlage', -10.0), (510, 'Gerät', -3.0)])
     assert account_numbers(report, 'assets') == [500, 510, 520]
-    assert [account.number for account in visible_accounts(report, report.line('assets'))] == [500, 510]
+    assert [account.number for account in visible_accounts(report.line('assets'))] == [500, 510]
 
 
 def test_account_labels_name_the_number_and_a_missing_name_never_shows_none():
@@ -1429,7 +1429,7 @@ def test_the_row_of_the_other_transfers_without_cash_stands_on_the_page_only_wit
     rows = table_text(page)
     assert rows.index(f'▶ {label} | 300,00 | 300,00') == rows.index('▶ Anlagenabgänge zum Restbuchwert | 0,00 | 0,00') + 1          # direkt hinter den Anlagenabgängen
     assert rows[rows.index(f'▶ {label} | 300,00 | 300,00') + 1] == '6815 Bürobedarf | 300,00 | 300,00'
-    assert 'data-liq-parent="noncash_other"' in page and "liqToggle('noncash_other')" in page and BALANCED_TEXT in page
+    assert 'data-report-parent="noncash_other"' in page and "reportToggle('noncash_other')" in page and BALANCED_TEXT in page
     assert 'Abschreibungen | 400,00 | 400,00' in ' '.join(rows)
 
 
@@ -1449,14 +1449,13 @@ def test_the_page_shows_the_variant_form_with_the_chosen_value(tmp_db):
 def test_the_accounts_are_closed_at_first_and_belong_to_their_line(demo_db):
     dom = Dom(PageLiquidity(demo_db, BwaQuery(2026, 3, 'vorjahr')))
     children = [attrs for tag, attrs in dom.tags if tag == 'tr' and 'child-row' in attrs.get('class', '')]
-    assert children and all('hidden' in attrs and attrs['data-liq-parent'] for attrs in children)
-    parents = {attrs['data-liq-parent'] for attrs in children}
+    assert children and all('hidden' in attrs and attrs['data-report-parent'] for attrs in children)
+    parents = {attrs['data-report-parent'] for attrs in children}
     assert parents == {'assets', 'withdrawals', 'deposits'}                          # die Zeilen mit Konten in einem der vier Zeiträume
     heads = {attrs['onclick'] for tag, attrs in dom.tags if tag == 'tr' and 'group-row' in attrs.get('class', '')}
-    assert heads == {f"liqToggle('{key}')" for key in parents}
-    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('liq-icon-')}
-    assert icons == {f'liq-icon-{key}' for key in parents}
-    assert not [attrs for tag, attrs in dom.tags if tag == 'tr' and 'bwa-parent' in str(attrs)]          # nichts vom Skript der BWA
+    assert heads == {f"reportToggle('{key}')" for key in parents}
+    icons = {attrs['id'] for tag, attrs in dom.tags if tag == 'span' and attrs.get('id', '').startswith('report-icon-')}
+    assert icons == {f'report-icon-{key}' for key in parents}
 
 
 def test_the_page_has_no_note_about_an_invalid_period(tmp_db):
@@ -1478,16 +1477,16 @@ def test_the_page_uses_no_inline_style_and_only_var_and_function(demo_db):
     assert ' style=' not in own and 'innerHTML' not in own
     scripts = Dom(page).scripts
     script = scripts[1]                                                     # hinter dem Skript der Menüzeile (gotoPeriod)
-    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar LIQUIDITY_DATA = ')
+    assert 'gotoPeriod' in scripts[0] and script.startswith('\nvar REPORT_DATA = ')
     for forbidden in ('const ', 'let ', '=>', 'innerHTML', 'eval('):
         assert forbidden not in script, forbidden
-    assert 'BWA_DATA' not in page and LIQUIDITY_JS in script
+    assert REPORT_JS in script
 
 
 def test_the_pdf_address_stands_only_in_the_script_block(demo_db):
     page = PageLiquidity(demo_db, BwaQuery(2026, 3, 'jahr'))
     assert '/liquiditaet/pdf' not in re.sub(r'<script>.*?</script>', '', page, flags=re.S)
-    data = re.search(r'var LIQUIDITY_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
+    data = re.search(r'var REPORT_DATA = (.*?);\n', Dom(page).scripts[1], re.S).group(1)
     assert json.loads(data) == {'pdf': '/liquiditaet/pdf?year=2026&month=3&variant=jahr'}
 
 

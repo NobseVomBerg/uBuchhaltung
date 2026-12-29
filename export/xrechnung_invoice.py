@@ -20,7 +20,7 @@ from decimal import Decimal
 from xml.dom import minidom
 
 from money import format_plain
-from .einvoice_model import EInvoice, Party, payment_terms_text
+from .einvoice_model import EInvoice, Party, payment_terms_text, price_text, quantity_text
 
 _NS = {
     '': 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -38,21 +38,6 @@ _SERIALIZE = threading.Lock()
 
 CUSTOMIZATION_ID = 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0'
 PROFILE_ID = 'urn:fdc:peppol.eu:2017:poacc:billing:01:1.0'
-
-
-def _amount(minor, dp=2):
-    return format_plain(minor, dp)
-
-
-def _price(minor):
-    """Einzelpreis: mindestens 2, höchstens 4 Nachkommastellen (BT-146)."""
-    text = format_plain(minor, 4).rstrip('0')
-    whole, _, frac = text.partition('.')
-    return f'{whole}.{frac.ljust(2, "0")}'
-
-
-def _qty(q: Decimal) -> str:
-    return f'{q:f}' if q != q.to_integral() else f'{int(q)}'
 
 
 def _rate(r: Decimal) -> str:
@@ -134,11 +119,11 @@ class XRechnungGenerator:
             _sub(terms, _CBC, 'Note', terms_text)
 
         tax_total = _sub(root, _CAC, 'TaxTotal')
-        _sub(tax_total, _CBC, 'TaxAmount', _amount(inv.totals.tax_total), currencyID=cur)
+        _sub(tax_total, _CBC, 'TaxAmount', format_plain(inv.totals.tax_total), currencyID=cur)
         for t in inv.tax_breakdown:
             sub = _sub(tax_total, _CAC, 'TaxSubtotal')
-            _sub(sub, _CBC, 'TaxableAmount', _amount(t.basis), currencyID=cur)
-            _sub(sub, _CBC, 'TaxAmount', _amount(t.amount), currencyID=cur)
+            _sub(sub, _CBC, 'TaxableAmount', format_plain(t.basis), currencyID=cur)
+            _sub(sub, _CBC, 'TaxAmount', format_plain(t.amount), currencyID=cur)
             cat = _sub(sub, _CAC, 'TaxCategory')
             _sub(cat, _CBC, 'ID', t.category)
             _sub(cat, _CBC, 'Percent', _rate(t.rate))
@@ -148,21 +133,21 @@ class XRechnungGenerator:
             _sub(scheme, _CBC, 'ID', 'VAT')
 
         mon = _sub(root, _CAC, 'LegalMonetaryTotal')
-        _sub(mon, _CBC, 'LineExtensionAmount', _amount(inv.totals.line_total), currencyID=cur)
-        _sub(mon, _CBC, 'TaxExclusiveAmount', _amount(inv.totals.tax_basis), currencyID=cur)
-        _sub(mon, _CBC, 'TaxInclusiveAmount', _amount(inv.totals.grand_total), currencyID=cur)
+        _sub(mon, _CBC, 'LineExtensionAmount', format_plain(inv.totals.line_total), currencyID=cur)
+        _sub(mon, _CBC, 'TaxExclusiveAmount', format_plain(inv.totals.tax_basis), currencyID=cur)
+        _sub(mon, _CBC, 'TaxInclusiveAmount', format_plain(inv.totals.grand_total), currencyID=cur)
         if inv.totals.prepaid:
-            _sub(mon, _CBC, 'PrepaidAmount', _amount(inv.totals.prepaid), currencyID=cur)
+            _sub(mon, _CBC, 'PrepaidAmount', format_plain(inv.totals.prepaid), currencyID=cur)
         if inv.totals.rounding:                                # BT-114; im Schema unmittelbar vor dem Zahlbetrag
-            _sub(mon, _CBC, 'PayableRoundingAmount', _amount(inv.totals.rounding), currencyID=cur)
-        _sub(mon, _CBC, 'PayableAmount', _amount(inv.totals.payable), currencyID=cur)
+            _sub(mon, _CBC, 'PayableRoundingAmount', format_plain(inv.totals.rounding), currencyID=cur)
+        _sub(mon, _CBC, 'PayableAmount', format_plain(inv.totals.payable), currencyID=cur)
 
         for ln in inv.lines:
             line = _sub(root, _CAC, 'CreditNoteLine' if credit_note else 'InvoiceLine')
             _sub(line, _CBC, 'ID', str(ln.position))
             _sub(line, _CBC, 'CreditedQuantity' if credit_note else 'InvoicedQuantity',
-                 _qty(ln.quantity), unitCode=ln.unit_code)
-            _sub(line, _CBC, 'LineExtensionAmount', _amount(ln.net), currencyID=cur)
+                 quantity_text(ln.quantity), unitCode=ln.unit_code)
+            _sub(line, _CBC, 'LineExtensionAmount', format_plain(ln.net), currencyID=cur)
             item = _sub(line, _CAC, 'Item')
             _sub(item, _CBC, 'Name', ln.name)
             cat = _sub(item, _CAC, 'ClassifiedTaxCategory')
@@ -171,7 +156,7 @@ class XRechnungGenerator:
             scheme = _sub(cat, _CAC, 'TaxScheme')
             _sub(scheme, _CBC, 'ID', 'VAT')
             price = _sub(line, _CAC, 'Price')
-            _sub(price, _CBC, 'PriceAmount', _price(ln.unit_price), currencyID=cur)
+            _sub(price, _CBC, 'PriceAmount', price_text(ln.unit_price), currencyID=cur)
         return root
 
     def _party(self, root, tag, party: Party, seller: bool):

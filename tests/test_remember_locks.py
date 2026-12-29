@@ -265,7 +265,7 @@ def test_the_users_page_for_each_kind_of_session(server_port, people):
 def test_the_hint_of_the_users_page_is_masked_like_every_text_put_into_a_page(monkeypatch):
     userctx.set_mode('multi')
     userctx.set_remembered_session(True)
-    monkeypatch.setattr(pages, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
+    monkeypatch.setattr(pages_users, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
     page = pages_users.PageUsers('admin', [('admin', 1, '2026-01-01')], 'token')
     assert '<p class="hint">&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; &#x27;y&#x27;</p>' in page and '<b>"x"</b>' not in page
 
@@ -391,7 +391,7 @@ def test_the_hints_of_the_data_page_are_masked_like_every_text_put_into_a_page(m
     userctx.set_user(installation.ADMIN)
     userctx.set_remembered_session(True)
     os.makedirs(os.path.join(userctx.user_data_dir(), 'backup', 'replaced_ab12cd34'))
-    monkeypatch.setattr(pages, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
+    monkeypatch.setattr(misc, 'FUNCTION_REMEMBERED_TEXT', '<b>"x"</b> & \'y\'')
     page = misc.PageMiscellaneous(db)
     assert page.count('<p class="hint">&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; &#x27;y&#x27;</p>') == 4 and '<b>"x"</b>' not in page       # Datensicherung, Wiederherstellung, Reste, Bestand leeren
 

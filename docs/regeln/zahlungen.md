@@ -294,7 +294,7 @@
 - **Entfernen:** Die Zahlung mit Skonto geht auf jedem Weg samt Skonto-Sätzen; solange sie hängt, lässt sich keine ANDERE Zahlung der
   Rechnung entfernen (`SKONTO_REMOVAL_REFUSED`, in der einen Prüfung aller Entfernen-Wege, `_refund_removal_blocker`).
 - **Stornieren nimmt das Skonto zurück** (`_reverse_skonto_in`, in der Transaktion von `cancel_invoice`): drei markierte Sätze unter der
-  Bewegung (ohne Forderung zwei), Beleg-Nr. der stornierten Rechnung, Datum = das spätere von Stornodatum und Bankbewegung, danach
+  Bewegung (ohne Forderung zwei), Beleg-Nr. der stornierten Rechnung, Datum = das spätere von Stornodatum und Bankbewegung (steht dort kein Kalendertag: das Stornodatum), danach
   `SkontoAmount` NULL. Im Editor geänderte Skonto-Sätze: Ablehnung `SKONTO_STORNO_EDITED`. Folge: SuSa nennt `child_other_period` für die Monate
   zwischen Zahlung und Storno.
   - **Beleg mit Steuersatz je Position:** je Skonto-Satz drei (ohne Forderung zwei) Sätze, in der Reihenfolge der Skonto-Sätze der Zahlung; `SkontoAmount` wird einmal je

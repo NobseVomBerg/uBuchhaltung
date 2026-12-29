@@ -161,3 +161,31 @@ def test_ohne_passende_summe_wird_nichts_verknuepft(db_with_coa):
     db_with_coa.link_bank_to_entries()
 
     assert _kinder(db_with_coa, bank_id) == []
+
+
+def test_eine_gruppe_ueber_ein_anderes_konto_geht_nicht_mit(db_with_coa):
+    """Am selben Tag liegt eine Quellgruppe, die nicht über diese Bank läuft: Sie bewegt hier kein Geld und bleibt frei, obwohl die
+    Summe der übrigen aufgeht."""
+    bank_coa, strom = _coa(db_with_coa, 1810), _coa(db_with_coa, 6325)
+    bank_id = _bank(db_with_coa, _konto(db_with_coa), '2022-02-01', -131.00, 'Energieversorger AG', 'Abschlag Strom Januar')
+    a = _gruppe(db_with_coa, '27095', '2022-02-01', [(strom, bank_coa, -98.25, 'Abschlag Strom Januar')])
+    b = _gruppe(db_with_coa, '27096', '2022-02-01', [(_coa(db_with_coa, 2100), bank_coa, -32.75, 'Abschlag Strom Januar')])
+    _gruppe(db_with_coa, '27097', '2022-02-01', [(_coa(db_with_coa, 6850), _coa(db_with_coa, 2100), -10.00, 'Privat ausgelegt')])
+
+    db_with_coa.link_bank_to_entries()
+
+    assert _kinder(db_with_coa, bank_id) == sorted(a + b)
+
+
+def test_eine_gruppe_aus_der_ein_satz_schon_vergeben_ist_geht_nicht_mit(db_with_coa):
+    """Der Lauf hat einen Satz der Gruppe schon mit einer anderen Bewegung des Tages verknüpft: Die Gruppe ist vergeben, auch wenn ihre
+    Summe die nächste Bewegung trifft."""
+    bank_coa, strom = _coa(db_with_coa, 1810), _coa(db_with_coa, 6325)
+    erste = _bank(db_with_coa, _konto(db_with_coa), '2022-02-01', -150.00, 'Energieversorger AG', 'Abschlag Strom Januar')
+    zweite = _bank(db_with_coa, _konto(db_with_coa), '2022-02-01', -131.00, 'Anderer Versorger', 'Abschlag Gas')
+    vergeben, _rest = _gruppe(db_with_coa, '27095', '2022-02-01', [
+        (strom, bank_coa, -150.00, 'Abschlag Strom Energieversorger AG'), (strom, bank_coa, 19.00, 'Gutschrift Strom')])
+
+    db_with_coa.link_bank_to_entries()
+
+    assert _kinder(db_with_coa, erste) == [vergeben] and _kinder(db_with_coa, zweite) == []

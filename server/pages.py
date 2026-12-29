@@ -13,6 +13,11 @@ from db.invoices import InvoiceCol
 from money import fmt_eur
 
 
+def esc(value) -> str:
+    """Einen Wert aus Datenbank, Adresse oder Formular für HTML-Text und -Attribute maskieren (NULL = leer)."""
+    return _html.escape(str(value if value is not None else ''), quote=True)
+
+
 def script_json(value) -> str:
     """JSON zum Einbetten in einen ``<script>``-Block.
 
@@ -199,24 +204,12 @@ def Header1(active_page=None):
     return s
 
 def Header2(content=""):
-    """Generate secondary header/submenu"""
-    s = "<div class='header2'>"
-    if content:
-        s += content
-    else:
-        s += "&nbsp;"
-    s += "</div>"
-    return s
+    """Die zweite Kopfzeile: das Untermenü."""
+    return f"<div class='header2'>{content or '&nbsp;'}</div>"
 
 def Header3(content=""):
-    """Generate third header line for filters"""
-    s = "<div class='header3'>"
-    if content:
-        s += content
-    else:
-        s += "&nbsp;"
-    s += "</div>"
-    return s
+    """Die dritte Kopfzeile: Zeitraum und Filter."""
+    return f"<div class='header3'>{content or '&nbsp;'}</div>"
 
 #: So endet der rechte Bereich jeder Seite mit einer Maske (``.gridRightCol``)
 FORM_END = '</div><!-- Ende gridRightCol -->'
@@ -882,6 +875,14 @@ def PageReminders(db: Database):
         except ValueError:
             return None
 
+    def row(inv, amount, days_text, style=''):
+        """Eine Rechnung in einer der beiden Tabellen."""
+        buyer_name = str(inv[InvoiceCol.BUYER_COMPANY] or inv[InvoiceCol.BUYER_NAME] or '')[:30]
+        texts = (inv[InvoiceCol.NUMBER], inv[InvoiceCol.DATE], inv[InvoiceCol.DUE_DATE], buyer_name)
+        return (f"<tr{style}>" + ''.join(f"<td>{esc(text or '')}</td>" for text in texts)
+                + f"<td style='text-align: right;'>{amount}</td><td>{days_text}</td>"
+                f"<td><a href='/invoice/view?id={inv[InvoiceCol.ID]}'>Ansicht</a></td></tr>")
+
     overdue = db.get_overdue_invoices()
     due_soon = db.get_invoices_due_soon(days=7)
     
@@ -910,13 +911,6 @@ def PageReminders(db: Database):
         s += "<tr><th>RE-Nr.</th><th>Datum</th><th>Fällig seit</th><th>Kunde</th><th>Betrag</th><th>Überfällig (Tage)</th><th>Aktionen</th></tr>"
         
         for inv in overdue:
-            inv_id = inv[InvoiceCol.ID]
-            inv_number = _html.escape(str(inv[InvoiceCol.NUMBER] or ''))
-            inv_date = _html.escape(str(inv[InvoiceCol.DATE] or ''))
-            due_text = _html.escape(str(inv[InvoiceCol.DUE_DATE] or ''))
-            buyer_name = _html.escape(str(inv[InvoiceCol.BUYER_COMPANY]
-                                          or inv[InvoiceCol.BUYER_NAME] or '')[:30])
-            amount = open_amount(inv)
             due = due_date(inv)
             
             # Calculate days overdue; ohne gültiges Fälligkeitsdatum gibt es keine Verzugstage
@@ -937,15 +931,7 @@ def PageReminders(db: Database):
                     severity = "🔵 Mahnstufe 1"
                 days_text = f"{days_overdue} Tage<br><small>{severity}</small>"
             
-            s += f"<tr style='{row_style}'>"
-            s += f"<td>{inv_number}</td>"
-            s += f"<td>{inv_date}</td>"
-            s += f"<td>{due_text}</td>"
-            s += f"<td>{buyer_name}</td>"
-            s += f"<td style='text-align: right;'><strong>{fmt_eur(amount)}</strong></td>"
-            s += f"<td>{days_text}</td>"
-            s += f"<td><a href='/invoice/view?id={inv_id}'>Ansicht</a></td>"
-            s += f"</tr>"
+            s += row(inv, f'<strong>{fmt_eur(open_amount(inv))}</strong>', days_text, f" style='{row_style}'")
         
         s += "</table>"
     else:
@@ -959,25 +945,10 @@ def PageReminders(db: Database):
         s += "<tr><th>RE-Nr.</th><th>Datum</th><th>Fälligkeitsdatum</th><th>Kunde</th><th>Betrag</th><th>Verbleibende Tage</th><th>Aktionen</th></tr>"
         
         for inv in due_soon:
-            inv_id = inv[InvoiceCol.ID]
-            inv_number = _html.escape(str(inv[InvoiceCol.NUMBER] or ''))
-            inv_date = _html.escape(str(inv[InvoiceCol.DATE] or ''))
-            due_text = _html.escape(str(inv[InvoiceCol.DUE_DATE] or ''))
-            buyer_name = _html.escape(str(inv[InvoiceCol.BUYER_COMPANY]
-                                          or inv[InvoiceCol.BUYER_NAME] or '')[:30])
-            amount = open_amount(inv)
             due = due_date(inv)
             days_text = f"{(due - today).days} Tage" if due is not None else "–"
             
-            s += f"<tr>"
-            s += f"<td>{inv_number}</td>"
-            s += f"<td>{inv_date}</td>"
-            s += f"<td>{due_text}</td>"
-            s += f"<td>{buyer_name}</td>"
-            s += f"<td style='text-align: right;'>{fmt_eur(amount)}</td>"
-            s += f"<td>{days_text}</td>"
-            s += f"<td><a href='/invoice/view?id={inv_id}'>Ansicht</a></td>"
-            s += f"</tr>"
+            s += row(inv, fmt_eur(open_amount(inv)), days_text)
         
         s += "</table>"
     else:

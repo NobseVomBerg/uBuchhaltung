@@ -1181,6 +1181,17 @@ def downloadable_backups(user_dir):
     return sorted(entries, key=lambda item: (item.mtime, item.name), reverse=True)
 
 
+def _listed_backup(user_dir, name):
+    """``(Pfad, BackupEntry)`` der Sicherung ``name`` aus ``downloadable_backups`` – sonst ``BackupNotFound``: Alles, was nicht in der Liste steht oder nicht direkt
+    in backup/ liegt, gibt es nicht (backup/ selbst darf ein Link sein – anderes Laufwerk –, die Datei darin nicht). Unter ``_exclusive`` aufrufen."""
+    entry = next((item for item in downloadable_backups(user_dir) if item.name == name), None)
+    folder = os.path.join(user_dir, 'backup')
+    path = os.path.join(folder, name)
+    if entry is None or os.path.dirname(os.path.realpath(path)) != os.path.realpath(folder):
+        raise BackupNotFound(DOWNLOAD_NOT_FOUND)
+    return path, entry
+
+
 def open_download(user_dir, name):
     """Eine Sicherung aus ``downloadable_backups`` zum Lesen öffnen: ``(Dateiobjekt, BackupEntry)``, wobei die Größe die der
     geöffneten Datei ist. Der Name wird kurz unter ``_exclusive`` geprüft und geöffnet (läuft dort gerade eine Sicherung oder
@@ -1190,13 +1201,7 @@ def open_download(user_dir, name):
     if not _plain_name(name):
         raise BackupNotFound(DOWNLOAD_NOT_FOUND)
     with _exclusive(user_dir, wait=DOWNLOAD_WAIT_SECONDS):
-        entry = next((item for item in downloadable_backups(user_dir) if item.name == name), None)
-        if entry is None:
-            raise BackupNotFound(DOWNLOAD_NOT_FOUND)
-        path = os.path.join(user_dir, 'backup', name)
-        # backup/ selbst darf ein Link sein (anderes Laufwerk), die Datei darin nicht
-        if os.path.dirname(os.path.realpath(path)) != os.path.realpath(os.path.join(user_dir, 'backup')):
-            raise BackupNotFound(DOWNLOAD_NOT_FOUND)
+        path, entry = _listed_backup(user_dir, name)
         if not hasattr(os, 'O_NOFOLLOW') and os.path.islink(path):
             raise BackupNotFound(DOWNLOAD_NOT_FOUND)
         try:
@@ -1243,12 +1248,7 @@ def delete_backup(user_dir, name):
     if not _plain_name(name):
         raise BackupNotFound(DOWNLOAD_NOT_FOUND)
     with _exclusive(user_dir):
-        entry = next((item for item in downloadable_backups(user_dir) if item.name == name), None)
-        if entry is None:
-            raise BackupNotFound(DOWNLOAD_NOT_FOUND)
-        path = os.path.join(user_dir, 'backup', name)
-        if os.path.dirname(os.path.realpath(path)) != os.path.realpath(os.path.join(user_dir, 'backup')):
-            raise BackupNotFound(DOWNLOAD_NOT_FOUND)
+        path, entry = _listed_backup(user_dir, name)
         try:
             os.remove(path)
         except FileNotFoundError:

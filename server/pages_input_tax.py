@@ -18,7 +18,6 @@ erreichbar und trägt dieselbe Markierung im Menü wie diese. Zahlen zeigt sie n
 Jeder Wert aus Datenbank oder Adresse steht maskiert im HTML (``html.escape``); das Skript trägt keine Werte – die ID des Satzes steht als ``data-``-Attribut an der Zeile, geschickt wird sie als JSON.
 """
 import datetime
-import html as _html
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -28,7 +27,7 @@ from db.euer import german_date
 from db.ustva import (DOCUMENT_AFTER_PAYMENT, DOCUMENT_TOO_OLD, DOCUMENT_UNREADABLE, DOCUMENTS_DIFFER, IDLE_NOT_AN_ENTRY, IDLE_NOT_INPUT_TAX, IDLE_PARENT_WITHOUT_ACCOUNT, IDLE_RESOLVED, IDLE_STANDALONE,
                       INPUT_OTHER_PERIOD, KZ_66, ORIGIN_DOCUMENT, ORIGIN_OWN, ORIGIN_SET, PAYMENT_UNREADABLE, UNASSIGNED_REASONS, USTVA_OPEN_PERIOD_TEXT, USTVA_SOLL_TEXT, USTVA_TITLE,
                       USTVA_UNSET_TEXT, InputTaxRow, SetDateRow, account_text, period_label, ustva_period)
-from .pages import Footer, Header1, Header2, Header3, script_json
+from .pages import Footer, Header1, Header2, Header3, script_json, esc as _esc
 from .pages_bwa import _single, reports_submenu
 from .pages_ustva import INPUT_TAX_PATH, INVALID_PERIOD_ERROR, read_ustva_pdf_query
 
@@ -91,11 +90,6 @@ def read_input_tax_query(qs: dict) -> tuple[InputTaxQuery | None, str | None]:
     if given and text != '1':
         return None, INVALID_PERIOD_ERROR
     return InputTaxQuery(query.year, query.month, query.kind, given), None
-
-
-def _esc(value) -> str:
-    """Wert aus Datenbank oder Adresse für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
 
 
 def review_address(query: InputTaxQuery, all_rows: bool = False) -> str:

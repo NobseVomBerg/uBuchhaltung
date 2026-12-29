@@ -11,14 +11,13 @@ es für ganze Sätze (``OPEN_REVENUE_ACCOUNTS``), für jeden anderen bucht sie e
 Jeder Wert aus der Datenbank steht maskiert da; die Meldung einer abgelehnten Aktion (``?err=``) kommt als JSON in einem Skriptblock und erscheint nur über ``appMsg``.
 Kein Satz steht fest im Text: Die Sätze mit festen Steuerkonten und die Vorbelegung der Auswahl kommen aus den Tabellen der App.
 """
-import html as _html
 from urllib.parse import quote
 
 from db import Database
 from db.tax_rates import FIXED_TAX_BPS
 from tax_groups import EXEMPT, MAX_LABEL_LENGTH, MAX_REASON_LENGTH, MIXED_TAX_RATES, STANDARD, bp_pct, pct_text
 from . import masks
-from .pages import Header1, Header2, Header3, Footer, script_json
+from .pages import Header1, Header2, Header3, Footer, script_json, esc as _esc
 
 
 def _percent_list(percents):
@@ -38,11 +37,6 @@ INVALID_HELP = 'Dieser Eintrag erfüllt die Regeln nicht (etwa nach einer Änder
 DELETE_QUESTION = 'Steuersatz wirklich löschen?'
 REASON_SHOWN = 60                       # so viele Zeichen des Befreiungsgrunds zeigt die Liste, der ganze Text steht im Tooltip
 KIND_LABELS = ((STANDARD, 'Standard'), (EXEMPT, 'Steuerfrei'))
-
-
-def _esc(value):
-    """Wert aus Datenbank oder Anfrage für HTML-Text und -Attribute maskieren (NULL = leer)."""
-    return _html.escape(str(value if value is not None else ''), quote=True)
 
 
 def _rate_text(bp):

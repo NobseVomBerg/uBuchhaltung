@@ -29,6 +29,8 @@ import heapq
 import re
 from dataclasses import dataclass
 
+from .dates import iso_day
+
 WINDOW_DAYS_BEFORE = 7          # so viele Tage vor dem Belegdatum beginnt das Fenster der Kandidaten
 WINDOW_DAYS_AFTER = 90          # … und so viele Tage danach endet es
 MAX_SUGGESTIONS = 5             # so viele Vorschläge liefert ``rank_candidates`` höchstens
@@ -69,7 +71,6 @@ STOP_WORDS = frozenset({
     'vielen', 'dank', 'danke', 'bitte', 'freundlichen', 'grüssen',
 })
 
-_ISO_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')      # nur ASCII-Ziffern: ``\d`` träfe auch andere Schriften
 _NOT_ALPHANUMERIC = re.compile(r'[^a-z0-9]+')
 _WORD = re.compile(r'[^\W_]+')                              # Buchstaben und Ziffern (auch Umlaute), ohne ``_``
 _NO_DISTANCE = 10 ** 9                                      # Abstand einer Buchung ohne lesbares Datum: ganz hinten
@@ -96,19 +97,6 @@ def _text(value) -> str:
 def is_int(value) -> bool:
     """Eine ganze Zahl (ein ``bool`` zählt nicht). Öffentlich, weil auch ``payment_matching`` sie nutzt."""
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def iso_day(value) -> datetime.date | None:
-    """Der Kalendertag, wenn ``value`` ein ISO-Datum ``JJJJ-MM-TT`` ist (ein Tag, den es gibt, Jahr 1900–2200, nichts davor oder
-    dahinter) – sonst ``None``. Dieselbe Regel wie ``server.period.parse_iso_date``; die Datenbankschicht lädt das Server-Package nicht.
-    Öffentlich, weil auch ``payment_matching`` sie nutzt."""
-    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
-        return None
-    try:
-        day = datetime.date.fromisoformat(value)
-    except ValueError:
-        return None
-    return day if 1900 <= day.year <= 2200 else None
 
 
 def candidate_window(doc_date: str | None) -> tuple[str, str] | None:

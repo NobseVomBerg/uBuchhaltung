@@ -363,6 +363,21 @@ def test_a_cancellation_before_the_bank_date_takes_the_discount_back_at_the_bank
     check_every_probe(db, (3, 4, 5, 6))
 
 
+@pytest.mark.parametrize('stored', ['2025-04-31', '2999-01-01', '10.05.2025', ''])
+def test_a_bank_date_that_is_no_day_leaves_the_discount_back_at_the_cancellation(db, stored):
+    """Trägt die Bewegung keinen Kalendertag (von Hand in die Datenbank geschrieben), steht die Rücknahme am Stornodatum – nie an einem Tag,
+    den es nicht gibt; Beträge und Konten sind dieselben wie sonst."""
+    invoice_id, bank = paid_with_discount(db, day='2025-04-10')
+    with closing(db._get_connection()) as conn:
+        conn.execute('UPDATE Bookings SET DateBooking = ? WHERE ID = ?', (stored, bank))
+        conn.commit()
+
+    cancel(db, invoice_id, '2025-04-20')
+
+    assert [(row.date, row.date_tax) for row in kids(db, bank)[3:]] == [('2025-04-20', '2025-04-20')] * 3
+    assert balances(db, 4) == [minor('116.62'), minor('-116.62'), minor('116.62'), minor('-98.00'), 0, minor('-18.62')]
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Die Forderung und das gelernte Erlöskonto
 # ═════════════════════════════════════════════════════════════════════════════

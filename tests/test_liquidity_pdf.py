@@ -30,14 +30,22 @@ from db import liquidity as liq
 from db.liquidity import (BALANCED_TEXT, HINT_TEXT, METHOD_TEXT, ROUNDING_TEXT, SIGN_TEXT, TITLE, TRANSFER_TEXT, UNASSIGNED_TEXT, UNBALANCED_TEXT,
                           CashFigures, line_label, visible)
 from export import pdf_liquidity, pdf_table
-from export.pdf_liquidity import (ACCOUNT_RESERVE, ACCOUNT_X, BOTTOM_Y, COLUMN_COUNT, COMPANY_Y, FOOTER_Y, LABEL_GAP, LABEL_RIGHT, LEFT_X, LINES_PER_PAGE,
-                                  MAX_LABEL_CHARS, PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP, YEAR_COLUMN_WIDTH, column_edge, generate_liquidity_pdf, label_right,
-                                  page_layout)
+from export.pdf_liquidity import (ACCOUNT_RESERVE, ACCOUNT_X, COLUMN_COUNT, LABEL_GAP, LABEL_RIGHT, SHEET, YEAR_COLUMN_WIDTH, column_edge, generate_liquidity_pdf, label_right)
+from export.pdf_table import MAX_LABEL_CHARS
 from export.pdf_worktime import info_width
 from tests.http_client import get
 from tests.installation import dump, tree
 from tests.liquidity_helpers import liquidity_from, mask, two_banks
 from tests.test_pdfa import _doc
+
+# Die Maße des Blatts unter den Namen, mit denen die Tests rechnen
+BOTTOM_Y, COMPANY_Y, FOOTER_Y, LEFT_X, LINES_PER_PAGE = SHEET.bottom, SHEET.company_y, SHEET.footer_y, SHEET.left, SHEET.lines
+PAGE_SIZE, RIGHT_X, ROW_H, TABLE_TOP = SHEET.size, SHEET.right, SHEET.row_height, SHEET.top
+
+
+def page_layout(heights):
+    return pdf_table.page_layout(heights, SHEET.lines)
+
 
 CREATED = datetime.date(2026, 11, 21)          # „Erstellt am“: ein fester Tag, nie die Uhr
 TM = re.compile(r'1 0 0 1 ([0-9.]+) (-?[0-9.]+) Tm \((.*)\) Tj')

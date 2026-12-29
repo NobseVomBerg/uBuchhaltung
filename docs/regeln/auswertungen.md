@@ -190,6 +190,12 @@
   PDFs und CSV stehen nicht in der Positivliste des Diagnose-MCP; die Seiten `/bwa`, `/euer`, `/susa`, `/liquiditaet`, `/ustva` stehen darin
   (schreiben nichts; Nachweis im Test). Fester Hinweis: keine Steuerberatung; keine Marken- und Produktnamen.
 - Untermenü: `REPORT_PAGES`, `reports_submenu` in `server/pages_bwa.py`; jede Seite ruft `Header1('bwa')` auf.
+- **Ein Rahmen für alle** – eine neue Auswertung benutzt ihn, statt ihn abzuschreiben:
+  - Seite (`server/pages_bwa.py`): Monat einer Download-Adresse `read_month`, Knöpfe `file_buttons`, Auswahl daneben `choice_form`, Zeilen mit aufklappbaren
+    Konten `group_row`/`account_row`, dazu EIN Skript (`report_script`, `REPORT_JS`, nur `var`/`function`; `tests/test_report_script.py`).
+  - PDF (`export/pdf_table.py`): `report_pdf` zeichnet Kopf, Fuß, Seitenzahl, Erläuterungen und Summenlinien auf einem Blatt (`LANDSCAPE`, `PORTRAIT`); das
+    Modul des Berichts liefert Spalten und Zeilen. Schnappschüsse halten die BWA fest (`tests/test_pdf_table.py`).
+  - Route und Datei: `app._send_report` und der Dekorator `handlers._report_file` (Fehler nur ins Server-Log).
 - Alle haben keine eigene Lesart der Buchungen; Zahlen kommen aus `get_euer_data` (zerlegt in `_euer_entries`, die gelesenen Sätze, und `_euer_totals`, das
   Aufsummieren – beide nutzt auch die Voranmeldung) bzw. den Zeilen des DATEV-Exports.
 
@@ -218,7 +224,7 @@
   wenige Cent von der Summe der Zeilen abweichen – nicht glätten, die Gleichheit mit der EÜR geht vor.
 - Zwei Konten gleicher Nummer stehen im Kontennachweis als eine Zeile unter dem zuerst gefundenen Namen.
 - Monat und aufgelaufen ab 1. Januar; Darstellung: Vorjahresvergleich (Standard, auch bei ungültiger Angabe) oder `variant=jahr` (Monat
-  und Jahr mit Anteilen); Auswahl als GET-Formular mit `from`/`to` im Inhalt. PDF: A4 quer, `parse_year`/`parse_month`/`parse_variant`,
+  und Jahr mit Anteilen); Auswahl als GET-Formular mit `from`/`to` im Inhalt. PDF: A4 quer, `read_month`/`parse_variant`,
   `BWA_JJJJ-MM.pdf`, mit Anteilen `…_Anteile.pdf`.
 - **CSV:** dieselben Zeilen und Zellen wie die Seite (`cells`), auf Wunsch mit Konten; UTF-8 mit BOM, Semikolon, Dezimalkomma ohne
   Tausenderpunkte, Prozentwerte ohne Zeichen. Texte aus der Datenbank nur über `csv_table.text_cell` (Steuerzeichen weg, höchstens 200
@@ -262,8 +268,7 @@
 - Leerer Adresswert (`from=`) gilt als nicht angegeben. **Kein Kontofilter** auf der Seite (mit Filter fielen 1460 und AfA weg). `from` nach
   `to` wird auf der Seite getauscht (`valid_period`); Menüzeile ist `period_filter_widget`.
 - Das PDF liest den Zeitraum streng (`period.parse_iso_date`): beide nötig, `from` nicht nach `to` – **kein stiller Tausch** –, 400
-  „Ungültiger Zeitraum.“. A4 hoch; `EUER_JJJJ.pdf` (volles Kalenderjahr) sonst `EUER_von_bis.pdf`. Bausteine in `export/pdf_table.py`
-  (gelten auch für `pdf_bwa`, dessen Ausgabe gleich blieb: `tests/test_pdf_table.py`). Hinweis: kein amtliches Formular.
+  „Ungültiger Zeitraum.“. A4 hoch; `EUER_JJJJ.pdf` (volles Kalenderjahr) sonst `EUER_von_bis.pdf`. Hinweis: kein amtliches Formular.
 
 ## Summen- und Saldenliste
 
@@ -308,7 +313,7 @@
 - **Laufzeit:** Sätze werden in SQL nach dem gruppiert, was ihre Lesart bestimmt, und je Gruppe einmal gebucht (`book_group`, linear) – nie
   eine Zeile je Satz in Python. Bei Summe über 2^63 Minor Units rechnet `reporting._sum_groups` dieselbe Abfrage in Python (jeder andere
   Datenbankfehler geht weiter). Ein Name, der kein Text ist, wird als Text gelesen (`_name_text`).
-- PDF: A4 quer, `parse_year`/`parse_month`, `Summen_und_Salden_JJJJ-MM.pdf`. Fester Hinweis: ohne Zusicherung der Richtigkeit. **Diese Regeln
+- PDF: A4 quer, `read_month`, `Summen_und_Salden_JJJJ-MM.pdf`. Fester Hinweis: ohne Zusicherung der Richtigkeit. **Diese Regeln
   nicht still ändern.**
 - **CSV:** je Konto und Gruppe die sechs Werte immer als Zahl, Salden als Betrag mit eigenem Kennzeichen S/H, am Ende die Gesamtsumme;
   Hinweise und Bankabgleich nur auf Seite und PDF.
@@ -356,7 +361,7 @@
   Kasse als `Account_ID`, Spiegel alter Art, Rundungsrest) und jede aufgehende Konstellation („6260 an Bank“, „6815 an 0520“, Abgang über
   1460, Umbuchung unter einer Bankbewegung) ist festgehalten, was dort landet. **Diese Erwartungen nicht lockern** – ändert sich ein Wert,
   ist die Ursache zu klären.
-- Seite: Skript nur `var`/`function` mit Präfix `liq`, vorhandene Klassen (`bwaTable` …), Zeilen mit Konten aufklappbar. Fester Hinweis:
+- Seite: vorhandene Klassen (`bwaTable` …), Zeilen mit Konten aufklappbar. Fester Hinweis:
   „Aus den Buchungen dieser App gerechnet. Keine Steuerberatung; ersetzt nicht die Auswertung eines Steuerbüros.“ PDF: A4 quer,
   `Liquiditaet_JJJJ-MM.pdf` (`…_Monat_Jahr.pdf`), auf Wunsch mit Kontennachweis, Textblock zur Abstimmung. Die Routen stehen in keiner der
   Mengen `_ACTION_PATHS`, `_JSON_PATHS`, `_LOCK_FREE_ROUTES`.
@@ -427,7 +432,7 @@
   1. Ein gesetztes Datum gilt (`ORIGIN_SET`), auch nach der Zahlung und ohne Grenze davor.
   2. Sonst das Datum der Belege (`ORIGIN_DOCUMENT`): betrachtet wird EINE Ebene (`document_dates_of`): die Belege des Satzes selbst (`BookingDocuments` mit `RelationType` `receipt` oder `invoice`,
      `DOCUMENT_RELATIONS`); hat der Satz keinen solchen Beleg, die seiner Bankbewegung. Hat der Satz Belege, aber keinen mit lesbarem Datum, bleibt es bei seinen – die Belege der Bankbewegung treten nie an ihre Stelle.
-     Lesbar ist ein Datum in derselben strengen Form wie das gesetzte (`_strict_day`, `invoice_versions.is_iso_date`: ein Kalendertag `JJJJ-MM-TT` im Jahr 1900 bis 2200 – `0026-03-05` und `2026-3-5` sind keines; ein Beleg ohne Datum hat auch keines).
+     Lesbar ist ein Datum in derselben strengen Form wie das gesetzte (`dates.iso_day`: ein Kalendertag `JJJJ-MM-TT` im Jahr 1900 bis 2200 – `0026-03-05` und `2026-3-5` sind keines; ein Beleg ohne Datum hat auch keines).
      Es gilt nur, wenn JEDER betrachtete Beleg ein lesbares Datum hat – ein einziger unlesbarer genügt, denn er kann der maßgebliche sein (die vorsichtige Seite) –, alle diese Daten gleich sind und dieses Datum weder nach dem Zahlungsdatum noch mehr als
      `DOCUMENT_MAX_AGE_DAYS` = 366 Tage davor liegt – `Documents.Date` kann der Tag des Uploads sein, ein Datum nach der Zahlung verschiebt die Vorsteuer nie von selbst nach hinten, und ein
      viel älteres ist meist ein Tippfehler oder ein alter Beleg, den jemand später zugeordnet hat. Zahlungsdatum = Datum der Bankbewegung, bei einem Satz ohne Bankbewegung sein eigenes
@@ -486,7 +491,7 @@
   `input_other_rate` und `tax_account` steht nichts (die Bestände entstehen über Wege der App); Zahl und Summe der unstimmigen Bankbewegungen sind die von `find_unbalanced_splits` über
   denselben Zeitraum; `form_tax` von 81 und 86 ist genau `base_whole` × 19 bzw. 7 % (ein ganzer Cent-Betrag), Kz 83 = `form_vat_total` − Kz 66, und `|vat_total − form_vat_total|` bleibt unter
   0,26 € plus 0,02 € je Satz in 81 und 86 (die Basis weicht je Satz um weniger als einen vollen Euro ab, dazu die Toleranz der Zuordnung).
-- **Seite:** vorhandene Klassen (`bwaTable`, `reportTable`, `group-row`, `child-row` …), Skript nur `var`/`function` mit Präfix `ustva`; Konten aufklappbar; die gebuchte Umsatzsteuer und die
+- **Seite:** vorhandene Klassen (`bwaTable`, `reportTable`, `group-row`, `child-row` …); Konten aufklappbar; die gebuchte Umsatzsteuer und die
   Rundungsdifferenz (`LABEL_VAT_BOOKED`, `LABEL_ROUNDING_DIFFERENCE`) sind zwei einfache Zeilen direkt unter der Summe (ohne Klasse, weder aufklappbar noch versteckt); die Auswahl „Anmeldezeitraum“ steht im
   Inhalt (GET-Formular mit `from`/`to`), nie in der Menüzeile. Unter „Nicht zugeordnet“ stehen hinter den Gründen die Zeilen der Bankbewegungen ohne Satz und der Bankbewegungen, deren Buchungssätze nicht den Betrag ergeben (Zahl und
   Netto bzw. Summe der Reste, ohne Steuer, nicht in der Summe). Hinweise: Zeitraum noch nicht abgelaufen (Ende nach heute), Posten unter „Nicht zugeordnet“, Bankbewegungen

@@ -67,6 +67,7 @@ from money import fmt_eur, from_minor
 from .invoice_payments import (NO_REVENUE_COA, PAYMENT_ROW_COLUMNS, RECEIVABLE_STATUSES, SMALL_BUSINESS_REVENUE_NUMBERS, STORNO_KIND,
                                has_mixed_rates, next_payment_status, settled_sql, small_business_revenue_number, uses_small_business_rule)
 from .invoice_versions import is_iso_date
+from .matching import DETACH_ENTRY_SQL
 from .reporting import is_income_account
 
 # Auf diese Status baut die Reparatur eine Zuordnung neu auf; 'partial' ist der Alt-Wert von 'partial_payment'
@@ -338,10 +339,7 @@ class InvoiceRepairMixin:
                 f'Doppelte Zuordnung #{payment_id} zu Bewegung #{booking_id} ({_euro(amount)}) wird entfernt; '
                 f'Zuordnung #{keep_id} bleibt.'))
         if detach:                                                                     # B
-            sql = ("UPDATE Bookings SET ParentBooking_ID = NULL, "
-                   "Status = CASE WHEN Status = 'resolved' THEN NULL ELSE Status END WHERE ID = ?")
-            conn.execute(sql, (detach[0],))
-            tx.log.append((sql, (detach[0],), 'Rebuild: detach receivable'))
+            tx.write(DETACH_ENTRY_SQL, (detach[0],), 'Rebuild: detach receivable')
             amount = conn.execute('SELECT Amount FROM Bookings WHERE ID = ?', (detach[0],)).fetchone()[0]
             actions.append(RebuildAction(
                 'detach', None, detach[1], amount,

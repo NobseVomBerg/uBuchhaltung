@@ -276,6 +276,32 @@ def _customer_filter_select(db: Database, customers, entries, selected, person_i
 NO_PERSON = 'Es gibt noch keine Person für die Arbeitszeit. Bitte unter Stammdaten anlegen.'
 
 
+def person_and_period(persons, person_id, date_from, date_to):
+    """Wen und was eine Seite unter „Zeiten“ zeigt: ``(Person, von, bis)`` – eine gültige ID, sonst die erste Person; ohne Zeitraum der laufende Monat."""
+    person_ids = [p[0] for p in persons]
+    if person_id not in person_ids:
+        person_id = person_ids[0] if person_ids else None
+    if not date_from or not date_to:
+        today = datetime.date.today()
+        date_from = f'{today.year}-{today.month:02d}-01'
+        date_to = f'{today.year}-{today.month:02d}-{calendar.monthrange(today.year, today.month)[1]:02d}'
+    return person_id, date_from, date_to
+
+
+def page_query(person_id, date_from, date_to):
+    """Person und Zeitraum einer Seite unter „Zeiten“ für die Adresse. Der Zeitraum kommt aus Adresse oder Cookie: In Adressen (auch innerhalb von
+    JavaScript-Zeichenketten) steht er prozentkodiert, in HTML-Attributen maskiert."""
+    return f'?person={person_id}&from={quote(date_from, safe="")}&to={quote(date_to, safe="")}'
+
+
+def person_select(label, path, persons, person_id, date_from, date_to):
+    """Die Auswahl der Person in der zweiten Menüzeile; ein Wechsel lädt die Seite ``path`` mit demselben Zeitraum."""
+    options = ''.join(f'<option value="{p[0]}" {"selected" if p[0] == person_id else ""}>{_html.escape(p[3] or f"ID {p[0]}")}</option>' for p in persons)
+    return (f'<label>{label}</label> '
+            f"<select data-shown onchange=\"window.location.href='{path}?person=' + this.value "
+            f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{options}</select>")
+
+
 def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
                   edit_id=None, error_msg=None, customer=CUSTOMER_ALL, saved=None):
     """Arbeitszeiten-Seite rendern.
@@ -285,18 +311,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     Monatsansicht. ``saved``: der Tag eines eben gespeicherten Eintrags, der nicht in der Liste steht (``saved_note``)."""
     persons = _persons(db, db.fetch_worktime_persons())
 
-    # Personenauswahl absichern: gültige ID oder erste Person
-    person_ids = [p[0] for p in persons]
-    if person_id not in person_ids:
-        person_id = person_ids[0] if person_ids else None
-
-    # Zeitraum-Defaults (aktueller Monat), falls nicht gesetzt
-    today = datetime.date.today()
-    if not date_from or not date_to:
-        last = calendar.monthrange(today.year, today.month)[1]
-        date_from = f'{today.year}-{today.month:02d}-01'
-        date_to = f'{today.year}-{today.month:02d}-{last:02d}'
-
+    person_id, date_from, date_to = person_and_period(persons, person_id, date_from, date_to)
     d_from = datetime.date.fromisoformat(date_from)
     d_to = datetime.date.fromisoformat(date_to)
     single_month = (d_from.year == d_to.year and d_from.month == d_to.month)
@@ -313,29 +328,15 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
     entries = [e for e in all_entries if entry_matches_customer(e, customer)]
     filter_text = '' if customer == CUSTOMER_ALL else str(customer)
 
-    # Der Zeitraum kommt aus Adresse oder Cookie: In Adressen (auch innerhalb von
-    # JavaScript-Zeichenketten) steht er prozentkodiert, in HTML-Attributen maskiert.
-    def qs(pid=None, df=None, dt=None):
-        pid = person_id if pid is None else pid
-        df = date_from if df is None else df
-        dt = date_to if dt is None else dt
-        return f'?person={pid}&from={quote(df, safe="")}&to={quote(dt, safe="")}{customer_query(customer)}'
+    here = page_query(person_id, date_from, date_to) + customer_query(customer)
 
     # ── Kopfbereiche ─────────────────────────────────────────────────────────
     s = Header1('worktime')
 
     # Header2: Personen-Filter (setzt den Kundenfilter zurück) und Kunden-Filter
-    person_opts = ''
-    for p in persons:
-        sel = 'selected' if p[0] == person_id else ''
-        person_opts += f'<option value="{p[0]}" {sel}>{_html.escape(p[3] or f"ID {p[0]}")}</option>'
-    person_select = (
-        '<label>👤 Person:</label> '
-        f"<select data-shown onchange=\"window.location.href='/worktime?person=' + this.value "
-        f"+ '&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}'\">{person_opts}</select>"
-    )
+    select = person_select('👤 Person:', '/worktime', persons, person_id, date_from, date_to)
     customer_select = _customer_filter_select(db, customers, all_entries, customer, person_id, date_from, date_to)
-    s += Header2(zeiten_submenu('worktime') + ' &nbsp; ' + person_select + ' &nbsp; ' + customer_select)
+    s += Header2(zeiten_submenu('worktime') + ' &nbsp; ' + select + ' &nbsp; ' + customer_select)
 
     # Header3: zentraler Zeitraum-Filter (Von/Bis + Jahr + Monat inkl. Monats-
     # Toggle). Person und – wenn gesetzt – Kundenfilter werden als Zusatzparameter mitgeführt.
@@ -395,7 +396,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
             f'<a href="#" class="action-icon" title="Bearbeiten" '
             f'onclick="wtEditFromRow(this); return false;">&#9998;</a> '
             f'<a href="javascript:void(0);" class="action-icon delete-icon" title="Löschen" '
-            f"onclick=\"appConfirmPost('/worktime/delete{qs()}&id={e[0]}', 'Eintrag wirklich löschen?')\">"
+            f"onclick=\"appConfirmPost('/worktime/delete{here}&id={e[0]}', 'Eintrag wirklich löschen?')\">"
             f'&#128465;</a>'
             f'</td></tr>'
         )
@@ -469,7 +470,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
         'customerCity': customer_city,
         'ownCity': own_city,
         'template': template,
-        'today': today.isoformat(),
+        'today': datetime.date.today().isoformat(),
         'pdfBase': (f'/worktime/pdf?person={person_id}&from={quote(date_from, safe="")}&to={quote(date_to, safe="")}'
                     f'{customer_query(customer)}'),
         # das ZIP ist immer „je Kunde“: derselbe Zeitraum, nie der Kundenfilter der Seite

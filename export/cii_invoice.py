@@ -11,12 +11,11 @@ Rechnung (BT-81), mit dem Konto nur bei der Überweisung (58). Kundendaten werde
 XML-Serializer der Standardbibliothek escaped; Steuerzeichen, die in XML 1.0
 nicht vorkommen dürfen, werden vorher entfernt.
 """
-import re
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 
 from money import format_plain
-from .einvoice_model import EInvoice, Party, payment_terms_text
+from .einvoice_model import ILLEGAL_XML, EInvoice, Party, payment_terms_text, price_text, quantity_text
 
 NS = {
     'rsm': 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100',
@@ -27,11 +26,10 @@ NS = {
 GUIDELINE_EN16931 = 'urn:cen.eu:en16931:2017'
 
 _RSM, _RAM, _UDT, _QDT = (f'{{{NS[k]}}}' for k in ('rsm', 'ram', 'udt', 'qdt'))
-_ILLEGAL_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]')
 
 
 def _clean(text) -> str:
-    return _ILLEGAL_XML.sub('', str(text))
+    return ILLEGAL_XML.sub('', str(text))
 
 
 def _sub(parent, ns, tag, text=None, **attrib):
@@ -39,20 +37,6 @@ def _sub(parent, ns, tag, text=None, **attrib):
     if text is not None:
         el.text = _clean(text)
     return el
-
-
-def _amt(minor, dp=2):
-    return format_plain(minor, dp)
-
-
-def _price(minor):
-    """Einzelpreis: mindestens 2, höchstens 4 Nachkommastellen."""
-    whole, _, frac = format_plain(minor, 4).rstrip('0').partition('.')
-    return f'{whole}.{frac.ljust(2, "0")}'
-
-
-def _qty(q: Decimal) -> str:
-    return f'{q:f}' if q != q.to_integral() else f'{int(q)}'
 
 
 def _rate(r: Decimal) -> str:
@@ -132,16 +116,16 @@ def build_cii(inv: EInvoice) -> bytes:
         _sub(_sub(item, _RAM, 'SpecifiedTradeProduct'), _RAM, 'Name', ln.name)
         agreement = _sub(item, _RAM, 'SpecifiedLineTradeAgreement')
         _sub(_sub(agreement, _RAM, 'NetPriceProductTradePrice'),
-             _RAM, 'ChargeAmount', _price(ln.unit_price))
+             _RAM, 'ChargeAmount', price_text(ln.unit_price))
         delivery = _sub(item, _RAM, 'SpecifiedLineTradeDelivery')
-        _sub(delivery, _RAM, 'BilledQuantity', _qty(ln.quantity), unitCode=ln.unit_code)
+        _sub(delivery, _RAM, 'BilledQuantity', quantity_text(ln.quantity), unitCode=ln.unit_code)
         settlement = _sub(item, _RAM, 'SpecifiedLineTradeSettlement')
         tax = _sub(settlement, _RAM, 'ApplicableTradeTax')
         _sub(tax, _RAM, 'TypeCode', 'VAT')
         _sub(tax, _RAM, 'CategoryCode', ln.tax_category)
         _sub(tax, _RAM, 'RateApplicablePercent', _rate(ln.tax_rate))
         _sub(_sub(settlement, _RAM, 'SpecifiedTradeSettlementLineMonetarySummation'),
-             _RAM, 'LineTotalAmount', _amt(ln.net))
+             _RAM, 'LineTotalAmount', format_plain(ln.net))
 
     agreement = _sub(trade, _RAM, 'ApplicableHeaderTradeAgreement')
     if inv.buyer_reference:
@@ -171,11 +155,11 @@ def build_cii(inv: EInvoice) -> bytes:
         _sub(_sub(settle, _RAM, 'SpecifiedTradeSettlementPaymentMeans'), _RAM, 'TypeCode', inv.payment_means)
     for t in inv.tax_breakdown:
         tax = _sub(settle, _RAM, 'ApplicableTradeTax')
-        _sub(tax, _RAM, 'CalculatedAmount', _amt(t.amount))
+        _sub(tax, _RAM, 'CalculatedAmount', format_plain(t.amount))
         _sub(tax, _RAM, 'TypeCode', 'VAT')
         if t.exemption_reason:
             _sub(tax, _RAM, 'ExemptionReason', t.exemption_reason)
-        _sub(tax, _RAM, 'BasisAmount', _amt(t.basis))
+        _sub(tax, _RAM, 'BasisAmount', format_plain(t.basis))
         _sub(tax, _RAM, 'CategoryCode', t.category)
         _sub(tax, _RAM, 'RateApplicablePercent', _rate(t.rate))
     if inv.service_end:                                        # BG-14; im Schema nach den Steueraufschlüsselungen, vor den Zahlungsbedingungen
@@ -191,15 +175,15 @@ def build_cii(inv: EInvoice) -> bytes:
             _date(terms, 'DueDateDateTime', inv.due_date)
     t = inv.totals
     summ = _sub(settle, _RAM, 'SpecifiedTradeSettlementHeaderMonetarySummation')
-    _sub(summ, _RAM, 'LineTotalAmount', _amt(t.line_total))
-    _sub(summ, _RAM, 'TaxBasisTotalAmount', _amt(t.tax_basis))
-    _sub(summ, _RAM, 'TaxTotalAmount', _amt(t.tax_total), currencyID=cur)
+    _sub(summ, _RAM, 'LineTotalAmount', format_plain(t.line_total))
+    _sub(summ, _RAM, 'TaxBasisTotalAmount', format_plain(t.tax_basis))
+    _sub(summ, _RAM, 'TaxTotalAmount', format_plain(t.tax_total), currencyID=cur)
     if t.rounding:                                             # BT-114; im Schema zwischen Steuer und Gesamtbetrag
-        _sub(summ, _RAM, 'RoundingAmount', _amt(t.rounding))
-    _sub(summ, _RAM, 'GrandTotalAmount', _amt(t.grand_total))
+        _sub(summ, _RAM, 'RoundingAmount', format_plain(t.rounding))
+    _sub(summ, _RAM, 'GrandTotalAmount', format_plain(t.grand_total))
     if t.prepaid:
-        _sub(summ, _RAM, 'TotalPrepaidAmount', _amt(t.prepaid))
-    _sub(summ, _RAM, 'DuePayableAmount', _amt(t.payable))
+        _sub(summ, _RAM, 'TotalPrepaidAmount', format_plain(t.prepaid))
+    _sub(summ, _RAM, 'DuePayableAmount', format_plain(t.payable))
     if inv.preceding_invoice_number:                           # BG-3: Bezug auf die Ursprungsrechnung (Gutschrift)
         reference = _sub(settle, _RAM, 'InvoiceReferencedDocument')   # im Schema nach der Summenbildung
         _sub(reference, _RAM, 'IssuerAssignedID', inv.preceding_invoice_number)

@@ -5,6 +5,7 @@
 POST request handlers for form submissions
 """
 import contextlib
+import functools
 import itertools
 import os
 import re
@@ -1744,17 +1745,19 @@ def _iban_refusal(db, iban, account_id=None):
     return None
 
 
+def _bank_account_form(post_data):
+    """Die Felder eines Zahlungskontos: ``(Bezeichnung, Inhaber, IBAN, BIC, Bank, Konto im Kontenrahmen, lesbar)`` – ``lesbar`` ist ``False``, wenn das Konto im
+    Kontenrahmen ausgefüllt, aber keine Nummer ist."""
+    skr_raw = post_data.get("skr_account", [""])[0]
+    skr_account = _form_int(skr_raw, 1, 99999)
+    return (*(post_data.get(key, [""])[0] for key in ("name", "holder", "iban", "bic", "bank_name")), skr_account, skr_account is not None or not skr_raw.strip())
+
+
 def handle_add_bankaccount(db: Database, post_data):
     """Handle adding new bank account. Ein neues Konto ist ein reines Geschäftskonto, solange das Formular nichts anderes sagt. Die
     Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``), eine IBAN muss stimmen (``_iban_refusal``)."""
-    name = post_data.get("name", [""])[0]
-    holder = post_data.get("holder", [""])[0]
-    iban = post_data.get("iban", [""])[0]
-    bic = post_data.get("bic", [""])[0]
-    bank_name = post_data.get("bank_name", [""])[0]
-    skr_raw = post_data.get("skr_account", [""])[0]
-    skr_account = _form_int(skr_raw, 1, 99999)
-    if skr_raw.strip() and skr_account is None:
+    name, holder, iban, bic, bank_name, skr_account, readable = _bank_account_form(post_data)
+    if not readable:
         return 303, f"/masterdata/bankaccounts?error={quote(SKR_ACCOUNT_ERROR, safe='')}"
     with _BANK_ACCOUNT_LOCK:                        # prüfen und anlegen gehören zusammen
         refusal = _account_name_refusal(db, name)
@@ -1778,14 +1781,8 @@ def handle_update_bankaccount(db: Database, post_data):
     account_id = _form_id(post_data.get("id", [""])[0])
     if account_id is None:
         return 400, INVALID_REQUEST
-    name = post_data.get("name", [""])[0]
-    holder = post_data.get("holder", [""])[0]
-    iban = post_data.get("iban", [""])[0]
-    bic = post_data.get("bic", [""])[0]
-    bank_name = post_data.get("bank_name", [""])[0]
-    skr_raw = post_data.get("skr_account", [""])[0]
-    skr_account = _form_int(skr_raw, 1, 99999)
-    if skr_raw.strip() and skr_account is None:
+    name, holder, iban, bic, bank_name, skr_account, readable = _bank_account_form(post_data)
+    if not readable:
         return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(SKR_ACCOUNT_ERROR, safe='')}"
     with _BANK_ACCOUNT_LOCK:                        # prüfen und ändern gehören zusammen (auch der gespeicherte Stand wird darin gelesen)
         current = db.get_account_by_id(account_id)
@@ -3503,27 +3500,23 @@ def _article_error_location(message):
     return f"/masterdata/articles?error={quote(message)}"
 
 
-@once_per_mask
-def handle_add_article(db: Database, post_data):
-    """Handle adding a new article"""
-    name = post_data.get('name', [''])[0]
-    unit = post_data.get('unit', ['Stk.'])[0]
+def _article_form(post_data):
+    """Die Felder eines Artikels, wie ``insert_article`` und ``update_article`` sie nehmen – ``None`` bei einem Preis oder Satz, der sich nicht lesen lässt."""
     unit_price = _finite_number(post_data.get('unit_price', ['0'])[0], 0.0)
     tax_rate = _finite_number(post_data.get('tax_rate', ['19'])[0], 19.0)
     if unit_price is None or tax_rate is None:
+        return None
+    return {'name': post_data.get('name', [''])[0], 'unit': post_data.get('unit', ['Stk.'])[0], 'unit_price': unit_price, 'tax_rate': tax_rate,
+            'description': post_data.get('description', [''])[0], 'active': 1 if 'active' in post_data else 0}
+
+
+@once_per_mask
+def handle_add_article(db: Database, post_data):
+    """Handle adding a new article"""
+    fields = _article_form(post_data)
+    if fields is None:
         return 303, _article_error_location(ARTICLE_NUMBER_ERROR)
-    description = post_data.get('description', [''])[0]
-    active = 1 if 'active' in post_data else 0
-    
-    db.insert_article(
-        name=name,
-        unit=unit,
-        unit_price=unit_price,
-        tax_rate=tax_rate,
-        description=description,
-        active=active
-    )
-    
+    db.insert_article(**fields)
     return 303, "/masterdata/articles"
 
 def handle_update_article(db: Database, post_data):
@@ -3534,25 +3527,10 @@ def handle_update_article(db: Database, post_data):
     gone = _gone(db, article=article_id)
     if gone:
         return 303, _article_error_location(f'{gone} {NOTHING_SAVED}')
-    name = post_data.get('name', [''])[0]
-    unit = post_data.get('unit', ['Stk.'])[0]
-    unit_price = _finite_number(post_data.get('unit_price', ['0'])[0], 0.0)
-    tax_rate = _finite_number(post_data.get('tax_rate', ['19'])[0], 19.0)
-    if unit_price is None or tax_rate is None:
+    fields = _article_form(post_data)
+    if fields is None:
         return 303, _article_error_location(ARTICLE_NUMBER_ERROR)
-    description = post_data.get('description', [''])[0]
-    active = 1 if 'active' in post_data else 0
-    
-    db.update_article(
-        article_id=article_id,
-        name=name,
-        unit=unit,
-        unit_price=unit_price,
-        tax_rate=tax_rate,
-        description=description,
-        active=active
-    )
-    
+    db.update_article(article_id=article_id, **fields)
     return 303, "/masterdata/articles"
 
 
@@ -3931,53 +3909,33 @@ def handle_invoice_rebuild_payments(db, post_body: bytes):
     return result.code, json.dumps(body)
 
 
-def _search_query(qs):
-    """Suchbegriff und Zahl der Treffer aus der Adresse einer Suche: ``(q, limit)``. ``q`` ohne Leerraum am Rand, höchstens
-    ``SEARCH_MAX_LENGTH`` Zeichen – ein längerer Begriff ergibt ``(None, None)``. ``limit`` von 1 bis ``SEARCH_LIMIT_MAX``; fehlt
-    er oder ist er ungültig, gilt ``SEARCH_LIMIT_DEFAULT`` (wie ein Filter: ungültig heißt „nicht angegeben“)."""
+def _search_answer(qs, find):
+    """Die Antwort einer Suche (``?q=…[&limit=…]``), rein lesend: ``(Status, JSON)``. ``q`` ohne Leerraum am Rand; ein Begriff über
+    ``SEARCH_MAX_LENGTH`` Zeichen ergibt 400 mit Klartext. ``limit`` von 1 bis ``SEARCH_LIMIT_MAX``; fehlt er oder ist er ungültig, gilt
+    ``SEARCH_LIMIT_DEFAULT`` (wie ein Filter: ungültig heißt „nicht angegeben“). ``find(Text, Datumsanfang, Betrag, limit)`` liefert die Treffer."""
     q = qs.get('q', [''])[0].strip()
     if len(q) > receipt_links.SEARCH_MAX_LENGTH:
-        return None, None
+        return 400, json.dumps({'success': False, 'error': receipt_links.SEARCH_TOO_LONG})
     limit = _form_int(qs.get('limit', [''])[0], 1, SEARCH_LIMIT_MAX) or receipt_links.SEARCH_LIMIT_DEFAULT
-    return q, limit
+    try:
+        return 200, json.dumps({'success': True, 'results': find(*receipt_links.search_terms(q), limit)})
+    except Exception:
+        import traceback
+        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
+        return 500, json.dumps({'success': False, 'error': receipt_links.SEARCH_FAILED})
 
 
 def handle_receipt_search(db, qs):
-    """Belege suchen (``GET /receipts/search?q=…[&limit=…]``), rein lesend: Nummer, Dateiname, Info, Datum. Die Antwort nennt je
-    Beleg nie einen Pfad (``receipt_links.receipt_payload``). Ein zu langer Begriff: 400 mit Klartext.
-
-    Returns tuple: (status_code, json_body)
-    """
-    q, limit = _search_query(qs)
-    if q is None:
-        return 400, json.dumps({'success': False, 'error': receipt_links.SEARCH_TOO_LONG})
-    try:
-        text, date_prefix, _amount = receipt_links.search_terms(q)
-        rows = db.search_receipts(text, date_prefix, limit)
-        return 200, json.dumps({'success': True, 'results': [receipt_links.receipt_payload(row) for row in rows]})
-    except Exception:
-        import traceback
-        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
-        return 500, json.dumps({'success': False, 'error': receipt_links.SEARCH_FAILED})
+    """Belege suchen (``GET /receipts/search``): Nummer, Dateiname, Info, Datum. Die Antwort nennt je Beleg nie einen Pfad
+    (``receipt_links.receipt_payload``)."""
+    return _search_answer(qs, lambda text, date_prefix, _amount, limit: [
+        receipt_links.receipt_payload(row) for row in db.search_receipts(text, date_prefix, limit)])
 
 
 def handle_booking_search(db, qs):
-    """Buchungen suchen (``GET /transactions/search?q=…[&limit=…]``), rein lesend: Empfänger, Verwendungszweck, Beleg-Nr., Betrag,
-    Datum. Ein zu langer Begriff: 400 mit Klartext.
-
-    Returns tuple: (status_code, json_body)
-    """
-    q, limit = _search_query(qs)
-    if q is None:
-        return 400, json.dumps({'success': False, 'error': receipt_links.SEARCH_TOO_LONG})
-    try:
-        text, date_prefix, amount_minor = receipt_links.search_terms(q)
-        rows = db.search_bookings(text, date_prefix, amount_minor, limit)
-        return 200, json.dumps({'success': True, 'results': [receipt_links.booking_payload(row) for row in rows]})
-    except Exception:
-        import traceback
-        traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
-        return 500, json.dumps({'success': False, 'error': receipt_links.SEARCH_FAILED})
+    """Buchungen suchen (``GET /transactions/search``): Empfänger, Verwendungszweck, Beleg-Nr., Betrag, Datum."""
+    return _search_answer(qs, lambda text, date_prefix, amount_minor, limit: [
+        receipt_links.booking_payload(row) for row in db.search_bookings(text, date_prefix, amount_minor, limit)])
 
 
 def handle_receipt_suggestions(db, document_id):
@@ -4166,7 +4124,7 @@ def handle_invoice_cancel(post_body: bytes):
     hints = ([] if storno.counter_booked else [NO_COUNTER_BOOKING_HINT]) + ([SKONTO_TAKEN_BACK_HINT] if had_skonto else [])
     if hints:
         result['hint'] = ' '.join(hints)
-    warning = _generate_storno_documents(db, storno.storno_id)
+    warning = _generate_new_documents(db, storno.storno_id, 'Die Stornorechnung ist gespeichert', 'das Dokument')
     if warning:
         result['warning'] = warning
     if reissue:
@@ -4220,21 +4178,20 @@ def document_message(result, retry=''):
 RETRY_DOCUMENTS = 'Bitte „PDF + E-Rechnung“ ausführen.'
 
 
-def _generate_storno_documents(db, storno_id):
-    """Nach dem Stornieren das PDF (+ XML) der Stornorechnung erzeugen. Returns einen Warntext, falls das nicht
-    gelang; „PDF + E-Rechnung“ erzeugt die fehlende Datei dann (eine eingefrorene Rechnung ohne abgelegtes PDF
-    darf erzeugt werden)."""
+def _generate_new_documents(db, invoice_id, saved, document):
+    """Nach dem Stornieren oder Berichtigen das PDF (+ XML) erzeugen. Returns einen Warntext, falls das nicht gelang: ``saved`` („Die Stornorechnung ist
+    gespeichert“) und was mit ``document`` („das Dokument“) ist; „PDF + E-Rechnung“ erzeugt die fehlende Datei dann (eine eingefrorene Rechnung ohne
+    abgelegtes PDF darf erzeugt werden)."""
     from export.invoice_files import generate_invoice_documents
     try:
-        result = generate_invoice_documents(db, storno_id, overwrite_sent=True)
+        result = generate_invoice_documents(db, invoice_id, overwrite_sent=True)
     except Exception as e:
         import traceback
-        print(f"Error generating documents for credit note {storno_id}: {e}")
+        print(f"Error generating documents for invoice {invoice_id}: {e}")
         traceback.print_exc()
-        return ('Die Stornorechnung ist gespeichert, aber das Dokument konnte nicht erstellt werden – '
-                'bitte „PDF + E-Rechnung“ ausführen.')
+        return f'{saved}, aber {document} konnte nicht erstellt werden – bitte „PDF + E-Rechnung“ ausführen.'
     message = document_message(result, RETRY_DOCUMENTS)
-    return f'Die Stornorechnung ist gespeichert, aber: {message}' if message else None
+    return f'{saved}, aber: {message}' if message else None
 
 
 def _ensure_sent_documents(db, invoice_id, current_status, new_status):
@@ -4980,6 +4937,53 @@ def _check_skonto(invoice_date, due_date, days, percent, gross):
         raise _SaveRefused(SKONTO_AFTER_DUE_MESSAGE)
 
 
+def _document_totals(db, data, items):
+    """Was eine Rechnung und ein Angebot gleich rechnen: ``(Kopffelder, Positionen)``. Die Summen rechnet der Server exakt neu – den net/tax/gross-Werten
+    der Maske wird bewusst nicht vertraut; ohne Umsatzsteuerausweis (§ 19 UStG) ist Brutto = Netto. Kopfsatz, Sätze der Positionen, das Kennzeichen „Steuersatz
+    je Position“ und die Momentaufnahmen eines Steuersatzes aus den Stammdaten prüft ``_tax_fields``."""
+    stored_tax_rate, mixed, item_rates, snapshots = _tax_fields(db, data, items)
+    net_amount, tax_amount, gross_amount, line_nets = recompute_invoice_totals(
+        [{**item, 'taxRate': rate} for item, rate in zip(items, item_rates)],
+        Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
+        snapshots)
+    totals = {
+        'tax_category': 'S',
+        'tax_rate': stored_tax_rate,          # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
+        'mixed_tax_rates': mixed,
+        'sum_net': net_amount,
+        'tax_amount': tax_amount,
+        'sum_gross': gross_amount,
+        'amount_due': gross_amount,           # vor dem Versenden gibt es keine Zahlung; danach rechnet es die Zahlungslogik
+    }
+    return totals, [{
+        'position': item.get('position'),
+        'article_id': None,
+        'description': item.get('description'),
+        'quantity': item.get('quantity'),
+        'unit': item.get('unit', 'C62'),      # C62 = Stück
+        'price_per_unit': item.get('unitPrice'),
+        'total_net': line_nets[idx],
+        'tax_category': 'S',
+        'tax_rate': item_rates[idx],
+        **(snapshots[idx] or {}),             # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
+    } for idx, item in enumerate(items)]
+
+
+def _document_parties(db, data, frozen=False):
+    """Die eigene Firma und der Kunde im Kopf eines Belegs, wie die Kontakte sie jetzt nennen; eine eingefrorene Rechnung (``frozen``) behält die Anschrift des Kunden.
+    Die IDs streng (``_contact_id``): ``true`` ist nicht der Kontakt 1."""
+    customer_id = _contact_id(data, 'customerId')
+    customer = db.get_contact_by_id(customer_id) if customer_id else None
+    if not customer:
+        raise _SaveRefused('Kunde nicht gefunden')
+    own_company_id = _contact_id(data, 'ownCompanyId')
+    own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
+    if not own_company:
+        raise _SaveRefused('Eigene Firma nicht gefunden')
+    return {'own_company_id': own_company_id, **seller_snapshot(own_company), 'customer_id': customer_id,
+            **({} if frozen else buyer_snapshot(customer)), 'buyer_vat_id': document_tax_id(customer)}
+
+
 def _invoice_fields(db, data, stored):
     """Kopf und Positionen aus dem Formular: ``(invoice_data, item_rows)``, Summen serverseitig
     exakt neu berechnet. Fehlt etwas, :class:`_SaveRefused`. Skonto-Tage, Skonto-Prozent und Bankverbindung stehen als NULL oder
@@ -5033,36 +5037,17 @@ def _invoice_fields(db, data, stored):
             raise _SaveRefused(str(invalid), 400) from None
         _check_optional_day(due_date, DUE_DATE_INVALID)
 
-    # Phase 2: Summen serverseitig exakt neu berechnen – den vom Client
-    # gelieferten net/tax/gross-Werten wird bewusst nicht vertraut. Bei
-    # Kleinunternehmer (§19) wird ohne Steuer gerechnet (Brutto = Netto).
-    # Die Sätze der Positionen prüft ``_tax_fields`` (auch der Kopfsatz, das Kennzeichen „Steuersatz je Position“ und die Momentaufnahmen eines
-    # Steuersatzes aus den Stammdaten kommen von dort).
-    stored_tax_rate, mixed, item_rates, snapshots = _tax_fields(db, data, items)
-    net_amount, tax_amount, gross_amount, line_nets = recompute_invoice_totals(
-        [{**item, 'taxRate': rate} for item, rate in zip(items, item_rates)],
-        Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
-        snapshots)
+    totals, item_rows = _document_totals(db, data, items)
 
     # Skonto: Prozent und Tage zusammen und brauchbar, nur bei positivem Betrag, die Frist nicht nach der Fälligkeit. Eine
     # eingefrorene Rechnung wird nicht geprüft: Ihr Skonto ist gesperrt, und ein Altwert darf sie nicht an einer Berichtigung
     # hindern – ihre Werte gehen so, wie sie kommen, nur in den Vergleich der Sperre (geschrieben werden sie nie). Was eine bearbeitbare
     # Rechnung speichert, sagt ``_skonto_columns``: NULL oder Zahlen.
     if not frozen:
-        _check_skonto(invoice_date, due_date, discount_days, discount_percentage, gross_amount)
+        _check_skonto(invoice_date, due_date, discount_days, discount_percentage, totals['sum_gross'])
         discount_days, discount_percentage = _skonto_columns(discount_days, discount_percentage)
 
-    # Get customer data for invoice – die ID streng (``_contact_id``): ``true`` ist nicht der Kontakt 1
-    customer_id = _contact_id(data, 'customerId')
-    customer = db.get_contact_by_id(customer_id) if customer_id else None
-    if not customer:
-        raise _SaveRefused('Kunde nicht gefunden')
-
-    # Get own company for sender line
-    own_company_id = _contact_id(data, 'ownCompanyId')
-    own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
-    if not own_company:
-        raise _SaveRefused('Eigene Firma nicht gefunden')
+    parties = _document_parties(db, data, frozen)
 
     # Get bank account data
     bank_account_id = _bank_account_id(data)
@@ -5071,11 +5056,7 @@ def _invoice_fields(db, data, stored):
     invoice_data = {
         'invoice_number': invoice_number,
         'invoice_date': invoice_date,
-        'own_company_id': own_company_id,
-        **seller_snapshot(own_company),
-        'customer_id': customer_id,
-        **(buyer_snapshot(customer) if not frozen else {}),
-        'buyer_vat_id': document_tax_id(customer),
+        **parties,
         'buyer_reference': buyer_reference,
         'buyer_route_id': buyer_reference,  # Same as buyer_reference for XRechnung
         'order_number': order_number,
@@ -5089,27 +5070,8 @@ def _invoice_fields(db, data, stored):
         'skonto_percent': discount_percentage,
         'bank_account_id': bank_account_id,
         **bank_snapshot(account),
-        'tax_category': 'S',  # Standard tax
-        'tax_rate': stored_tax_rate,      # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
-        'mixed_tax_rates': mixed,
-        'sum_net': net_amount,
-        'tax_amount': tax_amount,
-        'sum_gross': gross_amount,
-        'amount_due': gross_amount,   # vor dem Versenden gibt es keine Zahlung; danach rechnet es die Zahlungslogik
+        **totals,
     }
-    # Positionen (Positionssumme serverseitig berechnet)
-    item_rows = [{
-        'position': item.get('position'),
-        'article_id': None,  # No article linkage for now
-        'description': item.get('description'),
-        'quantity': item.get('quantity'),
-        'unit': item.get('unit', 'C62'),  # C62 = piece
-        'price_per_unit': item.get('unitPrice'),
-        'total_net': line_nets[idx],
-        'tax_category': 'S',
-        'tax_rate': item_rates[idx],
-        **(snapshots[idx] or {}),             # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
-    } for idx, item in enumerate(items)]
     # Eine eingefrorene Rechnung schreibt weder Kopf noch Positionen: Ihre Werte gehen so, wie sie kommen, in den Vergleich der Sperre (wie das Skonto), damit ein Altwert im Bestand sie nicht
     # als geändert erscheinen lässt. Was eine bearbeitbare Rechnung schreibt, sind Zahlen.
     if not frozen:
@@ -5229,27 +5191,10 @@ def _correct_invoice(db, invoice_id, invoice_data, item_rows, data):
     if correction.corrected:
         result['documentVersion'] = correction.version
         if correction.archived:
-            warning = _generate_corrected_documents(db, invoice_id)
+            warning = _generate_new_documents(db, invoice_id, 'Die Berichtigung ist gespeichert', 'das neue Dokument')
             if warning:
                 result['warning'] = warning
     return invoice_id, result
-
-
-def _generate_corrected_documents(db, invoice_id):
-    """Nach einer Berichtigung das PDF (+ XML) der neuen Fassung erzeugen – die bisherigen liegen in
-    „Fassungen“. Returns einen Warntext, falls das nicht gelang; „PDF + E-Rechnung“ erzeugt die fehlende Datei
-    dann (eine eingefrorene Rechnung ohne abgelegtes PDF darf erzeugt werden)."""
-    from export.invoice_files import generate_invoice_documents
-    try:
-        result = generate_invoice_documents(db, invoice_id, overwrite_sent=True)
-    except Exception as e:
-        import traceback
-        print(f"Error generating documents for corrected invoice {invoice_id}: {e}")
-        traceback.print_exc()
-        return ('Die Berichtigung ist gespeichert, aber das neue Dokument konnte nicht erstellt werden – '
-                'bitte „PDF + E-Rechnung“ ausführen.')
-    message = document_message(result, RETRY_DOCUMENTS)
-    return f'Die Berichtigung ist gespeichert, aber: {message}' if message else None
 
 
 _NOT_NULL_FIELDS = {
@@ -5411,34 +5356,46 @@ def _asset_rate(post_data, method, purchase_date, useful_life, asset=None):
     return (None if kept and asset[ASSET_RATE] is None and rate_bp == DEGRESSIVE_DEFAULT_BP else rate_bp), None
 
 
+def _asset_form(post_data, asset=None):
+    """Die Felder einer Anlage, wie ``insert_asset`` und ``update_asset`` sie nehmen, und der Satz zur ersten fehlenden oder ungültigen Angabe: ``(Felder, Satz)``.
+    Der Browser verlangt sie ebenso; ohne Datum gäbe es keinen AfA-Plan. Ohne Felder (``None``) nennt die Anfrage eine ungültige ID oder AfA-Art – das schickt keine
+    Maske. ``asset``: die gespeicherte Anlage, wenn sie geändert wird (``_asset_rate``)."""
+    ids = _optional_form_ids(*(post_data.get(key, [''])[0] for key in ('asset_category_id', 'coa_id', 'supplier_id', 'document_id')))
+    method = post_data.get('depreciation_method', ['linear'])[0]
+    if ids is None or method not in _ASSET_METHODS:
+        return None, None
+    fields = {key: post_data.get(key, [''])[0].strip() for key in ('name', 'description', 'purchase_date', 'serial_number', 'location', 'notes')}
+    price = _finite_number(post_data.get('purchase_price', ['0'])[0], 0.0)
+    useful_life = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
+    rate_bp, rate_problem = _asset_rate(post_data, method, fields['purchase_date'], useful_life, asset)
+    problem = (ASSET_NAME_ERROR if not fields['name']
+               else PURCHASE_DATE_ERROR if parse_iso_date(fields['purchase_date']) is None
+               else AMOUNT_ERROR if price is None or price < 0
+               else USEFUL_LIFE_ERROR if useful_life is None else rate_problem)
+    return {**fields, **dict(zip(('asset_category_id', 'coa_id', 'supplier_id', 'document_id'), ids)), 'purchase_price': price,
+            'useful_life_years': useful_life, 'depreciation_method': method, 'degressive_rate_bp': rate_bp}, problem
+
+
+def _asset_records_gone(db, fields):
+    """Der Satz zum ersten gewählten Datensatz einer Anlage, den es nicht (mehr) gibt, sonst ``None`` (``_gone``)."""
+    return _gone(db, category=fields['asset_category_id'], coa=fields['coa_id'], supplier=fields['supplier_id'], document=fields['document_id'])
+
+
 @once_per_mask
 def handle_add_asset(db: Database, post_data: dict):
     """Neue Anlage anlegen. Eine fehlende Bezeichnung, ein ungültiges Datum, eine ungültige Zahl oder ID und ein gewählter Datensatz, den es nicht (mehr) gibt,
     lehnt die Anfrage mit 400 und Klartext ab (die Seite einer neuen Anlage hat keinen Meldungsweg), nichts wird geschrieben."""
-    name              = post_data.get('name', [''])[0].strip()
-    description       = post_data.get('description', [''])[0].strip()
-    purchase_date     = post_data.get('purchase_date', [''])[0].strip()
-    purchase_price    = _finite_number(post_data.get('purchase_price', ['0'])[0], 0.0)
-    useful_life       = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
-    method            = post_data.get('depreciation_method', ['linear'])[0]
-    serial            = post_data.get('serial_number', [''])[0].strip()
-    location          = post_data.get('location', [''])[0].strip()
-    notes             = post_data.get('notes', [''])[0].strip()
-    ids = _optional_form_ids(*(post_data.get(key, [''])[0] for key in
-                               ('asset_category_id', 'coa_id', 'supplier_id', 'document_id', 'parent_id')))
-    if ids is None:
+    fields, problem = _asset_form(post_data)
+    parent = _optional_form_ids(post_data.get('parent_id', [''])[0])
+    if fields is None or parent is None:
         return 400, INVALID_REQUEST
-    if method not in _ASSET_METHODS:
-        return 400, INVALID_REQUEST
-    cat_id, coa_id, supplier_id, document_id, parent_id = ids
-    rate_bp, rate_problem = _asset_rate(post_data, method, purchase_date, useful_life)
-    problem = _asset_problem(name, purchase_date, purchase_price, useful_life) or rate_problem
     if problem:
         return 400, problem
-    gone = _gone(db, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
+    gone = _asset_records_gone(db, fields)
     if gone:
         return 400, f'{gone} {RELOAD_PAGE}'
 
+    (parent_id,) = parent
     if parent_id:
         # Eine Erweiterung gehört zu einer vorhandenen Hauptanlage, nicht zu einer anderen Erweiterung –
         # sonst fehlte ihr Betrag im Plan (``Database.counts_toward_parent``). Die Meldung geht wie bei jeder
@@ -5446,27 +5403,11 @@ def handle_add_asset(db: Database, post_data: dict):
         parent = db.get_asset_by_id(parent_id)
         refusal = ('Die Hauptanlage gibt es nicht.' if parent is None
                    else 'Eine Erweiterung kann keine eigene Erweiterung bekommen.' if parent[19]  # Parent_ID
-                   else EXTENSION_AFTER_DISPOSAL if _is_gone_on(parent, purchase_date) else None)
+                   else EXTENSION_AFTER_DISPOSAL if _is_gone_on(parent, fields['purchase_date']) else None)
         if refusal:
             return 303, f'/assets/view?id={parent_id}&err={quote(refusal, safe="")}'
 
-    db.insert_asset(
-        name=name,
-        description=description,
-        asset_category_id=cat_id,
-        coa_id=coa_id,
-        purchase_date=purchase_date,
-        purchase_price=purchase_price,
-        useful_life_years=useful_life,
-        depreciation_method=method,
-        degressive_rate_bp=rate_bp,
-        serial_number=serial,
-        location=location,
-        supplier_id=supplier_id,
-        document_id=document_id,
-        notes=notes,
-        parent_id=parent_id,
-    )
+    db.insert_asset(**fields, parent_id=parent_id)
     return 303, '/assets'
 
 
@@ -5476,19 +5417,6 @@ def _is_gone_on(asset, day):
     return sold is not None and day > sold
 
 
-def _asset_problem(name, purchase_date, purchase_price, useful_life):
-    """Der Satz zur ersten fehlenden oder ungültigen Angabe einer Anlage, sonst ``None``. Der Browser verlangt sie ebenso; ohne Datum gäbe es keinen AfA-Plan."""
-    if not name:
-        return ASSET_NAME_ERROR
-    if parse_iso_date(purchase_date) is None:
-        return PURCHASE_DATE_ERROR
-    if purchase_price is None or purchase_price < 0:
-        return AMOUNT_ERROR
-    if useful_life is None:
-        return USEFUL_LIFE_ERROR
-    return None
-
-
 def _asset_error_location(asset_id, message):
     """Zurück auf die Seite der Anlage, die ``message`` über ``?err=`` als Meldung zeigt; nichts ist gespeichert."""
     return f'/assets/view?id={asset_id}&err={quote(message, safe="")}'
@@ -5496,33 +5424,18 @@ def _asset_error_location(asset_id, message):
 
 def handle_update_asset(db: Database, post_data: dict):
     """Bestehende Anlage aktualisieren. Ohne gültige ID: 400, ebenso eine Maske, die einen älteren Stand zeigt als den gespeicherten (``ASSET_CHANGED``); eine fehlende oder
-    ungültige Angabe (``_asset_problem``) und einen gewählten Datensatz, den es nicht (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen
+    ungültige Angabe (``_asset_form``) und einen gewählten Datensatz, den es nicht (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen
     wird nichts geschrieben."""
     asset_id          = _form_id(post_data.get('asset_id', [''])[0])
     if asset_id is None:
         return 400, INVALID_REQUEST
-    name              = post_data.get('name', [''])[0].strip()
-    description       = post_data.get('description', [''])[0].strip()
-    purchase_date     = post_data.get('purchase_date', [''])[0].strip()
-    purchase_price    = _finite_number(post_data.get('purchase_price', ['0'])[0], 0.0)
-    useful_life       = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
-    method            = post_data.get('depreciation_method', ['linear'])[0]
-    serial            = post_data.get('serial_number', [''])[0].strip()
-    location          = post_data.get('location', [''])[0].strip()
-    notes             = post_data.get('notes', [''])[0].strip()
-    ids = _optional_form_ids(*(post_data.get(key, [''])[0] for key in
-                               ('asset_category_id', 'coa_id', 'supplier_id', 'document_id')))
-    if ids is None:
-        return 400, INVALID_REQUEST
-    if method not in _ASSET_METHODS:
-        return 400, INVALID_REQUEST
-    cat_id, coa_id, supplier_id, document_id = ids
     asset = db.get_asset_by_id(asset_id)
-    rate_bp, rate_problem = _asset_rate(post_data, method, purchase_date, useful_life, asset)
-    problem = _asset_problem(name, purchase_date, purchase_price, useful_life) or rate_problem
+    fields, problem = _asset_form(post_data, asset)
+    if fields is None:
+        return 400, INVALID_REQUEST
     if problem:
         return 303, _asset_error_location(asset_id, problem)
-    gone = ASSET_GONE if asset is None else _gone(db, category=cat_id, coa=coa_id, supplier=supplier_id, document=document_id)
+    gone = ASSET_GONE if asset is None else _asset_records_gone(db, fields)
     if gone:
         return 303, _asset_error_location(asset_id, f'{gone} {NOTHING_SAVED}')
 
@@ -5537,6 +5450,7 @@ def handle_update_asset(db: Database, post_data: dict):
         return 400, INVALID_REQUEST
     if status == 'active' and asset[15] and loaded_state(post_data) is None:       # 15 = SaleDate: Eine Maske ohne Stand (von vor der Umstellung) hat den Abgang nicht gezeigt
         return 400, ASSET_CHANGED
+    purchase_date = fields['purchase_date']
     if purchase_date != asset[6]:                          # nur ein geändertes Datum: Ein Bestand, in dem es schon so steht, bleibt bearbeitbar
         parent = db.get_asset_by_id(asset[19]) if extension else None
         if parent and _is_gone_on(parent, purchase_date):
@@ -5545,25 +5459,7 @@ def handle_update_asset(db: Database, post_data: dict):
             return 303, _asset_error_location(asset_id, DISPOSAL_BEFORE_PURCHASE)
 
     try:
-        db.update_asset(
-            asset_id=asset_id,
-            name=name,
-            description=description,
-            asset_category_id=cat_id,
-            coa_id=coa_id,
-            purchase_date=purchase_date,
-            purchase_price=purchase_price,
-            useful_life_years=useful_life,
-            depreciation_method=method,
-            degressive_rate_bp=rate_bp,
-            serial_number=serial,
-            location=location,
-            supplier_id=supplier_id,
-            document_id=document_id,
-            notes=notes,
-            status=status,
-            loaded_state=loaded_state(post_data),
-        )
+        db.update_asset(asset_id=asset_id, **fields, status=status, loaded_state=loaded_state(post_data))
     except RecordChanged:
         return 400, ASSET_CHANGED
     return 303, f'/assets/edit?id={asset_id}'
@@ -5699,30 +5595,18 @@ def handle_asset_sale(db: Database, post_data: dict):
     return 303, f'/assets/view?id={asset_id}'
 
 
-@once_per_mask
-def handle_add_asset_category(db: Database, post_data: dict):
-    """Neue AfA-Kategorie anlegen. Eine ungültige ID lehnt die Anfrage mit 400 ab; eine ungültige Nutzungsdauer und ein Konto, das es nicht (mehr) gibt,
-    lehnt die Seite der AfA-Kategorien mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
-    name        = post_data.get('name', [''])[0].strip()
-    years       = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
-    method      = post_data.get('depreciation_method', ['linear'])[0]
-    ids         = _optional_form_ids(post_data.get('coa_id', [''])[0])
-    notes       = post_data.get('notes', [''])[0].strip()
+def _category_form(db, post_data, category_id=None):
+    """Die Felder einer AfA-Kategorie und der Satz, mit dem sie abgelehnt wird: ``(Felder, Satz)`` – eine ungültige Nutzungsdauer, eine Kategorie (``category_id``,
+    beim Ändern) oder ein Konto, die es nicht (mehr) gibt. Ohne Felder (``None``) nennt die Anfrage eine ungültige ID oder AfA-Art – das schickt keine Maske."""
+    ids = _optional_form_ids(post_data.get('coa_id', [''])[0])
+    method = post_data.get('depreciation_method', ['linear'])[0]
     if ids is None or method not in _CATEGORY_METHODS:
-        return 400, INVALID_REQUEST
-    (coa_id,) = ids
-    gone = _gone(db, coa=coa_id)
-    if years is None or gone:
-        return 303, _category_error_location(USEFUL_LIFE_ERROR if years is None else f'{gone} {NOTHING_SAVED}')
-
-    db.insert_asset_category(
-        name=name,
-        useful_life_years=years,
-        depreciation_method=method,
-        coa_id=coa_id,
-        notes=notes,
-    )
-    return 303, '/asset_categories'
+        return None, None
+    years = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
+    gone = _gone(db, category=category_id, coa=ids[0])
+    return ({'name': post_data.get('name', [''])[0].strip(), 'useful_life_years': years, 'depreciation_method': method, 'coa_id': ids[0],
+             'notes': post_data.get('notes', [''])[0].strip()},
+            USEFUL_LIFE_ERROR if years is None else f'{gone} {NOTHING_SAVED}' if gone else None)
 
 
 def _category_error_location(message):
@@ -5730,30 +5614,28 @@ def _category_error_location(message):
     return f'/asset_categories?err={quote(message, safe="")}'
 
 
-def handle_update_asset_category(db: Database, post_data: dict):
-    """Bestehende AfA-Kategorie aktualisieren. Ohne gültige ID: 400; eine ungültige Nutzungsdauer und eine Kategorie oder ein Konto, die es nicht (mehr) gibt, lehnt
-    die Seite der AfA-Kategorien mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben."""
-    cat_id  = _form_id(post_data.get('category_id', [''])[0])
-    name    = post_data.get('name', [''])[0].strip()
-    years   = _form_int(post_data.get('useful_life_years', ['1'])[0], *_USEFUL_LIFE_RANGE, default=1)
-    method  = post_data.get('depreciation_method', ['linear'])[0]
-    ids     = _optional_form_ids(post_data.get('coa_id', [''])[0])
-    notes   = post_data.get('notes', [''])[0].strip()
-    if cat_id is None or ids is None or method not in _CATEGORY_METHODS:
+@once_per_mask
+def handle_add_asset_category(db: Database, post_data: dict):
+    """Neue AfA-Kategorie anlegen. Eine ungültige ID: 400, jede andere Ablehnung (``_category_form``) zeigt die Seite der AfA-Kategorien als Meldung
+    (``?err=``). In allen Fällen wird nichts geschrieben."""
+    fields, problem = _category_form(db, post_data)
+    if fields is None:
         return 400, INVALID_REQUEST
-    (coa_id,) = ids
-    gone = _gone(db, category=cat_id, coa=coa_id)
-    if years is None or gone:
-        return 303, _category_error_location(USEFUL_LIFE_ERROR if years is None else f'{gone} {NOTHING_SAVED}')
+    if problem:
+        return 303, _category_error_location(problem)
+    db.insert_asset_category(**fields)
+    return 303, '/asset_categories'
 
-    db.update_asset_category(
-        category_id=cat_id,
-        name=name,
-        useful_life_years=years,
-        depreciation_method=method,
-        coa_id=coa_id,
-        notes=notes,
-    )
+
+def handle_update_asset_category(db: Database, post_data: dict):
+    """Bestehende AfA-Kategorie aktualisieren; abgelehnt wird wie beim Anlegen, dazu ohne gültige ID (400)."""
+    cat_id = _form_id(post_data.get('category_id', [''])[0])
+    fields, problem = _category_form(db, post_data, cat_id)
+    if cat_id is None or fields is None:
+        return 400, INVALID_REQUEST
+    if problem:
+        return 303, _category_error_location(problem)
+    db.update_asset_category(category_id=cat_id, **fields)
     return 303, '/asset_categories'
 
 
@@ -5897,40 +5779,14 @@ def _save_quote(data):
     except ValueError as invalid:
         raise _SaveRefused(str(invalid), 400) from None
 
-    # Summen serverseitig exakt (bei §19 ohne Steuer: Brutto = Netto); die Sätze – und die Momentaufnahmen eines Steuersatzes aus den Stammdaten – prüft
-    # ``_tax_fields``, wie bei der Rechnung (es liest die Stammdaten nur, wenn eine ``taxRateId`` da ist)
     db = Database()
-    stored_tax_rate, mixed, item_rates, snapshots = _tax_fields(db, data, items)
-    net_amount, tax_amount, gross_amount, line_nets = recompute_invoice_totals(
-        [{**item, 'taxRate': rate} for item, rate in zip(items, item_rates)],
-        Decimal(0),                           # jede Position trägt ihren Satz aus ``_tax_fields``: Die Vorgabe wird nie gebraucht
-        snapshots)
-
-    customer_id = _contact_id(data, 'customerId')              # streng, wie bei der Rechnung: ``true`` ist nicht der Kontakt 1
-    customer = db.get_contact_by_id(customer_id) if customer_id else None
-    if not customer:
-        raise _SaveRefused('Kunde nicht gefunden')
-    own_company_id = _contact_id(data, 'ownCompanyId')
-    own_company = db.get_contact_by_id(own_company_id) if own_company_id else None
-    if not own_company:
-        raise _SaveRefused('Eigene Firma nicht gefunden')
-
+    totals, item_rows = _document_totals(db, data, items)
     doc = {
         'invoice_number': quote_number,
         'invoice_date': quote_date,
-        'own_company_id': own_company_id,
-        **seller_snapshot(own_company),
-        'customer_id': customer_id,
-        **buyer_snapshot(customer),
-        'buyer_vat_id': document_tax_id(customer),
+        **_document_parties(db, data),
         'currency': 'EUR',
-        'tax_category': 'S',
-        'tax_rate': stored_tax_rate,         # Sentinel -1 in TaxRate kennzeichnet "kein USt-Ausweis" (vs. echte 0%)
-        'mixed_tax_rates': mixed,
-        'sum_net': net_amount,
-        'tax_amount': tax_amount,
-        'sum_gross': gross_amount,
-        'amount_due': gross_amount,
+        **totals,
         'status': status,
         'document_type': 'quote',
         'valid_until': valid_until,
@@ -5939,24 +5795,12 @@ def _save_quote(data):
         'intro_text': intro_text,
         'closing_text': closing_text,
     }
-    item_rows = [{
-        'position': item.get('position'),
-        'article_id': None,
-        'description': item.get('description'),
-        'quantity': item.get('quantity'),
-        'unit': item.get('unit', 'C62'),
-        'price_per_unit': item.get('unitPrice'),
-        'total_net': line_nets[idx],
-        'tax_category': 'S',
-        'tax_rate': item_rates[idx],
-        **(snapshots[idx] or {}),     # die Momentaufnahme eines Steuersatzes aus den Stammdaten (überschreibt ``tax_category``); ohne sie nichts
-    } for idx, item in enumerate(items)]
     _store_as_numbers(doc, item_rows)          # Position, Menge und Sätze als Zahlen, wie bei der Rechnung – was sich nicht lesen oder als dieselbe Zahl speichern lässt, lehnt ab, bevor etwas geschrieben ist
 
     before = document_state(db, quote_id) if is_update else None
     try:
         with db.transaction() as tx:
-            _refuse_gone_revenue_accounts(db, tx, snapshots)      # als Erstes, wie bei der Rechnung
+            _refuse_gone_revenue_accounts(db, tx, item_rows)      # als Erstes, wie bei der Rechnung
             if is_update:
                 _refuse_older_mask(db, tx, quote_id, data, QUOTE_CHANGED)
                 _save_quote_update(tx, quote_id, doc)
@@ -6331,17 +6175,17 @@ def _wt_refusal(fields):
     return None
 
 
-def _wt_error_redirect(person_id, date_from, date_to, text, customer=CUSTOMER_ALL):
-    """Zurück zur Seite, die ``text`` über ``?error=`` als Meldung zeigt; nichts ist gespeichert."""
-    return 303, (f"/worktime?person={quote(str(person_id), safe='')}"
-                 f"{_period_args(date_from, date_to)}{customer_query(customer)}&error={quote(text)}")
-
-
-def _wt_saved_redirect(person_id, date_from, date_to, customer, fields):
-    """Zurück zur Seite nach dem Speichern. Steht der Eintrag dort nicht in der Liste (anderer Zeitraum oder anderer Kunde), trägt die Adresse seinen Tag, und
-    die Seite sagt es (``_saved_args``)."""
+def _wt_answer(post_data, person_id, fields, refusal):
+    """Nach dem Speichern zurück zur Seite (Person, Zeitraum und Kundenfilter wie im Formular). ``refusal`` zeigt sie über ``?error=`` als Meldung – dann ist nichts
+    gespeichert. Steht der gespeicherte Eintrag dort nicht in der Liste (anderer Zeitraum oder anderer Kunde), trägt die Adresse seinen Tag, und die Seite
+    sagt es (``_saved_args``)."""
+    date_from, date_to = post_data.get('from', [''])[0], post_data.get('to', [''])[0]
+    customer = customer_filter(post_data.get('customer', [''])[0]) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
+    location = _wt_redirect(person_id, date_from, date_to, customer)
+    if refusal:
+        return 303, f'{location}&error={quote(refusal)}'
     listed = entry_matches_customer((None, person_id, fields['date'], fields['kind'], fields['customer_id']), customer)
-    return 303, _wt_redirect(person_id, date_from, date_to, customer) + _saved_args(fields['date'], date_from, date_to, listed)
+    return 303, location + _saved_args(fields['date'], date_from, date_to, listed)
 
 
 def _wt_id(text):
@@ -6375,37 +6219,24 @@ def _wt_store(db: Database, fields, person_id=None, worktime_id=None):
 @once_per_mask
 def handle_add_worktime(db: Database, post_data):
     """Neuen Arbeitszeit-Eintrag anlegen (mit Überschneidungssperre, ``_wt_store``)."""
-    g = lambda k, d='': post_data.get(k, [d])[0]
-    person_id = _wt_id(g('person_id', '0'))
+    person_id = _wt_id(post_data.get('person_id', ['0'])[0])
     if person_id is None:
         return 400, INVALID_REQUEST
-    date_from = g('from', '')
-    date_to = g('to', '')
-    customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
     fields = _wt_parse(db, post_data)
     # ohne Person (frische Installation) gibt es niemanden, für den sich etwas anlegen ließe
     refusal = _wt_store(db, fields, person_id=person_id) if person_id else pages_mobile.WORKTIME_NO_PERSON
-    if refusal:
-        return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-    return _wt_saved_redirect(person_id, date_from, date_to, customer, fields)
+    return _wt_answer(post_data, person_id, fields, refusal)
 
 
 def handle_update_worktime(db: Database, post_data):
     """Bestehenden Arbeitszeit-Eintrag aktualisieren (mit Überschneidungssperre, ``_wt_store``). Die Person aus dem Formular
     bestimmt nur das Ziel der Weiterleitung; geprüft wird gegen die Einträge der Person, der der Eintrag gehört."""
-    g = lambda k, d='': post_data.get(k, [d])[0]
-    person_id = _wt_id(g('person_id', '0'))
-    worktime_id = _wt_id(g('id', '0'))
+    person_id, worktime_id = (_wt_id(post_data.get(key, ['0'])[0]) for key in ('person_id', 'id'))
     if person_id is None or worktime_id is None:
         return 400, INVALID_REQUEST
-    date_from = g('from', '')
-    date_to = g('to', '')
-    customer = customer_filter(g('customer', '')) or CUSTOMER_ALL      # Kundenfilter der Seite; ungültig = keiner
     fields = _wt_parse(db, post_data, db.get_worktime_by_id(worktime_id) if worktime_id else None)
     refusal = _wt_store(db, fields, worktime_id=worktime_id) if worktime_id else _WT_MISSING
-    if refusal:
-        return _wt_error_redirect(person_id, date_from, date_to, refusal, customer)
-    return _wt_saved_redirect(person_id, date_from, date_to, customer, fields)
+    return _wt_answer(post_data, person_id, fields, refusal)
 
 
 @once_per_mask
@@ -6487,130 +6318,77 @@ def _report_company(db: Database) -> str:
     return (own[3] if own else '') or ''
 
 
-def handle_bwa_pdf(db: Database, query, with_accounts: bool, today: datetime.date):
-    """PDF der betriebswirtschaftlichen Auswertung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
+def _report_file(make):
+    """Eine Auswertung als Datei (PDF, CSV): ``make`` liefert ``(Bytes, Dateiname)``. Scheitert es, sind beide ``None`` – der Fehler steht nur im Server-Log. Der
+    Download ist ein GET: Er liest nur, setzt kein Steuerdatum und legt nichts auf der Platte ab. ``query`` ist die geprüfte Abfrage der Seite (``read_…_query``),
+    ``today`` steht als „Erstellt am“ im Kopf, ``with_accounts`` druckt die Konten unter jeder Zeile. Die Zahlen sind die der Seite."""
+    @functools.wraps(make)
+    def handler(*args, **kwargs):
+        try:
+            return make(*args, **kwargs)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return None, None
+    return handler
 
-    ``query`` ist die geprüfte Abfrage (``pages_bwa.read_pdf_query``: ``year``, ``month``, ``variant``), ``with_accounts`` druckt die Konten
-    unter jeder Zeile, ``today`` steht als „Erstellt am“ im Kopf. Der Download ist ein GET: Er liest nur und legt nichts auf der Platte ab.
-    Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
+
+@_report_file
+def handle_bwa_pdf(db: Database, query, with_accounts: bool, today: datetime.date):
     from db.bwa import bwa_filename
     from export.pdf_bwa import generate_bwa_pdf
-    try:
-        report = db.get_bwa(query.year, query.month, query.variant)
-        pdf_bytes = generate_bwa_pdf(report, with_accounts, _report_company(db), today)
-        return pdf_bytes, bwa_filename(query.year, query.month, query.variant)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    report = db.get_bwa(query.year, query.month, query.variant)
+    return generate_bwa_pdf(report, with_accounts, _report_company(db), today), bwa_filename(query.year, query.month, query.variant)
 
 
+@_report_file
 def handle_bwa_csv(db: Database, query, with_accounts: bool):
-    """CSV der betriebswirtschaftlichen Auswertung für den Download erzeugen. Returns (csv_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_bwa.read_pdf_query``: ``year``, ``month``, ``variant``), ``with_accounts`` fügt unter jeder Zeile ihre Konten
-    ein. Die Zahlen sind die der Seite und des PDF (``Database.get_bwa``). Der Download ist ein GET: Er liest nur und legt nichts auf der Platte ab.
-    Ein Fehler steht nur im Server-Log."""
     from db.bwa import bwa_filename
     from export.csv_bwa import generate_bwa_csv
-    try:
-        report = db.get_bwa(query.year, query.month, query.variant)
-        return generate_bwa_csv(report, with_accounts), bwa_filename(query.year, query.month, query.variant, 'csv')
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    report = db.get_bwa(query.year, query.month, query.variant)
+    return generate_bwa_csv(report, with_accounts), bwa_filename(query.year, query.month, query.variant, 'csv')
 
 
+@_report_file
 def handle_euer_pdf(db: Database, query, today: datetime.date):
-    """PDF der Einnahmenüberschussrechnung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_euer.read_euer_pdf_query``: ``date_from``, ``date_to``), ``today`` steht als „Erstellt am“
-    im Kopf. Die Zahlen sind die der Seite und des Kastens im Dashboard (``db.euer.euer_statement``), ohne Kontofilter. Der Download ist
-    ein GET: Er liest nur und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur
-    im Server-Log."""
+    """Ohne Kontofilter, wie die Seite und der Kasten im Dashboard (``db.euer.euer_statement``)."""
     from db.euer import euer_filename, euer_statement
     from db.reporting import bank_skr_numbers
     from export.pdf_euer import generate_euer_pdf
-    try:
-        statement = euer_statement(db.get_euer_data(query.date_from, query.date_to), bank_skr_numbers(db.fetch_accounts()))
-        pdf_bytes = generate_euer_pdf(statement, query.date_from, query.date_to, _report_company(db), today)
-        return pdf_bytes, euer_filename(query.date_from, query.date_to)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    statement = euer_statement(db.get_euer_data(query.date_from, query.date_to), bank_skr_numbers(db.fetch_accounts()))
+    return generate_euer_pdf(statement, query.date_from, query.date_to, _report_company(db), today), euer_filename(query.date_from, query.date_to)
 
 
+@_report_file
 def handle_susa_pdf(db: Database, query, today: datetime.date):
-    """PDF der Summen- und Saldenliste für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_susa.read_susa_pdf_query``: ``year``, ``month``), ``today`` steht als „Erstellt am“ im Kopf. Die
-    Zahlen sind die der Seite (``Database.get_susa``). Der Download ist ein GET: Er liest nur – kein Steuerdatum, keine Datei auf der Platte. Der
-    Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.susa import susa_filename
     from export.pdf_susa import generate_susa_pdf
-    try:
-        report = db.get_susa(query.year, query.month)
-        pdf_bytes = generate_susa_pdf(report, _report_company(db), today)
-        return pdf_bytes, susa_filename(query.year, query.month)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    return generate_susa_pdf(db.get_susa(query.year, query.month), _report_company(db), today), susa_filename(query.year, query.month)
 
 
+@_report_file
 def handle_susa_csv(db: Database, query):
-    """CSV der Summen- und Saldenliste für den Download erzeugen. Returns (csv_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_susa.read_susa_pdf_query``: ``year``, ``month``). Die Zahlen sind die der Seite und des PDF
-    (``Database.get_susa``); die Hinweise und der Abgleich mit den Bankbewegungen stehen nicht darin. Der Download ist ein GET: Er liest nur – kein
-    Steuerdatum, keine Datei auf der Platte. Ein Fehler steht nur im Server-Log."""
+    """Die Hinweise und der Abgleich mit den Bankbewegungen stehen nicht darin."""
     from db.susa import susa_filename
     from export.csv_susa import generate_susa_csv
-    try:
-        report = db.get_susa(query.year, query.month)
-        return generate_susa_csv(report), susa_filename(query.year, query.month, 'csv')
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    return generate_susa_csv(db.get_susa(query.year, query.month)), susa_filename(query.year, query.month, 'csv')
 
 
+@_report_file
 def handle_liquidity_pdf(db: Database, query, with_accounts: bool, today: datetime.date):
-    """PDF der Liquiditätsrechnung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_bwa.read_pdf_query``: ``year``, ``month``, ``variant``), ``with_accounts`` druckt die Konten unter jeder
-    Zeile, ``today`` steht als „Erstellt am“ im Kopf. Die Zahlen sind die der Seite (``Database.get_liquidity``). Der Download ist ein GET: Er liest nur
-    und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
     from db.liquidity import liquidity_filename
     from export.pdf_liquidity import generate_liquidity_pdf
-    try:
-        report = db.get_liquidity(query.year, query.month, query.variant)
-        pdf_bytes = generate_liquidity_pdf(report, with_accounts, _report_company(db), today)
-        return pdf_bytes, liquidity_filename(query.year, query.month, query.variant)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    report = db.get_liquidity(query.year, query.month, query.variant)
+    return generate_liquidity_pdf(report, with_accounts, _report_company(db), today), liquidity_filename(query.year, query.month, query.variant)
 
 
+@_report_file
 def handle_ustva_pdf(db: Database, query, today: datetime.date):
-    """PDF der Umsatzsteuer-Voranmeldung für den Download erzeugen. Returns (pdf_bytes, filename) oder (None, None).
-
-    ``query`` ist die geprüfte Abfrage (``pages_ustva.read_ustva_pdf_query``: ``year``, ``month``, ``kind``), ``today`` steht als „Erstellt am“ im Kopf. Die
-    Zahlen sind die der Seite (``Database.get_ustva``). Ob die Besteuerungsart Zahlen zulässt, prüft die Route vorher. Der Download ist ein GET: Er liest nur
-    und legt nichts auf der Platte ab. Der Firmenname im Kopf kommt aus ``_report_company``. Ein Fehler steht nur im Server-Log."""
+    """Ob die Besteuerungsart Zahlen zulässt, prüft die Route vorher."""
     from db.ustva import ustva_filename
     from export.pdf_ustva import generate_ustva_pdf
-    try:
-        report = db.get_ustva(query.year, query.month, query.kind)
-        pdf_bytes = generate_ustva_pdf(report, _report_company(db), today)
-        return pdf_bytes, ustva_filename(query.year, query.month, query.kind)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        return None, None
+    report = db.get_ustva(query.year, query.month, query.kind)
+    return generate_ustva_pdf(report, _report_company(db), today), ustva_filename(query.year, query.month, query.kind)
 
 
 # Das Vorsteuer-Datum setzen (``POST /ustva/input-tax/set``): der feste Satz für jeden unerwarteten Fehler – nie ein Ausnahmetext
@@ -6660,16 +6438,6 @@ def _trip_redirect(person_id, date_from, date_to, error=None, day=None):
     return location + (f"&error={quote(error, safe='')}" if error else _saved_args(day, date_from, date_to))
 
 
-def _trip_id(value):
-    """Eine ID aus dem Formular: positive ganze Zahl aus ASCII-Ziffern, die in 64 Bit passt. Alles andere – leer,
-    Text, 0, negativ, zu groß – gilt als fehlend (``None``)."""
-    text = (value or '').strip()
-    if not (text.isascii() and text.isdigit()) or len(text) > 19:
-        return None
-    number = int(text)
-    return number if 1 <= number <= 2 ** 63 - 1 else None
-
-
 def _trip_km(text):
     """Tachostand oder Kilometer: leer → ``None``, sonst eine ganze Zahl aus ASCII-Ziffern von 0 bis ``TRIP_KM_MAX``
     (``ValueError`` bei allem anderen – auch negativ, Dezimalkomma, Text, zu groß)."""
@@ -6700,7 +6468,7 @@ def _trip_fields(post_data):
     keine Zahl sind …). Sind beide Tachostände gesetzt, ist die Differenz die gefahrene Strecke – auch ohne
     mitgesendeten Client-Wert."""
     g = lambda k: post_data.get(k, [''])[0].strip()
-    if _trip_id(g('person_id')) is None or not g('start_date') or not g('destination'):
+    if _form_id(g('person_id')) is None or not g('start_date') or not g('destination'):
         return None, 'Bitte Fahrer, Start-Datum und Ziel angeben.'
     start_date, end_date = g('start_date'), g('end_date')
     if parse_iso_date(start_date) is None:
@@ -6722,7 +6490,7 @@ def _trip_fields(post_data):
         if end_km < start_km:
             return None, 'Tacho Ende liegt unter Tacho Start.'
         distance_km = end_km - start_km
-    document_id = _trip_id(g('document_id'))
+    document_id = _form_id(g('document_id'))
     if g('document_id') and document_id is None:
         return None, 'Der gewählte Beleg ist ungültig.'
     texts = {name: g(name) for name in ('start_point', 'destination', 'vehicle', 'reason')}
@@ -6737,7 +6505,7 @@ def _trip_fields(post_data):
 def _trip_add(db: Database, post_data):
     """Der Kern des Anlegens einer Fahrt, für die Seite am PC und die mobile: prüfen (``_trip_fields``) und schreiben
     (``insert_trip``). Returns ``(Fahrer oder None, Meldung oder None)``; mit Meldung ist nichts gespeichert."""
-    person_id = _trip_id(post_data.get('person_id', [''])[0])
+    person_id = _form_id(post_data.get('person_id', [''])[0])
     fields, error = _trip_fields(post_data)
     if error is None and db.insert_trip(driver_id=person_id, **fields) is None:
         error = _TRIP_NOT_SAVED
@@ -6766,7 +6534,7 @@ def handle_mobile_add_trip(db: Database, post_data):
 def handle_update_trip(db: Database, post_data):
     """Bestehende Fahrt aktualisieren; Meldungen wie bei ``handle_add_trip``."""
     g = lambda k: post_data.get(k, [''])[0]
-    person_id, trip_id = _trip_id(g('person_id')), _trip_id(g('id'))
+    person_id, trip_id = _form_id(g('person_id')), _form_id(g('id'))
     fields, error = _trip_fields(post_data)
     if error is None:
         if trip_id is None:

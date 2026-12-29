@@ -735,8 +735,7 @@ def test_the_retry_hint_is_left_out_when_only_details_are_missing(monkeypatch, r
     import export.invoice_files as files
     monkeypatch.setattr(files, 'generate_invoice_documents', lambda *a, **k: result)
 
-    assert handlers._generate_storno_documents(None, 1) == f"Die Stornorechnung ist gespeichert, aber: {result['error']}{retry}"
-    assert handlers._generate_corrected_documents(None, 1) == f"Die Berichtigung ist gespeichert, aber: {result['error']}{retry}"
+    assert handlers._generate_new_documents(None, 1, 'Die Berichtigung ist gespeichert', 'das Dokument') == f"Die Berichtigung ist gespeichert, aber: {result['error']}{retry}"
 
 
 def test_a_correction_that_lacks_details_names_them_without_the_retry_hint(storno_world):

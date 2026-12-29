@@ -37,7 +37,7 @@ from typing import NamedTuple
 from money import FACTOR, format_de
 from . import datev_keys
 from .bwa import format_amount, month_label
-from .invoice_versions import is_iso_date
+from .dates import iso_day
 from .matching import FORM_PURPOSE_FIRST, FORM_TRANSFER, MIRROR_FORMS
 from .reporting import INCOME_ACCOUNT_RANGE, NEUTRAL_ACCOUNT_NUMBERS
 from .susa import TAX_ACCOUNTS, TAX_INPUT
@@ -189,12 +189,6 @@ def _iso_day(text):
         return None
 
 
-def _strict_day(text):
-    """Das Datum zu einem Text in der strengen Form des gesetzten Vorsteuer-Datums (``invoice_versions.is_iso_date``: ein Kalendertag ``JJJJ-MM-TT`` im Jahr 1900 bis 2200, ohne Leerraum;
-    ``0026-03-05`` ist keiner) – sonst ``None``. Nach dieser Form richten sich das Belegdatum und das Zahlungsdatum der Regel in ``input_tax_date``."""
-    return datetime.date.fromisoformat(text) if is_iso_date(text) else None
-
-
 def is_calendar_quarter(date_from: str, date_to: str) -> bool:
     """Genau ein Kalenderquartal: vom 1. Januar, 1. April, 1. Juli oder 1. Oktober bis zum letzten Tag des dritten Monats, im selben Jahr. Ein Wert,
     der kein ISO-Datum ``JJJJ-MM-TT`` ist, gilt als keines."""
@@ -274,8 +268,8 @@ def document_dates_of(own, parent) -> tuple[str | None, ...]:
     geordnet; lesbar ist, was ``_strict_day`` liest – ein Kalendertag in der Form des gesetzten Datums, Jahr 1900 bis 2200. Hat ein betrachteter Beleg kein lesbares Datum (jeder andere Wert,
     auch ``None``), steht am Ende ein ``None`` (``input_tax_date``: ``DOCUMENT_UNREADABLE``). Ohne Belege: ``()``."""
     level = tuple(own) or tuple(parent)
-    readable = tuple(sorted({text for text in level if _strict_day(text) is not None}))
-    return readable + (None,) if any(_strict_day(text) is None for text in level) else readable
+    readable = tuple(sorted({text for text in level if iso_day(text) is not None}))
+    return readable + (None,) if any(iso_day(text) is None for text in level) else readable
 
 
 def input_tax_date(set_date, document_dates, entry_date, payment_date) -> InputTaxDate:
@@ -288,21 +282,21 @@ def input_tax_date(set_date, document_dates, entry_date, payment_date) -> InputT
        ein Tippfehler. Ein Zahlungsdatum, das kein lesbarer Kalendertag ist, lässt die Prüfung nicht zu: Das Belegdatum gilt dann nicht. Warum es nicht galt, steht in ``refused`` – in dieser
        Reihenfolge: ``DOCUMENT_UNREADABLE``, ``DOCUMENTS_DIFFER``, ``PAYMENT_UNREADABLE``, ``DOCUMENT_AFTER_PAYMENT``, ``DOCUMENT_TOO_OLD``.
     3. Sonst das Datum des Satzes (``entry_date``, ``ORIGIN_OWN``)."""
-    if _strict_day(set_date) is not None:
+    if iso_day(set_date) is not None:
         return InputTaxDate(set_date, ORIGIN_SET)
     dates = list(document_dates)
     refused = None
-    if any(_strict_day(text) is None for text in dates):
+    if any(iso_day(text) is None for text in dates):
         refused = DOCUMENT_UNREADABLE
     elif len(set(dates)) > 1:
         refused = DOCUMENTS_DIFFER
     elif dates:
         day = dates[0]
-        paid = _strict_day(payment_date)
+        paid = iso_day(payment_date)
         if paid is None:
             refused = PAYMENT_UNREADABLE
         else:
-            age = (paid - _strict_day(day)).days
+            age = (paid - iso_day(day)).days
             if age < 0:
                 refused = DOCUMENT_AFTER_PAYMENT
             elif age > DOCUMENT_MAX_AGE_DAYS:
@@ -357,10 +351,6 @@ class Assignment:
     tax: int
 
 
-def _within(number, bounds) -> bool:
-    return number is not None and bounds[0] <= number <= bounds[1]
-
-
 def in_period(day, date_from, date_to) -> bool:
     """Liegt ``day`` (ISO-Text) im Zeitraum – als Text verglichen wie in den Abfragen; kein Text liegt in keinem Zeitraum."""
     return isinstance(day, str) and date_from <= day <= date_to
@@ -373,7 +363,7 @@ def _is_sales(number) -> bool:
 
 def _is_income(number) -> bool:
     """Ein Erlöskonto, dessen Steuer die EÜR als Umsatzsteuer führt: 4000–4999 ohne die Wartekonten (``reporting.INCOME_ACCOUNT_RANGE``) – 6884–6892 gehören nicht dazu."""
-    return _is_sales(number) and _within(number, INCOME_ACCOUNT_RANGE)
+    return _is_sales(number) and datev_keys.within(number, INCOME_ACCOUNT_RANGE)
 
 
 def revenue_side(entry: UstvaEntry) -> UstvaEntry:
@@ -397,7 +387,7 @@ def _is_private_transfer(entry: UstvaEntry) -> bool:
     if entry.form != FORM_TRANSFER:
         return False
     coa, counter = entry.coa_number, entry.counter_number
-    return ((_within(coa, PRIVATE_RANGE) and _within(counter, PL_RANGE)) or (_within(counter, PRIVATE_RANGE) and _within(coa, PL_RANGE)))
+    return ((datev_keys.within(coa, PRIVATE_RANGE) and datev_keys.within(counter, PL_RANGE)) or (datev_keys.within(counter, PRIVATE_RANGE) and datev_keys.within(coa, PL_RANGE)))
 
 
 def _tax_fits(amount: int, tax: int, pct: float) -> bool:
@@ -430,7 +420,7 @@ def _purpose(entry: UstvaEntry):
 def _is_booked_before(entry: UstvaEntry) -> bool:
     """Eine Zahlung, deren Erlös schon seit der Forderung in den Büchern steht: dasselbe Erfolgskonto auf beiden Seiten, gelesen wie „Erlöskonto an Bank“
     (``db.invoice_payments.REVENUE_FORM``). Nur für Zahlungen gefragt: Als Umbuchung ist es der Satz einer Quelle, der sich aufhebt."""
-    return entry.coa_number == entry.counter_number and _within(entry.coa_number, PL_RANGE)
+    return entry.coa_number == entry.counter_number and datev_keys.within(entry.coa_number, PL_RANGE)
 
 
 def is_input_tax_entry(entry: UstvaEntry) -> bool:
@@ -466,9 +456,9 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
         if entry.asset_transfer:
             return NEUTRAL, None                                                                        # T7
         if _is_private_transfer(entry):
-            if tax != 0 and _within(coa, PRIVATE_RANGE) and _is_income(counter):
+            if tax != 0 and datev_keys.within(coa, PRIVATE_RANGE) and _is_income(counter):
                 return _revenue_target(counter, pct, amount, tax), counter                              # T9 mit Steuer („2100 an 4640“)
-            return 'private_transfer', counter if _within(coa, PRIVATE_RANGE) else coa                  # T9 (die Erfolgsseite)
+            return 'private_transfer', counter if datev_keys.within(coa, PRIVATE_RANGE) else coa                  # T9 (die Erfolgsseite)
         if tax != 0 or _is_sales(coa) or _is_sales(counter):
             return 'transfer_other', counter if counter is not None else coa                            # T10
         return NEUTRAL, None                                                                            # T11
@@ -484,7 +474,7 @@ def _classify(entry: UstvaEntry) -> tuple[str, int | None]:
         return (NEUTRAL, None) if tax == 0 else ('tax_other', purpose)                                  # Z3, Z4
     if _is_sales(purpose):
         return _revenue_target(purpose, pct, amount, tax), purpose                                      # Z5
-    if _within(purpose, PRIVATE_RANGE):
+    if datev_keys.within(purpose, PRIVATE_RANGE):
         return (NEUTRAL, None) if tax == 0 else ('private_tax', purpose)                                # Z6, Z7
     if datev_keys.is_expense_or_asset_number(purpose):
         if tax == 0:
@@ -521,7 +511,7 @@ def assign(entry: UstvaEntry, date_from: str, date_to: str) -> Assignment:
         if entry.source == SOURCE_STANDALONE:
             if _is_private_transfer(entry):
                 target = 'private_transfer'
-                account = entry.counter_number if _within(entry.coa_number, PRIVATE_RANGE) else entry.coa_number
+                account = entry.counter_number if datev_keys.within(entry.coa_number, PRIVATE_RANGE) else entry.coa_number
             else:
                 target = 'no_bank'
         elif is_input_tax_entry(entry):

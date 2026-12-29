@@ -8,7 +8,7 @@ import os
 import re
 import itertools
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from money import to_minor, from_minor
 import threading
 import unicodedata
@@ -173,6 +173,13 @@ class Transaction:
         self.conn = db._get_connection()
         self.log = []
 
+    def write(self, sql, params, description):
+        """Eine Anweisung ausführen und fürs Replay-Log vormerken (ohne ``description`` nur ausführen). Returns den Cursor."""
+        cursor = self.conn.execute(sql, params)
+        if description:
+            self.log.append((sql, params, description))
+        return cursor
+
     def __enter__(self):
         return self
 
@@ -328,6 +335,11 @@ class _CoreMixin:
     def transaction(self):
         """Mehrere Schreibschritte atomar ausführen (siehe :class:`Transaction`)."""
         return Transaction(self)
+
+    def _writing(self, tx=None):
+        """Worin eine Methode mit ``tx=``-Parameter schreibt: die Transaktion des Aufrufers (Commit, Protokoll und Schließen sind seine Sache) oder eine eigene."""
+        return nullcontext(tx) if tx else self.transaction()
+
     @contextmanager
     def _reading(self, conn=None):
         """Eine Verbindung zum Lesen: die der laufenden Transaktion (``conn``; sie bleibt offen) oder eine eigene, die danach geschlossen ist."""

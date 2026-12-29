@@ -139,13 +139,7 @@ def _source_group(row) -> str:
 
 def _fmt_ddmm(date_str: str) -> str:
     """'YYYY-MM-DD' → 'DDMM' (4-stellig, kein Trennzeichen)."""
-    if not date_str:
-        return ''
-    try:
-        d = datetime.date.fromisoformat(str(date_str)[:10])
-        return d.strftime('%d%m')
-    except (ValueError, TypeError):
-        return ''
+    return _fmt_ddmmyyyy(date_str)[:4]
 
 
 def _fmt_ddmmyyyy(date_str: str) -> str:
