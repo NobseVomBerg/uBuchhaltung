@@ -318,7 +318,7 @@ def test_the_list_counts_the_transit_movement_as_complete(db):
 
     html = PageTransactions(db, date_from=D1, date_to=D2)
 
-    assert COMPLETE in html and 'offener Rest' not in html and "class='transaction-row row-ok'" in html
+    assert COMPLETE in html and 'offener Rest' not in html and "class='transaction-row row-ok split-row'" in html
 
 
 def test_the_list_counts_a_movement_with_the_mirror_alone_as_complete(db):

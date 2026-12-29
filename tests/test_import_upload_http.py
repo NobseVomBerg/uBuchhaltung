@@ -235,10 +235,10 @@ def _page_script(db):
 
 
 def _preview_source(db):
-    """Vorschau-Teil des Skripts: ab ``currentImportId`` bis vor das Bearbeitungsformular. Er
-    enthält nur Definitionen (und Hörer), lässt sich also ohne Seite ausführen."""
+    """Vorschau-Teil des Skripts: ab ``currentImportId``. Er enthält nur Definitionen (und Hörer),
+    lässt sich also ohne Seite ausführen."""
     script = _page_script(db)
-    return script[script.index("let currentImportId = null;"):script.index("function openEditForm(")]
+    return script[script.index("let currentImportId = null;"):]
 
 
 def test_page_contains_the_texts_for_upload_duplicates_and_incomplete_rows(tmp_db):
@@ -255,8 +255,8 @@ def test_page_contains_the_texts_for_upload_duplicates_and_incomplete_rows(tmp_d
 def test_preview_script_sets_no_markup_with_data(tmp_db):
     """Von ``currentImportId`` bis vor ``refreshTable`` (Hochladen, Vorschau, Auswahl, Import, Verwerfen) setzt das
     Skript kein Markup: Die Karten entstehen mit ``createElement`` und ``textContent``, und keine Zeichenkette
-    beginnt mit einem Tag. ``refreshTable`` und ``openEditForm`` tauschen Seitenteile aus einer Antwort des Servers
-    aus und gehören nicht dazu."""
+    beginnt mit einem Tag. ``refreshTable`` tauscht Seitenteile aus einer Antwort des Servers aus und gehört nicht
+    dazu."""
     script = _page_script(tmp_db)
     part = script[script.index("let currentImportId = null;"):script.index("function refreshTable()")]
     for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):

@@ -791,6 +791,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
         """Query-String der Anfrage als ``{Name: [Werte]}`` – leer ohne ``?`` (und ohne ``#…``)."""
         return parse_qs(urlsplit(self.path).query)
 
+    def _form_only(self):
+        """Fragt der Stift einer Liste (``openEditForm`` im Fuß jeder Seite)? Er tauscht nur die Maske."""
+        return self._query().get('part') == ['form']
+
+    def _respond_mask(self, page):
+        """Die Seite einer Maske mit ihrer Liste – oder, für den Stift, nur ihr rechter Bereich (``pages.form_part``)."""
+        self.respond(200, pages.form_part(page) if self._form_only() else page)
+
     def _drain_body(self):
         """Ungelesenen Request-Body verwerfen (verhindert Keep-Alive-Desync bei
         POST-Redirects ohne vorherige Body-Verarbeitung). Was sich nicht sicher weglesen lässt – keine
@@ -2053,7 +2061,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 qs = parse_qs(self.path.split('?', 1)[1]) if '?' in self.path else {}
                 self.respond(200, PageArticles(db, error=qs.get('error', [None])[0]))
             elif self.path.startswith("/masterdata/articles/edit"):
-                self.respond(200, PageArticleEdit(db, _id_param(self._query())))
+                self._respond_mask(PageArticleEdit(db, _id_param(self._query())))
             # Contacts
             elif self.path == "/masterdata/contacts" or self.path.startswith("/masterdata/contacts?"):
                 qs = self._query()
@@ -2071,7 +2079,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 qs = self._query()
                 contact_id = _id_param(qs)
                 c_error    = qs.get('error', [None])[0]
-                self.respond(200, PageContactEdit(db, contact_id, error_msg=c_error))
+                self._respond_mask(PageContactEdit(db, contact_id, error_msg=c_error))
             elif self.path.startswith("/masterdata/contacts/check-abbreviation"):
                 import json as _json
                 qs = self._query()
@@ -2090,7 +2098,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 msg, msg_type = (error, 'error') if error else (qs.get('msg', [None])[0], qs.get('type', ['info'])[0])
                 self.respond(200, PageSkr(db, msg=msg, msg_type=msg_type, added=_int_param(qs, 'added')))
             elif self.path.startswith("/masterdata/skr/edit"):
-                self.respond(200, PageSkrEdit(db, _id_param(self._query())))
+                self._respond_mask(PageSkrEdit(db, _id_param(self._query())))
             elif self.path.startswith("/masterdata/skr/copy"):
                 self.respond(200, PageSkr(db, copy_from_id=_id_param(self._query())))
             # Bank Accounts
@@ -2099,7 +2107,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             elif self.path.startswith("/masterdata/bankaccounts/edit"):
                 query_components = self._query()
                 account_id = _id_param(query_components)
-                self.respond(200, PageBankAccountEdit(
+                self._respond_mask(PageBankAccountEdit(
                     db, account_id, error=query_components.get("error", [None])[0]))
             # ──────────────────────────────────────────────────────────────
             elif self.path == "/miscellaneous" or self.path.startswith("/miscellaneous?"):
@@ -2157,21 +2165,21 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 query_components = self._query()
                 transaction_id = _id_param(query_components)
                 date_from, date_to, _ = resolve_period(query_components, self.headers.get('Cookie'))
-                self.respond(200, PageTransactions(db, edit_transaction_id=transaction_id,
-                                                   date_from=date_from, date_to=date_to,
-                                                   err=query_components.get("err", [None])[0]))
+                self._respond_mask(PageTransactions(db, edit_transaction_id=transaction_id,
+                                                    date_from=date_from, date_to=date_to,
+                                                    err=query_components.get("err", [None])[0], form_only=self._form_only()))
             elif self.path == "/masterdata/numberranges" or self.path.startswith("/masterdata/numberranges?"):
                 qs = parse_qs(self.path.split('?', 1)[1]) if '?' in self.path else {}
                 self.respond(200, PageNumberRanges(db, err=qs.get('err', [None])[0]))
             elif self.path.startswith("/masterdata/numberranges/edit"):
                 query_components = self._query()
                 range_id = _id_param(query_components)
-                self.respond(200, PageNumberRangesEdit(db, range_id, err=query_components.get('err', [None])[0]))
+                self._respond_mask(PageNumberRangesEdit(db, range_id, err=query_components.get('err', [None])[0]))
             elif route == "/masterdata/taxrates":
                 self.respond(200, PageTaxRates(db, err=self._query().get('err', [None])[0]))
             elif route == "/masterdata/taxrates/edit":
                 query_components = self._query()
-                self.respond(200, PageTaxRates(db, _id_param(query_components), err=query_components.get('err', [None])[0]))
+                self._respond_mask(PageTaxRates(db, _id_param(query_components), err=query_components.get('err', [None])[0]))
             # ── Assets / Anlagenverzeichnis ───────────────────────────────
             elif self.path == "/assets" or self.path.startswith("/assets?"):
                 status_filter = ''
@@ -2183,14 +2191,14 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self.respond(200, PageAssetEdit(db, asset_id=None,
                                                 parent_id=_int_param(self._query(), 'parent_id')))
             elif self.path.startswith("/assets/edit"):
-                self.respond(200, PageAssetEdit(db, asset_id=_id_param(self._query())))
+                self._respond_mask(PageAssetEdit(db, asset_id=_id_param(self._query())))
             elif self.path.startswith("/assets/view"):
                 qc = self._query()
                 self.respond(200, PageAssetView(db, _id_param(qc), err=qc.get("err", [None])[0]))
             elif self.path == "/asset_categories" or self.path.startswith("/asset_categories?"):
                 self.respond(200, PageAssetCategories(db, err=self._query().get("err", [None])[0]))
             elif self.path.startswith("/asset_categories/edit"):
-                self.respond(200, PageAssetCategoryEdit(db, _id_param(self._query())))
+                self._respond_mask(PageAssetCategoryEdit(db, _id_param(self._query())))
             # ── Zeiten / Arbeitszeiten ────────────────────────────────────
             elif self.path == "/worktime" or self.path.startswith("/worktime?"):
                 qs = self._query()

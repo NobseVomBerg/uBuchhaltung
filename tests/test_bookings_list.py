@@ -1,32 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
-"""Die Liste der Buchungen: Filterleiste, Farbe der Zeilen und das Löschen.
+"""Die Liste der Buchungen: Filterleiste, Farbe der Zeilen, Aufklappen, Bearbeiten und Löschen.
 
 * Der Filter zeigt, was er sagt: Vorgewählt ist keine Währung, 0 ist ein Betrag, die Suche liest auch den Text des einen Satzes unter einer Bewegung, und nach einem Import
   gilt er weiter.
 * Grün hinterlegt ist nur, was vollständig gebucht ist – wie das Abzeichen daneben.
+* Die Teilbuchungen einer Zeile entstehen erst beim Aufklappen; bis dahin sind sie Text, den der Browser nicht zu Elementen macht.
+* Der Stift holt nur die Maske, nicht noch einmal die ganze Liste. Er ist ein Verweis: Mit der Strg-Taste öffnet der Browser einen neuen Tab.
+* Klick, Hinweistext und Suche hängen an der Tabelle, nicht an jeder Zeile – sie trägt nichts doppelt.
 * Jede Bankbewegung lässt sich löschen, auch mit mehreren Sätzen; die Rückfrage nennt, was mitgeht.
 
-Die Filterleiste läuft mit ihrem Skript (``tests/page_js.py``). Alle Namen und Werte sind erfunden.
+Die Seite läuft mit ihrem Skript (``tests/page_js.py``). Alle Namen und Werte sind erfunden.
 """
-import html
-import json
 import re
 
 import pytest
 
 from server.handlers import link_booking_to_invoice_capped
-from server.pages import script_json
 from server.pages_transactions import PageTransactions
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, expanded
 from tests.entry_form_helpers import bank_account, coa, execute, query
 from tests.page_js import NO_NODE, use_page
 from tests.test_document_page_layout import rule
 
 DAY = '2026-03-04'
 LIST = '/transactions?from=2026-01-01&to=2026-12-31'
-SHOWN = "document.querySelectorAll('.transaction-row').filter(row => row.style.display !== 'none').map(row => row.dataset.text)"
+SHOWN = "document.querySelectorAll('.transaction-row').filter(row => row.style.display !== 'none').map(row => row.children[2].textContent)"
 
 
 @pytest.fixture
@@ -45,17 +45,15 @@ def movement(db, account, amount, text='Bewegung', rows=(), **extra):
 def row_of(db, booking):
     """Die Zeile einer Buchung in der Liste (auch eine Kindzeile)."""
     page = PageTransactions(db, date_from='2026-01-01', date_to='2026-12-31')
-    (row,) = [row for row in re.findall(r"<tr class='(?:transaction|child)-row.*?</tr>", page, re.S) if f'openEditForm({booking})' in row]
+    (row,) = [row for row in re.findall(r"<tr class='(?:transaction|child)-row.*?</tr>", page, re.S) if f"href='/transactions/edit?id={booking}'" in row]
     return row
 
 
 def question(row):
-    """Der Text der Rückfrage am Papierkorb – so, wie Browser und Skript ihn lesen. In einer Zeile, die auf einen Klick aufklappt, bleibt der Klick am Papierkorb."""
-    (script,) = [link['onclick'] for link in Dom(row).all('a') if link.get('title') == 'Löschen']
-    stays, call = re.fullmatch(r'(event\.stopPropagation\(\); )?appConfirmPost\((.*)\)', script, re.S).groups()
-    address, text = json.loads(f'[{call}]')
-    assert re.fullmatch(r'/transactions/delete\?id=\d+', address) and bool(stays) == ("onclick='toggleGroup(" in row.split('>', 1)[0])
-    return text
+    """Der Text der Rückfrage am Papierkorb, wie der Browser ihn liest."""
+    (link,) = [link for link in Dom(row).all('a') if link.get('title') == 'Löschen']
+    assert (link['data-id'],) == tuple(address['href'].rpartition('=')[2] for address in Dom(row).all('a') if '/edit?' in address['href'])
+    return link['data-ask']
 
 
 # ── Die Filterleiste ─────────────────────────────────────────────────────────
@@ -64,7 +62,7 @@ def question(row):
 def filtered(server_port, auto_login, tmp_path):
     db = auto_login.db
     account = bank_account(db, 'Filter-Bank', 1800)
-    movement(db, account, -119, 'Papier', [(-119, 6815, 'Heftklammern')])
+    movement(db, account, -119, 'Papier', [(-119, 6815, 'Heftklammern')], document_number='B-2026-0017')
     movement(db, account, -50, 'Server', currency='USD')
     movement(db, account, 0, 'Abschluss')
     movement(db, account, 80, 'Erstattung', [(50, 6815, 'Kopierpapier'), (30, 6815, 'Toner')])
@@ -104,6 +102,129 @@ def test_the_filter_stays_after_the_list_was_loaded_again(filtered):
     assert out['shown'] == ['Server']
 
 
+# ── Aufklappen ───────────────────────────────────────────────────────────────
+ROW = "const row = text => document.querySelectorAll('.transaction-row').find(row => row.children[2].textContent === text);"
+BELOW = "const below = () => document.querySelectorAll('.child-row').map(row => row.children[2].textContent);"
+
+
+@NO_NODE
+def test_the_rows_below_a_movement_exist_only_while_it_is_open(filtered):
+    out = filtered(ROW + BELOW + """
+        out.start = below(); click(row('Erstattung').children[0]); out.open = below(); out.sign = row('Erstattung').querySelector('.split-toggle-icon').textContent;
+        out.order = document.querySelectorAll('#transactionsTable tr').map(row => row.children[2].textContent).filter(text => ['Erstattung', 'Kopierpapier', 'Toner'].includes(text));
+        click(row('Erstattung').children[0]); out.closed = below(); out.after = row('Erstattung').querySelector('.split-toggle-icon').textContent;
+    """)
+    assert (out['start'], out['open'], out['closed']) == ([], ['Kopierpapier', 'Toner'], []) and (out['sign'], out['after']) == ('▼', '▶')
+    assert out['order'] == ['Erstattung', 'Kopierpapier', 'Toner']
+
+
+@NO_NODE
+def test_a_movement_with_one_row_opens_at_its_sign_only(filtered):
+    """Ihre Zeile zeigt den einen Satz schon selbst; der Klick auf sie bleibt frei."""
+    out = filtered(ROW + BELOW + "click(row('Papier').children[0]); out.row = below(); click(row('Papier').querySelector('.split-toggle-icon')); out.sign = below();")
+    assert (out['row'], out['sign']) == ([], ['Heftklammern'])
+
+
+@NO_NODE
+def test_a_row_the_filter_hides_takes_its_open_rows_with_it(filtered):
+    out = filtered(ROW + BELOW + """
+        click(row('Erstattung').children[0]); click(row('Papier').querySelector('.split-toggle-icon')); set('txSearch', 'toner'); out.kept = below();
+        set('txSearch', 'server'); out.hidden = below(); set('txSearch', ''); out.back = below(); out.sign = row('Erstattung').querySelector('.split-toggle-icon').textContent;
+    """)
+    assert (out['kept'], out['hidden'], out['back'], out['sign']) == (['Kopierpapier', 'Toner'], [], [], '▶')
+
+
+def test_rows_below_a_row_are_text_until_then(tmp_db, giro):
+    """Der Browser legt für sie kein Element an, bis jemand aufklappt: Das spart bei jedem Laden. Ein Wert kann den Text nicht vorzeitig beenden. Es ist EIN Text für die ganze
+    Liste, hinter ihrer letzten Zeile: An jedem ``</script>`` hält der Browser beim Lesen an, und bei tausend Texten zwischen den Zeilen dauert das Laden ein Mehrfaches."""
+    movement(tmp_db, giro, -119, 'Papier', [(-100, 6815, '</script><b>a'), (-19, 6815, '<!--<script>b')]), movement(tmp_db, giro, -50, 'Eins', [(-50, 6815, 'c')])
+    page = PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
+    ((shown, block),) = re.findall(r"<table id='transactionsTable'>(.*?</tr>)<script type='text/html'>(.*?)</script></table>", page, re.S)
+    assert "class='child-row'" not in shown and [tag for tag, _attrs in Dom(block).tags].count('tr') == 3
+    assert '<b>' not in block and '<!--' not in block and block.endswith('</tr>')
+
+
+def test_a_list_without_rows_below_carries_no_text(tmp_db, giro):
+    movement(tmp_db, giro, -119, 'Papier')
+    assert "<script type='text/html'>" not in PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
+
+
+@NO_NODE
+def test_after_an_import_the_rows_below_are_those_of_the_new_list(filtered):
+    """``refreshTable`` tauscht den Inhalt der Tabelle: Danach gilt der Text der neuen Liste."""
+    out = filtered(ROW + BELOW + """
+        click(row('Erstattung').children[0]); click(row('Erstattung').children[0]);
+        const text = document.querySelector('#transactionsTable script'), fresh = document.createElement('script'); fresh.type = 'text/html'; fresh.textContent = text.textContent.replaceAll('Toner', 'Tinte');
+        text.after(fresh); text.remove(); click(row('Erstattung').children[0]); out.below = below();
+    """)
+    assert out['below'] == ['Kopierpapier', 'Tinte']
+
+
+# ── Bearbeiten ───────────────────────────────────────────────────────────────
+PENCIL = ROW + "const pencil = text => row(text).querySelectorAll('a')[0]; const mask = () => named('text') && document.querySelector('textarea').value;"
+
+
+@NO_NODE
+def test_the_pencil_fetches_the_mask_and_leaves_the_list_alone(filtered):
+    out = filtered(PENCIL + """
+        const list = row('Server'), address = pencil('Server').getAttribute('href'); out.before = mask();
+        out.stopped = click(pencil('Server')).defaultPrevented; await settled();
+        out.mask = mask(); out.same = row('Server') === list; out.fetched = fetched(); out.wanted = [address + '&part=form']; out.address = location.pathname + location.search === address;
+        out.works = typeof suggestAppendRow;
+    """)
+    assert out['stopped'] and out['same'] and out['address'] and out['went'] == [] and (out['before'], out['mask'], out['works']) == ('', 'Server', 'function')
+    assert out['fetched'] == out['wanted']
+
+
+@NO_NODE
+def test_the_pencil_of_a_row_that_opens_on_a_click_only_edits(filtered):
+    out = filtered(PENCIL + BELOW + "click(pencil('Erstattung')); await settled(); out.below = below(); out.mask = mask();")
+    assert (out['below'], out['mask']) == ([], 'Erstattung')
+
+
+@NO_NODE
+@pytest.mark.parametrize('key', ['ctrlKey', 'metaKey', 'shiftKey'])
+def test_with_a_key_the_browser_opens_the_mask_elsewhere(filtered, key):
+    out = filtered(PENCIL + f"out.stopped = click(pencil('Server'), {{{key}: true}}).defaultPrevented; await settled(); out.fetched = fetched();")
+    assert (out['stopped'], out['fetched'], out['went']) == (False, [], [])
+
+
+@NO_NODE
+def test_the_pencil_of_a_row_below_works_like_any_other(filtered):
+    out = filtered(PENCIL + """
+        click(row('Erstattung').children[0]); const toner = document.querySelectorAll('.child-row')[1]; click(toner.querySelectorAll('a')[0]); await settled(); out.mask = mask();
+        click(toner.querySelectorAll('a')[1]); out.asked = asked();
+    """)
+    assert out['mask'] == 'Toner' and re.fullmatch(r'Buchung #\d+ wirklich löschen\?', out['asked'])
+
+
+# ── Was eine Zeile trägt ─────────────────────────────────────────────────────
+
+def test_a_row_carries_no_script_and_nothing_twice(tmp_db, giro):
+    """Bei tausend Zeilen zählt jedes Attribut: kein Skript an einer Zeile, kein Hinweistext, der nur den Text der Zelle wiederholt, kein Suchtext, den die Zelle schon zeigt."""
+    movement(tmp_db, giro, -119, 'Papier'), movement(tmp_db, giro, -50, 'Eins', [(-50, 6815, 'Eins')]), movement(tmp_db, giro, 80, 'Zwei', [(50, 6815, 'a'), (30, 6815, 'b')])
+    tmp_db.insert_booking(DAY, -10, booking_type='entry', coa_id=coa(tmp_db, 6815), counter_coa_id=coa(tmp_db, 1800), text='Einzeln', recipient_client='Firma Muster')
+    page = PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
+    table = expanded(page[page.index("<table id='transactionsTable'>"):])
+    table = table[:table.index('</table>')]
+    assert table.count('<tr') == 1 + 4 + 3 and not re.search(r"\son\w+=|javascript:", table)
+    assert [found.group(0) for found in re.finditer(r"<td[^>]* title='([^']*)'[^>]*>\1<", table)] == []
+    rows = {Dom(row).tags[0][1].get('data-text'): Dom(row).tags[0][1] for row in re.findall(r"<tr class='transaction-row.*?</tr>", table, re.S)}
+    assert sorted(rows, key=str) == [None, 'Zwei a b'] and all('data-recipient' not in attributes for attributes in rows.values())
+
+
+@NO_NODE
+def test_a_shortened_cell_tells_its_text_when_the_pointer_comes(filtered):
+    """Empfänger, Text, Konto und Beleg-Nr. sind in der Liste gekürzt. Ein eigener Hinweistext einer Zelle bleibt."""
+    out = filtered(ROW + """
+        const cells = row('Papier').children; out.before = cells.map(cell => cell.title); [...cells].forEach(cell => fire('mouseover', cell)); out.titles = cells.map(cell => cell.title);
+        fire('mouseover', document.querySelector('#transactionsTable th')); out.fine = true;
+    """)
+    before, titles = out['before'], out['titles']
+    assert [index for index, title in enumerate(before) if title] == [7] and titles[7] == before[7]                                  # „Soll an Haben“
+    assert {index: title for index, title in enumerate(titles) if title and index != 7} == {1: 'Firma Muster', 2: 'Papier', 6: 'Filter-Bank', 8: 'B-2026-0017'} and out['fine']
+
+
 # ── Farbe und Abzeichen ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('rows, complete', [
@@ -112,7 +233,11 @@ def test_the_filter_stays_after_the_list_was_loaded_again(filtered):
     ids=['ein Satz', 'ein Satz, Rest', 'ein Satz ohne Konto', 'zwei Sätze', 'zwei Sätze, Rest', 'zwei Sätze, einer ohne Konto'])
 def test_only_a_complete_movement_is_green(tmp_db, giro, rows, complete):
     row = row_of(tmp_db, movement(tmp_db, giro, -119, rows=rows))
-    assert (f"class='transaction-row {'row-ok' if complete else 'row-open'}'" in row) and ('>✓<' in row) is complete and ('>offen<' in row) is not complete
+    assert Dom(row).tags[0][1]['class'].split()[:2] == ['transaction-row', 'row-ok' if complete else 'row-open'] and ('>✓<' in row) is complete and ('>offen<' in row) is not complete
+
+
+def test_what_opens_on_a_click_shows_a_hand():
+    assert 'cursor: pointer' in rule('.split-row, #transactionsTable .split-toggle-icon')
 
 
 def test_two_badges_do_not_hide_the_actions():
@@ -205,4 +330,13 @@ def test_a_number_cannot_leave_the_question(tmp_db, giro):
     execute(tmp_db, 'UPDATE Invoices SET InvoiceNumber = ?', (hostile,))
     row = row_of(tmp_db, bank)
     assert question(row).endswith(f'Die Zuordnung zur Rechnung {hostile} entfällt.') and '<b>' not in row
-    assert f', {html.escape(script_json(question(row)), quote=True)})' in row                   # als JSON und noch einmal für das Attribut
+
+
+@NO_NODE
+def test_the_bin_asks_before_it_deletes(filtered):
+    out = filtered(ROW + """
+        const bin = row('Erstattung').querySelectorAll('a')[1]; out.id = bin.dataset.id; out.stopped = click(bin).defaultPrevented; out.asked = asked();
+        out.open = document.querySelectorAll('.child-row').length; out.early = out.sent; agree();
+    """)
+    assert out['stopped'] and out['open'] == 0 and out['asked'] == f"Buchung #{out['id']} mit 2 Buchungssätzen wirklich löschen?"
+    assert 'early' not in out and out['sent'] == f"/transactions/delete?id={out['id']}"

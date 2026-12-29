@@ -39,7 +39,10 @@ import pytest
 
 import auth
 import version
+from server.pages import Footer
+from server.pages_transactions import PageTransactions
 from tests import installation
+from tests.entry_form_helpers import bank_account, coa
 from tests.installation import ADMIN, PASSWORD
 
 TOOL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -373,6 +376,18 @@ def test_html_to_text_keeps_the_readable_part():
 def test_html_to_text_collapses_whitespace_and_blank_lines():
     text = mcp.html_to_text("<p>  viel \n\t Raum   hier </p>\n\n<br><br><br><br><p>danach</p><br>")
     assert text == "viel Raum hier\n\ndanach"
+
+
+def test_html_to_text_reads_the_rows_below_a_movement(tmp_db):
+    """In der Buchungsliste sind Teilbuchungen bis zum Aufklappen Text am Ende der Tabelle – hier stehen sie unter ihrer Zeile."""
+    account = bank_account(tmp_db, "Auskunft-Bank", 1800)
+    for day, name, rows in (("2026-03-04", "Bürobedarf", ("Heftklammern", "Toner")), ("2026-02-01", "Post", ("Porto",)), ("2026-01-10", "Offen", ())):
+        bank = tmp_db.insert_booking(day, -10 * (len(rows) or 1), account_id=account, booking_type="bank", text=name, recipient_client="Firma Muster")
+        for row in rows:
+            tmp_db.insert_booking(day, -10, booking_type="entry", parent_booking_id=bank, text=row, recipient_client="Firma Muster", coa_id=coa(tmp_db, 6815), counter_coa_id=coa(tmp_db, 1800))
+    text = mcp.html_to_text(PageTransactions(tmp_db, date_from="2026-01-01", date_to="2026-12-31"))
+    assert [line.split(" | ")[2] for line in text.splitlines() if line.startswith("2026-0")] == ["Bürobedarf", "Heftklammern", "Toner", "Post", "Porto", "Offen"]
+    assert text.endswith(mcp.html_to_text(Footer()))                                               # auch, was hinter der Liste steht
 
 
 def test_clip_marks_what_was_cut():

@@ -665,10 +665,22 @@ class _TextExtractor(HTMLParser):
         return "\n".join(lines).strip()
 
 
+def _unfolded(markup):
+    """Die Buchungsliste mit allen Zeilen aufgeklappt: Ihre Teilbuchungen stehen als Text am Ende der Tabelle, hier wie im Browser unter ihrer Zeile."""
+    head, found, rest = markup.partition("<script type='text/html'>")
+    if not found:
+        return markup
+    text, _end, tail = rest.partition("</script>")
+    below = {}
+    for child, group in re.findall(r"(<tr [^>]*data-parent-group='([^']*)'.*?</tr>)", text, re.S):
+        below.setdefault(group, []).append(child)
+    return re.sub(r"<tr [^>]*data-group-id='([^']*)'.*?</tr>", lambda row: row[0] + "".join(below.get(row[1], ())), head, flags=re.S) + tail
+
+
 def html_to_text(markup):
     """HTML als lesbaren Text: Blockelemente als Zeilen, Tabellenzellen mit `` | ``, ohne Skripte und Stile."""
     parser = _TextExtractor()
-    parser.feed(markup)
+    parser.feed(_unfolded(markup))
     parser.close()
     return parser.text()
 

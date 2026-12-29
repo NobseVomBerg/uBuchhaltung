@@ -20,7 +20,12 @@ Skripte der Seite global anlegen:
   verlassen: ``out.left`` ist dann die Adresse, bei der ein Browser ankäme (``out.native``, wenn ihr Skript das Formular selbst so abschickt). Verlässt ihr Skript die
   Seite, steht das Ziel in ``out.went``; lädt es sie neu, zählt ``out.reloaded``;
 * ``asked()`` – der Text der offenen Rückfrage, ``null`` ohne eine; ``agree()`` – ihr „OK“;
-* ``message()`` – der Text der Meldung am Seitenrand; ``out.posts`` – die abgeschickten Anfragen (Adresse, Felder).
+* ``message()`` – der Text der Meldung am Seitenrand; ``out.posts`` – die abgeschickten Anfragen (Adresse, Felder);
+* ``click(ziel, tasten)`` – ein Klick auf dieses Element (etwa mit ``{ctrlKey: true}``); ``fetched()`` – die Adressen, die ihre Skripte bis dahin geholt haben; ``out.sent`` –
+  wohin ein Formular ging, das ein Skript selbst gebaut hat (``appPost``).
+
+Markup setzt ein Skript nie direkt ein (``innerHTML = …`` wirft, ``tests/js_dom.py``). Fertiges HTML des Servers – eine Antwort oder ein Datenblock der Seite (``<script type="text/html">``)
+– liest es mit ``DOMParser`` und holt die Knoten mit ``document.importNode`` herüber. Skripte darin laufen nicht; eines, das mit ``createElement`` entsteht und eingesetzt wird, läuft.
 
 Ein Feld gehört wie im Browser dem Formular, das beim Lesen offen war – auch außerhalb seines Teilbaums. Zahl-, Datums- und Uhrzeitfelder verwerfen, was sie
 nicht lesen; eine Auswahl ohne passenden Eintrag ist leer und wird nicht mitgeschickt. Ohne Node überspringt ``NO_NODE`` den Test.
@@ -44,7 +49,7 @@ _CONTROLS = {'input', 'select', 'textarea', 'button'}
 _HARNESS = r"""
 const vm = require('vm');
 const scenario = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
-const out = {posts: [], went: [], errors: []};
+const out = {posts: [], went: [], errors: []}, fetched = [];
 const document = new MiniDocument(), scripts = [], captured = {}, windowListeners = {}, open = new Set();
 const plainListen = document.addEventListener.bind(document);
 document.addEventListener = (type, listener, capture) => (capture ? (captured[type] = captured[type] || []).push(listener) : plainListen(type, listener));
@@ -110,7 +115,11 @@ function grow(parent, node) {
   element.cloneNode = () => { const holder = document.createElement('div'); grow(holder, node); const copy = holder.children[0]; copy.remove(); return copy; };
   Object.defineProperty(element, 'hidden', {get: () => element.hasAttribute('hidden'), set: on => (on ? element.setAttribute('hidden', '') : element.removeAttribute('hidden'))});
   parent.append(element);
-  if (node.tag === 'script') { scripts.push(node.children.join('')); return; }
+  if (node.tag === 'script') {
+    element.append(...node.children);
+    if (!element.getAttribute('type')) scripts.push(element.textContent);         // sonst ein Datenblock
+    return;
+  }
   if (node.tag === 'meta') attribute(element, 'content');
   if (node.tag === 'form') {
     forms.push(element);
@@ -130,6 +139,78 @@ function grow(parent, node) {
   }
 }
 
+// ── Markup vom Server ────────────────────────────────────────────────────────
+const NAMED = {amp: '&', lt: '<', gt: '>', quot: '"', nbsp: '\u00a0', rarr: '→', uarr: '↑', darr: '↓', ndash: '–', middot: '·', times: '×'};
+const decoded = text => text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, (all, number, hex, name) => {
+  if (!number && !hex && !(name in NAMED)) throw new Error('Zeichen unbekannt: ' + all);
+  return name ? NAMED[name] : String.fromCodePoint(number ? Number(number) : parseInt(hex, 16));
+});
+function readMarkup(text) {                                    // derselbe Baum wie ``_Tree``
+  const roots = [], stack = [], token = /<!--[\s\S]*?-->|<!doctype[^>]*>|<(\/?)([a-z][a-z0-9]*)((?:\s+[^\s=>\/]+(?:=(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>/gi;
+  let at = 0, found, form = null, count = forms.length;
+  const add = node => (stack.length ? stack[stack.length - 1].children : roots).push(node);
+  const close = tag => { while (stack.some(node => node.tag === tag)) if (stack.pop().tag === tag) break; };
+  while ((found = token.exec(text))) {
+    if (found.index > at) add(decoded(text.slice(at, found.index)));
+    at = token.lastIndex;
+    const tag = (found[2] || '').toLowerCase();
+    if (!tag) continue;
+    if (found[1]) { close(tag); if (tag === 'form') form = null; continue; }
+    const attrs = [...(found[3] || '').matchAll(/([^\s=]+)(?:=(?:"([^"]*)"|'([^']*)'|(\S+)))?/g)].map(([, name, a, b, c]) => [name.toLowerCase(), decoded(a ?? b ?? c ?? '')]);
+    const node = {tag, attrs, children: [], owner: ['input', 'select', 'textarea', 'button'].includes(tag) ? form : null};
+    add(node);
+    if (tag === 'form') form = count++;
+    if (VOID_TAGS.has(tag)) continue;
+    if (['script', 'style', 'textarea', 'title'].includes(tag)) {
+      const end = text.toLowerCase().indexOf('</' + tag, at), raw = text.slice(at, end);
+      if (raw) node.children.push(['script', 'style'].includes(tag) ? raw : decoded(raw));
+      token.lastIndex = at = text.indexOf('>', end) + 1;
+    } else stack.push(node);
+  }
+  if (at < text.length) add(decoded(text.slice(at)));
+  return roots;
+}
+const foreign = new WeakSet();                                 // Knoten aus einem ``DOMParser``: Ihre Ereignis-Attribute wirken erst nach ``importNode``
+const append = MiniElement.prototype.append;
+MiniElement.prototype.append = function (...nodes) {
+  if (!foreign.has(this) && nodes.some(node => foreign.has(node))) throw new Error('Knoten aus einem anderen Dokument: erst importNode');
+  append.apply(this, nodes);
+};
+const everyNode = node => [node, ...(node.childNodes || []).flatMap(everyNode)];
+class DOMParser {
+  parseFromString(text) {
+    const parsed = new MiniDocument();
+    foreign.add(parsed.body);
+    readMarkup(text).forEach(node => grow(parsed.body, node));
+    everyNode(parsed.body).forEach(node => foreign.add(node));
+    return parsed;
+  }
+}
+document.importNode = (node, deep) => {                        // im Browser eine Kopie; das andere Dokument braucht hier niemand mehr
+  if (!deep) throw new Error('importNode ohne Inhalt');
+  node.remove();
+  everyNode(node).forEach(each => foreign.delete(each));
+  return node;
+};
+MiniElement.prototype.after = function (...nodes) {
+  const holder = this.parentNode, next = holder.childNodes[holder.childNodes.indexOf(this) + 1];
+  nodes.forEach(node => holder.insertBefore(node, next));
+};
+const create = document.createElement.bind(document);
+document.createElement = tag => {                              // ein Formular, das ein Skript baut und abschickt (``appPost``): Der Browser verlässt die Seite
+  const element = create(tag);
+  if (element.localName === 'form') element.submit = () => { out.native = true; out.sent = pathOf(element.action); };
+  return element;
+};
+MiniElement.prototype.replaceWith = function (node) {
+  this.parentNode.insertBefore(node, this);
+  this.remove();
+  if (node.localName === 'script' && !node.getAttribute('type')) vm.runInContext(node.textContent, context);
+};
+Object.defineProperty(MiniElement.prototype, 'nextElementSibling', {get() { const all = this.parentNode.children; return all[all.indexOf(this) + 1] || null; }});
+Object.defineProperty(MiniElement.prototype, 'cellIndex', {get() { return this.parentNode.children.indexOf(this); }});
+Object.defineProperty(MiniElement.prototype, 'title', {get() { return this.getAttribute('title') || ''; }, set(text) { this.setAttribute('title', text); }});
+
 const successful = form => allControls().filter(control => ownerOf(control) === form && control.name && !control.disabled && !['submit', 'button'].includes(control.type)
   && control.localName !== 'button' && (!['radio', 'checkbox'].includes(control.type) || control.checked) && !(control.localName === 'select' && control.shown() === null));
 class FormData {
@@ -143,6 +224,7 @@ async function request(url, init = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('Origin', scenario.base);
   for (const [name, value] of Object.entries(scenario.headers)) headers.set(name, value);
+  if ((init.method || 'GET').toUpperCase() === 'GET') fetched.push(pathOf(url));
   if ((init.method || 'GET').toUpperCase() === 'POST') out.posts.push([pathOf(url), Object.fromEntries(new URLSearchParams(String(init.body || '')))]);
   const answer = await fetch(new URL(url, scenario.base), Object.assign({}, init, {headers})), body = await answer.arrayBuffer();     // samt Inhalt: settled() wartet darauf
   return Object.defineProperties(new Response(body.byteLength ? body : null, {status: answer.status, headers: answer.headers}),
@@ -175,7 +257,7 @@ location.replace = url => { out.reloaded = (out.reloaded || 0) + 1; out.replaced
 const history = {state: null, pushState(state, _, url) { this.state = state; here = pathOf(url); }, replaceState(state) { this.state = state; }};
 const element = field => (typeof field === 'string' ? document.getElementById(field) : field);
 const sandbox = {
-  document, location, history, console, Headers, Response, URL, URLSearchParams, FormData, AbortController, Promise, out, scenario, fire, settled,
+  document, location, history, console, Headers, Response, URL, URLSearchParams, FormData, DOMParser, AbortController, Promise, out, scenario, fire, settled,
   setTimeout: () => 0, clearTimeout: () => {},
   performance: {getEntriesByType: () => [{type: scenario.restored ? 'back_forward' : 'navigate'}]},
   confirm: text => { out.confirmed = [...(out.confirmed || []), text]; return scenario.confirm; },
@@ -184,6 +266,8 @@ const sandbox = {
   fireWindow: (type, persisted = true) => (windowListeners[type] || []).forEach(listener => listener({type, persisted})),
   traverse: path => { here = path; sandbox.fireWindow('popstate'); },
   press: target => fire('pointerdown', element(target)),
+  click: (target, keys = {}) => fire('click', element(target), keys),
+  fetched: () => [...fetched],
   leave: (field, next = null) => { document.activeElement = element(next); fire('blur', element(field), {relatedTarget: element(next)}); },
   type: (field, ...values) => values.forEach(value => { fire('keydown', element(field), {key: '1'}); sandbox.set(field, value); }),
   enter: field => fire('keydown', element(field), {key: 'Enter'}),

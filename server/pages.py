@@ -218,6 +218,17 @@ def Header3(content=""):
     s += "</div>"
     return s
 
+#: So endet der rechte Bereich jeder Seite mit einer Maske (``.gridRightCol``)
+FORM_END = '</div><!-- Ende gridRightCol -->'
+
+
+def form_part(page):
+    """Der rechte Bereich einer Seite allein: Mehr setzt der Stift nicht ein (``openEditForm``, ``part=form``). Anfang und Ende schreibt nur die Seite selbst – in einem Wert ist
+    jedes ``<`` maskiert. Eine Seite ohne diesen Bereich (etwa „nicht gefunden“) bleibt ganz."""
+    start, end = page.find('<div class="gridRightCol'), page.find(FORM_END)
+    return page[start:end + len(FORM_END)] if 0 <= start < end else page
+
+
 def Footer():
     """Generate page footer with shared confirm-modal and notification bar."""
     s = '''
@@ -355,6 +366,31 @@ window.addEventListener('popstate', function() {
   var address = window.location.href.split('#')[0];
   if (address !== appAddress) window.location.replace(address);
 });
+/* Der Stift einer Liste: url ist die Seite der Maske. Mit part=form schickt der Server nur ihren rechten Bereich (pages.form_part), und nur der wird getauscht. Seine Knoten kommen mit
+   importNode herüber (ohne das wirkten ihre Ereignis-Attribute nicht), seine Skripte laufen neu. Kommt etwas anderes (ein Fehler, die Anmeldung), öffnet der Browser die Seite selbst.
+   Nach zwei schnellen Klicks gilt der letzte, gleich welche Antwort zuerst da ist. */
+var appEditing = null;
+function openEditForm(url) {
+  appEditing = url;
+  fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + 'part=form').then(function(response) {
+    if (!response.ok) throw new Error('status ' + response.status);
+    return response.text();
+  }).then(function(html) {
+    if (appEditing !== url) return;
+    var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.gridRightCol'), form = document.querySelector('.gridRightCol');
+    if (!fresh || !form) throw new Error('keine Maske');
+    appEditing = null;
+    form.replaceChildren.apply(form, Array.from(document.importNode(fresh, true).childNodes));
+    form.querySelectorAll('script').forEach(function(old) {
+      var script = document.createElement('script');
+      script.textContent = old.textContent;
+      old.replaceWith(script);
+    });
+    appOpened(url);
+  }).catch(function() {
+    if (appEditing === url) window.location.href = url;
+  });
+}
 /* „Zurück“ holt die Seite so, wie sie verlassen wurde (persisted). Am Ende des Ladens kommt pageshow auch – da kann schon etwas unterwegs sein.
    Hat die Maske ihren Datensatz geändert (loaded_state, server/masks.py), lädt sie dabei neu: Sie zeigt noch den Stand davor, und ihr nächstes Speichern gälte als veraltet.
    Nicht mit reload(): Dabei setzt mancher Browser die alten Eingaben wieder ein. */

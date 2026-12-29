@@ -21,6 +21,7 @@ from decimal import Decimal
 import pytest
 
 from server.handlers import handle_add_transaction
+from tests.dom_helpers import expanded
 
 
 def _bank_account(db, name='Sync-Bank', skr=1800):
@@ -383,9 +384,9 @@ def test_single_entry_row_is_expandable(tmp_db):
     child_id = tmp_db.get_child_bookings_for_bank(bk)[0][0]
 
     html = PageTransactions(tmp_db, date_from='2026-01-01', date_to='2026-12-31')
-    assert f"toggleGroup(\"b{bk}\")" in html
-    assert f"data-parent-group='b{bk}'" in html
-    assert f'openEditForm({child_id})' in html   # Buchungssatz bearbeitbar
+    row, below, *_rest = expanded(html).split(f"data-group-id='b{bk}'", 1)[1].split('</tr>')
+    assert 'split-toggle-icon' in row and f"data-parent-group='b{bk}'" in below                 # das Zeichen zum Aufklappen, darunter ihr Satz
+    assert f"href='/transactions/edit?id={child_id}'" in below                                  # Buchungssatz bearbeitbar
 
 
 def test_edit_form_shows_purpose_account_for_income(tmp_db):

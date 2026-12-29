@@ -32,6 +32,7 @@ from db.matching import CLEARING_DAYS, ENTRY_FORMS, SAME_MOVEMENT_DAYS, Clearing
 from server.handlers import ACCOUNT_UNKNOWN, ENTRY_BELONGS_HERE, NO_ACCOUNT, handle_add_transaction
 from server.pages_miscellaneous import PageMiscellaneous
 from server.pages_transactions import INCOMPLETE_ENTRY_HINT, MISSING_ACCOUNT_HINT, WAITING_FOR_MOVEMENT_HINT, WAITING_HINT, PageTransactions
+from tests.dom_helpers import expanded
 from tests.entry_form_helpers import cash_account_id, coa, csv_export, datev_rows, euer, execute, query
 from tests.entry_form_roundtrip import add_row, adopt_row, differences, editor_rest, open_form, snapshot, submit
 from tests.test_wiso_csv_amounts import _upload as upload_wiso_text
@@ -982,8 +983,8 @@ def test_the_page_shows_the_other_account_of_a_skipped_row(w):
 def _badges(w, row_class=r'[^\']*'):
     """Die Abzeichen der Listenzeilen: ``[(Text, Hinweis)]``."""
     page = PageTransactions(w.db, date_from='2026-01-01', date_to='2026-12-31')
-    table = page[page.index("<table id='transactionsTable'>"):]
-    rows = re.findall(rf"<tr class='({row_class})'(.*?)</tr>", table, re.S)
+    table = expanded(page).split("<table id='transactionsTable'>")[1].split('</table>')[0]
+    rows = re.findall(rf"<tr class='({row_class})(?: split-row)?'(.*?)</tr>", table, re.S)
     return [[(text, hint) for hint, text in re.findall(r"<span class='badge bg-(?:green|orange|gray)' title='([^']*)'>([^<]*)</span>", body)] for _class, body in rows]
 
 

@@ -130,13 +130,16 @@ def test_a_button_pressed_after_typing_wins(use, target):
 
 
 @NO_NODE
-def test_a_row_that_unfolds_wins_too(use, auto_login):
+@pytest.mark.parametrize('target, wins', [('.split-row', True), ('.transaction-row:not(.split-row) .split-toggle-icon', True), ('.transaction-row:not(.split-row)', False)],
+                         ids=['Zeile', 'Zeichen', 'Zeile ohne Klick'])
+def test_a_row_that_unfolds_wins_too(use, auto_login, target, wins):
     db = auto_login.db
     bank = db.insert_booking('2026-03-04', -30, account_id=bank_account(db, 'Zeitraum-Bank', 1800), booking_type='bank', text='Bewegung')
-    for amount in (-10, -20):
-        db.insert_booking('2026-03-04', amount, booking_type='entry', parent_booking_id=bank, coa_id=coa(db, 6815), counter_coa_id=coa(db, 1800), text='Satz')
-    out = use("type('dateTo', '2026-06-30'); press(document.querySelector('.transaction-row')); leave('dateTo'); out.message = message();", '/transactions')
-    assert out['went'] == [] and out['message'] == period.NOT_TAKEN
+    single = db.insert_booking('2026-03-05', -30, account_id=db.get_booking_by_id(bank)[4], booking_type='bank', text='Einzeln')
+    for parent, amount in ((bank, -10), (bank, -20), (single, -30)):
+        db.insert_booking('2026-03-04', amount, booking_type='entry', parent_booking_id=parent, coa_id=coa(db, 6815), counter_coa_id=coa(db, 1800), text='Satz')
+    out = use(f"type('dateTo', '2026-06-30'); press(document.querySelector('{target}')); leave('dateTo'); out.message = message();", '/transactions')
+    assert (out['went'] == [] and out['message'] == period.NOT_TAKEN) is wins
 
 
 @NO_NODE

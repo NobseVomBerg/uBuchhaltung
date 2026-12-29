@@ -32,6 +32,10 @@
 - **Zeilen, die ein Skript anlegt oder entfernt, bekommen keine alten Eingaben zurück:** Lädt der Browser die Seite bei „Zurück“ neu, setzt er die Eingaben nach Name und Reihenfolge wieder ein – sie
   gerieten in eine andere Zeile oder in die unsichtbare Vorlage. Die Felder der Zeilen im Buchungssatz-Editor tragen darum `autocomplete="off"` (`tests/test_split_editor_new_rows.py`), die der Positionen je einen eigenen Namen.
 - Der Stift tauscht nur die Maske: Ihre Adresse schreibt allein `appOpened` in den Verlauf (nie `history.pushState` in einer Seite), und „Zurück“ lädt, was in der Adresse steht. `tests/test_going_back.py`
+  - Eine Funktion für alle Listen: `openEditForm(url)` im `Footer`, nie eine Kopie in einer Seite. Sie fragt mit `part=form`, und die Route antwortet über `_respond_mask` nur mit dem rechten Bereich
+    (`pages.form_part`: von `<div class="gridRightCol` bis `FORM_END`). Was dafür nicht gebraucht wird, rechnet die Seite nicht (Buchungen: `form_only`). `part=form` steht nie im Verlauf – „Zurück“ zeigte sonst ein Bruchstück.
+  - Kommt etwas anderes (Fehler, Anmeldung), öffnet der Browser die Adresse. Nach zwei schnellen Klicks gilt der letzte. In der Buchungsliste ist der Stift ein Verweis: mit Strg oder Umschalt ein neuer Tab.
+    `tests/test_edit_in_place.py` prüft jede Seite mit Stift.
 - Das Skript einer Maske läuft dabei noch einmal: Auf oberster Ebene stehen darin nur `var` und `function`, nie `const` oder `let` – sonst bricht es ab, und die Maske bleibt ohne Skript. `tests/test_asset_form.py`
 
 ## Abschicken: einmal anlegen, nichts überschreiben

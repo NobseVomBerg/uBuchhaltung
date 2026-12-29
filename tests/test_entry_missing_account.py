@@ -29,7 +29,7 @@ from server.handlers import DEPRECIATION_COUNTER_KEPT, INVALID_REQUEST, handle_a
 from server.pages_transactions import INCOMPLETE_ENTRY_HINT, TRANSFER_SIDES_HINT, WAITING_FOR_MOVEMENT_HINT, WAITING_HINT, PageTransactions
 from tests.entry_form_helpers import bank_account, cash_account_id, coa, csv_export, datev_rows, euer, execute, query
 from tests.entry_form_roundtrip import adopt_row, differences, editor_rest, open_form, snapshot, submit
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, expanded
 from tests.test_wiso_csv_amounts import TABLE_HEAD
 
 DAY = '2026-01-02'
@@ -88,7 +88,7 @@ MISSING = ('Konto fehlt', INCOMPLETE_ENTRY_HINT)
 def _rows(w):
     """Die Zeilen der Liste: ``[(Klasse, [(Abzeichen, Hinweis)])]``."""
     page = PageTransactions(w.db, date_from='2026-01-01', date_to='2026-12-31')
-    table = page[page.index("<table id='transactionsTable'>"):]
+    table = expanded(page).split("<table id='transactionsTable'>")[1].split('</table>')[0]
     return [(css, [(text, html.unescape(hint)) for hint, text in re.findall(r"<span class='badge bg-(?:green|orange|gray)' title='([^']*)'>([^<]*)</span>", body)])
             for css, body in re.findall(r"<tr class='([^']*)'(.*?)</tr>", table, re.S)]
 
@@ -110,7 +110,7 @@ def test_a_group_with_half_an_entry_says_so_whatever_the_other_one_is(w, front, 
     _entry(w, 6815, None, TRANSFER)
     _entry(w, front, counter, PURPOSE, '-10.00')
 
-    assert _rows(w)[0] == ('transaction-row group-row', [MISSING])
+    assert _rows(w)[0] == ('transaction-row group-row split-row', [MISSING])
 
 
 @pytest.mark.parametrize('form, front, counter', [(form, front, counter) for form in (PURPOSE, LIQUID) for money in (1600, 1460) for purpose in (4400, 6815, None)

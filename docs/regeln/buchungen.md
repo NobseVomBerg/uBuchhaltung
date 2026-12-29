@@ -50,6 +50,11 @@
   - Der Papierkorb steht an jeder Bankbewegung und jedem Satz. Seine Rückfrage nennt, was `delete_transaction` mitnimmt (`pages_transactions._delete_icon`): mehrere Buchungssätze und die Zuordnungen der Bewegung
     und ihrer Sätze zu Rechnungen, an einem Zahlungssatz die ganze zu seiner Rechnung. Wer das Löschen ändert, ändert die Rückfrage mit.
   - Vorgewählt ist keine Einschränkung (Währung „Alle“), 0 ist ein Betrag. Die Suche liest die Bewegung und alle ihre Sätze. Wer die Tabelle neu einsetzt, filtert sie danach.
+  - **Teilbuchungen stehen in EINEM Text am Ende der Tabelle** (`CHILD_ROWS`, `<script type='text/html'>`), die einer Zeile hintereinander. Zeilen macht erst das Aufklappen daraus (`childRows`), beim Zuklappen
+    verschwinden sie. Kein Text je Zeile: An jedem `</script>` hält der Browser beim Lesen an, eine lange Liste lädt dann mehrfach so lange. Es ist fertiges HTML des Servers – jeder Wert darin ist maskiert wie in einer sichtbaren Zeile.
+    Tests lesen die Liste mit `tests.dom_helpers.expanded` (alles aufgeklappt), der Diagnose-Server ebenso.
+  - **Eine Zeile trägt nichts doppelt:** Klick und Hinweistext einer gekürzten Zelle übernimmt ein Hörer an `#transactionsTable`, die Suche liest die Zellen (`data-recipient`/`data-text` nur, wo sie mehr finden soll,
+    als dasteht). Was sich an der Liste ändert, wird an einem langen Bestand und mit gedrosseltem Prozessor gemessen: Dort kostet jede Zeile.
 
 ## Zahlungskonten
 

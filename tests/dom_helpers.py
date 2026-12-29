@@ -14,13 +14,28 @@ import re
 from html.parser import HTMLParser
 
 
+def expanded(page):
+    """Die Seite, als wäre in der Buchungsliste jede Zeile aufgeklappt: Alle Teilbuchungen stehen als Text am Ende der Tabelle (``pages_transactions.CHILD_ROWS``), und das
+    Skript stellt beim Aufklappen die einer Zeile unter sie. Was für eine Seite gilt – maskiert, heil im Aufbau –, gilt so auch für sie."""
+    found = re.search(r"<script type='text/html'>(.*?)</script>", page, re.S)
+    if found is None:
+        return page
+    below = {}
+    for child, group in re.findall(r"(<tr class='child-row' data-parent-group='([^']*)'>.*?</tr>)", found[1], re.S):
+        below[group] = below.get(group, '') + child
+    assert sum(map(len, below.values())) == len(found[1]), 'der Text enthält mehr als Teilbuchungen'
+    page = re.sub(r"<tr class='transaction-row[^>]* data-group-id='([^']*)'.*?</tr>", lambda row: row[0] + below.pop(row[1]), page[:found.start()] + page[found.end():], flags=re.S)
+    assert not below and "<script type='text/html'>" not in page, 'eine Teilbuchung ohne Zeile oder ein zweiter Text'
+    return page
+
+
 class Dom(HTMLParser):
-    """Starttags mit Attributen und der Text der <script>-Elemente einer Seite."""
+    """Starttags mit Attributen und der Text der <script>-Elemente einer Seite (die Zeilen der Buchungsliste aufgeklappt, ``expanded``)."""
 
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
         self.tags, self.scripts, self._in_script = [], [], False
-        self.feed(text)
+        self.feed(expanded(text))
         self.close()
 
     def handle_starttag(self, tag, attrs):
@@ -133,7 +148,7 @@ class _Markup(HTMLParser):
     def __init__(self, page):
         super().__init__(convert_charrefs=True)
         self.problems, self._open, self._ids = [], [], set()
-        self.feed(page)
+        self.feed(expanded(page))
         self.close()
         self.problems += [f'<{tag}> bleibt offen' for tag in self._open if tag not in self.OPTIONAL]
 

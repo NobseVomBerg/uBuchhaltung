@@ -172,22 +172,49 @@ def _search_text(own, bookings, column):
     return _attr(' '.join(dict.fromkeys(values) if len(bookings) == 1 else values))
 
 
-def _delete_icon(booking, invoice_numbers, rows=(), before=''):
-    """Der Papierkorb einer Buchung der Liste. Die Rückfrage nennt, was mit ihr geht (``Database.delete_transaction``): mehrere Sätze einer Bankbewegung (``rows``) und die
-    Zuordnung zu Rechnungen (``Database.invoice_numbers_by_booking``) – die der Bewegung und ihrer Sätze; an einem Satz der Zahlung (Marke) die ganze zu seiner Rechnung.
-    ``before``: was der Klick zuerst tut."""
+def _delete_icon(booking, invoice_numbers, rows=()):
+    """Der Papierkorb einer Buchung der Liste. Die Rückfrage (``data-ask``) nennt, was mit ihr geht (``Database.delete_transaction``): mehrere Sätze einer Bankbewegung (``rows``)
+    und die Zuordnung zu Rechnungen (``Database.invoice_numbers_by_booking``) – die der Bewegung und ihrer Sätze; an einem Satz der Zahlung (Marke) die ganze zu seiner Rechnung."""
     payment_row = booking[19] == PAYMENT_MARK and booking[18] is not None               # 19 = Status, 18 = ParentBooking_ID
     if payment_row:
         numbers = [number for number in invoice_numbers.get(booking[18], ()) if number == booking[16]]                  # 16 = DocumentNumber
     else:
         numbers = list(dict.fromkeys(number for row in (booking, *rows) for number in invoice_numbers.get(row[0], ())))
     question = f'Buchung #{booking[0]}' + (f' mit {len(rows)} Buchungssätzen' if len(rows) > 1 else '') + ' wirklich löschen?'
-    text = script_json(question)
-    if numbers:                                                                         # freier Text: als JSON und noch einmal für das Attribut maskiert
+    if numbers:                                                                         # freier Text
         question += (f" Die {'ganze ' if payment_row else ''}Zuordnung {'zur Rechnung' if len(numbers) == 1 else 'zu den Rechnungen'} {', '.join(numbers)} entfällt.")
-        text = _attr(script_json(question))
-    return (f" <a href='javascript:void(0);' class='action-icon delete-icon' title='Löschen'"
-            f" onclick='{before}appConfirmPost(\"/transactions/delete?id={booking[0]}\", {text})'>&#128465;</a>")
+    return f" <a href='#' class='action-icon delete-icon' title='Löschen' data-id='{booking[0]}' data-ask='{_attr(question)}'>&#128465;</a>"
+
+
+def _edit_icon(booking_id, title='Bearbeiten'):
+    """Der Stift einer Zeile: ein Verweis auf die Maske. Das Skript der Liste tauscht nur den rechten Bereich (``openEditForm``)."""
+    return f" <a href='/transactions/edit?id={booking_id}' class='action-icon' title='{title}'>&#9998;</a>"
+
+
+# ── Die Zeilen der Liste ─────────────────────────────────────────────────────
+# Eine Liste hat schnell tausend Zeilen. Eine Zeile trägt darum nur, was ihre Zellen nicht schon zeigen: Die Suche liest die Zellen, und Klick und Hinweistext einer gekürzten
+# Zelle übernimmt EIN Hörer an der Tabelle (das Skript am Ende der Seite).
+
+#: Vor den Teilbuchungen aller Zeilen am Ende der Tabelle, danach steht ``</script>``. Sie sind fertiges HTML, für den Browser aber nur Text: Erst beim Aufklappen werden Zeilen
+#: daraus (``toggleGroup``). Kein Wert kann den Text beenden – in jedem ist ``<`` maskiert. Ein Text je Zeile bremste: An jedem ``</script>`` hält der Browser beim Lesen an.
+CHILD_ROWS = "<script type='text/html'>"
+
+#: Das Zeichen, an dem eine Zeile auf- und zuklappt
+_TOGGLE = "<span class='split-toggle-icon'>▶</span>"
+
+
+def _row_start(row_class, account_id, amount, search, shown, group_id=None, title=''):
+    """Der Anfang einer Zeile mit dem, was Filter und Suche über sie wissen müssen (``filterTransactions``). ``search``: Empfänger und Text, wie die Suche sie liest, ``shown``: wie
+    die Zellen sie zeigen (beide maskiert) – ein Attribut gibt es nur, wo sie sich unterscheiden. ``group_id``: Die Zeile hat Teilbuchungen."""
+    group = f" data-group-id='{group_id}'" if group_id is not None else ''
+    more = ''.join(f" data-{name}='{text}'" for name, text, cell in zip(('recipient', 'text'), search, shown) if text != cell)
+    return f"<tr class='{row_class}'{group} data-account-id='{_attr(account_id)}' data-amount='{amount}'{more}" + (f" title='{title}'>" if title else '>')
+
+
+def _cells(date, recipient, text, amount, currency, rate, account, skr, docnr, actions, amount_style='', date_class=''):
+    """Die zehn Zellen einer Zeile und ihr Ende. Alles ist schon maskiert; ``skr`` ist die ganze Zelle (``_skr_cell``)."""
+    return (f"<td{date_class}>{date}</td><td>{recipient}</td><td>{text}</td><td{amount_style}>{amount}</td><td>{currency}</td><td>{rate}</td><td>{account}</td>{skr}"
+            f"<td>{docnr}</td><td>{actions}</td></tr>")
 
 
 def attach_reversals(bookings, reversal_ids):
@@ -593,7 +620,7 @@ def _payment_suggestions_html(overview):
 
 
 def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, date_to=None,
-                     from_invoice=None, revenue_coa_id=None, err=None):
+                     from_invoice=None, revenue_coa_id=None, err=None, form_only=False):
     """Generate transactions page with edit functionality.
 
     from_invoice: Rechnungs-ID – belegt die Eingabemaske als Zahlungs-Buchung
@@ -602,6 +629,7 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     ist dann die Vorwahl, z. B. von der Rechnungsseite).
     err: Grund, warum eine Aktion der Liste abgelehnt wurde (Löschen einer Buchung, ``/transactions/delete``);
     Klartext aus der Adresse, nur als JSON im Skriptblock und per ``appMsg`` angezeigt.
+    form_only: Die Seite endet nach dem rechten Bereich – der Stift tauscht nur ihn (``pages.form_part``), und die Liste ist das Teure an ihr.
     """
     # Header2: Konten als kompaktes Dropdown (treibt weiter die clientseitige
     # filterTransactions-Logik) + Such-/Waehrungs-/Betrags-Filter daneben.
@@ -760,7 +788,6 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
 
     # Get dropdown data (einmalig laden – Maps für Tabelle gleich mitbauen)
     customers    = db.fetch_contacts(contact_type='customer')
-    customer_map = {c[0]: _html.escape(str(c[2] or c[3] or '')) for c in customers}
     coa_accounts = db.fetch_chart_of_accounts()
     coa_map      = {c[0]: _html.escape(str(c[2])) for c in coa_accounts}
     # Für den Hinweistext der Zelle „SKR“ („Soll an Haben“, ``sides_title``): Nummer und Name je Konto, roh, und die Zahlungskonten
@@ -1485,7 +1512,11 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     s+= '''            <div id="uploadStatus"></div>
         </div><!-- Ende rectRounded Upload -->
     </div><!-- Ende gridRightCol -->
+'''
+    if form_only:
+        return s
 
+    s+= '''
     <script>
         ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
             document.body.addEventListener(eventName, (e) => {
@@ -1979,31 +2010,6 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 if (freshSuggest && curSuggest) curSuggest.innerHTML = freshSuggest.innerHTML;
             });
         }
-
-        function openEditForm(id) {
-            fetch('/transactions/edit?id=' + id)
-                .then(r => {
-                    if (!r.ok) throw new Error('status ' + r.status);
-                    return r.text();
-                })
-                .then(html => {
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    const newForm = doc.querySelector('.gridRightCol');
-                    const curForm = document.querySelector('.gridRightCol');
-                    if (newForm && curForm) {
-                        curForm.innerHTML = newForm.innerHTML;
-                        curForm.querySelectorAll('script').forEach(s => {
-                            const ns = document.createElement('script');
-                            ns.textContent = s.textContent;
-                            s.replaceWith(ns);
-                        });
-                        appOpened('/transactions/edit?id=' + id);
-                    } else {
-                        window.location.href = '/transactions/edit?id=' + id;
-                    }
-                })
-                .catch(() => { window.location.href = '/transactions/edit?id=' + id; });
-        }
     </script>
     '''
     s+= '<div class="gridLeftCol" style="order:1">'    # ── Buchungstabelle ───────────────────────────────────────────────────
@@ -2106,82 +2112,51 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             return ''
 
 
+    rows, below = [], []                                        # ``below``: die Teilbuchungen
     for item in bookings:
         row_type = item['type']
 
         if row_type == 'group':
             # ── Split-Gruppen-Kopfzeile ───────────────────────────────────
-            gid          = item['group_id']
-            date_booking = _attr(item['date'])
             amount       = item['amount'] or 0
-            currency     = _html.escape(str(item['currency'] or ''))
-            description  = _attr(item['description'])
-            count        = item['count']
-            account_id   = item['account_id']
-            contact_id   = item['contact_id']
             # Konto ableiten: direkt oder über COA/CounterCOA des ersten Kindes
-            first_coa    = item.get('first_coa_id')
-            first_ccoa   = item.get('first_ccoa_id')
-            account_id, account_name = _derive_account(account_id, first_coa, first_ccoa)
-            contact_name = customer_map.get(contact_id, '') if contact_id else ''
-            first_recip  = _attr(item.get('first_recipient'))
-            first_text   = _attr(item.get('first_text'))
-            amount_color = 'green' if amount > 0 else 'red'
+            account_id, account_name = _derive_account(item['account_id'], item.get('first_coa_id'), item.get('first_ccoa_id'))
+            recipient    = _attr(item.get('first_recipient'))
+            text         = _attr(item.get('first_text'))
             # ✓-Badge: alle Kinder vollständig gebucht? Dieselbe Frage wie bei Einzelbuchungen (``entry_badge``)
             children     = item.get('children', [])
             incomplete   = [ch['booking'] for ch in children if account_missing(ch['booking'])]
             all_booked   = bool(children) and not incomplete
             all_receivables = bool(children) and all(ch['booking'][0] in receivable_ids for ch in children)
-            # Suche über ALLE Kinder (nicht nur das erste): aggregierte
-            # data-Attribute, damit Begriffe aus Kind 2+ die Gruppe finden
-            search_recip = _attr(' '.join(ch['booking'][6] or ''
-                                          for ch in children)) or first_recip
-            search_text  = _attr(' '.join(ch['booking'][15] or ''
-                                          for ch in children)) or first_text
+            # Die Suche liest ALLE Kinder (nicht nur das erste), damit Begriffe aus Kind 2+ die Gruppe finden
+            search       = (_attr(' '.join(ch['booking'][6] or '' for ch in children)) or recipient, _attr(' '.join(ch['booking'][15] or '' for ch in children)) or text)
             status_badge = BOOKED_BADGE if all_booked else missing_badge(incomplete)
-            row_class    = 'transaction-row group-row row-ok' if all_booked else 'transaction-row group-row'
-            amount_style = f" style='color:{amount_color}'"
+            row_class    = 'transaction-row group-row split-row'
+            row_ok       = ' row-ok' if all_booked else ''
+            amount_style = f" style='color:{'green' if amount > 0 else 'red'}'"
             shown_amount = amount
             waiting_child = next((waiting[ch['booking'][0]] for ch in children if ch['booking'][0] in waiting), None)
             if all_booked and waiting_child is not None:
                 # Mindestens ein Satz wartet auf seine Bankbewegung: kein Haken über der ganzen Gruppe
                 status_badge = _waiting_badge(waiting_child)
-                row_class    = 'transaction-row group-row'
+                row_ok       = ''
             elif all_receivables:
                 # Lauter Forderungen (eine Rechnung mit mehreren Steuersätzen bucht je Satz eine): wie die einzelne Forderung weder gebucht noch Geld –
                 # kein Haken, kein grüner Hintergrund, kein Grün/Rot am Betrag. Eine gemischte Gruppe bleibt, wie sie ist.
                 status_badge = _receivable_badge()
-                row_class    = 'transaction-row group-row'
+                row_ok       = ''
                 amount_style = ''
             elif bool(children) and all(ch['booking'][0] in reversal_ids for ch in children):
                 # Lauter Rücknahmen (eine Stornorechnung mit mehreren Steuersätzen): wie die einzelne – ohne Haken und Farbe, die Summe mit Minuszeichen.
                 # Eine gemischte Gruppe bleibt in der Kopfzeile, wie sie ist (die Summe der gebuchten Beträge); nur ihre Kindzeilen zeigen das Minuszeichen.
                 status_badge = _reversal_badge()
-                row_class    = 'transaction-row group-row'
+                row_ok       = ''
                 amount_style = ''
                 shown_amount = -amount
-            s+= (f"<tr class='{row_class}' "
-                 f"data-group-id='{gid}' "
-                 f"data-account-id='{_attr(account_id)}' "
-                 f"data-date='{date_booking}' "
-                 f"data-contact-id='{_attr(contact_id)}' "
-                 f"data-currency='{currency}' "
-                 f"data-amount='{amount}' "
-                 f"data-recipient='{search_recip}' "
-                 f"data-text='{search_text}' "
-                 f"onclick='toggleGroup(\"{gid}\")' "
-                 f"title='Split-Buchung aufklappen/zuklappen'>")
-            s+= f"<td>{date_booking}</td>"
-            s+= f"<td title='{first_recip}'>{first_recip}</td>"
-            s+= f"<td title='{first_text}'>{first_text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
-            s+= f"<td>{currency}</td>"
-            s+= f"<td></td>"
-            s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-            s+= f"<td><span class='badge bg-indigo'>Split {count}×</span></td>"
-            s+= f"<td title='{description}'>{description}</td>"
-            s+= f"<td>{status_badge}<span class='split-toggle-icon' id='toggle-icon-{gid}'>▶</span></td>"
-            s+= f"</tr>"
+            rows.append(_row_start(row_class + row_ok, account_id, amount, search, (recipient, text), group_id=item['group_id'], title='Split-Buchung aufklappen/zuklappen')
+                        + _cells(_attr(item['date']), recipient, text, fmt_eur(shown_amount, symbol=False), _html.escape(str(item['currency'] or '')), '',
+                                 _html.escape(str(account_name)), f"<td><span class='badge bg-indigo'>Split {item['count']}×</span></td>", _attr(item['description']),
+                                 f'{status_badge}{_TOGGLE}', amount_style))
 
         elif row_type == 'bank':
             # ── Bank-Buchung (merged mit Entry-Daten wenn verknüpft) ──────
@@ -2191,26 +2166,25 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             account_id   = booking[4]
             recipient    = _attr(booking[6])
             amount       = booking[11]
+            shown_amount = fmt_eur(amount or 0, symbol=False)
             currency     = _html.escape(booking[12] or 'EUR')
             bank_text    = _attr(booking[15])
             is_linked    = item.get('linked', False)
             children     = item.get('children', [])
             attached     = item.get('attached', [])       # Rücknahmen einer Forderung, nur in der Anzeige hier (``attach_reversals``)
             count        = len(children) + len(attached)
-            below        = [child['booking'] for child in children] + attached
+            below_rows   = [child['booking'] for child in children] + attached
             going        = [child['booking'] for child in children if child['booking'][0] not in staying]
-            search_recip, search_text = _search_text(booking[6], below, 6), _search_text(booking[15], below, 15)
+            search       = (_search_text(booking[6], below_rows, 6), _search_text(booking[15], below_rows, 15))
             bid          = f'b{bank_id}'
-            account_name = account_map.get(account_id, '') if account_id else ''
+            account_text = _html.escape(str(account_map.get(account_id, '') if account_id else ''))
             amount_color = 'green' if (amount or 0) > 0 else 'red'
 
             # Merged: Entry-Daten übernehmen (aus fetch_bookings_grouped)
             entry_text    = _attr(item.get('entry_text')) if item.get('entry_text') else bank_text
             entry_coa_id  = item.get('entry_coa_id')
             entry_docnr   = _html.escape(item.get('entry_docnr') or '')
-            entry_contact = item.get('entry_contact_id')
             entry_coa_nr  = coa_map.get(entry_coa_id, '') if entry_coa_id else ''
-            entry_contact_name = customer_map.get(entry_contact, '') if entry_contact else ''
 
             # Privatbuchungen markieren (COA 2100-2199)
             entry_counter_coa_id = item.get('entry_counter_coa_id')
@@ -2273,66 +2247,26 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                 if account_id not in account_map:             # ohne Bankkonto zählt auch eine vollständig kontierte Bewegung nicht
                     status_badge, row_class = _missing_account_badge(), 'transaction-row row-open'
                 if count > 1:
-                    # Split: aufklappbar
-                    s+= (f"<tr class='{row_class}' "
-                         f"data-group-id='{bid}' "
-                         f"data-account-id='{_attr(account_id)}' "
-                         f"data-date='{date_booking}' "
-                         f"data-contact-id='{_attr(entry_contact)}' "
-                         f"data-currency='{currency}' "
-                         f"data-amount='{amount}' "
-                         f"data-recipient='{search_recip}' "
-                         f"data-text='{search_text}' "
-                         f"onclick='toggleGroup(\"{bid}\")' "
-                         f"title='Verknüpfte Split-Buchung aufklappen'>")
-                    s+= f"<td>{date_booking}</td>"
-                    s+= f"<td title='{recipient}'>{recipient}</td>"
-                    s+= f"<td title='{entry_text}'>{entry_text}</td>"
-                    s+= f"<td style='color:{amount_color}'>{fmt_eur(amount or 0, symbol=False)}</td>"
-                    s+= f"<td>{currency}</td>"
-                    s+= f"<td></td>"
-                    s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-                    s+= f"<td><span class='badge bg-indigo'>Split {count}×</span></td>"
-                    s+= f"<td title='{entry_docnr}'>{entry_docnr}</td>"
-                    s+= (f"<td>{status_badge}"
-                         f" <a href='javascript:void(0)' class='action-icon' title='Bankbewegung und Buchungssätze bearbeiten'"
-                         f" onclick='event.stopPropagation(); openEditForm({bank_id})'>&#9998;</a>"
-                         f"{_delete_icon(booking, invoice_numbers, going, before='event.stopPropagation(); ')}"
-                         f" <span class='split-toggle-icon' id='toggle-icon-{bid}'>▶</span></td>")
-                    s+= f"</tr>"
+                    # Split: Ein Klick irgendwo auf die Zeile klappt sie auf
+                    rows.append(_row_start(f'{row_class} split-row', account_id, amount, search, (recipient, entry_text), group_id=bid, title='Verknüpfte Split-Buchung aufklappen')
+                                + _cells(date_booking, recipient, entry_text, shown_amount, currency, '', account_text,
+                                         f"<td><span class='badge bg-indigo'>Split {count}×</span></td>", entry_docnr,
+                                         f"{status_badge}{_edit_icon(bank_id, 'Bankbewegung und Buchungssätze bearbeiten')}{_delete_icon(booking, invoice_numbers, going)} {_TOGGLE}",
+                                         f" style='color:{amount_color}'"))
                 else:
                     # Einzelne verknüpfte Buchung: Merged-Darstellung, aber
                     # ebenfalls aufklappbar – sonst käme man an den
                     # Buchungssatz gar nicht heran (er ist die Quelle für
                     # Übersicht und EÜR und muss einzeln bearbeitbar sein).
-                    s+= (f"<tr class='{row_class}' "
-                         f"data-group-id='{bid}' "
-                         f"data-account-id='{_attr(account_id)}' "
-                         f"data-date='{date_booking}' "
-                         f"data-contact-id='{_attr(entry_contact)}' "
-                         f"data-currency='{currency}' "
-                         f"data-amount='{amount}' "
-                         f"data-recipient='{search_recip}' "
-                         f"data-text='{search_text}'>")
-                    s+= f"<td>{date_booking}</td>"
-                    s+= f"<td title='{recipient}'>{recipient}</td>"
-                    s+= f"<td title='{entry_text}'>{entry_text}</td>"
-                    s+= f"<td style='color:{amount_color}'>{fmt_eur(amount or 0, symbol=False)}</td>"
-                    s+= f"<td>{currency}</td>"
-                    s+= f"<td>{_fmt_rate(item.get('entry_tax_rate'))}</td>"
-                    s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
                     entry_src = next((ch['booking'] for ch in children
                                       if ch['booking'][8] == entry_coa_id and ch['booking'][9] == entry_counter_coa_id), None)
-                    s+= _skr_cell(entry_coa_nr, sides_title(entry_src[22], entry_src[8], entry_src[9], entry_src[11], coa_labels, liquid_coa_ids)
-                                  if entry_src is not None else '')
-                    s+= f"<td>{entry_docnr}</td>"
-                    s+= (f"<td>{status_badge}"
-                         f" <a href='javascript:void(0)' onclick='openEditForm({bank_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                         f"{_delete_icon(booking, invoice_numbers, going)}"
-                         f" <span class='split-toggle-icon' id='toggle-icon-{bid}'"
-                         f" onclick='toggleGroup(\"{bid}\")'"
-                         f" title='Buchungssatz ein-/ausblenden'>&#9654;</span></td>")
-                    s+= f"</tr>"
+                    sides = sides_title(entry_src[22], entry_src[8], entry_src[9], entry_src[11], coa_labels, liquid_coa_ids) if entry_src is not None else ''
+                    rows.append(_row_start(row_class, account_id, amount, search, (recipient, entry_text), group_id=bid)
+                                + _cells(date_booking, recipient, entry_text, shown_amount, currency, _fmt_rate(item.get('entry_tax_rate')), account_text,
+                                         _skr_cell(entry_coa_nr, sides), entry_docnr,
+                                         f"{status_badge}{_edit_icon(bank_id)}{_delete_icon(booking, invoice_numbers, going)}"
+                                         " <span class='split-toggle-icon' title='Buchungssatz ein-/ausblenden'>▶</span>",
+                                         f" style='color:{amount_color}'"))
             else:
                 # Nicht verknüpft: als offene Bank-Buchung anzeigen – außer bei 0,00 €: Dort gibt es nichts zu verbuchen
                 if is_zero_movement(amount):
@@ -2343,123 +2277,81 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
                         status_badge += _missing_account_badge()
                     if bank_id in pay_hints:
                         status_badge += _invoice_hint_badge(pay_hints[bank_id])
-                s+= (f"<tr class='{row_class}' "
-                     f"data-account-id='{_attr(account_id)}' "
-                     f"data-date='{date_booking}' "
-                     f"data-currency='{currency}' "
-                     f"data-amount='{amount}' "
-                     f"data-recipient='{recipient}' "
-                     f"data-text='{bank_text}'>")
-                s+= f"<td>{date_booking}</td>"
-                s+= f"<td title='{recipient}'>{recipient}</td>"
-                s+= f"<td title='{bank_text}'>{bank_text}</td>"
-                s+= f"<td style='color:{amount_color}'>{fmt_eur(amount or 0, symbol=False)}</td>"
-                s+= f"<td>{currency}</td>"
-                s+= f"<td></td>"
-                s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-                s+= f"<td></td>"
-                s+= f"<td></td>"
-                s+= (f"<td>{status_badge}"
-                     f" <a href='javascript:void(0)' onclick='openEditForm({bank_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                     f"{_delete_icon(booking, invoice_numbers)}</td>")
-                s+= f"</tr>"
-
-        elif row_type == 'child':
-            # ── Teilbuchung einer Split-Gruppe ────────────────────────────
-            gid     = item['group_id']
-            booking = item['booking']
-            booking_id   = booking[0]
-            date_booking = _attr(booking[1])
-            account_id   = booking[4]
-            recipient    = _attr(booking[6])
-            contact_id   = booking[7]
-            coa_id       = booking[8]
-            amount       = booking[11]
-            currency     = _html.escape(booking[12] or 'EUR')
-            text         = _attr(booking[15])
-            doc_number   = _html.escape(booking[16] or '') if len(booking) > 16 else ''
-            counter_coa_id = booking[9]
-            account_id, account_name = _derive_account(account_id, coa_id, counter_coa_id)
-            contact_name = customer_map.get(contact_id, '') if contact_id else ''
-            coa_number   = coa_map.get(coa_id, '') if coa_id else ''
-            # Privatbuchungen markieren
-            if (coa_id and coa_id in private_coa_ids) or (counter_coa_id and counter_coa_id in private_coa_ids):
-                doc_number = 'privat'
-            status_badge, coloured = entry_badge(booking)
-            amount_style = f" style='color:{'green' if (amount or 0) > 0 else 'red'}'" if coloured else ''
-            shown_amount = -(amount or 0) if booking_id in reversal_ids else (amount or 0)
-            s+= (f"<tr class='child-row' data-parent-group='{gid}' style='display:none'>")
-            s+= f"<td class='child-indent'>{date_booking}</td>"
-            s+= f"<td title='{recipient}'>{recipient}</td>"
-            s+= f"<td title='{text}'>{text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
-            s+= f"<td>{currency}</td>"
-            s+= f"<td>{_fmt_rate(booking[13])}</td>"
-            s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-            s+= _skr_cell(coa_number, sides_title(booking[22], coa_id, counter_coa_id, amount, coa_labels, liquid_coa_ids))
-            s+= f"<td>{doc_number}</td>"
-            s+= (f"<td>{status_badge}"
-                 f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                 f"{_delete_icon(booking, invoice_numbers)}</td>")
-            s+= f"</tr>"
+                rows.append(_row_start(row_class, account_id, amount, (recipient, bank_text), (recipient, bank_text))
+                            + _cells(date_booking, recipient, bank_text, shown_amount, currency, '', account_text, '<td></td>', '',
+                                     f'{status_badge}{_edit_icon(bank_id)}{_delete_icon(booking, invoice_numbers)}', f" style='color:{amount_color}'"))
 
         else:
-            # ── Normale Einzelbuchung ─────────────────────────────────────
+            # ── Ein Buchungssatz: Einzelbuchung oder Teilbuchung unter einer Zeile ('child') ──
             booking      = item['booking']
             booking_id   = booking[0]
-            date_booking = _attr(booking[1])
-            account_id   = booking[4]
             recipient    = _attr(booking[6])
-            contact_id   = booking[7]
             coa_id       = booking[8]
+            counter_coa_id = booking[9]
             amount       = booking[11]
-            currency     = _html.escape(booking[12] or 'EUR')
             text         = _attr(booking[15])
             doc_number   = _html.escape(booking[16] or '') if len(booking) > 16 else ''
-            counter_coa_id = booking[9]
-            account_id, account_name = _derive_account(account_id, coa_id, counter_coa_id)
-            contact_name = customer_map.get(contact_id, '') if contact_id else ''
-            coa_number   = coa_map.get(coa_id, '') if coa_id else ''
+            account_id, account_name = _derive_account(booking[4], coa_id, counter_coa_id)
             # Privatbuchungen markieren
             if (coa_id and coa_id in private_coa_ids) or (counter_coa_id and counter_coa_id in private_coa_ids):
                 doc_number = 'privat'
             status_badge, coloured = entry_badge(booking)
-            amount_style = f" style='color:{'green' if (amount or 0) > 0 else 'red'}'" if coloured else ''
-            s+= (f"<tr class='transaction-row' "
-                 f"data-account-id='{_attr(account_id)}' "
-                 f"data-date='{date_booking}' "
-                 f"data-contact-id='{_attr(contact_id)}' "
-                 f"data-currency='{currency}' "
-                 f"data-amount='{amount}' "
-                 f"data-recipient='{recipient}' "
-                 f"data-text='{text}'>")
             shown_amount = -(amount or 0) if booking_id in reversal_ids else (amount or 0)
-            s+= f"<td>{date_booking}</td>"
-            s+= f"<td title='{recipient}'>{recipient}</td>"
-            s+= f"<td title='{text}'>{text}</td>"
-            s+= f"<td{amount_style}>{fmt_eur(shown_amount, symbol=False)}</td>"
-            s+= f"<td>{currency}</td>"
-            s+= f"<td>{_fmt_rate(booking[13])}</td>"
-            s+= f"<td title='{_attr(account_name)}'>{_html.escape(str(account_name))}</td>"
-            s+= _skr_cell(coa_number, sides_title(booking[22], coa_id, counter_coa_id, amount, coa_labels, liquid_coa_ids))
-            s+= f"<td>{doc_number}</td>"
-            s+= (f"<td>{status_badge}"
-                 f" <a href='javascript:void(0)' onclick='openEditForm({booking_id})' class='action-icon' title='Bearbeiten'>&#9998;</a>"
-                 f"{_delete_icon(booking, invoice_numbers)}</td>")
-            s+= f"</tr>"
+            is_child     = row_type == 'child'
+            start        = (f"<tr class='child-row' data-parent-group='{item['group_id']}'>" if is_child             # genau so sucht ``childRows`` sie im Text
+                            else _row_start('transaction-row', account_id, amount, (recipient, text), (recipient, text)))
+            (below if is_child else rows).append(
+                start + _cells(_attr(booking[1]), recipient, text, fmt_eur(shown_amount, symbol=False), _html.escape(booking[12] or 'EUR'), _fmt_rate(booking[13]),
+                               _html.escape(str(account_name)),
+                               _skr_cell(coa_map.get(coa_id, '') if coa_id else '', sides_title(booking[22], coa_id, counter_coa_id, amount, coa_labels, liquid_coa_ids)), doc_number,
+                               f'{status_badge}{_edit_icon(booking_id)}{_delete_icon(booking, invoice_numbers)}',
+                               f" style='color:{'green' if (amount or 0) > 0 else 'red'}'" if coloured else '', " class='child-indent'" if is_child else ''))
+    s += ''.join(rows)
+    if below:
+        s += CHILD_ROWS + ''.join(below) + '</script>'
 
     s+= "</table>"
     s+= '</div><!-- Ende gridLeftCol --></div><!-- Ende grid2Cols -->'
 
     s+= '''
     <script>
-        function toggleGroup(groupId) {
-            const children = document.querySelectorAll(`.child-row[data-parent-group='${groupId}']`);
-            const icon = document.getElementById(`toggle-icon-${groupId}`);
-            const isOpen = icon && icon.textContent === '▼';
-            children.forEach(row => { row.style.display = isOpen ? 'none' : ''; });
-            if (icon) icon.textContent = isOpen ? '▶' : '▼';
+        // Teilbuchungen stehen in der Liste nur, solange ihre Zeile offen ist. Als Text (<script type="text/html">) stehen alle am Ende der Tabelle, die einer Zeile hintereinander
+        function childRows(group) {
+            const text = document.querySelector('#transactionsTable script').textContent, start = "<tr class='child-row' data-parent-group='" + group + "'>";
+            const own = text.slice(text.indexOf(start), text.indexOf('</tr>', text.lastIndexOf(start)));
+            return Array.from(new DOMParser().parseFromString('<table>' + own + '</table>', 'text/html').querySelectorAll('tr'), child => document.importNode(child, true));
         }
+        function toggleGroup(row) {
+            const open = openRows(row);
+            if (open.length) open.forEach(child => child.remove());
+            else row.after(...childRows(row.dataset.groupId));
+            row.querySelector('.split-toggle-icon').textContent = open.length ? '▶' : '▼';
+        }
+        function openRows(row) {
+            const rows = [];
+            for (let next = row.nextElementSibling; next && next.classList.contains('child-row'); next = next.nextElementSibling) rows.push(next);
+            return rows;
+        }
+
+        // Ein Hörer an der Tabelle statt Skript an jeder Zeile: Er gilt auch für Zeilen, die erst beim Aufklappen oder nach einem Import entstehen
+        document.getElementById('transactionsTable').addEventListener('click', event => {
+            const link = event.target.closest('a'), row = event.target.closest('tr');
+            if (link && link.dataset.ask) {
+                event.preventDefault();
+                appConfirmPost('/transactions/delete?id=' + link.dataset.id, link.dataset.ask);
+            } else if (link) {
+                if (event.ctrlKey || event.metaKey || event.shiftKey) return;          // neuer Tab, neues Fenster: Das macht der Browser
+                event.preventDefault();
+                openEditForm(link.getAttribute('href'));
+            } else if (row && (row.classList.contains('split-row') || event.target.closest('.split-toggle-icon'))) {
+                toggleGroup(row);
+            }
+        });
+        // Empfänger, Text, Konto und Beleg-Nr. sind gekürzt: Kommt der Zeiger auf so eine Zelle, wird ihr Text zum Hinweistext
+        document.getElementById('transactionsTable').addEventListener('mouseover', event => {
+            const cell = event.target.closest('td');
+            if (cell && !cell.title && [1, 2, 6, 8].includes(cell.cellIndex)) cell.title = cell.textContent;
+        });
 
         // Kompakt/Voll-Umschalter: Kompakt = einzeilig mit Ellipsis (CSS),
         // Voll = Verwendungszweck bricht mehrzeilig um. Wahl bleibt im
@@ -2497,31 +2389,21 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
             }
 
             document.querySelectorAll('.transaction-row').forEach(row => {
-                const rowCurrency = row.getAttribute('data-currency');
-                const rowAmount   = parseFloat(row.getAttribute('data-amount'));
-                const rowAccount  = row.getAttribute('data-account-id');
+                const rowAmount = parseFloat(row.getAttribute('data-amount'));
+                const cells     = row.children;
+                // Empfänger und Text stehen in den Zellen; nur wo die Suche mehr lesen soll (Teilbuchungen), trägt die Zeile ein Attribut
+                const finds     = (name, cell) => (row.getAttribute(name) ?? cells[cell].textContent).toLowerCase().includes(txSearch);
 
                 let show = true;
-                if (txSearch) {
-                    const rowRecipient = (row.getAttribute('data-recipient') || '').toLowerCase();
-                    const rowText = (row.getAttribute('data-text') || '').toLowerCase();
-                    if (!rowRecipient.includes(txSearch) && !rowText.includes(txSearch)) show = false;
-                }
-                if (currencyFilter && rowCurrency !== currencyFilter) show = false;
+                if (txSearch && !finds('data-recipient', 1) && !finds('data-text', 2)) show = false;
+                if (currencyFilter && cells[4].textContent !== currencyFilter) show = false;
                 if (minAmount !== null && rowAmount < minAmount) show = false;
                 if (maxAmount !== null && rowAmount > maxAmount) show = false;
                 // Kontofilter: "Alle" = kein Filter; sonst nur gewählte Konten
-                if (!showAllAccounts && !checkedAccounts.has(rowAccount)) show = false;
+                if (!showAllAccounts && !checkedAccounts.has(row.getAttribute('data-account-id'))) show = false;
 
                 row.style.display = show ? '' : 'none';
-
-                const groupId = row.getAttribute('data-group-id');
-                if (groupId && !show) {
-                    document.querySelectorAll(`.child-row[data-parent-group='${groupId}']`)
-                             .forEach(c => c.style.display = 'none');
-                    const icon = document.getElementById(`toggle-icon-${groupId}`);
-                    if (icon) icon.textContent = '▶';
-                }
+                if (!show && openRows(row).length) toggleGroup(row);
             });
         }
 
