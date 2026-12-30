@@ -450,7 +450,7 @@ Momentaufnahme-Prinzip: Verkäufer, Käufer und Bank werden bei der Erstellung k
 | SellerEmail, SellerPhone | 11, 12 | TEXT | | |
 | **Käufer** | | | | |
 | CustomerId | 13 | INTEGER | FK → Contacts | |
-| BuyerName, BuyerCompany | 14, 15 | TEXT | NOT NULL | |
+| BuyerName, BuyerCompany | 14, 15 | TEXT | NOT NULL | Bei einer Person in einer Firma ist `BuyerName` die Zeile „z. Hd. …“, sonst Firma oder Name |
 | BuyerStreet, BuyerPostalCode, BuyerCity | 16–18 | TEXT | | |
 | BuyerCountry | 19 | TEXT | DEFAULT 'DE' | |
 | BuyerVATID | 20 | TEXT | | USt-IdNr. des Käufers |

@@ -12,7 +12,7 @@ Phase-1-Umsetzung: Fließtext vor/nach den Positionen mit einfacher Formatierung
 import datetime
 import html as _html
 from db import Database
-from db.contacts import document_tax_id
+from db.contacts import document_address, document_tax_id
 from db.invoice_payments import has_mixed_rates
 from db.invoices import QUOTE_CONVERTIBLE_STATUSES, SERVICE_PERIOD_MESSAGE, InvoiceCol
 from money import fmt_eur
@@ -21,7 +21,7 @@ from export.invoice_files import stored_invoice_path
 from . import masks
 from .pages import THIS, Header1, Header2, Header3, Footer, logo_url, message, on, script
 from .pages_invoice import (ITEM_TAX_RATE, MIXED_HEAD_CELL, TAX_LINK_HTML, TAX_NOTE_HTML, TAX_PREFILL_NOTE, add_rows_html, article_json,
-                            description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
+                            buyer_cell, customer_json, description_attrs, document_submenu, entry_choices, head_select, item_snapshot, mixed_cell_html, mixed_checkbox_html, mixed_tax_script,
                             outdated_parts, outdated_text, saved_state_texts)
 from .richtext import sanitize_richtext
 
@@ -61,7 +61,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
     if search_query:
         q = search_query.lower()
         quotes = [x for x in quotes
-                  if q in str(x[1]).lower() or q in str(x[14]).lower()]
+                  if any(q in str(x[column] or '').lower() for column in (InvoiceCol.NUMBER, InvoiceCol.BUYER_COMPANY, InvoiceCol.BUYER_NAME))]
 
     s = Header1('invoice')
 
@@ -109,8 +109,6 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             qid = q[0]
             q_number = _html.escape(str(q[1] or ''))
             q_date = _html.escape(str(q[2] or ''))
-            buyer = _html.escape(str(q[14] or '')[:30])
-            buyer_title = _html.escape(str(q[14] or ''), quote=True)        # die Spalte kürzt, der Tooltip nennt den Namen
             sum_net = q[36]
             sum_gross = q[38]
             status = q[40]
@@ -120,7 +118,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             # dieselbe Frage wie beim Download: geprüfter Pfad mit Fallback auf das Namensschema
             pdf_exists = bool(stored_invoice_path(db, qid, 'pdf', q)[0])
             s += "<tr>"
-            s += f'<td>{q_number}</td><td>{q_date}</td><td class="docName" title="{buyer_title}">{buyer}</td>'
+            s += f'<td>{q_number}</td><td>{q_date}</td>{buyer_cell(q)}'
             s += f'<td class="num docWide">{fmt_eur(sum_net)}</td>'
             s += f'<td class="num"><strong>{fmt_eur(sum_gross)}</strong></td>'
             s += f'<td class="docStatus" style="color:{color};"><strong>{label}</strong></td>'
@@ -426,18 +424,14 @@ def _quote_form_html(db: Database, quote_id=None):
     # ── Daten + JS ────────────────────────────────────────────────────────────
     own_dict = {str(o[0]): {
         'name': o[3] or '', 'company': o[4] or o[3] or '',
-        'street': o[5] or '', 'postal': o[6] or '', 'city': o[7] or '',
+        **dict(zip(('street', 'postal', 'city'), document_address(o))),
         'email': o[9] or '', 'phone': o[10] or '', 'tax_id': document_tax_id(o),
         'logo': logo_url(o[13]) if len(o) > 13 and o[13] else ''} for o in own_contacts}
-    cust_dict = {str(c[0]): {
-        'customer_number': c[2] or '', 'name': c[3] or '', 'company': c[4] or '',
-        'address_line1': c[25] if len(c) > 25 and c[25] else '',
-        'street': c[5] or '', 'postal': c[6] or '', 'city': c[7] or ''} for c in customers}
     art_dict = {str(a[0]): article_json(a) for a in articles}
 
     s += mixed_tax_script(choices)
     # Ein Angebot, das schon beim Kunden ist, darf seinen Stand von damals noch einmal ausgeben: Der Hinweis steht da, hält aber nichts auf
-    s += script('quote', ownCompaniesData=own_dict, customersData=cust_dict, articlesData=art_dict, servicePeriodMessage=SERVICE_PERIOD_MESSAGE,
+    s += script('quote', ownCompaniesData=own_dict, customersData={str(customer[0]): customer_json(customer) for customer in customers}, articlesData=art_dict, servicePeriodMessage=SERVICE_PERIOD_MESSAGE,
                 savedState=saved_state_texts(outdated if quote_status == 'draft' else None)) + '\n'
     # Steuersatz-Feld, USt-Häkchen und Vorbelegungshinweis stehen an ihrer Stelle im Formular (oben, beim Aufbau): Eine Ersetzung von Platzhaltern über die fertige
     # Seite träfe auch jeden Wert aus der Datenbank, der einen Platzhaltertext enthält (eine Bezeichnung, einen Kunden, einen Artikel, den Einleitungstext).

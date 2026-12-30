@@ -54,7 +54,7 @@ def test_the_list_is_compact_and_the_customer_takes_the_rest(server_port, books,
     html = get(server_port, path).text
     assert '<table class="docList">' in html
     name = re.search(r'<td class="docName" title="([^"]+)">([^<]+)</td>', html)
-    assert name and name.group(1) == name.group(2)                 # ein kurzer Name steht ganz in der Zelle
+    assert name and name.groups() == ('Malermeister Pinsel, Max Mustermann', 'Malermeister Pinsel')      # die Zelle nennt die Firma, der Tooltip auch die Person
     assert html.count('<th class="num docWide">Netto</th>') == 1
     # Netto (und bei Angeboten „gültig bis“) weichen bei schmalem Fenster – je eine Kopf- und eine Datenzelle
     assert html.count('docWide') == 2 * extra
@@ -62,7 +62,8 @@ def test_the_list_is_compact_and_the_customer_takes_the_rest(server_port, books,
 
 def test_a_long_customer_name_is_cut_in_the_cell_and_whole_in_the_tooltip(server_port, books):
     long_name = 'Sehr lange Firmenbezeichnung <b>&"x" mit Zusatz GmbH & Co. KG'
-    set_column(books.db, books.invoice, 'BuyerName', long_name)
+    for column in ('BuyerCompany', 'BuyerName'):
+        set_column(books.db, books.invoice, column, long_name)
     html = get(server_port, '/invoice').text
     assert ('title="Sehr lange Firmenbezeichnung &lt;b&gt;&amp;&quot;x&quot; mit Zusatz GmbH &amp; Co. KG">'
             'Sehr lange Firmenbezeichnung &lt;</td>') in html                      # die Zelle nennt 30 Zeichen

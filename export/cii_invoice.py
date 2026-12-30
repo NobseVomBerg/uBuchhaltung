@@ -65,14 +65,14 @@ def _party(parent, tag, party: Party, seller: bool):
     if party.identifier:                                       # BT-29; im Schema vor dem Namen
         _sub(p, _RAM, 'ID', party.identifier)
     _sub(p, _RAM, 'Name', party.name)
-    if seller and (party.contact_name or party.phone or party.email):
+    if party.contact_name or (seller and (party.phone or party.email)):
         contact = _sub(p, _RAM, 'DefinedTradeContact')
         if party.contact_name:
             _sub(contact, _RAM, 'PersonName', party.contact_name)
-        if party.phone:
+        if seller and party.phone:                             # vom Käufer nur der Name (BT-56)
             _sub(_sub(contact, _RAM, 'TelephoneUniversalCommunication'),
                  _RAM, 'CompleteNumber', party.phone)
-        if party.email:
+        if seller and party.email:
             _sub(_sub(contact, _RAM, 'EmailURIUniversalCommunication'),
                  _RAM, 'URIID', party.email)
     addr = _sub(p, _RAM, 'PostalTradeAddress')

@@ -41,6 +41,7 @@ Ergebnis im Ausgabeordner:
 * ``zugferd-rundung.pdf``               – die gespeicherte Rechnung nennt einen Cent mehr als ihre Positionen (wie eine importierte Bruttorechnung): ``RoundingAmount`` (BT-114)
 * ``zugferd-zeichen.pdf``               – Zeichen außerhalb von WinAnsi (polnisch, türkisch, griechisch, kyrillisch, „≤“) in gerader, fetter und kursiver Schrift: PDF/A-3b mit
                                          einer zweiten Kodierung derselben Schriften (Type 0), Akzente ohne fertigen Buchstaben („x̄“) und eine Menge mit sieben Nachkommastellen
+* ``zugferd-zu-haenden.pdf``             – Rechnung an eine Person in einer Firma: die Firma mit ihrer Anschrift, die Person als Kontaktstelle des Käufers (BT-56)
 * ``xrechnung-normalfall.xml``          – UBL-XRechnung zur Normalfall-Rechnung
 * ``xrechnung-kleinunternehmer.xml``    – UBL-XRechnung zum Kleinunternehmer-Fall
 * ``xrechnung-berichtigt.xml``          – UBL-XRechnung zur berichtigten Fassung (``cbc:Note``)
@@ -58,6 +59,7 @@ Ergebnis im Ausgabeordner:
 * ``xrechnung-rabatt.xml``              – UBL-XRechnung mit negativer ``cbc:InvoicedQuantity``
 * ``xrechnung-rundung.xml``             – UBL-XRechnung mit ``cbc:PayableRoundingAmount``
 * ``xrechnung-zeichen.xml``             – UBL-XRechnung mit denselben Zeichen
+* ``xrechnung-zu-haenden.xml``          – UBL-XRechnung mit ``cac:Contact`` beim Käufer
 
 Die drei Beispiele mit Steuersätzen aus den Stammdaten entstehen wie das mit Steuersatz je Position: Das Werkzeug legt die Einträge in seiner
 Demo-Datenbank an (``Database.insert_tax_rate``, erfundene Bezeichnungen und Gründe, Erlöskonten des Standard-Kontenrahmens) und speichert die Entwürfe über den Weg
@@ -309,6 +311,14 @@ def _figure_and_character_drafts(db, invoice_id):
     return drafts
 
 
+def _person_draft(db, invoice_id):
+    """Eine Rechnung an eine erfundene Person in der Firma, an die die Demo-Rechnung ``invoice_id`` geht (``_form_draft``). Die Person hat weder Anschrift noch E-Mail: Beides kommt von der
+    Firma. Liefert ``{Name der Dateien: ID}``."""
+    person = db.insert_contact(contact_type='customer', entity_type='person', title='Dr.', first_name='Erika', last_name='Beispiel',
+                               company_contact_id=db.get_invoice_by_id(invoice_id)[13])
+    return {'zu-haenden': _form_draft(db, invoice_id, 'ZH-DEMO-1', [dict(item) for item in PERIOD_ITEMS], 'zu-haenden', taxRate=0.19, customerId=person)}
+
+
 def _correct_delivery_date(db, invoice_id):
     """Die Rechnung versenden (Fassung 1 entsteht) und das Leistungsdatum berichtigen: Fassung 2 trägt den
     Hinweis. Genau diesen Weg geht die Oberfläche (Status „versendet“, danach Speichern als Berichtigung)."""
@@ -467,10 +477,11 @@ def main(outdir):
 
     # Rabattzeile (negativer Einzelpreis) samt Einheiten in Worten, eine Rechnung, die einen Cent mehr nennt als ihre Positionen, und Zeichen außerhalb von WinAnsi
     figure_drafts = _figure_and_character_drafts(db, normal[0])
+    person_draft = _person_draft(db, normal[0])
 
     for label, iid in (('normalfall', normal[0]), ('kleinunternehmer', exempt_id), ('skonto', skonto_id),
                        ('steuernummer', tax_number_id), ('steuernummer-kleinunternehmer', tax_number_exempt_id),
-                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items(), *figure_drafts.items()):
+                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items(), *figure_drafts.items(), *person_draft.items()):
         result = generate_invoice_documents(db, iid, with_xml=False, overwrite_sent=True)
         if result['error'] or result['hints']:
             sys.exit(f'{label}: {result["error"] or result["hints"]}')

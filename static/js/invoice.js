@@ -153,13 +153,7 @@ function updateCustomerAddress() {
     }
 
     if (customer) {
-        const displayName = customer.company || customer.name;
-        let address = displayName + '\n';
-        if (customer.address_line1) address += customer.address_line1 + '\n';
-        if (customer.street) address += customer.street + '\n';
-        if (customer.postal || customer.city) address += (customer.postal + ' ' + customer.city).trim();
-
-        addressDisplay.textContent = address;
+        addressDisplay.textContent = customer.address;                  // die Zeilen, die das Dokument druckt
         customerNumberField.value = customer.customer_number;
     }
 }

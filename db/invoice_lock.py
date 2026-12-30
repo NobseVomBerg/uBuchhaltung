@@ -33,7 +33,7 @@ from decimal import Decimal, InvalidOperation
 
 from money import to_minor
 from tax_groups import booking_rate, group_label
-from .contacts import document_tax_id, plain, website_of
+from .contacts import address_block, address_line, attention, document_address, document_tax_id, plain, website_of
 from .core import fk_explained, row_state, state_rows
 from .invoice_payments import (ITEM_SNAPSHOT_COLUMNS, ITEM_SNAPSHOT_KEYS, MixedNotBookable, PAYMENT_MARK, STORNO_KIND,
                                PaymentMoveFailed, has_mixed_rates, rate_sentence, small_business_revenue_number,
@@ -393,13 +393,14 @@ def changed_open_fields(row, changes):
 def seller_snapshot(own_company):
     """Die Angaben der eigenen Firma (Zeile aus ``get_contact_by_id``) als Momentaufnahme für Rechnung und Angebot: die Felder ``seller_*`` wie bei
     ``insert_invoice``."""
+    street, postal_code, city, country = document_address(own_company)
     return {
         'seller_name': own_company[4] or own_company[3] or '',
         'seller_company': own_company[4] or '',
-        'seller_street': own_company[5] or '',
-        'seller_postal_code': own_company[6] or '',
-        'seller_city': own_company[7] or '',
-        'seller_country': own_company[8] or 'DE',
+        'seller_street': street,
+        'seller_postal_code': postal_code,
+        'seller_city': city,
+        'seller_country': country,
         'seller_vat_id': document_tax_id(own_company),
         'seller_email': own_company[9] or '',
         'seller_phone': own_company[10] or '',
@@ -418,16 +419,29 @@ def bank_snapshot(account):
 
 
 def buyer_snapshot(customer):
-    """Anschrift eines Kunden (Zeile aus ``get_contact_by_id``) als Momentaufnahme für die Rechnung:
-    die Felder ``buyer_*`` wie bei ``insert_invoice``."""
+    """Anschrift eines Kunden (Zeile aus ``get_contact_by_id``) als Momentaufnahme für die Rechnung: die Felder ``buyer_*`` wie bei ``insert_invoice``, in der
+    Reihenfolge der Spalten. Gehört er zu einer Firma, geht der Beleg an sie; sein Name ist dann die Zeile darunter (``contacts.attention``)."""
+    street, postal_code, city, country = document_address(customer)
     return {
-        'buyer_name': customer[4] or customer[3] or '',
+        'buyer_name': attention(customer) or customer[4] or customer[3] or '',
         'buyer_company': customer[4] or '',
-        'buyer_street': customer[5] or '',
-        'buyer_postal_code': customer[6] or '',
-        'buyer_city': customer[7] or '',
-        'buyer_country': customer[8] or 'DE',
+        'buyer_street': street,
+        'buyer_postal_code': postal_code,
+        'buyer_city': city,
+        'buyer_country': country,
     }
+
+
+def stored_buyer(document):
+    """Dieselben Felder, wie ein gespeicherter Beleg sie trägt (``SELECT *``)."""
+    return dict(zip(('buyer_name', 'buyer_company', 'buyer_street', 'buyer_postal_code', 'buyer_city', 'buyer_country'), document[14:20]))
+
+
+def buyer_lines(buyer, customer=None):
+    """Die Zeilen der Anschrift, wie der Beleg sie druckt – für das PDF und die Vorschau der Maske. ``buyer``: ``buyer_snapshot`` oder ``stored_buyer``, ``customer``: der Kontakt
+    dazu, denn nur dort steht die Zusatzzeile."""
+    name, company, *place, country = buyer.values()
+    return address_block(company, name, address_line(customer, name, *place), *place, country)
 
 
 #: Beim Berichtigen: Die Anschrift aus den Stammdaten brächte einen Namen mit, zu dem die gesperrte Nummer nicht gehört

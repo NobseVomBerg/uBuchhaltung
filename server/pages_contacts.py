@@ -293,7 +293,7 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
                 <small class="muted">{_esc(VAT_METHOD_HINT, quote=True)}</small></td></tr>'''
 
     # Steuernummer oder USt-IdNr.: Auch eine Person kann Unternehmer sein, als Kunde wie als eigener Kontakt
-    linked = '' if entity_type == 'company' else '<small class="muted">Ist eine Firma verknüpft, steht auf Belegen deren Name und Nummer.</small>'
+    linked = '' if entity_type == 'company' else '<small class="muted">Ist eine Firma verknüpft, steht auf Belegen deren Nummer.</small>'
     tax_row = f'''<tr><td>USt-IdNr / Steuer-Nr:</td>
             <td><input type="text" name="tax_id" value="{tax_id}" placeholder="z.B. DE123456789">{linked}</td></tr>'''
 
@@ -336,7 +336,8 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         <tr><td>Zugehörige Firma:</td>
             <td><select name="company_contact_id">{company_opts}</select>
                 <small class="muted">Oder Freitext, falls Firma nicht in der DB:</small>
-                <input type="text" name="company_name_free" value="{company_name_free}" placeholder="Firmenname (Freitext)"></td></tr>
+                <input type="text" name="company_name_free" value="{company_name_free}" placeholder="Firmenname (Freitext)">
+                <small class="muted">Belege gehen dann an die Firma, mit ihrer Anschrift, darunter „z.&nbsp;Hd.“ diese Person. Hat die Firma keine Anschrift, gilt die der Person.</small></td></tr>
         {tax_row}
         {datev_section}
         {vat_section}
@@ -375,7 +376,8 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
         <tr><td>Zusatzzeile:</td>
             <td><input type="text" name="address_line1" value="{address_line1}"
                        placeholder="z.Hd. Max Mustermann · Abt. Einkauf · c/o ...">
-                <small class="muted">Erscheint zwischen {'Name' if entity_type == 'person' else 'Firmenname'} und Straße</small></td></tr>
+                <small class="muted">{'Erscheint zwischen Name und Straße.' if entity_type == 'person' else
+                                      'Erscheint zwischen Firmenname und Straße. Ist eine Person dieser Firma der Kunde, tritt sie an die Stelle eines „z.&nbsp;Hd.“ samt allem dahinter.'}</small></td></tr>
         <tr><td>Straße / Nr.:</td>
             <td><input type="text" name="street" value="{street}"></td></tr>
         <tr><td>PLZ:</td>

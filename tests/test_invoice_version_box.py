@@ -352,7 +352,7 @@ def test_a_customer_named_like_the_placeholder_is_shown_unchanged(world):
     dom = Dom(html)
 
     assert data_block(dom, 'INVOICE_DATA')['correctQuestion'] == CORRECT_QUESTION
-    assert data_block(dom, 'customersData')[str(world.cust)]['name'] == PLACEHOLDER
+    assert data_block(dom, 'customersData')[str(world.cust)]['address'].startswith(PLACEHOLDER)
     assert dom.one('input', id='order_number')['value'] == PLACEHOLDER
     address = re.search(r'<div id="customer_address_display"[^>]*>(.*?)</div>', html, re.S).group(1)
     assert address.startswith(PLACEHOLDER)

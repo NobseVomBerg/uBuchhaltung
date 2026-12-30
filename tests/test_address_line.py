@@ -13,7 +13,7 @@ from export.pdf_document import letterhead
 from server.pages_invoice import PageInvoice
 from server.pages_quote import PageQuote
 from tests.document_helpers import add_contacts, add_document
-from tests.dom_helpers import inlined
+from tests.dom_helpers import Dom, data_block, inlined
 
 
 ZUSATZ_KUNDE = 'z.Hd. Frau Beispiel'
@@ -25,19 +25,16 @@ def _seed_contacts(db):
                       display_name='Meine Firma', company_name='Meine Firma GmbH',
                       address_line1=ZUSATZ_EIGEN, street='Hauptstr. 1',
                       postal_code='10115', city='Berlin')
-    db.insert_contact(contact_type='customer', entity_type='company',
-                      display_name='Kunde AG', company_name='Kunde AG',
-                      address_line1=ZUSATZ_KUNDE, street='Kundenweg 5',
-                      postal_code='20095', city='Hamburg')
+    return db.insert_contact(contact_type='customer', entity_type='company',
+                             display_name='Kunde AG', company_name='Kunde AG',
+                             address_line1=ZUSATZ_KUNDE, street='Kundenweg 5',
+                             postal_code='20095', city='Hamburg')
 
 
-def test_invoice_customer_zusatzzeile_in_preview(db_with_coa):
-    _seed_contacts(db_with_coa)
-    html = inlined(PageInvoice(db_with_coa, filters={}, invoice_id=None))
-    # Daten der Kundenanschrift werden eingebettet ...
-    assert ZUSATZ_KUNDE in html
-    # ... und von der Adress-Vorschau auch ausgegeben.
-    assert 'customer.address_line1' in html
+@pytest.mark.parametrize('page', [PageInvoice, PageQuote])
+def test_customer_zusatzzeile_in_preview(db_with_coa, page):
+    customer = _seed_contacts(db_with_coa)
+    assert data_block(Dom(page(db_with_coa)), 'customersData')[str(customer)]['address'].split('\n') == ['Kunde AG', ZUSATZ_KUNDE, 'Kundenweg 5', '20095 Hamburg']
 
 
 def test_invoice_own_footer_includes_sender_excludes(db_with_coa):
@@ -50,13 +47,9 @@ def test_invoice_own_footer_includes_sender_excludes(db_with_coa):
     assert "senderLine.textContent = displayName + ' · ' + company.street" in html
 
 
-def test_quote_customer_zusatzzeile_in_preview(db_with_coa):
+def test_quote_sender_line_excludes_zusatzzeile(db_with_coa):
     _seed_contacts(db_with_coa)
-    html = inlined(PageQuote(db_with_coa))
-    assert ZUSATZ_KUNDE in html
-    assert 'c.address_line1' in html
-    # Absenderzeile des Angebots bleibt ohne Zusatzzeile.
-    assert "sender.textContent = dn + ' · ' + c.street" in html
+    assert "sender.textContent = dn + ' · ' + c.street" in inlined(PageQuote(db_with_coa))
 
 
 @pytest.mark.parametrize('document_type', ['invoice', 'quote'])
