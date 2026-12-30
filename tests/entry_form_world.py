@@ -301,9 +301,23 @@ def add_roundtrip_rows(db):
 INDEXES_2017 = {('idx_invoicepayments_booking', 'InvoicePayments'), ('idx_assetdepreciations_booking', 'AssetDepreciations')}
 
 
+def to_state_2017(db_path):
+    """Die Datenbank in den Stand zurückversetzen, den 2.17.x geschrieben hat: die Spalten ``BuyerAddressLine`` und ``SellerAddressLine`` an ``Invoices`` entfernt, ``PRAGMA user_version`` = 2017.
+    Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2017``: Sonst stünden die Spalten vor denen, die ein älterer Schritt entfernt und die Migration
+    wieder anhängt.)"""
+    with closing(sqlite3.connect(db_path)) as conn:
+        present = {row[1] for row in conn.execute('PRAGMA table_info(Invoices)')}
+        for column in ('BuyerAddressLine', 'SellerAddressLine'):
+            if column in present:
+                conn.execute(f'ALTER TABLE Invoices DROP COLUMN {column}')
+        conn.execute('PRAGMA user_version = 2017')
+        conn.commit()
+
+
 def to_state_2016(db_path):
-    """Die Datenbank in den Stand zurückversetzen, den 2.16.x geschrieben hat: die zwei Indizes von 2.17.0 entfernt, ``PRAGMA user_version`` = 2016. Wiederholbar: Was schon fehlt,
-    wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2016``.)"""
+    """Die Datenbank in den Stand zurückversetzen, den 2.16.x geschrieben hat: zusätzlich zu 2.17.x (``to_state_2017``) die zwei Indizes von 2.17.0 entfernt, ``PRAGMA user_version`` = 2016.
+    Wiederholbar: Was schon fehlt, wird übersprungen. (Jeder ältere Stand beginnt mit ``to_state_2016``.)"""
+    to_state_2017(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         for name, _table in INDEXES_2017:
             conn.execute(f'DROP INDEX IF EXISTS {name}')

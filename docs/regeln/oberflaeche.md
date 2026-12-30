@@ -70,7 +70,7 @@
   - Für eine neue Maske: die Tabelle in `core.RECORD_ROWS`, `db.record_state` auf der Seite und in der schreibenden Methode (`loaded_state=`), der Handler mit `@if_unchanged('Dieser …')`, eine Zeile in
     `tests/test_masks_older_window_records.py` (dort fällt eine fehlende Adresse `…/update` auf). Füllt ein Skript die Maske aus einer Liste (Belege, Arbeitszeiten, Fahrten), trägt jede Zeile ihren Stand (`data-state`);
     der Satz sagt darum „die Seite neu laden“ – der Stift allein füllte die Maske wieder aus der alten Zeile.
-  - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die ausgeblendeten Spiegel, der Zähler eines Nummernkreises), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**
+  - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die Zusatzzeilen der Anschriften eines Belegs, die ausgeblendeten Spiegel, der Zähler eines Nummernkreises), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**
   - Die Seite liest den Stand VOR den Werten, die sie zeigt – andersherum hielte sie eine Änderung dazwischen für ihre eigene.
   - „Zurück“ auf eine Maske, die ihren Datensatz schon gespeichert hat, lädt sie neu (`appSaved` am Eintrag des Verlaufs; mit `location.replace`, denn `reload()` setzt in manchem Browser die alten Eingaben wieder ein): Sie zeigte sonst den Stand davor und gälte als veraltet. „Als neu anlegen“ ändert den gezeigten Datensatz nicht: Diese Maske bleibt, wie sie ist.
   - Ändert die Maske selbst etwas, ohne neu zu laden, nennt ihr die Antwort den neuen Stand, gelesen in derselben Transaktion (Beleg zuordnen: `stateBefore`/`stateAfter`; Rechnung und

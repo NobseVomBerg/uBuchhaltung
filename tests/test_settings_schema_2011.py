@@ -230,8 +230,8 @@ def test_no_existing_table_and_no_existing_index_changes(stock):
 
     assert _tables(stock) == tables | {NEW_TABLE, 'BookingSources', 'BookingTaxDates', 'YearEndBookings'}        # die Tabellen von 2.12.0, 2.13.0 und 2.14.0 entstehen beim selben Start: test_booking_sources_schema_2012.py, test_input_tax_dates_schema_2013.py, test_year_end_schema_2014.py
     after = {table: _info(stock, table) for table in tables}
-    for table, column in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite'), ('Assets', 'DegressiveRateBp')):      # 2.15.0 und 2.16.0 hängen beim selben Start je eine Spalte an: test_website_schema_2015.py, test_degressive_rate_schema_2016.py
-        assert after[table][-1][0] == column and after.pop(table)[:-1] == columns.pop(table), table
+    for table, *added in (('Contacts', 'Website'), ('Invoices', 'SellerWebsite', 'SellerAddressLine', 'BuyerAddressLine'), ('Assets', 'DegressiveRateBp')):      # 2.15.0, 2.16.0 und 2.18.0 hängen beim selben Start Spalten an: test_website_schema_2015.py, test_degressive_rate_schema_2016.py, test_address_line_schema_2018.py
+        assert [name for name, *_ in after[table][-len(added):]] == added and after.pop(table)[:-len(added)] == columns.pop(table), table
     assert after == columns
     assert indexes <= _indexes(stock) and {table for _, table in _indexes(stock) - indexes - INDEXES_2017} == {NEW_TABLE, 'YearEndBookings'}      # YearEndBookings bringt den Index auf Art und Jahr mit
 
@@ -248,8 +248,8 @@ def test_existing_rows_stay_untouched_and_the_new_table_is_empty(stock):
     assert after.pop(NEW_TABLE) == [] and after.pop('BookingSources') == [] and after.pop('BookingTaxDates') == [] and after.pop('YearEndBookings') == []      # die neuen Tabellen sind leer (BookingSources seit 2.12.0, BookingTaxDates seit 2.13.0, YearEndBookings seit 2.14.0)
     assert all(row[-1] is None for row in after['Contacts'])                       # seit 2.15.0 eine Spalte am Ende, leer (test_website_schema_2015.py)
     after['Contacts'] = [row[:-1] for row in after['Contacts']]
-    assert all(row[-1] is None for row in after['Invoices'])                       # ebenso ``Invoices.SellerWebsite``
-    after['Invoices'] = [row[:-1] for row in after['Invoices']]
+    assert all(row[-3:] == (None,) * 3 for row in after['Invoices'])               # ebenso ``Invoices.SellerWebsite`` und seit 2.18.0 die zwei Zusatzzeilen
+    after['Invoices'] = [row[:-3] for row in after['Invoices']]
     assert after == before                                                                    # jede Zeile jeder Tabelle, auch die Zusatzfelder und die Export-Marke von 2.10.x
 
 

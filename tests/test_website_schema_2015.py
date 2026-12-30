@@ -33,6 +33,7 @@ from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002,
                                     to_state_2012, to_state_2013, to_state_2014)
 
 NEW_COLUMN = 'Website'
+LATER_COLUMNS = ['SellerAddressLine', 'BuyerAddressLine']      # an ``Invoices`` seit 2.18.0 (test_address_line_schema_2018.py)
 OLD_CONTACT_COLUMNS = ['ID', 'ContactType', 'EntityType', 'DisplayName', 'CustomerNumber', 'Abbreviation', 'Email', 'Phone',
                        'Notes', 'Logo', 'VatMethod']                                # bis 2.14.x
 OLDER = [to_state_2013, to_state_2012, to_state_2011, to_state_2010, to_state_2009, to_state_2008, to_state_2007, to_state_2006,
@@ -109,10 +110,10 @@ def test_this_program_is_a_2_15_x_program():
 
 # ── Frisch = migriert ────────────────────────────────────────────────────────
 
-def test_a_fresh_database_has_the_seller_website_last_in_invoices(tmp_db):
+def test_a_fresh_database_has_the_seller_website_behind_the_older_columns_of_invoices(tmp_db):
     names = _names(tmp_db.db_name, 'Invoices')
-    assert names[-1] == 'SellerWebsite' and names.index('SellerWebsite') == InvoiceCol.SELLER_WEBSITE == 59
-    assert names[-2] == 'QuoteStatusBefore' and _info(tmp_db.db_name, 'Invoices')[-1] == ('SellerWebsite', 'TEXT', 0, None, 0)
+    assert names.index('SellerWebsite') == InvoiceCol.SELLER_WEBSITE == 59 and names[58:] == ['QuoteStatusBefore', 'SellerWebsite', *LATER_COLUMNS]
+    assert _info(tmp_db.db_name, 'Invoices')[59] == ('SellerWebsite', 'TEXT', 0, None, 0)
 
 
 def test_a_fresh_database_has_the_website_column_last(tmp_db):
@@ -127,7 +128,7 @@ def test_a_fresh_and_a_migrated_database_have_the_same_columns_tables_and_indexe
 
     assert _names(stock) == [*OLD_CONTACT_COLUMNS, NEW_COLUMN] == _names(fresh)
     assert _info(stock, 'Contacts') == _info(fresh, 'Contacts')                  # Name, Typ, NOT NULL, Vorgabe, PK
-    assert _info(stock, 'Invoices') == _info(fresh, 'Invoices') and _names(stock, 'Invoices')[-1] == 'SellerWebsite'
+    assert _info(stock, 'Invoices') == _info(fresh, 'Invoices') and _names(stock, 'Invoices')[59:] == ['SellerWebsite', *LATER_COLUMNS]
     assert _schema_objects(stock) == _schema_objects(fresh)                      # Tabellen, Indizes, Trigger, Sichten
     assert installation.user_version(stock) == installation.user_version(fresh) == version.SCHEMA_VERSION
 
@@ -178,8 +179,8 @@ def test_existing_rows_stay_untouched_and_the_new_value_is_empty(stock):
     after = _contents(stock)
     assert all(row[-1] is None for row in after['Contacts'])                      # überall NULL – nichts wird umgedeutet
     assert [row[:-1] for row in after['Contacts']] == before['Contacts']          # jede Spalte jeder Zeile
-    assert all(row[-1] is None for row in after['Invoices'])                      # kein Beleg bekommt nachträglich eine Webseite
-    assert [row[:-1] for row in after['Invoices']] == before['Invoices']
+    assert all(row[59:] == (None,) * 3 for row in after['Invoices'])              # kein Beleg bekommt nachträglich eine Webseite
+    assert [row[:59] for row in after['Invoices']] == before['Invoices']
     for table, rows in before.items():
         if table not in ('Contacts', 'Invoices'):
             assert after[table] == rows, table                                    # alle anderen Tabellen, Zeile für Zeile

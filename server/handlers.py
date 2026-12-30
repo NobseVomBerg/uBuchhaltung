@@ -5847,16 +5847,17 @@ def _save_quote_update(tx, quote_id, doc):
             UPDATE Invoices SET
                 InvoiceNumber=?, InvoiceDate=?, OwnCompanyId=?,
                 SellerName=?, SellerCompany=?, SellerStreet=?, SellerPostalCode=?, SellerCity=?, SellerCountry=?,
-                SellerVATID=?, SellerEmail=?, SellerPhone=?, SellerWebsite=?,
-                CustomerId=?, BuyerName=?, BuyerCompany=?, BuyerStreet=?, BuyerPostalCode=?, BuyerCity=?, BuyerCountry=?, BuyerVATID=?,
+                SellerVATID=?, SellerEmail=?, SellerPhone=?, SellerWebsite=?, SellerAddressLine=?,
+                CustomerId=?, BuyerName=?, BuyerCompany=?, BuyerStreet=?, BuyerPostalCode=?, BuyerCity=?, BuyerCountry=?, BuyerVATID=?, BuyerAddressLine=?,
                 Currency=?, TaxCategory=?, TaxRate=?, SumNet=?, TaxAmount=?, SumGross=?, AmountDue=?,
                 ValidUntil=?, DeliveryDate=?, ServiceDateEnd=?, IntroText=?, ClosingText=?, MixedTaxRates=?
             WHERE ID=? AND DocumentType='quote' AND ''' + QUOTE_STAYS_CONVERTED_SQL + '''
         ''', (
             doc['invoice_number'], doc['invoice_date'], doc['own_company_id'],
             doc['seller_name'], doc['seller_company'], doc['seller_street'], doc['seller_postal_code'], doc['seller_city'], doc['seller_country'],
-            doc['seller_vat_id'], doc['seller_email'], doc['seller_phone'], doc.get('seller_website'),
+            doc['seller_vat_id'], doc['seller_email'], doc['seller_phone'], doc.get('seller_website'), doc['seller_address_line'],
             doc['customer_id'], doc['buyer_name'], doc['buyer_company'], doc['buyer_street'], doc['buyer_postal_code'], doc['buyer_city'], doc['buyer_country'], doc['buyer_vat_id'],
+            doc['buyer_address_line'],
             doc['currency'], doc['tax_category'], doc['tax_rate'],
             to_minor(doc['sum_net'] or 0), to_minor(doc['tax_amount'] or 0),
             to_minor(doc['sum_gross'] or 0), to_minor(doc['amount_due'] or 0),

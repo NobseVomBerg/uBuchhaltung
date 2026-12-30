@@ -1,6 +1,6 @@
 # Datenbankmodell uBuchhaltung
 
-**Stand:** Schema 2017 (`version.SCHEMA_VERSION`)
+**Stand:** Schema 2018 (`version.SCHEMA_VERSION`)
 **DBMS:** SQLite 3
 **Datei:** `data/users/<Name>/buch.db`
 
@@ -496,6 +496,7 @@ Momentaufnahme-Prinzip: Verkäufer, Käufer und Bank werden bei der Erstellung k
 | PaymentMeans | 57 | TEXT | | Zahlungsart, Code nach UNTDID 4461: NULL = Überweisung (58; der ganze Bestand), sonst `'10'` bar, `'48'` Karte, `'1'` nicht festgelegt. Geschrieben über `stored_payment_means` (die 58 wird NULL), gelesen streng über `payment_means_code` (alles andere gilt als nicht lesbar) |
 | QuoteStatusBefore | 58 | TEXT | | Rechnung aus einem Angebot: dessen Status vor der Umwandlung (`draft`, `sent`, `accepted`); NULL = `accepted` (der ganze Bestand). `convert_quote_to_invoice` schreibt ihn, `delete_draft_invoice` liest ihn über `restored_quote_status`; kein Feld der Maske |
 | SellerWebsite | 59 | TEXT | | Webseite der eigenen Firma (2.15.0), Momentaufnahme wie `SellerEmail` (`InvoiceCol.SELLER_WEBSITE`, `LOCKED_DERIVED`): beim Speichern aus `Contacts.Website`, bei Sperre nie neu geholt; Umwandlung und Storno übernehmen sie. NULL = keine (der ganze Bestand). Das PDF druckt sie im Fuß (`Web:`) |
+| SellerAddressLine, BuyerAddressLine | 60, 61 | TEXT | | Zusatzzeile der Anschrift des Absenders und des Käufers (2.18.0), Momentaufnahme wie die Straße (`LOCKED_DERIVED` bzw. `OPEN_DERIVED`); Umwandlung, Storno und Ersatzrechnung übernehmen sie. Leer = keine. NULL = nicht gespeichert (Bestand, Import): Es gilt die des Kontakts (`contacts.address_line`), und bevor er sich ändert, hält der Beleg sie fest (`_keep_address_lines`). Gelesen nur über `invoice_lock.seller_line` und `buyer_line` |
 
 Der Bestand behält in den später angehängten Spalten NULL – nichts wird umgedeutet. Zu diesem Abschnitt gehören die Regeln in
 **`docs/regeln/rechnungen.md`**: Dokumente und E-Rechnung (Skonto-Angabe, Pflichtangaben, Steuernummer/USt-IdNr.), mehrere Steuersätze je Beleg

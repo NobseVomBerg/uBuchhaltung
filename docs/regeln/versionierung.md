@@ -53,7 +53,7 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
   eine `[35]` liest `tests/test_tax_rate_readers.py` als Steuersatz einer Rechnung. Dazu `Invoices.SellerWebsite` (`InvoiceCol.SELLER_WEBSITE` = 59), die Momentaufnahme am
   Beleg (`docs/regeln/rechnungen.md`, Fuß). Der Bestand behält in beiden NULL – kein Beleg bekommt nachträglich eine Webseite. `Contacts.Website` wird nur über
   `insert_contact`/`update_contact` geschrieben (ohne Leerraum am Rand, leer = NULL; `website=None` beim Ändern = unverändert).
-  Die älteren Schema-Tests, die ganze Tabellen vergleichen, rechnen mit je einer Spalte am Ende von `Contacts` und `Invoices`.
+  Die älteren Schema-Tests, die ganze Tabellen vergleichen, nennen jede Spalte, die danach ans Ende von `Contacts` und `Invoices` kam.
   `tests/test_website_schema_2015.py`, `tests/entry_form_world.to_state_2014` – jeder ältere Stand beginnt damit.
 - 2016 (`DEGRESSIVE_RATE_SCHEMA`): `Assets.DegressiveRateBp` (Satz der degressiven AfA in Basispunkten) als letzte Spalte, Index 21; die Namen von Kategorie und Lieferant aus der Abfrage stehen dahinter (`db.assets.ASSET_RATE`,
   `ASSET_CATEGORY_NAME`). **Der Bestand behält NULL = 25 %**, den Satz, mit dem jede degressive Anlage davor rechnete – nie nachträglich den Höchstsatz eintragen.
@@ -61,3 +61,6 @@ Alle laufen nach der Sicherung und in EINER Transaktion; frische und migrierte D
 - 2017 (`LOOKUP_INDEX_SCHEMA`): zwei Indizes (`db.schema.LOOKUP_INDEXES`), `InvoicePayments(BookingID)` und `AssetDepreciations(Booking_ID)`; keine Tabelle und keine Zeile ändert sich. Vor einem weiteren Index prüfen, ob eine
   Abfrage durch ihn einen besseren verliert (`EXPLAIN QUERY PLAN`; SQLite kennt die Mengen nicht) und ob eine ohne `ORDER BY` an der bisherigen Reihenfolge hängt (`PRAGMA reverse_unordered_selects`).
   `tests/test_lookup_indexes_schema_2017.py`, `tests/entry_form_world.to_state_2016` – jeder ältere Stand beginnt damit.
+- 2018 (`ADDRESS_LINE_SCHEMA`): `Invoices.SellerAddressLine` (60) und `BuyerAddressLine` (61), die Zusatzzeilen der Anschriften am Beleg (`docs/regeln/rechnungen.md`). Leer = keine;
+  **der Bestand behält NULL = nicht gespeichert** und druckt weiter die Zeile des Kontakts – die Umstellung trägt nie eine ein.
+  `tests/test_address_line_schema_2018.py`, `tests/entry_form_world.to_state_2017` – jeder ältere Stand beginnt damit.

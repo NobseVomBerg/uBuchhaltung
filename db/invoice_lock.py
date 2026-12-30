@@ -28,6 +28,7 @@ Verglichen wird mit dem gespeicherten Stand, in der Transaktion des Schreibens (
 IMMEDIATE``): Was das Formular unverändert zurückschickt, ist kein Verstoß – Beträge in Minor
 Units, Positionen Feld für Feld. Status, ``AmountDue`` und Dokumentpfade kommen nie vom Client.
 """
+import sqlite3
 from collections import namedtuple
 from decimal import Decimal, InvalidOperation
 
@@ -109,6 +110,7 @@ FIELDS = (
     ('seller_email', 'SellerEmail', LOCKED_DERIVED, None),
     ('seller_phone', 'SellerPhone', LOCKED_DERIVED, None),
     ('seller_website', 'SellerWebsite', LOCKED_DERIVED, None),
+    ('seller_address_line', 'SellerAddressLine', LOCKED_DERIVED, None),
     ('buyer_vat_id', 'BuyerVATID', LOCKED_DERIVED, None),
     ('bank_name', 'BankName', LOCKED_DERIVED, None),
     ('bank_iban', 'BankIBAN', LOCKED_DERIVED, None),
@@ -127,6 +129,7 @@ FIELDS = (
     ('service_date_end', 'ServiceDateEnd', OPEN_INPUT, 'Leistungszeitraum'),
     ('buyer_name', 'BuyerName', OPEN_DERIVED, None),
     ('buyer_company', 'BuyerCompany', OPEN_DERIVED, None),
+    ('buyer_address_line', 'BuyerAddressLine', OPEN_DERIVED, None),
     ('buyer_street', 'BuyerStreet', OPEN_DERIVED, None),
     ('buyer_postal_code', 'BuyerPostalCode', OPEN_DERIVED, None),
     ('buyer_city', 'BuyerCity', OPEN_DERIVED, None),
@@ -335,8 +338,9 @@ def stored_items(conn, invoice_id):
     return conn.execute(STORED_ITEMS_SQL, (invoice_id,)).fetchall()
 
 
-#: Spalten eines Belegs, die das Speichern der Maske nicht schreibt: Ändert sich eine davon, überschreibt eine offene Maske nichts
-_NOT_IN_STATE = frozenset({'Status', 'QuoteStatusBefore', 'SentAt', 'PDFPath', 'XMLPath', 'CreatedAt', 'UpdatedAt'})
+#: Spalten eines Belegs, die das Speichern der Maske nicht schreibt: Ändert sich eine davon, überschreibt eine offene Maske nichts. Ebenso die Zusatzzeilen: Sie kommen immer aus dem
+#: Kontakt von jetzt, und schon das Ändern eines Kontakts trägt sie in ältere Belege ein (``_keep_address_lines``) – das ist kein anderes Fenster
+_NOT_IN_STATE = frozenset({'Status', 'QuoteStatusBefore', 'SentAt', 'PDFPath', 'XMLPath', 'CreatedAt', 'UpdatedAt', 'SellerAddressLine', 'BuyerAddressLine'})
 
 
 def _snapshot_key(values):
@@ -394,8 +398,9 @@ def seller_snapshot(own_company):
     """Die Angaben der eigenen Firma (Zeile aus ``get_contact_by_id``) als Momentaufnahme für Rechnung und Angebot: die Felder ``seller_*`` wie bei
     ``insert_invoice``."""
     street, postal_code, city, country = document_address(own_company)
+    name = own_company[4] or own_company[3] or ''
     return {
-        'seller_name': own_company[4] or own_company[3] or '',
+        'seller_name': name,
         'seller_company': own_company[4] or '',
         'seller_street': street,
         'seller_postal_code': postal_code,
@@ -405,6 +410,7 @@ def seller_snapshot(own_company):
         'seller_email': own_company[9] or '',
         'seller_phone': own_company[10] or '',
         'seller_website': website_of(own_company) or None,
+        'seller_address_line': address_line(own_company, name, street, postal_code, city),
     }
 
 
@@ -422,26 +428,45 @@ def buyer_snapshot(customer):
     """Anschrift eines Kunden (Zeile aus ``get_contact_by_id``) als Momentaufnahme für die Rechnung: die Felder ``buyer_*`` wie bei ``insert_invoice``, in der
     Reihenfolge der Spalten. Gehört er zu einer Firma, geht der Beleg an sie; sein Name ist dann die Zeile darunter (``contacts.attention``)."""
     street, postal_code, city, country = document_address(customer)
+    name = attention(customer) or customer[4] or customer[3] or ''
     return {
-        'buyer_name': attention(customer) or customer[4] or customer[3] or '',
+        'buyer_name': name,
         'buyer_company': customer[4] or '',
         'buyer_street': street,
         'buyer_postal_code': postal_code,
         'buyer_city': city,
         'buyer_country': country,
+        'buyer_address_line': address_line(customer, name, street, postal_code, city),
     }
 
 
-def stored_buyer(document):
-    """Dieselben Felder, wie ein gespeicherter Beleg sie trägt (``SELECT *``)."""
-    return dict(zip(('buyer_name', 'buyer_company', 'buyer_street', 'buyer_postal_code', 'buyer_city', 'buyer_country'), document[14:20]))
+def _printed_line(stored, contact, party):
+    """Die Zusatzzeile, die ein gespeicherter Beleg druckt: seine eigene. Trägt er keine (NULL: aus einem Import oder von vor 2.18.0), ist es die seines Kontakts
+    (``contacts.address_line``). ``party``: Name, Firma, Straße, PLZ und Ort, wie sie auf ihm stehen."""
+    name, _company, *place = party
+    return address_line(contact, name, *place) if stored is None else stored
 
 
-def buyer_lines(buyer, customer=None):
-    """Die Zeilen der Anschrift, wie der Beleg sie druckt – für das PDF und die Vorschau der Maske. ``buyer``: ``buyer_snapshot`` oder ``stored_buyer``, ``customer``: der Kontakt
-    dazu, denn nur dort steht die Zusatzzeile."""
-    name, company, *place, country = buyer.values()
-    return address_block(company, name, address_line(customer, name, *place), *place, country)
+def seller_line(document, own_company):
+    """Die Zusatzzeile des Absenders auf dem Beleg ``document`` (``SELECT *``); ``own_company``: der Kontakt dazu."""
+    return _printed_line(document[60], own_company, document[4:9])
+
+
+def buyer_line(document, customer):
+    """Die Zusatzzeile des Käufers auf dem Beleg ``document`` (``SELECT *``); ``customer``: der Kontakt dazu."""
+    return _printed_line(document[61], customer, document[14:19])
+
+
+def stored_buyer(document, customer):
+    """Die Felder von ``buyer_snapshot``, wie der gespeicherte Beleg ``document`` (``SELECT *``) sie druckt; ``customer``: der Kontakt dazu."""
+    return dict(zip(('buyer_name', 'buyer_company', 'buyer_street', 'buyer_postal_code', 'buyer_city', 'buyer_country', 'buyer_address_line'),
+                    (*document[14:20], buyer_line(document, customer))))
+
+
+def buyer_lines(buyer):
+    """Die Zeilen der Anschrift, wie der Beleg sie druckt – für das PDF und die Vorschau der Maske. ``buyer``: ``buyer_snapshot`` oder ``stored_buyer``."""
+    name, company, *place, country, line = buyer.values()
+    return address_block(company, name, line, *place, country)
 
 
 #: Beim Berichtigen: Die Anschrift aus den Stammdaten brächte einen Namen mit, zu dem die gesperrte Nummer nicht gehört
@@ -464,12 +489,12 @@ def _snapshot_differs(stored, snapshot):
 def outdated_seller(row, own_company):
     """Trägt der gespeicherte Beleg ``row`` (``SELECT *``) andere Angaben der eigenen Firma, als die Maske zeigt und ein Speichern heute schriebe? ``own_company``:
     ihr Kontakt (``None``: keiner). Verglichen wird mit ``seller_snapshot``, in der Reihenfolge der Spalten; NULL und leer sind gleich."""
-    return _snapshot_differs([*row[4:9], row[9] or 'DE', *row[10:13], row[59]], seller_snapshot(own_company) if own_company else None)
+    return _snapshot_differs([*row[4:9], row[9] or 'DE', *row[10:13], row[59], seller_line(row, own_company)], seller_snapshot(own_company) if own_company else None)
 
 
 def outdated_buyer(row, customer):
     """Dasselbe für die Anschrift und die USt-IdNr. des Kunden (``buyer_snapshot``)."""
-    return _snapshot_differs([*row[14:19], row[19] or 'DE', row[20]],
+    return _snapshot_differs([*row[14:19], row[19] or 'DE', buyer_line(row, customer), row[20]],
                              {**buyer_snapshot(customer), 'buyer_vat_id': document_tax_id(customer)} if customer else None)
 
 
@@ -652,6 +677,17 @@ def _begin_immediate(conn):
 
 
 class InvoiceLockMixin:
+    def _keep_address_lines(self, conn, contact_id):
+        """Bevor sich ein Kontakt ändert: Jeder Beleg, der seine Zusatzzeile nicht trägt (NULL), hält die fest, die er bis jetzt druckt – so ändert sich mit dem Kontakt die Anschrift
+        keines Belegs. Betroffen sind die Belege des Kontakts und die der Personen, die zu ihm gehören. In der Transaktion von ``conn``, vor dem ersten Schreiben."""
+        cursor = conn.cursor()
+        cursor.row_factory = sqlite3.Row                    # die Angaben eines Kontakts werden über ihre Namen gelesen
+        contacts = {row[0]: row for row in cursor.execute(f'{self._CONTACTS_QUERY} WHERE c.ID = ? OR pd.CompanyContactID = ?', (contact_id, contact_id))}
+        marks = ', '.join('?' * len(contacts))
+        for party, index, column, line in (('OwnCompanyId', 3, 'SellerAddressLine', seller_line), ('CustomerId', 13, 'BuyerAddressLine', buyer_line)):
+            documents = conn.execute(f'SELECT * FROM Invoices WHERE {column} IS NULL AND {party} IN ({marks})', tuple(contacts)).fetchall()
+            conn.executemany(f'UPDATE Invoices SET {column} = ? WHERE ID = ?', [(line(document, contacts[document[index]]), document[0]) for document in documents])
+
     def invoice_state(self, document_id, conn=None):
         """Der Änderungsstand einer Rechnung oder eines Angebots (``row_state``): der Kopf ohne ``_NOT_IN_STATE`` und die Positionen (ohne ihre IDs – das Speichern legt
         sie neu an). ``None``, wenn es den Beleg nicht gibt. ``conn``: die Verbindung der laufenden Transaktion."""

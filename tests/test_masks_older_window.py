@@ -472,11 +472,13 @@ def test_status_and_stored_files_are_no_change_of_the_content(world, kind, sente
 
 @KINDS
 def test_every_field_of_the_document_counts(world, kind, sentence):
-    """Jede Spalte, die das Speichern der Maske schreibt, gehört zum Stand – sonst ginge ihre Änderung unbemerkt verloren."""
+    """Jede Spalte, die das Speichern der Maske schreibt, gehört zum Stand – sonst ginge ihre Änderung unbemerkt verloren. Nur die Zusatzzeilen nicht: Sie kommen nie aus der Maske, sondern
+    beim Speichern aus dem Kontakt, und ein geänderter Kontakt trägt sie in ältere Belege ein (``test_address_line.py``)."""
     document_id = store(kind, world)[f'{kind}_id']
     db, state = world.db, lambda con: world.db.invoice_state(document_id, con)
     assert unnoticed_columns(db, 'InvoiceItems', 'InvoiceId', document_id, state) == []
-    assert unnoticed_columns(db, 'Invoices', 'ID', document_id, state) == ['Status', 'PDFPath', 'XMLPath', 'CreatedAt', 'UpdatedAt', 'SentAt', 'QuoteStatusBefore']
+    assert unnoticed_columns(db, 'Invoices', 'ID', document_id, state) == ['Status', 'PDFPath', 'XMLPath', 'CreatedAt', 'UpdatedAt', 'SentAt', 'QuoteStatusBefore',
+                                                                              'SellerAddressLine', 'BuyerAddressLine']
 
 
 def test_the_state_of_a_missing_document_and_booking_is_none(tmp_db):

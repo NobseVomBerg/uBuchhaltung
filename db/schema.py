@@ -171,6 +171,11 @@ DEGRESSIVE_RATE_SCHEMA = 2016
 #: eigenen Schritt in ``_run_migrations``).
 LOOKUP_INDEX_SCHEMA = 2017
 
+#: Ab dieser Schema-Zahl (Version 2.18.0) trägt ein Beleg die Zusatzzeilen seiner Anschriften („z.Hd. …“, „Gebäude B“) selbst, wie Straße und Ort: ``Invoices.SellerAddressLine``
+#: (Index 60) und ``BuyerAddressLine`` (61), ``''`` = keine. Die Spalten fügt ``_run_migrations`` am Ende von ``Invoices`` an, wie das CREATE TABLE der frischen Datenbank sie führt; der
+#: Bestand behält NULL (= nicht gespeichert: Er druckt die seiner Kontakte und hält sie fest, bevor sich einer ändert, ``Database._keep_address_lines``) – nichts wird umgedeutet.
+ADDRESS_LINE_SCHEMA = 2018
+
 #: ``(Name, Tabelle und Spalten)`` der Indizes von Schema 2017
 LOOKUP_INDEXES = (
     ('idx_invoicepayments_booking', 'InvoicePayments(BookingID)'),
@@ -318,6 +323,11 @@ class SchemaMixin:
             # 2.16.0: Satz der degressiven AfA an der Anlage. Die Spalte kommt ans Ende (Index 21), wie im CREATE TABLE der frischen Datenbank; der Bestand
             # behält NULL (= 25 %, wie bisher) – nichts wird umgedeutet.
             self._add_column_if_missing(cursor, 'Assets', 'DegressiveRateBp', 'INTEGER')
+        if from_version < ADDRESS_LINE_SCHEMA:
+            # 2.18.0: Zusatzzeilen der Anschriften am Beleg. Die Spalten kommen ans Ende (Index 60 und 61), wie im CREATE TABLE der frischen Datenbank; der Bestand behält NULL
+            # (= nicht gespeichert: gedruckt wird weiter die Zeile des Kontakts) – nichts wird umgedeutet.
+            self._add_column_if_missing(cursor, 'Invoices', 'SellerAddressLine', 'TEXT')
+            self._add_column_if_missing(cursor, 'Invoices', 'BuyerAddressLine', 'TEXT')
 
     def _correct_tax_keys(self, cursor):
         """Die Zeilen von ``TAX_KEY_CORRECTIONS`` in ``TaxKeys`` berichtigen (eine abweichende Zeile wird überschrieben,
@@ -881,6 +891,10 @@ class SchemaMixin:
 
                 -- Webseite der eigenen Firma (Schema 2015, Index 59; Reihenfolge wie das ALTER TABLE der Migration)
                 SellerWebsite TEXT,                            -- Momentaufnahme wie SellerEmail; NULL = keine (Bestand)
+
+                -- Zusatzzeilen der Anschriften (Schema 2018, Index 60 und 61; Reihenfolge wie die ALTER TABLE der Migration)
+                SellerAddressLine TEXT,                        -- Momentaufnahme wie SellerStreet; '' = keine, NULL = nicht gespeichert: die des Kontakts (Bestand, Import)
+                BuyerAddressLine TEXT,                         -- ebenso für den Käufer
 
                 FOREIGN KEY (OwnCompanyId) REFERENCES Contacts(ID),
                 FOREIGN KEY (CustomerId) REFERENCES Contacts(ID),

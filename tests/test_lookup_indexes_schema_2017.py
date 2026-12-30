@@ -25,7 +25,7 @@ from db.schema import LOOKUP_INDEX_SCHEMA, LOOKUP_INDEXES
 from tests import installation
 from tests.entry_form_helpers import bank_account, cash_account_id, coa, execute, query
 from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002, to_state_2003, to_state_2004, to_state_2005, to_state_2006, to_state_2007, to_state_2008,
-                                    to_state_2009, to_state_2010, to_state_2011, to_state_2012, to_state_2013, to_state_2014, to_state_2015, to_state_2016)
+                                    to_state_2009, to_state_2010, to_state_2011, to_state_2012, to_state_2013, to_state_2014, to_state_2015, to_state_2016, to_state_2017)
 from tests.http_client import get
 from tests.shortcuts import dashboard
 
@@ -115,6 +115,7 @@ def test_a_fresh_and_a_migrated_database_are_the_same(stock, tmp_path, older):
 def test_no_table_and_no_row_changes(stock):
     before, tables = installation.dump(stock), {key: sql for key, sql in _objects(stock).items() if key[0] != 'index'}
     _reopen(stock)
+    to_state_2017(stock)                                                            # ohne die Spalten, die 2.18.0 beim selben Start anhängt (test_address_line_schema_2018.py)
     assert [line for line in installation.dump(stock) if not any(name in str(line) for name in NEW)] == list(before)
     assert {key: sql for key, sql in _objects(stock).items() if key[0] != 'index'} == tables
 
