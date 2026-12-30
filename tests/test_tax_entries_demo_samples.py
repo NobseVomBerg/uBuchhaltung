@@ -35,7 +35,7 @@ from money import to_minor
 from server.pages_miscellaneous import MSG_MAX_LENGTH
 from tests.datev_helpers import datev_post, is_confirm_redirect
 from tests.invoice_world import build_world, columns, make_payload, query_rows, save
-from tests.shortcuts import omitted_transfer_rows
+from tests.shortcuts import einvoice_address, omitted_transfer_rows
 from tests.single_rate_helpers import embedded_xml
 from tests.susa_helpers import account_id
 from tests.test_mixed_tax_documents import _samples_module
@@ -332,7 +332,7 @@ def test_the_tool_runs_to_the_end_and_writes_the_old_files_and_the_three_new_pai
     assert 'zugferd-zahlungshinweis-raute.pdf' in names and 'xrechnung-zahlungshinweis-raute.xml' not in names     # ein „#“ im Zahlungshinweis: kein UBL (BR-DE-18)
 
 
-@pytest.mark.parametrize('name', (*NEW_SAMPLES, 'mischsatz', 'normalfall', 'kleinunternehmer'))
+@pytest.mark.parametrize('name', (*NEW_SAMPLES, 'mischsatz', 'normalfall', 'kleinunternehmer', 'zusatzzeile'))
 def test_the_samples_pass_the_checks_of_the_norm_in_the_ubl_and_in_the_embedded_cii_and_both_say_the_same(samples_dir, name):
     ubl = ubl_model(read(samples_dir, f'xrechnung-{name}.xml'))
     cii = cii_model(embedded_xml(read(samples_dir, f'zugferd-{name}.pdf')))
@@ -343,6 +343,14 @@ def test_the_samples_pass_the_checks_of_the_norm_in_the_ubl_and_in_the_embedded_
         return (sorted((b['category'], b['percent'], b['basis'], b['tax'], b['reason'] or '') for b in model['breakdowns']),
                 sorted((line['category'], line['percent'], line['net']) for line in model['lines']), model['sums'])
     assert facts(ubl) == facts(cii)
+
+
+def test_the_sample_with_additional_lines_names_them_in_both_addresses(samples_dir):
+    """Nur an diesem Beispiel sieht Mustang in der CI ``ram:LineTwo`` und ``cbc:AdditionalStreetName`` – einmal mit Straße, einmal ohne."""
+    files = embedded_xml(read(samples_dir, 'zugferd-zusatzzeile.pdf')), read(samples_dir, 'xrechnung-zusatzzeile.xml')
+
+    (line, *town), (own_line, street, *_own_town) = einvoice_address(*files), einvoice_address(*files, seller=True)
+    assert (line, len(town), own_line) == ('Postfach 12 34', 1, 'Gebäude B') and street
 
 
 def test_the_sample_with_5_5_percent_has_the_single_step_tax_of_zero_on_the_9_cent_group(samples_dir):

@@ -169,8 +169,8 @@ class XRechnungGenerator:
         name = _sub(p, _CAC, 'PartyName')
         _sub(name, _CBC, 'Name', party.name)
         postal = _sub(p, _CAC, 'PostalAddress')
-        for tag_name, value in (('StreetName', party.street), ('CityName', party.city),
-                                ('PostalZone', party.postal_code)):
+        for tag_name, value in (('StreetName', party.street), ('AdditionalStreetName', party.address_line),
+                                ('CityName', party.city), ('PostalZone', party.postal_code)):
             if value:
                 _sub(postal, _CBC, tag_name, value)
         country = _sub(postal, _CAC, 'Country')

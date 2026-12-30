@@ -42,6 +42,7 @@ Ergebnis im Ausgabeordner:
 * ``zugferd-zeichen.pdf``               – Zeichen außerhalb von WinAnsi (polnisch, türkisch, griechisch, kyrillisch, „≤“) in gerader, fetter und kursiver Schrift: PDF/A-3b mit
                                          einer zweiten Kodierung derselben Schriften (Type 0), Akzente ohne fertigen Buchstaben („x̄“) und eine Menge mit sieben Nachkommastellen
 * ``zugferd-zu-haenden.pdf``             – Rechnung an eine Person in einer Firma: die Firma mit ihrer Anschrift, die Person als Kontaktstelle des Käufers (BT-56)
+* ``zugferd-zusatzzeile.pdf``            – beide Anschriften mit Zusatzzeile (``ram:LineTwo``, BT-36 und BT-51), die des Käufers ohne Straße
 * ``xrechnung-normalfall.xml``          – UBL-XRechnung zur Normalfall-Rechnung
 * ``xrechnung-kleinunternehmer.xml``    – UBL-XRechnung zum Kleinunternehmer-Fall
 * ``xrechnung-berichtigt.xml``          – UBL-XRechnung zur berichtigten Fassung (``cbc:Note``)
@@ -60,6 +61,7 @@ Ergebnis im Ausgabeordner:
 * ``xrechnung-rundung.xml``             – UBL-XRechnung mit ``cbc:PayableRoundingAmount``
 * ``xrechnung-zeichen.xml``             – UBL-XRechnung mit denselben Zeichen
 * ``xrechnung-zu-haenden.xml``          – UBL-XRechnung mit ``cac:Contact`` beim Käufer
+* ``xrechnung-zusatzzeile.xml``         – UBL-XRechnung mit ``cbc:AdditionalStreetName`` in beiden Anschriften
 
 Die drei Beispiele mit Steuersätzen aus den Stammdaten entstehen wie das mit Steuersatz je Position: Das Werkzeug legt die Einträge in seiner
 Demo-Datenbank an (``Database.insert_tax_rate``, erfundene Bezeichnungen und Gründe, Erlöskonten des Standard-Kontenrahmens) und speichert die Entwürfe über den Weg
@@ -478,10 +480,11 @@ def main(outdir):
     # Rabattzeile (negativer Einzelpreis) samt Einheiten in Worten, eine Rechnung, die einen Cent mehr nennt als ihre Positionen, und Zeichen außerhalb von WinAnsi
     figure_drafts = _figure_and_character_drafts(db, normal[0])
     person_draft = _person_draft(db, normal[0])
+    lines_id = _clone_for_correction(db, normal[0], 'ZZ-DEMO-1', seller_address_line='Gebäude B', buyer_street='', buyer_address_line='Postfach 12 34')
 
     for label, iid in (('normalfall', normal[0]), ('kleinunternehmer', exempt_id), ('skonto', skonto_id),
                        ('steuernummer', tax_number_id), ('steuernummer-kleinunternehmer', tax_number_exempt_id),
-                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items(), *figure_drafts.items(), *person_draft.items()):
+                       ('mischsatz', mixed_id), *entry_drafts.items(), *period_drafts.items(), *figure_drafts.items(), *person_draft.items(), ('zusatzzeile', lines_id)):
         result = generate_invoice_documents(db, iid, with_xml=False, overwrite_sent=True)
         if result['error'] or result['hints']:
             sys.exit(f'{label}: {result["error"] or result["hints"]}')

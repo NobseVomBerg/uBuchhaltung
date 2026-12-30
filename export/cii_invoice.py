@@ -76,12 +76,9 @@ def _party(parent, tag, party: Party, seller: bool):
             _sub(_sub(contact, _RAM, 'EmailURIUniversalCommunication'),
                  _RAM, 'URIID', party.email)
     addr = _sub(p, _RAM, 'PostalTradeAddress')
-    if party.postal_code:
-        _sub(addr, _RAM, 'PostcodeCode', party.postal_code)
-    if party.street:
-        _sub(addr, _RAM, 'LineOne', party.street)
-    if party.city:
-        _sub(addr, _RAM, 'CityName', party.city)
+    for name, value in (('PostcodeCode', party.postal_code), ('LineOne', party.street), ('LineTwo', party.address_line), ('CityName', party.city)):
+        if value:
+            _sub(addr, _RAM, name, value)
     _sub(addr, _RAM, 'CountryID', party.country)
     if party.email:
         _sub(_sub(p, _RAM, 'URIUniversalCommunication'), _RAM, 'URIID',
