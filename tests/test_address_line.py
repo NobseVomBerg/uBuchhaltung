@@ -5,7 +5,7 @@
 
 - Kundenanschrift: Zusatzzeile MUSS erscheinen (on-screen Vorschau).
 - Eigene Anschrift: Absenderzeile OHNE Zusatzzeile, Footer MIT Zusatzzeile.
-- Beides gilt auch im PDF von Rechnung und Angebot.
+- Beides gilt auch im PDF von Rechnung und Angebot. Die E-Rechnung nennt dieselben Zeilen (BT-51, BT-36).
 - Der Beleg trägt beide Zeilen, wie sie beim Speichern in den Kontakten stehen. Wer dort für die nächste Rechnung jemand anderen einträgt, ändert keinen Beleg, den es
   schon gibt – weder die berichtigte Fassung einer Rechnung noch ihre Stornorechnung. Ein Entwurf sagt, dass er noch die alte trägt.
 - Ein Beleg ohne eigene Zeilen (aus einem Import oder von früher: NULL) druckt die seiner Kontakte. Bevor sich ein Kontakt ändert, hält er sie fest.
@@ -13,11 +13,14 @@
 import datetime
 import html
 import os
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 
 import server.handlers as handlers
 from db.contacts import ContactRefused
+from export.einvoice_model import build_einvoice
 from export.invoice_files import DOCUMENT_REMOVED
 from export.pdf_document import letterhead
 from server.pages_invoice import PageInvoice
@@ -26,6 +29,8 @@ from tests.document_helpers import add_contacts, add_document
 from tests.dom_helpers import Dom, data_block, inlined
 from tests.invoice_world import (build_world, columns, edit_contact, force_status, make_invoice, make_payload, protocol, run_sql, save, save_open, set_invoice_status,
                                  snapshot)
+from tests.shortcuts import einvoice_address, einvoice_addresses, generate_cii, generate_xrechnung
+from tests.single_rate_helpers import embedded_xml
 from tests.test_document_mask_saved import document
 from tests.test_invoice_correction import pdf_text
 from tests.test_mixed_tax_mask import KINDS, page_of
@@ -117,10 +122,12 @@ def older(world, doc_id, stock=True):
 
 
 def lines(world, doc_id):
-    """Die Zusatzzeilen, die der Beleg druckt: ``(Empfänger, Absender)``."""
+    """Die Zusatzzeilen, die der Beleg druckt: ``(Empfänger, Absender)``. Die E-Rechnung nennt dieselben."""
     head = letterhead(world.db, world.db.get_invoice_by_id(doc_id))
     (name, *extra, street, town), (own, *own_extra, own_street, own_town) = head.address_lines, head.footer[0]
     assert (name, street, town, own, own_street, own_town) == ('Malermeister Pinsel', 'Kundenweg 5', '54321 Kundenhausen', 'Eigene Firma GmbH', 'Hauptstr. 1', '10115 Berlin')
+    if world.db.get_document(doc_id, 'invoice'):                                              # ein Angebot hat keine E-Rechnung
+        assert einvoice_addresses(world.db, doc_id) == ([*extra, street, town], [*own_extra, own_street, own_town])
     return ' / '.join(extra), ' / '.join(own_extra)
 
 
@@ -243,6 +250,69 @@ def test_the_page_of_a_sent_invoice_shows_the_sender_and_the_bank_it_prints(worl
     assert address == ['Eigene Firma GmbH', 'Gebäude B', 'Hauptstr. 1', '10115 Berlin'] and contact[2][1] == 'alt.example.com' and before['BankName'] == 'Testbank AG'
     assert shown(draft) == (['Neue Firma GmbH', 'Gebäude C', 'Neuer Weg 7', '20095 Hamburg'], ['040 1', 'neu@example.com', 'neu.example.com', 'DE987654321'],
                             ['Neue Bank', 'DE02120300000000202051', 'NEUBDE1X'])
+
+
+# ── E-Rechnung ───────────────────────────────────────────────────────────────
+
+def address_elements(world, invoice):
+    """Die Elemente der Anschriften in ihrer Reihenfolge, je ``[(Name, Text), …]``: ``[Käufer, Absender]`` der CII, dann des UBL."""
+    rows = world.db.get_invoice_by_id(invoice), world.db.get_invoice_items(invoice)
+
+    def elements(xml, address, *parties):
+        root = ET.fromstring(xml)
+        return [[(element.tag.rpartition('}')[2], None if len(element) else element.text) for element in root.find(f'.//{{*}}{party}//{{*}}{address}')] for party in parties]
+    return (elements(generate_cii(*rows, db=world.db), 'PostalTradeAddress', 'BuyerTradeParty', 'SellerTradeParty'),
+            elements(generate_xrechnung(*rows, db=world.db), 'PostalAddress', 'AccountingCustomerParty', 'AccountingSupplierParty'))
+
+
+@pytest.mark.parametrize('customer_line, own_line', [(MAX, 'Gebäude B'), (MAX, ''), ('', 'Gebäude B'), ('', '')])
+def test_the_einvoice_names_the_lines_where_the_schema_wants_them(world, customer_line, own_line):
+    change(world, customer_line, own_line)
+    cii, ubl = address_elements(world, document(world))
+
+    def with_line(before, name, line, after):
+        return [*before, *([(name, line)] if line else []), *after]                           # ohne Zeile auch kein leeres Element
+    parties = ((customer_line, 'Kundenweg 5', '54321', 'Kundenhausen'), (own_line, 'Hauptstr. 1', '10115', 'Berlin'))
+    assert cii == [with_line([('PostcodeCode', postal), ('LineOne', street)], 'LineTwo', line, [('CityName', city), ('CountryID', 'DE')]) for line, street, postal, city in parties]
+    assert ubl == [with_line([('StreetName', street)], 'AdditionalStreetName', line, [('CityName', city), ('PostalZone', postal), ('Country', None)]) for line, street, postal, city in parties]
+
+
+@pytest.mark.parametrize('typed, text', [('A & B <i>\x07  Geba\u0308ude\nB ', 'A & B <i> Gebäude B'), (' \n', None)], ids=['Zeichen', 'nur Leerraum'])
+def test_the_line_in_the_einvoice_is_clean_text(world, typed, text):
+    invoice = document(world)
+    run_sql(world.db, 'UPDATE Invoices SET BuyerAddressLine = ?, SellerAddressLine = ? WHERE ID = ?', typed, typed, invoice)
+    cii, ubl = address_elements(world, invoice)
+    assert [dict(party).get('LineTwo') for party in cii] == [dict(party).get('AdditionalStreetName') for party in ubl] == [text] * 2
+
+
+def test_without_a_street_the_line_stays_the_second_one(world):
+    """Eine Anschrift nur mit Zusatzzeile („Postfach …“): Die E-Rechnung macht aus ihr keine Straße."""
+    invoice = document(world)
+    run_sql(world.db, "UPDATE Invoices SET BuyerStreet = '', BuyerAddressLine = 'Postfach 12 34' WHERE ID = ?", invoice)
+    cii, ubl = address_elements(world, invoice)
+    assert cii[0] == [('PostcodeCode', '54321'), ('LineTwo', 'Postfach 12 34'), ('CityName', 'Kundenhausen'), ('CountryID', 'DE')] and ubl[0][0] == ('AdditionalStreetName', 'Postfach 12 34')
+
+
+def test_an_older_invoice_says_when_its_line_may_be_missing_in_the_einvoice(world, monkeypatch):
+    """Die Kontakte lassen sich gerade nicht lesen: Ein Beleg nennt die Zeile, die er selbst trägt. Trägt er keine, erfährt der Nutzer, dass sie fehlen kann."""
+    invoices = document(world), older(world, document(world, number='26R201'))
+    rows = [(world.db.get_invoice_by_id(invoice), world.db.get_invoice_items(invoice)) for invoice in invoices]
+    monkeypatch.setattr(world.db, 'get_contact_by_id', lambda contact_id: 1 / 0)
+    assert [(model.buyer.address_line, model.seller.address_line, model.warnings) for model in (build_einvoice(world.db, *row) for row in rows)] == [
+        (MAX, 'Gebäude B', []), ('', '', ['Die Kontakte ließen sich nicht lesen: In der E-Rechnung kann die Zusatzzeile einer Anschrift fehlen.'])]
+
+
+@STOCK
+def test_the_files_of_a_sent_invoice_name_the_line_until_it_is_corrected(world, stock):
+    invoice, _paths = filed('invoice', world)
+
+    def named():
+        pdf, xml = (Path(columns(world.db, invoice)[column]).read_bytes() for column in ('PDFPath', 'XMLPath'))
+        return [einvoice_address(embedded_xml(pdf), xml, seller)[0] for seller in (False, True)]
+    assert set_invoice_status(older(world, invoice, stock), 'sent')[0] == 200
+    change(world, MORITZ, 'Gebäude C')
+    assert save_open(world, invoice, orderNumber='B-77')['success'] is True and named() == [MAX, 'Gebäude B']
+    assert save_open(world, invoice, refreshAddress=True)['success'] is True and named() == [MORITZ, 'Gebäude B']
 
 
 # ── Ältere Belege: ohne eigene Zeilen ────────────────────────────────────────

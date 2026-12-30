@@ -23,6 +23,7 @@ from server.pages_quote import PageQuote
 from tests.document_helpers import table_rows
 from tests.dom_helpers import Dom, data_block
 from tests.invoice_world import build_world, columns, edit_contact, finance, force_status, protocol, run_sql, save
+from tests.shortcuts import einvoice_addresses
 from tests.test_document_mask_saved import document, run_page
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, page_of
 
@@ -48,7 +49,12 @@ def add(world, firm=None, **person):
 
 
 def printed(world, doc_id):
-    return letterhead(world.db, world.db.get_invoice_by_id(doc_id)).address_lines
+    """Die Zeilen der Anschrift im PDF. Unter den Namen nennt die E-Rechnung dieselben."""
+    row = world.db.get_invoice_by_id(doc_id)
+    lines = letterhead(world.db, row).address_lines
+    if world.db.get_document(doc_id, 'invoice'):                                              # ein Angebot hat keine E-Rechnung
+        assert einvoice_addresses(world.db, doc_id)[0] == lines[2 if row[15] and row[14] not in ('', row[15]) else 1:]
+    return lines
 
 
 def shown(world, kind, customer, doc_id=None):

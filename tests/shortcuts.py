@@ -4,6 +4,7 @@
 """Handgriffe, die nur Tests brauchen: je ein kurzer Aufruf des Bausteins, den auch die App nimmt.
 
 Sie stehen hier und nicht in der App (``test_unused_code.py``): Dort sähen sie aus wie ein Weg, den die App geht."""
+import xml.etree.ElementTree as ET
 from contextlib import closing
 
 import auth
@@ -103,6 +104,27 @@ def generate_cii(invoice, items, db=None):
 def generate_xrechnung(invoice, items, db=None):
     """Die XRechnung aus den Zeilen der Datenbank."""
     return XRechnungGenerator().generate_from_model(build_einvoice(db, invoice, items))
+
+
+def einvoice_address(cii, ubl, seller=False):
+    """Zusatzzeile, Straße, „PLZ Ort“ und im Ausland das Land des Käufers (``seller``: des Absenders) aus beiden E-Rechnungen – sie müssen dasselbe nennen, ohne leere Elemente."""
+    ns = {'ram': 'urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100', 'cac': 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2',
+          'cbc': 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'}
+    addresses = (ET.fromstring(cii).find(f".//ram:{'Seller' if seller else 'Buyer'}TradeParty/ram:PostalTradeAddress", ns),
+                 ET.fromstring(ubl).find(f"cac:Accounting{'Supplier' if seller else 'Customer'}Party/cac:Party/cac:PostalAddress", ns))
+    found = [[address.findtext(path, '', ns) for path in paths] for address, paths in zip(addresses, (
+        ('ram:LineTwo', 'ram:LineOne', 'ram:PostcodeCode', 'ram:CityName', 'ram:CountryID'),
+        ('cbc:AdditionalStreetName', 'cbc:StreetName', 'cbc:PostalZone', 'cbc:CityName', 'cac:Country/cbc:IdentificationCode')))]
+    assert found[0] == found[1] and all(element.text for address in addresses for element in address.iter() if len(element) == 0)
+    line, street, postal, city, country = found[0]
+    return [text for text in (line, street, f'{postal} {city}'.strip(), '' if country == 'DE' else country) if text]
+
+
+def einvoice_addresses(db, invoice_id):
+    """``(Käufer, Absender)``, wie die E-Rechnung sie heute nennt (:func:`einvoice_address`)."""
+    rows = db.get_invoice_by_id(invoice_id), db.get_invoice_items(invoice_id)
+    documents = generate_cii(*rows, db=db), generate_xrechnung(*rows, db=db)
+    return einvoice_address(*documents), einvoice_address(*documents, seller=True)
 
 
 def fdb_bank_lines(result):

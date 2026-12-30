@@ -37,7 +37,7 @@ from typing import List, Optional, Tuple
 
 from db.contacts import document_email, person_named, tax_id_under
 from db.countries import COUNTRIES
-from db.invoice_lock import STORNO_KIND
+from db.invoice_lock import STORNO_KIND, buyer_line, seller_line
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from db.payment_terms import payment_text
 from money import SCALE, format_de, format_plain, multiply, round_minor, to_minor
@@ -58,7 +58,7 @@ _INV = dict(
     payment_terms=26, payment_due_date=27, skonto_days=28, skonto_percent=29, bank_name=31, bank_iban=32,
     bank_bic=33, tax_category=34, tax_rate=35, sum_net=36, tax_amount=37,
     sum_gross=38, amount_due=39, invoice_kind=50, cancels_invoice_id=51, replaces_invoice_id=52, document_version=54,
-    mixed_tax_rates=55, service_date_end=56, payment_means=57,
+    mixed_tax_rates=55, service_date_end=56, payment_means=57, seller_address_line=60, buyer_address_line=61,
 )
 # Spaltenindizes der InvoiceItems-Zeile (11 und 12: die Momentaufnahme eines Steuersatzes aus den Stammdaten, Schema 2008)
 _ITM = dict(position=2, description=4, quantity=5, unit=6, price=7, total_net=8,
@@ -263,6 +263,7 @@ def snapshot_rate_text(items, head_rate) -> Optional[str]:
 class Party:
     name: str
     street: str = ''
+    address_line: str = ''    # Zusatzzeile der Anschrift (BT-36 / BT-51)
     postal_code: str = ''
     city: str = ''
     country: str = 'DE'
@@ -563,9 +564,9 @@ _COUNTRY_CODES = frozenset(COUNTRIES) - {'XK'} | {'XI', '1A'}
 
 
 def _party(name, street, postal, city, country, vat_id='', email='', phone='',
-           contact='', tax_number='', identifier=''):
+           contact='', tax_number='', identifier='', address_line=''):
     country = (_text(country) or 'DE').upper()
-    return Party(name=_text(name), street=_text(street), postal_code=_text(postal),
+    return Party(name=_text(name), street=_text(street), address_line=_text(address_line), postal_code=_text(postal),
                  city=_text(city), country='1A' if country == 'XK' else country,
                  vat_id=_text(vat_id).replace(' ', ''), tax_number=_text(tax_number),
                  identifier=_text(identifier), email=_text(email), phone=_text(phone), contact_name=_text(contact))
@@ -639,7 +640,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     """Rechnungszeile + Positionen aus der DB in das neutrale Modell übersetzen.
 
     Args:
-        db: Datenbank (für Kontakt-Fallbacks: E-Mail, Steuernummer); darf ``None`` sein.
+        db: Datenbank (für Kontakt-Fallbacks: E-Mail, Steuernummer, Zusatzzeile); darf ``None`` sein.
         invoice: Zeile aus ``db.get_invoice_by_id`` (Beträge als Euro-Decimal).
         items: Zeilen aus ``db.get_invoice_items``.
     """
@@ -730,10 +731,11 @@ def build_einvoice(db, invoice, items) -> EInvoice:
 
     # Kontakt-Fallbacks (E-Mail/Steuernummer der Beteiligten). Steuernummer und USt-IdNr. stehen in der Momentaufnahme
     # wie im Kontakt in EINER Spalte; je Art kommen sie an ihre Stelle (BT-31 / BT-32). Der Kontakt springt nur ein,
-    # wenn die Momentaufnahme leer ist (Import)
+    # wenn die Momentaufnahme leer ist (Import). Bei der Zusatzzeile heißt leer „keine“: Dort gilt er nur bei NULL (``seller_line``, ``buyer_line``)
     own_email = col('seller_email')
     seller_kind, seller_number = seller_tax_id(invoice, None)
     buyer_email = ''
+    own = cust = None
     if db is not None:
         try:
             own_id = col('own_company_id')
@@ -747,6 +749,8 @@ def build_einvoice(db, invoice, items) -> EInvoice:
                 buyer_email = document_email(cust, col('buyer_company'), col('buyer_name'))
         except Exception as e:                       # Fallbacks sind optional; der Ausnahmetext gehört nur ins Log
             print(f"E-Rechnung {_text(col('number'))}: Kontaktdaten nicht lesbar: {e}")
+            if None in (col('seller_address_line'), col('buyer_address_line')):
+                warnings.append('Die Kontakte ließen sich nicht lesen: In der E-Rechnung kann die Zusatzzeile einer Anschrift fehlen.')
 
     # Ohne USt-IdNr. verlangt BR-CO-26 eine Kennung (BT-29) oder Registerkennung (BT-30): Die Steuernummer steht dann zusätzlich als
     # Verkäuferkennung da (BT-29), neben BT-32; mit USt-IdNr. gibt es kein BT-29
@@ -755,13 +759,14 @@ def build_einvoice(db, invoice, items) -> EInvoice:
                     col('seller_country'), vat_id=seller_number if seller_kind == 'vat' else '', email=own_email,
                     phone=col('seller_phone'), contact=col('seller_name'),
                     tax_number=seller_number if seller_kind == 'tax' else '',
-                    identifier=seller_number if seller_kind == 'tax' else '')
+                    identifier=seller_number if seller_kind == 'tax' else '', address_line=seller_line(invoice, own))
     # Der Käufer hat in EN 16931 nur ein Feld für die USt-IdNr. (BT-48), keines für eine Steuernummer: Sie fällt weg
     buyer_kind, buyer_number = tax_id_kind(col('buyer_vat_id'))
     buyer = _party(col('buyer_company') or col('buyer_name') or 'Käufer',
                    col('buyer_street'), col('buyer_postal'), col('buyer_city'),
                    col('buyer_country'), vat_id=buyer_number if buyer_kind == 'vat' else '',
-                   email=buyer_email, contact=person_named(col('buyer_name')))            # BT-56: die Person aus „z. Hd. …“
+                   email=buyer_email, contact=person_named(col('buyer_name')),            # BT-56: die Person aus „z. Hd. …“
+                   address_line=buyer_line(invoice, cust))
 
     preceding_number, preceding_date, notes = '', None, []
     if storno:

@@ -115,6 +115,8 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 - **Ein geänderter Kontakt ändert die Anschrift keines Belegs – auch nicht die Zusatzzeile** („z.Hd. …“, „Gebäude B“). Käufer und Absender tragen sie auf dem Beleg wie Straße und Ort
   (`Invoices.BuyerAddressLine`, `SellerAddressLine`; leer = keine): Die berichtigte Fassung und die Stornorechnung nennen, wen die Rechnung nannte, ein Entwurf meldet, dass die neue noch
   nicht gespeichert ist. Die Zeile einer versendeten Rechnung ändert nur eine Berichtigung der Anschrift, mit Eintrag im Protokoll.
+  - PDF und E-Rechnung nennen dieselbe Zeile, beide über `invoice_lock.buyer_line` und `seller_line`. In der E-Rechnung ist sie die zweite Zeile der Anschrift, auch wenn die Straße fehlt
+    (BT-51 beim Käufer, BT-36 beim Absender; CII `LineTwo`, UBL `cbc:AdditionalStreetName`). Gibt es keine, fehlt das Element. Ist bei NULL der Kontakt nicht lesbar, steht das in `warnings`.
   - NULL heißt „nicht gespeichert“ (Import, älterer Bestand): Gedruckt wird die Zeile des Kontakts (`invoice_lock.buyer_line`, `seller_line`). Bevor sich ein Kontakt ändert, halten seine
     Belege und die der Personen, die zu ihm gehören, sie fest (`_keep_address_lines`, in der Transaktion von `update_contact`). Jeder weitere Weg, der Anschrift, Firma oder Verknüpfung
     eines Kontakts ändert, ruft das vorher auf. Ob das versendete Dokument eine andere Zeile trägt, weiß bei NULL niemand: Die Maske sagt darum, dass sie aus dem Kontakt kommt

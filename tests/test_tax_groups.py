@@ -210,7 +210,7 @@ def _invoice_and_items(items, header_rate=0.19):
     """Die Zeile einer Rechnung und ihrer Positionen so, wie ``build_einvoice`` sie liest (Spalten laut ``db/schema.py``), mit den Summen,
     die ``recompute_invoice_totals`` für ``items`` ergibt."""
     net, tax, gross, line_nets = recompute_invoice_totals(items, _rate_to_pct(header_rate))
-    invoice = [None] * 55
+    invoice = [None] * 62
     invoice[0], invoice[1], invoice[2], invoice[24] = 1, 'T-0001', '2026-03-01', 'EUR'
     invoice[35], invoice[36], invoice[37], invoice[38] = header_rate, net, tax, gross
     rows = []
