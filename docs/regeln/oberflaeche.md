@@ -56,6 +56,7 @@
   verlässt die Seite und sperrt weitere für höchstens 15 Sekunden (`appLeaving`). Schickt ein Skript selbst ab, ruft es `appSubmit(form)`, nie `form.submit()`.
   - `appSubmit` schickt die Felder wie der Browser (`appFields`: jeder Umbruch als CR LF) und den Kopf `X-App-Submit`: `_respond_form_result` antwortet dann mit JSON (`location` oder
     `error`) statt mit einer Weiterleitung, der das Skript sonst selbst folgte. „Nicht angenommen“ sagt die Seite nur bei 4xx; nach jeder anderen Antwort (etwa 504 eines Proxys) kann der Eintrag gespeichert sein, und die Meldung rät, das zu prüfen.
+  - **`error=` und `err=` in der Adresse einer Weiterleitung heißen „abgelehnt, nichts gespeichert“** – für `appSubmit` (die Maske bleibt stehen) wie für `once_per_mask`. Ist gespeichert und trotzdem etwas zu sagen, steht es als `msg=` (`PAYMENT_NOT_ASSIGNED`).
   - Ein Formular umschließt alle Kästen, deren Felder dazugehören: Beginnt es in einem und endet im nächsten, verliert es seine Felder, sobald ein Skript die Seite einsetzt (der Stift, `openEditForm`). Kein Endtag steht ohne Anfang da, und jede `id` gibt es auf einer Seite einmal. `tests/test_output_sweep.py` prüft jede Seite, ohne Ausnahme.
   - Rechnung und Angebot schicken JSON und sperren mit `docSending`; die Seiten am Handy haben ihr eigenes Skript (`mobil.md`).
 - **Eine Maske legt höchstens einmal an** (`server/masks.py`): Wer etwas Neues anlegt, das nicht schon Name oder Nummer eindeutig machen, trägt eine Kennung (`masks.id_field`; JSON
@@ -63,13 +64,16 @@
   Seite fragt, ob aus ihr noch ein Eintrag entstehen soll (dann mit neuer Kennung). Die zweite Anfrage wartet auf die erste; eine Ablehnung verbraucht die Maske nicht.
   - **Die Kennung schreibt der Server in die Seite, nie das Skript beim Laden:** Nach „Zurück“ zeigt der Browser die Seite aus seinem Speicher – nur so ist es dieselbe Maske.
   - Gemerkt sind je Benutzer die letzten 1000 gespeicherten Masken, nur im Speicher und nur mit einer ID oder einem Ja – nie mit Text aus der Anfrage. Ohne das Feld (ein Skript) wird nichts geprüft.
-- **Ein älteres Fenster überschreibt nichts:** Die Maske einer Buchung, eines Belegs, einer Anlage, einer Rechnung und eines Angebots trägt den Änderungsstand, den sie zeigt (`masks.state_field`;
-  JSON `loadedState`; `db.core.row_state`). Weicht er beim Speichern vom gespeicherten ab, ist nichts geschrieben und ein Satz sagt es – geprüft unter der Schreibsperre, vor dem
-  ersten Schreiben.
-  - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die ausgeblendeten Spiegel), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**
+- **Ein älteres Fenster überschreibt nichts:** Jede Maske, die einen vorhandenen Datensatz ändert, trägt den Änderungsstand, den sie zeigt (`masks.state_field`; JSON `loadedState`;
+  `db.core.row_state`). Weicht er beim Speichern vom gespeicherten ab, ist nichts geschrieben und ein Satz sagt es (`changed_text`) – geprüft unter der Schreibsperre, vor dem ersten
+  Schreiben (`refuse_older`).
+  - Für eine neue Maske: die Tabelle in `core.RECORD_ROWS`, `db.record_state` auf der Seite und in der schreibenden Methode (`loaded_state=`), der Handler mit `@if_unchanged('Dieser …')`, eine Zeile in
+    `tests/test_masks_older_window_records.py` (dort fällt eine fehlende Adresse `…/update` auf). Füllt ein Skript die Maske aus einer Liste (Belege, Arbeitszeiten, Fahrten), trägt jede Zeile ihren Stand (`data-state`);
+    der Satz sagt darum „die Seite neu laden“ – der Stift allein füllte die Maske wieder aus der alten Zeile.
+  - Zum Stand gehört, was die Maske zeigt oder schreibt; was sich nebenbei ändert (Status, abgelegte Dateien, die ausgeblendeten Spiegel, der Zähler eines Nummernkreises), steht nicht darin. **Eine neue Spalte zählt von selbst mit.**
   - Die Seite liest den Stand VOR den Werten, die sie zeigt – andersherum hielte sie eine Änderung dazwischen für ihre eigene.
-  - „Zurück“ auf eine Maske, die ihren Datensatz schon gespeichert hat, lädt sie neu (`appSaved` am Eintrag des Verlaufs; mit `location.replace`, denn `reload()` setzt in manchem Browser die alten Eingaben wieder ein): Sie zeigte sonst den Stand davor und gälte als veraltet.
+  - „Zurück“ auf eine Maske, die ihren Datensatz schon gespeichert hat, lädt sie neu (`appSaved` am Eintrag des Verlaufs; mit `location.replace`, denn `reload()` setzt in manchem Browser die alten Eingaben wieder ein): Sie zeigte sonst den Stand davor und gälte als veraltet. „Als neu anlegen“ ändert den gezeigten Datensatz nicht: Diese Maske bleibt, wie sie ist.
   - Ändert die Maske selbst etwas, ohne neu zu laden, nennt ihr die Antwort den neuen Stand, gelesen in derselben Transaktion (Beleg zuordnen: `stateBefore`/`stateAfter`; Rechnung und
     Angebot: `loadedState`).
 - **Ein Umschalter nennt den Stand, den der Nutzer will** (`on=1|0`, Benutzerverwaltung `admin=1|0`), nie „umdrehen“.
-- Tests: `tests/test_masks_once.py`, `tests/test_masks_older_window.py`, die Skripte `tests/test_masks_script.py`
+- Tests: `tests/test_masks_once.py`, `tests/test_masks_older_window.py`, `tests/test_masks_older_window_records.py`, die Skripte `tests/test_masks_script.py`

@@ -3,6 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: worktimes."""
 import sqlite3
+from .core import refuse_older, row_state
 
 
 class WorkTimesMixin:
@@ -79,7 +80,7 @@ class WorkTimesMixin:
         finally:
             conn.close()
         return new_id
-    def save_worktime(self, fields, conflicts, person_id=None, worktime_id=None):
+    def save_worktime(self, fields, conflicts, person_id=None, worktime_id=None, loaded_state=None):
         """Einen Arbeitszeit-Eintrag anlegen (``person_id``) oder ändern (``worktime_id``) – Prüfung und Schreiben in EINER
         Transaktion (``BEGIN IMMEDIATE``): Zwei gleichzeitige Anfragen (Doppeltipp auf „Speichern“) legen nie zwei Einträge an,
         die nach der Regel des Aufrufers kollidieren. Was diese Regel nicht prüft (Einträge ohne Uhrzeiten), hält auch die
@@ -90,7 +91,7 @@ class WorkTimesMixin:
         nachgeschlagen. ``conflicts(rows)`` bekommt die ÜBRIGEN Einträge der Person am Tag ``fields['date']`` (ohne den, der
         geändert wird), gelesen im selben Stand, und sagt, ob der neue Stand mit einem von ihnen kollidiert; die Regel dafür
         kennt der Aufrufer. Beim Ändern zählt die Person des Eintrags selbst (``PersonID`` bleibt unverändert), nie eine aus
-        dem Formular.
+        dem Formular. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``row_state`` der Zeile, ``refuse_older``).
 
         Returns ``(Ergebnis, ID)``: ``'saved'`` mit der ID des Eintrags; sonst ist nichts geschrieben und die ID ``None``:
         ``'overlap'`` (``conflicts`` sagt ja), ``'missing'`` (der Eintrag, der geändert werden soll, existiert nicht) oder
@@ -107,11 +108,12 @@ class WorkTimesMixin:
         try:
             conn.execute('BEGIN IMMEDIATE')
             if worktime_id is not None:
-                row = conn.execute('SELECT PersonID FROM WorkTimes WHERE ID = ?', (worktime_id,)).fetchone()
+                row = conn.execute('SELECT * FROM WorkTimes WHERE ID = ?', (worktime_id,)).fetchone()
                 if row is None:
                     conn.rollback()
                     return 'missing', None
-                person_id = row[0]
+                refuse_older(row_state([row]), loaded_state)
+                person_id = row[1]
             others = conn.execute('SELECT * FROM WorkTimes WHERE PersonID = ? AND Date = ? AND ID IS NOT ? ORDER BY StartTime',
                                   (person_id, fields['date'], worktime_id)).fetchall()
             if conflicts(others):

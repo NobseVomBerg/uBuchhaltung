@@ -80,7 +80,7 @@ def raw_cache_headers(headers):
 
 @pytest.fixture
 def books(auto_login):
-    """Eigene Firma, ein Kunde, eine Rechnung und ein Angebot (ohne eigene Firma wäre ``/dashboard`` die Ersteinrichtung)."""
+    """Eigene Firma, ein Kunde, eine Rechnung und ein Angebot (ohne eigene Firma wäre ``/`` die Ersteinrichtung)."""
     return make_books(auto_login)
 
 

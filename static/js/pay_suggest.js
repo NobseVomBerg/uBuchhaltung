@@ -15,9 +15,10 @@
 
 var PAY_DATA = JSON.parse(document.getElementById('pay_suggest_data').textContent);
 function payReload() {
-    // ohne eine alte Meldung in der Adresse neu laden (``err`` eines früheren, gescheiterten Speicherns)
+    // ohne eine alte Meldung in der Adresse neu laden (``err`` einer abgelehnten Aktion, ``msg`` eines Speicherns, nach dem noch etwas offen war)
     var query = new URLSearchParams(window.location.search);
     query.delete('err');
+    query.delete('msg');
     var rest = query.toString();
     window.location.href = window.location.pathname + (rest ? '?' + rest : '');
 }

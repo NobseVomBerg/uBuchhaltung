@@ -5,7 +5,7 @@
 import sqlite3
 import traceback
 import re
-from .core import DeleteRefused, coa_id, reference_texts
+from .core import DeleteRefused, coa_id, reference_texts, refuse_older
 
 _SOURCE_STAMP = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')   # Form von ``BookingSources.Stamp``
 
@@ -96,43 +96,38 @@ class AccountsMixin:
             conn.close()
     def update_chart_of_accounts(self, id, framework, account_number, name, description,
                                  private_share_percent=None, show_in_menu=None,
-                                 is_standard=None):
+                                 is_standard=None, loaded_state=None):
         """SKR-Konto aktualisieren. Rahmen/Nummer (und damit die ID) sind fix.
 
         PrivateSharePercent, ShowInMenu und IsStandard sind für ALLE Konten
         editierbar, Name/Description nur für Nicht-Standard-Konten. IsStandard
         wird VOR Name/Description gesetzt: wer den Standard-Haken entfernt,
         kann im selben Schritt Name/Gruppe ändern (und das Konto anschließend
-        löschen).
+        löschen). ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``).
         """
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            refuse_older(self.record_state('ChartOfAccounts', id, tx.conn), loaded_state)
             # Für ALLE Konten editierbar (auch Standard)
             if private_share_percent is not None:
-                cursor.execute(
+                tx.conn.execute(
                     'UPDATE ChartOfAccounts SET PrivateSharePercent = ? WHERE ID = ?',
                     (private_share_percent, id))
             if show_in_menu is not None:
-                cursor.execute(
+                tx.conn.execute(
                     'UPDATE ChartOfAccounts SET ShowInMenu = ? WHERE ID = ?',
                     (1 if show_in_menu else 0, id))
             if is_standard is not None:
-                cursor.execute(
+                tx.conn.execute(
                     'UPDATE ChartOfAccounts SET IsStandard = ? WHERE ID = ?',
                     (1 if is_standard else 0, id))
             # Name/Description nur für Nicht-Standard-Konten (Rahmen/Nummer bleiben fix)
-            cursor.execute('''
+            tx.conn.execute('''
                 UPDATE ChartOfAccounts
                 SET Name = ?, Description = ?
                 WHERE ID = ? AND IsStandard = 0
             ''', (name, description, id))
-            conn.commit()
-        except sqlite3.IntegrityError as e:
-            print("Error updating ChartOfAccounts:", e)
-            conn.rollback()
-        finally:
-            conn.close()
+
     def delete_chart_of_accounts(self, id):
         """Ein eigenes Konto (ohne Standard-Haken) löschen – nur, wenn nichts darauf verweist: Buchungen, Anlagen und AfA-Kategorien, Steuersätze, Positionen von
         Rechnungen und Angeboten und ein Zahlungskonto, das seine Nummer trägt (führen mehrere Rahmen sie, gilt das Konto, das ``get_coa_id_by_account_number`` findet).
@@ -244,32 +239,27 @@ class AccountsMixin:
         except sqlite3.IntegrityError as e:
             print("Error inserting account:", e)
             return False
-    def update_account(self, account_id, name, holder, number, bic, bank_name, skr_account=None, business_only=None):
+    def update_account(self, account_id, name, holder, number, bic, bank_name, skr_account=None, business_only=None, loaded_state=None):
         """Konto ändern. ``business_only``: ``None`` lässt das Kennzeichen „reines Geschäftskonto“ unverändert, sonst
-        ``True``/``False``/0/1 (alles andere ist ``ValueError``, nichts wird geschrieben). Liefert ``False``, wenn die Datenbank
+        ``True``/``False``/0/1 (alles andere ist ``ValueError``, nichts wird geschrieben). ``loaded_state``: der Änderungsstand, den die Maske zeigt
+        (``refuse_older``). Liefert ``False``, wenn die Datenbank
         die Änderung ablehnt (die Bezeichnung trägt schon ein anderes Konto, ``UNIQUE(Name)``) – dann bleibt das Konto, wie es war;
         sonst ``True`` (auch für eine ID, die es nicht gibt: Dann ändert sich nichts)."""
         business_only = None if business_only is None else _business_only_value(business_only)
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        sql_template = '''
+        try:
+            with self.transaction() as tx:
+                tx.conn.execute('BEGIN IMMEDIATE')
+                refuse_older(self.record_state('Accounts', account_id, tx.conn), loaded_state)
+                tx.write('''
                 UPDATE Accounts
                 SET Name = ?, Owner = ?, Number = ?, BIC = ?, BankName = ?, SKRAccount = ?,
                     BusinessOnly = COALESCE(?, BusinessOnly)
-                WHERE ID = ?'''
-        params = (name, holder, number, bic, bank_name, skr_account, business_only, account_id)
-        try:
-            cursor.execute(sql_template, params)
-            conn.commit()
-            # Log SQL after successful commit
-            self._log_sql(sql_template, params, "Update account")
-            return True
+                WHERE ID = ?''', (name, holder, number, bic, bank_name, skr_account, business_only, account_id), "Update account")
         except sqlite3.IntegrityError as e:
             print("Error updating account:", e)
-            conn.rollback()
             return False
-        finally:
-            conn.close()
+        return True
+
     def delete_account(self, account_id):
         """Zahlungskonto löschen – ein Bankkonto ebenso wie eines ohne Bank (Kasse, Verrechnungskonto). Nicht, solange Buchungen,
         Rechnungen oder Angebote darauf verweisen, und nicht, solange eine Zeile der Bücher sein Konto im Kontenrahmen als Konto oder

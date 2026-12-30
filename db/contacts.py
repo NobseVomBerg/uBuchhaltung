@@ -4,7 +4,7 @@
 """Database-Mixin: contacts."""
 import sqlite3
 from . import datev_keys
-from .core import DeleteRefused, reference_texts
+from .core import DeleteRefused, RecordChanged, reference_texts, refuse_older
 from .receipt_matching import all_words, name_words
 
 #: Besteuerungsart der Umsatzsteuer (``Contacts.VatMethod``, seit 2.4.0): Ist-Versteuerung (vereinnahmte Entgelte – die
@@ -383,8 +383,8 @@ class ContactsMixin:
                        job_title='', department='', is_primary_contact=0,
                        type_keys=None, role_keys=None,
                        datev_consultant_no=None, datev_client_no=None,
-                       vat_method=None, website=None):
-        """Update an existing contact and all sub-table records.
+                       vat_method=None, website=None, loaded_state=None):
+        """Update an existing contact and all sub-table records. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``).
 
         ``datev_consultant_no``/``datev_client_no`` (nur ein eigener Kontakt trägt sie): ``None`` lässt die
         gespeicherte Nummer, wie sie ist (die Firmendaten werden gelöscht und neu geschrieben – sie dürfen dabei
@@ -400,6 +400,7 @@ class ContactsMixin:
         cursor = conn.cursor()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            refuse_older(self.record_state('Contacts', contact_id, conn), loaded_state)
             customer_number = self._customer_number(conn, customer_number, contact_id)
             stored = cursor.execute('SELECT DatevConsultantNo, DatevClientNo FROM CompanyDetails WHERE ContactID=?',
                                     (contact_id,)).fetchone() or (None, None)
@@ -423,6 +424,9 @@ class ContactsMixin:
                 (salutation, title, first_name, last_name, date_of_birth, company_contact_id, company_name_free, job_title, department, is_primary_contact),
                 type_keys, role_keys)
             conn.commit()
+        except RecordChanged:
+            conn.rollback()
+            raise
         except sqlite3.IntegrityError as e:
             conn.rollback()
             print(f'Error updating contact: {e}')

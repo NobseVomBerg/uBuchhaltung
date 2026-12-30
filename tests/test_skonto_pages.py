@@ -379,8 +379,8 @@ def test_an_existing_booking_whose_assignment_fails_stays_saved_and_names_the_re
     status, location = handle_add_transaction(tmp_db, mask_post(tmp_db, payment, invoice_id=[str(invoice_id)], skonto=['1'], text=['Geändert']))
 
     reason = SKONTO_TOO_LARGE.format(rest=fmt_eur(19), skonto=fmt_eur('2.38'))
-    assert status == 303 and location.startswith(f'/transactions/edit?id={payment}&err=')
-    assert urllib.parse.unquote(location.split('err=', 1)[1]) == PAYMENT_NOT_ASSIGNED.format(reason=reason)
+    assert status == 303 and location.startswith(f'/transactions/edit?id={payment}&msg=')
+    assert urllib.parse.unquote(location.split('msg=', 1)[1]) == PAYMENT_NOT_ASSIGNED.format(reason=reason)
     assert assigned(tmp_db, invoice_id) == [] and raw(tmp_db, 'SELECT Text FROM Bookings WHERE ID = ?', payment) == [('Geändert',)]
 
 

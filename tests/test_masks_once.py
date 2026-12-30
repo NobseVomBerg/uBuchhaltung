@@ -248,7 +248,7 @@ def test_a_booking_that_is_saved_with_a_message_uses_up_its_mask(site, monkeypat
     form = {**booking(site.world), 'amount': '50', 'invoice_id': invoice, 'mask_id': masks.new_id()}
 
     first = site.post('/transactions/add', form)
-    assert first.status == 303 and '&err=' in first.headers['Location']
+    assert first.status == 303 and '&msg=' in first.headers['Location']
     assert site.post('/transactions/add', form).status == 409
     assert site.rows("SELECT COUNT(*) FROM Bookings WHERE BookingType = 'bank'") == [(1,)]
 

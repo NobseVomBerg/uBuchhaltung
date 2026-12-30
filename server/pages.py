@@ -172,7 +172,7 @@ def Header1(active_page=None):
     if active_page == 'dashboard':
         nav_items.append('<span class="activePage">Dashboard</span>')
     else:
-        nav_items.append('<a href="/">Dashboard</a>')
+        nav_items.append('<a href="/dashboard">Dashboard</a>')
 
     # Betriebswirtschaftliche Auswertung
     if active_page == 'bwa':

@@ -7,6 +7,7 @@ Gibt es schon einen eigenen Kontakt, entsteht nichts mehr: nicht beim zweiten Kl
 Angaben stehen. Alle Namen und die IBAN sind erfundene Testwerte.
 """
 import json
+import re
 import threading
 from types import SimpleNamespace
 
@@ -48,6 +49,18 @@ def test_the_page_offers_no_form_once_there_is_an_own_company(site):
     page = Dom(site.page())
     assert [form['action'] for form in page.all('form')] == []
     assert {'/masterdata/contacts', '/masterdata/bankaccounts', '/'} <= {link['href'] for link in page.all('a') if 'href' in link}
+
+
+def test_who_sets_up_later_can_look_around_first(site):
+    """Der Einstieg führt zur Einrichtung, solange nichts eingerichtet ist. „Später einrichten“ führt weiter auf das Dashboard, und das Menü jeder Seite auch."""
+    for path in ('/', '/?from=2026-01-01&to=2026-12-31', '/m'):
+        assert get(site.port, path).headers['Location'] == '/setup', path
+    later = re.search(r'<a href="([^"]*)">Später einrichten', site.page())[1]
+    dashboard = get(site.port, later)
+    assert dashboard.status == 200 and '<span class="activePage">Dashboard</span>' in dashboard.text and 'action="/setup/save"' not in dashboard.text
+    for path in ('/masterdata', '/transactions', '/miscellaneous'):
+        assert f'<a href="{later}">Dashboard</a>' in get(site.port, path).text, path
+    assert get(site.port, '/').headers['Location'] == '/setup' and site.stock() == ([], [])              # gemerkt ist nichts: Der nächste Einstieg beginnt wieder dort
 
 
 def test_two_requests_at_the_same_moment_create_one_company(site):

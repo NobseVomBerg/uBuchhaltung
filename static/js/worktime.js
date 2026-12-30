@@ -122,8 +122,11 @@ function wtSetMode(mode) {
     const r = document.querySelector('input[name="location_mode"][value="'+mode+'"]');
     if (r) r.checked = true;
 }
-function wtResetFormChrome(isNew) {
-    document.getElementById('wtForm').action = isNew ? '/worktime/add' : '/worktime/update';
+// state ist der Änderungsstand des geladenen Eintrags (server/masks.py): Hat ihn ein anderes Fenster inzwischen geändert, lehnt der Server das Speichern ab. Ein neuer hat keinen.
+function wtResetFormChrome(isNew, state) {
+    const form = document.getElementById('wtForm');
+    form.action = isNew ? '/worktime/add' : '/worktime/update';
+    form.elements['loaded_state'].value = state || '';
     document.getElementById('wtFormTitle').textContent = isNew ? 'Neuer Eintrag' : 'Eintrag bearbeiten';
 }
 // ── Dirty-Erkennung: Speichern/Abbrechen nur bei Änderungen einblenden ────
@@ -237,7 +240,7 @@ function wtLoadEntry(d) {
         document.getElementById('wtLocCity').readOnly = false;
         document.getElementById('wtLocCity').value = d.loccity || '';
     } else { wtSetLocCity(); }
-    wtResetFormChrome(false);
+    wtResetFormChrome(false, d.state);
     wtSetBaseline(); wtCheckDirty();
 }
 function wtEditFromRow(el) {
@@ -246,7 +249,7 @@ function wtEditFromRow(el) {
         id: r.dataset.id, date: r.dataset.date, kind: r.dataset.kind,
         customer: r.dataset.customer, start: r.dataset.start, end: r.dataset.end,
         pause: r.dataset.pause, locmode: r.dataset.locmode,
-        loccity: r.dataset.loccity, note: r.dataset.note, pausetext: r.dataset.pausetext
+        loccity: r.dataset.loccity, note: r.dataset.note, pausetext: r.dataset.pausetext, state: r.dataset.state
     });
     document.getElementById('wtFormTitle').scrollIntoView({behavior:'smooth'});
 }

@@ -15,6 +15,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 from db import Database
+from db.core import row_state
 from . import masks
 from .pages import THIS, VALUE, Header1, Header2, Header3, Footer, message, on, script
 from .period import parse_iso_date, period_filter_widget
@@ -374,7 +375,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
                 f'data-pause="{pause_html}" data-locmode="{_html.escape(str(e[8] or "customer"), quote=True)}" '
                 f'data-loccity="{_html.escape(e[9] or "")}" '
                 f'data-note="{_html.escape(e[10] or "")}" '
-                f'data-pausetext="{_html.escape(pausetext or "")}"')
+                f'data-pausetext="{_html.escape(pausetext or "")}" data-state="{row_state([e])}"')
         hours_txt = f'{hours:.2f}'.replace('.', ',') if kind == 'work' else '–'
         return (
             f'<tr{row_cls} {data}>'
@@ -480,7 +481,7 @@ def PageWorkTimes(db: Database, person_id=None, date_from=None, date_to=None,
                 'customer': str(e[4] or ''), 'start': e[5] or '', 'end': e[6] or '',
                 'pause': e[7] or 0, 'locmode': e[8] or 'customer',
                 'loccity': e[9] or '', 'note': e[10] or '',
-                'pausetext': (e[11] if len(e) > 11 else '') or '',
+                'pausetext': (e[11] if len(e) > 11 else '') or '', 'state': row_state([e]),
             }
     s += script('entry_mask') + script('worktime', **wt_data, preload=preload)
 
@@ -509,8 +510,8 @@ def _worktime_form(person_id, date_from, date_to, customers, filter_text=''):
 
     hint = f'<p class="hint">{NO_PERSON}</p>' if person_id is None else ''
     s += f'''<form method="POST" action="/worktime/add" id="wtForm" class="grid1Col gridMiddle">
-        {masks.id_field()}
-        <input type="hidden" name="id" id="wtId" value="">
+        {masks.id_field()}{masks.state_field(None)}
+        <input type="hidden" name="id" id="wtId" value="" autocomplete="off">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">

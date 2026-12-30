@@ -13,6 +13,7 @@ import datetime
 import html as _html
 from urllib.parse import quote
 from db import Database
+from db.core import row_state
 from . import masks
 from .pages import THIS, Header1, Header2, Header3, Footer, message, on, script
 from .period import period_filter_widget
@@ -106,7 +107,7 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
                 f'data-km="{attr(km)}" '
                 f'data-startkm="{attr(e[11])}" '
                 f'data-endkm="{attr(e[12])}" '
-                f'data-document="{attr(e[13])}"')
+                f'data-document="{attr(e[13])}" data-state="{row_state([e])}"')
         return (
             f'<tr {data}>'
             f'<td>{when}</td>'
@@ -169,7 +170,7 @@ def PageTrips(db: Database, person_id=None, date_from=None, date_to=None,
                 'km': e[10] if e[10] is not None else '',
                 'startkm': e[11] if e[11] is not None else '',
                 'endkm': e[12] if e[12] is not None else '',
-                'document': e[13] if e[13] is not None else '',
+                'document': e[13] if e[13] is not None else '', 'state': row_state([e]),
             }
     s += script('entry_mask') + script('trips', **trips_data, preload=preload)
 
@@ -284,8 +285,8 @@ def _trips_form(db, person_id, date_from, date_to, own_address):
 
     hint = f'<p class="hint">{NO_DRIVER}</p>' if person_id is None else ''
     s += f'''<form method="POST" action="/trips/add" id="trForm" class="grid1Col gridMiddle">
-        {masks.id_field()}
-        <input type="hidden" name="id" id="trId" value="">
+        {masks.id_field()}{masks.state_field(None)}
+        <input type="hidden" name="id" id="trId" value="" autocomplete="off">
         <input type="hidden" name="person_id" value="{'' if person_id is None else person_id}">
         <input type="hidden" name="from" value="{_html.escape(date_from, quote=True)}">
         <input type="hidden" name="to" value="{_html.escape(date_to, quote=True)}">

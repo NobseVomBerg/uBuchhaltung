@@ -1888,7 +1888,7 @@ def test_the_bank_editor_offers_no_new_way_to_assign_a_credit_note(world):
     post = {'transaction_id': [str(bank)], 'date': ['2026-07-10'], 'amount': ['-50.00'], 'account': [str(world.bank)],
             'invoice_id': [str(s1)]}
     status, location = handle_add_transaction(db, post)
-    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&err=')
+    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&msg=')
     assert 'Stornorechnung' in location
     after = comparable(db)
     assert after['InvoicePayments'] == before['InvoicePayments'] and len(after['Bookings']) == len(before['Bookings'])

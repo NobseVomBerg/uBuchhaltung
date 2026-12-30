@@ -419,8 +419,8 @@ def PageTransactions(db: Database, edit_transaction_id=None, date_from=None, dat
     zu dieser Rechnung vor (todo #2); Nutzer ergänzt nur Datum + Bankkonto – und, wenn für den
     Steuersatz der Rechnung kein Erlöskonto hinterlegt ist, das Erlöskonto (``revenue_coa_id``
     ist dann die Vorwahl, z. B. von der Rechnungsseite).
-    err: Grund, warum eine Aktion der Liste abgelehnt wurde (Löschen einer Buchung, ``/transactions/delete``);
-    Klartext aus der Adresse, nur als JSON im Skriptblock und per ``appMsg`` angezeigt.
+    err: Grund, warum eine Aktion der Liste abgelehnt wurde (Löschen einer Buchung, ``/transactions/delete``), oder was nach dem Speichern noch offen ist
+    (``msg=``, ``handlers.PAYMENT_NOT_ASSIGNED``); Klartext aus der Adresse, nur als JSON im Skriptblock und per ``appMsg`` angezeigt.
     form_only: Die Seite endet nach dem rechten Bereich – der Stift tauscht nur ihn (``pages.form_part``), und die Liste ist das Teure an ihr.
     """
     # Header2: Konten als kompaktes Dropdown (treibt weiter die clientseitige

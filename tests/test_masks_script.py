@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from server import handlers
-from tests.dom_helpers import Dom
+from tests.dom_helpers import Dom, shown_message
 from tests.http_client import get
-from tests.invoice_world import build_world
+from tests.invoice_world import build_world, force_status, make_payload, save
 from tests.page_js import NO_NODE, use_page
 from tests.test_document_mask_saved import document, run_page, world  # noqa: F401 – ``world`` ist eine Fixture
 from tests.test_mixed_tax_mask import KINDS, SAVE_FUNCTION, page_of
@@ -109,6 +109,47 @@ def test_a_refused_contact_keeps_what_was_entered(site, new):
     assert site.count('Contacts') == before and len(out['posts']) == 1
 
 
+def refusals(site):
+    """Je Maske: Seite, Adresse des Formulars, Adresse des Knopfs, was der Nutzer einträgt – der Server lehnt es ab –, und der Anfang seines Satzes."""
+    db = site.db
+    db.insert_asset_category(name='Werkzeug', useful_life_years=5)
+    db.insert_number_range('quote', 2026, 'A', current_number=3)
+    category, asset = db.fetch_asset_categories()[-1][0], db.insert_asset(name='Drehbank', purchase_date='2025-01-10', purchase_price=9000, useful_life_years=5)
+    gone = db.insert_asset(name='Rechner', purchase_date='2025-01-10', purchase_price=1900, useful_life_years=3)
+    db.sell_asset(gone, '2025-06-01', 100)
+    categories, rates, ranges = '/asset_categories', '/masterdata/taxrates', '/masterdata/numberranges'
+    number_range = db.fetch_number_ranges('quote')[-1][0]
+    wrong_format = {'year': '2027', 'letter': 'A', 'description': 'meine', 'number_format': 'ohne'}
+    return {
+        'AfA-Kategorie neu': (categories, f'{categories}/update', f'{categories}/add', {'name': 'Neues', 'useful_life_years': '0'}, 'Bitte eine Nutzungsdauer'),
+        'AfA-Kategorie ändern': (f'{categories}/edit?id={category}', f'{categories}/update', None, {'notes': 'meine', 'useful_life_years': '0'}, 'Bitte eine Nutzungsdauer'),
+        'Steuersatz neu': (rates, f'{rates}/update', f'{rates}/add', {'label': 'Mein Satz', 'rate': 'x'}, 'Bitte den Steuersatz'),
+        'Steuersatz ändern': (f'{rates}/edit?id=1', f'{rates}/update', None, {'label': 'Mein Satz', 'rate': 'x'}, 'Bitte den Steuersatz'),
+        'Nummernkreis neu': (ranges, f'{ranges}/update', f'{ranges}/add', wrong_format, 'Die Formatvorlage'),
+        'Nummernkreis doppelt': (ranges, f'{ranges}/update', f'{ranges}/add', {'type': 'quote', 'year': '2026', 'letter': 'A', 'description': 'meine'}, 'Diesen Nummernkreis gibt es schon'),
+        'Nummernkreis ändern': (f'{ranges}/edit?id={number_range}', f'{ranges}/update', None, wrong_format, 'Die Formatvorlage'),
+        'Erweiterung': (f'/assets/new?parent_id={gone}', '/assets/add', None, {'name': 'Zubehör', 'purchase_date': DAY, 'purchase_price': '900'}, 'Die Hauptanlage ist an diesem Tag'),
+        'Anlage ändern': (f'/assets/edit?id={asset}', '/assets/update', None, {'notes': 'meine', 'depreciation_method': 'degressive'}, 'Bitte den Satz der degressiven AfA'),
+        'Abgang': (f'/assets/edit?id={asset}', '/assets/sell', None, {'sale_date': '1999-01-01', 'sale_price': '12'}, 'Der Abgang liegt vor'),
+        'AfA buchen': (f'/assets/edit?id={asset}', '/assets/depreciate', None, {'description': 'meine', 'coa_id': 'fehlt'}, 'Aufwandskonto fehlt'),
+        'Benutzer': ('/users', '/users/create', None, {'username': 'zweite', 'password': 'kurz'}, 'Passwort zu kurz'),
+    }
+
+
+@pytest.mark.parametrize('name', ['AfA-Kategorie neu', 'AfA-Kategorie ändern', 'Steuersatz neu', 'Steuersatz ändern', 'Nummernkreis neu', 'Nummernkreis doppelt', 'Nummernkreis ändern',
+                                  'Erweiterung', 'Anlage ändern', 'Abgang', 'AfA buchen', 'Benutzer'])
+def test_a_refused_mask_keeps_what_was_entered(site, name):
+    """Gleich, ob die Adresse der Ablehnung ihren Satz als ``error=`` oder als ``err=`` trägt: Die Maske folgt ihr nicht."""
+    page, action, button, fields, sentence = refusals(site)[name]
+    pressed = f"""document.querySelector('[formaction="{button}"]')""" if button else 'null'
+    out = site.use(page, entered(action, fields) + f"""
+        await submit(form, {pressed}); out.message = message(); out.form = fields(form); fireWindow('pageshow');
+    """)
+    assert out['message'].startswith(sentence) and out['went'] == [] and 'left' not in out and 'reloaded' not in out
+    assert [path for path, _ in out['posts']] == [button or action]
+    assert {field: out['form'].get(field, '') for field in fields} == {field: '' if value == 'fehlt' else value for field, value in fields.items()}
+
+
 def test_the_older_window_is_told_and_keeps_its_entries(site):
     booking = site.db.insert_booking(DAY, -10, account_id=site.world.bank, booking_type='bank', text='alt', recipient_client='Alt')
     out = site.use(f'/transactions/edit?id={booking}', f"""
@@ -136,6 +177,73 @@ def test_the_list_of_receipts_takes_the_state_of_the_chosen_row(site):
                    + program)
     assert out['message'].startswith('Dieser Beleg wurde inzwischen geändert') and out['went'] == []
     assert [row[5] for row in site.db.fetch_receipts()] == ['anders', '']
+
+
+ENTRIES = {
+    'Arbeitszeit': ('worktime', 'wt', 'Note', 'note', lambda db, person, hour: db.insert_worktime(person, DAY, start_time=f'{hour}:00', end_time=f'{hour}:30', note='alt'),
+                    lambda db, entry: db.get_worktime_by_id(entry)[10]),
+    'Fahrt': ('trips', 'tr', 'Reason', 'reason', lambda db, person, hour: db.insert_trip(driver_id=person, start_date=DAY, start_time=f'{hour}:00', destination='Musterstadt', reason='alt'),
+              lambda db, entry: db.get_trip_by_id(entry)[9]),
+}
+
+
+@pytest.mark.parametrize('opened', ['Liste', 'Seite'])
+@pytest.mark.parametrize('name', ENTRIES)
+def test_the_mask_of_an_entry_carries_the_state_of_the_chosen_one(site, name, opened):
+    """Ein Formular für alle Zeilen: Mit „Bearbeiten“ kommt der Stand der gewählten hinein, „Als neu kopieren“ und „Abbrechen“ nehmen ihn wieder heraus. Was ein anderes
+    Fenster inzwischen gespeichert hat, bleibt, und die eigenen Eingaben stehen noch da."""
+    route, prefix, field, column, insert, read = ENTRIES[name]
+    person = site.db.insert_contact(contact_type='own', entity_type='person', first_name='Erika', last_name='Muster', type_keys=['own'])
+    first, second = insert(site.db, person, 10), insert(site.db, person, 11)
+    period = f'from={DAY}&to={DAY}&person={person}'                         # nicht die Adresse, auf die das Speichern leitet
+    page = f'/{route}?{period}' if opened == 'Liste' else f'/{route}/edit?id={first}&{period}'
+    edit = f"""
+        const form = $('{prefix}Form'), state = () => form.elements['loaded_state'].value, note = form.elements['{column}'];
+        const row = id => [...document.querySelectorAll('tr[data-id]')].find(line => line.dataset.id === String(id)), edit = id => {prefix}EditFromRow(row(id).querySelector('a'));
+        {f'edit({second}); edit({first});' if opened == 'Liste' else ''}
+        out.right = state() === row({first}).dataset.state && state() !== row({second}).dataset.state && state().length === 32;
+    """
+    out = site.use(page, edit + f"""
+        {prefix}CopyAsNew(); out.copied = state(); edit({first}); {prefix}Cancel(); out.cancelled = state();
+        edit({first}); set(note, 'eins'); await submit(form); fireWindow('pageshow');
+    """)
+    assert out['right'] is True and (out['copied'], out['cancelled']) == ('', '') and read(site.db, first) == 'eins'
+    assert out['posts'][0][0] == f'/{route}/update' and out['reloaded'] == 1                                  # „Zurück“: Die Liste und die Maske zeigten noch den alten Stand
+
+    out = site.use(page, edit + f"""
+        await fetch('/{route}/update', {{method: 'POST', body: new URLSearchParams({{...fields(form), {column}: 'neuer'}})}});
+        set(note, 'älter'); await submit(form); out.message = message(); out.note = note.value;
+    """)
+    assert out['message'].startswith('Dieser Eintrag wurde inzwischen geändert' if name == 'Arbeitszeit' else 'Diese Fahrt wurde inzwischen geändert')
+    assert out['note'] == 'älter' and out['went'] == [] and (read(site.db, first), read(site.db, second)) == ('neuer', 'alt')
+
+
+def test_a_new_record_made_from_a_mask_leaves_the_mask_as_it_is(site):
+    """„Als neu anlegen“ ändert den gezeigten Artikel nicht: „Zurück“ zeigt die Eingaben wieder, und die Seite fragt, bevor daraus noch einer entsteht."""
+    site.db.insert_article('Beratung', 'Std.', 90)
+    article = site.db.fetch_articles()[-1][0]
+    program = f"const form = {FORM.format('/masterdata/articles/update')}; form.elements['name'].value = 'Schulung';"
+    out = site.use(f'/masterdata/articles/edit?id={article}', program + """
+        const again = document.querySelector('[formaction="/masterdata/articles/add"]');
+        await submit(form, again); fireWindow('pageshow'); out.name = form.elements['name'].value; await submit(form, again); out.asked = asked();
+    """)
+    assert 'reloaded' not in out and out['name'] == 'Schulung' and out['asked'] == ASKED and len(out['went']) == 1
+    assert sorted(row[1] for row in site.db.fetch_articles()) == ['Beratung', 'Schulung']
+    out = site.use(f'/masterdata/articles/edit?id={article}', program + "await submit(form); fireWindow('pageshow');")
+    assert out['reloaded'] == 1 and sorted(row[1] for row in site.db.fetch_articles()) == ['Schulung', 'Schulung']
+
+
+def test_a_booking_that_is_saved_with_a_message_leaves_its_mask(site, monkeypatch):
+    """Die Buchung steht in den Büchern, nur die Zahlung ist nicht zugeordnet: Es geht zu ihr, dort steht der Satz."""
+    monkeypatch.setattr(handlers, 'Database', lambda *args, **kwargs: site.db)
+    invoice = save(make_payload(site.world, invoiceNumber='26R900'))['invoice_id']
+    force_status(site.db, invoice, 'sent')
+    monkeypatch.setattr(handlers, 'link_booking_to_invoice_capped', lambda *args, **kwargs: (False, 'Grund.'))
+    page, action, fields, _, _ = MASKS['Buchung']
+    out = site.use(page, entered(action, {**fields, 'amount': '50', 'account': site.world.bank, 'invoice_id': invoice}) + 'await submit(form);')
+    (address,) = out['went']
+    assert out['posts'][0][1]['invoice_id'] == str(invoice) and address.startswith('/transactions/edit?id=') and '&msg=Die%20Buchung%20ist%20gespeichert' in address
+    assert shown_message(site.page(address)) == [handlers.PAYMENT_NOT_ASSIGNED.format(reason='Grund.'), 'error']
 
 
 @pytest.mark.parametrize('persisted', ['true', 'false'], ids=['aufgehoben', 'aus-dem-Speicher'])
@@ -178,14 +286,15 @@ def test_lines_arrive_as_an_ordinary_form_sends_them(site):
 
 # ── Alle anderen Formulare und Aktionen ──────────────────────────────────────
 
-PLAIN = '/masterdata/numberranges'
+PLAIN, SEND = '/masterdata', '/masterdata/dashboard-view'
+
 
 def test_a_plain_form_leaves_the_page_once(site):
     """Jedes andere Formular geht den gewöhnlichen Weg; bis die Antwort da ist, schickt kein zweiter Klick etwas."""
-    (form,) = [form for form in Dom(site.page(PLAIN)).all('form') if form.get('action') == PLAIN + '/update']
+    (form,) = [form for form in Dom(site.page(PLAIN)).all('form') if form.get('action') == SEND]
     assert form['method'].lower() == 'post' and 'data-once' not in form
     out = site.use(PLAIN, f"""
-        const form = {FORM.format(PLAIN + '/update')};
+        const form = {FORM.format(SEND)};
         out.first = fire('submit', form).defaultPrevented; fireWindow('pageshow', false); out.second = fire('submit', form).defaultPrevented;
         fireWindow('pageshow'); out.back = fire('submit', form).defaultPrevented;
     """)
@@ -195,7 +304,7 @@ def test_a_plain_form_leaves_the_page_once(site):
 def test_after_a_while_a_plain_form_can_be_sent_again(site):
     """Wer das Laden abgebrochen hat, steht noch auf der Seite."""
     out = site.use(PLAIN, f"""
-        const form = {FORM.format(PLAIN + '/update')}, now = Date.now; let later = 0; Date.now = () => now() + later;
+        const form = {FORM.format(SEND)}, now = Date.now; let later = 0; Date.now = () => now() + later;
         out.sent = [0, 14000, 16000].map(wait => {{ later = wait; return !fire('submit', form).defaultPrevented; }});
     """)
     assert out['sent'] == [True, False, True]
@@ -203,7 +312,7 @@ def test_after_a_while_a_plain_form_can_be_sent_again(site):
 
 def test_a_form_the_page_handles_itself_and_a_search_are_left_alone(site):
     out = site.use(PLAIN, f"""
-        const form = {FORM.format(PLAIN + '/update')};
+        const form = {FORM.format(SEND)};
         form.addEventListener('submit', event => event.preventDefault()); fire('submit', form); fire('submit', form);
         const search = document.createElement('form'); search.method = 'get'; document.body.append(search);
         out.search = [1, 2].map(() => fire('submit', search).defaultPrevented);

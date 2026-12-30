@@ -4,7 +4,7 @@
 """Database-Mixin: articles."""
 import sqlite3
 from money import to_minor
-from .core import DeleteRefused, reference_texts
+from .core import DeleteRefused, reference_texts, refuse_older
 
 
 class ArticleExists(ValueError):
@@ -94,24 +94,16 @@ class ArticlesMixin:
             conn.close()
         self._log_sql(sql_template, params, "Insert article")
         return self._euro_row(row, 3)
-    def update_article(self, article_id, name, unit="Stk.", unit_price=0, tax_rate=19, description="", active=1):
-        """Update existing article"""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            sql_template = '''
+    def update_article(self, article_id, name, unit="Stk.", unit_price=0, tax_rate=19, description="", active=1, loaded_state=None):
+        """Einen Artikel ändern. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``)."""
+        with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            refuse_older(self.record_state('Articles', article_id, tx.conn), loaded_state)
+            tx.write('''
                 UPDATE Articles
                 SET Name = ?, Unit = ?, UnitPrice = ?, TaxRate = ?, Description = ?, Active = ?
-                WHERE ID = ?'''
-            params = (name, unit, to_minor(unit_price or 0), tax_rate, description, active, article_id)
-            cursor.execute(sql_template, params)
-            conn.commit()
-            self._log_sql(sql_template, params, "Update article")
-        except sqlite3.IntegrityError as e:
-            print("Error updating article:", e)
-            conn.rollback()
-        finally:
-            conn.close()
+                WHERE ID = ?''', (name, unit, to_minor(unit_price or 0), tax_rate, description, active, article_id), "Update article")
+
     def delete_article(self, article_id):
         """Artikel löschen – nicht, solange er in einer Position einer Rechnung oder eines Angebots steht
         (``DeleteRefused`` mit Klartext, nichts gelöscht). Die Artikelmaske kennt „Aktiv“: Ist der Artikel noch aktiv
