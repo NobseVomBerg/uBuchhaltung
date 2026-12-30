@@ -31,7 +31,7 @@ from typing import Mapping, NamedTuple
 from tax_groups import EXEMPT, MAX_RATE_BP, MIXED_TAX_RATES, STANDARD, TAX_ENTRY_LAST_ACTIVE, bp_pct, check_tax_entry
 from . import datev_keys, susa
 from .bwa import group_of
-from .core import DeleteRefused
+from .core import DeleteRefused, refuse_older
 
 # Die Konten, die ein Steuersatz als Umsatzsteuer- und als Vorsteuerkonto tragen darf, bestimmen die Gruppen der BWA (``db.bwa.group_of``): So steht ein
 # gewähltes Konto in der EÜR und der BWA garantiert an der richtigen Stelle. Vorsteuer: 1400–1439. Umsatzsteuer: 3800–3849 (die 3806 über ``EXCEPTIONS``).
@@ -268,11 +268,11 @@ class TaxRatesMixin:
         return entry_id
 
     def update_tax_rate(self, entry_id, *, label, bp, kind, reason=None, revenue_coa_id=None, vat_coa_id=None, input_tax_coa_id=None, sort_order=None,
-                        active=None):
+                        active=None, loaded_state=None):
         """Einen Eintrag ändern: Alle Felder werden neu geschrieben (ein fehlendes Konto leert es, wie das Formular), ``sort_order`` und ``active`` nur, wenn sie
         genannt sind (``None`` lässt den Wert). Geprüft wie beim Anlegen; ``TaxRateRefused`` auch, wenn es den Eintrag nicht gibt (``TAX_RATE_NOT_FOUND``) und
         wenn der letzte wählbare Eintrag abgeschaltet würde (``TAX_ENTRY_LAST_ACTIVE``). Er wirkt auf neue und neu gespeicherte Entwürfe: Keine Position verweist auf
-        den Eintrag."""
+        den Eintrag. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``)."""
         with self.transaction() as tx:
             conn = tx.conn
             conn.execute('BEGIN IMMEDIATE')
@@ -280,6 +280,7 @@ class TaxRatesMixin:
             current = self._read_tax_entries(conn, entry_id, accounts)
             if not current:
                 raise TaxRateRefused(TAX_RATE_NOT_FOUND)
+            refuse_older(self.record_state('TaxRates', entry_id, conn), loaded_state)
             self._refuse_invalid_tax_entry(accounts, label, bp, kind, reason, revenue_coa_id, vat_coa_id, input_tax_coa_id)
             if active is not None and not active:
                 self._refuse_last_selectable(conn, current[0], accounts, TaxRateRefused)

@@ -155,7 +155,7 @@ def test_add_transaction_links_and_redirects(tmp_db):
     status, location = handle_add_transaction(
         tmp_db, _payment_post(tmp_db, transaction_id=booking_id, invoice_id=inv))
     assert status == 303
-    assert location.startswith(f'/transactions/edit?id={booking_id}&err=')
+    assert location.startswith(f'/transactions/edit?id={booking_id}&msg=')
     assert len(tmp_db.get_invoice_payments(inv)) == 1
 
 

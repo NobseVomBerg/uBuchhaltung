@@ -3,6 +3,7 @@
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: trips (Fahrtenbuch)."""
 import sqlite3
+from .core import refuse_older, row_state
 
 #: Die Lückenprüfung (``logbook_gaps``) nennt höchstens so viele Lücken; ``gaps_count`` zählt alle.
 LOGBOOK_MAX_GAPS = 100
@@ -221,31 +222,29 @@ class TripsMixin:
     def update_trip(self, trip_id, start_date, start_time='', end_date='',
                     end_time='', start_point='', destination='', vehicle='',
                     reason='', distance_km=None, start_km=None, end_km=None,
-                    document_id=None):
+                    document_id=None, loaded_state=None):
         """Bestehende Fahrt aktualisieren (DriverID bleibt unverändert). ``True``, wenn die Fahrt gespeichert ist;
-        ``False``, wenn es die ID nicht gibt oder der Beleg nicht (mehr) existiert – dann ist nichts geändert."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
+        ``False``, wenn es die ID nicht gibt oder der Beleg nicht (mehr) existiert – dann ist nichts geändert.
+        ``loaded_state``: der Änderungsstand, den die Maske zeigt (``row_state`` der Zeile, ``refuse_older``)."""
         try:
-            cursor.execute('''
-                UPDATE Trips
-                SET StartDate = ?, StartTime = ?, EndDate = ?, EndTime = ?,
-                    StartPoint = ?, Destination = ?, Vehicle = ?, Reason = ?,
-                    DistanceKm = ?, StartKm = ?, EndKm = ?, DocumentID = ?
-                WHERE ID = ?
-            ''', (start_date, start_time, end_date, end_time, start_point,
-                  destination, vehicle, reason, distance_km, start_km, end_km,
-                  document_id, trip_id))
-            conn.commit()
-            return cursor.rowcount > 0
+            with self.transaction() as tx:
+                tx.conn.execute('BEGIN IMMEDIATE')
+                row = tx.conn.execute(f'SELECT {TRIP_COLUMNS} FROM Trips WHERE ID = ?', (trip_id,)).fetchone()
+                if row is None:
+                    return False
+                refuse_older(row_state([row]), loaded_state)
+                tx.conn.execute('''
+                    UPDATE Trips
+                    SET StartDate = ?, StartTime = ?, EndDate = ?, EndTime = ?,
+                        StartPoint = ?, Destination = ?, Vehicle = ?, Reason = ?,
+                        DistanceKm = ?, StartKm = ?, EndKm = ?, DocumentID = ?
+                    WHERE ID = ?
+                ''', (start_date, start_time, end_date, end_time, start_point,
+                      destination, vehicle, reason, distance_km, start_km, end_km,
+                      document_id, trip_id))
+                return True
         except sqlite3.IntegrityError:
-            conn.rollback()
             return False
-        except BaseException:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def delete_trip(self, trip_id):
         """Fahrt per ID löschen."""

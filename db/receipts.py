@@ -6,7 +6,7 @@ import sqlite3
 import os
 import traceback
 from collections import namedtuple
-from .core import DeleteRefused, RecordChanged, add_fold_function, fold_text, reference_texts, row_state, search_limit
+from .core import DeleteRefused, add_fold_function, fold_text, reference_texts, refuse_older, row_state, search_limit
 from .invoice_versions import is_iso_date
 from .numbering import KEPT_NO_COUNTER
 
@@ -120,8 +120,8 @@ class ReceiptsMixin:
                 conn.close()
     def update_receipt(self, receipt_id, number, date, filename, info, loaded_state=None):
         """Nummer, Datum, Dateiname und Info eines Belegs ändern – in EINER Transaktion (``BEGIN IMMEDIATE``). Returns ein ``ReceiptUpdate``;
-        gibt es den Beleg nicht, wird nichts geschrieben (``found`` ist ``False``). ``loaded_state``: der Änderungsstand, den die Maske beim Öffnen
-        gezeigt hat (``receipt_state``); steht der Beleg inzwischen anders da, ist es :class:`RecordChanged`, und nichts ist geschrieben. ``None`` prüft nichts.
+        gibt es den Beleg nicht, wird nichts geschrieben (``found`` ist ``False``). ``loaded_state``: der Änderungsstand, den die Maske zeigt
+        (``receipt_state``, ``refuse_older``).
 
         * **Die Nummer ist von Hand geändert** (anders als gespeichert, ohne Leerraum am Rand verglichen): Sie wird so gespeichert, und die
           Zähler ziehen nach – die bisherige Nummer geht zurück (``release_receipt_number``: nur die zuletzt vergebene ihres Kreises, die
@@ -160,8 +160,7 @@ class ReceiptsMixin:
             if row is None:
                 conn.rollback()
                 return ReceiptUpdate(False, '', False, '', None, False, False)
-            if loaded_state is not None and receipt_state(row) != loaded_state:
-                raise RecordChanged()
+            refuse_older(receipt_state(row), loaded_state)
             stored, stored_date, path = (row[1] or '').strip(), row[2], row[4]        # Documents: ID, Number, Date, Filename, Path, Info
             has_file = bool(str(path or '').strip())
             plan = kept = new_number = None

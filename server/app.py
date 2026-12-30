@@ -1844,7 +1844,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 self._respond_post_only()
                 return
             if route in ("/", "/dashboard"):
-                if db.is_first_run():
+                if route == "/" and db.is_first_run():          # ``/dashboard`` („Später einrichten“, Menü) zeigt es auch vorher
                     self.respond(303, "", headers={"Location": "/setup"})
                     return
                 qs = self._query()
@@ -2144,7 +2144,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 date_from, date_to, _ = self._shared_period(query_components)
                 self._respond_mask(PageTransactions(db, edit_transaction_id=transaction_id,
                                                     date_from=date_from, date_to=date_to,
-                                                    err=query_components.get("err", [None])[0], form_only=self._form_only()))
+                                                    err=query_components.get("msg", [None])[0], form_only=self._form_only()))
             elif self.path == "/masterdata/numberranges" or self.path.startswith("/masterdata/numberranges?"):
                 qs = parse_qs(self.path.split('?', 1)[1]) if '?' in self.path else {}
                 self.respond(200, PageNumberRanges(db, err=qs.get('err', [None])[0]))
@@ -2514,8 +2514,7 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                         data, self._session_token()),
                     "/users/toggle-admin": handlers.handle_user_toggle_admin,
                 }[self.path]
-                location = handler(post_data)
-                self.respond(303, "", headers={"Location": location})
+                self._respond_form_result((303, handler(post_data)))
             elif self.path == "/quote/convert":
                 status_code, location = handlers.handle_convert_quote_to_invoice(post_data)
                 self.respond(status_code, "", headers={"Location": location})

@@ -30,7 +30,7 @@ from . import receipt_files
 from . import receipt_links
 from . import receipt_reader
 from . import wiso_upload
-from .masks import MASK_USED, is_mask_id, loaded_state, once_per_mask, save_once
+from .masks import MASK_USED, if_unchanged, is_mask_id, loaded_state, once_per_mask, save_once
 from .pages import FUNCTION_REMEMBERED_TEXT
 from .pages_assets import plan_rows, rate_note, rate_text
 from .pages_invoice import article_json
@@ -48,7 +48,7 @@ from importers.document_parser import PENDING_ID, DocumentParser, pending_import
 from importers.pdftext import IBAN_LENGTHS, iban_checks
 from db.bookings import RELATION_DEFAULT, RELATION_TYPES, LinkRefused
 from db.contacts import VAT_METHOD_ERROR, ContactRefused, document_tax_id, vat_method
-from db.core import SEARCH_LIMIT_MAX, DeleteRefused, fk_explained, ForeignKeyError, RecordChanged
+from db.core import SEARCH_LIMIT_MAX, DeleteRefused, changed_text, fk_explained, ForeignKeyError, RecordChanged
 from db.wiso_fdb_import import STOCK_CHANGED, StockChanged
 from db.invoices import (InvoiceCol, InvoiceNotDeletable, PAYMENT_MEANS_DEFAULT, QUOTE_STAYS_CONVERTED_MESSAGE,
                          QUOTE_STAYS_CONVERTED_SQL, QuoteNotConvertible, QuoteStatusLocked, ReceivableLocked, is_credit_note_row, is_storno_row, normalize_service_end, payment_means_code,
@@ -78,7 +78,6 @@ def _form_text(post_data, name):
 
 
 RECEIPT_DATE_INVALID = 'Bitte ein gültiges Belegdatum angeben.'
-RECEIPT_CHANGED = 'Dieser Beleg wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
 
 
 @once_per_mask
@@ -161,10 +160,10 @@ def receipt_update_message(result):
     return None
 
 
+@if_unchanged('Dieser Beleg')
 def handle_update_receipt(db, post_data):
-    """Handle updating receipt. Ohne gültige ID: 400, nichts geschrieben – ebenso ein neues Datum, das keines ist, und eine Maske, die einen
-    älteren Stand zeigt als den gespeicherten (``RECEIPT_CHANGED``). Den gespeicherten Pfad ändert das Formular nie – ein
-    mitgeschicktes ``path`` wird überhört; ihn ändert nur ``Database.update_receipt``, wenn die Datei mit einer neuen Nummer umzieht.
+    """Einen Beleg ändern. Ohne gültige ID: 400, nichts geschrieben – ebenso ein neues Datum, das keines ist, und ein Beleg, den es nicht mehr gibt. Den gespeicherten
+    Pfad ändert das Formular nie – ein mitgeschicktes ``path`` wird überhört; ihn ändert nur ``Database.update_receipt``, wenn die Datei mit einer neuen Nummer umzieht.
 
     Weiter auf die Belegliste (``_receipts_location``), mit der Meldung, wenn es etwas zu sagen gibt (``receipt_update_message``)."""
     receipt_id = _form_id(post_data.get("id", [""])[0])
@@ -174,12 +173,11 @@ def handle_update_receipt(db, post_data):
     stored = db.get_receipt_by_id(receipt_id)
     if parse_iso_date(date) is None and stored is not None and date != (stored[2] or ''):
         return 400, RECEIPT_DATE_INVALID
-    try:
-        result = db.update_receipt(receipt_id, _form_text(post_data, "number"), date,
-                                   _form_text(post_data, "filename"), _form_text(post_data, "info"), loaded_state(post_data))
-    except RecordChanged:
-        return 400, RECEIPT_CHANGED
-    return 303, _receipts_location(receipt_update_message(result) if result.found else None, post_data)
+    result = db.update_receipt(receipt_id, _form_text(post_data, "number"), date,
+                               _form_text(post_data, "filename"), _form_text(post_data, "info"), loaded_state(post_data))
+    if not result.found:
+        return 400, f'{_gone(db, document=receipt_id)} {NOTHING_SAVED}'
+    return 303, _receipts_location(receipt_update_message(result), post_data)
 
 
 def delete_receipt_with_file(db, receipt_id):
@@ -1277,7 +1275,7 @@ def _skonto_from_form(post_data):
 
 
 # Schlägt die Zuordnung zu einer Rechnung NACH dem Speichern der Maske fehl, bleibt der Nutzer bei der (gespeicherten) Buchung: 303 auf
-# ``/transactions/edit?id=<ID>&err=<dieser Satz mit dem Grund>`` – der Fehlerweg der Seite (``appMsg``). Platzhalter: der Grund der Zuordnung.
+# ``/transactions/edit?id=<ID>&msg=<dieser Satz mit dem Grund>`` – nicht ``err=``: Das hieße „nichts gespeichert“, und die Maske bliebe stehen (``appSubmit``). Platzhalter: der Grund der Zuordnung.
 PAYMENT_NOT_ASSIGNED = 'Die Buchung ist gespeichert, die Zahlung wurde aber nicht zugeordnet: {reason}'
 
 # Zu einem Buchungssatz, der ein Bankkonto bekommen hat, steht dort schon eine Bewegung ohne Buchungssatz über denselben Betrag (``Database.save_entry_on_account``): 303 auf deren
@@ -1291,7 +1289,7 @@ PAYMENT_ROW_READONLY = ('Dieser Buchungssatz gehört zu einer Rechnungszahlung u
                         'Bitte die Zuordnung an der Rechnung entfernen und neu zuordnen.')
 
 
-@once_per_mask(saved=lambda answer: answer[0] == 303)       # auch mit ``err=``: Die Buchung ist dann gespeichert (``PAYMENT_NOT_ASSIGNED``, ``ENTRY_BELONGS_HERE``)
+@once_per_mask
 def handle_add_transaction(db: Database, post_data):
     """Handle manual booking entry (insert or update)
 
@@ -1627,12 +1625,12 @@ def handle_add_transaction(db: Database, post_data):
                 ok, message = False, 'Die Zahlung konnte nicht zugeordnet werden.'
             if not ok:
                 return 303, (f"/transactions/edit?id={int(transaction_id)}"
-                             f"&err={quote(PAYMENT_NOT_ASSIGNED.format(reason=message), safe='')}")
+                             f"&msg={quote(PAYMENT_NOT_ASSIGNED.format(reason=message), safe='')}")
             resolve_receivable_after_assignment(db, invoice_id)
             return 303, f"/invoice/edit?id={invoice_id}"
 
         if movement_id is not None:
-            return 303, f"/transactions/edit?id={movement_id}&err={quote(ENTRY_BELONGS_HERE, safe='')}"
+            return 303, f"/transactions/edit?id={movement_id}&msg={quote(ENTRY_BELONGS_HERE, safe='')}"
         return 303, "/transactions"
     except (_Refused, PaymentRemovalRefused, BankChangeRefused, ReceivableLocked) as e:
         # abgelehnt – in jedem Fall ist nichts gespeichert: ``save_bank_with_rows`` läuft in EINER Transaktion, die jede dieser
@@ -1773,6 +1771,7 @@ def handle_add_bankaccount(db: Database, post_data):
             return 303, f"/masterdata/bankaccounts?error={quote(ACCOUNT_NAME_IN_USE, safe='')}"
     return 303, "/masterdata/bankaccounts"
 
+@if_unchanged('Dieses Konto')
 def handle_update_bankaccount(db: Database, post_data):
     """Handle updating bank account. Die Bezeichnung ist Pflicht und eindeutig (``_account_name_refusal``). Bei einem Konto ohne Bank
     (``IsCash = 1``: Kasse, Verrechnungskonto) ändern sich nur Bezeichnung und Konto im Kontenrahmen: Inhaber, IBAN, BIC und Bank bleiben,
@@ -1821,7 +1820,7 @@ def handle_update_bankaccount(db: Database, post_data):
             # Kontenrahmen bliebe die Umstellung einer Kasse auf 1600 wirkungslos.
             db.ensure_cash_coa()
         if not db.update_account(account_id, name, holder, iban, bic, bank_name, skr_account=skr_account,
-                                 business_only=_business_only_from_form(post_data)):
+                                 business_only=_business_only_from_form(post_data), loaded_state=loaded_state(post_data)):
             # wie beim Anlegen: Die Datenbank lehnt die Bezeichnung ab (inzwischen vergeben) – nichts gespeichert
             return 303, f"/masterdata/bankaccounts/edit?id={account_id}&error={quote(ACCOUNT_NAME_IN_USE, safe='')}"
     return 303, "/masterdata/bankaccounts"
@@ -1861,6 +1860,7 @@ def handle_add_skr(db: Database, post_data):
         return _skr_refused(f"Konto {account} existiert im Rahmen {framework_nr} bereits.")
     return _skr_done("Konto angelegt.")
 
+@if_unchanged('Dieses Konto')
 def handle_update_skr(db: Database, post_data):
     """Handle updating SKR entry. Rahmen/Nummer (und ID) sind fix. Eine Anfrage ohne Name und Gruppe kommt nicht aus dem Formular: 400, nichts geschrieben."""
     id = _form_id(post_data.get("id", [""])[0])
@@ -1873,7 +1873,7 @@ def handle_update_skr(db: Database, post_data):
     if gone:
         return _skr_refused(f'{gone} {NOTHING_SAVED}')
     db.update_chart_of_accounts(id, post_data.get("framework_nr", [""])[0], post_data.get("account", [""])[0], post_data["name"][0], post_data["group"][0],
-                                private_share_percent=psp, show_in_menu="show_in_menu" in post_data, is_standard="is_standard" in post_data)
+                                private_share_percent=psp, show_in_menu="show_in_menu" in post_data, is_standard="is_standard" in post_data, loaded_state=loaded_state(post_data))
     return 303, "/masterdata/skr"
 
 def handle_delete_skr(db: Database, coa_id_val):
@@ -3458,9 +3458,11 @@ def _save_contact(db: Database, post_data, contact_id=None):
         if contact_id is None:
             db.insert_contact(**values)
         else:
-            db.update_contact(contact_id, **values)
+            db.update_contact(contact_id, **values, loaded_state=loaded_state(post_data))
     except ContactRefused as refusal:               # Kundennummer oder Kürzel schon vergeben: Klartext, nichts gespeichert
         return refused(str(refusal))
+    except RecordChanged:                           # den Satz dazu nennt ``if_unchanged``
+        raise
     except Exception:
         import traceback
         traceback.print_exc()                       # der volle Fehler nur ins Server-Log, nie in die Antwort
@@ -3474,6 +3476,7 @@ def handle_add_contact(db: Database, post_data):
     return _save_contact(db, post_data)
 
 
+@if_unchanged('Dieser Kontakt')
 def handle_update_contact(db: Database, post_data):
     """Einen Kontakt ändern (``_save_contact``). Ohne gültige ID: 400, nichts geschrieben."""
     contact_id = _form_id(post_data.get('contact_id', [''])[0])
@@ -3519,6 +3522,7 @@ def handle_add_article(db: Database, post_data):
     db.insert_article(**fields)
     return 303, "/masterdata/articles"
 
+@if_unchanged('Dieser Artikel')
 def handle_update_article(db: Database, post_data):
     """Handle updating an existing article. Ohne gültige ID: 400, nichts geschrieben."""
     article_id = _form_id(post_data.get('id', [''])[0])
@@ -3530,7 +3534,7 @@ def handle_update_article(db: Database, post_data):
     fields = _article_form(post_data)
     if fields is None:
         return 303, _article_error_location(ARTICLE_NUMBER_ERROR)
-    db.update_article(article_id=article_id, **fields)
+    db.update_article(article_id=article_id, **fields, loaded_state=loaded_state(post_data))
     return 303, "/masterdata/articles"
 
 
@@ -3681,6 +3685,7 @@ def handle_add_number_range(db: Database, post_data):
     return _number_range_page()
 
 
+@if_unchanged('Dieser Nummernkreis')
 def handle_update_number_range(db: Database, post_data):
     """Handle updating an existing number range. Ohne gültige ID: 400; eine ungültige Zahl (Jahr, Zählerstand), einen Kreis, der schon so
     heißt, und einen Zähler, der seit dem Öffnen des Formulars weitergezählt hat und jetzt geändert werden soll, lehnt die Seite mit ihrer Meldung ab
@@ -3693,11 +3698,12 @@ def handle_update_number_range(db: Database, post_data):
     if error:
         return _number_range_page(error, range_id)
     try:
-        found = db.update_number_range(range_id, **fields, loaded_number=_form_int(post_data.get('loaded_number', [''])[0], 0, _COUNTER_MAX))
+        found = db.update_number_range(range_id, **fields, loaded_number=_form_int(post_data.get('loaded_number', [''])[0], 0, _COUNTER_MAX),
+                                       loaded_state=loaded_state(post_data))
     except NumberRangeExists:
         return _number_range_page(_number_range_exists(fields), range_id)
     except NumberRangeChanged as changed:
-        return _number_range_page(f'{changed} Es ist nichts gespeichert.', range_id)
+        return _number_range_page(f'{changed} Bitte die Seite neu laden – nichts wurde gespeichert.', range_id)
     return _number_range_page(None if found else NUMBER_RANGE_GONE)
 
 
@@ -5337,7 +5343,6 @@ _CATEGORY_METHODS = (*_ASSET_METHODS, 'both')
 DEGRESSIVE_RATE_ERROR = 'Bitte den Satz der degressiven AfA angeben (über 0 bis 100 %, höchstens zwei Nachkommastellen).'
 EXTENSION_AFTER_DISPOSAL = 'Die Hauptanlage ist an diesem Tag schon abgegangen.'
 ASSET_PLAN_FOREIGN = 'Die Vorschau ist nur über die Seiten der App erreichbar.'
-ASSET_CHANGED = 'Diese Anlage wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
 
 
 def _asset_rate(post_data, method, purchase_date, useful_life, asset=None):
@@ -5422,8 +5427,9 @@ def _asset_error_location(asset_id, message):
     return f'/assets/view?id={asset_id}&err={quote(message, safe="")}'
 
 
+@if_unchanged('Diese Anlage')
 def handle_update_asset(db: Database, post_data: dict):
-    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400, ebenso eine Maske, die einen älteren Stand zeigt als den gespeicherten (``ASSET_CHANGED``); eine fehlende oder
+    """Bestehende Anlage aktualisieren. Ohne gültige ID: 400; eine fehlende oder
     ungültige Angabe (``_asset_form``) und einen gewählten Datensatz, den es nicht (mehr) gibt, lehnt die Seite der Anlage mit ihrer Meldung ab (``?err=``). In allen Fällen
     wird nichts geschrieben."""
     asset_id          = _form_id(post_data.get('asset_id', [''])[0])
@@ -5449,7 +5455,7 @@ def handle_update_asset(db: Database, post_data: dict):
     if status not in ('active', 'sold', 'scrapped'):
         return 400, INVALID_REQUEST
     if status == 'active' and asset[15] and loaded_state(post_data) is None:       # 15 = SaleDate: Eine Maske ohne Stand (von vor der Umstellung) hat den Abgang nicht gezeigt
-        return 400, ASSET_CHANGED
+        raise RecordChanged()
     purchase_date = fields['purchase_date']
     if purchase_date != asset[6]:                          # nur ein geändertes Datum: Ein Bestand, in dem es schon so steht, bleibt bearbeitbar
         parent = db.get_asset_by_id(asset[19]) if extension else None
@@ -5458,10 +5464,7 @@ def handle_update_asset(db: Database, post_data: dict):
         if status != 'active' and _is_gone_on(asset, purchase_date):
             return 303, _asset_error_location(asset_id, DISPOSAL_BEFORE_PURCHASE)
 
-    try:
-        db.update_asset(asset_id=asset_id, **fields, status=status, loaded_state=loaded_state(post_data))
-    except RecordChanged:
-        return 400, ASSET_CHANGED
+    db.update_asset(asset_id=asset_id, **fields, status=status, loaded_state=loaded_state(post_data))
     return 303, f'/assets/edit?id={asset_id}'
 
 
@@ -5567,8 +5570,9 @@ def sync_year_end_bookings(db: Database):
         traceback.print_exc()
 
 
+@if_unchanged('Diese Anlage')
 def handle_asset_sale(db: Database, post_data: dict):
-    """Anlage verkaufen oder abgehen. Ohne gültige ID: 400, ebenso eine Maske, die einen älteren Stand zeigt als den gespeicherten (``ASSET_CHANGED``); ein ungültiges Datum oder
+    """Anlage verkaufen oder abgehen. Ohne gültige ID: 400; ein ungültiges Datum oder
     ein ungültiger Erlös lehnt die Anlagenseite mit ihrer Meldung ab (``?err=``). In allen Fällen wird nichts geschrieben. Ein leerer Erlös ist keiner – außer bei einem Verkauf,
     dessen Erlös niemand kennt (``sell_asset``)."""
     asset_id   = _form_id(post_data.get('asset_id', [''])[0])
@@ -5588,8 +5592,6 @@ def handle_asset_sale(db: Database, post_data: dict):
 
     try:
         db.sell_asset(asset_id, sale_date, sale_price if proceeds else None, loaded_state(post_data))
-    except RecordChanged:
-        return 400, ASSET_CHANGED
     except ValueError as exc:                     # eine Erweiterung bucht keinen eigenen Abgang, und vor dem Kauf (auch einer Erweiterung) gibt es keinen
         return 303, _asset_error_location(asset_id, str(exc))
     return 303, f'/assets/view?id={asset_id}'
@@ -5627,6 +5629,7 @@ def handle_add_asset_category(db: Database, post_data: dict):
     return 303, '/asset_categories'
 
 
+@if_unchanged('Diese Kategorie')
 def handle_update_asset_category(db: Database, post_data: dict):
     """Bestehende AfA-Kategorie aktualisieren; abgelehnt wird wie beim Anlegen, dazu ohne gültige ID (400)."""
     cat_id = _form_id(post_data.get('category_id', [''])[0])
@@ -5635,7 +5638,7 @@ def handle_update_asset_category(db: Database, post_data: dict):
         return 400, INVALID_REQUEST
     if problem:
         return 303, _category_error_location(problem)
-    db.update_asset_category(category_id=cat_id, **fields)
+    db.update_asset_category(category_id=cat_id, **fields, loaded_state=loaded_state(post_data))
     return 303, '/asset_categories'
 
 
@@ -6199,16 +6202,19 @@ def _wt_overlap_text(date):
     return f"Überschneidung am {date}: in diesem Zeitraum existiert bereits ein Eintrag."
 
 
-def _wt_store(db: Database, fields, person_id=None, worktime_id=None):
+def _wt_store(db: Database, fields, person_id=None, worktime_id=None, loaded=None):
     """Einen geprüften Eintrag anlegen (``person_id``) oder ändern (``worktime_id``): der Satz der Ablehnung – oder ``None``, wenn
     gespeichert ist. Die EINE Stelle, die Arbeitszeit schreibt: erst ``_wt_refusal``, dann Überschneidungsprüfung und Schreiben in
     EINER Transaktion (``Database.save_worktime``). ``fields`` kommt fertig aus ``_wt_parse`` – der Ort ist dort schon aufgelöst,
-    in der Transaktion wird nichts nachgeschlagen. Ein Fehlschlag des Schreibens ist eine Meldung, nie ein stilles Weiter."""
+    in der Transaktion wird nichts nachgeschlagen. Ein Fehlschlag des Schreibens ist eine Meldung, nie ein stilles Weiter. ``loaded``: der Änderungsstand der Maske."""
     refusal = _wt_refusal(fields)
     if refusal:
         return refusal
-    outcome, _saved_id = db.save_worktime(fields, lambda others: _wt_overlaps(fields, others),
-                                          person_id=person_id, worktime_id=worktime_id)
+    try:
+        outcome, _saved_id = db.save_worktime(fields, lambda others: _wt_overlaps(fields, others),
+                                              person_id=person_id, worktime_id=worktime_id, loaded_state=loaded)
+    except RecordChanged:
+        return changed_text('Dieser Eintrag')
     if outcome == 'saved':
         return None
     if outcome == 'overlap':
@@ -6235,7 +6241,7 @@ def handle_update_worktime(db: Database, post_data):
     if person_id is None or worktime_id is None:
         return 400, INVALID_REQUEST
     fields = _wt_parse(db, post_data, db.get_worktime_by_id(worktime_id) if worktime_id else None)
-    refusal = _wt_store(db, fields, worktime_id=worktime_id) if worktime_id else _WT_MISSING
+    refusal = _wt_store(db, fields, worktime_id=worktime_id, loaded=loaded_state(post_data)) if worktime_id else _WT_MISSING
     return _wt_answer(post_data, person_id, fields, refusal)
 
 
@@ -6536,11 +6542,14 @@ def handle_update_trip(db: Database, post_data):
     g = lambda k: post_data.get(k, [''])[0]
     person_id, trip_id = _form_id(g('person_id')), _form_id(g('id'))
     fields, error = _trip_fields(post_data)
+    if error is None and trip_id is None:
+        error = _TRIP_GONE
     if error is None:
-        if trip_id is None:
-            error = _TRIP_GONE
-        elif not db.update_trip(trip_id, **fields):
-            error = _TRIP_GONE if db.get_trip_by_id(trip_id) is None else _TRIP_NOT_SAVED
+        try:
+            if not db.update_trip(trip_id, **fields, loaded_state=loaded_state(post_data)):
+                error = _TRIP_GONE if db.get_trip_by_id(trip_id) is None else _TRIP_NOT_SAVED
+        except RecordChanged:
+            error = changed_text('Diese Fahrt')
     return 303, _trip_redirect(person_id, g('from'), g('to'), error, g('start_date').strip())
 
 
@@ -6878,6 +6887,7 @@ def handle_add_tax_rate(db: Database, post_data):
     return 303, TAX_RATES_PATH
 
 
+@if_unchanged('Dieser Steuersatz')
 def handle_update_tax_rate(db: Database, post_data):
     """Einen Steuersatz ändern (``POST /masterdata/taxrates/update``). Ohne gültige ID: 400; eine ungültige Reihenfolge und jede Regel eines Eintrags lehnen das Formular mit
     seiner Meldung ab (``?err=``, die Seite bleibt beim Eintrag). Auch das Abschalten des letzten wählbaren Eintrags. In allen Fällen wird nichts geschrieben."""
@@ -6890,7 +6900,7 @@ def handle_update_tax_rate(db: Database, post_data):
         status, text = refusal
         return (status, text) if status == 400 else _tax_rate_err(edit_path, text)
     try:
-        db.update_tax_rate(entry_id, **fields)
+        db.update_tax_rate(entry_id, **fields, loaded_state=loaded_state(post_data))
     except TaxRateRefused as refused:
         return _tax_rate_err(edit_path, str(refused))
     return 303, TAX_RATES_PATH

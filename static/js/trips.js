@@ -66,8 +66,11 @@ function trOnEndDateChange() {
     trEndDays = trEndDaysOf(document.getElementById('trStartDate').value, document.getElementById('trEndDate').value);
     trCheckDirty();
 }
-function trResetFormChrome(isNew) {
-    document.getElementById('trForm').action = isNew ? '/trips/add' : '/trips/update';
+// state ist der Änderungsstand der geladenen Fahrt (server/masks.py): Hat sie ein anderes Fenster inzwischen geändert, lehnt der Server das Speichern ab. Eine neue hat keinen.
+function trResetFormChrome(isNew, state) {
+    const form = document.getElementById('trForm');
+    form.action = isNew ? '/trips/add' : '/trips/update';
+    form.elements['loaded_state'].value = state || '';
     document.getElementById('trFormTitle').textContent = isNew ? 'Neue Fahrt' : 'Fahrt bearbeiten';
 }
 function trSnapshot() {
@@ -140,7 +143,7 @@ function trLoadEntry(d) {
     document.getElementById('trDocument').value = (d.document === '' || d.document === undefined) ? '' : d.document;
     trLastAutoKm = null;
     trEndDays = trEndDaysOf(d.startdate, d.enddate);
-    trResetFormChrome(false);
+    trResetFormChrome(false, d.state);
     if (trOdoActive()) document.getElementById('trDistance').readOnly = true;
     else document.getElementById('trDistance').readOnly = false;
     trSetBaseline(); trCheckDirty();
@@ -169,7 +172,7 @@ function trEditFromRow(el) {
         enddate: r.dataset.enddate, endtime: r.dataset.endtime,
         startpoint: r.dataset.startpoint, destination: r.dataset.destination,
         vehicle: r.dataset.vehicle, reason: r.dataset.reason, km: r.dataset.km,
-        startkm: r.dataset.startkm, endkm: r.dataset.endkm, document: r.dataset.document
+        startkm: r.dataset.startkm, endkm: r.dataset.endkm, document: r.dataset.document, state: r.dataset.state
     });
     document.getElementById('trFormTitle').scrollIntoView({behavior:'smooth'});
 }

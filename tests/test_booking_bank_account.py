@@ -417,7 +417,7 @@ def test_an_open_movement_of_the_same_amount_gets_the_entry(w, front, counter, o
     status, location = _choose(w, booking, w.alpha, text='Papier und Toner')
 
     assert status == 303 and urlsplit(location).path == '/transactions/edit'
-    assert parse_qs(urlsplit(location).query) == {'id': [str(bank)], 'err': [ENTRY_BELONGS_HERE]}
+    assert parse_qs(urlsplit(location).query) == {'id': [str(bank)], 'msg': [ENTRY_BELONGS_HERE]}
     row = _row(w, booking)
     assert _movements(w) == [bank] and _numbers(w, booking) == expected
     assert (row['ParentBooking_ID'], row['Account_ID'], row['Text']) == (None, None, 'Papier und Toner')
@@ -515,7 +515,7 @@ def test_a_transfer_that_still_waits_for_its_movement_is_the_payment_too(w, fron
     _refused(w, booking, _paid_by_clearing(), account=str(w.alpha), text='Geändert')
 
     other = _movement(w, w.alpha)                                        # der Ausweg der Meldung: eine Bewegung ohne Buchungssatz für die andere Zahlung
-    assert _choose(w, booking, w.alpha) == (303, f"/transactions/edit?id={other}&err={quote(ENTRY_BELONGS_HERE, safe='')}")
+    assert _choose(w, booking, w.alpha) == (303, f"/transactions/edit?id={other}&msg={quote(ENTRY_BELONGS_HERE, safe='')}")
 
 
 def test_two_movements_and_one_waiting_transfer_leave_one_for_the_entry(w):

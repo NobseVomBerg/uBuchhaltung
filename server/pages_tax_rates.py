@@ -115,6 +115,7 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
     ``edit_id``: lädt den Eintrag ins Formular; ohne oder mit einer ID, die es nicht gibt, ist es das leere Formular „Neuer Steuersatz“ (Reihenfolge: zehn hinter dem
     größten Wert). ``err``: Klartext, warum eine Aktion abgelehnt wurde – er kommt aus der Adresse und erscheint nur als Meldung am Seitenrand (``appMsg``)."""
     entries = db.fetch_tax_rates()
+    state = db.record_state('TaxRates', edit_id)            # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit = db.get_tax_rate(edit_id) if edit_id is not None else None
     accounts = {row[0]: (row[2], row[3]) for row in db.fetch_chart_of_accounts()}
     # ohne die Skonto-Konten (``payment_revenue_choices``): Ein Satz, der eines als Erlöskonto trüge, buchte seinen Erlös auf eine Erlösschmälerung. Ein gespeicherter Eintrag, der eines trägt,
@@ -134,7 +135,7 @@ def PageTaxRates(db: Database, edit_id=None, err=None):
         kind, reason = edit.kind, _esc(edit.reason if edit.kind == EXEMPT else '')
         revenue, vat, input_tax = edit.revenue_coa_id, edit.vat_coa_id, edit.input_tax_coa_id
         sort_order, active = edit.sort_order, edit.active
-        id_row = f'<input type="hidden" name="id" value="{_esc(edit.id)}">'
+        id_row = f'<input type="hidden" name="id" value="{_esc(edit.id)}">{masks.state_field(state)}'
         buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
                    f'<button type="button" {on("click", "appGo", "/masterdata/taxrates")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:

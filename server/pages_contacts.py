@@ -442,6 +442,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
         s += message(error_msg)
 
     # ── Formular bestimmen (rechte Spalte): Bearbeiten oder Neu ──────────────
+    state = db.record_state('Contacts', edit_contact_id)    # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit_contact = db.get_contact_by_id(edit_contact_id) if edit_contact_id else None
     if edit_contact:
         entity_type = 'company'
@@ -454,7 +455,7 @@ def PageContacts(db: Database, contact_type_filter=None, entity_type_filter=None
         form_html = _contact_form(
             db, form_action='/masterdata/contacts/update', entity_type=entity_type,
             c=edit_contact,
-            extra_hidden=f'<input type="hidden" name="contact_id" value="{edit_contact_id}">',
+            extra_hidden=f'<input type="hidden" name="contact_id" value="{edit_contact_id}">{masks.state_field(state)}',
         )
     else:
         entity_type  = _entity_type(new_entity_type)

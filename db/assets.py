@@ -4,7 +4,7 @@
 """Database-Mixin: assets."""
 import datetime
 from money import FACTOR, to_minor, from_minor, round_minor
-from .core import DeleteRefused, RecordChanged, reference_texts, row_state, state_rows
+from .core import DeleteRefused, reference_texts, refuse_older
 from .matching import ASSET_ACCOUNT_RANGE, FORM_TRANSFER, PL_ACCOUNT_RANGE, depreciation_effect
 
 # Gebucht heißt: die Buchung gibt es – oder der WISO-Import hat das Jahr als gebucht
@@ -234,8 +234,11 @@ class AssetsMixin:
                 INSERT INTO AssetCategories (Name, UsefulLifeYears, DepreciationMethod, COA_ID, Notes)
                 VALUES (?, ?, ?, ?, ?)
             ''', (name, useful_life_years, depreciation_method, coa_id, notes))
-    def update_asset_category(self, category_id, name, useful_life_years, depreciation_method, coa_id, notes):
+    def update_asset_category(self, category_id, name, useful_life_years, depreciation_method, coa_id, notes, loaded_state=None):
+        """Eine Kategorie ändern. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``)."""
         with self.transaction() as tx:
+            tx.conn.execute('BEGIN IMMEDIATE')
+            refuse_older(self.record_state('AssetCategories', category_id, tx.conn), loaded_state)
             tx.conn.execute('''
                 UPDATE AssetCategories SET Name=?, UsefulLifeYears=?, DepreciationMethod=?, COA_ID=?, Notes=?
                 WHERE ID=?
@@ -343,24 +346,16 @@ class AssetsMixin:
                   serial_number, location, supplier_id, document_id, booking_id,
                   notes, parent_id, degressive_rate_bp))
             return cursor.lastrowid
-    def asset_state(self, asset_id, conn=None):
-        """Der Änderungsstand einer Anlage (``row_state``) – ``None``, wenn es sie nicht gibt. Ohne die Buchung des Kaufs: Das Formular zeigt sie nicht und lässt sie stehen.
-        ``conn``: die Verbindung der laufenden Transaktion."""
-        with self._reading(conn) as reader:
-            rows = state_rows(reader.execute('SELECT * FROM Assets WHERE ID = ?', (asset_id,)), ('Booking_ID',))
-        return row_state(rows) if rows else None
     def update_asset(self, asset_id, name, purchase_date, purchase_price, useful_life_years,
                      description='', asset_category_id=None, coa_id=None,
                      depreciation_method='linear', serial_number='', location='',
                      supplier_id=None, document_id=None,
                      notes='', status='active', degressive_rate_bp=None, loaded_state=None):
         """Die Angaben des Formulars speichern. Die Buchung des Kaufs (``Booking_ID``) steht dort nicht und bleibt. Als 'active' gespeichert, hat die Anlage keinen Abgang: Datum
-        und Erlös gehen mit – sonst endete der AfA-Plan weiter mit dem Abgangsjahr. ``loaded_state``: der Änderungsstand, den die Maske beim Öffnen gezeigt hat (``asset_state``);
-        steht die Anlage inzwischen anders da, ist es :class:`RecordChanged`, und nichts ist geschrieben. ``None`` prüft nichts."""
+        und Erlös gehen mit – sonst endete der AfA-Plan weiter mit dem Abgangsjahr. ``loaded_state``: der Änderungsstand, den die Maske zeigt (``refuse_older``)."""
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')
-            if loaded_state is not None and self.asset_state(asset_id, tx.conn) != loaded_state:
-                raise RecordChanged()
+            refuse_older(self.record_state('Assets', asset_id, tx.conn), loaded_state)
             tx.conn.execute('''
                 UPDATE Assets SET
                     Name=?, Description=?, AssetCategory_ID=?, COA_ID=?,
@@ -385,8 +380,7 @@ class AssetsMixin:
             raise ValueError('Der Abgang einer Erweiterung lässt sich nicht einzeln buchen – sie gehört zur Hauptanlage.')
         with self.transaction() as tx:
             tx.conn.execute('BEGIN IMMEDIATE')         # geprüft wird der Stand, der beim Schreiben gilt
-            if loaded_state is not None and self.asset_state(asset_id, tx.conn) != loaded_state:
-                raise RecordChanged()
+            refuse_older(self.record_state('Assets', asset_id, tx.conn), loaded_state)
             purchase_date, former_date, *former = tx.conn.execute('SELECT PurchaseDate, SaleDate, Status, SalePrice FROM Assets WHERE ID = ?', (asset_id,)).fetchone() or (None, None)
             bought, sold = _iso_day(purchase_date), _iso_day(sale_date)
             if sold is not None and sold != _iso_day(former_date):

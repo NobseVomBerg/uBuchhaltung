@@ -5,6 +5,7 @@
 import re
 import datetime
 from collections import namedtuple
+from .core import refuse_older
 from .invoice_versions import SENT_ROWS_SQL, is_iso_date
 
 DEFAULT_NUMBER_FORMAT = '{yy}{l}{nnn}{s}'
@@ -196,12 +197,15 @@ class NumberRangeMixin:
             raise
         finally:
             conn.close()
-    def update_number_range(self, range_id, year, letter, prefix='', current_number=0, description='', number_format=None, loaded_number=None):
+    def update_number_range(self, range_id, year, letter, prefix='', current_number=0, description='', number_format=None, loaded_number=None,
+                            loaded_state=None):
         """Einen Kreis ändern (die Art bleibt). Returns ``False``, wenn es ihn nicht gibt; ``NumberRangeExists``, wenn ein anderer schon so heißt.
 
         ``loaded_number`` ist der Zähler, den das Formular beim Öffnen zeigte. Hat ihn der Nutzer nicht geändert (``current_number`` ist derselbe), bleibt der
         Zähler, wo er steht: Er kann inzwischen weitergezählt haben, und zurückgesetzt vergäbe er dieselben Nummern noch einmal. Hat er ihn geändert, zählt das
-        nur, wenn der Zähler noch dort steht (sonst ``NumberRangeChanged``). Ohne ``loaded_number`` wird ``current_number`` geschrieben, wie er ist."""
+        nur, wenn der Zähler noch dort steht (sonst ``NumberRangeChanged``). Ohne ``loaded_number`` wird ``current_number`` geschrieben, wie er ist.
+
+        ``loaded_state``: der Änderungsstand der übrigen Felder, den das Formular zeigt (``refuse_older``)."""
         conn = self._get_connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -209,6 +213,7 @@ class NumberRangeMixin:
             if row is None:
                 conn.rollback()
                 return False
+            refuse_older(self.record_state('NumberRanges', range_id, conn), loaded_state)
             range_type, counter = row
             if loaded_number is not None:
                 if current_number == loaded_number:

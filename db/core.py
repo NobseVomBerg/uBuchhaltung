@@ -44,6 +44,11 @@ class RecordChanged(Exception):
     """Der Datensatz steht nicht mehr so da, wie die Maske ihn beim Öffnen gezeigt hat (``row_state``): Es ist nichts geschrieben."""
 
 
+def changed_text(what):
+    """Der Satz zu :class:`RecordChanged`. ``what``: „Dieser Beleg“."""
+    return f'{what} wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte die Seite neu laden – nichts wurde gespeichert.'
+
+
 def row_state(rows):
     """Der Änderungsstand: ein Prüfwert über gelesene Zeilen, gleich, solange jeder Wert darin gleich ist. Eine Maske bekommt ihn beim Öffnen und schickt ihn beim
     Speichern zurück. Weicht er dann vom gespeicherten Stand ab, hat inzwischen ein anderes Fenster (oder der Import, der Abgleich) geschrieben, und die Maske
@@ -55,6 +60,29 @@ def state_rows(cursor, skip=()):
     """Die Zeilen von ``cursor`` für ``row_state`` ohne die Spalten ``skip``: Was eine Maske weder zeigt noch schreibt, überschreibt sie auch nicht."""
     keep = [index for index, column in enumerate(cursor.description) if column[0] not in skip]
     return [[row[index] for index in keep] for row in cursor]
+
+
+def refuse_older(state, loaded_state):
+    """Trägt die Maske einen anderen Stand (``loaded_state``) als den gespeicherten (``state``), ist es :class:`RecordChanged`. Ohne ihren Stand (``None``) wird nichts verglichen.
+    Aufzurufen unter der Schreibsperre, vor dem ersten Schreiben."""
+    if loaded_state is not None and state != loaded_state:
+        raise RecordChanged()
+
+
+#: Was zum Änderungsstand eines Datensatzes gehört (``Database.record_state``): je Tabelle die Abfragen mit seiner ID und die Spalten, die nicht zählen – was seine Maske
+#: weder zeigt noch schreibt. Den Zähler eines Kreises schreibt die App fort, während die Maske offen ist (``update_number_range`` vergleicht ihn selbst); die Anschrift bekommt
+#: mit jedem Speichern eine neue ID. Eine neue Spalte zählt von selbst mit.
+RECORD_ROWS = {
+    **{table: [(f'SELECT * FROM {table} WHERE ID = ?', ())] for table in ('Accounts', 'Articles', 'AssetCategories', 'ChartOfAccounts', 'TaxRates')},
+    'Assets': [('SELECT * FROM Assets WHERE ID = ?', ('Booking_ID',))],
+    'NumberRanges': [('SELECT * FROM NumberRanges WHERE ID = ?', ('CurrentNumber',))],
+    'Contacts': [('SELECT * FROM Contacts WHERE ID = ?', ()),
+                 ("SELECT * FROM ContactAddresses WHERE ContactID = ? AND AddressType = 'main'", ('ID',)),
+                 ('SELECT * FROM CompanyDetails WHERE ContactID = ?', ()),
+                 ('SELECT * FROM PersonDetails WHERE ContactID = ?', ()),
+                 ('SELECT TypeKey FROM ContactTypeLinks WHERE ContactID = ? ORDER BY TypeKey', ()),
+                 ('SELECT RoleKey FROM PersonRoles WHERE ContactID = ? ORDER BY RoleKey', ())],
+}
 
 
 def reference_texts(conn, checks):
@@ -349,6 +377,16 @@ class _CoreMixin:
         finally:
             if own is not None:
                 own.close()
+
+    def record_state(self, table, record_id, conn=None):
+        """Der Änderungsstand (``row_state``) des Datensatzes ``record_id`` aus ``table`` (einer Tabelle von ``RECORD_ROWS``) – ``None``, wenn es ihn nicht gibt (ohne ID: die
+        Maske eines neuen). ``conn``: die Verbindung der laufenden Transaktion."""
+        if record_id is None:
+            return None
+        with self._reading(conn) as reader:
+            first, *details = [state_rows(reader.execute(sql, (record_id,)), skip) for sql, skip in RECORD_ROWS[table]]
+        return row_state([*first, *(row for rows in details for row in ((), *rows))]) if first else None
+
     @staticmethod
     def _minor_opt(value):
         """to_minor, aber None bleibt None (fuer optionale Geldspalten)."""

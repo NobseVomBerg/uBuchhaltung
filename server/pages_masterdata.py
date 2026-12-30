@@ -159,9 +159,8 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
                              for rate in sorted(set(article_rates) | {Decimal(0), Decimal(7), Decimal(19)}))
 
     # Artikel zum Bearbeiten laden
-    edit_article = None
-    if edit_article_id:
-        edit_article = db.get_article_by_id(edit_article_id)
+    state = db.record_state('Articles', edit_article_id)            # vor allem, was die Maske anzeigt (``masks.state_field``)
+    edit_article = db.get_article_by_id(edit_article_id) if edit_article_id else None
 
     s = Header1('masterdata')
     submenu = '<a href="/masterdata">Stammdaten</a> -> <span class="activePage">📦 Artikel</span>'
@@ -233,7 +232,7 @@ def PageArticles(db: Database, edit_article_id=None, error=None):
     )
     active_checked = 'checked' if ea_active else ''
     id_row = (f'<tr><td>ID:</td><td style="color:#666;">{edit_article[0]}'
-              f'<input type="hidden" name="id" value="{edit_article[0]}"></td></tr>'
+              f'<input type="hidden" name="id" value="{edit_article[0]}">{masks.state_field(state)}</td></tr>'
               if edit_article else '')
     if edit_article:
         action_buttons = (
@@ -382,6 +381,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
     Hinweis mit dem Knopf „Standardkonten ergänzen“; die Seite liest dafür nur. ``added``: die Zahl aus ``?added=`` nach
     dem Ergänzen (nur als ganze Zahl gelesen), die Seite meldet sie mit festem Text.
     """
+    state = db.record_state('ChartOfAccounts', edit_id)             # vor allem, was die Maske anzeigt (``masks.state_field``)
     rows = db.fetch_chart_of_accounts()
     missing_box = _missing_standard_box(db.missing_standard_accounts())
 
@@ -450,7 +450,7 @@ def PageSkr(db: Database, edit_id=None, copy_from_id=None, msg=None, msg_type='i
         msg, msg_type = _added_flash(added)
     s += message(msg, msg_type or 'info')
 
-    id_row = (f'<input type="hidden" name="id" value="{edit_skr[0]}">' if is_existing else '')
+    id_row = (f'<input type="hidden" name="id" value="{edit_skr[0]}">{masks.state_field(state)}' if is_existing else '')
 
     # Das Formular umschließt beide Kästen: Was in einem Kasten beginnt und im nächsten endet, verliert seine Felder, wenn der Stift es einsetzt
     if is_existing:
@@ -600,6 +600,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
     rows = db.fetch_accounts()
     # Accounts (SELECT *): [0]ID [1]Name [2]Inhaber [3]IBAN [4]BIC [5]Bank
     #                      [6]IsCash [7]Konto im Kontenrahmen (SKRAccount) [8]BusinessOnly (reines Geschäftskonto)
+    state = db.record_state('Accounts', edit_id)                    # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit_acc = db.get_account_by_id(edit_id) if edit_id is not None else None
     is_cash  = bool(edit_acc and edit_acc[6] == 1)
     chart_names = _chart_names(db)
@@ -625,7 +626,7 @@ def PageBankAccounts(db: Database, edit_id=None, error=None):
         form_title = "Bankkonto bearbeiten" if not is_cash else "Kasse-Konto bearbeiten" if kind == 'Kasse' else f"{kind} bearbeiten"
     else:
         form_title = "Neues Bankkonto"
-    id_row = (f'<input type="hidden" name="id" value="{edit_acc[0]}">' if edit_acc else '')
+    id_row = (f'<input type="hidden" name="id" value="{edit_acc[0]}">{masks.state_field(state)}' if edit_acc else '')
 
     if edit_acc:
         action_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
@@ -727,6 +728,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
 
     # NumberRange: [0]ID [1]Type [2]Year [3]Letter [4]Prefix [5]CurrentNumber
     #              [6]Description [7]NumberFormat
+    state = db.record_state('NumberRanges', edit_id)                # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit_nr = db.get_number_range_by_id(edit_id) if edit_id is not None else None
     outlook = db.number_range_outlook()
 
@@ -771,8 +773,8 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         preview = (f'<p class="muted">{resting}</p>' if not in_use else
                    f'<p class="muted">Nächste Nummer wird sein: <strong>{_html.escape(next_formatted)}</strong></p>' if next_formatted else '')
         # ``loaded_number``: der Zähler, den diese Seite zeigt – geschrieben wird er nur, wenn der Nutzer ihn ändert (er kann inzwischen weitergezählt haben)
-        id_row = (f'<input type="hidden" name="id" value="{edit_nr[0]}">'
-                  f'<input type="hidden" name="loaded_number" value="{_html.escape(str(nr_curnum))}">')
+        id_row = (f'<input type="hidden" name="id" value="{edit_nr[0]}">{masks.state_field(state)}'
+                  f'<input type="hidden" name="loaded_number" value="{_html.escape(str(nr_curnum))}" autocomplete="off">')
         action_buttons = ('<input type="submit" value="Aktualisieren" class="coloredButton btn-sm bg-green">'
                           f'<button type="button" {on("click", "appGo", "/masterdata/numberranges")} class="coloredButton btn-sm bg-gray">← Abbrechen</button>')
     else:
@@ -801,7 +803,7 @@ def PageNumberRanges(db: Database, edit_id=None, err=None):
         <h2>{form_title}</h2>
         {legend}
         {preview}
-        <form method="POST" action="/masterdata/numberranges/update">
+        <form method="POST" action="/masterdata/numberranges/update" data-once>
             {id_row}
             <table class="form-table">
                 {type_field}

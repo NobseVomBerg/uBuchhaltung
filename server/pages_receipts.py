@@ -228,7 +228,7 @@ def PageReceipts(db: Database, date_from=None, date_to=None, err=None, msg=None,
             <div class="rectRounded">
                 <h2 id="receiptFormTitle">Neuer Beleg</h2>
                 <form method="POST" action="/add_receipt" id="receiptForm" data-once>
-                    <input type="hidden" name="id" id="editId" value="">
+                    <input type="hidden" name="id" id="editId" value="" autocomplete="off">
     '''
     s += masks.id_field() + masks.state_field(None) + _period_fields((date_from, date_to))
     # Der Vorschlag folgt der Formatvorlage des Nummernkreises (frei eintippbar): maskieren. Das versteckte Feld hält ihn fest:

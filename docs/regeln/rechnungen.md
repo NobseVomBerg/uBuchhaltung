@@ -616,7 +616,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   „keine neuen Nummern“ (`number_range_outlook`; „Nächste Nr.“ ist die Nummer, die wirklich kommt).
 - **Das Formular eines Kreises** (`handle_update_number_range`) schreibt den Zähler nur, wenn der Nutzer ihn geändert hat (`loaded_number` ist der Stand beim
   Öffnen): Ein älteres Fenster setzt ihn sonst zurück, und Nummern kämen doppelt. Hat er seither weitergezählt und soll geändert werden, lehnt es ab, ebenso ein leeres Feld. Einen Kreis,
-  den es schon gibt (`NumberRangeExists`), meldet die Seite und öffnet ihn.
+  den es schon gibt (`NumberRangeExists`), meldet die Seite. Alles andere vergleicht der Änderungsstand (`oberflaeche.md`); der Zähler gehört nicht dazu.
 - **Leerraum außen gehört zu keiner Nummer:** Das Speichern schneidet ihn ab, und ein Kreis bildet und erkennt seine Nummern ohne ihn (`_apply_number_format`, `_number_in_range`), auch die der Belege.
   Der Zusatz im Kreis bleibt, wie er eingegeben ist: Steht er vor der Nummer, trennt sein Leerzeichen.
 - **War die Rechnung schon einmal versendet** (`Database.was_sent_before`), ist die Nummer auch im Entwurf gesperrt (409; Feld

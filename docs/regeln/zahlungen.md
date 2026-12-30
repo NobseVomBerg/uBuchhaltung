@@ -354,7 +354,7 @@
 - **Abzeichen „Rechnung?“** an einer offenen Bankbewegung ohne Kind in der Buchungsliste, zu der die Übersicht einen Vorschlag hat (Titel „Passt zur offenen Rechnung <Nr>“, Nummer maskiert): nur ein Hinweis, auch nach
   `refreshTable()`. Die Übersicht wird EINMAL je Seite gelesen (`PAY_BADGE_LIMIT` = 500 Paare; der Kasten zeigt davon die ersten `PAY_SUGGEST_LIMIT`). Scheitert die Abfrage: kein Kasten, keine Abzeichen, die Seite steht (Fehler im Server-Log).
 - **Fehlerweg der Maske:** Scheitert die Zuordnung nach dem Speichern, bleibt der Nutzer bei der Buchung (303 auf
-  `/transactions/edit?id=<ID>&err=…`, `PAYMENT_NOT_ASSIGNED`).
+  `/transactions/edit?id=<ID>&msg=…`, `PAYMENT_NOT_ASSIGNED`; nicht `err=`: Das hieße „nichts gespeichert“, `oberflaeche.md`).
 - Bekannte Grenzen: nur voller Skonto-Rest, andere Teilbeträge nicht; Umbruch der Bank mitten in der Nummer ist kein Treffer; Rechnung mit
   nötiger Erlöskonto-Wahl lässt sich im Kasten nicht zuordnen; vorgeschlagen wird auch eine Bewegung, deren Bankkonto kein Konto im
   Kontenrahmen hat (der Klick meldet es).

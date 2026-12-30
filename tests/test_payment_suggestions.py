@@ -20,7 +20,7 @@ Die Seite schlägt jetzt vor, was zusammengehört – **es wird nur vorgeschlage
   Zeile bleibt);
 * die Maske einer Bankbewegung (Vorschläge zuerst in der Auswahl „Rechnung“, gewählt bleibt „-- Keine Rechnung --“, „Übernehmen“ setzt nur den Wert;
   neue Buchung und Vorbelegung ``from_invoice`` bleiben, wie sie waren; öffnen und unverändert speichern ändert nichts);
-* der Fehlerweg: Schlägt die Zuordnung nach dem Speichern fehl, bleibt der Nutzer bei der Buchung (``/transactions/edit?id=…&err=…``);
+* der Fehlerweg: Schlägt die Zuordnung nach dem Speichern fehl, bleibt der Nutzer bei der Buchung (``/transactions/edit?id=…&msg=…``);
 * die Rechnungsseite („Vorhandene Buchung verknüpfen“: Vorschläge zuerst, Begründung klein unter dem Auftraggeber, der Haken bei gleichem Betrag bleibt);
 * **Skonto (2.9.0, ganz unten):** Die Abfrage der offenen Rechnungen liest die Angaben, die über ein Skonto entscheiden (``skonto_open_minor``, ``skonto_limit_minor``); der Betrag nach Abzug
   des Skontos ist mit dem Kunden ein Vorschlag (``suggestion.skonto``); eine Rechnung ohne Skonto, mit einer Gruppe oder einem Kopfsatz ohne Skonto-Konto (nicht 19, 7 und 0 %), mit einem Erlöskonto der
@@ -873,10 +873,11 @@ def test_assign_calls_the_existing_route_with_both_ids_and_no_amount_and_loads_t
     ('?from=2026-01-01&to=2026-12-31&err=Alte+Meldung', '/transactions?from=2026-01-01&to=2026-12-31'),   # eine alte Meldung fällt weg, der Zeitraum bleibt
     ('?err=Die+Zahlung+konnte+nicht+zugeordnet+werden.', '/transactions'),                              # nur ``err``: keine Query, kein ``?``
     ('?err=a&from=2026-01-01&err=b', '/transactions?from=2026-01-01'),                                  # jedes ``err``
+    ('?id=7&msg=Die+Buchung+ist+gespeichert', '/transactions?id=7'),                                    # auch der Hinweis nach dem Speichern einer Buchung
     ('?acct=1&acct=2&err=x&to=2026-12-31', '/transactions?acct=1&acct=2&to=2026-12-31'),                # eine Liste (wiederholter Schlüssel) bleibt, auch die Reihenfolge
     ('?error=x&errx=1&xerr=2&from=2026-01-01', '/transactions?error=x&errx=1&xerr=2&from=2026-01-01'),   # nur der Schlüssel ``err`` selbst, nicht ähnliche
     ('?note=%C3%A4%C3%B6&err=x', '/transactions?note=%C3%A4%C3%B6'),                                    # Umlaute bleiben prozentkodiert
-], ids=['ohne-Adresse', 'ohne-err', 'mit-err', 'nur-err', 'zwei-err', 'Liste', 'ähnliche-Schlüssel', 'Umlaute'])
+], ids=['ohne-Adresse', 'ohne-err', 'mit-err', 'nur-err', 'zwei-err', 'Hinweis', 'Liste', 'ähnliche-Schlüssel', 'Umlaute'])
 def test_after_success_the_page_loads_again_at_its_path_and_query_without_err(search, target):
     calls = run_script({'data': {'success': True}, 'search': search})
     assert calls['navigations'] == [target] and calls['reload'] == 0 and calls['msg'] == []
@@ -1415,8 +1416,8 @@ def test_a_failing_assignment_keeps_the_user_at_the_booking_with_the_reason(tmp_
     status, location = failing_save(tmp_db, w)
     assert status == 303
     path, _, query = location.partition('?')
-    assert path == '/transactions/edit' and query.startswith(f'id={w["first"]}&err=')
-    err = query.split('&err=', 1)[1]
+    assert path == '/transactions/edit' and query.startswith(f'id={w["first"]}&msg=')
+    err = query.split('&msg=', 1)[1]
     assert re.fullmatch(r'[A-Za-z0-9%_.~-]+', err)                                       # prozentkodiert, nichts Rohes (``quote(…, safe='')``)
     text = urllib.parse.unquote(err)
     reason = text.split(': ', 1)[1]
@@ -1435,7 +1436,7 @@ def test_a_failing_assignment_of_an_unexpected_kind_names_the_fixed_sentence(tmp
     post['invoice_id'] = [str(w['one'])]
     status, location = handle_add_transaction(tmp_db, post)
     assert status == 303 and 'geheimer' not in urllib.parse.unquote(location)
-    assert urllib.parse.unquote(location.split('&err=', 1)[1]) == PAYMENT_NOT_ASSIGNED.format(reason='Die Zahlung konnte nicht zugeordnet werden.')
+    assert urllib.parse.unquote(location.split('&msg=', 1)[1]) == PAYMENT_NOT_ASSIGNED.format(reason='Die Zahlung konnte nicht zugeordnet werden.')
 
 
 def test_the_mask_page_shows_the_reason_over_http(server_port, auto_login):
@@ -1444,15 +1445,15 @@ def test_the_mask_page_shows_the_reason_over_http(server_port, auto_login):
     status, location = failing_save(db, w)
     page = get(server_port, location)
     assert (status, page.status) == (303, 200)
-    text = urllib.parse.unquote(location.split('&err=', 1)[1])
+    text = urllib.parse.unquote(location.split('&msg=', 1)[1])
     assert shown_message(page.text) == [text, 'error']
     assert f'name="transaction_id" value="{w["first"]}"' in page.text and 'Geänderter Text' in page.text      # die Maske der Buchung, nicht die Rechnungsseite
 
 
 def test_a_hostile_reason_in_the_address_stays_text_and_the_page_keeps_its_structure(server_port, auto_login):
     w = a_world(auto_login.db)
-    benign = get(server_port, f'/transactions/edit?id={w["first"]}&err=Normale+Meldung')
-    hostile = get(server_port, f'/transactions/edit?id={w["first"]}&err={urllib.parse.quote(HOSTILE, safe="")}')
+    benign = get(server_port, f'/transactions/edit?id={w["first"]}&msg=Normale+Meldung')
+    hostile = get(server_port, f'/transactions/edit?id={w["first"]}&msg={urllib.parse.quote(HOSTILE, safe="")}')
     assert hostile.status == 200
     assert_same_structure(hostile.text, benign.text)
     assert '</script><img' not in hostile.text

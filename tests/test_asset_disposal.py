@@ -202,7 +202,7 @@ def test_proceeds_can_be_corrected_where_the_dates_already_contradict_each_other
 
 def test_an_older_window_does_not_replace_a_disposal(world):
     asset = asset_of(world)
-    state = world.db.asset_state(asset)
+    state = world.db.record_state('Assets', asset)
     world.db.sell_asset(asset, '2026-06-30', 100, loaded_state=state)
     with pytest.raises(RecordChanged):
         world.db.sell_asset(asset, '2025-06-30', 0, loaded_state=state)
@@ -245,11 +245,11 @@ def test_an_active_asset_that_still_has_a_disposal_loses_it_when_saved_as_active
 
 def test_a_mask_from_before_the_disposal_does_not_take_it_back(world):
     asset = asset_of(world)
-    state = world.db.asset_state(asset)
+    state = world.db.record_state('Assets', asset)
     save(world, asset, 'active', loaded_state=state)                                            # unverändert: derselbe Stand
     world.db.sell_asset(asset, '2026-03-15', 100)
     with pytest.raises(RecordChanged):
         save(world, asset, 'active', loaded_state=state)
     assert disposal(world, asset) == ('sold', '2026-03-15', to_minor(100))
-    save(world, asset, 'active', loaded_state=world.db.asset_state(asset))
-    assert disposal(world, asset) == ('active', None, None) and world.db.asset_state(asset) == state and world.db.asset_state(99999) is None
+    save(world, asset, 'active', loaded_state=world.db.record_state('Assets', asset))
+    assert disposal(world, asset) == ('active', None, None) and world.db.record_state('Assets', asset) == state and world.db.record_state('Assets', 99999) is None

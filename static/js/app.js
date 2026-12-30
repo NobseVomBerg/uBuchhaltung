@@ -73,7 +73,7 @@ function appFields(form) {
   Array.from(new FormData(form)).forEach(function(field) { fields.append(field[0], String(field[1]).replace(/\r\n?|\n/g, '\r\n')); });
   return fields;
 }
-/* Ein Formular abschicken, ohne die Seite zu verlassen: Lehnt der Server ab (mit einem Satz oder mit error= in der Adresse), steht sein Satz als Meldung da
+/* Ein Formular abschicken, ohne die Seite zu verlassen: Lehnt der Server ab (mit einem Satz oder mit error= oder err= in der Adresse), steht sein Satz als Meldung da
    und die Eingaben bleiben – ebenso, wenn die Anmeldung abgelaufen oder der Server nicht erreichbar ist. Nimmt er an, geht es zu der Seite, auf die er leitet.
    Solange eine Antwort aussteht, schickt ein zweiter Klick nichts. Hat die Maske schon gespeichert („Zurück“ im Browser), nimmt der
    Server sie nicht noch einmal an (409, server/masks.py): Dann entscheidet der Nutzer, ob aus ihr noch ein Eintrag entstehen soll. */
@@ -99,11 +99,12 @@ function appSubmit(form, submitter) {
         throw appReadable(response.status >= 400 && response.status < 500 ? 'Der Server hat die Eingaben nicht angenommen (Status ' + response.status + ').'
           : 'Der Server hat unerwartet geantwortet (Status ' + response.status + ')' + check);
       }
-      var refusal = new URL(answer.location, window.location.href).searchParams.get('error');
+      var target = new URL(answer.location, window.location.href), refusal = target.searchParams.get('error') || target.searchParams.get('err');
       if (refusal) throw appReadable(refusal);
-      /* Ist das Ziel dieselbe Adresse, ersetzt der Browser den Eintrag im Verlauf: Dann führt kein „Zurück“ zu dieser Maske */
-      var state = form.elements['loaded_state'], target = new URL(answer.location, window.location.href).href;
-      if (state && state.value && target !== window.location.href) history.replaceState(Object.assign({}, history.state, {appSaved: true}), '');
+      /* Der Datensatz der Maske ist geändert – außer ein Knopf hat aus ihr einen neuen gemacht („Als neu anlegen“). Ist das Ziel dieselbe Adresse, ersetzt der Browser den
+         Eintrag im Verlauf: Dann führt kein „Zurück“ zu dieser Maske */
+      var state = form.elements['loaded_state'];
+      if (state && state.value && action === form.action && target.href !== window.location.href) history.replaceState(Object.assign({}, history.state, {appSaved: true}), '');
       window.location.href = answer.location;
     });
   }).catch(function(error) {

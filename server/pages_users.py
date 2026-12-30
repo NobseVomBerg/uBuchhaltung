@@ -121,7 +121,7 @@ def PageUsers(current_user, users, csrf, error_msg=None, info_msg=None, auto_log
     # ── Neuen Benutzer anlegen ───────────────────────────────────────────────
     s += '<div class="rectRounded">'
     s += '<h2>Neuen Benutzer anlegen</h2>'
-    s += f'''<form method="POST" action="/users/create">
+    s += f'''<form method="POST" action="/users/create" data-once>
         <input type="hidden" name="csrf" value="{csrf}">
         <table class="form-table">
           <tr><td>Benutzer:</td><td><input type="text" name="username" required placeholder="3–32 Zeichen: A–Z a–z 0–9 _ -"></td></tr>

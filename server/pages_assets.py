@@ -182,7 +182,7 @@ def PageAssets(db: Database, status_filter='', edit_id=None, new_parent_id=None,
     s += Header3(filter_html)
 
     # ── Rechte Spalte: Formular (+ Detail-Blöcke bei Auswahl) ──
-    state = db.asset_state(edit_id) if edit_id is not None else None            # vor allem, was die Maske anzeigt (``masks.state_field``)
+    state = db.record_state('Assets', edit_id)              # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit_asset = db.get_asset_by_id(edit_id) if edit_id is not None else None
     parent_asset = db.get_asset_by_id(new_parent_id) if new_parent_id is not None else None
 
@@ -425,7 +425,7 @@ def _book_depr_form(asset_id, year, coa_rows, asset_coa=None, method=''):
     coa_options = options(shown, expense_coa)
     button = f'<button type="button" {on("click", "appToggle", form_id)} style="font-size:0.85em; padding:2px 8px;">AfA buchen</button>'
     return button, f'''<tr class="planForm"><td colspan="{PLAN_COLUMNS}"><div id="{form_id}" style="display:none">
-            <form method="POST" action="/assets/depreciate">
+            <form method="POST" action="/assets/depreciate" data-once>
                 <input type="hidden" name="asset_id" value="{asset_id}">
                 <input type="hidden" name="year" value="{year}">
                 <table class="form-table" style="font-size:0.85em;">
@@ -460,7 +460,7 @@ def _coa_options(rows, selected):
 
 
 def _asset_form(db: Database, asset=None, parent_asset=None, state=None):
-    """Render-Block: Anlage-Formular (Neu/Bearbeiten) für die rechte Spalte. ``state``: der Änderungsstand der Anlage (``Database.asset_state``), gelesen vor ihr."""
+    """Render-Block: Anlage-Formular (Neu/Bearbeiten) für die rechte Spalte. ``state``: der Änderungsstand der Anlage (``Database.record_state``), gelesen vor ihr."""
     categories = db.fetch_asset_categories()
     suppliers = {c[0]: c for c in db.fetch_contacts(contact_type='supplier') + db.fetch_contacts(contact_type='other')}
     if asset and asset[12] and asset[12] not in suppliers:                 # der gespeicherte Lieferant steht immer zur Wahl, auch wenn der Kontakt keiner mehr ist
@@ -634,6 +634,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
 
     # AssetCategories (SELECT *): [0]ID [1]Name [2]UsefulLifeYears
     #                             [3]DepreciationMethod [4]COA_ID [5]Notes
+    state = db.record_state('AssetCategories', edit_category_id)            # vor allem, was die Maske anzeigt (``masks.state_field``)
     edit_cat = db.get_asset_category_by_id(edit_category_id) if edit_category_id else None
 
     s = Header1('masterdata')
@@ -657,7 +658,7 @@ def PageAssetCategories(db: Database, edit_category_id=None, err=None):
 
     coa_options = _coa_options(coa_rows, ec_coa)
 
-    id_row = (f'<input type="hidden" name="category_id" value="{_esc(edit_cat[0])}">'
+    id_row = (f'<input type="hidden" name="category_id" value="{_esc(edit_cat[0])}">{masks.state_field(state)}'
               if edit_cat else '')
 
     if edit_cat:

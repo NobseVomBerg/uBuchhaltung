@@ -446,7 +446,7 @@ def test_a_changed_counter_on_an_older_form_is_refused_and_the_page_shows_the_ne
     code, location = handlers.handle_update_number_range(db, form)
     path, query = error_of(location)
     assert (code, path, query['id']) == (303, f'{PAGE}/edit', str(rid))
-    assert query['err'] == 'Der Zählerstand hat sich inzwischen geändert (jetzt 13). Es ist nichts gespeichert.'
+    assert query['err'] == 'Der Zählerstand hat sich inzwischen geändert (jetzt 13). Bitte die Seite neu laden – nichts wurde gespeichert.'
     assert db.get_number_range_by_id(rid) == before
     assert Dom(PageNumberRanges(db, rid)).one('input', name='current_number')['value'] == '13'
 

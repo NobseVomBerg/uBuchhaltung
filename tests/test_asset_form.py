@@ -32,6 +32,7 @@ from tests.http_client import get, post
 from tests.page_js import NO_NODE, NODE, use_page
 
 FORM = {'name': 'Fräse', 'purchase_date': '2026-02-10', 'purchase_price': '20000', 'useful_life_years': '5', 'depreciation_method': 'degressive', 'degressive_rate': ''}
+ASSET_CHANGED = 'Diese Anlage wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte die Seite neu laden – nichts wurde gespeichert.'
 OLD_FORM = {name: value for name, value in FORM.items() if name != 'degressive_rate'}               # die Maske von vor der Umstellung kennt keinen Satz
 
 
@@ -115,7 +116,7 @@ def test_an_older_window_does_not_take_a_disposal_back(site):
     assert refusal(site.send('/assets/update', older)) is None
     site.send('/assets/sell', {'asset_id': asset, 'sale_date': '2026-05-10', 'sale_price': '1500'})
     before = row_of(db, asset)
-    assert refusal(site.send('/assets/update', {**older, 'notes': 'neu'})) == handlers.ASSET_CHANGED and row_of(db, asset) == before and before['Status'] == 'sold'
+    assert refusal(site.send('/assets/update', {**older, 'notes': 'neu'})) == ASSET_CHANGED and row_of(db, asset) == before and before['Status'] == 'sold'
     assert refusal(edited(site, asset, notes='neu')) is None and row_of(db, asset) == {**before, 'Notes': 'neu'}
 
 
@@ -127,7 +128,7 @@ def test_a_mask_without_a_state_does_not_take_a_disposal_back(site):
     assert refusal(site.send('/assets/update', {**older, 'notes': 'eins'})) is None
     db.sell_asset(asset, '2026-05-10', 1500)
     before = row_of(db, asset)
-    assert refusal(site.send('/assets/update', {**older, 'notes': 'zwei'})) == handlers.ASSET_CHANGED and row_of(db, asset) == before
+    assert refusal(site.send('/assets/update', {**older, 'notes': 'zwei'})) == ASSET_CHANGED and row_of(db, asset) == before
     assert refusal(site.send('/assets/update', {**older, 'notes': 'zwei', 'status': 'sold'})) is None and row_of(db, asset) == {**before, 'Notes': 'zwei'}
 
 
@@ -136,7 +137,7 @@ def test_an_older_window_does_not_replace_a_disposal(site):
     older = {name: values[0] for name, values in form_fields(site.page(f'/assets/view?id={asset}'), '/assets/sell').items()}
     assert refusal(site.send('/assets/sell', {**older, 'sale_date': '2026-05-10', 'sale_price': '1500'})) is None
     before = row_of(site.db, asset)
-    assert refusal(site.send('/assets/sell', {**older, 'sale_date': '2026-03-10', 'sale_price': '0'})) == handlers.ASSET_CHANGED and row_of(site.db, asset) == before
+    assert refusal(site.send('/assets/sell', {**older, 'sale_date': '2026-03-10', 'sale_price': '0'})) == ASSET_CHANGED and row_of(site.db, asset) == before
 
 
 @NO_NODE
@@ -147,20 +148,20 @@ def test_a_refused_disposal_keeps_what_was_entered(site):
         await fetch('/assets/update', {method: 'POST', body: new URLSearchParams({...fields('asset_form'), name: 'Drehbank'})});
         form.elements['sale_date'].value = '2026-05-10'; form.elements['sale_price'].value = '1500'; await submit(form); out.message = message(); out.form = fields(form);
     """)
-    assert (out['message'], out['form']['sale_price'], out['went']) == (handlers.ASSET_CHANGED, '1500', []) and row_of(site.db, asset)['Status'] == 'active'
+    assert (out['message'], out['form']['sale_price'], out['went']) == (ASSET_CHANGED, '1500', []) and row_of(site.db, asset)['Status'] == 'active'
 
 
 def test_a_page_never_shows_older_values_than_its_state(site, monkeypatch):
     asset = machine(site.db)
-    read, seen = Database.asset_state, []
+    read, seen = Database.record_state, []
 
     def reading(self, *args):                                                                 # unmittelbar bevor die Seite den Stand liest, speichert ein anderes Fenster
         if not seen:
             seen.append(execute(site.db, "UPDATE Assets SET Name = 'Drehbank'"))
         return read(self, *args)
-    monkeypatch.setattr(Database, 'asset_state', reading)
+    monkeypatch.setattr(Database, 'record_state', reading)
     shown = mask(site, asset)
-    assert (shown['name'], shown['loaded_state']) == ('Drehbank', site.db.asset_state(asset))
+    assert (shown['name'], shown['loaded_state']) == ('Drehbank', site.db.record_state('Assets', asset))
 
 
 @NO_NODE
@@ -171,7 +172,7 @@ def test_a_refused_older_window_keeps_what_was_entered(site):
         await fetch('/assets/update', {method: 'POST', body: new URLSearchParams({...fields(form), name: 'Drehbank'})});
         form.elements['notes'].value = 'viel Text'; await submit(form); out.message = message(); out.notes = fields(form).notes;
     """)
-    assert (out['message'], out['notes'], out['went']) == (handlers.ASSET_CHANGED, 'viel Text', []) and row_of(site.db, asset)['Name'] == 'Drehbank'
+    assert (out['message'], out['notes'], out['went']) == (ASSET_CHANGED, 'viel Text', []) and row_of(site.db, asset)['Name'] == 'Drehbank'
 
 
 def test_the_browser_lets_every_stored_value_pass(site):
@@ -481,12 +482,12 @@ def test_the_page_shows_a_disposal_and_corrects_it(site):
     asset = machine(site.db, depreciation_method='linear')
     page = site.page(f'/assets/view?id={asset}')
     assert 'Anlage verkaufen / Abgang buchen' in page
-    assert form_fields(page, '/assets/sell') == {'asset_id': [str(asset)], 'loaded_state': [site.db.asset_state(asset)], 'sale_date': [''], 'sale_price': ['0.00']}
+    assert form_fields(page, '/assets/sell') == {'asset_id': [str(asset)], 'loaded_state': [site.db.record_state('Assets', asset)], 'sale_date': [''], 'sale_price': ['0.00']}
 
     assert refusal(site.send('/assets/sell', {'asset_id': asset, 'sale_date': '2026-05-10', 'sale_price': '9000.5'})) is None
     page = site.page(f'/assets/view?id={asset}')
     assert 'Verkauft am 10.05.2026 für 9.000,50 €, Restbuchwert 18.666,67 €.' in page              # Februar bis Mai: 4 × 333,33 €
-    assert form_fields(page, '/assets/sell') == {'asset_id': [str(asset)], 'loaded_state': [site.db.asset_state(asset)], 'sale_date': ['2026-05-10'], 'sale_price': ['9000.50']}
+    assert form_fields(page, '/assets/sell') == {'asset_id': [str(asset)], 'loaded_state': [site.db.record_state('Assets', asset)], 'sale_date': ['2026-05-10'], 'sale_price': ['9000.50']}
 
     assert refusal(site.send('/assets/sell', {'asset_id': asset, 'sale_date': '2026-06-10', 'sale_price': '0'})) is None
     assert 'Abgang am 10.06.2026 ohne Erlös, Restbuchwert 18.333,33 €.' in site.page(f'/assets/view?id={asset}')
@@ -523,7 +524,7 @@ def test_a_sale_with_unknown_proceeds_is_shown_as_such(site):
     page = site.page(f'/assets/view?id={asset}')
     assert 'Verkauft am 10.05.2026, Erlös nicht bekannt, Restbuchwert 18.666,67 €.' in page
     form = {name: values[0] for name, values in form_fields(page, '/assets/sell').items()}
-    assert form == {'asset_id': str(asset), 'loaded_state': site.db.asset_state(asset), 'sale_date': '2026-05-10', 'sale_price': ''}
+    assert form == {'asset_id': str(asset), 'loaded_state': site.db.record_state('Assets', asset), 'sale_date': '2026-05-10', 'sale_price': ''}
     assert refusal(site.send('/assets/sell', {**form, 'sale_date': '2026-06-10'})) is None
     assert [row_of(site.db, asset)[name] for name in ('Status', 'SaleDate', 'SalePrice')] == ['sold', '2026-06-10', None]
 

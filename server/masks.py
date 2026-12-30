@@ -11,7 +11,7 @@ entschieden ist, ob die erste gespeichert hat. Eine Ablehnung verbraucht die Mas
 Gemerkt wird im Speicher des Prozesses, höchstens ``MASKS_KEPT`` gespeicherte Masken je Benutzer: Nach einem Neustart des Servers gilt jede Maske als neu.
 
 **Ändern:** Die Maske eines vorhandenen Datensatzes trägt seinen Änderungsstand (``state_field``, ``db.core.row_state``; im JSON ``loadedState``). Beim Speichern
-vergleicht ihn die Datenbankschicht unter der Schreibsperre mit dem gespeicherten: Steht der Datensatz anders da, ist nichts gespeichert, und die Maske sagt es.
+vergleicht ihn die Datenbankschicht unter der Schreibsperre mit dem gespeicherten: Steht der Datensatz anders da, ist nichts gespeichert, und die Maske sagt es (``if_unchanged``).
 """
 import collections
 import contextlib
@@ -21,6 +21,7 @@ import secrets
 import threading
 
 import userctx
+from db.core import RecordChanged, changed_text
 
 FIELD = 'mask_id'
 STATE = 'loaded_state'
@@ -109,13 +110,9 @@ def _saved(answer):
     return status == 303 and not _REFUSED.search(location)
 
 
-def once_per_mask(handler=None, *, saved=_saved):
-    """Ein Formular-Handler ``(db, post_data) -> (Status, Text)``, der je Maske höchstens einmal anlegt: Dieselbe Maske noch einmal ist 409 ``MASK_USED``. ``saved`` sagt, ob
-    eine Antwort „gespeichert“ heißt – sonst: eine Weiterleitung ohne Meldung (``err=``, ``error=``). Ohne das Feld gibt es nichts wiederzuerkennen, eine Kennung in
-    anderer Form ist 400."""
-    if handler is None:
-        return functools.partial(once_per_mask, saved=saved)
-
+def once_per_mask(handler):
+    """Ein Formular-Handler ``(db, post_data) -> (Status, Text)``, der je Maske höchstens einmal anlegt: Dieselbe Maske noch einmal ist 409 ``MASK_USED``. „Gespeichert“ heißt
+    eine Weiterleitung, die keine Ablehnung nennt (``err=``, ``error=``). Ohne das Feld gibt es nichts wiederzuerkennen, eine Kennung in anderer Form ist 400."""
     @functools.wraps(handler)
     def wrapped(db, post_data):
         if FIELD not in post_data:
@@ -126,7 +123,21 @@ def once_per_mask(handler=None, *, saved=_saved):
 
         def save():
             answer = handler(db, post_data)
-            return answer, saved(answer)
+            return answer, _saved(answer)
         answer, before = save_once(mask_id, save)
         return (409, MASK_USED) if before else answer
     return wrapped
+
+
+def if_unchanged(what):
+    """Ein Formular-Handler ``(db, post_data) -> (Status, Text)``, der einen vorhandenen Datensatz ändert: Zeigt die Maske einen älteren Stand als den gespeicherten
+    (``RecordChanged``), ist es 400 mit dem Satz dazu. ``what``: „Dieser Beleg“."""
+    def decorate(handler):
+        @functools.wraps(handler)
+        def wrapped(db, post_data):
+            try:
+                return handler(db, post_data)
+            except RecordChanged:
+                return 400, changed_text(what)
+        return wrapped
+    return decorate

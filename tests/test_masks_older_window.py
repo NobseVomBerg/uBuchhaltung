@@ -37,8 +37,8 @@ from tests.http_client import get, own_origin, post, send
 from tests.invoice_world import build_world, make_payload, run_sql, save
 from tests.test_mixed_tax_mask import page_of
 
-BOOKING_CHANGED = 'Diese Buchung wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
-RECEIPT_CHANGED = 'Dieser Beleg wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
+BOOKING_CHANGED = 'Diese Buchung wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte die Seite neu laden – nichts wurde gespeichert.'
+RECEIPT_CHANGED = 'Dieser Beleg wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte die Seite neu laden – nichts wurde gespeichert.'
 INVOICE_CHANGED = 'Die Rechnung wurde inzwischen geändert – bitte die Seite neu laden.'
 QUOTE_CHANGED = 'Das Angebot wurde inzwischen geändert – bitte die Seite neu laden.'
 DAY = '2026-03-05'
@@ -329,6 +329,16 @@ def test_an_older_window_does_not_reset_the_number_of_a_receipt(tmp_db, read):
     assert dump(tmp_db) == stored and tmp_db.get_receipt_by_id(old[0])[1:3] != old[1:3]
 
 
+def test_a_receipt_that_is_gone_is_reported(tmp_db):
+    old = receipt(tmp_db)
+    form = receipt_form(state_on_page(tmp_db, old[0]), old)
+    tmp_db.delete_receipt(old[0])
+    stored = dump(tmp_db)
+    refused = handlers.handle_update_receipt(tmp_db, {name: [value] for name, value in {**form, 'info': 'neu'}.items()})
+    assert refused == (400, 'Diesen Beleg gibt es nicht (mehr). Es ist nichts gespeichert.') and dump(tmp_db) == stored
+    assert Dom(PageReceipts(tmp_db, None, None)).one('input', id='editId')['autocomplete'] == 'off'                 # wie der Stand (``masks.state_field``)
+
+
 def test_a_receipt_is_compared_under_the_write_lock(tmp_db, monkeypatch):
     old = receipt(tmp_db)
     form = receipt_form(state_on_page(tmp_db, old[0]), old)
@@ -494,7 +504,8 @@ def meanwhile(monkeypatch, name, change):
 
     def reading(self, *args, **kwargs):
         if not seen:
-            seen.append(change())
+            seen.append(True)                              # auch das Speichern liest den Stand
+            change()
         return read(self, *args, **kwargs)
     monkeypatch.setattr(Database, name, reading)
 

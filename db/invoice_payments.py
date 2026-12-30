@@ -38,6 +38,7 @@ from itertools import chain, combinations, islice, takewhile
 from money import PAID_RESIDUE, SCALE, to_minor, from_minor, prorate, round_minor, fmt_eur, is_covered, tax_from_gross
 from tax_groups import (MAX_RATE_BP, MIN_RATE_BP, RateGroupsMismatch, booked_fault, booking_rate, bp_pct, group_label, item_rate_of, mixed_groups,
                         pct_text, rate_pct, refund_pool, split_payment, split_skonto)
+from .core import changed_text
 from .dates import iso_day
 from .matching import (FORM_LIQUID_FIRST, FORM_PURPOSE_FIRST, FORM_TRANSFER, REVENUE_ACCOUNT_RANGE, bank_effect, is_bank_effective, receivables_covered,
                        settled_transit_coa_ids)
@@ -480,7 +481,7 @@ BANK_CHANGE_NO_NUMBER = ('Das gewählte Bankkonto hat kein Konto im Kontenrahmen
 BANK_CHANGE_SAME_ACCOUNT = ('Ein Buchungssatz dieser Bankbewegung ist ein Übertrag auf das gewählte Bankkonto – Konto und Gegenkonto wären '
                             'dasselbe. Bitte ein anderes Bankkonto wählen oder den Satz zuerst ändern.')
 # Das Bankkonto eines eigenständigen Buchungssatzes (``Database.save_entry_on_account``)
-ENTRY_CHANGED = 'Diese Buchung wurde inzwischen geändert (zum Beispiel in einem zweiten Fenster). Bitte neu öffnen – nichts wurde gespeichert.'
+ENTRY_CHANGED = changed_text('Diese Buchung')
 ENTRY_NO_ACCOUNT = 'Dieser Buchungssatz bewegt kein Geld auf einem Bankkonto – ihm lässt sich keines zuordnen.'
 ENTRY_ACCOUNT_CONFLICT = 'SKR-Konto und Bankkonto passen nicht zusammen. Bitte nur eines davon ändern.'
 ENTRY_SAME_ACCOUNT = 'Konto und Gegenkonto wären dasselbe Konto – so ein Satz bucht nichts. Bitte ein anderes Konto wählen.'

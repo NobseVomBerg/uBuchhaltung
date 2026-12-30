@@ -182,7 +182,7 @@ def PageSetup(db: Database) -> str:
       <br>
       <input type="submit" value="✅ Einrichtung abschließen" class="coloredButton bg-blue">
       &nbsp;&nbsp;
-      <a href="/">Später einrichten →</a>
+      <a href="/dashboard">Später einrichten →</a>
     </form>
   </div>
 </div>

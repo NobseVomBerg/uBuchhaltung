@@ -853,7 +853,7 @@ def test_update_path_names_the_missing_revenue_account(db, acct):
     status, location = handle_add_transaction(
         db, _post(transaction_id=bank, invoice_id=inv, account=acct, amount='116.00'))
 
-    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&err=')
+    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&msg=')
     assert db.get_invoice_payments(inv) == []
 
 
@@ -1487,7 +1487,7 @@ def test_update_path_names_the_reason_when_the_assignment_fails(db, acct):
     status, location = handle_add_transaction(
         db, _post(transaction_id=bank, invoice_id=inv, account=acct))
 
-    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&err=')
+    assert status == 303 and location.startswith(f'/transactions/edit?id={bank}&msg=')
     assert 'versendet' in location                       # der Grund steht in der Meldung
     assert db.get_invoice_payments(inv) == []
 
