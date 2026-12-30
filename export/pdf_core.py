@@ -26,7 +26,7 @@ import os
 import re
 import zlib
 
-from .pdf_text import WINANSI, printed_text
+from .pdf_text import WINANSI, accent_shifts, printed_text
 
 
 def safe_filename_component(text) -> str:
@@ -216,6 +216,10 @@ def load_image_xobject(path: str, max_width: int = 600, max_height: int = 320):
 
 # Schriftwahl oder ein gezeigter Text in einem Content-Operator; der Text ist maskiert (``escape_pdf_string``)
 _FONT_OR_TEXT = re.compile(r'/(F\d) (\S+) Tf|\(((?:[^()\\]|\\.)*)\) Tj', re.DOTALL)
+_MASKED = re.compile(r'\\(.)', re.DOTALL)
+# Ein Zeichen mit Akzenten dahinter: kombinierende Zeichen, die nach ``laid_text`` noch für sich stehen
+_ACCENTS = '\u0300-\u036f\u0483-\u0489\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f'
+_ACCENTED = re.compile(f'(.)([{_ACCENTS}]+)', re.DOTALL)
 _SAME_FONT = re.compile('[' + re.escape(''.join(sorted(WINANSI))) + ']+|[^' + re.escape(''.join(sorted(WINANSI))) + ']+')
 
 
@@ -225,6 +229,22 @@ def _encode_page(ops, extended, missing) -> bytes:
     (``{'/F1': {'Ł'}}``), ``missing`` die Zeichen, die nur als „?“ dastehen. Eine Seite ohne solche Zeichen bleibt Byte für Byte, was die Operatoren sagen."""
     font = size = None
 
+    def unicode_run(operators, chars):
+        extended.setdefault(f'/{font}', set()).update(chars)
+        return f'/{font}U {size} Tf {operators} /{font} {size} Tf'
+
+    def runs(text):
+        return ' '.join(f'({escape_pdf_string(run)}) Tj' if run[0] in WINANSI else unicode_run(f"<{''.join(f'{ord(char):04X}' for char in run)}> Tj", run) for run in _SAME_FONT.findall(text))
+
+    def accented(match):
+        """Ein Zeichen mit Akzenten, zu denen es keinen fertigen Buchstaben gibt („x̄“): erst die Akzente, jeder an seine Stelle gerückt (``accent_shifts``) und zurück, dann das
+        Zeichen. Wer den Text herausliest, bekommt sie zusammen und ohne Lücke (``ActualText``)."""
+        base, accents = match.groups()
+        whole = match.group().encode('utf-16-be').hex().upper()
+        moved = ' '.join(f'{up * float(size) / 1000:.2f} Ts [{round(-right)} <{ord(accent):04X}> {round(right)}] TJ'
+                         for accent, (right, up) in zip(accents, accent_shifts(base, accents, f'/{font}')))
+        return f"/Span <</ActualText <FEFF{whole}>>> BDC {unicode_run(f'{moved} 0 Ts', accents)} {runs(base)} EMC"
+
     def shown(match):
         nonlocal font, size
         if match.group(1):
@@ -233,14 +253,12 @@ def _encode_page(ops, extended, missing) -> bytes:
         text = printed_text(match.group(3), missing)
         if font is None or all(char in WINANSI for char in text):
             return f'({text}) Tj'
-        parts = []
-        for run in _SAME_FONT.findall(text):
-            if run[0] in WINANSI:
-                parts.append(f'({run}) Tj')
-            else:
-                extended.setdefault(f'/{font}', set()).update(run)
-                parts.append(f"/{font}U {size} Tf <{''.join(f'{ord(char):04X}' for char in run)}> Tj /{font} {size} Tf")
-        return ' '.join(parts)
+        text = _MASKED.sub(r'\1', text)                      # maskiert wird wieder, was in Klammern hinausgeht: So trennt kein Schnitt einen Rückstrich von seinem Zeichen
+        parts, end = [], 0
+        for cluster in _ACCENTED.finditer(text):
+            parts += [runs(text[end:cluster.start()]), accented(cluster)]
+            end = cluster.end()
+        return ' '.join(filter(None, [*parts, runs(text[end:])]))
 
     return _FONT_OR_TEXT.sub(shown, '\n'.join(ops)).encode('cp1252', errors='replace')
 

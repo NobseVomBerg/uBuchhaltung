@@ -47,10 +47,12 @@
   Byte gleich (Golden-Dateien). `tests/test_document_layout.py`
   - **Positionen:** Was auf eine Seite passt, bleibt zusammen; eine längere beginnt, wo sie an der Reihe ist (mit mindestens vier Zeilen), und läuft Zeile für Zeile weiter. Die
     Kopfzeile der Tabelle steht nie allein. Menge und Einzelpreis nennen mindestens zwei Nachkommastellen und jede weitere, mit der gerechnet wird (bis sechs, bis vier).
+    Mehr als sechs hat die Menge nur, wo „Menge × Einzelpreis“ sonst nicht die Summe der Position ergäbe (ein Drittel von 30.000 €); PDF und E-Rechnung nennen dieselbe (`einvoice_model.shown_quantity`).
   - **Fließtext** (Angebot, Zahlungshinweis) hat die Zeilen des Editors: Jede Grenze eines Absatzes beendet eine Zeile, denn der Browser legt nach Enter nur die neue in ein
     `<div>`. Auszeichnung gilt über Zeilen hinweg, Listen sind Punkte oder Nummern. `tests/test_document_text.py`
   - **Zeichen:** Was WinAnsi nicht hat („Łukasz“), setzt eine zweite Kodierung derselben Schrift (`pdf_core._encode_page`, `/F1U`; Beispiel `zugferd-zeichen.pdf`). Was die
-    Schrift nicht kennt, steht als „?“ da und wird gemeldet (`invoice_files.missing_text`: `hints` der Rechnung, `warning` des Angebots).
+    Schrift nicht kennt, steht als „?“ da und wird gemeldet (`invoice_files.missing_text`: `hints` der Rechnung, `warning` des Angebots). Ein Akzent ohne fertigen Buchstaben („x̄“) steht über oder
+    unter seinem Zeichen wie bei den fertigen der Schrift (`pdf_text.accent_shifts`); wer den Text herausliest, bekommt beide zusammen (`ActualText`).
 - **Dateiname** `<Nummer> <Kunde>` (`invoice_file_stem`): höchstens `STEM_BYTES` (120) Bytes, davon die Nummer 60; ein sehr langer Kundenname wird gekürzt, nie mitten in einem Zeichen
   – sonst scheiterten Versenden, Berichtigen und Zurückholen am Dateisystem. Eine Datei, die noch ungekürzt heißt, bleibt das Dokument des Belegs (`_stored_by_name`), bis ein neues entsteht (`drop_former_files`).
 - **Der Name allein sagt nie, wem eine Datei gehört** (`_own_file`): Nach dem Zurückspielen einer älteren Sicherung liegen die Dokumente späterer Rechnungen noch da, und die nächste an denselben Kunden bekommt dieselbe Nummer. Ohne gespeicherten
@@ -67,7 +69,7 @@
 - **Veraltete Dateien gehen beim Speichern:** Hat sich an einer Rechnung, die sich noch bearbeiten lässt, etwas geändert, das im Dokument steht (jede Spalte
   außer Status, Pfaden und Zeitstempeln, jede Position), entfernt das Speichern PDF und XRechnung (`export/invoice_files.drop_outdated_documents`, nach dem
   Commit; ein Fehler dabei steht im Server-Log und kippt das Speichern nicht) und sagt es (`DOCUMENT_REMOVED`). Unverändert gespeichert bleiben sie. Ein
-  Angebot behält seine Datei immer, mit Hinweis (`DOCUMENT_OUTDATED`): Sie kann beim Kunden sein, Fassungen gibt es dort nicht, und sein PDF-Knopf erzeugt
+  Angebot behält seine Datei dabei immer, mit Hinweis (`DOCUMENT_OUTDATED`): Sie kann beim Kunden sein, Fassungen gibt es dort nicht, und sein PDF-Knopf erzeugt
   immer neu (heißt es inzwischen anders, geht dabei die frühere Datei; was in einem früheren Jahr entstand, bleibt). Erzeugen und Entfernen laufen nacheinander (`one_at_a_time`), eine Datei, deren Name zu zwei Rechnungen passt, bleibt liegen.
   `tests/test_outdated_documents.py`
 - **Download** liefert immer die abgelegte Datei (`/invoice/pdf_download`, `/invoice/xml_download`), nie eine frisch erzeugte; fehlt
@@ -637,8 +639,10 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
 - **Entwurf löschen** (`POST /invoice/delete?id=`, `Database.delete_draft_invoice`): nur `draft`, ohne zugeordnete Zahlung und Forderung,
   in einer Transaktion; Ablehnung mit Grund (`err`). Ein Quellangebot `converted` ohne weitere Rechnung geht auf den Status vor der Umwandlung zurück (`Invoices.QuoteStatusBefore` des Entwurfs, gelesen über
   `restored_quote_status`; Bestand und Unlesbares: `accepted`). PDF/XML
-  räumt `handlers.handle_delete_invoice` danach weg – nur im Dokumentordner, nur wenn kein anderer Beleg darauf verweist, nie in
-  „Fassungen“ (`remove_document_file`). Ein abgeschlossener Entwurf wird erst auf Entwurf zurückgesetzt.
+  gehen danach mit – nur im Dokumentordner, nur wenn kein anderer Beleg darauf verweist, nie in
+  „Fassungen“ (`invoice_files.delete_document`, `remove_document_file`). Ein abgeschlossener Entwurf wird erst auf Entwurf zurückgesetzt.
+- **Angebot löschen** (`POST /quote/delete?id=`, `handlers.handle_delete_quote`): in jedem Status, auf demselben Weg – die abgelegte PDF geht mit, und die Rückfrage sagt es (`DELETE_QUOTE_QUESTION`).
+  Beides läuft nie neben dem Erzeugen (`one_at_a_time`). Eine PDF aus einem früheren Jahr, die das Neuerzeugen stehen ließ, kennt die Datenbank nicht: Sie bleibt. `tests/test_document_files.py`
 - **Angebot → Rechnung** (`convert_quote_to_invoice`): einmal je Angebot, nur aus Entwurf/versendet/angenommen (`UPDATE … WHERE Status IN
   (…)` in einer Transaktion). Ein Angebot **bleibt „umgewandelt“, solange es eine Rechnung daraus gibt**: `/quote/status`
   (`set_quote_status`) und `/quote/save` (`QUOTE_STAYS_CONVERTED_SQL`) lassen den Status nicht verlassen. Umgekehrt wird es das nur mit einer Rechnung, nie von Hand

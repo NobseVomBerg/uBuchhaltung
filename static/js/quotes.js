@@ -3,6 +3,8 @@
 // Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 // Die Liste der Angebote (pages_quote.PageQuote): PDF erzeugen und öffnen, löschen, filtern. Umwandeln: convertQuote in quote.js, das die Maske daneben mitbringt.
 
+var QUOTES_DATA = JSON.parse(document.getElementById('quotes_data').textContent);
+
 function handleQuotePDF(quoteId, pdfExists) {
     if (docOpenBlocked(quoteId, true)) return;
     function _do() {
@@ -23,7 +25,7 @@ function handleQuotePDF(quoteId, pdfExists) {
     }
 }
 function deleteQuote(quoteId) {
-    appConfirmPost('/quote/delete?id=' + quoteId, 'Angebot wirklich löschen?');
+    appConfirmPost('/quote/delete?id=' + quoteId, QUOTES_DATA.deleteQuestion);
 }
 function applyQuoteFilters() {
     const status = document.getElementById('statusFilter').value;

@@ -6,8 +6,10 @@
 Gedruckt wird in der eingebetteten Liberation Sans, kodiert als WinAnsi (cp1252). Ein Zeichen, das dort fehlt, die Schrift aber kennt (polnische, türkische,
 griechische, kyrillische Namen, „≤“), steht als es selbst da: ``pdf_core`` setzt es mit einer zweiten Kodierung derselben Schrift. Nur was auch die Schrift nicht
 kennt, wird „?“, und wer fragt, erfährt es (``missing``). Gemessen und umbrochen wird immer der gesetzte Text (``laid_text``), nie der eingegebene.
+Ein Akzent, zu dem es keinen fertigen Buchstaben gibt („x̄“), bleibt ein eigenes Zeichen ohne Breite; wohin er rückt, sagt ``accent_shifts``.
 """
 import functools
+import math
 import os
 import re
 import unicodedata
@@ -23,14 +25,30 @@ _REPLACED = {
 WINANSI = frozenset(char for code in range(32, 256) for char in bytes([code]).decode('cp1252', 'ignore')) - set('\x7f\xad\xa0')
 
 
-@functools.lru_cache(maxsize=3)
-def glyph_widths(font='/F1'):
-    """Breite jedes Zeichens der eingebetteten Schrift ``font`` (``pdfa.FONT_FILES``) in 1/1000 Geviert – aus der Schrift selbst. Das ist zugleich der Zeichenvorrat."""
+def _font_file(font):
+    """Die eingebettete Schrift ``font`` (``pdfa.FONT_FILES``), offen zum Lesen."""
     from fontTools.ttLib import TTFont
     from . import pdfa
-    with TTFont(os.path.join(os.path.dirname(os.path.abspath(pdfa.__file__)), 'fonts', pdfa.FONT_FILES[font][0]), lazy=True) as file:
+    return TTFont(os.path.join(os.path.dirname(os.path.abspath(pdfa.__file__)), 'fonts', pdfa.FONT_FILES[font][0]), lazy=True)
+
+
+@functools.lru_cache(maxsize=3)
+def glyph_widths(font='/F1'):
+    """Breite jedes Zeichens der eingebetteten Schrift ``font`` in 1/1000 Geviert – aus der Schrift selbst. Das ist zugleich der Zeichenvorrat."""
+    with _font_file(font) as file:
         units, metrics = file['head'].unitsPerEm, file['hmtx']
         return {chr(code): metrics[glyph][0] * 1000.0 / units for code, glyph in file.getBestCmap().items()}
+
+
+@functools.lru_cache(maxsize=3)
+def glyph_shapes(font='/F1'):
+    """``(Bilder, Neigung)`` der Schrift: zu jedem Zeichen, das ein Bild hat (kein Leerzeichen), ``(Mitte, unten, oben)`` in 1/1000 Geviert ab der Stelle, an der es beginnt.
+    ``Neigung``: so weit rückt die Kursive je Geviert Höhe nach rechts; die Mitte ist die auf der Grundlinie."""
+    with _font_file(font) as file:
+        scale, slant, shapes = 1000.0 / file['head'].unitsPerEm, math.tan(math.radians(-file['post'].italicAngle)), file['glyf']
+        glyphs = {chr(code): shapes[glyph] for code, glyph in file.getBestCmap().items()}
+        return {char: ((glyph.xMin + glyph.xMax - slant * (glyph.yMin + glyph.yMax)) / 2 * scale, glyph.yMin * scale, glyph.yMax * scale)
+                for char, glyph in glyphs.items() if glyph.numberOfContours}, slant
 
 
 def _printed(char):
@@ -42,7 +60,7 @@ def _printed(char):
         return ' '
     if unicodedata.category(char) == 'Cc':
         return ' '
-    if unicodedata.category(char) == 'Cf' or '\ufe00' <= char <= '\ufe0f':          # Formatzeichen (weiches Trennzeichen, Breite null, Variante eines Zeichens): kein Browser zeigt sie
+    if unicodedata.category(char) == 'Cf' or '\ufe00' <= char <= '\ufe0f' or char == '\u034f':       # Formatzeichen (weiches Trennzeichen, Breite null, Variante eines Zeichens, Füllzeichen aus E-Mails): kein Browser zeigt sie
         return ''
     if unicodedata.bidirectional(char) in ('R', 'AL'):               # von rechts nach links: Zeichen für Zeichen gesetzt stünde das Wort verkehrt herum
         return '?'
@@ -77,6 +95,38 @@ def printed_text(text, missing=None) -> str:
     if missing is not None:
         missing.update(char for char in set(text) if char != '?' and _PRINTED[ord(char)] == '?')
     return text.translate(_PRINTED)
+
+
+#: So viel Luft lässt die Schrift bei ihren fertigen Buchstaben zwischen dem Buchstaben und dem Akzent („ā“, „ḇ“), in 1/1000 Geviert
+_ACCENT_GAP = 60
+#: So tief und so hoch reicht ein Akzent höchstens, in 1/1000 Geviert: Zwei übereinander haben Platz, noch mehr liefen in die Zeile darüber oder darunter
+_ACCENT_ROOM = (-650, 1100)
+
+
+def accent_shifts(base, accents, font='/F1'):
+    """Wohin die Akzente ``accents`` (kombinierende Zeichen) zum Zeichen ``base`` gehören: je ``(nach rechts, nach oben)`` in 1/1000 Geviert ab der Stelle, an der es beginnt.
+    Über oder unter seine Mitte, wie bei den fertigen Buchstaben der Schrift, mehrere übereinander, solange Platz ist (``_ACCENT_ROOM``). Was daneben gehört oder zwei Zeichen
+    verbindet, kommt hinter das Zeichen, ebenso der Akzent eines Leerzeichens."""
+    shapes, slant = glyph_shapes(font)
+    behind = (_glyph_width(base, font), 0)
+    if base not in shapes:
+        return [behind] * len(accents)
+    middle, bottom, top = shapes[base]
+    shifts = []
+    for accent in accents:
+        place, (own_middle, own_bottom, own_top) = unicodedata.combining(accent), shapes[accent]
+        up = 0                                                       # 0 und 1: um das Zeichen herum, mitten hindurch
+        if place == 230:                                             # darüber
+            up = min(top + _ACCENT_GAP - own_bottom, _ACCENT_ROOM[1] - own_top)
+            top = own_top + up
+        elif place in (202, 220):                                    # darunter: angesetzt (Cedille) oder mit Abstand
+            up = max(bottom - (_ACCENT_GAP if place == 220 else 0) - own_top, _ACCENT_ROOM[0] - own_bottom)
+            bottom = own_bottom + up
+        elif place > 1:
+            shifts.append(behind)
+            continue
+        shifts.append((middle - own_middle + slant * up, up))
+    return shifts
 
 
 # Helvetica-Zeichenbreiten (AFM, Einheiten/1000 em). Echte Metriken statt

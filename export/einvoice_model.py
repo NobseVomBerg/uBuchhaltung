@@ -40,7 +40,7 @@ from db.countries import COUNTRIES
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
 from db.payment_terms import payment_text
-from money import SCALE, format_de, format_plain, round_minor, to_minor
+from money import SCALE, format_de, format_plain, multiply, round_minor, to_minor
 from export.richtext import sanitize_richtext
 from tax_groups import (MAX_RATE_BP, MAX_REASON_LENGTH, MIN_RATE_BP, RateGroup, bp_pct, item_groups, item_rate_of, pct_text, rate_groups,
                         rate_pct)
@@ -129,6 +129,19 @@ def price_text(minor) -> str:
     """Der Einzelpreis beider Ausgabeformate (BT-146): mindestens 2, höchstens 4 Nachkommastellen."""
     whole, _, frac = format_plain(minor, 4).rstrip('0').partition('.')
     return f'{whole}.{frac.ljust(2, "0")}'
+
+
+def shown_quantity(quantity, price, net) -> Decimal:
+    """Die Menge einer Position, wie PDF und E-Rechnung sie nennen – beide dieselbe Zahl: höchstens sechs Nachkommastellen, mehr (bis zwölf) nur, wo „Menge × Einzelpreis“ sonst
+    nicht die Summe der Position ergäbe: ein Drittel von 30.000 €. ``price`` und ``net``: Einzelpreis und Summe in Minor Units."""
+    quantity = Decimal(str(quantity))
+    short = Decimal(f'{quantity:.6f}')
+    if short != quantity:
+        for places in range(6, 13):
+            shown = Decimal(f'{quantity:.{places}f}')
+            if round_minor(multiply(price, shown), 2) == net:
+                return shown.normalize()
+    return short.normalize()
 
 
 def quantity_text(quantity: Decimal) -> str:
@@ -649,9 +662,9 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     # Der Grund der steuerfreien Gruppe aus den Momentaufnahmen – dieselbe Funktion wie im PDF; ohne Umsatzsteuerausweis (§ 19 UStG) gibt es keine Momentaufnahme, der Kopf geht vor
     snapshot_reason = None if exempt else exempt_reason(items)
     for it in items:
-        qty = Decimal(str(it[_ITM['quantity']] if it[_ITM['quantity']] is not None else 1)) * sign
-        price = to_minor(it[_ITM['price']] or 0)
-        net = to_minor(it[_ITM['total_net']] or 0) * sign
+        price, net = to_minor(it[_ITM['price']] or 0), to_minor(it[_ITM['total_net']] or 0)
+        qty = shown_quantity(it[_ITM['quantity']] if it[_ITM['quantity']] is not None else 1, price, net) * sign
+        net *= sign
         if price < 0:                                # BR-27: Der Einzelpreis ist nie negativ; −1 × 50,00 ist derselbe Rabatt wie 1 × −50,00
             price, qty = -price, -qty
         bp = item_bp(it)
@@ -668,7 +681,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
                 category = 'Z'
         lines.append(Line(
             position=int(it[_ITM['position']]), name=_text(it[_ITM['description']]) or 'Position',
-            quantity=qty.normalize() if qty == qty.to_integral() else qty,
+            quantity=qty,
             unit_code=unit_code(it[_ITM['unit']], unknown_units), unit_price=price, net=net,
             tax_category=category, tax_rate=rate, exact=bp is not None))
 

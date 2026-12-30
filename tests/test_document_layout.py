@@ -26,6 +26,7 @@ from export import pdf_document as D
 from export.invoice_files import stored_invoice_document
 from export.pdf_text import fitted_lines, fitted_size, text_width
 from export.pdf_worktime import generate_worktime_pdf
+from money import from_minor, multiply, round_minor, to_minor
 from tests.document_helpers import write_file
 from tests.invoice_world import run_sql, save_open, set_invoice_status
 from tests.test_mixed_tax_mask import make_doc, world  # noqa: F401  (Fixture)
@@ -309,6 +310,15 @@ def test_on_a_later_page_only_the_description_counts():
                                              (1234567.89, '1234567,89')])
 def test_the_quantity_shows_the_decimals_it_has(quantity, shown):
     page, = table(600, [position(1, 1, quantity=quantity)])
+    assert [text for x, y, text in page if x == D.COL_QTY and text != 'Menge'] == [shown]
+
+
+@pytest.mark.parametrize('quantity, price, shown', [
+    (1 / 3, 300, '0,333333'), (1 / 3, 30000, '0,3333333'), (0.3333333, 30000, '0,3333333'), (-1 / 3, 30000, '-0,3333333'), (1 / 3, -30000, '0,3333333'), (1 / 3, 1000000, '0,33333333'),
+    (22 / 3, 95, '7,333333'), (1e-7, 1e9, '0,0000001')])
+def test_the_quantity_has_as_many_decimals_as_the_total_needs(quantity, price, shown):
+    """Ein Drittel von 30.000 € sind 10.000 €: Mit sechs Stellen stünde daneben eine Menge, die nur 9.999,99 € ergibt."""
+    page, = table(600, [position(1, 1, quantity=quantity, price=price, total=from_minor(round_minor(multiply(to_minor(price), quantity), 2)))])
     assert [text for x, y, text in page if x == D.COL_QTY and text != 'Menge'] == [shown]
 
 

@@ -12,6 +12,7 @@ Alle Namen, Nummern und Beträge sind erfundene Testwerte."""
 import io
 import json
 import random
+import re
 import unicodedata
 import xml.etree.ElementTree as ET
 from decimal import ROUND_HALF_UP, Decimal
@@ -22,9 +23,10 @@ import pytest
 import server.handlers as handlers
 from db.invoice_lock import _items_differ
 from export.cii_invoice import NS
-from export.einvoice_model import MAX_UNIT_IN_TEXT, _rounding, build_einvoice
+from export.einvoice_model import MAX_UNIT_IN_TEXT, _rounding, build_einvoice, shown_quantity
 from export.invoice_files import generate_invoice_documents, stored_invoice_document
 from export.unit_codes import _CODES, _SAME, _WRITTEN, AMBIGUOUS, LABELS, _key, unit_code, unit_display
+from money import multiply, round_minor, to_minor
 from server.pages_invoice import PageInvoice
 from tests.document_helpers import make_books, post_action
 from tests.dom_helpers import data_block, Dom
@@ -324,6 +326,30 @@ def test_an_unreadable_contact_stays_in_the_log(world, capsys, monkeypatch):
     monkeypatch.setattr(world.db, 'get_contact_by_id', lambda contact_id: 1 / 0)
     model = build_einvoice(world.db, row, items)
     assert model.warnings == [] and 'division by zero' in capsys.readouterr().out                             # nie ein Ausnahmetext beim Nutzer
+
+
+@pytest.mark.parametrize('quantity, price, printed, sent', [
+    (1 / 3, 300.0, '0,333333', '0.333333'), (1 / 3, 30000.0, '0,3333333', '0.3333333'), (0.1 + 0.2, 100.0, '0,30', '0.3'), (0.125, 80.0, '0,125', '0.125'), (12, 5.0, '12,00', '12')])
+def test_the_pdf_and_the_e_invoice_name_the_same_quantity(world, quantity, price, printed, sent):
+    invoice_id = invoice(world, line(quantity=quantity, price=price))
+    text, cii, ubl, _result = documents(world, invoice_id)
+    assert re.search(rf'^1 {printed} ?Stk\.', text, re.M) and [entry[2] for entry in cii_lines(cii)] == [entry[2] for entry in ubl_lines(ubl)] == [sent]
+    set_invoice_status(invoice_id, 'sent')
+    text, cii, ubl, _result = documents(world, cancel(invoice_id)['storno_id'])
+    assert re.search(rf'^1 -{printed} ?Stk\.', text, re.M) and [entry[2] for entry in cii_lines(cii)] == [entry[2] for entry in ubl_lines(ubl, 'CreditNoteLine', 'CreditedQuantity')] == [sent]
+
+
+def test_quantity_times_price_is_the_total_of_the_line():
+    """Zufällige Mengen (auch Brüche, die nie enden) und Preise: Wer nachrechnet, kommt mit der gedruckten Menge auf die gedruckte Summe."""
+    numbers = random.Random(221)
+    for _ in range(3000):
+        quantity = numbers.choice([numbers.randint(1, 500) / numbers.randint(1, 60), round(numbers.uniform(-50, 500), numbers.randint(0, 9)), numbers.random()])
+        price = to_minor(round(numbers.choice([1, 100, 10000, 1000000]) * numbers.uniform(-1, 1), numbers.randint(0, 4)))
+        net = round_minor(multiply(price, quantity), 2)
+        shown = shown_quantity(quantity, price, net)
+        assert round_minor(multiply(price, shown), 2) == net, (quantity, price)
+        assert shown == Decimal(str(quantity)) or -shown.as_tuple().exponent <= 12
+    assert shown_quantity(1 / 3, to_minor(100), to_minor(7)) == Decimal('0.333333')                # eine Summe, die niemand so gerechnet hat (Import mit Rabatt)
 
 
 def test_a_fraction_in_the_quantity_stays_exact_when_the_sign_moves(world):

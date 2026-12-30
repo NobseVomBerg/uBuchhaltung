@@ -42,6 +42,9 @@ QUOTE_STATUS_LABELS = {
     'converted': 'Umgewandelt',
 }
 
+# Rückfrage beim Löschen, in der Liste wie in der Maske (``handlers.handle_delete_quote``)
+DELETE_QUOTE_QUESTION = 'Angebot wirklich löschen? Eine schon erzeugte PDF-Datei wird mit gelöscht.'
+
 
 def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
     """Angebotsliste + Formular. ``err``: Grund, warum eine Aktion abgelehnt wurde (z. B. ein Angebot,
@@ -134,7 +137,7 @@ def PageQuote(db: Database, filters: dict = None, quote_id=None, err=None):
             s += "</td></tr>"
         s += "</table>"
 
-    s += script('quotes')
+    s += script('quotes', deleteQuestion=DELETE_QUOTE_QUESTION)
     s += '</div><!-- Ende gridLeftCol -->'
     s += '<div class="gridRightCol" style="order:2">'
     s += _quote_form_html(db, quote_id)
@@ -273,7 +276,7 @@ def _quote_form_html(db: Database, quote_id=None):
                 <button {on('click', 'appGo', '/quote')} class="coloredButton btn-sm bg-gray">← Abbrechen</button>
                 <button {on('click', 'generateQuotePDF')} class="coloredButton btn-sm bg-blue">📄 PDF</button>
                 {convert_button}
-                <button {on('click', 'appConfirmPost', f'/quote/delete?id={quote_id}', 'Angebot wirklich löschen?')} class="coloredButton btn-sm bg-red">🗑 Löschen</button>
+                <button {on('click', 'appConfirmPost', f'/quote/delete?id={quote_id}', DELETE_QUOTE_QUESTION)} class="coloredButton btn-sm bg-red">🗑 Löschen</button>
             </div></td></tr>
         </table>'''
     else:

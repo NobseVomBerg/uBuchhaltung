@@ -6,6 +6,7 @@
 * ``write_document`` schreibt neben das Dokument und tauscht dann: Ist die Platte voll, bleibt das bisherige – eine halbe Datei gälte als Dokument der Rechnung.
 * Zwei Angebote, deren Nummern zum selben Dateinamen werden, haben zwei Dateien; heißt ein Angebot inzwischen anders, geht seine frühere Datei.
 * Ein sehr langer Kundenname wird im Dateinamen gekürzt: Er hält weder das Versenden noch das Berichtigen oder Zurückholen auf.
+* Ein gelöschter Beleg nimmt seine Dateien mit (``delete_document``), auch ein Angebot – nie die eines anderen.
 * Angebot und Stundenzettel nennen sich in den Eigenschaften der Datei (Titel im Reiter des Betrachters).
 
 Alle Namen und Nummern sind erfundene Testwerte."""
@@ -14,6 +15,8 @@ import datetime
 import io
 import json
 import os
+import subprocess
+import threading
 
 import pytest
 from pdfminer.pdfdocument import PDFDocument
@@ -21,10 +24,15 @@ from pdfminer.pdfparser import PDFParser
 from pdfminer.utils import decode_text
 
 import server.handlers as handlers
+import userctx
+from export import pdf_invoice, pdf_quote
 from export.invoice_files import drop_stale_file, generate_invoice_documents, invoice_dir, invoice_file_stem, stored_invoice_document, stored_invoice_path, write_document
 from export.pdf_worktime import generate_worktime_pdf
+from server.pages_quote import DELETE_QUOTE_QUESTION, PageQuote
 from tests.document_helpers import write_file
+from tests.dom_helpers import calls, script_file
 from tests.invoice_world import archived_versions, build_world, columns, make_invoice, make_payload, run_sql, save, save_open, set_invoice_status
+from tests.page_js import NODE
 from tests.test_mixed_tax_mask import item, quote_payload
 
 ROUTE = '04011000-1234512345-35'
@@ -430,3 +438,106 @@ def test_the_long_named_file_of_another_invoice_stays_when_only_the_whole_names_
     run_sql(world.db, "UPDATE Invoices SET PDFPath = '/frueher/N Kurt Los zwei.pdf' WHERE ID = ?", second)
     assert generate_invoice_documents(world.db, second)['pdf_path'] != str(path)
     assert os.path.exists(path) and stored_invoice_document(world.db, first)[0] == b'%PDF-1.4 der ersten'
+
+
+# ── Löschen ──────────────────────────────────────────────────────────────────────────────────────
+
+def filed_quote(world, number):
+    quote_id = quote(world, number)
+    handlers.handle_quote_pdf_generate(quote_id)
+    return quote_id, columns(world.db, quote_id)['PDFPath']
+
+
+@pytest.mark.parametrize('status', ['draft', 'sent', 'accepted', 'rejected', 'converted'])
+def test_a_deleted_quote_takes_its_file_along(world, status):
+    (quote_id, path), (_other, kept) = filed_quote(world, '26A1'), filed_quote(world, '26A2')
+    run_sql(world.db, 'UPDATE Invoices SET Status = ? WHERE ID = ?', status, quote_id)
+    assert os.path.isfile(path)
+    assert handlers.handle_delete_quote(world.db, quote_id) == (303, '/quote')
+    assert world.db.get_document(quote_id, 'quote') is None and os.listdir(os.path.dirname(path)) == [os.path.basename(kept)]
+
+
+def test_a_deleted_quote_takes_its_file_along_after_the_data_folder_has_moved(world):
+    quote_id, path = filed_quote(world, '26A1')
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', '/frueher/quotes/' + '/'.join(path.split(os.sep)[-2:]), quote_id)
+    handlers.handle_delete_quote(world.db, quote_id)
+    assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize('stored', ['nichts', 'fremder Beleg', 'außerhalb'])
+def test_a_deleted_quote_leaves_every_file_that_is_not_its_own(world, tmp_path, stored):
+    """Ohne gespeicherten Pfad sagt der Name allein nicht, wem eine Datei gehört; per SQL lässt sich der Pfad auf eine fremde biegen."""
+    (quote_id, named), (_other, others) = filed_quote(world, '26A1'), filed_quote(world, '26A2')
+    outside = str(write_file(tmp_path / 'draussen.pdf', b'%PDF-1.4 fremd'))
+    run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', {'nichts': None, 'fremder Beleg': others, 'außerhalb': outside}[stored], quote_id)
+    handlers.handle_delete_quote(world.db, quote_id)
+    assert world.db.get_document(quote_id, 'quote') is None and os.path.isfile(others) and os.path.isfile(outside)
+    assert os.path.isfile(named) is (stored != 'außerhalb')                                       # dort gilt die Datei im eigenen Ordner als seine, wie nach einem Umzug
+
+
+def test_a_deleted_quote_leaves_the_file_of_a_renumbered_one_after_a_move(world):
+    """Das erste 26A1 heißt inzwischen 26A5, sein PDF noch wie früher; dem neuen 26A1 fehlt seines. Sind nach einem Umzug beide Pfade veraltet, sagt nur noch der Name im gespeicherten
+    Pfad, wem die Datei gehört."""
+    first, path = filed_quote(world, '26A1')
+    quote(world, '26A5', quoteId=first)
+    second, missing = filed_quote(world, '26A1')
+    os.remove(missing)
+    for doc_id, stored in ((first, path), (second, missing)):
+        run_sql(world.db, 'UPDATE Invoices SET PDFPath = ? WHERE ID = ?', '/frueher/quotes/' + '/'.join(stored.split(os.sep)[-2:]), doc_id)
+    assert stored_invoice_path(world.db, second)[0] is None and stored_invoice_path(world.db, first)[0] == path
+    handlers.handle_delete_quote(world.db, second)
+    assert world.db.get_document(second, 'quote') is None and stored_invoice_path(world.db, first)[0] == path
+
+
+def test_a_quote_that_cannot_be_deleted_keeps_its_file(world, monkeypatch):
+    quote_id, path = filed_quote(world, '26A1')
+
+    def locked(_quote_id):
+        raise RuntimeError('database is locked (Test)')
+    monkeypatch.setattr(world.db, 'delete_quote', locked)
+    with pytest.raises(RuntimeError):
+        handlers.handle_delete_quote(world.db, quote_id)
+    assert os.path.isfile(path) and columns(world.db, quote_id)['PDFPath'] == path
+
+
+@pytest.mark.parametrize('kind', ['quote', 'invoice'])
+def test_a_document_is_not_deleted_while_its_file_is_made(world, monkeypatch, kind):
+    """Sonst legte das Erzeugen eine Datei zu einem Beleg ab, den es nicht mehr gibt."""
+    if kind == 'quote':
+        doc_id, module, make, delete = quote(world, '26A1'), pdf_quote, handlers.handle_quote_pdf_generate, handlers.handle_delete_quote
+    else:
+        doc_id, module, make, delete = make_invoice(world), pdf_invoice, handlers.handle_invoice_pdf_generate, handlers.handle_delete_invoice
+    printed, go_on = threading.Event(), threading.Event()
+
+    def slowly(path, content):
+        printed.set()
+        go_on.wait(30)
+        write_document(path, content)
+    monkeypatch.setattr(module, 'write_document', slowly)
+    making = threading.Thread(target=make, args=(doc_id,), daemon=True)
+    deleting = threading.Thread(target=delete, args=(world.db, doc_id), daemon=True)
+    making.start()
+    assert printed.wait(30)
+    deleting.start()
+    deleting.join(0.3)
+    waited = deleting.is_alive()
+    go_on.set()
+    making.join(30)
+    deleting.join(30)
+    left = [name for folder in ('quotes', 'invoices') for _root, _folders, names in os.walk(os.path.join(userctx.user_data_dir(), folder)) for name in names]
+    assert waited and world.db.get_document(doc_id, kind) is None and left == []
+
+
+def test_the_question_names_the_file_in_the_list_and_in_the_mask(world):
+    quote_id = quote(world, '26A1')
+    page = PageQuote(world.db, quote_id=quote_id)
+    assert 'PDF-Datei wird mit gelöscht' in DELETE_QUOTE_QUESTION
+    assert f"deleteQuote({quote_id})" in calls(page) and f"appConfirmPost('/quote/delete?id={quote_id}', '{DELETE_QUOTE_QUESTION}')" in calls(page)
+    data = page.split('id="quotes_data">')[1].split('</script>')[0]
+    assert json.loads(data) == {'deleteQuestion': DELETE_QUOTE_QUESTION}
+    if NODE is None:
+        pytest.skip('Node.js nicht gefunden')
+    program = (f'const document = {{getElementById: () => ({{textContent: {json.dumps(data)}}})}}, appConfirmPost = (...asked) => console.log(JSON.stringify(asked));\n'
+               f'{script_file("quotes")}\ndeleteQuote(7);')
+    done = subprocess.run([NODE, '-e', program], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert json.loads(done.stdout) == ['/quote/delete?id=7', DELETE_QUOTE_QUESTION], done.stderr[-500:]

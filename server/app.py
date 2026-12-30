@@ -1526,8 +1526,8 @@ class SimpleWebServer(BaseHTTPRequestHandler):
             self.respond(303, "", headers={"Location":
                 f"/trips?person={quote(str(person_id), safe='')}&from={quote(date_from, safe='')}&to={quote(date_to, safe='')}"})
         elif path == "/quote/delete":
-            db.delete_quote(item_id)
-            self.respond(303, "", headers={"Location": "/quote"})
+            status_code, location = handlers.handle_delete_quote(db, item_id)
+            self.respond(status_code, "", headers={"Location": location})
         elif path == "/invoice/delete":
             status_code, location = handlers.handle_delete_invoice(db, item_id)
             if status_code == 404:
