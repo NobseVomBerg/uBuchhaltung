@@ -108,10 +108,17 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
     (`contacts.document_address`) – nie eine Mischung aus beiden. Die E-Mail für die E-Rechnung ist die der Person, ohne eine die der Firma, an die der Beleg geht (`contacts.document_email`).
   - Steht die Firma nur als Text im Kontakt, bleibt es bei Anschrift und Nummer der Person.
   - Name und Anschrift des Absenders folgen derselben Regel, ohne „z. Hd.“.
-  - Die **Zusatzzeile** steht nur im Kontakt, nicht in der Momentaufnahme. Welche gilt, sagt die Anschrift auf dem Beleg (`contacts.address_line`): bei der der Firma deren Zeile, sonst die
-    des Kontakts selbst. Passt auf einem Beleg mit „z. Hd.“ keine von beiden mehr (Umzug, andere Firma), steht keine da.
+  - Welche **Zusatzzeile** der Beleg vom Kontakt bekommt, sagt die Anschrift (`contacts.address_line`): bei der der Firma deren Zeile, sonst die des Kontakts selbst. Passt auf einem
+    Beleg mit „z. Hd.“ keine von beiden (Umzug, andere Firma), steht keine da.
   - Ein „z. Hd.“, das jemand von Hand in die Zusatzzeile geschrieben hat, steht auf Belegen an die Firma selbst wie eingetragen. Ist eine Person gewählt, tritt sie an seine Stelle, und
     alles dahinter fällt mit weg. `tests/test_person_of_a_company.py`
+- **Ein geänderter Kontakt ändert die Anschrift keines Belegs – auch nicht die Zusatzzeile** („z.Hd. …“, „Gebäude B“). Käufer und Absender tragen sie auf dem Beleg wie Straße und Ort
+  (`Invoices.BuyerAddressLine`, `SellerAddressLine`; leer = keine): Die berichtigte Fassung und die Stornorechnung nennen, wen die Rechnung nannte, ein Entwurf meldet, dass die neue noch
+  nicht gespeichert ist. Die Zeile einer versendeten Rechnung ändert nur eine Berichtigung der Anschrift, mit Eintrag im Protokoll.
+  - NULL heißt „nicht gespeichert“ (Import, älterer Bestand): Gedruckt wird die Zeile des Kontakts (`invoice_lock.buyer_line`, `seller_line`). Bevor sich ein Kontakt ändert, halten seine
+    Belege und die der Personen, die zu ihm gehören, sie fest (`_keep_address_lines`, in der Transaktion von `update_contact`). Jeder weitere Weg, der Anschrift, Firma oder Verknüpfung
+    eines Kontakts ändert, ruft das vorher auf. Ob das versendete Dokument eine andere Zeile trägt, weiß bei NULL niemand: Die Maske sagt darum, dass sie aus dem Kontakt kommt
+    (`LINE_FROM_CONTACT`). `tests/test_address_line.py`
 - **Positionen:** Eine Zeile mit Preis, aber ohne Bezeichnung hält das Speichern mit Meldung an; leere Zeilen verschwinden vor dem Senden, die Nummern rücken
   sichtbar nach (`docRowsReady`). Eine mehrzeilige Bezeichnung zeigt das Feld in einer Zeile (`one_line`) und schickt sie unverändert zurück, solange niemand sie ändert
   (`data-text`, `rowText`).
@@ -417,7 +424,7 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Unbekannter Status gilt als gesperrt.
 - Geprüft gegen den gespeicherten Stand **in der Transaktion** (`BEGIN IMMEDIATE`, `UPDATE` trägt die Statusgruppe im `WHERE`).
   Unverändert Zurückgeschicktes ist kein Verstoß (Minor Units, Positionen Feld für Feld, `unit_display`, 0,19 = 19).
-- **Die Maske überschreibt bei versendeter Rechnung nichts still:** zeigt gespeicherte Werte, holt nichts aus den Stammdaten, schickt
+- **Die Maske überschreibt bei versendeter Rechnung nichts still:** zeigt gespeicherte Werte (auch Absender und Bank im Fuß, wie das PDF), holt nichts aus den Stammdaten, schickt
   nur geänderte Felder (kein `items`); der Server schreibt nur Abweichendes (`changed_open_fields`) – unverändert ändert keine Spalte
   (auch nicht `NULL` zu leer) und legt weder Fassung noch Protokoll an.
 - Anschrift = Momentaufnahme; neu aus den Stammdaten **desselben** Kunden nur auf ausdrücklichen Wunsch (`refreshAddress`, mit alt →

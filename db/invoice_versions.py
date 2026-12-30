@@ -27,7 +27,7 @@ from collections import namedtuple
 from .dates import iso_day
 from .invoice_lock import (
     CHANGED_MESSAGE, CLOSED, COLUMN_OF, EDITABLE, FIELDS, FROZEN_STATUSES, LABEL_OF, OTHER_BUYER_MESSAGE,
-    DocumentNotFound, InvoiceLocked, _Refusal, as_document_version, buyer_snapshot, changed_open_fields,
+    DocumentNotFound, InvoiceLocked, _Refusal, as_document_version, buyer_line, buyer_snapshot, changed_open_fields,
     check_changes, closed_message, document_version, invoice_row, is_storno, lock_message, other_buyer, row_group, stored_items)
 
 CORRECTION_ARCHIVE_FAILED_MESSAGE = ('Die bisherigen Dokumente (PDF/XML) ließen sich nicht in den Ordner '
@@ -51,13 +51,13 @@ Correction = namedtuple('Correction', 'corrected version archived')
 CorrectionNotice = namedtuple('CorrectionNotice', 'version corrected_on replaces_on fields')
 
 #: Spalten der Anschrift (im Hinweis zusammen „Anschrift“)
-ADDRESS_COLUMNS = ('BuyerName', 'BuyerCompany', 'BuyerStreet', 'BuyerPostalCode', 'BuyerCity', 'BuyerCountry')
+ADDRESS_COLUMNS = ('BuyerName', 'BuyerCompany', 'BuyerAddressLine', 'BuyerStreet', 'BuyerPostalCode', 'BuyerCity', 'BuyerCountry')
 
 #: Bezeichnung einer Protokollzeile in der Oberfläche
 PROTOCOL_LABELS = {
     'PaymentTerms': 'Zahlungshinweis', 'OrderNumber': 'Bestellnummer', 'BuyerRouteID': 'Leitweg-ID',
     'DeliveryDate': 'Leistungsdatum', 'ServiceDateEnd': 'Leistungszeitraum (bis)', 'Status': 'Status',
-    'BuyerName': 'Anschrift: Name', 'BuyerCompany': 'Anschrift: Firma', 'BuyerStreet': 'Anschrift: Straße',
+    'BuyerName': 'Anschrift: Name', 'BuyerCompany': 'Anschrift: Firma', 'BuyerAddressLine': 'Anschrift: Zusatzzeile', 'BuyerStreet': 'Anschrift: Straße',
     'BuyerPostalCode': 'Anschrift: PLZ', 'BuyerCity': 'Anschrift: Ort', 'BuyerCountry': 'Anschrift: Land',
 }
 _NOTICE_LABELS = {'PaymentTerms': 'Zahlungshinweis', 'OrderNumber': 'Bestellnummer',
@@ -211,6 +211,7 @@ class InvoiceVersionsMixin:
                 changes = dict(changes)
                 customer = self.get_contact_by_id(row['CustomerId']) if refresh_address and row['CustomerId'] else None
                 if customer:
+                    row['BuyerAddressLine'] = buyer_line(tuple(row.values()), customer)      # verglichen wird mit der Zeile, die sie druckt (ein älterer Beleg trägt sie nicht)
                     changes.update(buyer_snapshot(customer))
                 stored_rows = stored_items(conn, invoice_id) if items is not None else None
                 problems = check_changes(row, changes, stored_rows, items)

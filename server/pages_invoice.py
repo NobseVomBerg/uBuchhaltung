@@ -15,7 +15,7 @@ from db.contacts import address_line, document_address, document_tax_id, website
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_credit_note_row, is_storno_row, payment_means_code
 from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, OTHER_BUYER_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
-                             buyer_lines, buyer_snapshot, canonical_status, other_buyer, outdated_bank, outdated_buyer, outdated_seller, status_group, stored_buyer)
+                             buyer_lines, buyer_snapshot, canonical_status, other_buyer, outdated_bank, outdated_buyer, outdated_seller, seller_line, status_group, stored_buyer)
 from db.invoice_payments import MIXED_REVENUE_MESSAGE, PAYABLE_STATUSES, SKONTO_NO_TERMS, has_mixed_rates, uses_small_business_rule
 from db.invoice_versions import DELIVERY_DATE_MESSAGE, PROTOCOL_LABELS, is_iso_date, local_date, local_datetime
 from db.payment_matching import reason_text
@@ -26,7 +26,7 @@ from money import fmt_eur, format_plain, from_minor, round_minor, to_minor
 import tax_groups
 from tax_groups import EXEMPT, bp_pct, group_label, rate_pct
 from export.einvoice_model import (IBAN_GAP, SCOPE_EN16931, SCOPE_XRECHNUNG, build_einvoice, einvoice_gaps, gap_texts,
-                                   skonto_until, unit_display)
+                                   skonto_until, unit_display, seller_tax_id)
 from export.invoice_files import is_quote, stored_invoice_path, version_files, wants_xrechnung
 from .pages import (
     Header1, Header2, Header3, Footer, logo_url, message, script, on, THIS, VALUE, EVENT,
@@ -416,7 +416,25 @@ def late_cancel_question(number):
 
 def customer_json(customer):
     """Was die Masken von Rechnung und Angebot zu einem Kunden zeigen (``customersData``): die Anschrift, wie der Beleg sie nach dem Speichern druckt, Kundennummer und Leitweg-ID."""
-    return {'address': '\n'.join(buyer_lines(buyer_snapshot(customer), customer)), 'customer_number': customer[2] or '', 'buyer_route_id': customer[14] or ''}
+    return {'address': '\n'.join(buyer_lines(buyer_snapshot(customer))), 'customer_number': customer[2] or '', 'buyer_route_id': customer[14] or ''}
+
+
+#: Unter der Anschrift einer versendeten Rechnung, die ihre Zusatzzeile nicht trägt (Import, älterer Bestand): Gezeigt und gedruckt wird die, die heute im Kontakt steht
+LINE_FROM_CONTACT = 'Die Zusatzzeile kommt aus dem Kontakt – an dieser Rechnung ist keine gespeichert.'
+
+
+def _show_stored_sender(invoice, own_contacts, own_companies, banks):
+    """Absender und Bankverbindung in den Daten der Maske (``ownCompaniesData``, ``banksData``) durch die ersetzen, die auf der versendeten Rechnung ``invoice`` stehen: Sie zeigt im Fuß,
+    was ihr PDF druckt, nicht die heutigen Stammdaten."""
+    own = next((row for row in own_contacts if row[0] == invoice[InvoiceCol.OWN_COMPANY_ID]), None)
+    if own:
+        street, postal, city = (value or '' for value in invoice[6:9])
+        own_companies[str(own[0])].update(
+            company=invoice[5] or invoice[4], address_line1=seller_line(invoice, own), street=street, postal=postal, city=city, email=invoice[11] or '', phone=invoice[12] or '',
+            website=invoice[InvoiceCol.SELLER_WEBSITE] or '', tax_id=seller_tax_id(invoice, own)[1])
+    bank = str(invoice[InvoiceCol.BANK_ACCOUNT_ID])
+    if bank in banks:
+        banks[bank].update(zip(('bank_name', 'iban', 'bic'), (value or '' for value in invoice[31:34])))
 
 
 def buyer_cell(document):
@@ -1296,17 +1314,19 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     # heutigen Stammdaten; die Stammdaten übernimmt nur ein ausdrücklicher Wunsch (Kästchen unter der Anschrift)
     stored_address, refresh_html = '', ''
     if locked and existing_invoice:
-        stored = stored_buyer(existing_invoice)
+        master = db.get_contact_by_id(existing_invoice[13]) if existing_invoice[13] else None
+        stored = stored_buyer(existing_invoice, master)
         stored_address = _html.escape('\n'.join(buyer_lines(stored)))
-        master = db.get_contact_by_id(existing_invoice[13]) if existing_invoice[13] and not closed else None
-        if master:
+        if stored['buyer_address_line'] and existing_invoice[InvoiceCol.BUYER_ADDRESS_LINE] is None:
+            refresh_html = f'<div class="no-pdf hint">{LINE_FROM_CONTACT}</div>'
+        if master and not closed:
             fresh = buyer_snapshot(master)
             if any((stored[k] or ('DE' if k == 'buyer_country' else '')) != fresh[k] for k in fresh):
                 offer = ('<label><input type="checkbox" id="refresh_address"> Anschrift aus den Stammdaten &uuml;bernehmen</label>'
                          if not other_buyer(existing_invoice[15] or existing_invoice[14], existing_invoice[20], master) else _html.escape(OTHER_BUYER_MESSAGE))
-                refresh_html = ('<div class="no-pdf hint">' + offer + '<br>'
-                                + _html.escape(', '.join(buyer_lines(stored))) + ' &rarr; '
-                                + _html.escape(', '.join(buyer_lines(fresh))) + '</div>')
+                refresh_html += ('<div class="no-pdf hint">' + offer + '<br>'
+                                 + _html.escape(', '.join(buyer_lines(stored))) + ' &rarr; '
+                                 + _html.escape(', '.join(buyer_lines(fresh))) + '</div>')
     s += '''                </select>
                 <div id="customer_address_display" style="min-height: 80px; white-space: pre-line;">''' + stored_address + '''</div>''' + refresh_html + '''
             </div>
@@ -1574,6 +1594,8 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
                 'iban': account[3] or '',
                 'bic': account[4] or ''
             }
+    if locked:
+        _show_stored_sender(existing_invoice, own_contacts, own_companies_dict, banks_dict)
     
     articles_dict = {str(article[0]): article_json(article) for article in articles}
 

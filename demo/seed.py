@@ -568,9 +568,7 @@ class DemoScenario:
         net, tax, gross, line_nets = handlers.recompute_invoice_totals(items, handlers._rate_to_pct(rate / 100 if show_tax else 0))
         doc = {
             'invoice_number': spec["number"], 'invoice_date': spec["date"], 'own_company_id': own[0],
-            'seller_name': own[4] or own[3] or '', 'seller_company': own[4] or '', 'seller_street': own[5] or '',
-            'seller_postal_code': own[6] or '', 'seller_city': own[7] or '', 'seller_country': own[8] or 'DE',
-            'seller_vat_id': handlers.document_tax_id(own), 'seller_email': own[9] or '', 'seller_phone': own[10] or '',
+            **handlers.seller_snapshot(own),
             'customer_id': customer[0], **handlers.buyer_snapshot(customer), 'buyer_vat_id': handlers.document_tax_id(customer),
             'currency': 'EUR', 'tax_category': 'S', 'tax_rate': rate / 100 if show_tax else -1,
             'sum_net': net, 'tax_amount': tax, 'sum_gross': gross, 'amount_due': gross,

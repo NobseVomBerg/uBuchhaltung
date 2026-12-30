@@ -22,7 +22,7 @@ from server.pages_invoice import PageInvoice, outdated_parts
 from server.pages_quote import PageQuote
 from tests.document_helpers import table_rows
 from tests.dom_helpers import Dom, data_block
-from tests.invoice_world import build_world, columns, finance, force_status, run_sql, save
+from tests.invoice_world import build_world, columns, edit_contact, finance, force_status, protocol, run_sql, save
 from tests.test_document_mask_saved import document, run_page
 from tests.test_mixed_tax_mask import KINDS, NO_NODE, page_of
 
@@ -96,7 +96,8 @@ def test_a_document_to_the_firm_itself_prints_its_additional_line_as_typed(world
     doc_id = document(world, kind, customerId=customer)
     assert printed(world, doc_id) == shown(world, kind, customer) == [TO_THE_FIRM[0], *filter(None, [extra]), *TO_THE_FIRM[2:]]
     run_sql(world.db, "UPDATE ContactAddresses SET Street = 'Firmenweg 1a' WHERE ContactID = ?", customer)
-    assert printed(world, doc_id) == [TO_THE_FIRM[0], *filter(None, [extra]), *TO_THE_FIRM[2:]]                   # eine berichtigte Straße nimmt dem Beleg die Zeile nicht
+    run_sql(world.db, 'UPDATE Invoices SET BuyerAddressLine = NULL WHERE ID = ?', doc_id)
+    assert printed(world, doc_id) == [TO_THE_FIRM[0], *filter(None, [extra]), *TO_THE_FIRM[2:]]                   # auch einem von früher nimmt eine berichtigte Straße die Zeile nicht
 
 
 @NO_NODE
@@ -142,7 +143,9 @@ def test_the_contact_form_says_where_documents_go(world):
 
 # ── Belege, die schon da sind ────────────────────────────────────────────────
 
-BEFORE = "UPDATE Invoices SET BuyerName = BuyerCompany, BuyerStreet = 'Privatstr. 9', BuyerPostalCode = '20095', BuyerCity = 'Hamburg' WHERE ID = ?"
+# Ein Beleg von früher: an die Firma mit der Anschrift der Person bzw. ohne sie zu nennen; seine Zusatzzeile trägt er nicht (NULL)
+BEFORE = "UPDATE Invoices SET BuyerName = BuyerCompany, BuyerStreet = 'Privatstr. 9', BuyerPostalCode = '20095', BuyerCity = 'Hamburg', BuyerAddressLine = NULL WHERE ID = ?"
+UNNAMED = 'UPDATE Invoices SET BuyerName = BuyerCompany, BuyerAddressLine = NULL WHERE ID = ?'
 OLD_LINES = ['Muster Handel GmbH', *AT_HOME]
 
 
@@ -156,7 +159,8 @@ def test_a_sent_invoice_keeps_its_address_until_the_user_takes_the_new_one(world
     page = PageInvoice(world.db, {}, invoice)
 
     assert printed(world, invoice) == OLD_LINES                                                # auch die Zusatzzeile: Sie gehört zu dieser Anschrift
-    assert 'Muster Handel GmbH, Privatstr. 9, 20095 Hamburg &rarr; Muster Handel GmbH, z. Hd. Dr. Erika Beispiel, Firmenweg 1, 10115 Berlin' in page
+    assert ', '.join(OLD_LINES) + ' &rarr; Muster Handel GmbH, z. Hd. Dr. Erika Beispiel, Gebäude 5, Firmenweg 1, 10115 Berlin' in page
+    assert 'Die Zusatzzeile kommt aus dem Kontakt' in page                                     # der Beleg ist von früher; das Angebot steht daneben
     assert (columns(world.db, invoice), finance(world.db, invoice)) == before                  # das Ansehen ändert nichts
 
     assert save({'invoiceId': invoice, 'refreshAddress': True, 'documentVersion': 1})['success'] is True
@@ -164,7 +168,9 @@ def test_a_sent_invoice_keeps_its_address_until_the_user_takes_the_new_one(world
     assert printed(world, invoice) == [*TO_THE_FIRM[:2], 'Gebäude 5', *TO_THE_FIRM[2:]]
     assert finance(world.db, invoice) == before[1]
     page = PageInvoice(world.db, {}, invoice)
-    assert 'white-space: pre-line;">' + '\n'.join(TO_THE_FIRM) + '</div>' in page and 'id="refresh_address"' not in page
+    assert 'white-space: pre-line;">' + '\n'.join([*TO_THE_FIRM[:2], 'Gebäude 5', *TO_THE_FIRM[2:]]) + '</div>' in page and 'id="refresh_address"' not in page
+    changed = {row['Field']: (row['OldValue'], row['NewValue']) for row in protocol(world.db, invoice, 'correct')}
+    assert changed['BuyerAddressLine'] == ('Hinterhaus', 'Gebäude 5')                          # verglichen wird mit der Zeile, die sie druckte
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -199,7 +205,7 @@ def test_an_older_document_at_the_address_of_the_firm_keeps_the_line_of_the_pers
     customer = add(world, dict(address_line1='Gebäude 5'), address_line1='z.Hd. Erika Beispiel', **{key: FIRM[key] for key in ('street', 'postal_code', 'city')})
     invoice = document(world, customerId=customer)
     assert printed(world, invoice) == [*TO_THE_FIRM[:2], 'Gebäude 5', *TO_THE_FIRM[2:]]
-    run_sql(world.db, 'UPDATE Invoices SET BuyerName = BuyerCompany WHERE ID = ?', invoice)
+    run_sql(world.db, UNNAMED, invoice)
     assert printed(world, invoice) == ['Muster Handel GmbH', 'z.Hd. Erika Beispiel', *TO_THE_FIRM[2:]]
 
 
@@ -207,7 +213,7 @@ def test_an_older_document_never_names_another_person_of_the_firm(world):
     """Die Anschrift der Person ist inzwischen geleert, bei der Firma steht „z.Hd. Max Muster“: Die Rechnung an Erika Beispiel nennt ihn nicht."""
     customer = add(world, dict(address_line1='z.Hd. Max Muster'), address_line1='z.Hd. Erika Beispiel', **{key: FIRM[key] for key in ('street', 'postal_code', 'city')})
     invoice = document(world, customerId=customer)
-    run_sql(world.db, 'UPDATE Invoices SET BuyerName = BuyerCompany WHERE ID = ?', invoice)
+    run_sql(world.db, UNNAMED, invoice)
     move(world, customer)
     assert printed(world, invoice) == ['Muster Handel GmbH', *TO_THE_FIRM[2:]]
 
@@ -251,14 +257,68 @@ def elsewhere(world):
 
 
 @pytest.mark.parametrize('firm, change, lines', CHANGES.values(), ids=CHANGES)
-def test_a_later_change_never_puts_a_line_under_the_address_of_someone_else(world, firm, change, lines):
-    """Die Zusatzzeile steht nur im Kontakt. Passt die von heute nicht zu der Anschrift, die der Beleg trägt, fehlt sie auf einem neu erzeugten Dokument – sie wird nie gemischt."""
+def test_a_change_before_the_update_never_puts_a_line_under_the_address_of_someone_else(world, firm, change, lines):
+    """Ein Beleg von früher trägt seine Zusatzzeile nicht. Passt die, die heute im Kontakt steht, nicht zu seiner Anschrift, fehlt sie – sie wird nie gemischt. Ein Beleg, der sie
+    trägt, bleibt, wie er ist."""
     customer = add(world, firm)
-    invoice = document(world, customerId=customer)
+    invoice, today = document(world, customerId=customer), document(world, customerId=customer, number='26R201')
+    run_sql(world.db, 'UPDATE Invoices SET BuyerAddressLine = NULL WHERE ID = ?', invoice)
+    before = printed(world, today)
 
     change(world, customer, world.db.get_contact_by_id(customer)['CompanyContactID'])
 
-    assert printed(world, invoice) == [*TO_THE_FIRM[:2], *lines]
+    assert printed(world, invoice) == [*TO_THE_FIRM[:2], *lines] and printed(world, today) == before
+
+
+MOVED = dict(address_line1='Turm B', street='Am Turm 2', postal_code='80331', city='München')
+EDITS = {
+    'Firma: Zusatzzeile': ('firm', dict(address_line1='Gebäude 6')), 'Firma zieht um': ('firm', MOVED), 'Firma verliert ihre Anschrift': ('firm', NOWHERE),
+    'Firma heißt anders': ('firm', dict(company_name='Muster Handel AG')), 'Firma ohne Namen': ('firm', dict(company_name='', display_name='Nur Anzeige')),
+    'Person: Zusatzzeile': ('person', dict(address_line1='Vorderhaus')), 'Person zieht um': ('person', MOVED), 'Person heißt anders': ('person', dict(last_name='Neu')),
+    'Person wechselt die Firma': ('person', dict(company_contact_id=elsewhere)), 'Firma nur noch als Text': ('person', dict(company_contact_id=None, company_name_free='Muster Handel GmbH')),
+    'keine Firma mehr': ('person', dict(company_contact_id=None)),
+}
+
+
+@pytest.mark.parametrize('who, change', EDITS.values(), ids=EDITS)
+@pytest.mark.parametrize('contact_type', ['customer', 'own'])
+def test_no_change_in_the_form_changes_a_document(world, contact_type, who, change):
+    """Auch keinen von früher: Er hält seine Zusatzzeile fest, bevor der Kontakt sich ändert – der Person wie der Firma, zu der sie gehört, als Kunde wie als Absender."""
+    party = 'customerId' if contact_type == 'customer' else 'ownCompanyId'
+    person = add(world, dict(address_line1='Gebäude 5', contact_type=contact_type), contact_type=contact_type)
+    documents = [document(world, kind, number=f'26X{number}', **{party: person}) for number, kind in enumerate([*KINDS, *KINDS, 'invoice'], 201)]
+    for doc_id in documents[2:]:
+        run_sql(world.db, 'UPDATE Invoices SET SellerAddressLine = NULL, BuyerAddressLine = NULL WHERE ID = ?', doc_id)
+    side = 'Buyer' if contact_type == 'customer' else 'Seller'                                  # der letzte trägt noch die Anschrift der Person
+    run_sql(world.db, f"UPDATE Invoices SET {side}Street = 'Privatstr. 9', {side}PostalCode = '20095', {side}City = 'Hamburg' WHERE ID = ?", documents[-1])
+
+    def heads():
+        return [(head.address_lines, head.footer[0]) for head in (letterhead(world.db, world.db.get_invoice_by_id(doc_id)) for doc_id in documents)]
+
+    before = heads()
+    assert [('Gebäude 5' in str(head), 'Hinterhaus' in str(head)) for head in before] == [(True, False)] * 4 + [(False, True)]
+
+    edit_contact(world.db, person if who == 'person' else world.db.get_contact_by_id(person)['CompanyContactID'],
+                 **{key: value(world) if callable(value) else value for key, value in change.items()})
+
+    assert heads() == before
+
+
+def test_a_change_of_the_firm_keeps_the_line_of_each_of_its_persons(world):
+    """Die Firma hat noch keine Anschrift, darum gelten die ihrer Personen: Jeder Beleg hält die Zeile seiner Person fest, nicht die einer anderen."""
+    firm = world.db.insert_contact(**{**FIRM, **NOWHERE})
+    lines = {number: (kind, line) for number, (kind, line) in enumerate([('customer', 'Hinterhaus'), ('customer', 'Vorderhaus'), ('own', 'Seitenflügel')], 201)}
+    documents = {}
+    for number, (kind, line) in lines.items():
+        person = world.db.insert_contact(**{**PERSON, 'contact_type': kind, 'address_line1': line, 'company_contact_id': firm})
+        documents[number] = document(world, number=f'26R{number}', **{'customerId' if kind == 'customer' else 'ownCompanyId': person})
+        run_sql(world.db, 'UPDATE Invoices SET SellerAddressLine = NULL, BuyerAddressLine = NULL WHERE ID = ?', documents[number])
+
+    edit_contact(world.db, firm, **MOVED)
+
+    kept = {number: columns(world.db, doc_id) for number, doc_id in documents.items()}
+    assert {number: row['BuyerAddressLine' if lines[number][0] == 'customer' else 'SellerAddressLine'] for number, row in kept.items()} == {number: line for number, (_, line) in lines.items()}
+    assert [kept[201]['SellerAddressLine'], kept[203]['BuyerAddressLine']] == [None, None]     # die andere Seite gehört nicht zu dieser Firma
 
 
 @pytest.mark.parametrize('typed, lines', [('Hinterhaus', AT_HOME), ('z.Hd. Erika Beispiel', AT_HOME[1:])])
@@ -266,6 +326,7 @@ def test_a_firm_typed_as_text_and_linked_later_leaves_the_document_alone(world, 
     customer = add(world, company_name_free='Muster Handel GmbH', address_line1=typed)
     invoice = document(world, customerId=customer)
     assert printed(world, invoice) == [*TO_THE_FIRM[:2], *lines]
+    run_sql(world.db, 'UPDATE Invoices SET BuyerAddressLine = NULL WHERE ID = ?', invoice)         # ein Beleg von früher
     link(world, customer, world.db.insert_contact(**{**FIRM, **IN_FIVE}))
     assert printed(world, invoice) == [*TO_THE_FIRM[:2], *lines]
 
@@ -356,6 +417,6 @@ def test_a_sender_of_a_firm_writes_under_the_address_of_the_firm(world, kind):
     assert [data[key] for key in ('company', 'street', 'postal', 'city')] == ['Muster Handel GmbH', 'Firmenweg 1', '10115', 'Berlin'] and data.get('address_line1', 'Gebäude 5') == 'Gebäude 5'
     assert outdated_parts(world.db.get_document(doc_id, kind), world.db.fetch_contacts('own'), world.db.fetch_contacts('customer'), world.db.fetch_accounts()) == []
 
-    run_sql(world.db, "UPDATE Invoices SET SellerStreet = 'Privatstr. 9', SellerPostalCode = '20095', SellerCity = 'Hamburg' WHERE ID = ?", doc_id)
+    run_sql(world.db, "UPDATE Invoices SET SellerStreet = 'Privatstr. 9', SellerPostalCode = '20095', SellerCity = 'Hamburg', SellerAddressLine = NULL WHERE ID = ?", doc_id)
     assert letterhead(world.db, world.db.get_invoice_by_id(doc_id)).footer[0] == OLD_LINES
     assert 'Noch nicht gespeichert: Angaben der eigenen Firma.' in page_of(kind, world, doc_id)

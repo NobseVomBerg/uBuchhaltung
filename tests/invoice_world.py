@@ -104,7 +104,7 @@ def columns(db, invoice_id):
 
 
 OPEN_COLUMNS = ('PaymentTerms', 'OrderNumber', 'BuyerReference', 'BuyerRouteID', 'DeliveryDate',
-                'BuyerName', 'BuyerCompany', 'BuyerStreet', 'BuyerPostalCode', 'BuyerCity', 'BuyerCountry')
+                'BuyerName', 'BuyerCompany', 'BuyerStreet', 'BuyerPostalCode', 'BuyerCity', 'BuyerCountry', 'BuyerAddressLine')
 
 
 # Was eine Berichtigung nebenbei schreibt: der Zeitstempel, die Nummer der Fassung und die Dokumentpfade
@@ -141,6 +141,18 @@ def save_open(w, invoice_id, version=None, **fields):
     return save({'invoiceId': invoice_id,
                  'documentVersion': document_version(w.db, invoice_id) if version is None else version,
                  **fields})
+
+
+def edit_contact(db, contact_id, **changes):
+    """Einen Kontakt ändern wie sein Formular: alle Angaben, wie sie dastehen, dazu ``changes`` (Namen wie bei ``update_contact``)."""
+    row = db.get_contact_by_id(contact_id)
+    same = {'contact_type': 'ContactType', 'entity_type': 'EntityType', 'display_name': 'display_name_manual', 'customer_number': 'CustomerNumber', 'email': 'Email', 'phone': 'Phone',
+            'address_line1': 'AddressLine1', 'street': 'Street', 'postal_code': 'PostalCode', 'city': 'City', 'country': 'country', 'tax_id': 'tax_id', 'buyer_route_id': 'buyer_route_id',
+            'title': 'Title', 'first_name': 'FirstName', 'last_name': 'LastName', 'company_contact_id': 'CompanyContactID', 'company_name_free': 'CompanyName_Free'}
+    values = {key: row[column] for key, column in same.items()}
+    if row['EntityType'] == 'company':
+        values['company_name'] = row['company_name']                 # bei einer Person ist es der Name ihrer Firma
+    db.update_contact(contact_id, **{**values, **changes})
 
 
 def query_rows(db, sql, *args):

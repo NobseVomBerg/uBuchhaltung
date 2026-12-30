@@ -381,7 +381,9 @@ STALE = [
     ('Bankverbindung', ['invoice'], "UPDATE Accounts SET BIC = 'NEUBDE1X' WHERE ID = :bank"),
     ('Leitweg-ID', ['invoice'], f"UPDATE CompanyDetails SET BuyerRouteID = '{ROUTE}' WHERE ContactID = :cust"),
     ('Leistungsdatum', ['invoice'], 'UPDATE Invoices SET DeliveryDate = NULL WHERE ID = :doc'),
-    ('Fälligkeit', ['invoice'], 'UPDATE Invoices SET PaymentDueDate = NULL WHERE ID = :doc')]
+    ('Fälligkeit', ['invoice'], 'UPDATE Invoices SET PaymentDueDate = NULL WHERE ID = :doc'),
+    ('Angaben der eigenen Firma', KINDS, "UPDATE ContactAddresses SET AddressLine1 = 'Gebäude B' WHERE ContactID = :own"),
+    ('Angaben des Kunden', KINDS, "UPDATE ContactAddresses SET AddressLine1 = 'z.Hd. Max Muster' WHERE ContactID = :cust")]
 STALE = [(label, kind, statement) for label, kinds, statement in STALE for kind in kinds]
 
 

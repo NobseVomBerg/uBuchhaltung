@@ -84,9 +84,9 @@ def document_email(contact, company, name):
 
 
 def address_line(contact, name, street, postal_code, city):
-    """Die Zusatzzeile zur Anschrift eines Belegs (die übrigen Werte stehen auf ihm). Sie steht nur im Kontakt, darum entscheidet die Anschrift: Ist sie die der Firma, gilt deren
-    Zeile, ohne ein „z. Hd.“ von Hand und alles dahinter – es meint jemand anderen. Sonst gilt die des Kontakts selbst; nennt der Beleg eine Person und passt keine von beiden
-    (jemand ist umgezogen oder gehört woanders hin), steht keine da."""
+    """Die Zusatzzeile, die der Kontakt zur Anschrift eines Belegs mitbringt: beim Speichern und für einen Beleg, der seine nicht trägt (``invoice_lock.buyer_line``). Es entscheidet die
+    Anschrift: Ist sie die der Firma, gilt deren Zeile, ohne ein „z. Hd.“ von Hand und alles dahinter – es meint jemand anderen. Sonst gilt die des Kontakts selbst; nennt der Beleg
+    eine Person und passt keine von beiden (jemand ist umgezogen oder gehört woanders hin), steht keine da."""
     if contact is None:
         return ''
     person = person_named(name)
@@ -465,6 +465,7 @@ class ContactsMixin:
             conn.execute('BEGIN IMMEDIATE')
             refuse_older(self.record_state('Contacts', contact_id, conn), loaded_state)
             customer_number = self._customer_number(conn, customer_number, contact_id)
+            self._keep_address_lines(conn, contact_id)
             stored = cursor.execute('SELECT DatevConsultantNo, DatevClientNo FROM CompanyDetails WHERE ContactID=?',
                                     (contact_id,)).fetchone() or (None, None)
             datev_numbers = self._datev_numbers_for(contact_type, datev_consultant_no, datev_client_no, stored)

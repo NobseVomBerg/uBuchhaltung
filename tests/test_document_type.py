@@ -313,6 +313,8 @@ COLUMN_OF = {
     'PAYMENT_MEANS': 'PaymentMeans',
     'QUOTE_STATUS_BEFORE': 'QuoteStatusBefore',
     'SELLER_WEBSITE': 'SellerWebsite',            # ab 2.15.0 (Schema 2015), Index 59
+    'SELLER_ADDRESS_LINE': 'SellerAddressLine',    # ab 2.18.0 (Schema 2018), Index 60 und 61
+    'BUYER_ADDRESS_LINE': 'BuyerAddressLine',
 }
 
 

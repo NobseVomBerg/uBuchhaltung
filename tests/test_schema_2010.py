@@ -42,7 +42,7 @@ from tests.entry_form_world import (to_state_2000, to_state_2001, to_state_2002,
 from tests.shortcuts import link_payment
 
 NEW_COLUMNS = ['ServiceDateEnd', 'PaymentMeans', 'QuoteStatusBefore']
-LATER_COLUMNS = ['SellerWebsite']                   # seit 2.15.0 dahinter (test_website_schema_2015.py)
+LATER_COLUMNS = ['SellerWebsite', 'SellerAddressLine', 'BuyerAddressLine']      # seit 2.15.0 und 2.18.0 dahinter (test_website_schema_2015.py, test_address_line_schema_2018.py)
 OLD_INVOICE_COLUMNS = 56                          # Index 0 bis 55 (…, MixedTaxRates) bis 2.9.x
 NEW_TABLES = {'BankTransactionDetails', 'BookingExports'}
 INDEX = 'idx_bookings_sourcegroup'

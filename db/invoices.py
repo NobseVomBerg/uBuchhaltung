@@ -58,6 +58,8 @@ class InvoiceCol:
     PAYMENT_MEANS = 57       # Zahlungsart (UNTDID 4461); NULL = Überweisung (Bestand); gelesen über ``payment_means_code``
     QUOTE_STATUS_BEFORE = 58     # Rechnung aus einem Angebot: dessen Status vor der Umwandlung; NULL = ``accepted`` (Bestand); gelesen über ``restored_quote_status``
     SELLER_WEBSITE = 59      # Webseite der eigenen Firma, Momentaufnahme wie SellerEmail; NULL = keine (Bestand, seit 2.15.0)
+    SELLER_ADDRESS_LINE = 60     # Zusatzzeile der Anschrift („Gebäude B“), Momentaufnahme wie SellerStreet; NULL = nicht gespeichert (Bestand, Import); gelesen über ``seller_line``
+    BUYER_ADDRESS_LINE = 61      # ebenso für den Käufer („z.Hd. …“); gelesen über ``buyer_line``
 
 
 #: Die Standard-Erlöskonten der Sätze, für die es eines gibt – Prozentzahl → Kontonummer (SKR04): 19 % → 4400, 7 % → 4300. ``resolve_revenue_coa`` nimmt sie, wenn
@@ -331,10 +333,10 @@ class InvoicesMixin:
                 TaxCategory, TaxRate, SumNet, TaxAmount, SumGross, AmountDue,
                 Status, PDFPath, XMLPath,
                 DocumentType, ValidUntil, IntroText, ClosingText, SourceQuoteId, MixedTaxRates,
-                ServiceDateEnd, PaymentMeans, QuoteStatusBefore, SellerWebsite
+                ServiceDateEnd, PaymentMeans, QuoteStatusBefore, SellerWebsite, SellerAddressLine, BuyerAddressLine
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
         '''
 
@@ -391,6 +393,8 @@ class InvoicesMixin:
             payment_means,
             quote_status_before,
             invoice_data.get('seller_website') or None,      # leer = keine Webseite (NULL)
+            invoice_data.get('seller_address_line'),         # leer = keine; ohne Angabe NULL = nicht gespeichert (Import)
+            invoice_data.get('buyer_address_line'),
         )
         
         refs = {'OwnCompanyId': invoice_data.get('own_company_id'),
@@ -612,11 +616,11 @@ class InvoicesMixin:
                 'seller_street': quote[6], 'seller_postal_code': quote[7],
                 'seller_city': quote[8], 'seller_country': quote[9] or 'DE',
                 'seller_vat_id': quote[10], 'seller_email': quote[11], 'seller_phone': quote[12],
-                'seller_website': quote[InvoiceCol.SELLER_WEBSITE],
+                'seller_website': quote[InvoiceCol.SELLER_WEBSITE], 'seller_address_line': quote[InvoiceCol.SELLER_ADDRESS_LINE],
                 'customer_id': quote[13],
                 'buyer_name': quote[14], 'buyer_company': quote[15],
                 'buyer_street': quote[16], 'buyer_postal_code': quote[17],
-                'buyer_city': quote[18], 'buyer_country': quote[19] or 'DE',
+                'buyer_city': quote[18], 'buyer_country': quote[19] or 'DE', 'buyer_address_line': quote[InvoiceCol.BUYER_ADDRESS_LINE],
                 'buyer_vat_id': quote[20], 'buyer_reference': route_id, 'buyer_route_id': route_id,
                 'order_number': quote[23], 'currency': quote[24] or 'EUR',
                 'delivery_date': planned_start or today,  # Pflicht: der geplante Beginn des Angebots, sonst das Rechnungsdatum

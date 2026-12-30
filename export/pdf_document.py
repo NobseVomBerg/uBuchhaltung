@@ -25,8 +25,7 @@ from decimal import Decimal
 from .einvoice_model import log_snapshot_findings, log_unflagged_rates, per_item_rates, seller_tax_id, shown_quantity, snapshot_rate_text, unit_display
 from .pdf_core import escape_pdf_string, load_image_xobject, logo_display_size, resolve_logo_path
 from .pdf_text import char_width, fitted_lines, fitted_size, info_lines, laid_text, split_wide_word, text_width
-from db.contacts import address_line
-from db.invoice_lock import buyer_lines, stored_buyer
+from db.invoice_lock import buyer_lines, seller_line, stored_buyer
 from db.invoices import InvoiceCol
 from money import fmt_eur, format_de, to_minor
 from tax_groups import group_label
@@ -99,24 +98,23 @@ class Letterhead(NamedTuple):
 
 
 def letterhead(db, document) -> Letterhead:
-    """Kopf und Fuß eines Belegs: aus seiner Zeile (der Momentaufnahme der Beteiligten), dazu Logo, Adress-Zusatzzeilen und Kunden-Nr. aus den Kontakten,
-    denn nur dort stehen sie."""
+    """Kopf und Fuß eines Belegs: aus seiner Zeile (der Momentaufnahme der Beteiligten), dazu Logo und Kunden-Nr. aus den Kontakten, denn nur dort stehen sie."""
     own, customer = (db.get_contact_by_id(document[i]) if document[i] else None for i in (InvoiceCol.OWN_COMPANY_ID, InvoiceCol.CUSTOMER_ID))
     name, company, street, postal, city = (document[i] or '' for i in range(4, 9))
     town = f'{postal} {city}'.strip()
     # Die Fußspalten: Kontakt als (Bezeichnung, Wert), die Werte einer Spalte stehen bündig untereinander (``draw_footer_columns``)
-    address = [company or name, *filter(None, [address_line(own, name, street, postal, city)]), street, town]
+    address = [company or name, *filter(None, [seller_line(document, own)]), street, town]
     website = str(document[InvoiceCol.SELLER_WEBSITE] or '').strip()
     kind, number = seller_tax_id(document, own)
     contact = [line for line in (("Tel:", document[12]), ("E-Mail:", document[11]), ("Web:", website, True),
                                  ("USt-IdNr.:" if kind == 'vat' else "Steuer-Nr.:", number)) if line[1]]
-    buyer = stored_buyer(document)
+    buyer = stored_buyer(document, customer)
     return Letterhead(
         image=load_image_xobject(resolve_logo_path(own[13])) if own and own[13] else None,
         sender=company or name, recipient=buyer['buyer_company'] or buyer['buyer_name'] or '',
         # ohne die Zusatzzeile (sonst zu lang); sie steht nur im Fuß
         sender_line=" · ".join(part for part in (company or name, street, town) if part),
-        address_lines=buyer_lines(buyer, customer),
+        address_lines=buyer_lines(buyer),
         customer_number=(customer[2] if customer else '') or '', footer=[address, contact])
 
 
