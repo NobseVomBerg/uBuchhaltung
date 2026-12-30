@@ -40,7 +40,7 @@ Ergebnis im Ausgabeordner:
                                          (Quadratmeter, laufende Meter, Rolle) mit ihrem Code (BR-CL-23)
 * ``zugferd-rundung.pdf``               – die gespeicherte Rechnung nennt einen Cent mehr als ihre Positionen (wie eine importierte Bruttorechnung): ``RoundingAmount`` (BT-114)
 * ``zugferd-zeichen.pdf``               – Zeichen außerhalb von WinAnsi (polnisch, türkisch, griechisch, kyrillisch, „≤“) in gerader, fetter und kursiver Schrift: PDF/A-3b mit
-                                         einer zweiten Kodierung derselben Schriften (Type 0)
+                                         einer zweiten Kodierung derselben Schriften (Type 0), Akzente ohne fertigen Buchstaben („x̄“) und eine Menge mit sieben Nachkommastellen
 * ``xrechnung-normalfall.xml``          – UBL-XRechnung zur Normalfall-Rechnung
 * ``xrechnung-kleinunternehmer.xml``    – UBL-XRechnung zum Kleinunternehmer-Fall
 * ``xrechnung-berichtigt.xml``          – UBL-XRechnung zur berichtigten Fassung (``cbc:Note``)
@@ -290,8 +290,9 @@ DISCOUNT_ITEMS = (
 CHARACTER_ITEMS = (
     {'position': 1, 'description': 'Übersetzung für Łukasz Wiśniewski und Şükrü Yıldız', 'quantity': 0.125, 'unit': 'Std.', 'unitPrice': 80.0, 'taxRate': 19},
     {'position': 2, 'description': 'Beschriftung „Ελένη“, „Иван Петров“, Maß ≤ 5 m²', 'quantity': 1, 'unit': 'Stk.', 'unitPrice': 12.5, 'taxRate': 19},
+    {'position': 3, 'description': 'Auswertung: Mittelwert x\u0304 = 33,3\u0304 %, ein Drittel des Auftrags', 'quantity': 0.3333333, 'unit': 'Pauschale', 'unitPrice': 30000.0, 'taxRate': 19},
 )
-CHARACTER_TERMS = 'Zahlbar an <b>Żółw</b> oder <i>Dvořák</i>.'
+CHARACTER_TERMS = 'Zahlbar an <b>Żółw Q\u0301</b> oder <i>Dvořák Q\u0301</i>.'
 ROUNDING_ITEMS = tuple({'position': position, 'description': f'Artikel {position}', 'quantity': 1, 'unit': 'Stk.', 'unitPrice': 84.03, 'taxRate': 19} for position in (1, 2))
 
 

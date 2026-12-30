@@ -6,11 +6,14 @@
 * Fließtext (``pdf_document._richtext_paragraphs``): Der Browser legt nach Enter nur die neue Zeile in ein ``<div>`` – jede Grenze eines Absatzes beendet eine Zeile. Fett, kursiv und
   unterstrichen gelten über Zeilen hinweg, Satzzeichen bleiben am Wort, eine Webadresse bricht um.
 * Zeichen: Namen aus anderen Schriften und Kodierungen („Łukasz“, „Иванов“) druckt eine zweite Kodierung derselben Schrift (``pdf_core._encode_page``, ``pdfa._put_extended_font``).
-  Was die Schrift nicht kennt, ist ein „?“ – und der Nutzer erfährt es (``invoice_files.missing_text``).
+  Was die Schrift nicht kennt, ist ein „?“ – und der Nutzer erfährt es (``invoice_files.missing_text``). Ein Akzent ohne fertigen Buchstaben („x̄“) steht über oder unter seinem Zeichen
+  (``pdf_text.accent_shifts``).
 """
 import io
 import json
+import random
 import re
+import statistics
 import subprocess
 import unicodedata
 
@@ -242,6 +245,116 @@ def test_many_characters_in_the_second_encoding_all_read_back():
     assert len(blocks) > 1 and all(int(count) <= 100 for count in blocks) and sum(map(int, blocks)) == len(text)
 
 
+# Buchstaben, zu denen es keinen fertigen mit diesem Akzent gibt: ein Mittelwert, eine Periode, ein Name
+ACCENTED = ['x\u0304', '3\u0304', 'Q\u0301', 'J\u030c', '\u0141\u0301', '\u0416\u0301', 'p\u0323', '(\u0304', '\\\u0304']
+
+
+def characters(text, font='/F1', size=9):
+    """``(Zeichen der Seite, wie pdfplumber sie liest, der Content-Stream)`` zu einem Text ab x = 50"""
+    pdf = pdf_core.build_multi_page_pdf([['BT', f'{font} {size} Tf', f'1 0 0 1 50 700 Tm ({pdf_core.escape_pdf_string(text)}) Tj', 'ET']])
+    with pdfplumber.open(io.BytesIO(pdf)) as document:
+        return document.pages[0].chars, resolve1(document.pages[0].page_obj.contents[0]).get_data().decode('cp1252')
+
+
+@pytest.mark.parametrize('font', ['/F1', '/F2', '/F3'])
+@pytest.mark.parametrize('letter', ACCENTED)
+def test_an_accent_without_a_ready_made_letter_stands_at_its_letter(letter, font):
+    base, accent = letter
+    shapes, slant = T.glyph_shapes(font)
+    chars, stream = characters(f'a{letter}b', font)
+    at = {char['text']: char for char in chars}
+    (middle, bottom, top), (own_middle, own_bottom, own_top) = shapes[base], shapes[accent]
+    up = (at[accent]['y0'] - at[base]['y0']) * 1000 / 9
+    assert abs((at[accent]['x0'] - at[base]['x0']) * 1000 / 9 + own_middle - slant * up - middle) < 1                              # Mitte über Mitte, bei der Kursiven der Neigung nach
+    gap = own_bottom + up - top if unicodedata.combining(accent) == 230 else bottom - own_top - up
+    assert 55 < gap < 65
+    assert abs(at['b']['x0'] - at[base]['x1']) < 0.02 and abs(at[base]['x0'] - at['a']['x1']) < 0.02                              # was folgt, steht da, wo es ohne Akzent stünde
+    assert abs(at['b']['x1'] - 50 - T.text_width(f'a{letter}b', 9, font)) < 0.05
+    assert f"/Span <</ActualText <FEFF{letter.encode('utf-16-be').hex().upper()}>>> BDC " in stream and stream.count(' BDC ') == stream.count(' EMC') == 1
+
+
+def test_an_accent_stands_where_the_ready_made_letters_have_it():
+    """Die Schrift setzt „ā“, „Ż“ und „ḇ“ selbst aus Buchstabe und Akzent zusammen: Dort steht er auch bei den übrigen – bei den meisten auf den Punkt genau."""
+    for font in ('/F1', '/F2', '/F3'):
+        with T._font_file(font) as file:
+            names, shapes, scale = file.getBestCmap(), file['glyf'], 1000 / file['head'].unitsPerEm
+            found = {230: [], 220: []}
+            for code, name in names.items():
+                parts = unicodedata.normalize('NFD', chr(code))
+                place = unicodedata.combining(parts[-1])
+                if len(parts) != 2 or place not in found or not shapes[name].isComposite() or len(shapes[name].components) != 2:
+                    continue
+                letter, accent = shapes[name].components
+                if names.get(ord(parts[0])) != letter.glyphName or ord(parts[1]) not in names:
+                    continue
+                (right, up), = T.accent_shifts(parts[0], parts[1], font)
+                own, theirs = shapes[names[ord(parts[1])]], shapes[accent.glyphName]                                               # die Schrift nimmt dafür manchmal ein anderes Bild
+                edge = 'yMin' if place == 230 else 'yMax'
+                found[place].append((abs(right + ((own.xMin + own.xMax - theirs.xMin - theirs.xMax) / 2 - accent.x) * scale), abs(up + (getattr(own, edge) - getattr(theirs, edge) - accent.y) * scale)))
+        for place, rows in found.items():
+            sideways, upwards = zip(*rows)
+            assert len(rows) > 80 and statistics.median(sideways) < 35 and statistics.median(upwards) < 20, (font, place)
+
+
+def test_accents_pile_up_and_a_stroke_goes_through():
+    (macron, acute), (dot, hook), (stroke,) = (T.accent_shifts('x', accents) for accents in ('\u0304\u0301', '\u0323\u0321', '\u0336'))
+    shapes, _slant = T.glyph_shapes()
+    assert abs(shapes['\u0301'][1] + acute[1] - shapes['\u0304'][2] - macron[1] - 60) < 0.01                                      # der zweite über dem ersten
+    assert shapes['\u0321'][2] + hook[1] == shapes['\u0323'][1] + dot[1]
+    assert stroke == (shapes['x'][0] - shapes['\u0336'][0], 0)
+
+
+@pytest.mark.parametrize('font', ['/F1', '/F2', '/F3'])
+def test_no_accent_reaches_the_line_above_or_below(font):
+    """Jeder Akzent der Schrift, auch zwanzig auf einem Zeichen: Zwischen der Oberlänge und der Zeile darüber (14 pt bei 10 pt Schrift, davon 2 pt Unterlänge) ist Schluss."""
+    shapes, _slant = T.glyph_shapes(font)
+    accents = [char for char in T.glyph_widths() if re.match(f'[{pdf_core._ACCENTS}]', char) and T.printed_text(char) == char]
+    assert len(accents) > 120
+    for base in 'xÅg?0':
+        for pile in [*accents, 20 * '\u0304', 20 * '\u0323', 9 * '\u0304\u0331\u0301']:
+            for accent, (right, up) in zip(pile, T.accent_shifts(base, pile, font)):
+                if unicodedata.combining(accent) in (202, 220, 230):
+                    assert shapes[accent][1] + up >= -650.01 and shapes[accent][2] + up <= 1100.01, (base, pile)
+                assert abs(right) < 1500
+    piled = [up for _right, up in T.accent_shifts('x', 20 * '\u0304', font)]
+    assert piled[0] < piled[1] < piled[2] and piled[5:] == piled[-1:] * 15
+
+
+def test_an_accent_that_belongs_beside_or_to_nothing_stays_behind_the_character():
+    width = T.glyph_widths()
+    assert T.accent_shifts('o', '\u031b\u0315') == [(width['o'], 0)] * 2 and T.accent_shifts('t', '\u0361') == [(width['t'], 0)]    # Horn, Komma daneben, Bogen über zwei Zeichen
+    assert T.accent_shifts(' ', '\u0304') == [(width[' '], 0)]
+    chars, stream = characters('\u0304x')                                                                                         # ganz vorn: Es gibt kein Zeichen, zu dem er gehört
+    assert [char['text'] for char in chars] == ['\u0304', 'x'] and chars[1]['x0'] == 50 and 'BDC' not in stream
+
+
+def test_only_the_accented_character_leaves_the_plain_encoding():
+    _chars, stream = characters('Mittel x\u0304 = 0,\u0142\u0301 \u0141')
+    assert re.sub(r'\[.*?\] TJ|-?[\d.]+ Ts', '…', stream.split(' Tm ')[1].split('\n')[0]) == (
+        '(Mittel ) Tj /Span <</ActualText <FEFF00780304>>> BDC /F1U 9 Tf … … … /F1 9 Tf (x) Tj EMC ( = 0,) Tj '
+        '/Span <</ActualText <FEFF01420301>>> BDC /F1U 9 Tf … … … /F1 9 Tf /F1U 9 Tf <0142> Tj /F1 9 Tf EMC ( ) Tj /F1U 9 Tf <0141> Tj /F1 9 Tf')
+
+
+def test_brackets_and_backslashes_beside_an_accent_do_not_cut_the_page():
+    """Klammern und Rückstriche sind im PDF maskiert. Risse ein Schnitt vor dem Akzent so ein Paar auseinander („C:\\x̄“), fehlte der Rest der Seite – ohne eine Meldung."""
+    numbers = random.Random(221)
+    texts = ['C:\\x\u0304 weiter', '\\\\\u0304\\', '(\u0304)', '\\(\u0304\\)\u0301('] + [''.join(numbers.choices('((())\\\\\\x3Qü\u0142\u0304\u0304\u0301\u0323', k=numbers.randint(1, 16))) for _ in range(500)]
+    pages = [['BT', *(f'/F1 9 Tf 1 0 0 1 50 {780 - 12 * number} Tm ({pdf_core.escape_pdf_string(text)}) Tj' for number, text in enumerate(texts[start:start + 56])), 'ET'] for start in range(0, len(texts), 56)]
+    with pdfplumber.open(io.BytesIO(pdf_core.build_multi_page_pdf(pages))) as document:
+        read = ''.join(char['text'] for page in document.pages for char in page.chars)
+    printed = ''.join(map(T.printed_text, texts))
+    assert sorted(read) == sorted(printed) and re.sub(f'[{pdf_core._ACCENTS}]', '', read) == re.sub(f'[{pdf_core._ACCENTS}]', '', printed)
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_document_with_an_accented_letter_reads_as_it_was_written(world, kind):
+    text = 'Mittelwert x\u0304, 33,3\u0304 % und Q\u0301 in C:\\x\u0304'
+    pdf = pdf_of(world, kind, make_doc(kind, world, [item(1, text, 100.0, 19)], mixed=False))
+    assert trouble(pdf) == []
+    with pdfplumber.open(io.BytesIO(pdf)) as document:
+        assert text in document.pages[0].extract_text()
+
+
 HINT = 'Diese Zeichen kann das PDF nicht drucken, dort steht „?“: 字 漢'
 
 
@@ -283,6 +396,7 @@ def test_text_from_right_to_left_is_not_printed_backwards():
 def test_invisible_characters_and_every_kind_of_blank():
     assert T.printed_text('Kun\u00aden\u200bservice\ufeff \u2068AG\u2069') == 'Kunenservice AG'
     assert T.printed_text('a\u00a0b\u202fc\td\ne\u2003f\x00g') == 'a b c d e f g'
+    assert T.printed_text('Angebot\u034f \u034f\u200c gilt') == 'Angebot  gilt'                                 # Füllzeichen aus E-Mails; die Schrift hätte dafür einen Kasten
     assert T.printed_text('✔\ufe0f Montage ©\ufe0f') == '+ Montage ©'                                 # das Zeichen für die farbige Variante
     assert T.printed_text('→ ✓ • ● ‑ ﬁ') == '-> + • • - fi' and T.printed_text(None) == '' and T.printed_text(12) == '12'
 

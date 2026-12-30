@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import NamedTuple, Optional
 from decimal import Decimal
-from .einvoice_model import log_snapshot_findings, log_unflagged_rates, per_item_rates, seller_tax_id, snapshot_rate_text, unit_display
+from .einvoice_model import log_snapshot_findings, log_unflagged_rates, per_item_rates, seller_tax_id, shown_quantity, snapshot_rate_text, unit_display
 from .pdf_core import escape_pdf_string, load_image_xobject, logo_display_size, resolve_logo_path
 from .pdf_text import char_width, fitted_lines, fitted_size, info_lines, laid_text, split_wide_word, text_width
 from db.invoices import InvoiceCol
@@ -377,10 +377,11 @@ def _price_text(it, currency):
     return f"{_fmt_money(price) if minor % 100 == 0 else format_de(minor, 4).rstrip('0')} {currency}"
 
 
-def _quantity_text(quantity):
-    """Die Menge mit zwei Nachkommastellen, mit mehr (bis zu sechs) nur, wenn sie sie hat: 0,125 Stunden sind nicht 0,13."""
-    whole, _, fraction = f'{Decimal(str(quantity or 0)):.6f}'.partition('.')
-    return f"{whole},{fraction.rstrip('0').ljust(2, '0')}"
+def _quantity_text(it):
+    """Die Menge einer Position mit zwei Nachkommastellen, mit mehr nur, wenn sie sie hat (``shown_quantity``): 0,125 Stunden sind nicht 0,13."""
+    quantity = shown_quantity(it.get('quantity') or 0, to_minor(it.get('price') or 0), to_minor(it.get('total') or 0))
+    whole, _, fraction = f'{quantity:f}'.partition('.')
+    return f"{whole},{fraction.ljust(2, '0')}"
 
 
 def _unit_lines(it):
@@ -486,7 +487,7 @@ def draw_item_table(flow, items, *, tax_rate_pct, sum_net, tax_amount, sum_gross
         ops = flow.ops
         top_y = flow.y
         # Pos/Menge/Einheit linksbündig, Geldspalten rechtsbündig – oben (top) ausgerichtet
-        quantity, total = _quantity_text(it.get('quantity')), f"{_fmt_money(it.get('total') or 0)} {currency}"
+        quantity, total = _quantity_text(it), f"{_fmt_money(it.get('total') or 0)} {currency}"
         text(ops, COL_POS, top_y, str(it.get('pos') or ''), size=9)
         text(ops, COL_QTY, top_y, quantity, size=fitted_size(quantity, COL_UNIT - COL_QTY - 1, 9, 6))
         for number, ln in enumerate(unit_lines):

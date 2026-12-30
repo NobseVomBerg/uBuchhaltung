@@ -60,13 +60,15 @@ def test_get_on_quote_delete_is_405_and_keeps_the_quote(server_port, books):
     assert state(books.db) == before                    # Angebot, Rechnung und Positionen, Spalte für Spalte
 
 
-def test_post_on_quote_delete_removes_that_quote_and_its_items_only(server_port, books):
+def test_post_on_quote_delete_removes_that_quote_its_items_and_its_file_only(server_port, books):
+    file, other = store_pdf(books, 'quote'), store_pdf(books, 'invoice')
     resp = post(server_port, f'/quote/delete?id={books.quote}', csrf=books.csrf,
                 headers={'Origin': own_origin(server_port)})
     assert resp.status == 303 and resp.headers['Location'] == '/quote'
     now = state(books.db)
     assert [r[0] for r in now['Invoices']] == [books.invoice]
     assert [r[1] for r in now['InvoiceItems']] == [books.invoice]     # Spalte 1 = InvoiceId
+    assert not os.path.exists(file) and os.path.isfile(other)
 
 
 @pytest.mark.parametrize('headers, with_token', [

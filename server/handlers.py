@@ -5923,22 +5923,21 @@ def handle_delete_invoice(db: Database, invoice_id):
     sonst geht die Weiterleitung mit dem Grund als ``err`` zurück auf die Rechnung. Die abgelegten
     Dokumente des Entwurfs räumt erst der erfolgreiche Löschvorgang weg – nur im Dokumentordner und
     nur, wenn kein anderer Beleg auf sie verweist. Die ID eines Angebots ergibt 404."""
-    from export.invoice_files import remove_document_file, stored_invoice_path
-
-    invoice = db.get_document(invoice_id, 'invoice')
-    if invoice is None:
-        return 404, 'Rechnung nicht gefunden.'
-    paths = [stored_invoice_path(db, invoice_id, kind, invoice)[0] for kind in ('pdf', 'xml')]
+    from export.invoice_files import delete_document
     try:
-        db.delete_draft_invoice(invoice_id)
+        found = delete_document(db, invoice_id, 'invoice', db.delete_draft_invoice)
     except DocumentNotFound:
-        return 404, 'Rechnung nicht gefunden.'
+        found = False
     except InvoiceNotDeletable as refusal:
         return 303, f"/invoice?id={invoice_id}&err={quote(str(refusal), safe='')}"
-    for path in paths:
-        if path:
-            remove_document_file(path, db, invoice_id)
-    return 303, "/invoice"
+    return (303, "/invoice") if found else (404, 'Rechnung nicht gefunden.')
+
+
+def handle_delete_quote(db: Database, quote_id):
+    """Angebot löschen (``POST /quote/delete``), in jedem Status – samt seiner abgelegten PDF; die Rückfrage sagt es. Die ID einer Rechnung ändert nichts."""
+    from export.invoice_files import delete_document
+    delete_document(db, quote_id, 'quote', db.delete_quote)
+    return 303, "/quote"
 
 
 def handle_quote_pdf_generate(quote_id: int, missing=None):

@@ -264,6 +264,21 @@ def remove_document_file(path, db=None, invoice_id=None, invoice=None):
         return False
 
 
+@one_at_a_time
+def delete_document(db, document_id, doc_type, delete):
+    """Einen Beleg löschen – ``delete(document_id)``; was es wirft, geht durch, und nichts ist weg – und danach seine abgelegten Dateien (:func:`stored_invoice_path`,
+    :func:`remove_document_file`). Nicht neben dem Erzeugen: Das legte sonst eine Datei zu einem Beleg ab, den es nicht mehr gibt.
+    Returns ``False``, wenn es den Beleg (``doc_type`` wie bei ``Database.get_document``) nicht gibt."""
+    document = db.get_document(document_id, doc_type)
+    if document is None:
+        return False
+    paths = [stored_invoice_path(db, document_id, kind, document)[0] for kind in _KINDS]
+    delete(document_id)
+    for path in filter(None, paths):
+        remove_document_file(path, db, document_id, document)
+    return True
+
+
 # ── Fassungen: was versendet war, bleibt liegen ─────────────────────────────────
 FASSUNGEN = 'Fassungen'
 
@@ -555,12 +570,16 @@ def _same_file(first, second) -> bool:
 
 def _may_be_anothers(db, invoice, path):
     """Heißt die Datei so, wie auch die eines anderen Belegs heißen kann (``26R1/07`` und ``26R107`` beim selben Kunden)? Dann sagt der Name allein nicht, wem sie
-    gehört – dessen gespeicherter Pfad kann veraltet sein. Verglichen werden die Namen des Schemas (:func:`_file_names`), gekürzt und ungekürzt, bei einer Rechnung samt
-    Jahresordner (den eines Angebots kennt der Datensatz nicht)."""
+    gehört – dessen gespeicherter Pfad kann veraltet sein. Verglichen werden Jahresordner und Name in diesem Pfad (seine Nummer kann sich seither geändert haben) und die Namen des
+    Schemas (:func:`_file_names`), gekürzt und ungekürzt, bei einer Rechnung samt Jahresordner (den eines Angebots kennt der Datensatz nicht)."""
     folder, wanted = os.path.split(os.path.splitext(path)[0].casefold())
     quote = is_quote(invoice)
     for row in db.fetch_quotes() if quote else db.fetch_invoices():
-        if _col(row, 0) != _col(invoice, 0) and (quote or invoice_dir(row).casefold() == folder):
+        if _col(row, 0) == _col(invoice, 0):
+            continue
+        if any(_place(str(_col(row, index) or '').casefold()) == _place(path.casefold()) for index in (_IDX_PDF_PATH, _IDX_XML_PATH)):
+            return True
+        if quote or invoice_dir(row).casefold() == folder:
             names = (name for stem in {invoice_file_stem(row), _whole_stem(row)} for name in itertools.islice(_file_names(row, 'pdf', stem), 2))
             if any(os.path.splitext(name)[0].casefold() == wanted for name in names):
                 return True
@@ -717,13 +736,18 @@ def _own_file(db, invoice, kind):
     return _file_elsewhere(db, invoice, path, extension)
 
 
+def _place(path):
+    """Jahresordner und Name in einem gespeicherten Pfad, auch in dem eines anderen Systems (``C:\\…``)."""
+    return re.split(r'[\\/]', path)[-2:]
+
+
 def _file_elsewhere(db, invoice, path, extension):
     """Die Datei eines Belegs, dessen gespeicherter Pfad ``path`` nicht zu ihr führt, weil der Datenordner umgezogen ist (auch von einem anderen System her, ``C:\\…``) oder
     jemand ihn umgebogen hat: im heutigen Dokumentordner im selben Jahresordner unter demselben Namen, sonst die am Namensschema – außer so kann auch die eines anderen Belegs
     heißen (:func:`_may_be_anothers`). ``None`` ohne gespeicherten Pfad und wenn er stimmt und es die Datei nur nicht mehr gibt: Was dann so ähnlich heißt, ist eine fremde."""
     if not isinstance(path, str) or not path or (path_in_documents(path, invoice) and not os.path.lexists(path)):
         return None
-    moved = os.path.join(documents_root(invoice), *re.split(r'[\\/]', path)[-2:])
+    moved = os.path.join(documents_root(invoice), *_place(path))
     if (os.path.splitext(moved)[1].lower() == '.' + extension and _is_document_file(moved, invoice)
             and not db.document_path_in_use(moved, _col(invoice, 0))):
         return moved
