@@ -183,11 +183,11 @@ class XRechnungGenerator:
                 _sub(scheme, _CBC, 'ID', scheme_id)
         legal = _sub(p, _CAC, 'PartyLegalEntity')
         _sub(legal, _CBC, 'RegistrationName', party.name)
-        if seller and (party.contact_name or party.phone or party.email):
+        if party.contact_name or (seller and (party.phone or party.email)):
             contact = _sub(p, _CAC, 'Contact')
             if party.contact_name:
                 _sub(contact, _CBC, 'Name', party.contact_name)
-            if party.phone:
+            if seller and party.phone:                         # vom Käufer nur der Name (BT-56)
                 _sub(contact, _CBC, 'Telephone', party.phone)
-            if party.email:
+            if seller and party.email:
                 _sub(contact, _CBC, 'ElectronicMail', party.email)

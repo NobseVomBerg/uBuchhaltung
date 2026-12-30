@@ -277,7 +277,7 @@ def test_invoice_form_customer_names_are_text_in_the_options_and_data_in_the_jso
     assert '</script><img' not in html and IMG not in html
     assert re.search(rf'<option value="{customer}"[^>]*>{re.escape(escaped("</script>" + IMG))}</option>', html)
     data = data_block(Dom(html), 'customersData')
-    assert data[str(customer)]['company'] == '</script>' + IMG        # als JSON-Wert vollständig vorhanden
+    assert data[str(customer)]['address'].split('\n') == ['</script>' + IMG, IMG]        # als JSON-Wert vollständig vorhanden
 
 
 def test_invoice_list_shows_hostile_values_as_text_and_cuts_before_escaping(tmp_db):
@@ -347,7 +347,7 @@ def test_quote_form_puts_hostile_values_complete_and_escaped_into_the_fields(quo
 
 def test_quote_list_shows_hostile_values_as_text_and_cuts_before_escaping(tmp_db):
     own, customer = add_contacts(tmp_db)
-    add_document(tmp_db, '26A"><i>1', 'quote', own, customer, buyer_name='x' * 29 + '<b>Rest</b>',
+    add_document(tmp_db, '26A"><i>1', 'quote', own, customer, buyer_company='x' * 29 + '<b>Rest</b>',
                  valid_until=BREAK)
     html = PageQuote(tmp_db, {})
     assert '<i>1' not in html and '<b>Rest' not in html and BREAK not in html

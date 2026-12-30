@@ -273,7 +273,7 @@ class _CoreMixin:
             COALESCE(cd.TaxID,       '') AS tax_id,        -- 11
             c.Notes,                       -- 12 notes
             c.Logo,                        -- 13 logo
-            COALESCE(cd.BuyerRouteID,'') AS buyer_route_id,-- 14
+            COALESCE(CASE WHEN cd2.ContactID IS NULL THEN cd.BuyerRouteID ELSE cd2.BuyerRouteID END, '') AS buyer_route_id, -- 14 (eine Person hat keine eigene, nur die ihrer Firma)
             c.EntityType,                  -- 15 entity_type  (NEW)
             c.DisplayName AS display_name_manual, -- 16      (NEW)
             cd.LegalForm,                  -- 17 legal_form   (NEW)
@@ -301,13 +301,23 @@ class _CoreMixin:
             cd.DatevClientNo               AS datev_client_no,  -- 33
             c.VatMethod                    AS vat_method,       -- 34 (2.4.0, Rohwert: gelesen wird er mit contacts.vat_method)
             c.Website                      AS website,          -- 35 (2.15.0, NULL = keine)
-            CASE WHEN c.EntityType = 'person' AND cd2.CompanyName IS NOT NULL THEN cd2.TaxID
-                 ELSE cd.TaxID END         AS document_tax_id   -- 36 (die Nummer zum Namen in Spalte 4, contacts.document_tax_id)
+            -- 36–41: was ein Beleg zum Namen in Spalte 4 nennt – bei einer Person mit verknüpfter Firma die Angaben der Firma (contacts.document_tax_id, document_address);
+            -- hat die Firma keine Anschrift, die der Person
+            CASE WHEN cd2.ContactID IS NULL THEN cd.TaxID ELSE cd2.TaxID END             AS document_tax_id,        -- 36
+            CASE WHEN ca2.ID IS NULL THEN ca.AddressLine1 ELSE ca2.AddressLine1 END      AS document_address_line1, -- 37
+            CASE WHEN ca2.ID IS NULL THEN ca.Street ELSE ca2.Street END                  AS document_street,        -- 38
+            CASE WHEN ca2.ID IS NULL THEN ca.PostalCode ELSE ca2.PostalCode END          AS document_postal_code,   -- 39
+            CASE WHEN ca2.ID IS NULL THEN ca.City ELSE ca2.City END                      AS document_city,          -- 40
+            CASE WHEN ca2.ID IS NULL THEN ca.Country ELSE ca2.Country END                AS document_country,       -- 41
+            c2.Email                                                                     AS company_email           -- 42 (contacts.document_email)
         FROM Contacts c
         LEFT JOIN CompanyDetails    cd ON c.ID = cd.ContactID
         LEFT JOIN PersonDetails     pd ON c.ID = pd.ContactID
         LEFT JOIN ContactAddresses  ca ON c.ID = ca.ContactID AND ca.AddressType = 'main'
-        LEFT JOIN CompanyDetails    cd2 ON cd2.ContactID = pd.CompanyContactID
+        LEFT JOIN CompanyDetails    cd2 ON cd2.ContactID = pd.CompanyContactID AND c.EntityType = 'person' AND TRIM(cd2.CompanyName) <> ''
+        LEFT JOIN Contacts          c2  ON c2.ID = cd2.ContactID
+        LEFT JOIN ContactAddresses  ca2 ON ca2.ContactID = cd2.ContactID AND ca2.AddressType = 'main'
+                                       AND TRIM(COALESCE(ca2.Street, '') || COALESCE(ca2.PostalCode, '') || COALESCE(ca2.City, '')) <> ''
     '''
     def __init__(self, db_name=None):
         # Ohne expliziten Pfad richtet sich die DB nach dem angemeldeten Benutzer

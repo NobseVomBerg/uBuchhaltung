@@ -30,12 +30,7 @@ function updateCustomerAddress() {
     if (!id) { disp.textContent=''; num.value=''; return; }
     const c = customersData[id];
     if (!c) return;
-    const dn = c.company || c.name;
-    let a = dn + '\n';
-    if (c.address_line1) a += c.address_line1 + '\n';
-    if (c.street) a += c.street + '\n';
-    if (c.postal || c.city) a += (c.postal + ' ' + c.city).trim();
-    disp.textContent = a; num.value = c.customer_number;
+    disp.textContent = c.address; num.value = c.customer_number;        // die Zeilen, die das Dokument druckt
 }
 
 // Fett und kursiv in den Texten; richKeep hält beim Druck auf den Knopf den Text im Fokus, sonst wäre die Markierung weg

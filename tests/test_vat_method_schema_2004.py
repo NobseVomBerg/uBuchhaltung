@@ -142,7 +142,7 @@ def test_the_column_position_of_the_contact_query_matches_the_schema(stock):
     assert _names(stock).index(NEW_COLUMN) == len(OLD_CONTACT_COLUMNS)           # die neue Spalte steht hinter den alten (danach nur noch ``Website``)
     own = next(row for row in db.fetch_contacts(contact_type='own') if row[3] == 'Eigene Firma')
     row = db.get_contact_by_id(own[0])
-    assert len(row) == 37 and row[34] is None and row['vat_method'] is None
+    assert len(row) == 43 and row[34] is None and row['vat_method'] is None
     assert row[3] == 'Eigene Firma' and row[11] == 'DE123456789' and row[32] is None and row[33] is None
 
 

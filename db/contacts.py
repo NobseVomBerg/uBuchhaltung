@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 unsix IT Engineering
 # Kommerzielle Lizenz ohne AGPL-Pflichten verfügbar – Kontakt: office@unsix.com
 """Database-Mixin: contacts."""
+import re
 import sqlite3
 from . import datev_keys
 from .core import DeleteRefused, RecordChanged, reference_texts, refuse_older
@@ -43,6 +44,68 @@ def document_tax_id(contact):
     """Steuernummer oder USt-IdNr. für einen Beleg, aus einer Zeile der Kontakt-Abfrage; ohne ``''``. Sie gehört zum Namen, der dort steht: Ist eine Person mit einer
     Firma verknüpft, nennt der Beleg die Firma – dann gilt deren Nummer, nie die der Person."""
     return str(contact['document_tax_id'] or '')
+
+
+def document_address(contact):
+    """``(Straße, PLZ, Ort, Land)`` für einen Beleg, aus einer Zeile der Kontakt-Abfrage. Auch sie gehören zum Namen, der dort steht: bei einer Person mit verknüpfter Firma
+    die der Firma. Nur wenn die Firma keine Anschrift hat, gilt die der Person."""
+    return (*(contact[f'document_{part}'] or '' for part in ('street', 'postal_code', 'city')), contact['document_country'] or 'DE')
+
+
+#: So beginnt die Zeile einer Anschrift, die nach der Firma eine Person nennt – und dasselbe, von Hand in eine Zusatzzeile geschrieben
+ATTENTION = 'z. Hd. '
+_TYPED_ATTENTION = re.compile(r'''(?<!\w)(?:
+    (?:z\.\s*|zu[\s-]*)h(?:d|dn|den|(?:ä|a\u0308|ae|a)nden)    # z.Hd., z. Hdn., zu Hd., zu Händen, zuhanden
+    |(?-i:z\.\s*[Hh]|zH)                                     # z. H., zH – mit großem Z wären es Initialen
+    |(?-i:z\s?[Hh][Dd]|Z\s?[Hh]d)n?                          # zHd, Zhd. – ZHD ist eher eine Firma
+    )(?!\w)''', re.IGNORECASE | re.VERBOSE)
+
+
+def attention(contact):
+    """Die Zeile „z. Hd. …“ auf einem Beleg an eine Person, die zu einer Firma gehört (verknüpft oder als Text): Er geht an die Firma. Sonst ``''`` – auch, wenn die Firma
+    heißt wie die Person."""
+    company = plain(contact['company_name'])
+    title, first, last = (str(contact[column] or '').strip() for column in ('Title', 'FirstName', 'LastName'))
+    name = ' '.join(filter(None, (title, first, last))) or str(contact['display_name'] or '').strip()
+    return ATTENTION + name if contact['EntityType'] == 'person' and company and name and company not in (plain(name), plain(first + last)) else ''
+
+
+def person_named(line):
+    """Die Person aus einer Zeile „z. Hd. …“ (:func:`attention`); ``''``, wenn es keine ist."""
+    line = str(line or '')
+    return line[len(ATTENTION):].strip() if line.startswith(ATTENTION) else ''
+
+
+def document_email(contact, company, name):
+    """Die E-Mail des Kunden für die E-Rechnung: seine eigene. Hat eine Person keine, die ihrer Firma – nur auf einem Beleg, der an diese Firma geht und die Person nennt."""
+    if str(contact['Email'] or '').strip():
+        return contact['Email']
+    return contact['company_email'] or '' if person_named(name) and plain(company) == plain(contact['company_name']) else ''
+
+
+def address_line(contact, name, street, postal_code, city):
+    """Die Zusatzzeile zur Anschrift eines Belegs (die übrigen Werte stehen auf ihm). Sie steht nur im Kontakt, darum entscheidet die Anschrift: Ist sie die der Firma, gilt deren
+    Zeile, ohne ein „z. Hd.“ von Hand und alles dahinter – es meint jemand anderen. Sonst gilt die des Kontakts selbst; nennt der Beleg eine Person und passt keine von beiden
+    (jemand ist umgezogen oder gehört woanders hin), steht keine da."""
+    if contact is None:
+        return ''
+    person = person_named(name)
+    place, own, firm = ([plain(part) for part in parts] for parts in (
+        (street, postal_code, city), (contact['Street'], contact['PostalCode'], contact['City']), document_address(contact)[:3]))
+    if person and place not in (firm, own):
+        return ''
+    of_firm = place == firm and (person or firm != own)
+    line = str(contact['document_address_line1' if of_firm else 'AddressLine1'] or '')
+    typed = _TYPED_ATTENTION.search(line) if person or of_firm else None
+    return line[:typed.start()].rstrip(' ,;:·|/(–—-') if typed else line
+
+
+def address_block(company, name, extra, street, postal_code, city, country):
+    """Die Zeilen einer Empfängeranschrift: Firma oder Name, der Name, wenn er ein anderer ist (etwa „z. Hd. …“), Zusatzzeile, Straße, PLZ und Ort, im Ausland das Land."""
+    lines = [company or name, name if name != (company or name) else '', extra, street, f'{postal_code or ""} {city or ""}'.strip()]
+    if str(country or '').strip().upper() not in ('', 'DE', 'DEUTSCHLAND', 'GERMANY'):
+        lines.append(str(country).strip())
+    return [line for line in lines if line]
 
 
 def plain(text):

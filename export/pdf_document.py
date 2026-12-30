@@ -25,6 +25,8 @@ from decimal import Decimal
 from .einvoice_model import log_snapshot_findings, log_unflagged_rates, per_item_rates, seller_tax_id, shown_quantity, snapshot_rate_text, unit_display
 from .pdf_core import escape_pdf_string, load_image_xobject, logo_display_size, resolve_logo_path
 from .pdf_text import char_width, fitted_lines, fitted_size, info_lines, laid_text, split_wide_word, text_width
+from db.contacts import address_line
+from db.invoice_lock import buyer_lines, stored_buyer
 from db.invoices import InvoiceCol
 from money import fmt_eur, format_de, to_minor
 from tax_groups import group_label
@@ -85,27 +87,6 @@ ADDR_WIDTH = META_LABEL_X - 8 - LEFT - ADDR_INDENT       # bis vor den Titel: Be
 SENDER_GRAY = "0.4 0.4 0.4"   # eigene Anschrift im Adressfeld dunkelgrau
 
 
-def address_block(company, name, addr_extra, street, postal, city, country=None):
-    """Empfänger-Adressblock zusammensetzen (Firmenname nicht doppeln).
-
-    Reihenfolge: Firmenname/Name · (abweichender Personenname) · Zusatzzeile ·
-    Straße · PLZ Ort · (Land, nur bei Ausland). Die Zusatzzeile steht – falls
-    vorhanden – zwischen Firmenname und Straße.
-    """
-    first = company or name
-    lines = [first]
-    if name and name != first:
-        lines.append(name)
-    if addr_extra:
-        lines.append(addr_extra)
-    lines.append(street)
-    lines.append(f"{postal} {city}".strip())
-    # Land nur bei Auslandsadressen mitdrucken (Inland 'DE' weglassen)
-    if country and str(country).strip().upper() not in ('', 'DE', 'DEUTSCHLAND', 'GERMANY'):
-        lines.append(str(country).strip())
-    return [ln for ln in lines if ln]
-
-
 class Letterhead(NamedTuple):
     """Kopf und Fuß, wie Rechnung und Angebot sie gleich drucken (``letterhead``)."""
     image: Optional[dict]            # das Logo der eigenen Firma
@@ -124,21 +105,18 @@ def letterhead(db, document) -> Letterhead:
     name, company, street, postal, city = (document[i] or '' for i in range(4, 9))
     town = f'{postal} {city}'.strip()
     # Die Fußspalten: Kontakt als (Bezeichnung, Wert), die Werte einer Spalte stehen bündig untereinander (``draw_footer_columns``)
-    address = [company or name]
-    if own and own[25]:
-        address.append(own[25])
-    address += [street, town]
+    address = [company or name, *filter(None, [address_line(own, name, street, postal, city)]), street, town]
     website = str(document[InvoiceCol.SELLER_WEBSITE] or '').strip()
     kind, number = seller_tax_id(document, own)
     contact = [line for line in (("Tel:", document[12]), ("E-Mail:", document[11]), ("Web:", website, True),
                                  ("USt-IdNr.:" if kind == 'vat' else "Steuer-Nr.:", number)) if line[1]]
-    buyer_name, buyer_company, buyer_street, buyer_postal, buyer_city = (document[i] or '' for i in range(14, 19))
+    buyer = stored_buyer(document)
     return Letterhead(
         image=load_image_xobject(resolve_logo_path(own[13])) if own and own[13] else None,
-        sender=company or name, recipient=buyer_company or buyer_name,
+        sender=company or name, recipient=buyer['buyer_company'] or buyer['buyer_name'] or '',
         # ohne die Zusatzzeile (sonst zu lang); sie steht nur im Fuß
         sender_line=" · ".join(part for part in (company or name, street, town) if part),
-        address_lines=address_block(buyer_company, buyer_name, (customer[25] if customer else '') or '', buyer_street, buyer_postal, buyer_city, document[19]),
+        address_lines=buyer_lines(buyer, customer),
         customer_number=(customer[2] if customer else '') or '', footer=[address, contact])
 
 

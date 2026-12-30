@@ -11,11 +11,11 @@ from collections import namedtuple
 from typing import NamedTuple, Optional
 from urllib.parse import quote
 from db import Database
-from db.contacts import document_tax_id, website_of
+from db.contacts import address_line, document_address, document_tax_id, website_of
 from db.invoices import PAYMENT_MEANS, PAYMENT_MEANS_DEFAULT, SERVICE_PERIOD_MESSAGE, InvoiceCol, is_credit_note_row, is_storno_row, payment_means_code
 from db.invoice_lock import (CLOSED, EDITABLE, LOCKED_STATUSES, NUMBER_KEPT_MESSAGE, OTHER_BUYER_MESSAGE, STATUS_LABELS,
                              STORNO_LABEL, STORNO_LOCKED_MESSAGE, allowed_targets, as_document_version,
-                             buyer_snapshot, canonical_status, other_buyer, outdated_bank, outdated_buyer, outdated_seller, status_group)
+                             buyer_lines, buyer_snapshot, canonical_status, other_buyer, outdated_bank, outdated_buyer, outdated_seller, status_group, stored_buyer)
 from db.invoice_payments import MIXED_REVENUE_MESSAGE, PAYABLE_STATUSES, SKONTO_NO_TERMS, has_mixed_rates, uses_small_business_rule
 from db.invoice_versions import DELIVERY_DATE_MESSAGE, PROTOCOL_LABELS, is_iso_date, local_date, local_datetime
 from db.payment_matching import reason_text
@@ -414,16 +414,15 @@ def late_cancel_question(number):
             'rückgängig machen.')
 
 
-def _address_text(snapshot, separator):
-    """Anschrift aus ``buyer_snapshot``-Feldern als Text (Firma oder Name, Straße, PLZ Ort, Land
-    außerhalb Deutschlands), getrennt durch ``separator``."""
-    place = f"{snapshot.get('buyer_postal_code') or ''} {snapshot.get('buyer_city') or ''}".strip()
-    country = snapshot.get('buyer_country') or 'DE'
-    parts = [snapshot.get('buyer_company') or snapshot.get('buyer_name') or '',
-             snapshot.get('buyer_street') or '', place, country if country != 'DE' else '']
-    return separator.join(part for part in parts if part)
+def customer_json(customer):
+    """Was die Masken von Rechnung und Angebot zu einem Kunden zeigen (``customersData``): die Anschrift, wie der Beleg sie nach dem Speichern druckt, Kundennummer und Leitweg-ID."""
+    return {'address': '\n'.join(buyer_lines(buyer_snapshot(customer), customer)), 'customer_number': customer[2] or '', 'buyer_route_id': customer[14] or ''}
 
 
+def buyer_cell(document):
+    """Die Spalte „Kunde“ in den Listen der Rechnungen und Angebote: Firma oder Name, gekürzt. Der Tooltip nennt alles, auch die Person einer Firma."""
+    names = list(dict.fromkeys(str(document[column]) for column in (InvoiceCol.BUYER_COMPANY, InvoiceCol.BUYER_NAME) if document[column]))
+    return f'<td class="docName" title="{_html.escape(", ".join(names), quote=True)}">{_html.escape("".join(names[:1])[:30], quote=True)}</td>'
 
 
 # ── Skonto beim Zuordnen einer Zahlung (seit 2.9.0) ──────────────────────────
@@ -818,8 +817,6 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
             inv_id = invoice[0]
             inv_number = _html.escape(str(invoice[1] or ''))
             inv_date = _html.escape(str(invoice[2] or ''))
-            buyer_name = _html.escape(str(invoice[14] or '')[:30])  # BuyerName is now at index 14 (was 13)
-            buyer_title = _html.escape(str(invoice[14] or ''), quote=True)      # die Spalte kürzt, der Tooltip nennt den Namen
             sum_net = invoice[36]  # SumNet is at index 36 (was 34)
             sum_gross = invoice[38]  # SumGross is at index 38 (was 36)
             status = normalize_status(invoice[InvoiceCol.STATUS])
@@ -839,7 +836,7 @@ def PageInvoice(db: Database, filters: dict = None, invoice_id=None, copy_from=N
             s+= f"<tr>"
             s+= f"<td>{inv_number}</td>"
             s+= f"<td>{inv_date}</td>"
-            s+= f'<td class="docName" title="{buyer_title}">{buyer_name}</td>'
+            s+= buyer_cell(invoice)
             s+= f'<td class="num docWide">{fmt_eur(sum_net)}</td>'
             s+= f'<td class="num"><strong>{fmt_eur(sum_gross)}</strong></td>'
             s+= f'<td class="docStatus" style="color: {status_color};"><strong>{status_label}</strong></td>'
@@ -1299,19 +1296,17 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     # heutigen Stammdaten; die Stammdaten übernimmt nur ein ausdrücklicher Wunsch (Kästchen unter der Anschrift)
     stored_address, refresh_html = '', ''
     if locked and existing_invoice:
-        keys = ('buyer_name', 'buyer_company', 'buyer_street', 'buyer_postal_code', 'buyer_city', 'buyer_country')
-        stored_snapshot = dict(zip(keys, existing_invoice[14:20]))
-        stored_address = _html.escape(_address_text(stored_snapshot, '\n'))
+        stored = stored_buyer(existing_invoice)
+        stored_address = _html.escape('\n'.join(buyer_lines(stored)))
         master = db.get_contact_by_id(existing_invoice[13]) if existing_invoice[13] and not closed else None
         if master:
             fresh = buyer_snapshot(master)
-            if any((stored_snapshot[k] or ('DE' if k == 'buyer_country' else ''))
-                   != (fresh[k] or '') for k in keys):
+            if any((stored[k] or ('DE' if k == 'buyer_country' else '')) != fresh[k] for k in fresh):
                 offer = ('<label><input type="checkbox" id="refresh_address"> Anschrift aus den Stammdaten &uuml;bernehmen</label>'
                          if not other_buyer(existing_invoice[15] or existing_invoice[14], existing_invoice[20], master) else _html.escape(OTHER_BUYER_MESSAGE))
                 refresh_html = ('<div class="no-pdf hint">' + offer + '<br>'
-                                + _html.escape(_address_text(stored_snapshot, ', ')) + ' &rarr; '
-                                + _html.escape(_address_text(fresh, ', ')) + '</div>')
+                                + _html.escape(', '.join(buyer_lines(stored))) + ' &rarr; '
+                                + _html.escape(', '.join(buyer_lines(fresh))) + '</div>')
     s += '''                </select>
                 <div id="customer_address_display" style="min-height: 80px; white-space: pre-line;">''' + stored_address + '''</div>''' + refresh_html + '''
             </div>
@@ -1554,33 +1549,20 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     # Was die Auswahlfelder der Maske einsetzen, nach ID (``static/js/invoice.js``)
     own_companies_dict = {}
     for own in own_contacts:
+        street, postal, city, _country = document_address(own)
         own_companies_dict[str(own[0])] = {
             'id':      own[0],
             'name':    own[3] or '',             # display_name
             'company': own[4] or own[3] or '',   # company_name fallback to display_name
-            'address_line1': own[25] if len(own) > 25 and own[25] else '',
-            'street':  own[5] or '',
-            'postal':  own[6] or '',
-            'city':    own[7] or '',
+            'address_line1': address_line(own, own[3], street, postal, city),
+            'street':  street,
+            'postal':  postal,
+            'city':    city,
             'email':   own[9] or '',
             'phone':   own[10] or '',
             'website': website_of(own),
             'tax_id':  document_tax_id(own),
             'logo':    logo_url(own[13]) if len(own) > 13 and own[13] else ''
-        }
-    
-    customers_dict = {}
-    for customer in customers:
-        customers_dict[str(customer[0])] = {
-            'id':             customer[0],
-            'customer_number':customer[2] or '',
-            'name':           customer[3] or '',   # display_name
-            'company':        customer[4] or '',   # company_name
-            'address_line1':  customer[25] if len(customer) > 25 and customer[25] else '',
-            'street':         customer[5] or '',
-            'postal':         customer[6] or '',
-            'city':           customer[7] or '',
-            'buyer_route_id': customer[14] or ''
         }
     
     banks_dict = {}
@@ -1595,7 +1577,7 @@ def _invoice_form_html(db: Database, invoice_id=None, copy_from=None, all_moveme
     
     articles_dict = {str(article[0]): article_json(article) for article in articles}
 
-    s += script('invoice', ownCompaniesData=own_companies_dict, customersData=customers_dict, banksData=banks_dict, articlesData=articles_dict,
+    s += script('invoice', ownCompaniesData=own_companies_dict, customersData={str(customer[0]): customer_json(customer) for customer in customers}, banksData=banks_dict, articlesData=articles_dict,
                 correctQuestion=CORRECT_QUESTION, deliveryDateMessage=DELIVERY_DATE_MESSAGE, servicePeriodMessage=SERVICE_PERIOD_MESSAGE,
                 paymentTexts=payment_text_templates(), savedState=saved_state_texts(outdated, 'Berichtigen' if locked else 'Speichern')) + '\n'
 

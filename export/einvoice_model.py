@@ -35,7 +35,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import List, Optional, Tuple
 
-from db.contacts import tax_id_under
+from db.contacts import document_email, person_named, tax_id_under
 from db.countries import COUNTRIES
 from db.invoice_lock import STORNO_KIND
 from db.invoices import has_mixed_rates, payment_means_code, service_period
@@ -744,7 +744,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
             cust_id = col('customer_id')
             cust = db.get_contact_by_id(cust_id) if cust_id else None
             if cust is not None:
-                buyer_email = cust[9] or ''
+                buyer_email = document_email(cust, col('buyer_company'), col('buyer_name'))
         except Exception as e:                       # Fallbacks sind optional; der Ausnahmetext gehört nur ins Log
             print(f"E-Rechnung {_text(col('number'))}: Kontaktdaten nicht lesbar: {e}")
 
@@ -761,7 +761,7 @@ def build_einvoice(db, invoice, items) -> EInvoice:
     buyer = _party(col('buyer_company') or col('buyer_name') or 'Käufer',
                    col('buyer_street'), col('buyer_postal'), col('buyer_city'),
                    col('buyer_country'), vat_id=buyer_number if buyer_kind == 'vat' else '',
-                   email=buyer_email, contact=col('buyer_name'))
+                   email=buyer_email, contact=person_named(col('buyer_name')))            # BT-56: die Person aus „z. Hd. …“
 
     preceding_number, preceding_date, notes = '', None, []
     if storno:

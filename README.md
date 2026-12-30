@@ -321,6 +321,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - Steuersatz je Position, weitere Sätze und steuerfreie Leistungen aus den Stammdaten; bei Kleinunternehmern steht der Hinweis auf § 19 UStG im Dokument. Die Maske markiert eine Position, die vom gespeicherten Artikel abweicht (Einheit, Preis, Steuersatz); eine Position ohne Artikel lässt sich mit „+“ als neuer Artikel anlegen.
 - **Leistungszeitraum** („bis“ unter dem Leistungsdatum) in PDF, E-Rechnung und DATEV; **Zahlungsart** (Überweisung, bar, Karte, nicht festgelegt) im Fuß der Maske. Eine Karte
   lässt die XRechnung aus (sie verlangt Kartenziffern, die die App nicht führt); Lastschrift gibt es nicht.
+- Ein Beleg an eine Person mit verknüpfter Firma geht an die Firma: mit deren Anschrift, darunter „z. Hd.“ die Person.
 - E-Mail-Versand per SMTP (nur verschlüsselt, mit Zertifikatsprüfung), Empfänger aus den Kontakten; Einrichtung: [DEPLOYMENT.md](DEPLOYMENT.md).
 - Status: Entwurf → Abgeschlossen → Versendet → Bezahlt (dazu Teilzahlung, Überfällig, Storniert). Storno über „Stornieren“: Die **Stornorechnung**
   ist ein eigener Beleg mit eigener Nummer; „Stornieren und neu ausstellen“ legt den Entwurf einer neuen Rechnung an.

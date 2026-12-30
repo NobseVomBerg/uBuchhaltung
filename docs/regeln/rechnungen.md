@@ -100,7 +100,18 @@ Was die Maske zeigt, ist gespeichert – oder sie sagt es, und nichts geht mit d
   Momentaufnahme. Weichen sie ab (`outdated_parts`; dazu Leitweg-ID, fehlendes Leistungsdatum, fehlende Fälligkeit und ein Kontakt oder Konto, das in der
   Auswahl nicht mehr steht), nennt eine Zeile, was noch nicht gespeichert
   ist; PDF, Herunterladen und „Versendet“ warten auf das Speichern. Ein Angebot jenseits des Entwurfs zeigt die Zeile, wartet aber nicht. Was die Momentaufnahme trägt, steht an
-  einer Stelle (`seller_snapshot`, `buyer_snapshot`, `bank_snapshot` in `db/invoice_lock.py`); Speichern und Vergleich lesen dieselbe.
+  einer Stelle (`seller_snapshot`, `buyer_snapshot`, `bank_snapshot` in `db/invoice_lock.py`); Speichern und Vergleich lesen dieselbe. Die Anschrift des Kunden setzt für die
+  Vorschau und das PDF dieselbe Funktion zusammen (`buyer_lines`).
+- **Person in einer Firma:** Gehört der Kunde zu einer Firma, geht der Beleg an sie. Er nennt ihren Namen, darunter „z. Hd.“ die Person mit Titel, Vor- und Nachname
+  (`contacts.attention`; ohne Anrede; nicht, wenn die Firma heißt wie die Person). Die Zeile steht in `BuyerName`, in der E-Rechnung ist die Person die Kontaktstelle des Käufers (BT-56).
+  - Ist die Firma verknüpft, sind auch Anschrift, Nummer und Leitweg-ID ihre. Nur wenn sie keine Anschrift hat (weder Straße noch PLZ noch Ort), gilt die der Person
+    (`contacts.document_address`) – nie eine Mischung aus beiden. Die E-Mail für die E-Rechnung ist die der Person, ohne eine die der Firma, an die der Beleg geht (`contacts.document_email`).
+  - Steht die Firma nur als Text im Kontakt, bleibt es bei Anschrift und Nummer der Person.
+  - Name und Anschrift des Absenders folgen derselben Regel, ohne „z. Hd.“.
+  - Die **Zusatzzeile** steht nur im Kontakt, nicht in der Momentaufnahme. Welche gilt, sagt die Anschrift auf dem Beleg (`contacts.address_line`): bei der der Firma deren Zeile, sonst die
+    des Kontakts selbst. Passt auf einem Beleg mit „z. Hd.“ keine von beiden mehr (Umzug, andere Firma), steht keine da.
+  - Ein „z. Hd.“, das jemand von Hand in die Zusatzzeile geschrieben hat, steht auf Belegen an die Firma selbst wie eingetragen. Ist eine Person gewählt, tritt sie an seine Stelle, und
+    alles dahinter fällt mit weg. `tests/test_person_of_a_company.py`
 - **Positionen:** Eine Zeile mit Preis, aber ohne Bezeichnung hält das Speichern mit Meldung an; leere Zeilen verschwinden vor dem Senden, die Nummern rücken
   sichtbar nach (`docRowsReady`). Eine mehrzeilige Bezeichnung zeigt das Feld in einer Zeile (`one_line`) und schickt sie unverändert zurück, solange niemand sie ändert
   (`data-text`, `rowText`).
