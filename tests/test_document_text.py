@@ -422,18 +422,20 @@ def test_the_quote_button_names_the_missing_characters(auto_login, server_port):
 BUTTON = """
 const shown = [], field = {value: '7'}, viewer = {close() {}};
 const document = {getElementById: () => field}, window = {open: () => viewer}, docBlocked = () => false, docOpenBlocked = docBlocked, appConfirm = (question, go) => go();
-const appMsg = (text, kind) => shown.push([text, kind]), showMessage = appMsg, fetch = () => Promise.resolve({json: () => Promise.resolve(JSON.parse(process.argv[2]))});
+const appMsg = (text, kind) => shown.push([text, kind]), showMessage = appMsg, downloadInvoiceFiles = () => {}, fetch = () => Promise.resolve({json: () => Promise.resolve(JSON.parse(process.argv[2]))});
 """
 
 
 @NO_NODE
-@pytest.mark.parametrize('file, call', [('quote', 'generateQuotePDF()'), ('quotes', 'handleQuotePDF(7, false)')], ids=['Angebot', 'Liste'])
+@pytest.mark.parametrize('file, call', [('quote', 'generateQuotePDF()'), ('quotes', 'handleQuotePDF(7, false)'), ('invoice', '_runPDFGeneration(7)')], ids=['Angebot', 'Liste', 'Rechnung'])
 @pytest.mark.parametrize('answer, shown', [
     ({'success': True, 'filename': 'a.pdf'}, ['PDF erstellt: a.pdf', 'success']),
     ({'success': True, 'filename': 'a.pdf', 'warning': HINT}, [f'PDF erstellt: a.pdf ({HINT})', 'warn']),
     ({'success': False, 'error': 'Nein.'}, ['Fehler: Nein.', 'error'])], ids=['ohne Hinweis', 'mit Hinweis', 'Fehler'])
-def test_both_buttons_show_the_hint(tmp_path, file, call, answer, shown):
+def test_every_button_shows_the_hint(tmp_path, file, call, answer, shown):
     script = extract_function(script_file(file), call.split('(')[0])
+    if file == 'invoice':
+        shown = [shown[0].replace('Fehler: ', 'Fehler beim Erstellen der PDF: '), shown[1]]
     program = tmp_path / 'button.js'
     program.write_text(f'{BUTTON}\n{script}\n{call};\nsetTimeout(() => process.stdout.write(JSON.stringify(shown)), 20);', encoding='utf-8')
     done = subprocess.run([NODE, str(program), json.dumps(answer)], capture_output=True, text=True, encoding='utf-8', timeout=60)

@@ -97,8 +97,9 @@ class Letterhead(NamedTuple):
     footer: list                     # die Fußspalten Anschrift und Kontakt
 
 
-def letterhead(db, document) -> Letterhead:
-    """Kopf und Fuß eines Belegs: aus seiner Zeile (der Momentaufnahme der Beteiligten), dazu Logo und Kunden-Nr. aus den Kontakten, denn nur dort stehen sie."""
+def letterhead(db, document, hints=None) -> Letterhead:
+    """Kopf und Fuß eines Belegs: aus seiner Zeile (der Momentaufnahme der Beteiligten), dazu Logo und Kunden-Nr. aus den Kontakten, denn nur dort stehen sie.
+    ``hints`` (Liste) nimmt den Satz auf, warum das Logo fehlt (``load_image_xobject``)."""
     own, customer = (db.get_contact_by_id(document[i]) if document[i] else None for i in (InvoiceCol.OWN_COMPANY_ID, InvoiceCol.CUSTOMER_ID))
     name, company, street, postal, city = (document[i] or '' for i in range(4, 9))
     town = f'{postal} {city}'.strip()
@@ -110,7 +111,7 @@ def letterhead(db, document) -> Letterhead:
                                  ("USt-IdNr.:" if kind == 'vat' else "Steuer-Nr.:", number)) if line[1]]
     buyer = stored_buyer(document, customer)
     return Letterhead(
-        image=load_image_xobject(resolve_logo_path(own[13])) if own and own[13] else None,
+        image=load_image_xobject(resolve_logo_path(own[13]), hints) if own and own[13] else None,
         sender=company or name, recipient=buyer['buyer_company'] or buyer['buyer_name'] or '',
         # ohne die Zusatzzeile (sonst zu lang); sie steht nur im Fuß
         sender_line=" · ".join(part for part in (company or name, street, town) if part),

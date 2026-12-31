@@ -13,7 +13,9 @@ Bereitgestellt werden:
   - LOGO_CONTENT_TYPES, logo_extension, logo_content_matches
                                       – Positivliste der Logo-Dateien (Endung, Kennbytes)
   - resolve_logo_path(logo)           – gespeicherten Logo-Wert in eine ladbare Datei auflösen
-  - load_image_xobject(path, ...)     – Bild (Logo) als komprimiertes RGB-XObject laden (Transparenz auf Weiß)
+  - logo_xobject(file)                – Bild (Logo) als komprimiertes RGB-XObject (Transparenz auf Weiß) oder ``LogoError``
+  - load_image_xobject(path, hints)   – dasselbe für ein Dokument: Kommt das Bild nicht hinein, entsteht es ohne Logo
+  - logo_problem(path)                – warum ein Logo nicht ins PDF kommt, als Satz
   - build_multi_page_pdf(pages, ...)  – A4-PDF/A aus Content-Operatoren je Seite bauen
 
 Schriften im erzeugten PDF (eingebettet, PDF/A-3b):  /F1 Liberation Sans ·
@@ -22,8 +24,11 @@ Ein Zeichen, das WinAnsi nicht hat (``pdf_text``), steht in ``/F1U``–``/F3U``:
 aufbaut, merkt davon nichts: Er schreibt ``(…) Tj`` wie immer.
 Ein optionales Bild ist als  /Logo  in den Page-Resources referenzierbar.
 """
+import contextlib
+import io
 import os
 import re
+import threading
 import zlib
 
 from .pdf_text import WINANSI, accent_shifts, printed_text
@@ -78,7 +83,7 @@ def logo_display_size(image, max_width_pt, max_height_pt):
 
 
 # Logo-Dateien: Positivliste der Endungen mit ihrem Content-Type. Es sind die Formate, die
-# ``load_image_xobject`` über Pillow lädt (PNG, JPEG, GIF und – mit dem libwebp des Pillow-Pakets –
+# ``logo_xobject`` über Pillow lädt (PNG, JPEG, GIF und – mit dem libwebp des Pillow-Pakets –
 # WEBP). Upload (``server/handlers.py``), Auslieferung (``server/app.py``, ``server/pages.py``) und
 # ``resolve_logo_path`` nehmen dieselbe Liste. SVG und HTML gehören bewusst nicht dazu: Eine so
 # ausgelieferte Datei wäre ein Skript im Ursprung der App.
@@ -91,10 +96,30 @@ LOGO_CONTENT_TYPES = {
 }
 
 # Die Pillow-Formatnamen dazu, aus derselben Liste abgeleitet: Sie heißen wie der Teil des Content-Types hinter dem
-# „/“, groß geschrieben (PNG, JPEG, GIF, WEBP). ``load_image_xobject`` öffnet nur diese Formate – eine Datei mit der
+# „/“, groß geschrieben (PNG, JPEG, GIF, WEBP). ``_open_logo`` öffnet nur diese Formate – eine Datei mit der
 # Endung ``.png`` und anderem Inhalt (TIFF, EPS, PSD …; Altbestand, zurückgespielte Sicherung) ginge sonst an einen
 # anderen Decoder von Pillow.
 LOGO_PILLOW_FORMATS = tuple(sorted({content_type.split('/')[1].upper() for content_type in LOGO_CONTENT_TYPES.values()}))
+
+# Was ein Logo kosten darf, gleich wie klein die Datei ist: Ein Bildpunkt belegt beim Dekodieren bis zu 16 Bytes (WEBP). In einem JPEG rechnet jeder Durchgang über das ganze
+# Bild (üblich ist höchstens ein Dutzend), und schon beim Öffnen kopiert Pillow für jeden Exif-Block alle vorigen (üblich ist einer). ``_open_logo`` prüft das vorher.
+# Ein Upload hat höchstens 5 MB (``handlers.MAX_LOGO_BYTES``), eine ältere oder zurückgespielte Datei darf größer sein
+MAX_LOGO_PIXELS = 25_000_000
+MAX_JPEG_PARTS = 100
+MAX_LOGO_FILE = 20 * 1024 * 1024
+_ONE_LOGO = threading.Lock()             # eines nach dem anderen: Viele Anfragen zugleich brauchen nicht mehr Speicher als eine
+
+# Darauf wird ein größeres Bild verkleinert (Bildpunkte): bewusst mehr, als es im PDF an Punkten misst, damit es scharf bleibt (``logo_display_size``)
+_LOGO_SIZE = (600, 320)
+
+# Feste Sätze für die Oberfläche
+LOGO_PIXELS_ERROR = 'Das Bild hat zu viele Bildpunkte (höchstens 25 Megapixel, z. B. 5000 × 5000). Bitte verkleinern und erneut hochladen.'
+LOGO_UNREADABLE_ERROR = 'Das Bild lässt sich nicht lesen. Bitte als PNG speichern und erneut hochladen.'
+
+
+class LogoError(ValueError):
+    """Dieses Bild kommt nicht ins PDF. Der Text ist einer der festen Sätze, die Ursache steht in ``__cause__`` (nur fürs Server-Log)."""
+
 
 # Kennbytes am Dateianfang je Endung (WEBP: ``RIFF`` + 4 Bytes + ``WEBP``, siehe ``logo_content_matches``)
 _LOGO_SIGNATURES = {
@@ -161,56 +186,99 @@ def resolve_logo_path(logo):
     return None
 
 
-def load_image_xobject(path: str, max_width: int = 600, max_height: int = 320):
-    """Ein Bild als komprimiertes DeviceRGB-XObject vorbereiten.
+@contextlib.contextmanager
+def _logo_errors():
+    """Was beim Öffnen oder Dekodieren scheitert, gleich mit welcher Ausnahme (auch ohne Pillow), wird ``LogoError``."""
+    try:
+        yield
+    except LogoError:
+        raise
+    except Exception as error:
+        raise LogoError(LOGO_UNREADABLE_ERROR) from error
 
-    Args:
-        path: Pfad zur Bilddatei.
-        max_width / max_height: Bild wird (proportional) auf diese *Pixel*-Maße
-            verkleinert. Bewusst großzügig, damit das Logo bei kleiner
-            Punkt-Darstellung scharf bleibt (siehe :func:`logo_display_size`).
 
-    Es werden nur die Formate der Logo-Positivliste geöffnet (``LOGO_PILLOW_FORMATS``: PNG, JPEG,
-    GIF, WEBP), gleich wie die Datei heißt: Eine Datei in einem anderen Format ergibt ``None``.
+def _open_logo(file):
+    """Ein Bild öffnen, ohne es zu dekodieren. ``LogoError``, wenn es mehr Bildpunkte hat, als ein Logo haben darf, oder ein JPEG zu viele Teile.
+
+    Es werden nur die Formate der Logo-Positivliste geöffnet (``LOGO_PILLOW_FORMATS``: PNG, JPEG, GIF, WEBP), gleich wie die Datei heißt."""
+    from PIL import Image
+    data = file.read(MAX_LOGO_FILE + 1)
+    jpeg_parts = max(data.count(b'\xff\xda'), data.count(b'Exif\0\0')) if data.startswith(b'\xff\xd8') else 0       # die Marken, mit denen ein Durchgang und ein Exif-Block beginnen
+    if len(data) > MAX_LOGO_FILE or jpeg_parts > MAX_JPEG_PARTS:
+        raise LogoError(LOGO_UNREADABLE_ERROR)
+    try:
+        img = Image.open(io.BytesIO(data), formats=LOGO_PILLOW_FORMATS)
+    except Image.DecompressionBombError as error:                # Pillows eigene Grenze, sie liegt höher
+        raise LogoError(LOGO_PIXELS_ERROR) from error
+    if img.width * img.height > MAX_LOGO_PIXELS:
+        raise LogoError(LOGO_PIXELS_ERROR)
+    return img
+
+
+def _flat_rgb(img):
+    """Ein geöffnetes Bild dekodieren, auf ``_LOGO_SIZE`` verkleinern und als flaches RGB-Bild liefern.
 
     Ein Bild mit Transparenz (Alphakanal, transparente Palettenfarbe, Farbschlüssel bis 8 Bit)
     wird auf Weiß gelegt – vor dem Verkleinern nach RGBA, damit der Farbschlüssel nicht in die
     Ränder gemischt wird. Keine SMask: Das Rechnungs-PDF ist PDF/A-3, ein flaches RGB-Bild genügt.
-
-    Returns:
-        dict mit Schlüsseln ``data`` (zlib-komprimierte RGB-Bytes), ``width``,
-        ``height``, ``filter`` ('/FlateDecode') – oder ``None`` bei Fehler/Datei fehlt.
     """
-    import os
+    from PIL import Image
+    # Ein Farbschlüssel bei 16 Bit je Kanal (PNG) bleibt unbeachtet: Pillow vergliche ihn mit dem falschen
+    # Byte und machte falsche Bildpunkte weiß.
+    tile_mode = img.tile[0][3] if img.tile else None
+    sixteen_bit = img.mode.startswith('I') or (isinstance(tile_mode, str) and ';16' in tile_mode)
+    transparent = img.mode in ('RGBA', 'LA', 'PA') or ('transparency' in img.info and not sixteen_bit)
+    if transparent:
+        img = img.convert('RGBA')
+    elif img.mode.startswith('I'):                               # Graustufen mit 16 Bit: Pillow kappte sie bei 255, fast alles würde weiß
+        img = img.point(lambda value: value / 256).convert('L')
+    elif img.mode in ('1', 'P'):                                 # ohne Mischfarben bekämen die Kanten beim Verkleinern Treppen
+        img = img.convert('RGB')
+    img.thumbnail(_LOGO_SIZE, Image.Resampling.LANCZOS)
+    if transparent:
+        flat = Image.new('RGB', img.size, (255, 255, 255))
+        flat.paste(img, mask=img.getchannel('A'))
+        return flat
+    return img if img.mode == 'RGB' else img.convert('RGB')
+
+
+def logo_xobject(file):
+    """Ein Bild (offene Datei) als komprimiertes DeviceRGB-XObject: ein dict mit ``data`` (zlib-komprimierte RGB-Bytes), ``width``, ``height`` und ``filter``
+    ('/FlateDecode'). ``LogoError``, wenn es nicht ins PDF kommt – der Upload fragt hier vorher, das Dokument danach: Was er annimmt, steht auch im PDF."""
+    with _logo_errors(), _ONE_LOGO:
+        img = _flat_rgb(_open_logo(file))                        # ohne eigenen Namen: Sonst bliebe das große Bild neben dem kleinen im Speicher
+        return {'data': zlib.compress(img.tobytes()), 'width': img.width, 'height': img.height, 'filter': '/FlateDecode'}
+
+
+def _missing_logo(error):
+    return f'Das Logo fehlt im PDF. {error}'
+
+
+def logo_problem(path):
+    """Warum die Logo-Datei ``path`` nicht ins PDF kommt, als Satz – ``None``, wenn es keine gibt oder nichts dagegen spricht. Dekodiert wird hier nichts: Eine Datei, die
+    erst mitten im Bild abbricht, fällt nicht auf."""
+    if not path:
+        return None
+    try:
+        with _logo_errors(), _ONE_LOGO, open(path, 'rb') as file:
+            _open_logo(file)
+    except LogoError as error:
+        return _missing_logo(error)
+    return None
+
+
+def load_image_xobject(path, hints=None):
+    """Das Logo eines Dokuments (:func:`logo_xobject`) oder ``None``: keine Datei, oder das Bild kommt nicht hinein. Dann entsteht das Dokument ohne Logo, ``hints`` (Liste)
+    nimmt den Satz dazu auf, die Ursache steht im Server-Log."""
     if not path or not os.path.exists(path):
         return None
     try:
-        from PIL import Image
-        img = Image.open(path, formats=LOGO_PILLOW_FORMATS)
-        # Ein Farbschlüssel bei 16 Bit je Kanal (PNG) bleibt unbeachtet: Pillow vergliche ihn mit dem falschen
-        # Byte und machte falsche Bildpunkte weiß.
-        tile_mode = img.tile[0][3] if img.tile else None
-        sixteen_bit = img.mode.startswith('I') or (isinstance(tile_mode, str) and ';16' in tile_mode)
-        transparent = img.mode in ('RGBA', 'LA', 'PA') or ('transparency' in img.info and not sixteen_bit)
-        if transparent:
-            img = img.convert('RGBA')
-        if img.width > max_width or img.height > max_height:
-            img.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-        if transparent:
-            flat = Image.new('RGB', img.size, (255, 255, 255))
-            flat.paste(img, mask=img.getchannel('A'))
-            img = flat
-        elif img.mode != 'RGB':
-            img = img.convert('RGB')
-        rgb_data = img.tobytes()
-        return {
-            'data': zlib.compress(rgb_data),
-            'width': img.width,
-            'height': img.height,
-            'filter': '/FlateDecode',
-        }
-    except Exception as e:
-        print(f"Error loading image '{path}': {e}")
+        with _logo_errors(), open(path, 'rb') as file:
+            return logo_xobject(file)
+    except LogoError as error:
+        print(f"Error loading image '{path}': {error.__cause__ or error}")
+        if hints is not None:
+            hints.append(_missing_logo(error))
         return None
 
 

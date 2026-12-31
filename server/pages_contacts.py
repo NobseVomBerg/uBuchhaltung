@@ -14,7 +14,7 @@ import demo
 from db import Database
 from db.contacts import VAT_METHOD_LABELS, vat_method
 from db.countries import COUNTRIES
-from export.pdf_core import LOGO_CONTENT_TYPES
+from export.pdf_core import LOGO_CONTENT_TYPES, logo_problem, resolve_logo_path
 from money import fmt_eur
 from . import masks
 from .handlers import LOGO_DEMO_REFUSED
@@ -247,6 +247,9 @@ def _contact_form(db: Database, form_action: str, entity_type: str = 'company',
                         'Datenverzeichnis abgelegt.</small>')
     elif logo:
         logo_preview = f'<img src="{_esc(logo_url(logo))}" class="logo-preview">'
+        problem = logo_problem(resolve_logo_path(logo)) if 'own' in active_type_keys else None        # nur das Logo der eigenen Firma steht in einem PDF
+        if problem:
+            logo_preview += f'<br><small class="warnColor">⚠ {_esc(problem)}</small>'
     else:
         logo_preview = ''
     logo = _esc(str(logo))

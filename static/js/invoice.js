@@ -613,7 +613,7 @@ function _runPDFGeneration(invoiceId) {
                     document.getElementById('xml_exists').value = String(!!data.xml_filename);
                 }
                 showMessage('PDF erstellt: ' + data.filename
-                            + (data.warning ? ' (' + data.warning + ')' : ''), 'success');
+                            + (data.warning ? ' (' + data.warning + ')' : ''), data.warning ? 'warn' : 'success');
                 downloadInvoiceFiles(invoiceId, !!data.xml_filename);
             } else {
                 showMessage('Fehler beim Erstellen der PDF: ' + (data.error || 'Unbekannter Fehler'), 'error');
