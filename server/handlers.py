@@ -6,6 +6,7 @@ POST request handlers for form submissions
 """
 import contextlib
 import functools
+import io
 import itertools
 import os
 import re
@@ -2469,12 +2470,13 @@ def handle_logo_upload(request_handler):
 
     Angenommen werden nur Bilddateien (Positivliste ``export.pdf_core.LOGO_CONTENT_TYPES``), deren
     Anfang zur Endung passt, bis ``MAX_LOGO_BYTES``. Die Größe prüft ``Content-Length`` vor dem Lesen: Fehlt
-    sie, ist sie keine Zahl, 0 oder zu groß, wird abgelehnt, ohne den Body zu lesen.
+    sie, ist sie keine Zahl, 0 oder zu groß, wird abgelehnt, ohne den Body zu lesen. Ein Bild, das nicht ins
+    PDF käme (zu viele Bildpunkte, nicht lesbar), wird ebenso abgelehnt (``export.pdf_core.logo_xobject``).
 
     Returns: JSON-bytes {'success': bool, 'path'|'error': str}
     """
     import re as _re_logo
-    from export.pdf_core import logo_content_matches, logo_extension
+    from export.pdf_core import LogoError, logo_content_matches, logo_extension, logo_xobject
     from .multipart import first_file
 
     content_type = request_handler.headers.get('Content-Type', '')
@@ -2496,6 +2498,11 @@ def handle_logo_upload(request_handler):
     extension = logo_extension(safe)
     if not extension or not logo_content_matches(extension, part.content):
         return _logo_refusal(LOGO_TYPE_ERROR)
+    try:
+        logo_xobject(io.BytesIO(part.content))
+    except LogoError as error:
+        print(f"Logo refused: {error.__cause__ or error}")
+        return _logo_refusal(str(error))
     # Physisch im logos-Verzeichnis des aktuellen Nutzers ablegen; in der DB und
     # nach außen bleibt der logische Pfad 'data/logos/<datei>' (kein Username in
     # der URL – der Static-Handler löst ihn pro Nutzer auf).
@@ -5941,8 +5948,9 @@ def handle_delete_quote(db: Database, quote_id):
     return 303, "/quote"
 
 
-def handle_quote_pdf_generate(quote_id: int, missing=None):
-    """PDF für ein bestehendes Angebot erzeugen und ablegen (nur per POST aufgerufen). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
+def handle_quote_pdf_generate(quote_id: int, missing=None, hints=None):
+    """PDF für ein bestehendes Angebot erzeugen und ablegen (nur per POST aufgerufen). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen,
+    ``hints`` (Liste) den Satz, warum das Logo fehlt.
 
     Returns:
         tuple: ``(pdf_bytes, pdf_path)`` oder ``(None, None)``. Heruntergeladen wird
@@ -5951,7 +5959,7 @@ def handle_quote_pdf_generate(quote_id: int, missing=None):
     from export.pdf_quote import generate_quote_pdf
     db = Database()
     try:
-        return generate_quote_pdf(db, quote_id, missing)
+        return generate_quote_pdf(db, quote_id, missing, hints)
     except Exception as e:
         import traceback
         print(f"Error generating quote PDF {quote_id}: {e}")

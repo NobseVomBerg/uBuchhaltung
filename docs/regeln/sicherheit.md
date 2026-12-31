@@ -133,6 +133,8 @@
 ## Logos – nicht aufweichen
 
 - Nur Bilddateien der Positivliste `export/pdf_core.LOGO_CONTENT_TYPES` (PNG, JPG, GIF, WEBP – kein SVG), an vier Stellen: Upload (`handle_logo_upload`: Endung UND Kennbytes, höchstens 5 MB, an `Content-Length` vor dem Lesen), Auslieferung (`/data/logos/`, `/seed_data/private/`: sonst 404), PDF-Einbettung (`resolve_logo_path`), Hinweis im Kontaktformular (`logo_on_server`).
+- **Upload und PDF gehen denselben Weg** (`pdf_core.logo_xobject`): höchstens 25 Megapixel (`MAX_LOGO_PIXELS`), in einem JPEG höchstens 100 Durchgänge und 100 Exif-Blöcke (`MAX_JPEG_PARTS`), geprüft, bevor etwas dekodiert wird – die Teile eines JPEG schon, bevor Pillow es öffnet (`_open_logo`); ein Bild nach dem anderen (`_ONE_LOGO`). Sonst belegte eine Datei von wenigen KB über 1 GB Speicher oder rechnete minutenlang. Was nicht ins PDF kommt, lehnt der Upload mit einem festen Satz ab.
+  Liegt so ein Bild schon im Ordner (ältere Datei, zurückgespielte Sicherung; dort bis 20 MB, `MAX_LOGO_FILE`), entsteht das Dokument ohne Logo. Den Grund nennen der Hinweis beim Erzeugen von Rechnung und Angebot (`hints`) und das Formular der eigenen Firma (`logo_problem`), beim Stundenzettel nur das Formular. `tests/test_logo_limits.py`
 - **Ein Upload überschreibt nie ein anderes Bild** (`handlers._store_logo`): Ein vergebener Name bekommt eine Nummer (`logo_2.png`), dasselbe Bild noch einmal ist dieselbe Datei; bricht das Schreiben ab, bleibt nichts Halbes liegen.
 - `resolve_logo_path` nimmt vom gespeicherten Wert nur den Dateinamen und sucht ihn im `logos`-Verzeichnis des Benutzers (`realpath`; daneben nur `seed_data/private`): ein frei eingetragener Serverpfad ergibt kein Logo.
 

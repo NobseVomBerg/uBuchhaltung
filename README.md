@@ -308,7 +308,7 @@ Jede Funktion mit ihrer Seite im Browser. Die Regeln hinter den Funktionen stehe
 - **Kontenrahmen** (`/masterdata/skr`): Standardkonten SKR04 aus `seed_data/`; eigene Konten und weitere Rahmen (SKR03, SKR07, Branchen) anlegbar.
   Fehlende Standardkonten einer neueren Version ergänzt die Seite auf Knopfdruck, nie von selbst.
 - **Kontakte** (`/masterdata/contacts`): Unternehmen und Personen als Kunde, Lieferant, eigene Firma u. a., mit Adressen und Logo
-  (PNG, JPG, GIF, WEBP bis 5 MB).
+  (PNG, JPG, GIF, WEBP bis 5 MB und 25 Megapixel).
 - **Artikel** (`/masterdata/articles`): Bezeichnung, Einheit, Nettopreis, Steuersatz; für Rechnungen und Angebote.
 - **Nummernkreise** (`/masterdata/numberranges`): Rechnungen, Angebote, Belegnummern Firma und Kategorien, Format z. B. `26R001`.
 - **AfA-Kategorien** (`/asset_categories`) und **Steuersätze/Befreiungsgründe** für Rechnungen.

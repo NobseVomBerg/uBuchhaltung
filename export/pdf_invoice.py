@@ -37,8 +37,8 @@ def _german_date(value):
         return str(value or '')
 
 
-def generate_invoice_pdf(db: Database, invoice_id: int, missing=None):
-    """PDF für eine bestehende Rechnung erzeugen. ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
+def generate_invoice_pdf(db: Database, invoice_id: int, missing=None, hints=None):
+    """PDF für eine bestehende Rechnung erzeugen. ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen, ``hints`` (Liste) den Satz, warum das Logo fehlt.
 
     Returns:
         tuple: (pdf_bytes, pdf_path) oder (None, None), falls Rechnung/Positionen fehlen
@@ -70,7 +70,7 @@ def generate_invoice_pdf(db: Database, invoice_id: int, missing=None):
         if original is not None:
             subtitle = f"zu Rechnung Nr. {original[1]} vom {_german_date(original[2])}"
 
-    head = D.letterhead(db, invoice)
+    head = D.letterhead(db, invoice, hints)
     # Der Zahlungshinweis wie in Maske und E-Rechnung; ohne festgelegten der Standardtext zum Zahlungsziel (mit Skonto die Fassung ohne „ohne jeden Abzug“)
     terms_text = payment_text(invoice[26], invoice[2], invoice[27], invoice[38], skonto=model.skonto is not None)
     payment_terms = text_as_richtext(terms_text)

@@ -1579,12 +1579,13 @@ class SimpleWebServer(BaseHTTPRequestHandler):
                 status_code = 500
         else:
             from export.invoice_files import missing_text
-            missing = set()
-            pdf_bytes, pdf_path = handlers.handle_quote_pdf_generate(doc_id, missing)
+            missing, hints = set(), []
+            pdf_bytes, pdf_path = handlers.handle_quote_pdf_generate(doc_id, missing, hints)
             if pdf_bytes and pdf_path:
                 payload, status_code = {'success': True, 'filename': os.path.basename(pdf_path)}, 200
-                if missing:
-                    payload['warning'] = missing_text(missing)
+                warning = handlers.document_message({'hints': [*hints, missing_text(missing)]})
+                if warning:
+                    payload['warning'] = warning
             else:
                 payload, status_code = {'success': False,
                                         'error': 'Fehler beim Erstellen der PDF'}, 500

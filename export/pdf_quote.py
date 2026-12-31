@@ -21,8 +21,9 @@ from .einvoice_model import exemption_note, small_business_note
 
 
 @one_at_a_time
-def generate_quote_pdf(db: Database, quote_id: int, missing=None):
-    """PDF für ein bestehendes Angebot erzeugen. Returns (pdf_bytes, pdf_path). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen.
+def generate_quote_pdf(db: Database, quote_id: int, missing=None, hints=None):
+    """PDF für ein bestehendes Angebot erzeugen. Returns (pdf_bytes, pdf_path). ``missing`` (Menge) nimmt die Zeichen auf, die sich nicht drucken lassen, ``hints`` (Liste)
+    den Satz, warum das Logo fehlt.
 
     Nur für Angebote: Gehört die ID zu einer Rechnung, wird nichts erzeugt und deren
     PDFPath bleibt unberührt (``(None, None)``). Der Name folgt der Regel der Rechnungen
@@ -41,7 +42,7 @@ def generate_quote_pdf(db: Database, quote_id: int, missing=None):
     quote_number = quote[1] or 'ENTWURF'
     quote_date = quote[2] or datetime.datetime.now().strftime('%Y-%m-%d')
 
-    head = D.letterhead(db, quote)
+    head = D.letterhead(db, quote, hints)
     valid_until = quote[46] if len(quote) > 46 else ''
     intro_text = quote[47] if len(quote) > 47 else ''
     closing_text = quote[48] if len(quote) > 48 else ''

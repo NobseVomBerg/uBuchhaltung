@@ -215,8 +215,8 @@ Ein Versionssprung in `version.py` auf `main` ist der Release: Tests, Image, Tag
   lesbar. Wer will, sperrt den Rest ganz: `--read-only --tmpfs /tmp`.
 - `docker stop` lässt laufende Anfragen noch bis zu 8 Sekunden zu Ende kommen.
 - Der Healthcheck des Images fragt eine feste Datei ab (bei gesetztem `UBUCHHALTUNG_CERT` über HTTPS).
-- Das Firmenlogo lädt man in den Stammdaten beim eigenen Kontakt hoch (PNG, JPG, GIF oder WEBP bis 5 MB); es landet in
-  `users/<Name>/logos/`. Ein von Hand eingetippter Serverpfad ergibt kein Logo.
+- Das Firmenlogo lädt man in den Stammdaten beim eigenen Kontakt hoch (PNG, JPG, GIF oder WEBP bis 5 MB und 25 Megapixel);
+  es landet in `users/<Name>/logos/`. Ein von Hand eingetippter Serverpfad ergibt kein Logo.
 - `seed_data/private/` (eigenes Logo/Briefpapier) ist bewusst **nicht** im Image; bei Bedarf als Read-only-Volume nach
   `/app/seed_data/private` mounten.
 - HTTPS: Zertifikate mounten und `UBUCHHALTUNG_CERT`/`UBUCHHALTUNG_KEY` setzen – oder (üblicher) einen Reverse-Proxy davorschalten.
